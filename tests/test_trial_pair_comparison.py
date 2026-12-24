@@ -1052,9 +1052,10 @@ def _native32_short_competition(client, case, variant):
         rows.extend((duplicated, duplicated.copy()))
     elif variant.startswith("rival_state_"):
         out_earlier["交易流水号"] = "SYN-ALTERNATIVE"
-        rival_status = {"same": "1", "other_code": "01", "success": "成功", "failed": "失败"}
-        rows.append({**posting("B", 55, "进", "20.00", "110.00", "9994"),
-                     "交易流水号": "SYN-ALTERNATIVE", "交易是否成功": rival_status[variant.removeprefix("rival_state_")]})
+        rival = {"same": {}, "other_code": {"交易是否成功": "01"}, "success": {"交易是否成功": "成功"},
+                 "failed": {"交易是否成功": "失败"}, "remark": {"备注": "交易冲正"},
+                 "summary": {"摘要说明": "冲正"}}[variant.removeprefix("rival_state_")]
+        rows.append({**posting("B", 55, "进", "20.00", "110.00", "9994"), "交易流水号": "SYN-ALTERNATIVE", **rival})
     elif variant == "third_log":
         rows.append({**finish_a, "交易账号": "", "交易金额": "0.00", "日志号": in_earlier["日志号"]})
     elif variant == "empty_log":
@@ -1368,7 +1369,8 @@ def test_native32_log_proves_scoped_ledger_correspondence_not_settlement(client,
     assert compare(*early).status_code == 409
 
 
-@pytest.mark.parametrize("state", ["same", "other_code", "success", "failed"])
+# The parties write the remark and the summary themselves: neither says that the rival is no posting.
+@pytest.mark.parametrize("state", ["same", "other_code", "success", "failed", "remark", "summary"])
 def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, make_case, monkeypatch, state):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
@@ -1639,6 +1641,51 @@ def test_registered_csv32_cross_source_cards_recall_only_reciprocal_observation_
                       headers={"X-FundsTrace-Review": old_token}).status_code == 409
     assert context(flow)["review"]["pair"]["candidate_ids"] == []
     assert client.delete(source_a + "/operation", params={"expected_batch_id": batch_a}).status_code == 200
+
+
+def _rival_books(client, case, rival):
+    """One payment that two sources each pair with another receipt; the first also holds a rival of its receipt."""
+    from app import table_import
+    from test_automatic_table_import import preview
+    from test_feedback31_reference import payload
+    from test_feedback_import_api import complete
+    from test_folder_evidence import transaction
+
+    account_a, card_a, card_b = "00000000121", "00000000221", "00000000222"
+
+    def source(name, account_b, more=()):
+        def posting(own, second, side, amount, balance, log, peer=None, **cells):
+            account, card, counter = (account_a, card_a, card_b) if own == "A" else (account_b, card_b, card_a)
+            return transaction(**{"交易账号": account, "交易卡号": card, "交易对手账卡号": peer or counter, "交易金额": amount,
+                "交易余额": balance, "交易时间": f"2037-03-02 11:00:{second:02d}", "收付标志": side, "交易币种": "CNY",
+                "交易是否成功": "1", "交易流水号": "0000", "日志号": log, "传票号": "SYN-REUSED-SLIP", "凭证号": "", "凭证种类": "",
+                "查询反馈结果原因": "", **cells})
+        rows = [posting("A", 1, "进", "20.00", "100.00", "9001", "00000009001"),
+                posting("A", 9, "出", "20.00", "80.00", "1001", 交易流水号="SYN-ALTERNATIVE"),
+                posting("A", 42, "出", "5.00", "75.00", "9005", "00000009005"),
+                posting("B", 1, "进", "10.00", "40.00", "9006", "00000009006"), posting("B", 9, "进", "20.00", "60.00", "1001"),
+                posting("B", 42, "进", "10.00", "70.00", "9007", "00000009007"),
+                *(posting("B", 55, "进", "20.00", "90.00", "9994", 交易流水号="SYN-ALTERNATIVE", **cells) for cells in more)]
+        view = preview(client, case, payload(rows, tuple(sorted(table_import.BANK_FEEDBACK_32_COLUMNS))), name)
+        assert complete(client, case, view)["stage"] == "done"
+        items = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records",
+                           params={"member_path": "table.csv"}).raise_for_status().json()["items"]
+        flows = {item["source_row"]: int(item["flow_id"]) for item in items}
+        return flows[3], flows[6]
+    return *source("one.csv", "00000000122", rival), *source("two.csv", "00000000129")
+
+
+@pytest.mark.parametrize("rival", [(), ({},), ({"备注": "交易冲正"},), ({"交易类型": "转账冲正"},)])
+def test_a_contested_pair_still_contradicts_another_source(client, make_case, monkeypatch, rival):
+    from app import analysis_snapshot
+    from app.services import trial_pair_comparison as pairs
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    payment, receipt, same, other = _rival_books(client, case, rival)
+    assert payment == same and receipt != other
+    with analysis_snapshot.case_read_snapshot(case):
+        for chosen in ((payment,), (payment, receipt), (payment, other), (other,)):
+            assert pairs.canvas_ledger_pairs(case, chosen) == []
 
 
 @pytest.mark.parametrize("words,rival", [({}, True), ({"备注": "交易冲正"}, True), ({"摘要说明": "冲正"}, True),

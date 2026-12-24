@@ -1125,7 +1125,7 @@ def cross_source_card_candidates(case_id, anchor, origin, limit, *, source_cache
             raw = peer.rows[position]
             if (raw[0] != counter or raw[6] != card or raw[1] == own or peer.owners.get(counter) != {raw[1]}
                     or card in peer.accounts or counter in peer.accounts
-                    or not _bank32_posting_text(raw, literal_failure_only=True)
+                    or not _bank32_posting_text(raw, literal_failure_only=True, notes=False)
                     or verified["book"]["direction"] == side):
                 continue
             matches[str(loc["flow_id"])] = abs((_bank32_clock(raw[2]) - stamp).total_seconds())
@@ -1576,6 +1576,8 @@ def _bank32_competing_reference(journal, pair, amount, currency):
 
 
 def _bank32_local_pairs(case_id, journal, anchors, *, selected_records=()):
+    """The source's own proven pairs of these rows. One that only a rival reference vetoes comes marked
+    ``contested``: it proves nothing, yet its rows are not free for a pair another source proves."""
     groups = set()
     for position in anchors:
         row = journal.rows.get(position)
@@ -1605,15 +1607,15 @@ def _bank32_local_pairs(case_id, journal, anchors, *, selected_records=()):
                 or current[pair[0]]["book"]["source_currency"] != current[pair[1]]["book"]["source_currency"]
                 or current[pair[0]]["book"]["signed_amount"] != current[pair[1]]["book"]["signed_amount"]
                 or not _compatible_feedback_voucher(first, second)
-                or bool(first[23] or second[23]) and not _matching_reference(first[23], second[23])
-                or _bank32_competing_reference(journal, pair, amount, currency)):
+                or bool(first[23] or second[23]) and not _matching_reference(first[23], second[23])):
             continue
         witnesses = tuple(_bank32_balance_witness(journal, position) for position in pair)
         if all(witnesses):
             found.append({"flow_ids": flow_ids, "source_rows": pair, "source_id": journal.source_id,
                           "member_path": journal.locator["member_path"], "witness_rows": witnesses,
                           "amount": amount, "currency": currency,
-                          "source_reference_kind": "ledger_log"})
+                          "source_reference_kind": "ledger_log",
+                          "contested": _bank32_competing_reference(journal, pair, amount, currency)})
     return found, current
 
 
@@ -1632,6 +1634,7 @@ def _bank32_compare(case_id, original, locator, document, evidence, selected, re
         if any(active[key] != original[key] for key in ("active_batch_id", "sha256")):
             raise ServiceError(409, "source_operation_changed", "原件的导入状态已变化，请重新选择")
         pairs, current = _bank32_local_pairs(case_id, journal, positions, selected_records=selected)
+        pairs = [pair for pair in pairs if not pair["contested"]]
         if missing := set(positions) - current.keys():
             current.update(_bank32_journal_records(case_id, journal, missing, allow_missing_card=True))
     if any(row["source_row"] not in current or current[row["source_row"]]["record_no"] != row["record_no"]
@@ -1845,7 +1848,8 @@ def _canvas_source_pairs(case_id, lookup, sources, *, include_competition):
             pairs, _ = _bank32_local_pairs(case_id, result, positions)
             if include_competition:
                 for pair in pairs:
-                    _bank32_context_candidates(case_id, result, pair, lookup)
+                    if not pair["contested"]:
+                        _bank32_context_candidates(case_id, result, pair, lookup)
         else:
             pairs = result
         for pair in pairs:
@@ -1892,7 +1896,8 @@ def canvas_ledger_pairs(case_id, flow_ids, *, include_competition=False, cross_s
         if any(effective[flow] != (pair["currency"], pair["amount"]) for flow in key):
             conflicting.update(key)
             continue
-        pairs.setdefault(key, pair)
+        if not pair.get("contested"):
+            pairs.setdefault(key, pair)
         partners[left].add(right)
         partners[right].add(left)
     return [pair for key, pair in pairs.items() if selected.intersection(key)
