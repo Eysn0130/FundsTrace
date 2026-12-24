@@ -269,6 +269,11 @@ test('context rows display proved directions and maintain original order, exact 
   assert.equal(h.box(12), null); assert.match(rows[1].textContent, /已上图/); assert.equal(h.element('ctxTrackedCount').textContent, '已上图 1 条记录');
 });
 
+test('a record whose amount cannot be read says so beside its currency', async () => {
+  const h = harness(), data = result(); Object.assign(data.rows[2], { amount: null, currency: 'USD' }); await opened(h, data);
+  assert.equal(cells(h.rows()[2])[6].textContent, 'USD 金额待定');
+});
+
 test('score click only highlights rows and shows evidence; checking manually controls the CTA', async () => {
   const h = harness(); await opened(h);
   assert.equal(h.element('ctxTrack').disabled, true); assert.equal(h.element('ctxSelected').textContent, '已选 0 条');

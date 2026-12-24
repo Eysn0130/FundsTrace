@@ -791,11 +791,10 @@ function bindFlowAccount(field, key, display = field.value) {
   field.dataset.exactRevision = state.lastGraph?.resolution_revision ?? '';
 }
 
-function showAccountFlows(account, display, counterAccount = '', counterDisplay = '', name = '') {
+function showAccountFlows(account, display, counterAccount = '', counterDisplay = '') {
   switchTab('search');
   $('#workspace')?.fundsWorkspaceShell?.setSidebarCollapsed(false);
   for (const id of ['#fName', '#fKw', '#fMin', '#fMax', '#fFrom', '#fTo']) $(id).value = '';
-  $('#fName').value = name;
   $('#fTracked').checked = false;
   for (const [id, key, value] of [['#fAccount', account, display], ['#fCounter', counterAccount, counterDisplay]]) {
     const field = $(id);
@@ -6311,11 +6310,8 @@ function browseNodeFlows(workspace, counter = '') {
   const counterDisplay = counterAccount ? String(party?.display_account || counterNode?.display_account
     || party?.account_number || counterNode?.account_number || counterAccount).trim() : '';
   closeDrawer(false, { keepSelection: true });
-  if (node.name_leaf) {
-    // A counterparty known by name only has no account to look up: its records are its own account's under that name.
-    const own = String(node.name_leaf.own_account), ownNode = (state.lastGraph.nodes || []).find(value => String(value.account) === own);
-    return showAccountFlows(own, String(ownNode?.display_account || ownNode?.account_number || own).trim(), '', '', node.name || '');
-  }
+  // A counterparty known by name only has no number: its key selects its records, its name stands in the field.
+  if (node.name_leaf) return showAccountFlows(account, String(node.name || '').trim());
   return showAccountFlows(account, display, counterAccount, counterDisplay);
 }
 function openNodeMenu(workspace, element, trigger) {
@@ -6788,6 +6784,18 @@ async function removeEdgeFlow() {
   }
 }
 
+// A relation to review, as the view draws it: its records both ways, and those among them whose payment
+// the drawing counts on another relation.
+function drawnRelation(view, source, target) {
+  const drawn = view.index?.edgeByKey, there = drawn?.get(edgeKey({ source, target }));
+  if (!there) return null;
+  const reversed = source !== target ? drawn.get(edgeKey({ source: target, target: source })) : null;
+  const back = reversed?.kind !== 'source_ledger' ? reversed : null;
+  return { view, revision: view.revision, source, target, forward_ids: (there.ids || []).map(String), reverse_ids: (back?.ids || []).map(String),
+    elsewhere_ids: [there, back].flatMap(edge => edge?.elsewhere_ids || []).map(String),
+    analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest };
+}
+
 function bindEdgeWorkspaceUI() {
   $('#edgeRemove').onclick = () => { void removeEdgeFlow(); };
   $('#drawerBody').addEventListener('click', event => {
@@ -6798,19 +6806,14 @@ function bindEdgeWorkspaceUI() {
     if (button.id === 'edgeRemove') { void removeEdgeFlow(); return; }
     if (workspace.phase !== 'ready') return;
     if (button.id === 'edgeReview') {
-      const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
-      const paired = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed : null, reverseIds = paired?.ids || [];
-      // Records whose payment the drawn canvas counts on another relation stay uncounted in the review too.
-      const elsewhereIds = [workspace.view.index?.edgeByKey?.get(edgeKey(workspace)), paired].flatMap(edge => edge?.elsewhere_ids || []);
-      if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
+      const edge = drawnRelation(workspace.view, workspace.source, workspace.target);
+      if (!edge) return;
+      if (edge.forward_ids.length > 1024 || edge.reverse_ids.length > 1024) {
         toast('该关系超过单次核对上限，请先缩小画布筛选范围。', 'warn');
         return;
       }
       closeEdgeMenu(false);
-      void openContext(null, { view: workspace.view, revision: workspace.revision,
-        source: workspace.source, target: workspace.target, forward_ids: workspace.ids.map(String),
-        reverse_ids: reverseIds.map(String), elsewhere_ids: elsewhereIds.map(String), analysis_revision: state.lastGraph.analysis_revision,
-        membership_digest: state.lastGraph.membership_digest });
+      void openContext(null, edge);
       return;
     }
     if (button.classList.contains('edge-more')) openEdgeMenu(button);
@@ -7343,6 +7346,19 @@ async function loadSameSidePairPage(selection, key, offset) {
   }
 }
 
+// A decision can move a payment to another relation: the review reads its relation again as it is now
+// drawn, inside the window and filter it was opened in.
+async function redrawnContextEdge(selection, operation) {
+  try { await window.FundsInvestigation?.waitForOpeningProjection?.(); } catch (_) { /* the view is not drawn: no relation */ }
+  if (!operation.current()) return false;
+  const edge = window.FundsInvestigation?.projectionReady?.() === false ? null
+    : drawnRelation(state.graphView, selection.edge.source, selection.edge.target);
+  if (edge) { Object.assign(selection.edge, edge); return true; }
+  closeContext();
+  toast('认定已保存，请在画布上重新打开这条连线。', 'warn');
+  return false;
+}
+
 /* One answer about two flows of a same-side group (or, with scope "group",
  * every open pair of it); the counts change, so the graph and this modal
  * reload as after a same-pair answer, on the page the user was reading. */
@@ -7360,8 +7376,7 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
     if (operation.reloaded()) {
@@ -7492,8 +7507,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     selection.keepPicks = picks;
     await loadContext();
     if (operation.reloaded()) {
@@ -8981,7 +8995,7 @@ function renderCtxRows(rows, picked) {
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
-      <td>${text(direction)}${directionBasis}</td><td class="amt">${row.amount == null ? '—' : moneyHtml(row.amount, row.currency)}</td>
+      <td>${text(direction)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>

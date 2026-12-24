@@ -93,7 +93,7 @@ def expected(selected):
     payments = defaultdict(list)
     for row in selected:
         payments[row["fact"]].append(row)
-    edges, incoming, outgoing, subtotals = (defaultdict(Sum) for _ in range(4))
+    edges, incoming, outgoing, subtotals, relations = (defaultdict(Sum) for _ in range(5))
     total, undrawn, accounts, elsewhere = Sum(), Sum(), set(), defaultdict(int)
     for (kind, key), records in payments.items():
         # The record kept for the payment stands for it; without it, the lowest number does.
@@ -106,6 +106,7 @@ def expected(selected):
                 if (row["payer_end"], row["payee_end"]) != (payer, payee):
                     elsewhere[row["payer_end"], row["payee_end"]] += 1
         total.add(shown)
+        relations[payer, payee].add(shown)
         if payer and payee:
             edges[payer, payee].add(shown)
         elif payer or payee:
@@ -121,6 +122,7 @@ def expected(selected):
                             "alone": {way: subtotals[account, way].value for way in ("in", "out")
                                       if subtotals[account, way].count}} for account in accounts},
         "edges": {ends: value.value for ends, value in edges.items()},
+        "relations": {ends: value.value for ends, value in relations.items()},
         "elsewhere": dict(elsewhere), "total": total.value, "undrawn": undrawn.value}
 
 

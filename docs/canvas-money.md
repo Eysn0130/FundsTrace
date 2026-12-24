@@ -14,17 +14,18 @@
 
 ## 数字与来源
 
-除另行注明，下表各项都来自 `app/main.py` 的 `_graph`：连线和节点合计由 `funds_projection.graph_summaries` 算出，全图、筛选图、时间窗口和播放帧走同一条查询。
+除另行注明，下表各项都来自 `app/main.py` 的 `_graph`：取数由 `app/canvas_totals.py` 的 `records` 和 `within` 决定，连线和节点合计由 `funds_projection.graph_summaries` 算出。全图、筛选图、时间窗口和播放帧走同一条查询。
 
 | 画布上的数字 | 前端位置 | 接口字段 | 说明 |
 | --- | --- | --- | --- |
 | 连线金额、笔数 | `edgeLabel` | `edges[].amount_totals`、`cnt` | 代表记录在该连线上的各笔 |
-| “已计入另一连线” | `edgeLabel`、`countedElsewhereText` | `counted_elsewhere`、`counted_on`、`elsewhere_ids` | 只作说明，不带金额 |
+| “已计入另一连线” | `edgeLabel`、`countedElsewhereText` | `counted_elsewhere`、`counted_on`、`elsewhere_ids` | 只作说明，不带金额。`elsewhere_ids` 是其中的记录 |
 | 节点收入、支出 | 节点资料、节点提示 | `nodes[].in_*`、`out_*` | 等于该节点各连线与各行小计之和 |
 | 节点下的取现、费用、利息等小计 | `nodeLabel` | `terminal_subtotals` | 没有对手的记录，不造节点 |
-| 未绘制笔数和金额 | `updateGraphLedgerSummary` | `undrawn` | 两端都没有可显示账号的记录，随时间窗口变 |
+| 未绘制笔数和金额 | `updateGraphLedgerSummary` | `undrawn` | 两端都没有可显示账号的记录。随时间窗口变，不随连线筛选变，因为它们不在任何连线上 |
 | 时间窗口、播放帧的连线、节点、小计 | `displayGraph` | `/api/canvas/investigation/time` 的 `nodes`、`edges`、`undrawn` | 窗口内重新计，不沿用全图的数 |
 | 窗口和帧的合计 | `summary`、`frameFacts` | `summary.transactions` | 等于窗口内各连线、小计与未绘制之和 |
+| “时间依据不同，未参与播放” | `summary` | `summary.other_clock_count` | 计入窗口合计，但时区依据与播放时间轴不同，不进任何一帧 |
 | 关系金额筛选、线宽、币种选项 | `FundsGraphRelations` | `edges[].amount_totals` | 与连线标签同一个数 |
 | 点开连线的明细 | 连线侧栏 | `/api/flows`，`ids` 取自该连线 | 列出全部原记录，已并入另一条的标明 |
 | 追踪核对的两条方向线 | `contextFundsMarkup` | `/api/context/edge` 的 `directional_funds.booked` | `trace_review._lines`，与连线标签相等 |
@@ -32,14 +33,34 @@
 | 账户资料的收支 | 节点侧栏 | `/api/accounts/{账户}/profile` | 整个案件的合计，画布只放一部分流水时会大于节点 |
 | 工作簿“资金统计”“追踪流水”“待调取账号” | 导出 | `_tracked_workbook`、`_pending_accounts` | 与整张画布相等 |
 
-时间窗口的起止都包含在内。结束时间只写日期时，算到当天最后一刻。流水查询、筛选图和时间窗口取法相同。
+时间窗口的起止都包含在内。结束时间只写日期时，算到当天最后一刻。流水查询、筛选图、时间窗口和路径查找取法相同。
 
-只有户名的对手在各本方账户下各成一个叶子。它的资料、流水和追踪核对都只取该本方账户下这个户名的记录。
+只有户名的对手在各本方账户下各成一个叶子，键为 `ftn_` 开头。它的资料、流水和追踪核对都只取该本方账户下这个户名的记录。`/api/flows` 收到叶子键并带 `account_exact=1` 时按此精确取数，不按户名模糊查。
+
+追踪核对打开时，前端随连线的记录一并送回 `elsewhere_ids`，因为哪条连线计入这一笔取决于当时的窗口和筛选。服务端逐条核实它确与本画布另一连线上的记录是同一笔，否则拒绝。用户作出或撤回认定后，核对窗口按重画后的连线重新取记录。
+
+## 供其他模块调用的合计
+
+需要“谁付给谁多少”时调用 `app/canvas_totals.py`，不另写汇总：
+
+- `relation_totals(case_id, account, counterparty, direction, ...)`：一方付给另一方的合计。两边可以各给一个账户或一组账户。`direction` 为 `out` 或 `in`，两个方向不相加。
+- `all_relation_totals(case_id, ...)`：一次返回全部关系。没有对手的记录单列一行，对手为空。各行相加等于所选流水的合计。
+
+两者返回 `cnt`、`amount_totals`、`total`、`undecided_groups`，可选参数相同：
+
+| 参数 | 含义 |
+| --- | --- |
+| `canvas_id` | 只计该画布上的流水。不给则计整个案件 |
+| `start`、`end`、`include_undated` | 时间窗口，取法同画布 |
+| `currency` | 只计一个币种，空串为未标注币种 |
+| `flow_ids` | 只计给定的流水，供先按金额、摘要等条件筛选再合计 |
+
+同一笔的两条记录都在所选范围内时计一次，只有一条在内时也计一次。窗口带时区而所选流水都没有时区时，抛出 `ValueError("time_basis_incomparable")`。
 
 顶部的“账面往来”是另一项统计，按原件账面核对口径计，见[金额契约](money-contract.md)，不与连线合计相比。
 
 ## 守护用例
 
-`tests/canvas_money_reference.py` 从逐行流水独立计算画布应显示的数，不调用产品的汇总代码。`tests/test_canvas_money_reference.py` 用它逐项核对上表。
+`tests/canvas_money_reference.py` 从逐行流水独立计算画布应显示的数，不调用产品的汇总代码。`tests/test_canvas_money_reference.py` 用它逐项核对上表和公用合计。
 
 两者不一致时改产品代码。只有本文的规则变了，才改参照。

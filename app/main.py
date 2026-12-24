@@ -506,7 +506,12 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     def like(v):
         return f"%{v.strip()}%"
 
-    if account.strip():
+    if account_exact and account.startswith(counterparty.LEAF_PREFIX):
+        # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
+        conds.append(f"""id in (select f.id from ({counterparty.leaf_source("select * from effective_flows where case_id=?")}) f
+            where f.payer_account=? or f.payee_account=?)""")
+        params += [case_id, account, account]
+    elif account.strip():
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or exists (select 1 from flow_source_card_aliases c where c.case_id=flows.case_id
                 and c.flow_id=flows.id and c.own_card ilike ?)
@@ -823,15 +828,12 @@ def graph_view(body: canvas_investigation.TimeInvestigationIn) -> dict:
 
 
 def _decorate_name_leaves(nodes, source, params):
-    """Mark the leaf nodes: no account number, the own account they hang from."""
+    """Mark the leaf nodes of a leaf-keyed ``source``: no account number, the own account they hang from."""
     from . import counterparty
-    leaves = {}
-    for row in db.q(f"""select distinct coalesce(nullif(f.payer_account,''),f.payee_account) as own_account,
-            trim(case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end) as leaf_name
-            from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
-              and {counterparty.sql_given("case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end", name=True)}""",
-                    params):
-        leaves[counterparty.leaf_key(row["own_account"], row["leaf_name"])] = row
+    leaves = {row["leaf"]: row for row in db.q(f"""select distinct leaf,own_account,trim(name) as leaf_name from (
+            select payer_account leaf,payee_account own_account,payer_name as name from ({source}) f
+            union all select payee_account,payer_account,payee_name from ({source}) f)
+            where starts_with(leaf,'{counterparty.LEAF_PREFIX}')""", [*params, *params])}
     for node in nodes:
         if (leaf := leaves.get(node["account"])) is not None:
             node.update(name=leaf["leaf_name"], display_account="", account_number="", is_same_name=0,
@@ -895,15 +897,12 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
     they show none of, and the pending marks, which stay the whole canvas's."""
-    from . import funds_projection, event_resolution, analysis_snapshot
-    canvas_source = """select f.* from effective_flows f join tracked_flows t
-        on t.case_id=f.case_id and t.flow_id=f.id
-        where f.case_id=? and t.canvas_id=?"""
+    from . import canvas_totals, funds_projection, event_resolution, analysis_snapshot
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
-    source = f"select f.* from ({counterparty.leaf_source(canvas_source)}) f where true"
-    params = [case_id, canvas_id]
+    canvas_source, canvas_params = canvas_totals.records(case_id, canvas_id)
+    source, params = f"select f.* from ({canvas_source}) f where true", list(canvas_params)
     windowed_sql, windowed_params = "", []
     if view is not None:
         if view.scope == "visible":
@@ -933,12 +932,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         clauses, clause_params = ([time_clause], list(time_params)) if time_clause else ([], [])
         if view.until is not None:
             # A playback frame cumulates the window's records on the clock they share. The basis is
-            # judged on the records the timeline places, those naming both accounts, as the time
-            # projection judges it; a one-sided record of the other basis only stays out of the frame.
+            # judged on the records naming two accounts, as the time projection judges it
+            # (canvas_investigation._on_one_clock); another record of the other basis only stays out of the frame.
             windowed = source + (" and (" + time_clause + ")" if time_clause else "")
             other = "is null" if view.until.tzinfo is not None else "is not null"
             if db.q_raw("select 1 from (" + windowed + ") s where trade_time is not null"
                         " and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''"
+                        f" and not starts_with(payer_account,'{counterparty.LEAF_PREFIX}')"
+                        f" and not starts_with(payee_account,'{counterparty.LEAF_PREFIX}')"
                         " and trade_time_utc " + other + " limit 1", params + list(time_params)):
                 raise HTTPException(422, {"code": "time_basis_incomparable",
                                           "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
@@ -952,11 +953,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             if unsettled:
                 clauses.append("f.id not in (select unnest(?::bigint[]))")
                 clause_params.append(unsettled)
-        if clauses:
-            windowed_sql = " and ((" + " and ".join(clauses) + ")" + (" or f.trade_time is null)" if view.include_undated else ")")
-            windowed_params = clause_params
-        elif not view.include_undated:
-            windowed_sql = " and f.trade_time is not null"
+        windowed_sql, windowed_params = canvas_totals.within(clauses, clause_params, view.include_undated)
         source += windowed_sql
         params += windowed_params
     # Names, endpoints and original row IDs only depend on the selected observations.
@@ -1000,13 +997,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         present = {node["account"] for node in nodes}
         missing = [account for account in view.visible_accounts if account not in present]
         if missing:
-            nodes.extend(db.q("""with canvas as (
-                select f.* from effective_flows f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-                where f.case_id=? and t.canvas_id=?), subjects as (
+            nodes.extend(db.q(f"""with canvas as ({canvas_source}), subjects as (
                 select payer_account account,payer_name as name from canvas
                 union all select payee_account,payee_name from canvas)
                 select account,max(name) as name from subjects where account in (select unnest(?::varchar[]))
-                group by account""", [case_id, canvas_id, missing]))
+                group by account""", [*canvas_params, missing]))
     # sql_bounds already returns the original clock domain and formatted text.
     edges = db.q_raw(prefix + f"""select payer_account as source,list(distinct payer_name) as source_names,
         payee_account as target,list(distinct payee_name) as target_names,{transaction_time.sql_bounds()},
@@ -1075,7 +1070,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
     evidence_resolution.decorate_accounts(case_id, nodes, source_sql=source, params=params)
     if any(node["account"].startswith(counterparty.LEAF_PREFIX) for node in nodes):
-        _decorate_name_leaves(nodes, canvas_source, [case_id, canvas_id])
+        _decorate_name_leaves(nodes, canvas_source, canvas_params)
     cards = sorted({card for node in nodes for card in (node.get("cards") or []) if card})
     shared = {}
     if cards:
@@ -1143,12 +1138,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["trace_stale"] = tracing.needs_refresh(case_id)
     source_ledger.attach_reversal_suspects(case_id, result)
     # Tracked records with nothing to draw are counted, never silently lost (B1); a window counts its own.
-    undrawn = db.q(f"""select f.currency,count(*) n,sum(f.amount) amount from effective_visible_flows f
+    undrawn = db.q(f"""select f.currency,count(*) n,case when count(f.amount)=count(*) then sum(f.amount) end amount
+        from effective_visible_flows f
         join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
         where f.case_id=? and t.canvas_id=? and not {_DRAWABLE}{windowed_sql} group by f.currency order by f.currency""",
                    [case_id, canvas_id, *windowed_params])
     result["undrawn"] = {"count": sum(row["n"] for row in undrawn),
-                         "amount_totals": [{"currency": row["currency"], "amount": money_string(row["amount"])}
+                         "amount_totals": [{"currency": row["currency"],
+                                            "amount": None if row["amount"] is None else money_string(row["amount"])}
                                            for row in undrawn]}
     return result
 
@@ -2391,8 +2388,9 @@ class GraphOpenDay(GraphFrameFacts):
 def _frame_totals(totals):
     """Totals written as the canvas writes them (static/money.js), currencies never added."""
     def one(row):
-        amount = money_display(row.amount) if row.amount is not None else "—"
-        return ("¥" if row.currency == "CNY" else f"{row.currency} " if row.currency else "未标注币种 ") + amount
+        if row.amount is None:
+            return f"{row.currency or '未标注币种'} 金额待定"
+        return ("¥" if row.currency == "CNY" else f"{row.currency} " if row.currency else "未标注币种 ") + money_display(row.amount)
     return " / ".join(one(row) for row in totals) or "—"
 
 
@@ -2676,7 +2674,7 @@ def _html_money(value, code="CNY"):
     code = "" if code is None else str(code)
     prefix = "¥" if code == "CNY" else f"{code} " if code else "未标注币种 "
     if value is None or value == "":
-        return prefix + "—"
+        return f"{code or '未标注币种'} 金额待定"
     if type(value) is int and abs(value) <= 2**53 - 1:
         value = str(value)
     match = re.fullmatch(r"([+-]?)([0-9]+)(?:\.([0-9]{1,2}))?", value) if isinstance(value, str) else None

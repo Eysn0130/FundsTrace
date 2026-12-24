@@ -141,9 +141,9 @@ def _ends(row):
 def _on_one_clock(rows, observed):
     """The rows a shared time axis is judged on.
 
-    The relations' own records decide the clock. A record with one end only (cash, a fee)
-    joins it when it has the same basis and otherwise stays out of the axis and its frames."""
-    kinds = transaction_time.domains(row for row in observed if all(_ends(row)))
+    The records naming two accounts decide the clock. Another record (cash, a fee, a counterparty known by
+    name only) joins it when it has the same basis and otherwise stays out of the axis and its frames."""
+    kinds = transaction_time.domains(row for row in observed if row["payer_account"] and row["payee_account"])
     return [row for row in rows if transaction_time.basis(row) in kinds] if len(kinds) == 1 else rows
 
 
@@ -283,8 +283,8 @@ def _load(body, *, drawing=False):
 
 
 def _fact_records(case_id, raw, facts):
-    """The other records of each fact: confirmed event members among ``raw``, or the records a fold
-    joins (``fact_fold_members``: a two-ledger mirror, a same-side payment judged one, or both)."""
+    """The other records of each fact among ``raw``, the selection: confirmed event members, or the records a
+    fold joins (``fact_fold_members``: a two-ledger mirror, a same-side payment judged one, or both)."""
     from . import event_resolution
     mirrors = {}
     memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in raw])}
@@ -303,8 +303,9 @@ def _fact_records(case_id, raw, facts):
         for item in db.q_raw("""select flow_id,kept_id from fact_fold_members
                 where case_id=? and kept_id in (select unnest(?::bigint[]))""", [case_id, sorted(set(folds.values()))]):
             members[item["kept_id"]].update((item["flow_id"], item["kept_id"]))
+        held = {row["id"] for row in raw}
         for flow_id, kept in folds.items():
-            mirrors[flow_id] = sorted((members[kept] | {kept}) - {flow_id})
+            mirrors[flow_id] = sorted((members[kept] | {kept}) & held - {flow_id})
     return mirrors
 
 
@@ -481,13 +482,20 @@ def time_projection(body, draw, *, ledger_display=False):
                'amount_totals': transactions['amount_totals']}
     drawn = draw(body.case_id, body.canvas_id, body)
     _show_record_times(drawn["edges"], eligible, mirrors, by_id)
+    displays = {node["account"]: node.get("display_account", node["account"]) for node in drawn["nodes"]}
+    for edge in drawn["edges"]:
+        edge.update({side + "_display_account": displays[edge[side]] for side in ("source", "target")})
     policy = _resolution_metadata(body)
-    timeline = defaultdict(list)
+    timeline, unplaced = defaultdict(list), 0
     for row in eligible:
         # One clock basis only: the selection's records then compare with each other.
         stamp = _first_stamp(row, mirrors, by_id, date_only, body.end, summary["time_basis"]) if summary["time_basis"] != "mixed" else None
         if stamp is not None:
             timeline[stamp].append(row)
+        else:
+            unplaced += summary["time_basis"] != "mixed" and row["trade_time"] is not None
+    # Counted in the window and in none of its frames: their clock cannot be compared with the axis.
+    summary["other_clock_count"] = unplaced
     ledger = drawn.get("ledger_summary") if ledger_display else None
     return {
         "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,

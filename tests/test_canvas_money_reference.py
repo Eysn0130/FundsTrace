@@ -4,16 +4,22 @@ One rule everywhere (docs/canvas-money.md): counted as currently identified. A p
 state counts once, each currency stands alone, and no summary or note is ever read as money.
 """
 import io
+import json
 import random
+import subprocess
 from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 
 import openpyxl
 import pytest
 
 import canvas_money_reference as reference
+from app import canvas_totals, counterparty, main
 from test_canvas_investigation import seed as insert
 from test_cross_source_support import register, withdraw
 from test_mirror_pending_groups import name_pairs
+from test_same_side_split_edges import KEPT, _build, _judge
 
 HEAD = "交易时间,本方账号,本方户名,本方卡号,对方账号,对方户名,借贷标志,交易金额,余额,交易币种,摘要,交易流水号"
 # The reference columns by which two ledgers prove one payment; without them its two records wait for a decision.
@@ -57,8 +63,8 @@ def generate(seed, *, proof, size):
                  for account, lines in books.items() if lines]
 
 
-def track(database, case_id, flow_ids):
-    database.x("insert into tracked_flows(case_id,flow_id,canvas_id) select ?,unnest(?::bigint[]),0", [case_id, flow_ids])
+def track(database, case_id, flow_ids, canvas_id=0):
+    database.x("insert into tracked_flows(case_id,flow_id,canvas_id) select ?,unnest(?::bigint[]),?", [case_id, flow_ids, canvas_id])
 
 
 def effective(database, case_id):
@@ -110,12 +116,14 @@ def assert_workbook(client, case_id, rows):
                 assert reference.cents(line[column]) == node[way][1].get(line["币种"] or "", 0), (line, node)
 
 
-def assert_reviews(client, case_id, graph, edges):
-    """Opened for review, both directions of a relation state what the canvas draws on them, and their sum and difference."""
-    drawn = {(edge["source"], edge["target"]): edge for edge in graph["edges"]}
+def assert_reviews(client, case_id, graph, edges, rows, shown=None, canvas_id=0):
+    """Opened for review, both directions of a relation state what is drawn on them, their sum and their difference.
+
+    ``shown`` is the filtered drawing the relations were opened in, ``graph`` the whole canvas it was read from."""
+    drawn = {(edge["source"], edge["target"]): edge for edge in (shown or graph)["edges"]}
     for edge in edges:
         there, back = edge, drawn.get((edge["target"], edge["source"]))
-        opened = post(client, "/api/context/edge", case_id, source=edge["source"], target=edge["target"],
+        opened = post(client, "/api/context/edge", case_id, canvas_id=canvas_id, source=edge["source"], target=edge["target"],
                       forward_ids=there["ids"], reverse_ids=back["ids"] if back else [],
                       elsewhere_ids=[key for side in (there, back) if side for key in side.get("elsewhere_ids", [])],
                       analysis_revision=graph["analysis_revision"], membership_digest=graph["membership_digest"])
@@ -128,6 +136,16 @@ def assert_reviews(client, case_id, graph, edges):
                 for item in lines["totals"]} == {
             currency: (one + other, abs(one - other), "forward" if one > other else "reverse" if one < other else "balanced")
             for currency, (one, other) in everyone.items()}
+        # A filter inside the review counts the payments of its own records, and none that is counted elsewhere.
+        chosen = [int(key) for side in (there, back) if side for key in side["ids"]][::2]
+        held = reference.expected([row for row in rows if row["id"] in chosen and not any(
+            row["id"] in map(int, side.get("elsewhere_ids", [])) for side in (there, back) if side)])["relations"]
+        part = client.post("/api/context/summary", json={"case_id": case_id, "canvas_id": canvas_id,
+                                                          "flow_ids": list(map(str, chosen))},
+                           headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status().json()["booked"]
+        ends = reference.names(graph)
+        for way, side in (("forward", (edge["source"], edge["target"])), ("reverse", (edge["target"], edge["source"]))):
+            assert (part[way]["cnt"], reference.money(part[way]["amount_totals"])) == held.get(tuple(map(ends.get, side)), (0, {}))
 
 
 def assert_details(client, database, case_id, graph, rows):
@@ -145,7 +163,7 @@ def assert_details(client, database, case_id, graph, rows):
         assert total.value == want["edges"][ends[edge["source"]], ends[edge["target"]]]
     named = [edge for edge in graph["edges"] if isinstance(ends[edge["target"]], tuple)]
     split = [edge for edge in graph["edges"] if edge.get("counted_elsewhere")]
-    assert_reviews(client, case_id, graph, [*named[:2], *split[:3], *graph["edges"][:3]])
+    assert_reviews(client, case_id, graph, [*named[:2], *split[:3], *graph["edges"][:3]], rows)
     everything = reference.rows(database, case_id, whole_case=True)
     leaves = [account for account, end in ends.items() if isinstance(end, tuple)]
     for account in [*leaves[:2], *(account for account in ends if account not in leaves)][:5]:
@@ -153,6 +171,31 @@ def assert_details(client, database, case_id, graph, rows):
         own = reference.expected([row for row in everything if ends[account] in (row["payer_end"], row["payee_end"])])
         node = own["nodes"][ends[account]]
         assert reference.directions(panel) == {"in": node["in"], "out": node["out"]}, account
+
+
+def key(end):
+    """An end of the reference as the product keys it."""
+    return counterparty.leaf_key(*end[1:]) if isinstance(end, tuple) else end
+
+
+def figures(row):
+    reference._single(row["total"], row["amount_totals"])
+    return row["cnt"], reference.money(row["amount_totals"])
+
+
+def assert_relation_totals(case_id, rows, *, one_by_one=1, **selection):
+    """The sum other places state for a relation (canvas_totals) is the one the canvas draws, all at once and one alone."""
+    want = {(key(payer), key(payee)): value for (payer, payee), value in reference.expected(rows)["relations"].items()}
+    stated = canvas_totals.all_relation_totals(case_id, **selection)
+    assert {(row["payer"], row["payee"]): figures(row) for row in stated} == want and len(stated) == len(want), selection
+    whole = {(row["payer"], row["payee"]): row for row in stated}
+    for payer, payee in [pair for pair in whole if None not in pair][:one_by_one]:
+        there = canvas_totals.relation_totals(case_id, payer, payee, "out", **selection)
+        assert there == {name: whole[payer, payee][name] for name in there}
+        assert canvas_totals.relation_totals(case_id, payee, payer, "in", **selection) == there
+        back = canvas_totals.relation_totals(case_id, payer, payee, "in", **selection)
+        assert figures(back) == want.get((payee, payer), (0, {}))
+    return stated
 
 
 @pytest.mark.parametrize("seed,proof", [(1, True), (2, False), (3, True)])
@@ -178,6 +221,7 @@ def test_every_surface_of_a_mixed_canvas_equals_the_sum_of_its_rows(client, data
     cuts = reference.moments(rows)
     start, end = sorted(rng.sample(cuts, 2))
     frame = assert_windows(client, case_id, rows, start=start, end=end)
+    assert_reviews(client, case_id, graph, frame["edges"][:2], rows, frame)
     assert_windows(client, case_id, rows, end=rng.choice([cut for cut in cuts if len(cut) == 10]))
     if frame["timeline"]:
         until = rng.choice(frame["timeline"])["time"]
@@ -196,6 +240,16 @@ def test_every_surface_of_a_mixed_canvas_equals_the_sum_of_its_rows(client, data
 
     assert_workbook(client, case_id, rows)
     assert_details(client, database, case_id, graph, rows)
+
+    # The same sum asked for elsewhere: the canvas, the whole case, a window, one currency, chosen records.
+    assert_relation_totals(case_id, rows, one_by_one=4, canvas_id=0)
+    whole = reference.rows(database, case_id, whole_case=True)
+    assert_relation_totals(case_id, whole)
+    assert_relation_totals(case_id, [row for row in whole if reference.within(row, start, end)], start=start, end=end)
+    chosen = [row for row in whole if row["cents"] > 10 ** 6]
+    assert_relation_totals(case_id, chosen, flow_ids=[row["id"] for row in chosen])
+    for currency in want["total"][1]:
+        assert_relation_totals(case_id, [row for row in rows if row["currency"] == currency], canvas_id=0, currency=currency)
 
 
 def ledger(name, account, lines, amount="交易金额"):
@@ -303,3 +357,147 @@ def test_a_leaf_opened_on_the_canvas_states_what_the_canvas_draws(client, databa
     assert reference.directions(panel) == reference.directions(leaf) == {"in": (2, {"CNY": 30}), "out": (1, {"USD": 10})}
     assert (panel["name"], panel["display_account"], panel["account_number"]) == ("外一", "", "")
     assert [(item["acct"], item["in_cnt"], item["out_cnt"]) for item in panel["top_counterparties"]] == [("SYN-A", 2, 1)]
+
+
+def test_a_leafs_listing_holds_its_own_records_and_nobody_elses(client, database, make_case):
+    """Opened from its panel, the listing is the leaf's records: not a like-named party's, not another own account's."""
+    case_id = make_case("SYN leaf listing")
+    ids = insert(database, case_id, [{"payee_account": "", "payee_name": "外一"},
+                                     {"payer_account": "", "payer_name": " 外一", "payee_account": "SYN-A"},
+                                     {"payee_account": "", "payee_name": "外一公司"},
+                                     {"payee_account": "SYN-X", "payee_name": "外一"},
+                                     {"payer_account": "SYN-C", "payee_account": "", "payee_name": "外一"}])
+    listed = client.get("/api/flows", params={"case_id": case_id, "account": counterparty.leaf_key("SYN-A", "外一"),
+                                              "account_exact": 1}).json()
+    assert (sorted(row["id"] for row in listed["rows"]), listed["total"]) == (ids[:2], 2)
+
+
+def test_an_unread_amount_among_the_undrawn_is_unknown_not_left_out(client, database, make_case):
+    case_id = make_case("SYN undrawn unknown")
+    nobody = {"payer_account": "", "payer_name": "", "payee_account": "", "payee_name": ""}
+    insert(database, case_id, [{}, {**nobody, "amount": Decimal("3.00")}, {**nobody, "amount": None},
+                               {**nobody, "amount": None, "currency": "USD"}, {**nobody, "amount": Decimal("7.00"), "currency": "HKD"}])
+    rows = reference.rows(database, case_id)
+    want = reference.expected(rows)
+    assert want["undrawn"] == (4, {"CNY": None, "HKD": 700, "USD": None})
+    assert reference.differences(want, reference.drawn(client.get("/api/graph", params={"case_id": case_id}).json())) == []
+    assert_windows(client, case_id, rows)
+
+
+def test_a_leaf_kept_without_its_relation_states_nothing(client, database, make_case):
+    """A relation filter can leave a name-only counterparty standing alone: its totals are the view's, not the whole canvas's."""
+    case_id = make_case("SYN lone leaf")
+    insert(database, case_id, [{}, {"payee_account": "", "payee_name": "外一"}])
+    leaf = counterparty.leaf_key("SYN-A", "外一")
+    shown = post(client, "/api/graph/view", case_id, scope="visible", visible_accounts=["SYN-A", "SYN-B", leaf],
+                 visible_edges=[{"source": "SYN-A", "target": "SYN-B"}])
+    [node] = [node for node in shown["nodes"] if node["account"] == leaf]
+    assert (node["name"], node["name_leaf"]) == ("外一", {"own_account": "SYN-A"})
+    assert reference.directions(node) == {"in": (0, {}), "out": (0, {})}
+
+
+@pytest.mark.parametrize("kept", sorted(KEPT))
+def test_a_payment_of_three_records_counts_once_in_every_part_of_it(client, database, make_case, kept):
+    """An evidence record, the payer's row and the payee's row state one payment on two relations (test_same_side_split_edges).
+
+    Whichever of them the canvas lacks or the window leaves out, the others still state it once."""
+    case_id = _build(client, make_case, "EPQC", "canvas parts", kept)
+    _judge(client, case_id)
+    tracked = [row["flow_id"] for row in database.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=0", [case_id])]
+    for absent in (None, *tracked):
+        [canvas] = database.q_raw("insert into canvases(case_id,name,snapshot) values (?,'part','{}') returning id", [case_id])
+        track(database, case_id, [flow_id for flow_id in tracked if flow_id != absent], canvas["id"])
+        rows = reference.rows(database, case_id, canvas["id"])
+        graph = client.get("/api/graph", params={"case_id": case_id, "canvas_id": canvas["id"]}).json()
+        assert reference.differences(reference.expected(rows), reference.drawn(graph)) == [], absent
+        for window in ({"end": "2026-01-02 10:00:00"}, {"start": "2026-01-02 10:00:01"}):
+            frame = assert_windows(client, case_id, rows, canvas_id=canvas["id"], **window)
+            assert_reviews(client, case_id, graph, frame["edges"], rows, frame, canvas["id"])
+        assert_relation_totals(case_id, rows, canvas_id=canvas["id"])
+
+
+def test_a_record_whose_clock_cannot_be_placed_is_counted_and_said_to_miss_the_frames(client, database, make_case):
+    """Two accounts' records carry no zone. A name-only party's record states one: in the window's sum, in no frame."""
+    case_id = make_case("SYN two clocks")
+    insert(database, case_id, [{}, {"payee_account": "", "payee_name": "外一", "trade_time": "2026-01-01 10:00:00",
+                                    "trade_time_utc": "2026-01-01 02:00:00"}])
+    shown = post(client, "/api/canvas/investigation/time", case_id)
+    assert (shown["summary"]["transactions"]["cnt"], shown["summary"]["other_clock_count"]) == (2, 1)
+    [point] = shown["timeline"]
+    frame = post(client, "/api/canvas/investigation/time", case_id, until=point["time"], include_undated=False)
+    assert [(edge["target"], edge["cnt"]) for edge in frame["edges"]] == [("SYN-B", 1)]
+
+
+def test_paths_read_a_date_only_end_as_the_canvas_window_does(client, database, make_case):
+    case_id = make_case("SYN path window")
+    insert(database, case_id, [{"trade_time": when, "amount": Decimal(amount)} for when, amount in (
+        ("2026-01-05 00:00:00", "2.00"), ("2026-01-05 23:59:59.999999", "4.00"), ("2026-01-06 00:00:00", "8.00"))])
+    rows, window = reference.rows(database, case_id), {"start": "2026-01-05", "end": "2026-01-05"}
+    drawn = assert_windows(client, case_id, rows, **window)
+    found = post(client, "/api/canvas/investigation/paths", case_id, start_account="SYN-A", end_account="SYN-B", **window)
+    assert found["summary"]["amount_totals"] == drawn["summary"]["transactions"]["amount_totals"] == [{"currency": "CNY", "amount": "6.00"}]
+
+
+def test_a_relations_sum_takes_several_accounts_and_the_callers_own_choice_of_records(client, database, make_case):
+    case_id = make_case("SYN relation sums")
+    ids = insert(database, case_id, [
+        {"payee_account": "SYN-B1", "amount": Decimal("1.00")}, {"payee_account": "SYN-B2", "amount": Decimal("20000.00")},
+        {"payee_account": "SYN-B2", "amount": Decimal("5.00"), "currency": "USD"},
+        {"payer_account": "SYN-B1", "payee_account": "SYN-A", "amount": Decimal("300.00")},
+        {"payee_account": "SYN-X", "amount": Decimal("9.00")}, {"payee_account": "SYN-B1", "amount": None, "currency": "HKD"}])
+    both = ["SYN-B1", "SYN-B2"]
+    paid = canvas_totals.relation_totals(case_id, "SYN-A", both, "out")
+    assert paid == {"cnt": 4, "total": None, "undecided_groups": 0, "amount_totals": [
+        {"currency": "CNY", "amount": "20001.00"}, {"currency": "HKD", "amount": None}, {"currency": "USD", "amount": "5.00"}]}
+    # What came back is its own answer: the two directions are never added or set off.
+    assert canvas_totals.relation_totals(case_id, "SYN-A", both, "in") == {
+        "cnt": 1, "total": "300.00", "undecided_groups": 0, "amount_totals": [{"currency": "CNY", "amount": "300.00"}]}
+    large = canvas_totals.relation_totals(case_id, "SYN-A", both, "out", flow_ids=[ids[1], ids[4]])
+    assert (large["cnt"], large["total"]) == (1, "20000.00")
+    nothing = {"cnt": 0, "total": "0.00", "amount_totals": [], "undecided_groups": 0}
+    assert canvas_totals.relation_totals(case_id, "SYN-A", both, "out", flow_ids=[]) == nothing
+    assert canvas_totals.relation_totals(case_id, "SYN-A", "SYN-B1", "out", currency="EUR") == nothing
+    assert canvas_totals.all_relation_totals(case_id, flow_ids=[]) == []
+    assert canvas_totals.relation_totals(make_case("SYN other case"), "SYN-A", both, "out", flow_ids=ids) == nothing
+    with pytest.raises(ValueError, match="time_basis_incomparable"):
+        canvas_totals.all_relation_totals(case_id, start="2026-01-01T00:00:00Z")
+    with pytest.raises(ValueError, match="direction"):
+        canvas_totals.relation_totals(case_id, "SYN-A", both, "both")
+
+
+def test_a_relation_states_how_many_of_its_payments_wait_for_a_decision(client, database, make_case):
+    """Both ledgers state one transfer without proving it: two payments until decided, and the relation says so."""
+    case_id = make_case("SYN undecided relation")
+    (own, name), (peer, party) = OWN[:2]
+    register(client, case_id, ledger("a.csv", own, [("2026-01-05 10:00:00", peer, party, "借", "500.00", "CNY", "货款"),
+                                                    ("2026-01-06 10:00:00", *OTHER[0], "借", "8.00", "CNY", "货款")]))
+    register(client, case_id, ledger("b.csv", peer, [("2026-01-05 10:00:05", own, name, "贷", "500.00", "CNY", "收款")]))
+    track(database, case_id, effective(database, case_id))
+
+    def assert_states(cnt, total, groups):
+        stated = canvas_totals.relation_totals(case_id, own, peer, "out")
+        assert (stated["cnt"], stated["total"], stated["undecided_groups"]) == (cnt, total, groups)
+        assert [(row["payee"], row["undecided_groups"]) for row in canvas_totals.all_relation_totals(case_id)] == [
+            (peer, groups), (OTHER[0][0], 0)]
+
+    assert_states(2, "1000.00", 1)
+    # With one of the two records left out there is nothing on the relation to decide.
+    assert canvas_totals.relation_totals(case_id, own, peer, "out", end="2026-01-05 10:00:00")["undecided_groups"] == 0
+    [group] = client.get("/api/graph", params={"case_id": case_id}).json()["mirror_pending"]
+    pair = {"kept": group["member_ids"][0], "folded": group["member_ids"][1]}
+    name_pairs(client, case_id, [pair])
+    assert_states(1, "500.00", 0)
+    name_pairs(client, case_id, [pair], "separate")
+    assert_states(2, "1000.00", 0)
+
+
+def test_an_exported_page_writes_money_as_the_canvas_does():
+    """The page's own writer (static/money.js) and the exports' two word every amount alike, an unread one included."""
+    shown = [("1234567.80", "CNY"), ("-0.01", "USD"), ("0.00", ""), (None, "CNY"), (None, "HKD"), (None, "")]
+    script = ("require('./static/money.js');const rows=JSON.parse(process.argv[1]);"
+              "console.log(JSON.stringify(rows.map(([amount,currency])=>FundsMoney.currency(amount,currency))))")
+    page = json.loads(subprocess.run(["node", "-e", script, json.dumps(shown)], cwd=Path(__file__).resolve().parents[1],
+                                     capture_output=True, text=True, timeout=60, check=True).stdout)
+    assert page[3:] == ["CNY 金额待定", "HKD 金额待定", "未标注币种 金额待定"]
+    assert [main._html_money(amount, currency) for amount, currency in shown] == page
+    assert [main._frame_totals([SimpleNamespace(amount=amount, currency=currency)]) for amount, currency in shown] == page

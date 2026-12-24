@@ -429,7 +429,7 @@
     const transactions = result.summary?.transactions;
     const facts = transactions && transactions.cnt !== null ? `${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}` : funds && root.FundsFacts ? `${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}`
       : `${result.summary?.selected_count ?? result.flows?.length ?? 0} 笔${totals.length ? ` · ${totalLabel(totals)}` : ''}`;
-    return `${result.nodes.length} 个账户 · ${result.edges.length} 条有向关系 · ${facts} ${transactions?.pending_observation_count ? ` · ${transactions.pending_observation_count} 条来源观察的同笔关系待核对` : ''} · 无时间 ${result.summary?.missing_time_count ?? 0} 条记录${result.summary?.time_incomparable_count ? ` · ${result.summary.time_incomparable_count} 条未标时区记录未参与UTC比较` : ''}`;
+    return `${result.nodes.length} 个账户 · ${result.edges.length} 条有向关系 · ${facts} ${transactions?.pending_observation_count ? ` · ${transactions.pending_observation_count} 条来源观察的同笔关系待核对` : ''} · 无时间 ${result.summary?.missing_time_count ?? 0} 条记录${result.summary?.time_incomparable_count ? ` · ${result.summary.time_incomparable_count} 条未标时区记录未参与UTC比较` : ''}${result.summary?.other_clock_count ? ` · ${result.summary.other_clock_count} 笔时间依据不同，未参与播放` : ''}`;
   }
   function insideBounds(w) {
     const bounds = [startsInsideDay(w?.start) ? `起点 ${w.start}` : '', endsInsideDay(w?.end) ? `终点 ${w.end}` : ''].filter(Boolean);

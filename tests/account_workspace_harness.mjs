@@ -1113,7 +1113,7 @@ test('node browse displays its public account and replaces stale exact-value tok
   assert.equal(params.account,undefined);assert.equal(params.account_exact,undefined);assert.equal(params.entity,display+' edited');
 });
 
-test('browsing a counterparty known by name only lists its own account\'s records under that name', async () => {
+test('browsing a counterparty known by name only selects exactly the records its leaf stands for', async () => {
   const h=harness(),own='fte_00000000000000000001',leaf='ftn_00000000000000000000000000000001';
   h.state.lastGraph.nodes=[graphNode(own,{display_account:'SYN-OWN'}),
     graphNode(leaf,{name:'合成对手',display_account:'',account_number:'',name_leaf:{own_account:own}})];
@@ -1122,10 +1122,8 @@ test('browsing a counterparty known by name only lists its own account\'s record
   await h.element('ndBrowse').click();await flush();
   h.run(section('function searchParams(page)', '\nasync function doSearch('));
   const params=JSON.parse(h.run('JSON.stringify(Object.fromEntries(searchParams(1)))'));
-  assert.deepEqual([params.account,params.account_exact,params.name],[own,'1','合成对手']);
-  // An ordinary account opened next is not left filtered by that name.
-  await h.open(own);await h.element('ndBrowse').click();await flush();
-  assert.equal(h.element('fName').value,'');
+  assert.deepEqual([params.account,params.account_exact,params.name],[leaf,'1',undefined]);
+  assert.equal(h.element('fAccount').value,'合成对手');
 });
 
 for(const source of ['profile','graph']) test(`counterparty browse uses known ${source} display values and keeps both exact identities`,async()=>{

@@ -598,10 +598,11 @@ test('UTC preview displays selected transaction facts and replaces the initial m
   h.element('investigationEnd').value = '2026-04-05T23:59:59.999999Z';
   const checking = h.element('investigationTimePreview').click(); await flush();
   const selected = projection('9.06'); selected.timeline = [{time:'2026-04-05 16:02:03.456789+00:00'}];
-  selected.summary = {time_basis:'utc',time_incomparable_count:1,transactions:{cnt:3,total:'9.06',amount_totals:[{currency:'CNY',amount:'9.06'}]}};
+  selected.summary = {time_basis:'utc',time_incomparable_count:1,other_clock_count:2,transactions:{cnt:3,total:'9.06',amount_totals:[{currency:'CNY',amount:'9.06'}]}};
   h.respond(1, selected); await checking;
   assert.match(h.element('investigationStatus').textContent, /3 笔.*CNY 9.06/);
   assert.match(h.element('investigationStatus').textContent, /1 条未标时区记录未参与UTC比较/);
+  assert.match(h.element('investigationStatus').textContent, /2 笔时间依据不同，未参与播放/);
   assert.doesNotMatch(h.element('investigationTimeRange').textContent, /不能共同播放/);
   assert.match(h.element('investigationTimeRange').textContent, /16:02:03.456789\+00:00/);
 });
