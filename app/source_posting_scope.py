@@ -46,8 +46,16 @@ _PARTIES_HEADING = re.compile(r"摘要|备注|附言|附注|附记|用途|事由
 # A column in which the source itself reports whether a transaction went through.
 _OUTCOME_HEADING = re.compile(
     r"状态|结果|效力|有效|是否|成败|成功|失败|标志|标识|标记|拒|退回|退汇|退票|错误|异常|响应|应答|返回|反馈|回执|"
-    r"(?:交易|处理|受理|执行|入账|记账|扣款|支付|到账)(?:情况|意见)|(?:处理|受理|执行|入账|记账|到账)(?:说明|描述)|"
+    r"与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|到账)(?:情况|意见)|"
+    r"(?:处理|受理|执行|入账|记账|到账|扣款|退款|银行|系统)(?:说明|描述)|"
     r"status|result|error|response", re.I)
+# What opens a cell of a line the source itself adds to its table: a total, a
+# balance, who printed it, a footnote (合计3笔, 期末余额, 制表人, 注：).
+_SOURCE_LINE = re.compile(
+    r"(?:(?:借方|贷方|收入|支出|本页|本月|本日|当日|当页|本年|本期|全部|本表|账户)?(?:合计|总计|小计|累计|共计)(?:金额|笔数|数)?|"
+    r"(?:期初|期末|上日|上期|上月|昨日|本期|当日|日初|日终)(?:余额|结余)|承前页|过次页|"
+    r"(?:制表|复核|审核|经办|打印|制单|填表|导出)(?:人员?|员|日期|时间|机构|网点|单位)?|"
+    r"(?:特别|重要)?(?:说明|提示)|备注|附注|注释|注)(?=$|[:(\[【,.、;/ ]|[0-9])|共[0-9]+(?:笔|条|行|页|项)|以下(?:空白|无|为空)")
 # Any other description is free text (交易说明, 业务描述, 交易内容).
 _DESCRIPTION_HEADING = re.compile(r"说明|描述|内容|description|detail", re.I)
 # A whole note cell that is only a failure literal is the row's outcome, as in
@@ -190,11 +198,11 @@ def complete_event_statement(value):
 
 
 def _own_outcome(value):
-    """Whether a whole cell is one closed statement on its own row."""
+    """Whether a whole cell speaks of its own row: a closed statement, or one that opens by naming the row (本笔已撤销)."""
     text = unicodedata.normalize("NFKC", value).strip().rstrip("。.")
     events = list(_SUBJECT.finditer(text))
     return (_predicate(text) is not None if not events else
-            len(events) == 1 and events[0]["scope"] in _CURRENT and _assertion(text, events[0]) is not None)
+            events[0].start() == 0 and all(event["scope"] in _CURRENT for event in events))
 
 
 def _claims(value, row, *, statement_field=True, mention=True, failure_word=True, identifiers=True):
@@ -337,9 +345,16 @@ class PostingEvidence:
                     others.add(i)
         return frozenset(outcomes), frozenset(others)
 
-    def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(), transaction=None):
-        """``transaction``: whether the row is a transaction of its section (True), a line of the source's
-        own such as a total (False), or neither for certain (None): a footnote, or a cell wrapped onto its own line."""
+    @staticmethod
+    def _source_line(row, others):
+        """Whether a cell outside the parties' and the outcome columns opens like the source's own line."""
+        return any(isinstance(raw := table._raw(cell), str) and (i == 0 or i in others) and _SOURCE_LINE.match(
+            unicodedata.normalize("NFKC", raw).strip()) for i, cell in enumerate(row))
+
+    def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
+                booked=False, transaction=None):
+        """``booked``: the row was accepted as a transaction. ``transaction``, for the others: whether its cells
+        show a transaction (True), the parser read it as the source's own total or footer (False), or neither (None)."""
         key = (path, header_row)
         fields = self.sections.get(key)
         if fields is None:
@@ -354,13 +369,14 @@ class PostingEvidence:
         choice = posting_proposal.selected_choice(self.selection, number) if self.selection else ""
         if aligned and not is_header and any(table._enum(row[c]) in _STRONG_STATUS for c in statuses):
             self.success.add((path,number))
-        below = not self.notes and header_row is not None and not is_header
-        posting = below and transaction is True
-        # A footnote starts in the first column or stands outside the note
-        # columns. A summary wrapped onto a line of its own does neither.
-        wrapped = below and transaction is None and not (row and table._text(row[0]))
+        # Below the header, a line of the source's own is read whole. In any
+        # other row the parties' columns are not read, also where the row
+        # cannot be booked or only continues a note wrapped from the row above.
+        entry = (not self.notes and header_row is not None and not is_header
+                 and (booked or transaction is not False and not self._source_line(row, others)))
+        shown = entry and (booked or transaction is True)
         for i,cell in enumerate(row):
-            if posting and i not in outcomes and i not in others or wrapped and i in notes:
+            if entry and i not in outcomes and i not in others:
                 continue
             if i + 1 in bound_columns:
                 # A complete scale or endpoint declaration already has an
@@ -370,7 +386,7 @@ class PostingEvidence:
             if not isinstance(raw,str) or not raw.strip():
                 continue
             nominated = i in notes or i in statuses
-            if posting and i in others and not _own_outcome(raw):
+            if shown and i in others and not _own_outcome(raw):
                 # An unrecognised column counts only where its whole cell says
                 # that this transaction was not posted (未入账).
                 continue
@@ -392,7 +408,8 @@ class PostingEvidence:
             for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None,
                                              mention=False,failure_word=i not in notes or i in statuses,
                                              identifiers=self.notes):
-                if posting and names[i] != _EFFECT_STATEMENT and (scope, target) != ("row", number):
+                if (entry and (shown or i in outcomes) and names[i] != _EFFECT_STATEMENT
+                        and (scope, target) != ("row", number)):
                     # An outcome cell reports its own transaction: R14 there is
                     # a response code, no row number.
                     if kind == "positive":

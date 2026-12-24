@@ -2786,21 +2786,20 @@ def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
 _TOTAL_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structure_reading.TOTAL_PENDING_REASON))
 
 
-_OWN_LINE_REASONS = _TOTAL_REASONS | {table_structure_reading.FOOTER_REASON, table_structure_reading.SUMMARY_ROW_REASON}
+_SOURCE_LINE_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structure_reading.FOOTER_REASON,
+                                  table_structure_reading.SUMMARY_ROW_REASON))
 _HAN = re.compile(r"[一-鿿]")
 
 
-def _transaction_row(row, candidates, disposition, reason):
-    """Whether a row below a header is a transaction, booked or not: True, False (the source's own total or
+def _transaction_row(row, candidates, reason):
+    """Whether a row not booked is a transaction all the same: True, False (read as the source's own total or
     footer), or None where it does not show.
 
-    A transaction not booked lacks one of its cells or writes it unreadably, so
-    two of the others show it: its time, an account, its direction, a sum or
+    Such a transaction lacks one of its cells or writes it unreadably, so two
+    of the others show it: its time, an account, its direction, a sum or
     balance. 制表人 under the account or 共6笔 under the amount is none of these.
     """
-    if disposition == "accepted":
-        return True
-    if reason in _OWN_LINE_REASONS:
+    if reason in _SOURCE_LINE_REASONS:
         return False
 
     def cells(*fields):
@@ -12193,7 +12192,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                and len(row) == len(headers) else ())
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
-                                        transaction=_transaction_row(row, candidates, disposition, reason))
+                                        booked=(booked := disposition == "accepted"),
+                                        transaction=True if booked else _transaction_row(row, candidates, reason))
             plan["records"].append(record)
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in row or () if _cell_present(cell))]

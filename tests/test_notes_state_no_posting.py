@@ -58,7 +58,7 @@ def content(table):
 
 
 def read(raw, suffix=".csv"):
-    return table_import.parse(raw, suffix=suffix, _ordinary_source_posting=True, _amount_sign=True)
+    return table_import.parse(raw, suffix=suffix, _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
 
 
 def booked(plan):
@@ -106,7 +106,7 @@ def test_a_number_above_the_header_is_no_row_and_withholds_nothing(cover):
 @pytest.mark.parametrize("unread", [
     {4: ""}, {4: "--"}, {4: "79.50元人民币"}, {4: "人民币79.50元"}, {4: "", 5: ""},   # no amount that can be read
     {0: ""}, {0: "无"}, {0: "2026年7月1日星期三"},                                  # no time that can be read
-    {1: ""}, {3: "另"},                                                            # no account, no direction
+    {3: "另"},                                                                     # no direction
 ])
 def test_the_note_of_a_row_that_cannot_be_booked_changes_no_other_row(unread):
     """The third row waits for its own cell, whatever its note says; the other five are booked."""
@@ -125,6 +125,38 @@ def test_the_note_of_a_row_that_cannot_be_booked_changes_no_other_row(unread):
     assert seen[2:] == seen[:2] * len(NOTES)
 
 
+# Other layouts, by hand: 500.00 in, 120.50 out and 79.50 out are booked beside
+# one row that lacks its own amount or time.
+LAYOUTS = {
+    "split": ("账号:6200990000000001,户名:合成甲\n交易日期,收入,支出,对方户名,摘要\n",
+              ["2026-07-01 10:00:00,500.00,,合成乙,货款", "2026-07-01 11:00:00,,120.50,合成乙,货款",
+               "2026-07-01 13:00:00,,79.50,合成乙,货款"],
+              ["2026-07-01 12:00:00,,,合成乙,{}", "无,,33.00,合成乙,{}", "2026-07-01 12:00:00,,,,{}"]),
+    "split with balance": ("账号:6200990000000001,户名:合成甲\n交易日期,收入,支出,余额,对方户名,摘要\n",
+                           ["2026-07-01 10:00:00,500.00,,1500.00,合成乙,货款", "2026-07-01 11:00:00,,120.50,1379.50,合成乙,货款",
+                            "2026-07-01 13:00:00,,79.50,1300.00,合成乙,货款"],
+                           ["2026-07-01 12:00:00,,,,合成乙,{}", "2026-07-01 12:00:00,,,1379.50,,{}"]),
+    "flag": ("账号:6200990000000001,户名:合成甲\n交易日期,借贷标志,交易金额,对方户名,摘要\n",
+             ["2026-07-01 10:00:00,贷,500.00,合成乙,货款", "2026-07-01 11:00:00,借,120.50,合成乙,货款",
+              "2026-07-01 13:00:00,借,79.50,合成乙,货款"],
+             ["2026-07-01 12:00:00,,,合成乙,{}", "无,,33.00,合成乙,{}"]),
+    "payer and payee": ("付款账号,付款户名,收款账号,收款户名,交易金额,交易时间,摘要\n",
+                        [f"6200990000000001,合成甲,6200990000000002,合成乙,{amount},2026-07-01 1{hour}:00:00,货款"
+                         for hour, amount in enumerate(("500.00", "120.50", "79.50"))],
+                        ["6200990000000001,合成甲,6200990000000002,合成乙,33.00元,无,{}"]),
+}
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_the_note_of_such_a_row_changes_no_other_row_in_any_layout(layout):
+    top, entries, waiting = LAYOUTS[layout]
+    for row in waiting:
+        seen = [outcomes(plan) for note in ["货款", *NOTES]
+                for plan in [read((top + "\n".join([*entries[:2], row.format(note), entries[2]]) + "\n").encode())]
+                if [str(line["amount"]) for line in plan["rows"]] == ["500.00", "120.50", "79.50"]]
+        assert len(seen) == 1 + len(NOTES) and all(item == seen[0] for item in seen), row
+
+
 @pytest.mark.parametrize("line,left", [
     ("注：第3行已拒付", {2, 4, 5, 6, 7}),       # the file's row 3, the second transaction
     ("注：本表各笔均未入账", set()),
@@ -135,6 +167,15 @@ def test_the_note_of_a_row_that_cannot_be_booked_changes_no_other_row(unread):
     ("合计,,,,1941.25,9141.25,,本表所列均为申请", set()),
     ("合计6笔,,,,1941.25,9141.25,,本表所列均为申请", set()),
     ("共6笔,,,,1941.25,9141.25,,本表所列均为申请", set()),
+    ("2026-07-02,合计6笔,,,1941.25,9141.25,,本表各行均未入账", set()),
+    ("2026-07-02,共6笔,,,1941.25,,,本表各行均未入账", set()),
+    ("2026-07-02,制表人,,,620.50,,,本表各行均未入账", set()),
+    (f"借方合计,{OWN},,出,1400.00,,CNY,本表各行均未入账", set()),
+    (f"期末余额,{OWN},,,,9141.25,CNY,本表各行均未入账", set()),
+    (f"打印日期2026-07-02,{OWN},,,6,,,本表各行均未入账", set()),
+    (",共6笔,,,1941.25,,,本表各行均未入账", set()),
+    (",制表人,,,共6笔,,,本表各行均未入账", set()),
+    ("注,,,,,,,第3行已拒付", {2, 4, 5, 6, 7}),
 ])
 def test_a_line_outside_the_transactions_still_says_what_was_not_posted(line, left):
     """The counterexample kept: the source's own statement beside its table."""
@@ -157,7 +198,9 @@ def test_a_column_of_the_bank_that_reports_the_outcome_holds_its_row(value):
 
 def test_an_unrecognised_column_holds_its_row_only_where_the_whole_cell_says_so():
     """A bank's column under a heading this reader has never seen: closed words on this row count, prose does not."""
-    for value, rows_held in (("未入账", {4}), ("本笔未入账", {4}), ("银行已拒付", {4}), ("本表各行均未入账", set()),
+    for value, rows_held in (("未入账", {4}), ("本笔未入账", {4}), ("银行已拒付", {4}), ("本笔已撤销", {4}),
+                             ("本笔已作废", {4}), ("本笔为申请金额", {4}), ("本笔失败", {4}),
+                             ("本笔交易因余额不足未入账", {4}), ("本表各行均未入账", set()),
                              ("上一笔已拒付", set()), ("第3行未入账", set()), ("ABC20261224R20300107 未入账 货款", set())):
         assert held("核算栏", ["", "", value, "", "", ""]) == rows_held, value
 
