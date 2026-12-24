@@ -48,6 +48,7 @@ from .api.models import FundsProjection
 from .main_account_routes import CaseIdIn, router as main_account_router
 from .money import money_decimal, money_string, money_display
 from .import_coverage import import_coverage
+from .workbook_export import TableWorkbook
 
 _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
     (select 1 from analysis_state a where a.case_id=c.id)"""
@@ -822,7 +823,7 @@ def _decorate_name_leaves(nodes, source, params):
 # Subtotal lines on an own node, in display order (F37).
 _TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
                     ("interest", "in"): "利息", ("interest", "out"): "利息支出",
-                    ("other", "out"): "其他支出", ("other", "in"): "其他收入"}
+                    ("other", "out"): "无对手方支出", ("other", "in"): "无对手方收入"}
 
 
 def _terminal_records(source):
@@ -3079,15 +3080,15 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     df["交易金额"] = df["交易金额"].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
     df["流水ID"] = df["流水ID"].map(str)
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        df.to_excel(w, index=False, sheet_name="追踪流水")
+    with TableWorkbook(buf) as w:
+        df.pipe(w.add, "追踪流水")
         if snapshot and "funds" in snapshot:
             pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
                            "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
                            "修订": snapshot["analysis_revision"]}
                           for item in snapshot["transactions"]],
                          columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
-                         ).to_excel(w, index=False, sheet_name="资金统计")
+                         ).pipe(w.add, "资金统计")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
@@ -3106,13 +3107,13 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 original[key] = original[key].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
             original["id"] = original["id"].map(str)
             original["trade_time"] = original["trade_time"].map(timestamp_text)
-            original[list(original_cols)].rename(columns=original_cols).to_excel(w, index=False, sheet_name="原始账簿观察")
+            original[list(original_cols)].rename(columns=original_cols).pipe(w.add, "原始账簿观察")
         # 待调取账号：当前画布出现、但尚未导入其本人流水的对手账户。
         pending = pending.copy()
         for column in ("首次交易", "末次交易"):
             if column in pending:
                 pending[column] = pending[column].map(timestamp_text)
-        pending.to_excel(w, index=False, sheet_name="待调取账号")
+        pending.pipe(w.add, "待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
         cards = []
         for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
@@ -3123,7 +3124,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
                           "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
         if cards:
-            pd.DataFrame(cards).to_excel(w, index=False, sheet_name="账户卡号")
+            pd.DataFrame(cards).pipe(w.add, "账户卡号")
         if snapshot:
             events = snapshot.get("case_event_summary")
             pd.DataFrame([
@@ -3132,7 +3133,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("事件统计范围", "当前画布选择中的有效交易进入资金统计；来源记账另列，原始账簿观察完整保留各自金额和余额。"),
                 ("统一资金投影", json.dumps(snapshot.get("funds"), ensure_ascii=False)),
                 ("事件证据", json.dumps(events, ensure_ascii=False) if events else "无可确认事件作用域"),
-            ], columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="分析修订")
+            ], columns=["项目", "说明"]).pipe(w.add, "分析修订")
         if coverage is not None:
             pd.DataFrame([
                 ("流水口径", "当前画布的有效追踪流水；已匹配的冲正／撤销双方退出统计，普通退款仍保留，不代表结算净额或完整清算结果。"),
@@ -3147,14 +3148,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
               + ([("同侧待认定", same_side_note)] if same_side_note else [])
               + ([("解析修订", current_resolution["revision"]),
-                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
-        # openpyxl otherwise interprets user strings beginning '=' as formulas
-        # (and strings such as '#N/A' as errors). Preserve their literal value.
-        for sheet in w.sheets.values():
-            for row in sheet:
-                for cell in row:
-                    if isinstance(cell.value, str):
-                        cell.data_type = "s"
+                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
     fname = f"追踪流水_案件{case_id}.xlsx"
     return Response(
         buf.getvalue(),

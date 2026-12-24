@@ -349,6 +349,7 @@ function Remove-ReviewTraces([string]$Sid) {
 function Assert-InstalledResources {
     foreach ($Relative in @('FundsTrace.exe', 'resources/app.asar', 'resources/backend/funds-trace-backend.exe',
         'resources/backend/build-manifest.json', 'resources/licenses/Analytix-Apache-2.0.txt',
+        'resources/licenses/agent-workbench-NOTICES.txt', 'resources/licenses/agent-workbench-bundled-NOTICES.txt',
         'resources/harness-runtime.tar', 'resources/review-runtime.tar', 'resources/runtime-archives.json')) {
         if ((Get-Sha256 (Join-Path $InstallRoot $Relative)) -cne (Get-Sha256 (Join-Path $CandidateRoot $Relative))) {
             throw 'Installed candidate content differs from win-unpacked.'
