@@ -2,6 +2,7 @@
 import copy
 import gc
 import io
+import time
 import weakref
 import zipfile
 import zlib
@@ -167,6 +168,10 @@ def test_corrupted_notes_abort_public_commit_and_close_staged_plan(client, datab
     monkeypatch.setattr(imports, "_write_feedback_journal", corrupt)
     job = complete(client, cid, view)
     assert job["stage"] == "error" and job["done"] == 0
+    # The job shows its error a moment before its thread lets go of the plan.
+    until = time.monotonic() + 10
+    while time.monotonic() < until and not owners[0]._closed:
+        time.sleep(.01)
     assert len(owners) == 1 and owners[0]._closed
     for name in ("flows", "batches", "import_sources", "flow_sources", "import_members",
                  "import_records", "evidence_sources", "resolution_entities", "resolved_endpoints"):

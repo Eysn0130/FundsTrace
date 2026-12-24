@@ -57,6 +57,8 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
 
 @asynccontextmanager
 async def application_lifespan(application):
+    from .services import tracing
+    ending = tracing.begin()  # before the interrupted imports below, which may ask for a refresh
     try:
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
@@ -88,7 +90,6 @@ async def application_lifespan(application):
     # in the background; the first screen does not wait, and opening a case does
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
     import threading
-    from .services import tracing
 
     from . import account_identity
 
@@ -99,14 +100,17 @@ async def application_lifespan(application):
         except Exception as error:
             diagnostics.record("ledger_identity_failed", error=error)
         try:
-            tracing.refresh_all()
+            tracing.refresh_all(ending)
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
+    # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
+    tracing.stop(3)
     case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.
-    account_identity.stop(10)
+    account_identity.stop(8)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -758,7 +762,7 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     from . import analysis_snapshot
     from .services import book_scope
     stream = False
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
         if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
@@ -772,6 +776,9 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
                       and not result.get("_frame", {}).get("base"))
         else:
             result = _graph(case_id, canvas_id)
+    if books is None and decisions.runtime_present(app.state):
+        from .services.decisions import queue
+        queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),
@@ -786,7 +793,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
     # Reopening a saved time window is part of the workbench's first screen.
     # The binding, observed rows and resulting totals must share its snapshot.
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_investigation.time_projection(
@@ -797,7 +804,7 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
 def canvas_investigation_playback(body: canvas_investigation.TimeInvestigationIn):
     """Read a window once for its playback: its points in time, and what it states as a whole."""
     from . import analysis_snapshot, canvas_playback
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_playback.start(body, partial(_graph, figures_only=True))
@@ -838,7 +845,7 @@ def _funds_directional(incoming, outgoing):
 def graph_view(body: canvas_investigation.TimeInvestigationIn) -> dict:
     """Read the active business view; viewport culling is never a scope input."""
     from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(body.case_id):
+    with analysis_snapshot.case_read_snapshot(body.case_id, book=True):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return _graph(body.case_id, body.canvas_id, body)
@@ -934,11 +941,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
     they show none of, and the pending marks, which stay the whole canvas's."""
-    from . import canvas_totals, funds_projection, event_resolution, analysis_snapshot
+    from . import canvas_totals, case_book, funds_projection, event_resolution, analysis_snapshot
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
-    canvas_source, canvas_params = canvas_totals.records(case_id, canvas_id)
+    canvas_source, canvas_params = case_book.selected(*canvas_totals.records(case_id, canvas_id))
     source, params = f"select f.* from ({canvas_source}) f where true", list(canvas_params)
     windowed_sql, windowed_params = "", []
     if view is not None:
@@ -1132,8 +1139,14 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # Why records written to a masked, scientific-notation or differently spelled number are read on a node (F15/F12).
     from . import account_keys
     readings = account_keys.node_readings(case_id, sorted({node["account"] for node in nodes}))
+    # Which numbers two exports prove one ledger, and what may still be counted twice (account_identity).
+    from . import account_identity
+    ledgers = account_identity.node_marks(case_id, {node["account"] for node in nodes})
     for node in nodes:
-        node["identity_basis"] = readings.get(node["account"], [])
+        marks = ledgers.get(node["account"], {})
+        node["identity_basis"] = (readings.get(node["account"], []) + marks.get("basis", []))[:20]
+        node["possible_repeats"] = {"accounts": marks.get("accounts", [])[:20], "legs": marks.get("legs", 0)}
+    ledgers_unread = account_identity.unread(case_id)
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
     from . import source_ledger
@@ -1143,7 +1156,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             "case_event_summary": event_resolution.summary(case_id),
             "resolution_revision": (current_resolution or {}).get("revision"), "resolution": current_resolution,
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
-            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
+            "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus,
+            # Why exports of one ledger are not joined in this case ("memory", "failed"), else None.
+            "ledgers_unread": ledgers_unread}
     observations = set(tracked) if delta else {int(flow_id) for edge in edges for flow_id in edge["ids"]}
     ledger, note = _journal_figures(case_id, observations, edges, result["funds"], sources[(3, None, None)], whole=delta is None)
     if ledger:
@@ -1174,6 +1189,29 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
                                            for row in undrawn]}
     return result
 
+
+
+@app.get("/api/graph/possible-repeats")
+def graph_possible_repeats(case_id: int, account: str, other: Optional[str] = None,
+                           offset: Annotated[int, Query(ge=0)] = 0,
+                           limit: Annotated[int, Query(ge=1, le=500)] = 200) -> dict:
+    """The records behind a node's possible repeats (``possible_repeats``), read only."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"analysis_revision": analysis_snapshot.revision(case_id),
+                **account_identity.repeats(case_id, account, other, offset=offset, limit=limit)}
+
+
+@app.get("/api/graph/ledgers-unread")
+def graph_ledgers_unread(case_id: int) -> dict:
+    """The case's ``ledgers_unread`` and analysis revision alone, for a canvas to poll while its
+    ledgers are being checked: it fetches the graph again once either changes."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"ledgers_unread": account_identity.unread(case_id),
+                "analysis_revision": analysis_snapshot.revision(case_id)}
 
 
 class FocusIn(BaseModel):
@@ -1611,6 +1649,7 @@ def track_bulk(body: BulkTrackIn):
                 # undecided step (F31), the ledger cannot say (ordering.reasons)
                 # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "range" if decision is not None and tracing.range_settled(decision) else
                                         "pending" if decision is not None and decision["status"] == "pending" else
                                         "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
@@ -1686,6 +1725,8 @@ def track_review(body: TrackReviewIn):
         for item in body.trace_reviews:
             if check := trace_route.schedule(app, body.case_id, body.canvas_id, item.anchor_id, expected=item.ticket):
                 checks.append(check)
+        from .services.decisions import queue
+        queue.traced(app, body.case_id)
     return {"ok": True, "checks": checks}
 
 
@@ -1878,6 +1919,9 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
         raise HTTPException(422, "该侧账号缺失，无法定位账户流水；原交易仍保留在明细中")
     from . import ledger_navigation
     own = ledger_navigation.own_anchor(case_id, acct, f)
+    if own is None and for_review:
+        # The step is read from the own ledger's record of this payment; so are the records shown around it.
+        own = ledger_navigation.own_anchor(case_id, acct, ledger_navigation.own_record(case_id, acct, f)[0])
     window = ledger_navigation.context_window(case_id, acct, (own or f) if for_review else f, x, own_entry=own)
     rows = window["rows"]
     source_ledger.decorate(case_id, rows)
@@ -3212,14 +3256,26 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 pending[column] = pending[column].map(timestamp_text)
         pending.pipe(w.add, "待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
+        # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。
+        from . import account_identity
+        joined = {}
+        if account_identity.unread(case_id) is None:
+            for row in db.q_raw("""select i.ledger,i.member,
+                    (select min(f.raw_self_account) from ledger_key_flows f where f.case_id=i.case_id
+                       and f.self_account=i.member and coalesce(f.raw_self_account,'')<>'') written
+                    from standing_ledger_identities i where i.case_id=? and i.member<>i.ledger""", [case_id]):
+                joined.setdefault(row["ledger"], set()).add(row["written"] or row["member"])
         cards = []
         for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
             listed = [str(card) for card in item.get("cards") or [] if card]
-            if not listed:
+            others = joined.get(item.get("account"), set())
+            if not listed and not others:
                 continue
             shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
             cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
-                          "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
+                          "显示卡号": shown if listed else "",
+                          "其余卡号": "\n".join(sorted({card for card in listed if card != shown})),
+                          "认定合并的其他号码": "\n".join(sorted(others))})
         if cards:
             pd.DataFrame(cards).pipe(w.add, "账户卡号")
         if snapshot:

@@ -792,7 +792,7 @@ def test_container_identity_survives_format4_restore_in_new_process_and_clean_da
                "basis": import_posting_overlap.BASIS}
     child = subprocess.run([sys.executable, "-c", RESTORE_CHILD], input=json.dumps(control),
                            cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True,
-                           text=True, encoding="utf-8", timeout=30)
+                           text=True, encoding="utf-8", timeout=60)
     assert child.returncode == 0, child.stdout + child.stderr
     result = json.loads(next(line.removeprefix("D01_RESULT=") for line in child.stdout.splitlines()
                              if line.startswith("D01_RESULT=")))

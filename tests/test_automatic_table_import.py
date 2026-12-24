@@ -8,6 +8,7 @@ import zipfile
 from openpyxl import Workbook
 import pytest
 
+from earlier_program import earlier_program
 from app import importer, table_archive, table_import
 from app.services import imports
 from test_feedback_import_api import complete
@@ -814,7 +815,8 @@ def test_new_envelope_rejects_unsafe_structure_before_writes(client, database, m
 
 
 @pytest.mark.parametrize("declared_event", [False, True])
-def test_repreview_can_separate_voucher_reference_and_commit_keeps_it(client, database, make_case, declared_event):
+def test_repreview_can_separate_voucher_reference_and_commit_keeps_it(client, database, make_case, monkeypatch, declared_event):
+    earlier_program(monkeypatch)  # The current one counts the row without a choice (below).
     cid = make_case("Synthetic voucher reference choice")
     content = ("交易账号,交易时间,交易金额,交易余额,收付标志,交易对手账卡号,对手户名,摘要说明,"
                "交易流水号,凭证号,交易币种,交易是否成功\n"
@@ -847,8 +849,20 @@ def test_repreview_can_separate_voucher_reference_and_commit_keeps_it(client, da
     assert client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"][0]["trade_no"] == "SYN-T"
 
 
+def test_a_voucher_beside_another_number_needs_no_choice(client, make_case):
+    cid = make_case("Synthetic two numbers")
+    content = ("交易时间,付款方账号,收款方账号,交易金额,交易流水号,凭证号\n"
+               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T,SYN-V\n").encode()
+    view = preview(client, cid, content)
+    assert view["stats"]["accepted"] == 1
+    assert complete(client, cid, view)["result"]["ok"] == 1
+    [row] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (row["trade_no"], row["amount"]) == ("SYN-T", "12.34")
+
+
 @pytest.mark.parametrize("custom_mapping", [False, True])
-def test_reference_choice_survives_ready_reopen_and_explicit_null_revokes_it(client, database, make_case, custom_mapping):
+def test_reference_choice_survives_ready_reopen_and_explicit_null_revokes_it(client, database, make_case, monkeypatch, custom_mapping):
+    earlier_program(monkeypatch)
     cid = make_case("Synthetic reopened voucher choice")
     content = ("交易时间,付款方账号,收款方账号,交易金额,交易流水号,凭证号,自定义金额\n"
                "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T,SYN-V,12.34\n").encode()
@@ -907,12 +921,13 @@ def test_old_ready39_and_new_source_keep_separate_versions_and_receipts(client, 
     cid = make_case("Synthetic pinned 39 source")
     content = payload([source_row()])
     with monkeypatch.context() as historical:
+        earlier_program(historical)
         historical.setattr(imports, "TABLE_PROFILE", table_import.SOURCE_OBSERVATION_PROFILE)
         old = preview(client, cid, content)
-    old_base = f"/api/v1/cases/{cid}/imports/{old['import_id']}"
-    old = client.post(old_base + "/preview", json={"mode": old["mode"], "mapping": old["mapping"]}).json()
-    assert old["table_summary"]["profile"] == "funds-trace-table-v66" and old["stats"]["accepted"] == 0
-    receipt = complete(client, cid, old)
+        old_base = f"/api/v1/cases/{cid}/imports/{old['import_id']}"
+        old = client.post(old_base + "/preview", json={"mode": old["mode"], "mapping": old["mapping"]}).json()
+        assert old["table_summary"]["profile"] == "funds-trace-table-v66" and old["stats"]["accepted"] == 0
+        receipt = complete(client, cid, old)
     assert receipt["stage"] == "done" and receipt["result"]["table_summary"]["unresolved"] == 1
     current = preview(client, cid, content)
     assert current["table_summary"]["profile"] == "funds-trace-table-v69" and current["stats"]["accepted"] == 1
@@ -1388,7 +1403,8 @@ def test_trial_coded_bank_csv_keeps_signs_exact_and_leaves_reversal_unpaired(cli
     assert (old["table_summary"]["profile"], old["table_summary"]["accepted"]) == (table_import.TYPED_ENDPOINT_PROFILE, 0)
     # D4 reads every row's direction (the signs, then the plus signs of the
     # signed column); the ordinary reader still cannot read the coded currency.
-    assert old["table_summary"]["reason_counts"] == {"invalid_currency": 5}
+    # C:借 names both ways: that is said first, the currency beside it (2026-12-24).
+    assert old["table_summary"]["reason_counts"] == {"invalid_currency": 4, "invalid_direction": 1}
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     view = preview(client, case, payload)
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (2, 3)

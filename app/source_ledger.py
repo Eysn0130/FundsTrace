@@ -156,7 +156,7 @@ def validate(encoded):
                 or type(proof["column_index"]) is not int or not 1 <= proof["column_index"] <= table_import.MAX_COLUMNS):
             raise ValueError("来源存款字面与记账方向不一致")
     elif (not unoriented and table_import._enum(value["source_direction"]) not in directions
-            and table_amount_sign.flag_word(table_import._enum(value["source_direction"])) != value["direction"]):
+            and table_amount_sign.flag_word(table_import._enum(value["source_direction"]), beside=True) != value["direction"]):
         # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too.
         raise ValueError("来源标注方向不一致")
     if value["source_currency"] and value["source_currency"] not in table_import._ISO_CURRENCIES:
@@ -1303,7 +1303,8 @@ def direction_question_export_note(count, counts=None):
 
 _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
                    "payer": "付款方格", "payee": "收款方格",
-                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格"}
+                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格",
+                   "currency": "币种格"}
 
 
 def direction_question_note(case_id, flow_id):
@@ -1325,7 +1326,7 @@ def direction_question_note(case_id, flow_id):
     question = json.loads(details[QUESTION])
     cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
-    subject = "是否动账" if question.get("field") == "status" else "收付方向"
+    subject = {"status": "是否动账", "currency": "币种"}.get(question.get("field"), "收付方向")
     return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
 
 

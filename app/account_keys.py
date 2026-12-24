@@ -108,8 +108,13 @@ def _spellings(case_id):
 
 def _clusters(spellings):
     """The spellings of one key that join: ``[[spelling]]``, each list one account."""
+    from .account_identity import _holder_conflict
+
     def fits(raw, cluster):
-        return all(not names[raw] or not names[other] or names[raw] & names[other] for other in cluster)
+        # A common name cannot cancel a contradictory holder on either
+        # spelling. Keep the existing overlap requirement for named pairs.
+        return all((not names[raw] or not names[other] or names[raw] & names[other])
+                   and not _holder_conflict(names[raw] | names[other]) for other in cluster)
 
     names = spellings
     split = defaultdict(list)
