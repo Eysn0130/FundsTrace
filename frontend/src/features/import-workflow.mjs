@@ -371,6 +371,8 @@ export function createImportWorkflow(options) {
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
     if (item.entry && item.binding && !item.binding.done) {
+      // Locked from here: the wait for the list may be long, and the mapping must not change under it.
+      update(item, { phase: 'committing', error: '', job: null });
       if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: item.heldUnsent ? '' : UNLISTED_MESSAGE }); return; }
       if (!current(item, token)) return;
     }
@@ -419,7 +421,7 @@ export function createImportWorkflow(options) {
       if (settledToken !== undefined && current(item, settledToken)) {
         await poll(item, settledToken, queryingOnly, lifetime.signal);
       }
-      if (submitting && alive() && item.phase !== 'done') stop(unconfirmed);
+      if (submitting && alive() && item.phase !== 'done' && !item.heldUnsent) stop(unconfirmed);
     } finally {
       lifetime.signal.removeEventListener('abort', cancelRead);
       receiptChecks.delete(item);

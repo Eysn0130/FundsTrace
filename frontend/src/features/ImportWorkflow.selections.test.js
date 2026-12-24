@@ -276,6 +276,7 @@ test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the cas
     const done = flow.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
     await refused;
     await new Promise(resolve => setTimeout(resolve, 0)); // a click comes after the refusal has been taken in
+    if (step === 'commit') expect(lines(flow)[1]).toEqual(['b.csv', 'committing']);
     flow.stop();
     closed = false;
     const sent = calls.length;
@@ -285,6 +286,8 @@ test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the cas
     expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1']);
     expect(lines(flow).map(line => line[1])).not.toContain('unknown');
     expect(lines(flow)[0]).toEqual(['a.csv', 'done']);
+    // The user's stop is the only stop: nothing is reported as an unconfirmed task.
+    expect(flow.snapshot().items.map(item => item.error).filter(error => /未确认/.test(error ?? ''))).toEqual([]);
     // What was never sent is not left as a task under way.
     expect([...tasks]).toEqual([['import:a.csv-1', 'success']]);
   } finally { flow.dispose(); }
