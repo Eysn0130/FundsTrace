@@ -1,7 +1,8 @@
 """Create a native, console PyInstaller backend from an explicit source/resource boundary.
 
-Run with the Python 3.11 environment synced to requirements-desktop.lock. This does
-not cross-compile, install dependencies, sign, publish, or use application data.
+Run with the Python 3.11 environment synced to requirements-desktop.lock, and rustup
+for the Rust module (scripts/build_native.py). This does not cross-compile, install
+dependencies, sign, publish, or use application data.
 """
 from __future__ import annotations
 
@@ -44,11 +45,11 @@ STATIC_NAMES = (
     "workspace-drafts.js", "workspace-session.js", "account-workspace.js", "app-navigation.js",
     "feedback-core.mjs", "feedback-ui.mjs", "feedback-viewport.mjs", "feedback-workspace.js", "feedback-dialogs.js", "feedback.css",
     "index.html", "analysis.html", "license.html", "license.js", "app.js",
-    "analysis.js", "analysis.css", "principal-analysis.js", "case-workspace.js", "table-scroll.js", "style.css", "money.js", "graph-view.js", "graph-layout.js", "graph-layout-worker.js", "graph-layout-quality.js", "graph-routing.js", "graph-route-quality.js",
+    "analysis.js", "analysis.css", "principal-analysis.js", "case-workspace.js", "table-scroll.js", "style.css", "money.js", "graph-view.js", "graph-layout.js", "graph-layout-worker.js", "graph-layout-quality.js", "graph-layout-motion.js", "graph-routing.js", "graph-route-quality.js",
     "graph-labels.js", "graph-gpu.js", "graph-viewport.js", "graph-scene.js", "graph-metrics-worker.js", "graph-minimap.js", "minimap-navigation.js", "graph-selection.js", "logo.png", "favicon.ico", "favicon-32.png",
     "vendor/g6.min.js", "vendor/G6-PATCH.md", "vendor/G6-LICENSE",
     "workspace-shell.js", "canvas-history.js", "canvas-editor.js", "canvas-investigation.js", "desktop-updates.js", "desktop-updates.css",
-    "desktop-models.js", "desktop-models.css", "desktop-links.js",
+    "desktop-models.js", "desktop-models.css", "desktop-links.js", "early-navigation.js",
     "graph-relations.js", "graph-presentation.js", "graph-label-geometry.js", "graph-export-geometry.js", "ribbon.js", "ribbon-commands.js",
     "graph-radial-menu.js",
     "toolbar-menu.js", "relation-filter.js", "neighborhood.js", "node-finder.js", "canvas-workspace.js", "data-tools.js", "workspace-camera.js", "main-accounts.js", "main-accounts-view.js",
@@ -136,8 +137,11 @@ def main() -> None:
     # Direct script execution puts scripts/ on sys.path instead of the source root.
     sys.path.insert(0, str(ROOT))
     from app.rar_archive import decoder_resources
+    from scripts import build_native
     decoder_files = decoder_resources()
     resources.extend(decoder_files)
+    # The Rust module; PyInstaller collects it with the import in app/native.py.
+    module = build_native.build()
     for location in (BUILD, BUILD / "backend", BUILD / "work", BUILD / "spec"):
         if location.is_symlink():
             raise SystemExit("Desktop build paths must not be symlinks")
@@ -168,6 +172,8 @@ def main() -> None:
     args.append(str(entry))
     subprocess.run(args, cwd=ROOT, check=True)
     copy_decoder_resources(decoder_files, BUILD / "backend" / "funds-trace-backend")
+    if not (BUILD / "backend/funds-trace-backend/_internal/app" / module.name).is_file():
+        raise SystemExit("The packaged backend lacks the Rust module")
     manifest = {"protocol": 1, "platform": sys.platform, "arch": arch,
                 "python": platform.python_version(), "pyinstaller": "6.22.3",
                 "sourceEntrySha256": hashlib.sha256(entry.read_bytes()).hexdigest(), "codeIdentity": program,

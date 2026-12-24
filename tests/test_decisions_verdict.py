@@ -24,7 +24,7 @@ def _window(outflows=2, filler=""):
         _row(3 + n, _cells("2026-01-01 11:00:00", f"SYN-C-{n}{filler}", "100.00", None if n else ""))
         for n in range(outflows)]
     material = {"成员": "synthetic.csv", "表头行": 1, "本笔入账": rows[0], "全部候选出账": rows[1:]}
-    return _Window([], material, "0" * 64, {}, tuple(("S", n) for n in range(1, outflows + 2)))
+    return _Window([], material, "0" * 64, {}, tuple(("S", n) for n in range(1, outflows + 2)), {})
 
 
 _OPTIONS = {"R1": "仅R1", "R2": "仅R2", "ALL": "全部", "RANGE": "区间", "DEFER": "待核"}

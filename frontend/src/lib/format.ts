@@ -23,10 +23,14 @@ export function displayTime(value: string | null): string {
   return value?.replace('T', ' ') || '—';
 }
 
-/** Operational timestamps carry UTC explicitly; do not reinterpret legacy times. */
+/** Operational timestamps that carry UTC explicitly are shown in this computer's time zone, to the second.
+ *  A legacy time without a zone is left as written. */
 export function displayOperationalTime(value: string | null): string {
-  const time = value?.replace('T', ' ').slice(0, 19) || '—';
-  return value?.endsWith('Z') || value?.endsWith('+00:00') ? `${time} UTC` : time;
+  if (!value) return '—';
+  const at = /(Z|\+00:00)$/.test(value) ? new Date(value) : null;
+  if (!at || Number.isNaN(at.getTime())) return value.replace('T', ' ').slice(0, 19);
+  const two = (part: number) => String(part).padStart(2, '0');
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
 }
 
 export function formatFileSize(bytes: number | undefined): string {

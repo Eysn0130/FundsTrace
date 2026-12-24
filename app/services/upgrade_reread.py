@@ -23,6 +23,7 @@ import time
 import uuid
 
 from .. import analysis_snapshot, db, diagnostics
+from . import tracing
 from .cases import ServiceError
 
 # The interpretation generation. Every change to how a registered original is
@@ -268,6 +269,7 @@ NOTHING_TO_REVERT = "当前没有可以退回的升级重读"
 # User data that is not part of a revision: canvases keep their layout, main
 # marks and identity notes stay as the user left them, receipts are history.
 _KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "focus_nodes", "import_sessions",
+         "import_intake_entries", "import_intake_files", "import_intake_sessions",
          "main_accounts", "tracked_flows", "case_rereads"}
 _SAMPLES = 100
 _ROW_GROUP = 20000
@@ -480,7 +482,7 @@ _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
          "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
-         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges")
+         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
 
 
 def _hold(case_id, replacing):
@@ -503,6 +505,7 @@ def _hold(case_id, replacing):
     _capture("reread_before", case_id, "old_source")
     db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
          [case_id])
+    tracing.hold(case_id)
     db.x("create temp table reread_elsewhere as select 'b' side, (" + _ELSEWHERE + ") n", [case_id, case_id])
 
 
@@ -1080,6 +1083,7 @@ def _carry_over(case_id):
     _remap_canvases(case_id, lambda ids: {row["old_id"]: row["successors"] for row in db.q_raw(
         """select old_id,list(distinct new_id order by new_id) successors from reread_pairs
            where old_id in (select unnest(?::bigint[])) group by old_id having bool_or(old_id<>new_id)""", [ids])})
+    tracing.carry(case_id)
 
 
 def hold_replacement(case_id, old_id, new_id):
@@ -1455,6 +1459,8 @@ def reread_case(case_id):
         # Committed: the case's running background decision is cut and asked again.
         from .decisions import queue as decision_queue
         decision_queue.source_changed(case_id)
+        if tracing.needs_refresh(case_id):
+            tracing.refresh_later(case_id)
         return "current"
     except _Unchanged as unchanged:
         # The cells file lives in the staging folder _discard queues for deletion: read it first.
@@ -1861,6 +1867,17 @@ def _blocked(case_id, row):
             or _tracked_digest(case_id) != row.get("tracked_digest")):
         return BLOCKED
     return None
+
+
+@contextlib.contextmanager
+def redrawing(case_id):
+    """Around the canvas changes of a tracing refresh, inside its transaction: they are no edit of the user's,
+    so a revert that was open before them stays open (it restores the canvas as it was)."""
+    row = _row(case_id) or {}
+    open_before = row.get("state") == "current" and row.get("tracked_digest") == _tracked_digest(case_id)
+    yield
+    if open_before:
+        _set(case_id, tracked_digest=_tracked_digest(case_id))
 
 
 def _message(summary):

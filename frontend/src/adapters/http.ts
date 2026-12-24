@@ -91,7 +91,7 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   // stop on a failed opening, an inactive panel or a replacement binding.
   const write = <T>(signal: AbortSignal | undefined, operation: (combined: AbortSignal) => Promise<T>) =>
     run(signal, combined => {
-      if (canWrite && !canWrite()) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+      if (canWrite && !canWrite()) throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' });
       return operation(combined);
     });
   const caseId = binding.caseId;
@@ -109,6 +109,21 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     imports: (signal, importId) => run(signal, combined => transport.imports(caseId, combined, importId)),
     sources: (flowId, page = 1, signal) => run(signal, combined => transport.sources(caseId, flowId, page, combined)),
     cleanup: (dryRun, signal) => (dryRun ? run : write)(signal, combined => transport.cleanup(caseId, dryRun, combined)),
+  };
+  const { selections, recordSelection, bindSelection, removeSelection } = transport;
+  if (selections && recordSelection && bindSelection && removeSelection) client.selections = {
+    pending: signal => run(signal, combined => selections(caseId, combined)),
+    record: (body, signal) => write(signal, combined => recordSelection(caseId, body, combined)),
+    bind: (entryId, body, signal) => write(signal, combined => bindSelection(caseId, entryId, body, combined)),
+    remove: (entryId, signal) => write(signal, combined => removeSelection(caseId, entryId, combined)),
+    ...(transport.storeSelectionFile && transport.previewSelection && transport.forgetSelectionFiles ? {
+      // Giving copies up and keeping them change nothing of the case: neither waits for it to be editable.
+      forget: (entryIds: string[], stopped: boolean, unreadable = false) => unreadable ? transport.forgetSelectionFiles!(caseId, entryIds, stopped, true)
+        : transport.forgetSelectionFiles!(caseId, entryIds, stopped),
+      store: (entryId: string, ordinal: number, file: Blob, signal?: AbortSignal) => run(signal, combined => transport.storeSelectionFile!(caseId, entryId, ordinal, file, combined)),
+      preview: (entryId: string, signal?: AbortSignal, previewId?: string) => write(signal, combined => previewId
+        ? transport.previewSelection!(caseId, entryId, combined, previewId) : transport.previewSelection!(caseId, entryId, combined)),
+    } : {}),
   };
   const previewDirectory = transport.previewDirectory;
   if (previewDirectory) client.previewDirectory = (files, signal, previewId) => write(signal, combined => previewId
