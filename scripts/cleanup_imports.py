@@ -31,10 +31,7 @@ def main():
         print(json.dumps({"error": {"code": error.code, "message": error.message}}, ensure_ascii=False))
         return 1
     finally:
-        with db._lock:
-            if db._con is not None:
-                db._con.close()
-                db._con = None
+        db.close()
 
 
 if __name__ == "__main__":
