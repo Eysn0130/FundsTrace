@@ -272,7 +272,7 @@ def test_a_subaccount_table_takes_no_card_from_the_main_account(client, database
 
 
 @pytest.mark.parametrize("form", FORMS)
-@pytest.mark.parametrize("children", [["622200000000001801"], [A], [A, "622200000000001801"]])
+@pytest.mark.parametrize("children", [["622200000000001801"], [A], [A, "622200000000001801"], [CARD]])
 @pytest.mark.parametrize("listed", ["first", "last"])
 def test_a_main_account_written_by_its_card_is_the_account_of_that_card(client, database, make_case, form, children, listed):
     """The register holds the number as the card of one account and never as an account."""
@@ -305,7 +305,20 @@ def test_the_bank_beside_a_card_takes_none_from_its_account(client, database, ma
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
         "交易账号": B, "交易卡号": "", "交易时间": "2026-01-06 10:00:00", "收付标志": "出", "交易金额": "5.00", "交易余额": "5.00",
         "交易对手账卡号": CARD, "对手户名": "甲", "对手开户银行": "合成银行某支行", "交易流水号": "SYN-1"})]))])
+    accepted(client, cid, [("sub.csv", table("subaccount", [
+        {"银行名称": "Synthetic bank branch", "开户账号": CARD, "子账户账号": child} for child in ("", "622200000000001801")]))])
     assert database.q_raw("select bank from resolution_entities where case_id=? and entity_id=?", [cid, A]) == [{"bank": "Synthetic bank"}]
+
+
+def test_the_bank_of_an_own_ledger_printed_by_card_is_not_the_counterpartys_to_say(client, database, make_case):
+    """Texts that differ are not chosen between, whichever number the own ledger prints."""
+    cid = make_case("SYN bank of a card's ledger")
+    accepted(client, cid, [("accounts.csv", table("account", [{**account(number=A, card=CARD), "银行名称": ""}]))], scope_bank="")
+    _bank(client, cid, "a.csv", PAYEE, "", CARD)
+    accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
+        "交易账号": B, "交易卡号": "", "交易时间": "2026-01-06 10:00:00", "收付标志": "出", "交易金额": "500.00", "交易余额": "5.00",
+        "交易对手账卡号": A, "对手户名": "甲", "对手开户银行": "合成另一银行", "交易流水号": "SYN-1"})]))])
+    assert database.q_raw("select bank from resolution_entities where case_id=? and entity_id=?", [cid, A]) == [{"bank": ""}]
 
 
 @pytest.mark.parametrize("form", FORMS)

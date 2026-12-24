@@ -902,10 +902,14 @@ def _project(evidence, collect_endpoints, staging):
     main_cards = {card: next(iter(ledgers)) for card, ledgers in card_ledgers.items()
                   if len(ledgers) == 1 and card not in declared and all(map(_whole_number, (card, *ledgers)))}
     parents, subaccounts, parent_accounts, incomplete_parents = defaultdict(set), set(), set(), set()
+    numbered_parents = set()
     for scope, item in parent_claims:
         if item["parent"] in main_cards:
-            main = main_cards[item["parent"]]
-            item = {**item, "parent": main if main != item["account"] else ""}
+            main, child = main_cards[item["parent"]], item["account"]
+            # The card written as its own subaccount names none.
+            item = {**item, "parent": main if main != child else "", "account": child if child != item["parent"] else ""}
+        elif item["parent"]:
+            numbered_parents.add((item["bank"] or "unscoped:" + scope, item["parent"]))
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         if len(possible) == 1:
             bank = next(iter(possible))
@@ -928,7 +932,7 @@ def _project(evidence, collect_endpoints, staging):
     for (bank, child), values in parents.items():
         for parent in values:
             children_by_parent[bank, parent].add(child)
-    # The bank texts that stand beside a node's own number, and those beside a card of it.
+    # The bank texts that stand beside a node's own number or in its own ledger, and those beside a card of it elsewhere.
     entities, banks, card_banks = {}, defaultdict(set), defaultdict(set)
     # A declared subaccount is one, too, whatever bank text stands beside it, where its declarations
     # agree on its parent.
@@ -1004,13 +1008,14 @@ def _project(evidence, collect_endpoints, staging):
             if item["name"]:
                 target["names"].add(item["name"])
     for bank, parent in incomplete_parents:
-        entity(bank, "account", parent)
+        entity(bank, "account", parent, (bank, parent) not in numbered_parents)
     for bank, child in subaccounts:
         entity(bank, "subaccount", child)
     for (bank, child), targets in parents.items():
         target = entity(bank, "subaccount", child)
         if len(targets) == 1:
-            parent = entity(bank, "account", next(iter(targets)))
+            [number] = targets
+            parent = entity(bank, "account", number, (bank, number) not in numbered_parents)
             target["parent_entity_id"] = parent["entity_id"]
         else:
             target["status"] = "conflict"
@@ -1049,7 +1054,8 @@ def _project(evidence, collect_endpoints, staging):
                 carrier = number if card in ("", number) else "" if number else card
                 if carrier in owners or number in owners:
                     # Whatever column writes it, the card is its account's node.
-                    number, card, by_card = owners[carrier or number], carrier or card, True
+                    number, card = owners[carrier or number], carrier or card
+                    by_card = role not in ("self", data["own_side"])
                     reason = "typed_identifier_relation" if mixed else "account_card_declaration"
                 elif mixed and carrier in nodes and carrier not in one_child:
                     # Several accounts claim it, or it is one itself: it is its own node.
