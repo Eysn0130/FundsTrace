@@ -8759,13 +8759,15 @@ def _unit_places(candidates):
             _currency_columns(candidates))
 
 
-def _unit_speech(rows, header_rows, places, headers, first):
+def _unit_speech(rows, header_rows, places, headers, first, candidates):
     """The factors a member writes for its amounts: in text outside the records, in the unit columns
     and, where a figure itself says yuan, in the money columns (``_unit_places``); None among them for
     text that may name a scale and is not read whole. A row with a value in its money or its time column
     only may be a note that happens to stand there: its text counts too, and in a whole record what opens
-    by stating the unit or stands as one in the currency column. Read once for all regions of one layout."""
-    from .table_movement_units import _record_row
+    by stating the unit or stands as one in the currency column. A transaction's remark never does
+    (table_movement_units.remarked). Read once for all regions of one layout."""
+    from .table_movement_units import _record_row, remarked
+    named = headers
     money, times, columns, currencies = places
     records = money | times
     headers, found = [_text(header) for header in headers], set()
@@ -8785,12 +8787,13 @@ def _unit_speech(rows, header_rows, places, headers, first):
             if number > first and (index in columns or index in records and re.match(r"[-+(¥]?\d", text)
                                    or index in currencies and _names_currency(cell)):
                 continue  # a unit read above, a figure, or a currency
-            if (_UNIT_STATEMENT if whole and index not in currencies else _UNIT_SPEECH).search(text):
+            if ((_UNIT_STATEMENT if whole and index not in currencies else _UNIT_SPEECH).search(text)
+                    and not (number > first and remarked(row, index, candidates, named))):
                 found.add(_noted_factor(text))
     return found
 
 
-def _unit_contradicted(row, candidates, speech):
+def _unit_contradicted(row, candidates, headers, speech):
     """Whether the source writes, for the answered money cells of this row, another scale than the
     answer or one that is not read: in the member (``speech()``) or in a note of the row."""
     fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
@@ -8798,9 +8801,11 @@ def _unit_contradicted(row, candidates, speech):
     if not answered:
         return False
     factors = {item["factor"] for item in answered}
+    from .table_movement_units import remarked
     currencies = _currency_columns(candidates)
-    noted = {_noted_factor(_raw(cell)) for index, cell in enumerate(row) if isinstance(_raw(cell), str)
-             and not (index in currencies and _names_currency(cell))} - {None}
+    noted = {factor for index, cell in enumerate(row) if isinstance(_raw(cell), str)
+             and not (index in currencies and _names_currency(cell))
+             and (factor := _noted_factor(_raw(cell))) is not None and not remarked(row, index, candidates, headers)}
     return any(found - factors or len(factors) > 1 for found in (noted, speech()) if found)
 
 
@@ -11527,7 +11532,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Ordinary repreview submits the complete user-selected map. A
     # certified physical layout supplies only its explicitly reviewed roles.
     currency_deselected = mapping is not None and "currency" not in mapping and confirmed_layout is None
-    workbook_money_issues = table_movement_units.unbound_workbook_units(sheets)
+    workbook_money_issues = table_movement_units.unbound_workbook_units(sheets, profile)
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
     text_columns = None
@@ -12074,10 +12079,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             movement_units, document["header_rows"][-1], index)):
                     money_problem, unit_origin = None, ""
                 if money_problem is None and unit_rows and _unit_contradicted(
-                        row, row_money_candidates, lambda: _carried(
+                        row, row_money_candidates, headers, lambda: _carried(
                             unit_speech, places := _unit_places(candidates), lambda: _unit_speech(
                                 unit_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
-                                places, headers, header_no + 1))):
+                                places, headers, header_no + 1, candidates))):
                     money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
                 region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
                 stated_days.update(region_days)

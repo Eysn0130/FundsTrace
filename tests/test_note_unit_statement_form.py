@@ -180,7 +180,8 @@ def test_a_declaration_counts_outside_the_transactions_only(statement, place):
     raw = csv_bytes(rows)
     assert not unit_suspicion.release(statement)
     if place == "footer":
-        assert read(raw) == read(raw, reading=False)
+        # 本笔及其余各笔 speaks of more than its row since version 1; the reading before it did not see that.
+        assert read(raw) == read(raw, reading=2)
     else:
         assert read(raw) == (AMOUNTS, [(n, "transaction_valid") for n in range(2, 6)])
 

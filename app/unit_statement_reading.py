@@ -1,7 +1,12 @@
 """Unit statements inside record rows (R1; unit-statement-reading-v3).
 
-A transaction's ordinary remark can be released only when both narrative
-readings rule out a scale. An explicit conversion, a caption, or a reference
+Version 3 (the user's ruling of 2026-12-24): the amount is the unit. What a
+transaction row writes outside its amount, currency and unit columns is a remark
+and states no unit, whatever it says. Headings, those columns, totals, closing
+notes and the text above the table do.
+
+Versions 1 and 2 release a transaction's ordinary remark only when both narrative
+readings rule out a scale: an explicit conversion, a caption, or a reference
 to multiple rows requires a supported unit, column and scope.
 
 A prepared session records the version of this reading in its readings

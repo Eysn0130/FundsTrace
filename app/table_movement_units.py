@@ -113,19 +113,45 @@ def bank_activity_label(value):
     return bool(activity and not _MONETARY_MODIFIER.search(activity["modifier"]))
 
 
-def unbound_workbook_units(sheets):
+def _remark_cells(rows, profile):
+    """``remarked`` for a sheet by its own headings, found once: a function of (row, column), both from 1."""
+    found = []
+
+    def regions():
+        header = source._locate_header(rows, profile)[0]
+        if header is None:
+            return [], []
+        starts, maps = [header + 1], [source._candidates(rows[header], profile)]
+        for number in range(header + 2, len(rows) + 1):
+            if rows[number - 1] and source._later_header(rows[number - 1], maps[-1], profile):
+                starts.append(number)
+                maps.append(source._candidates(rows[number - 1], profile))
+        return starts, maps
+
+    def told(number, column):
+        if not found:
+            found.append(regions())
+        starts, maps = found[0]
+        place = bisect_right(starts, number) - 1
+        return (place >= 0 and starts[place] != number
+                and remarked(rows[number - 1], column - 1, maps[place], rows[starts[place] - 1]))
+    return told
+
+
+def unbound_workbook_units(sheets, profile):
     """Keep cross-worksheet assignments before auxiliary sheets are consumed."""
     if len(sheets) < 2:
         return {}
     problems = {}
     for sheet in sheets:
+        remark = _remark_cells(sheet["rows"], profile) if unit_statement_reading.version() >= 3 else None
         for pos, row in enumerate(sheet["rows"], 1):
             for col, cell in enumerate(row or (), 1):
                 value = source._raw(cell)
                 if not isinstance(value, str) or not (claim := _statement(value)):
                     continue
                 scope, subject, _ = claim
-                if subject in {"手续费", "手续费率", "票据费率"}:
+                if subject in {"手续费", "手续费率", "票据费率"} or remark and remark(pos, col):
                     continue
                 if scope == "本文件" or "本文件" in value or "工作簿" in value:
                     targets = sheets
@@ -164,6 +190,65 @@ def _record_row(row, columns):
         if _AMOUNT_LIKE.fullmatch(text) or _TIME_WHOLE.fullmatch(text):
             return True
     return False
+
+
+_LABELLED = re.compile(r"[一-鿿]{2,12}\s*[:：]")
+_CLOSING = re.compile(r"(?:共计|总共|总)(?:笔数|金额|\d+笔)?(?:[:：].*)?|"
+                      r"(?:制表|复核|审核|经办|出具|打印)(?:(?:人员?|日期|时间|机构|单位|网点)(?:[:：].*)?|[:：].*)")
+_ENDS = tuple(f"{side}_{what}" for side in ("counter", "payer", "payee") for what in ("account", "card", "name"))
+
+
+def entry_row(row, candidates):
+    """Whether a row below a heading is a transaction, however badly it is written, and no total or closing note (v3).
+
+    What a transaction row says of units outside its own amount, currency and unit
+    columns is the payer's or the bank's remark and sets nothing; what a total or a
+    closing note says is the table's own. A row that writes 合计, 打印日期 or 制表 and
+    names no other party and no number is the latter. Any other is a transaction
+    with its time and its amount read, with one of them written beside a direction or
+    an account, or with neither beside two of its flag, accounts, number and balance."""
+    def cells(*fields):
+        return [row[item["index"]] for field in fields for item in candidates.get(field, ())
+                if "index" in item and item["index"] < len(row)]
+
+    def written(cell):
+        if isinstance(cell, source._WorkbookValue) and cell.formula:
+            return True
+        text = unicodedata.normalize("NFKC", source._text(cell)).strip()
+        return bool(text and _statement(text) is None and not _LABELLED.match(text) and not _CLOSING.fullmatch(text)
+                    and not source.table_structure_reading.footer_word(text))
+
+    def says_closing(cell):
+        text = unicodedata.normalize("NFKC", source._text(cell)).strip()
+        reading = source.table_structure_reading
+        return bool(text) and bool(reading.footer_word(text) or reading.total_cell(text) or reading.running_total_cell(text)
+                                   or _CLOSING.fullmatch(text))
+
+    if any(map(says_closing, row)) and not any(map(written, cells("trade_no", *_ENDS))):
+        return False
+    times, amounts = cells("trade_time"), cells(*_MOVEMENT)
+    if (any(source._time(cell) is not None for cell in times)
+            and any(source._money_cell(cell) for cell in amounts)):
+        return True
+    parties = cells("self_account", "self_card", *_ENDS)
+    if any(map(written, (*times, *amounts))):
+        return any(map(written, (*cells("direction"), *parties)))
+    return sum(any(map(written, group)) for group in (
+        cells("direction"), cells("self_account", "self_card"), cells(*_ENDS), cells("trade_no"), cells("balance"))) >= 2
+
+
+def unit_places(candidates, headings):
+    """The columns (from 0) in which a transaction row states a unit: its amounts, currency and units, and
+    those whose heading says they explain one."""
+    return {item["index"] for field, items in candidates.items() if field in _MONEY or field == "currency" or field.endswith("_unit")
+            for item in items if "index" in item} | {
+        index for index, heading in enumerate(headings) if source._text(heading) in _UNIT_NOTE_HEADERS}
+
+
+def remarked(row, column, candidates, headings):
+    """Whether what a cell (its column from 0) says of units is a transaction's remark, which sets nothing (v3)."""
+    return (unit_statement_reading.version() >= 3 and column not in unit_places(candidates, headings)
+            and entry_row(row, candidates))
 
 
 _INSPECTION = re.compile(r"(?:19|20)[0-9]{2}年计量器具([一-鿿]{0,4})检(?:费)?")
@@ -385,10 +470,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
                 if "index" in item}
     mapped = {first + 1: mapped_columns(initial)}
-    def stating_columns(mapping):
-        return unit_columns(mapping) | {item["index"] + 1 for field in (*_MONEY, "currency") for item in mapping.get(field, ())
-                                        if "index" in item}
-    stating = {first + 1: stating_columns(initial)}
+    maps = {first + 1: initial}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -399,7 +481,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)
-            stating[pos] = stating_columns(candidates)
+            maps[pos] = candidates
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -423,9 +505,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             continue
         # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row only an amount, currency or
         # unit column, or a column named for the unit, states one.
-        if (unit_statement_reading.version() >= 3 and pos > region and col not in stating[region]
-                and not (col <= len(rows[region - 1]) and source._text(rows[region - 1][col - 1]) in _UNIT_NOTE_HEADERS)
-                and _record_row(rows[pos - 1], record_scopes[region])):
+        if pos > region and remarked(rows[pos - 1], col - 1, maps[region], rows[region - 1]):
             continue
         # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
         # record row, an unmapped or summary cell whose cue the former reading
