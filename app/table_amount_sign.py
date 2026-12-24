@@ -1628,6 +1628,37 @@ def _refused(facts, unlocated):
     return [fact for fact in asked if not moved(fact)]
 
 
+def _never_moved(facts, refused):
+    """({(path, row): its partner's row}, open): the reversals that take back a row recorded as not successful before any
+    successful one is asked: those of its number, and those the balance shows to have moved nothing (what a success
+    moved comes back by moving). A reversal whose balance moved, or whose number a successful row bears, is none.
+    ``open``: those with neither a number nor a balance to tell by that follow a row not successful more closely than
+    a successful one; they take back neither, and are marked."""
+    ledgers, found, unclear = _Ledgers([*facts, *refused], _column_majorities(facts)), {}, set()
+    waiting, numbers = defaultdict(list), {(_book(fact), fact["amount"], fact["number"]) for fact in facts if not fact.get("reversal")}
+    for fact in refused:
+        if not fact.get("reversal") and _pairable(fact):
+            waiting[_book(fact), fact["amount"]].append(fact)
+    for back in sorted((fact for fact in facts if fact.get("reversal") and _pairable(fact)), key=_order):
+        rows = [fact for fact in waiting[_book(back), back["amount"]] if (fact["path"], fact["row"]) not in found
+                and ledgers.place(fact) < ledgers.place(back) and _one_party(fact, back)]
+        number = back.get("original_number") or back["number"]
+        if not rows or ledgers.went(back) or (_book(back), back["amount"], number) in numbers and not placeholder_number(number):
+            continue
+        same = [] if placeholder_number(number) else [fact for fact in rows if fact["number"] == number]
+        still = ledgers.balance(back) is not None and ledgers.balance(back) == ledgers.above(back)
+        if same or still:
+            original = max(same or rows, key=ledgers.place)
+            found[original["path"], original["row"]], found[back["path"], back["row"]] = back["row"], original["row"]
+        elif ledgers.balance(back) is None:
+            last = max(map(ledgers.place, rows))
+            paid = [ledgers.place(fact) for fact in facts if not fact.get("reversal") and _pairable(fact) and fact["amount"] == back["amount"]
+                    and _book(fact) == _book(back) and ledgers.place(fact) < ledgers.place(back) and _one_party(fact, back)]
+            if paid and max(paid) < last:
+                unclear.add((back["path"], back["row"]))
+    return found, unclear
+
+
 def _undone(facts, refused, paired, left):
     """{(path, row): its partner's row}: the reversals left without an original that take back a row recorded as not
     successful, where no balance says that the reversal moved money and no successful row may be its original: neither
@@ -1695,8 +1726,12 @@ def decide(facts, unlocated):
     owing = {(fact["path"], fact["row"]) for ledger, _, verdict, against in books
              if verdict == "owing" or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
     ledgers = _Ledgers(facts, majorities, owing)
-    paired = _reversal_pairs(unwatched, ledgers) if PAIRS else {}
-    if refused and PAIRS and (undone := _undone(facts, refused, paired, lambda fact: not watched(fact))):
+    never, unclear = _never_moved(facts, refused) if refused and PAIRS else ({}, set())
+    held_never = {key: row for key, row in never.items() if watched_rows.get(key) or watched_rows.get((key[0], row))}
+    never = {key: row for key, row in never.items() if key not in held_never}
+    paired = _reversal_pairs(unwatched, ledgers, {*never, *unclear}) if PAIRS else {}
+    undone = {**never, **_undone(facts, refused, {**paired, **never, **held_never}, lambda fact: not watched(fact))} if refused and PAIRS else {}
+    if undone:
         paired.update(undone)
         back = [fact for fact in refused if (fact["path"], fact["row"]) in undone]
         facts, as_written = [*facts, *back], [*as_written, *back]
@@ -1851,9 +1886,10 @@ def decide(facts, unlocated):
     # Marks for the strict pairing's own rows, if it leaves them unpaired.
     held_marks = _unmatched_marks(facts, paired, outcomes, watched) if PAIRS else {}
     # The pair of each strict-read reversal, with the role of its row, if the strict pairing forms none.
-    rescue = ({key: partner for key, partner in _reversal_pairs(facts, ledgers, paired).items()
+    rescue = ({key: partner for key, partner in _reversal_pairs(facts, ledgers, {*paired, *held_never, *unclear}).items()
                if watched_rows[key] or watched_rows[key[0], partner]} if PAIRS else {})
     if refused and PAIRS:
+        rescue.update(held_never)
         rescue.update(_undone(facts, refused, {**paired, **rescue}, watched))
     rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles([*facts, *refused], rescue).items()}
     overrides, fallback = changed(final), changed(fallback)

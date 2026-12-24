@@ -140,3 +140,19 @@ def test_a_reversal_that_may_take_back_a_successful_payment_is_left_open():
             flow(1, "进", "100.00", "", "01", "冲正")]
     rows[1][2], rows[3][2] = third, ""
     assert read(rows, columns).replace("q", "A") == "AAfA"
+
+
+@pytest.mark.parametrize("balances", [("300.00", "200.00", "200.00", "200.00", "195.00"), ("",) * 5])
+def test_a_reversal_takes_back_the_failed_payment_not_an_earlier_one(balances):
+    columns = head("交易是否成功", "摘要", "交易流水号")
+    rows = [flow(1, "进", "300.00", "", "01", "", "S1"), flow(2, "出", "100.00", "", "01", "代扣", "S2"),
+            flow(3, "出", "100.00", "", "02", "代扣", "S3"), flow(4, "进", "100.00", "", "01", "冲正", "S3"),
+            flow(5, "出", "5.00", "", "01", "", "S5")]
+    for cells, balance in zip(rows, balances):
+        cells[5] = balance
+    assert read(rows, columns) == "AA--A"
+    # Without a number the balance tells; without either nothing does, and the reversal is marked.
+    plain = [cells[:-1] for cells in rows]
+    assert read(plain, columns[:-1]) == ("AA--A" if balances[0] else "AAfAA")
+    if not balances[0]:
+        assert "原交易未定" in str(records(plain, columns[:-1])[3]["details"])
