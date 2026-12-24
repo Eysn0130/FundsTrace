@@ -166,7 +166,8 @@ from .cases import ServiceError
 #      (currency, unit, sign, receipt, posting); only a status or outcome column
 #      withholds its row, and only by a failure it records that no other one of its row
 #      contradicts with a success (the balances settle those); a refund counts, a
-#      reversal without its original counts, a hold is told by the balances.
+#      reversal without its original counts, a hold is told by the balances. A card's
+#      bill without a title or flag is told by its whole table; signs no one can read wait.
 REREAD_GENERATION = 36
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

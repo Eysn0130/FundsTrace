@@ -5744,6 +5744,23 @@ def _sign_words(row, candidates):
                     if (text := table_amount_sign.kind_text(cell) if heading in table_amount_sign.KIND_HEADINGS else cell))
 
 
+_BANK_WORDING = re.compile("摘要|描述|(?:交易|业务)(?:类型|类别|种类|名称|说明)")
+
+
+def _bank_words(row, candidates, kind):
+    """The words of a row its bank writes: its kind and summary, never a remark or a postscript."""
+    return "；".join(dict.fromkeys(text for text in (kind, *(
+        _text(_value(row, item)) for field in ("summary", "channel") for item in candidates.get(field, ())
+        if _BANK_WORDING.search(_norm(item.get("source_name", ""))))) if text))
+
+
+def _owned_by_card(row, candidates):
+    """Whether the own account of a row stands under a heading of a card number, with no account number beside it."""
+    named = [_norm(item.get("source_name", "")) for field in ("self_account", "self_card")
+             for item in candidates.get(field, ()) if _text(_value(row, item))]
+    return bool(named) and all("卡" in name and "账" not in name and "帐" not in name for name in named)
+
+
 def _field(row, candidates, name, issues, *, normalize=None):
     values = []
     for candidate in candidates.get(name, []):
@@ -7844,7 +7861,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.SUSPECT_FIELD] = "" if partner is None else str(partner)
         notes[table_amount_sign.SUSPECT_REASON_FIELD] = (f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
                                                          if partner is not None else f"可能为冲正，未能证明：{why}")
-    if reading is not None and reading.get("card"):
+    if reading is not None and (reading.get("card") or sign is not None and sign["basis"] == table_amount_sign.CARD_BASIS):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
     if reading is not None:
@@ -7861,7 +7878,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
         return None, "non_monetary", "zero_amount", {**notes, "financial_effect": "no_movement"}
-    asked = sign and sign["basis"] == table_amount_sign.SIGN_BASIS and (sign.get("asked") or reading.get("asked"))
+    asked = sign and sign["basis"] == table_amount_sign.SIGN_BASIS and sign.get("asked")
     if doubt or asked:
         # The row counts; what its source leaves open is asked of 2+1.
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
@@ -8060,7 +8077,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
         "retail": "零售交易" in (book.get("type") or "") and table_amount_sign.spending(book.get("type")) == "spend",
         "balance_kind": book.get("kind"), "table": book.get("table"), "columns": book.get("names"),
-        "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
+        "said": table_amount_sign.said(_bank_words(row, candidates, book.get("type") or "")),
+        "card_own": _owned_by_card(row, candidates), "card_named": bool(book.get("card")),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state,
         "limit_type": any(map(table_status.limit_label, (book.get("type") or "").split())),
@@ -12694,7 +12712,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     same = sign_book is not None and region_header == sign_book["columns"] and named <= sign_titles
                     sign_book = {"header": document["header_rows"][-1:], "columns": region_header, "names": str(region_header),
                                  "table": sign_book["table"] if same else index,
-                                 "kind": kind or (sign_book["kind"] if same else None)}
+                                 "kind": kind or (sign_book["kind"] if same else None),
+                                 "card": table_amount_sign.names_card(sign_cells)}
                     sign_titles |= named
                 sign_notes = []
                 sign_status = (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index))
@@ -12707,7 +12726,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
-                                 "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                  "mark": any(table_amount_sign.marked(_text(row[column]))
@@ -13283,7 +13301,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      "marks": overrides.get("marks", {})},
                             "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}}
-            if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")):
+            if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks")):
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()
