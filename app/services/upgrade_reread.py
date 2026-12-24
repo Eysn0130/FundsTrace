@@ -123,16 +123,22 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-#  29  (27 and 28 belong to other changes.) unit-statement-reading-v3: no
+#  27  amount-sign-reading-v5: two rows with one number and opposite directions
+#      are a reversal only where wording, a minus or the balances say so;
+#      the others count again.
+#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      is read whole (written in groups, beside a name, with a currency); a part
+#      of a number, or one of several, is never registered as the own account.
+#  29  posting-statement-reading-v2: a transaction's summary, remark or purpose
+#      no longer withholds it, another row or the table (R and digits inside a
+#      number were read as a row of the table), and a number written so above
+#      the header or in a footnote no longer withholds the table.
+#  30  unit-statement-reading-v3: no
 #      wording in a remark, summary or name of a transaction row sets the unit of an
 #      amount or holds the row or the table; headings, amount, unit and currency cells
 #      and text outside the transactions do.
 #      A currency cell written CN is CNY where its column writes CNY too and
-#      nothing else. A number inside a longer identifier of a running remark
-#      (GW…R4287X7) is no reference to a row where the row's balance follows.
-#      table-structure-reading-v9 (F81): the own number stated above the header
-#      is read whole (written in groups, beside a name, with a currency); a part
-#      of a number, or one of several, is never registered as the own account.
+#      nothing else.
 #      table-structure-reading-v10 (F82): a row that states a total (收入合计,
 #      本页合计 ...) and moves no balance is not counted, a dated one included;
 #      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
@@ -140,7 +146,7 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-#  30  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
+#  31  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
 #      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
 #      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
 #      table-structure-reading-v11 (F84): freeze, feedback and rights material whose lines have another number
@@ -149,18 +155,19 @@ from .cases import ServiceError
 #      and the values together; one query-account column with no other account is the own one. A row of amount 0
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
-REREAD_GENERATION = 30
+REREAD_GENERATION = 31
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "1e6c3f1f2592b9ec54ac6373d8955a88"}
+READINGS_PINNED = {31: "5257e5e8bf7110a48468bddd6bda788c"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
+    from app import source_posting_scope
     from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .decisions import import_readings
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
@@ -170,8 +177,8 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING, import_readings.VERSION, import_readings.HEADER_VERSION,
-                             import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION],
+                             table_cancellations.REFERENCE_READING, source_posting_scope.READING, import_readings.VERSION,
+                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})

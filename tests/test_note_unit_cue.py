@@ -283,3 +283,28 @@ def test_a_unit_in_the_heading_still_contradicts_another(above):
     header = WITH_BALANCE.replace("交易金额", "交易金额(人民币元)")
     raw = "\n".join((above, header, "2026-07-01 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,30.00,,CNY,SYN-N1,,", "")).encode()
     assert amounts(raw) == []
+
+
+# Review of c1b95f22: a label anywhere in a line that lacks a time or an amount makes it a footer's.
+@pytest.mark.parametrize("line", [
+    "打印时间,2026-08-01 10:00:00,T0012,,,,,,", "打印时间：,2026-08-01 10:00:00,,,,,,,T0012", "打印日期,2026-08-01,,,,,,,DY20260801001",
+    "期末余额,2026-08-31 23:59:59,SYN-BOOK1,,,,,920.00,", "操作人,2026-08-31 23:59:59,,SYN-PEER,,收,,,", "柜员号,2026-08-31 23:59:59,0012,,,,,,T0012"])
+@pytest.mark.parametrize("note", ["金额单位：万元", "本表金额以万元列示"])
+def test_a_footer_labelled_in_the_serial_column_is_no_posting(line, note):
+    header = "序号,交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,账户余额,交易流水号,备注"
+    plain = [f"{day},2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,SYN-N{day}," for day in range(1, 6)]
+    raw = "\n".join((header, *plain, f"{line},{note}", "")).encode()
+    assert amounts(raw) == []
+    # A posting that lacks its amount holds nothing, whatever its summary or party is called.
+    broken = f"6,2026-07-06 10:00:00,SYN-BOOK,SYN-PEER,合成单位,出,,,SYN-N6,{note}"
+    assert len(amounts("\n".join((header, *plain, broken, "")).encode())) == 5
+
+
+@pytest.mark.parametrize("word", ["(人民币)", "(CNY)", "/人民币"])
+@pytest.mark.parametrize("cells,booked", [
+    (("万元", "", ""), ["10000.00"]), (("", "", "万元"), ["30000.00"]), (("", "", ""), ["1.00", "2.00", "3.00"]), (("元", "", ""), ["1.00", "2.00", "3.00"]),
+    (("万元",) * 3, ["10000.00", "20000.00", "30000.00"])])
+def test_a_blank_unit_beside_another_unit_is_not_read_as_yuan(word, cells, booked):
+    header = WITH_BALANCE.replace("交易金额", "交易金额" + word).replace("交易币种", "金额单位")
+    rows = [f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,{unit},SYN-N{day},," for day, unit in enumerate(cells, 1)]
+    assert amounts("\n".join((header, *rows, "")).encode()) == booked

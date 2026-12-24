@@ -76,3 +76,12 @@ def test_a_row_with_an_amount_still_waits(client, make_case, odd, reason):
 @pytest.mark.parametrize("amount, time", [("", None), ("0.00", "2026-13-45")])
 def test_a_blank_amount_or_an_unreadable_time_is_no_zero_row(client, make_case, amount, time):
     assert "zero_amount" not in read(client, make_case, table(flag="", amount=amount, **({"time": time} if time else {})))[2]
+
+
+def test_a_zero_settled_by_the_balances_is_kept_by_a_case_package(client, make_case, tmp_path):
+    from app.case_packages import export_package, import_package
+    case, view, _reasons = read(client, make_case, table(status="合成待定"))
+    assert complete(client, case, view, ready=True, timeout=60)["result"]["ok"] == 8
+    restored = import_package(export_package(case)[0])["case_id"]
+    count = "select reason_code, count(*) n from import_records where case_id=? group by 1 order by 1"
+    assert db.q_raw(count, [restored]) == db.q_raw(count, [case])

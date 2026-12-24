@@ -199,6 +199,8 @@ _ENDS = tuple(f"{side}_{what}" for side in ("counter", "payer", "payee") for wha
 
 
 _CLOCK = re.compile(r"[0-9]{1,2}[:时][0-5][0-9]|[0-9]{14}")
+_NAMES = tuple(f"{side}_name" for side in ("self", "counter", "payer", "payee"))
+_LABEL = re.compile("^[一-鿿]{0,6}(?:时间|日期|期间|人|员|单位|机构|网点|柜员号?|账号|户名|编号|验证码|余额|总额|合计|发生额)[:：]?$")
 _SUMMED = re.compile("(?:总额|總額|总计|总数|合计|小计|累计|发生额|余额|过次页|承前页)$")
 _DATE_WORDS = re.compile("[年月日号时点分秒上下午早晚星期周]")
 
@@ -256,6 +258,10 @@ def line_kind(row, candidates, column=None):
                             or isinstance(value, datetime.time) or _CLOCK.search(text(cell)) for cell in times)
     amounts = cells(*_MOVEMENT)
     valued = any(map(money, amounts))
+    if not (timed and valued):
+        words = {item["index"] for field in ("summary", "channel", *_NAMES) for item in candidates.get(field, ()) if "index" in item}
+        if any(_LABEL.search(text(cell)) for index, cell in enumerate(row) if index != column and index not in words):
+            return "unclear"  # 打印时间 or 期末余额 in the first column, beside a number: a footer's line
     named = linked or any(map(number, cells("self_account", "self_card")))
     balanced = any(map(money, cells("balance")))
     # A date beside a bare count (2026-08-01, 4) shows nothing more than a footer does.
@@ -298,9 +304,12 @@ def outweighed(row, column, candidates, headings):
         isinstance(value, str) and (_statement(value) or ("",))[0] in {"本行", "本笔"})
 
 
-def currency_headings(candidates):
+def currency_headings(candidates, rows=()):
     """``candidates`` with a heading that writes a currency and no unit (交易金额(人民币), 交易金额(CNY)) read as one
-    that writes no unit: yuan unless a unit column or a note states another, which then is no contradiction (v3)."""
+    that writes no unit: yuan unless a unit column or a note states another, which then is no contradiction (v3).
+
+    ``currency_only`` marks those a blank unit cell leaves in yuan: not where the unit column writes another unit
+    on any of ``rows`` (a merged or once-written 万元 may be meant for all)."""
     if unit_statement_reading.version() < 3:
         return candidates
     def read(item):
@@ -308,7 +317,14 @@ def currency_headings(candidates):
                 or not re.search(r"(?:人民[币幣]|rmb|cny)\s*[)）\]】]?\s*$", source._text(item.get("source_name")), re.I)):
             return item
         return {**item, "unit": "元/默认基础单位", "unit_currency": "CNY", "currency_only": True}
-    return {field: [read(item) for item in items] if field in _MONEY else items for field, items in candidates.items()}
+    found = {field: [read(item) for item in items] if field in _MONEY else items for field, items in candidates.items()}
+    for field in found.keys() & set(_MONEY):
+        columns = [item["index"] for item in found.get(field + "_unit", ()) if "index" in item]
+        if columns and any(item.get("currency_only") for item in found[field]) and any(
+                index < len(row or ()) and (word := source._unit_token(source._raw(row[index]) or "")) and source._UNIT.get(word) != 1
+                for row in rows for index in columns):
+            found[field] = [{**item, "currency_only": False} for item in found[field]]
+    return found
 
 
 _INSPECTION = re.compile(r"(?:19|20)[0-9]{2}年计量器具([一-鿿]{0,4})检(?:费)?")

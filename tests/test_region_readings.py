@@ -477,7 +477,9 @@ def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
 
 @pytest.mark.parametrize("heading,booked", [
     ("款项", ["5.00", "7.00"]), ("款项(元)", ["5.00", "7.00"]), ("款项(万元)", ["50000.00", "70000.00"]), ("款项万元", ["50000.00", "70000.00"]),
-    ("款项(美元)", []), ("款项(千)", []), ("款项(USD)", []), ("款项美元", []), ("款项(单位)", [])])
+    ("款项人民币", ["5.00", "7.00"]), ("款项(人民币)", ["5.00", "7.00"]),
+    *((heading, []) for heading in ("款项(美元)", "款项(千)", "款项(USD)", "款项美元", "款项(单位)", "美元款项", "款项(US$)", "款项($)", "款项(HK$)", "款项USD",
+                                    "款项(k)", "万元款项", "款项亿元", "款项百万元", "款项(千美元)"))])
 def test_a_named_amount_column_is_read_on_the_scale_its_heading_writes(heading, booked):
     """A unit or a currency the rules do not read holds the rows; it is never taken for yuan."""
     head = tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED)
@@ -518,3 +520,13 @@ def test_a_line_speaking_of_itself_holds_only_itself_answered_or_not(line):
     content = _table(NOTED, _record("1250", "N1", ""), (*line, "本笔金额以万元列示"), _record("1250", "N2", ""))
     for units in ({}, {"units": {("table.csv", 1): {3: "元"}}}):
         assert _rows(_read(content, **units), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2
+
+
+@pytest.mark.parametrize("heading", ["外币款项", "原币款项"])
+def test_a_foreign_amount_column_needs_the_currency_the_table_writes(heading):
+    head = tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED)
+    chosen = {("table.csv", 1): {"trade_time": (2, "manual_override"), "amount": (3, "manual_override")}}
+    rows = _record("5.00", "N0", ""), _record("7.00", "N1", "")
+    assert _rows(_read(_table(head, *rows), header_rows={"table.csv": [1]}, model_columns=chosen), "table.csv")[1] == []
+    plan = _read(_table((*head, "币种"), *((*row, "USD") for row in rows)), header_rows={"table.csv": [1]}, model_columns=chosen)
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("5.00", "USD"), ("7.00", "USD")]
