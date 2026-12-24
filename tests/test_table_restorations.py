@@ -564,7 +564,7 @@ def _all(**cells):
     ("a row of no known account", [*TURNED, _row("11:00:00", D, "40.00", "进", "", own="")], 115, {}, {1: "out", 2: None}),
     ("a row that could not be read", TURNED, 115, {"unlocated": {("table.csv", 1)}}, {1: None, 2: None}),
     ("a minus its words speak against", [TURNED[0], _row("09:00:00", B, "-20.00", "", "120.00", text="退款")], 115, {}, {1: "out", 2: None}),
-    ("a code used both ways", [_row("08:10:00", D, "3.00", "", "103.00"), _row("08:20:00", D, "3.00", "", "100.00"), *TURNED], 115, 
+    ("a code used both ways", [_row("08:10:00", D, "3.00", "", "103.00"), _row("08:20:00", D, "3.00", "", "100.00"), *TURNED], 115,
      {"change": lambda facts: [fact.update(code="7") for fact in facts if not fact["flag"]]}, dict.fromkeys((1, 2, 3, 4))),
 ])
 def test_a_row_without_a_direction_waits_where_the_ledger_has_no_one_place_for_it(why, rows, after, options, expected):
