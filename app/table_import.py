@@ -4552,8 +4552,8 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
                 found[start] = None
             else:
                 stated = None
-        if entries > 1 and below is not _GOES_ON and says(block) and (
-                top is None and not above or labelled + 1 >= entries > 2):
+        if entries > 1 and says(block) and (
+                below is not _GOES_ON and top is None and not above or labelled + 1 >= entries > 2):
             return top, {}
     if strict:
         for begin, names in holders.items():

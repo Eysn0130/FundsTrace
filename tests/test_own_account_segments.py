@@ -83,6 +83,8 @@ def test_a_total_of_another_account_tells_nothing_of_the_rows_around_it():
 def test_lines_below_every_entry_are_its_details():
     rows = [line for entry, peer in zip([*ONE, *TWO], (SECOND, THIRD, SECOND, THIRD)) for line in (entry, ["账号：" + peer])]
     assert owners(TOP, HEAD, *rows) == of("1", "1")
+    for detail in (["账号：" + PEER, "户名：丙"], ["户名：丙", "", "", "", "账号：" + PEER], ["账号", "", "", "", PEER]):
+        assert owners(TOP, HEAD, *(line for entry in [*ONE, *TWO] for line in (entry, detail))) == of("1", "1")
     # Written below its rows, an account is not that of the next ones.
     assert owners(["清单"], HEAD, *ONE, ["账号：" + FIRST], *TWO, ["账号：" + SECOND]) == {}
 
