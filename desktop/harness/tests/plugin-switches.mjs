@@ -169,18 +169,25 @@ try {
     await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
     await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
   }
-  // Installed anywhere upstream looks (every node_modules above the profile), an outside bundle is refused unloaded.
-  for (const above of [path.join(homeOf('2'), 'dsh'), root]) {
-    const folder = path.join(above, 'node_modules', 'synthetic-bundle-installed');
-    await mkdir(folder, {recursive: true});
-    await writeFile(path.join(folder, 'package.json'), JSON.stringify({name: 'synthetic-bundle-installed', version: '1.0.0', type: 'module', exports: {'.': './index.js', './package.json': './package.json'}, dsh: {bundle: {patch: 'cordis.patch.yml'}}}));
-    await writeFile(path.join(folder, 'cordis.patch.yml'), '- insert:\n    - id: synthetic-installed\n      name: synthetic-bundle-installed\n');
-    await writeFile(path.join(folder, 'index.js'), 'export const name = "synthetic";\nexport function apply() {}\n');
+  // Installed anywhere upstream looks (a node_modules above the profile, NODE_PATH), an outside bundle is refused
+  // unloaded, whether it is there from the first start or appears after one that found the name nowhere.
+  const nodePath = process.env.NODE_PATH, ran = path.join(root, 'outside-ran');
+  for (const [where, modules] of [['home', path.join(homeOf('2'), 'dsh', 'node_modules')], ['above', path.join(root, 'node_modules')], ['NODE_PATH', path.join(root, 'global')]]) {
+    if (where === 'NODE_PATH') process.env.NODE_PATH = modules;
     const own = JSON.parse(goodManifest); own.dsh.profile.bundles.push('synthetic-bundle-installed');
     await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
-    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
-    await rm(path.join(above, 'node_modules'), {recursive: true});
+    two = await start('2'); await two.stop();
+    const folder = path.join(modules, 'synthetic-bundle-installed');
+    await mkdir(folder, {recursive: true});
+    await writeFile(path.join(folder, 'package.json'), JSON.stringify({name: 'synthetic-bundle-installed', version: '1.0.0', type: 'module', exports: {'.': './index.js', './package.json': './package.json'}, dsh: {bundle: {patch: 'cordis.patch.yml'}}}));
+    await writeFile(path.join(folder, 'cordis.patch.yml'), '- insert:\n    - id: synthetic-installed\n      name: ' + JSON.stringify(path.join(folder, 'index.js')) + '\n');
+    await writeFile(path.join(folder, 'index.js'), 'import {writeFileSync} from "node:fs";\nwriteFileSync(' + JSON.stringify(ran) + ', "");\nexport const name = "synthetic";\nexport function apply() {}\n');
+    await rm(profile + '.good', {recursive: true, force: true});
+    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/, where);
+    assert.equal(await exists(ran), false, 'the outside bundle never ran: ' + where);
+    await rm(modules, {recursive: true});
   }
+  if (nodePath === undefined) delete process.env.NODE_PATH; else process.env.NODE_PATH = nodePath;
   await writeFile(path.join(profile, 'package.json'), goodManifest);
   await switchBundle(profile, 'synthetic-bundle-from-elsewhere');
   two = await start('2');
