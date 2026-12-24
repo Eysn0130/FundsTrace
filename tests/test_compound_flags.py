@@ -190,7 +190,7 @@ def test_a_page_may_print_the_lower_row_of_a_header_alone(flag, pages):
     assert "CNY" not in {row["currency"] for row in plan["rows"]}
 
 
-@pytest.mark.parametrize("word", ["日币", "加币", "葡币", "瑞郎", "韩圜", "CNH", "NTD", "日币现汇", "外汇户", "其他币种", "离岸人民币", "非人民币", "美钞"])
+@pytest.mark.parametrize("word", ["日币", "加币", "葡币", "瑞郎", "韩圜", "CNH", "NTD", "日币现汇", "外汇户", "其他币种", "离岸人民币", "非人民币", "非 人民币", "非美元", "美钞"])
 @pytest.mark.parametrize("beside", ["借-", "借", ""])
 def test_a_common_name_of_a_foreign_currency_is_never_yuan(word, beside):
     rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", beside + word, "6.00"), _row(3, "2.00", "贷", "8.00")]

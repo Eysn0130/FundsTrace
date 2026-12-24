@@ -579,7 +579,7 @@ def compound_flag(value):
     text = _simplified(unicodedata.normalize("NFKC", value or "")).strip().upper()
     named = "|".join(re.escape(name) if not name.isascii() else rf"(?<![A-Z]){name}(?![A-Z])"
                      for name in sorted(names, key=len, reverse=True))
-    text = re.sub("非(?:人民币|CNY|RMB)", "|其他币种|", text)
+    text = re.sub(rf"非[\W_]*(?:{named})", "|其他币种|", text)
     parts = [part for part in _FLAG_PARTS.split(re.sub(f"({named})", r"|\1|", _FLAG_MARKED.sub(r"|\1|", text))) if part]
 
     def foreign(part):
