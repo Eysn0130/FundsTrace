@@ -47,3 +47,36 @@ for (const [name, [count, pairs]] of Object.entries(smallCases)) test(`${name}: 
     assert.deepEqual(canonical(run({ ...graph, nodes: [...nodes].reverse(), edges: [...edges].reverse() })), canonical(result), `${what}: input order`);
   }
 });
+
+test('amounts of separate groups do not cover each other', () => {
+  for (const labelWidth of [90, 140, 170]) for (const groups of [2, 3, 5]) for (const direction of ['LR', 'TB']) for (const straight of [false, true]) {
+    const { nodes, edges } = smallCase(groups * 2, Array.from({ length: groups }, (_, i) => [[i * 2, i * 2 + 1], [i * 2 + 1, i * 2]]).flat());
+    const graph = { nodes, edges: edges.map(e => ({ ...e, labelWidth, labelHeight: 60 })), kind: 'auto', width: 1109, height: 815, direction, straight };
+    assert.ok(Math.max(...hiddenShares(graph, run(graph))) < .1, `${groups} groups ${labelWidth} ${direction} ${straight}`);
+  }
+});
+
+test('making room for amounts never turns a payment backwards', () => {
+  // No money comes back here, so every payment must read the chosen way.
+  let covered = 0;
+  for (let round = 1; round <= 6; round++) {
+    let at = round * 31; const next = n => (at = (at * 7621 + 1) % 32768) % n, pairs = new Set();
+    for (let i = 1; i < 9; i++) pairs.add(`${next(i)},${i}`);
+    while (pairs.size < 17) { const a = next(9), b = next(9); if (a < b) pairs.add(`${a},${b}`); }
+    const { nodes, edges } = smallCase(9, [...pairs].map(pair => pair.split(',').map(Number)));
+    for (const [direction, axis] of [['LR', 'x'], ['TB', 'y']]) {
+      const result = run({ nodes, edges, kind: 'auto', width: 1109, height: 815, direction }), p = points(result);
+      if (result.layout.regions[0].coveredAmounts !== undefined) covered++;
+      for (const e of edges) assert.ok(p.get(e.target)[axis] > p.get(e.source)[axis], `${round} ${direction} ${e.source} to ${e.target}`);
+    }
+  }
+  assert.ok(covered >= 6, 'accounts were moved in most of these');
+});
+
+test('a canvas of many separate groups is not searched group by group', () => {
+  const [count, pairs] = smallCases['12 accounts and 24 mixed relations'], many = 30;
+  const { nodes, edges } = smallCase(count * many, Array.from({ length: many }, (_, g) => pairs.map(([a, b]) => [a + g * count, b + g * count])).flat());
+  const result = run({ nodes, edges, kind: 'auto', width: 1109, height: 815, direction: 'LR' });
+  assert.equal(result.layout.regions.length, many);
+  assert.ok(result.layout.regions.every(region => region.coveredAmounts === undefined));
+});

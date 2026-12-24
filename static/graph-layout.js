@@ -378,6 +378,8 @@
     let area = 0, largest = 0, totalWidth = 0, work = 0;
     for (const part of parts) {
       part.box = unionBounds([...part.points].map(([i, p]) => nodeBounds(p, graph.dim[i])));
+      // In a small canvas a group also owns the room of its own amounts.
+      if (part.extent) part.box = unionBounds([part.box, part.extent]);
       part.width = part.box.maxX - part.box.minX; part.height = part.box.maxY - part.box.minY;
       area += (part.width + gap) * (part.height + gap); largest = Math.max(largest, part.width); totalWidth += part.width; yield;
     }
@@ -1177,17 +1179,18 @@
   // case only the places of the accounts can keep it readable. Starting from
   // the arrangement already found, move accounts a little until no amount lies
   // under a body, a name or another amount, then take back the room not needed.
-  // Work is counted, never timed: the same case always ends the same way.
+  // Work is counted, never timed: the same case always ends the same way. The
+  // limit is that of the whole canvas, so many small groups cost no more than one.
   const SMALL_ACCOUNTS = 14, SMALL_RELATIONS = 36, BEND = .16;
   function* clearAmounts(graph, part, members, { vertical, straight }) {
     const { min, max, abs, log, imul, sqrt: root } = Math, n = members.length, at = new Map(members.map((i, k) => [i, k]));
-    if (n < 2 || n > SMALL_ACCOUNTS || !graph.window) return part;
+    if (n < 2 || !graph.window) return part;
     const drawn = new Map(); for (const i of members) for (const e of graph.edgeOut[i]) if (e.a !== e.b) {
       const key = `${at.get(e.a)}|${at.get(e.b)}`; let line = drawn.get(key); if (!line) drawn.set(key, line = { a: at.get(e.a), b: at.get(e.b), w: 0, h: 0 });
       if (e.labelWidth) { line.w = max(line.w, e.labelWidth / 2); line.h = max(line.h, e.labelHeight / 2); }
     }
     const lines = [...drawn.values()];
-    if (lines.length < 2 || lines.length > SMALL_RELATIONS || !lines.some(l => l.w)) return part;
+    if (!lines.some(l => l.w)) return part;
     lines.sort((p, q) => p.a - q.a || p.b - q.b);
     const m = lines.length; for (const l of lines) l.beside = straight && drawn.has(`${l.b}|${l.a}`);
     const half = members.map(i => Math.ceil(graph.source[i].size > 0 ? graph.source[i].size : 48) / 2), dim = members.map(i => graph.dim[i]);
@@ -1201,7 +1204,7 @@
     // Payments keep reading forward: linked accounts of different steps stay in order.
     const along = vertical ? homeY : homeX, order = [];
     for (const l of lines) { const from = along[l.a] < along[l.b] ? l.a : l.b, to = from === l.a ? l.b : l.a, least = half[from] + half[to] + 24; if (along[to] - along[from] >= least && !order.some(o => o[0] === from && o[1] === to)) order.push([from, to, least]); }
-    let covered = 0, zoom = 1, work = 0, allowed = .12;
+    let covered = 0, zoom = 1, work = 0, allowed = .12, extent = null;
     const measure = () => {
       work++; covered = 0; const now = vertical ? Y : X; let cost = 0;
       for (const [a, b, least] of order) if (now[b] - now[a] < least) return Infinity;
@@ -1236,11 +1239,12 @@
         }
         if (l.w) for (let f = 0; f < e; f++) if (lines[f].w) hide(LX[e], LY[e], l.w, l.h, LX[f] - lines[f].w, LX[f] + lines[f].w, LY[f] - lines[f].h, LY[f] + lines[f].h);
       }
-      zoom = min(1.6, wide / (maxX - minX), high / (maxY - minY));
+      extent = { minX, maxX, minY, maxY }; zoom = min(1.6, wide / (maxX - minX), high / (maxY - minY));
       return cost - 9 * log(zoom);
     };
     // A corner that touches a name does not cost a straight row its shape.
-    let best = measure(); if (!covered) return part;
+    let best = measure(); const asFound = extent ? { ...part, extent } : part;
+    if (!covered || n > SMALL_ACCOUNTS) return asFound;
     allowed = .06; measure();
     let bestCovered = covered, bestZoom = zoom; const startCovered = covered, budget = 24000;
     let keepX = X.slice(), keepY = Y.slice(), current = best;
@@ -1266,7 +1270,7 @@
       for (let k = 0; k < n; k++) if (random() < .5) { X[k] += (random() - .5) * 2 * reach; Y[k] += (random() - .5) * 2 * reach; }
       current = measure(); if (current === Infinity) current = 1e9; yield* settle(budget); const was = best; if (current < 1e9) keep(); idle = best < was - .3 ? 0 : idle + 1;
     }
-    if (bestCovered >= startCovered) return part;
+    if (bestCovered >= startCovered) return asFound;
     // Accounts that nearly line up are lined up, unless an amount needs the step.
     X.set(keepX); Y.set(keepY); measure();
     for (const axis of [X, Y]) for (const near of [12, 30, 54]) for (let k = 1; k < n; k++) for (let j = 0; j < k; j++) {
@@ -1277,9 +1281,8 @@
         for (let i = 0; i < n; i++) if (abs(was[i] - other) < .5) axis[i] = to;
         const cost = measure(); if (covered <= bestCovered && zoom >= bestZoom * .97 && cost < best + 2) break; axis.set(was); }
     }
-    keepX = X; keepY = Y;
-    const points = new Map(part.points); members.forEach((i, k) => points.set(i, { x: Math.round(keepX[k]), y: Math.round(keepY[k]) }));
-    return { ...part, points, details: { ...part.details, coveredAmounts: bestCovered } };
+    const points = new Map(part.points); members.forEach((i, k) => { X[k] = Math.round(X[k]); Y[k] = Math.round(Y[k]); points.set(i, { x: X[k], y: Y[k] }); }); measure();
+    return { ...part, points, extent, details: { ...part.details, coveredAmounts: bestCovered } };
   }
 
   function* adaptivePositions(input) {
@@ -1288,9 +1291,10 @@
     let graph = graphModel(input); const parts = []; yield;
     if (input.kind !== 'partition') graph = { ...wholePixels(graph), window: { width: input.width || 900, height: input.height || 600 } };
     const vertical = input.direction === 'TB', reading = { vertical, mirrored: vertical ? { ...mirrorGraph(graph), mirrored: true, window: graph.window && { width: graph.window.height, height: graph.window.width } } : null, layersOnly: input.kind === 'dagre' };
+    const small = new Set(graph.edges.map(e => `${e.a}|${e.b}`)).size <= SMALL_RELATIONS;
     for (const members of graph.components) {
       if (input.kind === 'partition') parts.push(...yield* partitionParts(input, graph, members));
-      else parts.push(yield* clearAmounts(graph, yield* readingPart(graph, members, reading), members, { vertical, straight: input.straight === true }));
+      else { const part = yield* readingPart(graph, members, reading); parts.push(small ? yield* clearAmounts(graph, part, members, { vertical, straight: input.straight === true }) : part); }
       yield;
     }
     return yield* positionedPack(input, graph, parts, input.kind === 'dagre' ? 'flow-layered' : input.kind);
