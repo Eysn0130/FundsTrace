@@ -202,3 +202,48 @@ def test_a_page_that_states_neither_is_left_alone(text):
 def test_the_words_of_the_original_carry_no_markup(tmp_path):
     text = shown(tmp_path, f"{PAID}货款后被退回，见[[合同.txt]]和[回单](http://localhost:8000/a?token=b)。", PAID)["content"]
     assert "[[" not in text and "](" not in text and "://" not in text and "token=" not in text
+
+
+@pytest.mark.parametrize("make", [workbook, word])
+@pytest.mark.parametrize("title,void,told", [("2026年合同台账", "是", True), ("合同签订变更解除台账", "否", False)])
+def test_a_title_above_a_table_names_no_column(tmp_path, make, title, void, told):
+    data = make([[title, None, None], ["合同编号", "签署情况", "是否作废"], ["QH-HT-93", "已签署", void]])
+    doc = document(tmp_path, 1, "台账.xlsx" if make is workbook else "台账.docx", data)
+    text = review.project(summary([doc], SIGNED), tmp_path)["pages"][0]["content"]
+    assert (NOTE in text) == told and (not told or "合同编号：QH-HT-93，签署情况：已签署，是否作废：是" in text and "第 3 行" in text)
+
+
+@pytest.mark.parametrize("make", [workbook, word])
+def test_a_form_is_read_row_by_row(tmp_path, make):
+    data = make([["合同编号", "QH-HT-93"], ["签署情况", "已签署"], ["是否作废", "是"]])
+    doc = document(tmp_path, 1, "审批单.xlsx" if make is workbook else "审批单.docx", data)
+    text = review.project(summary([doc], SIGNED), tmp_path)["pages"][0]["content"]
+    assert "> 是否作废：是" in text and "第 3 行" in text
+
+
+@pytest.mark.parametrize("tail,told", [
+    ("经核查，下列事项均不存在：\n1. 货款已退回；\n2. 合同已解除。", None),
+    ("以下说法不属实：\n1. 货款已退回；\n2. 合同已解除。", "以下说法不属实：1. 货款已退回；2. 合同已解除。"),
+    ("有下列情形之一的，甲方可以解除合同：\n1. 乙方已被注销；\n2. 乙方失联；\n3. 货款被冻结。", None),
+    ("问：货款是否已退回？\n答：没有退回。", None),
+    ("问：货款后来怎么样？\n答：被银行退回了。", "问：货款后来怎么样？答：被银行退回了。"),
+    ("因流程问题，款项被银行退回。", "因流程问题，款项被银行退回。"), ("甲方付款时，银行提示失败。", "甲方付款时，银行提示失败。"),
+    ("2、款项于5月9日退回", "2、款项于5月9日退回"), ("如款项被银行退回，甲方应重新支付。", None),
+])
+def test_lists_and_answers_are_read_with_what_leads_them(tail, told):
+    assert [found[2] for found in left_out(PAID, (("", f"{PAID}\n{tail}"),))] == ([told] if told else [])
+
+
+@pytest.mark.parametrize("more", ["详见流水 LS-2026-001", "见付款凭证 PZ-0508", "参照合同 QH-HT-90 的价格"])
+def test_this_payment_stays_with_the_contract_at_hand(more):
+    assert left_out(PAID, (("", f"{K} 货款已付清，{more}。该笔货款后被退回。"),)) == [("QH-HT-93", "", "该笔货款后被退回。")]
+
+
+@pytest.mark.parametrize("more", ["替代合同 QH-HT-90", "补充协议 BC-01 同日签署", "附件 FJ-01 为报价单"])
+def test_this_contract_is_the_one_the_sentence_is_about(more):
+    assert left_out(SIGNED, (("", f"{K} 已签署，{more}。该合同于5月8日经双方协商解除。"),))
+
+
+@pytest.mark.parametrize("more", ["验收日期无法确认。", "现有材料不能证明乙方已交货。", "尚未收到发票。", "未能核实经办人。"])
+def test_an_open_point_elsewhere_silences_nothing(more):
+    assert left_out(PAID + more, (("", f"{PAID}{more}货款于2026年5月8日被银行退回。"),))
