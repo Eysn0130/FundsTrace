@@ -22,7 +22,7 @@ VALUES = {"交易账号": "00000001", "交易方户名": "Synthetic", "交易对
 EXPECTED = {"base": (1, "1.25", "transaction_valid"), "reverse": (1, "1.25", "transaction_valid"),
             "drop-empty-ip": (1, "1.25", "transaction_valid"), "empty-extra": (1, "1.25", "transaction_valid"),
             "nonempty-extra": (0, "0.00", "conflicting_field"), "conflicting-primary": (0, "0.00", "conflicting_field"),
-            "conflicting-amount": (0, "0.00", "conflicting_amount"), "conflicting-summary": (0, "0.00", "conflicting_field"),
+            "conflicting-amount": (0, "0.00", "conflicting_amount"), "conflicting-summary": (1, "1.25", "transaction_valid"),
             "conflicting-direction": (0, "0.00", "conflicting_direction"),
             "equal-two": (2, "2.50", "transaction_valid")}
 
@@ -319,10 +319,12 @@ def test_public_bank31_variants_preserve_facts_sources_graph_and_export(client, 
     if count:
         assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == total
         assert {row["trade_no"] for row in page["items"]} == ({"P001", "P002"} if count == 2 else {"P001"})
+        # Two summaries that differ hold no row and are shown together, as other text columns are.
+        summary = "SYN original summary" + ("；SYN conflicting summary" if kind == "conflicting-summary" else "")
         for row in page["items"]:
             assert (row["payer_account"], row["payee_account"], row["payer_name"], row["amount"], row["balance"],
                     row["currency"], row["summary"], row["trade_time"]) == (
-                "00000001", "00000002", "Synthetic", "1.25", "20.00", "CNY", "SYN original summary", "2026-01-01 02:03:04")
+                "00000001", "00000002", "Synthetic", "1.25", "20.00", "CNY", summary, "2026-01-01 02:03:04")
             assert client.get(f"/api/v1/cases/{cid}/flows/{row['id']}/sources").json()["total"] == 1
         for record in records:
             fields = json.loads(record["details"]["source_field_evidence"])

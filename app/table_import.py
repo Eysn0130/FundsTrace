@@ -7753,13 +7753,18 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     for field in ("summary", "channel"):
         source_summary = [item for item in candidates.get(field, []) if item.get("source_text_role") == "summary"]
         if field == "summary" and source_summary:
-            _field(row, {field: source_summary}, field, issues)
+            if not table_structure_reading.fixed_headings():
+                # Before F84 two summaries that differ held the row. What the parties wrote decides no money.
+                _field(row, {field: source_summary}, field, issues)
             cell = _value(row, source_summary[0])
             value = _raw(cell)
             if isinstance(cell, (_XlsxError, _WorkbookValue)) and (
                     isinstance(cell, _XlsxError) or cell.formula or cell.invalid_type):
                 value = _text_field_cell(cell) or ""
             fields[field] = value if isinstance(value, str) else _text(value)
+            if len(source_summary) > 1 and table_structure_reading.fixed_headings():
+                texts = dict.fromkeys(text for text in (_text_field_cell(_value(row, item)) for item in source_summary) if text)
+                fields[field] = "；".join(texts) if len(texts) > 1 else next(iter(texts), fields[field])
         else:
             texts = (_text_field_cell(_value(row, item)) for item in candidates.get(field, []))
             fields[field] = "；".join(dict.fromkeys(text for text in texts if text))
@@ -8229,7 +8234,10 @@ def _adopted_text_items(candidates):
     items = []
     for field in ("summary", "channel"):
         named = [item for item in candidates.get(field, []) if item.get("source_text_role") == "summary"]
-        items.extend(named[:1] if field == "summary" and named else candidates.get(field, []))
+        if field == "summary" and named:
+            items.extend(named if table_structure_reading.fixed_headings() else named[:1])
+        else:
+            items.extend(candidates.get(field, []))
     return items
 
 
@@ -11669,13 +11677,14 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
-    prepared. Trial, confirmed-layout and archive parses keep their own rules.
+    prepared, the desktop trial's first upload among them. Confirmed-layout and
+    archive parses keep their own rules.
     ``_pdf``: a text PDF alone is read as its tables, whose rows then answer to
     the page's own balances and totals (pdf_ledger); an archive member is not.
     """
     pdf_raw = _pdf_original(source, options["suffix"]) if _pdf else None
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
-    ordinary = not any(options.get(key) for key in ("_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
+    ordinary = not any(options.get(key) for key in ("_trial_archive_member", "_confirmed_layout"))
     enabled = profile in READING_PROFILES and ordinary and _structure_reading
     # A saved session of a closed bank layout replays by that layout's own
     # profile, which keeps F84 and F85 with the amount-sign reading.
