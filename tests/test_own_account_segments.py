@@ -38,7 +38,7 @@ def of(first=None, second=None):
     [["账号：" + SECOND, "户名：乙"]],
     [["账号：" + SECOND, "户名：乙"], HEAD],
     [["合成银行对账单"], ["账号：" + SECOND], ["户名：乙"], HEAD],
-    [["账号", SECOND]], [["户名：甲", "", "", "", "账号：" + FIRST], ["账号：", SECOND, "户名：乙"]],
+    [["户名：乙", "账号：" + SECOND, "币种：人民币"]], [["户名：乙", "", "", "", "账号：" + SECOND]], [["账号", SECOND]], [["户名：甲", "", "", "", "账号：" + FIRST], ["账号：", SECOND, "户名：乙"]],
     [["账号：" + FIRST, "合计"], ["账号：" + SECOND]],
 ])
 def test_each_statement_takes_its_own_account(own, between):
@@ -123,6 +123,13 @@ def test_a_short_number_behind_its_label_is_no_amount(label):
     for between in ([line], [line, head]):
         assert owners(TOP, head, *one, *between, *two) == of("1", "3")
     assert owners(TOP, head, *one, line) == of("1")
+
+
+def test_a_number_behind_its_label_is_read_in_any_column():
+    head = ["交易时间", "对方账号", "收付标志", "交易金额", "余额"]
+    one, two = ([[row[0], row[4], *row[1:4]] for row in rows] for rows in (ONE, TWO))
+    assert owners(TOP, head, *one, ["账号", SECOND], *two) == of("1", "2")
+    assert owners(TOP, head, *one, ["", "账号", SECOND], *two).get(3) != "1"
 
 
 def test_every_carrier_reads_the_units_of_a_later_table_alike(client, make_case):

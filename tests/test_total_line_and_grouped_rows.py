@@ -343,7 +343,7 @@ def test_a_ready_session_of_the_first_reading_version_needs_a_new_preview(client
     view = preview(client, case, lines(HEAD, *SPENT, row(2, "", "出", "14.37", "CNY", "", "本页合计")))
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored["_readings"][table_structure_reading.RECEIPT_KEY] == table_structure_reading.VERSION == 12
+    assert stored["_readings"][table_structure_reading.RECEIPT_KEY] == table_structure_reading.VERSION == 13
     stored["_readings"][table_structure_reading.RECEIPT_KEY] = 1
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     job = complete(client, case, view)
@@ -368,9 +368,15 @@ def reprint_with(middle, first=OWN):
     (["以下为账号0000999988887777的交易明细"], OWN),
 ], ids=["labelled", "four-cells", "full-width", "unread-account", "other-holder", "no-colon", "sentence"])
 def test_b1_a_reprint_after_another_account_is_a_new_region(client, make_case, middle, first):
-    # Only R3 is the first account's: 1 flow CNY 14.37; the second page waits for its own account.
-    booked, unresolved, _reasons, totals = money(carried(client, make_case, "other.csv", reprint_with(middle, first)))
-    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+    # Only R3 is the first account's: 1 flow CNY 14.37; the second page waits for its own account,
+    # or takes the one its first line states (F89).
+    results = carried(client, make_case, "other.csv", reprint_with(middle, first))
+    booked, unresolved, _reasons, totals = money(results)
+    if "0000999988887777" in middle or "账号：0000999988887777" in middle:
+        assert (booked, totals, unresolved) == (2, {"CNY": "14.37", "USD": "2.81"}, 0)
+        assert [flow[0] for flow in results["alone"][-1]] == [first[-1].removeprefix("账号："), "0000999988887777"]
+    else:
+        assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
 
 
 def test_b1_a_reprint_in_a_workbook_after_split_labels_is_a_new_region(client, make_case):
@@ -383,7 +389,8 @@ def test_b1_a_reprint_in_a_workbook_after_split_labels_is_a_new_region(client, m
     book.save(stream)
     booked, _unresolved, _reasons, totals = money(carried(client, make_case, "other.xlsx", stream.getvalue(),
                                                           carriers=WORKBOOK_CARRIERS))
-    assert (booked, totals) == (1, {"CNY": "14.37"})
+    # The second page is the account's its first line states (F89).
+    assert (booked, totals) == (2, {"CNY": "14.37", "USD": "2.81"})
 
 
 def test_b1_the_same_account_reprinted_is_a_region_note(client, make_case):
@@ -627,8 +634,12 @@ def test_one_rows_notes_never_fail_the_whole_table():
         "card-shape", "another-customer"])
 def test_b1_a_reprint_after_a_footer_or_unlabelled_account_is_a_new_region(client, make_case, middle):
     # 阻断2: a line between the pages naming or writing another account: only R3 is the first account's.
+    # One whose 账号：… begins the page keeps its own rows (F89).
     booked, unresolved, _reasons, totals = money(carried(client, make_case, "other.csv", reprint_with(middle)))
-    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+    if middle[0].startswith("打印机构"):
+        assert (booked, totals) == (2, {"CNY": "14.37", "USD": "2.81"})
+    else:
+        assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
 
 
 @pytest.mark.parametrize("middle", [
@@ -650,7 +661,9 @@ def test_b1_a_workbook_reprint_after_another_account_is_a_new_region(client, mak
     book.save(stream)
     booked, _unresolved, _reasons, totals = money(carried(client, make_case, "other.xlsx", stream.getvalue(),
                                                           carriers=WORKBOOK_CARRIERS))
-    assert (booked, totals) == (1, {"CNY": "14.37"})
+    # One whose 账号：… begins the page keeps its own rows (F89).
+    own = str(middle[0]).startswith("打印")
+    assert (booked, totals) == ((2, {"CNY": "14.37", "USD": "2.81"}) if own else (1, {"CNY": "14.37"}))
 
 
 def test_b1_a_footer_and_a_pending_row_keep_the_statement(client, make_case):

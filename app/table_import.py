@@ -4220,7 +4220,7 @@ def _party_name_key(text):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
 
 
-_ACCOUNT_LINE = re.compile(r"(?:本方|本端)?[账帐卡]号(?::|$)")
+_ACCOUNT_LINE = re.compile(r"(?:本方|本端)?[账帐卡]号(?::|$)|(?:户名|客户名称|客户姓名):")
 
 
 def _blank_own_holders(rows, header_no, candidates):
@@ -4376,11 +4376,11 @@ def _title_cells(texts, candidates):
 
 
 def _numbers_behind_labels(texts):
-    """The places of the cells right behind one that ends in 账号 or 卡号: a short number there is an account's, no amount."""
-    places, before = set(), ""
+    """{place: label} of the cells right behind one that ends in 账号 or 卡号: a short number there is an account's, no amount."""
+    places, before = {}, ""
     for index, text in enumerate(texts):
         if text and _ACCOUNT_WORD.search(_compact_text(before)):
-            places.add(index)
+            places[index] = before
         before = text or before
     return places
 
@@ -4431,8 +4431,10 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
         looked, entry, total = _line_cells(["" if index in numbers else text for index, text in enumerate(texts)], candidates)
         titled = _title_cells(texts, candidates)
         # Cells keep their places, so that a source is cited by them.
-        own = [text if text in titled else "" for text in texts]
-        inside = any(_account_said([(number, own)], candidates, profile, headers))
+        own = [text if text in titled or numbers.get(index) in titled else "" for index, text in enumerate(texts)]
+        # Behind 户名：… in a title's place, the line's other cells are the title's too.
+        inside = (any(_account_said([(number, own)], candidates, profile, headers))
+                  or bool(table_structure_reading.stated_names([titled], _text)))
         stated, held = _account_said([(number, texts)], candidates, profile, headers)
         if (stated or held) and not inside and (not titled or entry and not total):
             # An entry's own text: its payer's words, whatever they name.
