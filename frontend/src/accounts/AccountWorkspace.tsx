@@ -359,7 +359,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         }}>重置</button>}{query.sort?.endsWith('amount') && query.currency && currencies.length > 1 && <select className="aw-sort-currency" aria-label="排序币种" value={query.currency} disabled={!!busy} onChange={event => setQuery(current => ({ ...current, page: 1, currency: event.target.value }))}>
           {currencies.map(currency => <option key={currency} value={currency || '__none__'}>{currency || '未标注币种'}</option>)}</select>}</form>
         <div className="aw-table-scroll" tabIndex={0} ref={listViewport} id={`${sourceId}-panel`} role="tabpanel" aria-labelledby={`${sourceId}-${source}`} aria-busy={listLoading}>{listError ? <div className="aw-empty"><p role="alert">{listError}</p><button className="aw-button" onClick={() => setReload(value => value + 1)}>重新加载账户</button></div> : <><table className="aw-account-table workbench-table">
-            <thead><tr><th scope="col">户名</th><th scope="col" data-sort="account" aria-sort={sorted('account')}>{heading('account', '账号')}</th><th scope="col">身份证号</th><th scope="col">主账号</th>{showTotals && <><th scope="col" className="aw-number" data-sort="count" aria-sort={sorted('count')}>{heading('count', '笔数')}</th><th scope="col" className="aw-number" data-sort="in_amount" aria-sort={sorted('in_amount')}>{heading('in_amount', '收入')}</th><th scope="col" className="aw-number" data-sort="out_amount" aria-sort={sorted('out_amount')}>{heading('out_amount', '支出')}</th><th scope="col">交易时间</th></>}{showBank && <th scope="col">开户行</th>}<th scope="col">照片</th></tr></thead>
+            <thead><tr><th scope="col">户名</th><th scope="col" data-sort="account" aria-sort={sorted('account')}>{heading('account', '账号')}</th>{showTotals && <><th scope="col" className="aw-number" data-sort="count" aria-sort={sorted('count')}>{heading('count', '笔数')}</th><th scope="col" className="aw-number" data-sort="in_amount" aria-sort={sorted('in_amount')}>{heading('in_amount', '收入')}</th><th scope="col" className="aw-number" data-sort="out_amount" aria-sort={sorted('out_amount')}>{heading('out_amount', '支出')}</th></>}<th scope="col">身份证号</th><th scope="col">主账号</th>{showTotals && <th scope="col">交易时间</th>}{showBank && <th scope="col">开户行</th>}<th scope="col">照片</th></tr></thead>
             <tbody>{page?.items.map(item => {
               const selected = selectedAccount === item.account;
               const modified = drafts.has(draftKey(context.caseId, item.account));
@@ -369,11 +369,12 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
               }}>
                 <td><button className="aw-account-select" aria-label={'选择账户 ' + (item.display_account || item.account)}
                   aria-pressed={selected} aria-controls={sourceId + '-details'} disabled={!!busy}
-                  onClick={() => openDetails(item.account)}><strong>{item.name || '未提供户名'}</strong></button></td>
+                  title={item.name || undefined} onClick={() => openDetails(item.account)}><strong>{item.name || '未提供户名'}</strong></button></td>
                 <td className="mono">{item.display_account || item.account}</td>
+                {showTotals && <><td className="aw-number">{item.cnt ?? ''}</td><td className="aw-number mono">{moneyList(item.in_totals ?? [])}</td><td className="aw-number mono">{moneyList(item.out_totals ?? [])}</td></>}
                 <td>{modified ? <span className="aw-modified">有未提交修改</span> : item.id_no ? <span className="mono">{item.id_no}</span> : source === 'identity' && !item.has_flows ? <span className="aw-missing">仅身份对照记录</span> : null}</td>
                 <td>{item.is_main && <span className="aw-main-label">{item.main_source === 'auto' ? '自动' : '手动'}</span>}</td>
-                {showTotals && <><td className="aw-number">{item.cnt ?? ''}</td><td className="aw-number mono">{moneyList(item.in_totals ?? [])}</td><td className="aw-number mono">{moneyList(item.out_totals ?? [])}</td><td className="mono">{item.tmin || item.tmax ? `${displayTime(item.tmin ?? null).slice(0, 10)} – ${displayTime(item.tmax ?? null).slice(0, 10)}` : ''}</td></>}
+                {showTotals && <td className="mono">{item.tmin || item.tmax ? `${displayTime(item.tmin ?? null).slice(0, 10)} – ${displayTime(item.tmax ?? null).slice(0, 10)}` : ''}</td>}
                 {showBank && <td>{item.banks?.join('、') || item.bank}</td>}
                 <td>{item.photo_at && <><img className="aw-icon" src="/static/ui-icons/check.svg" alt="" /><span className="sr-only">已上传</span></>}</td>
               </tr>;

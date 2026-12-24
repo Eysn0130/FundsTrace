@@ -54,7 +54,7 @@ funds-desktop-models[hidden] { display:none; }
 @keyframes funds-model-spin { to { rotate:360deg; } }
 
 .funds-model-panel {
-  width:232px; box-sizing:border-box; padding:12px; border:1px solid var(--border); border-radius:var(--menu-radius,8px);
+  width:264px; box-sizing:border-box; padding:12px; border:1px solid var(--border); border-radius:var(--menu-radius,8px);
   background:var(--surface-raised); color:var(--text-primary); box-shadow:var(--menu-shadow);
   font-size:var(--font-size-meta,12px); line-height:1.5;
 }
@@ -77,6 +77,10 @@ funds-desktop-models[hidden] { display:none; }
 }
 .funds-model-progress::-webkit-progress-bar { background:var(--surface-control); }
 .funds-model-progress::-webkit-progress-value { background:var(--accent); }
+.funds-model-files { display:grid; grid-template-columns:minmax(0,1fr) auto; row-gap:2px; margin:8px 0 0; font-size:var(--font-size-meta,12px); color:var(--muted); }
+.funds-model-files dt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.funds-model-files dd { margin:0; padding-left:12px; text-align:right; font-variant-numeric:tabular-nums; }
+.funds-model-files :is(dt,dd):nth-last-of-type(1) { padding-top:4px; border-top:1px solid var(--workbench-divider,var(--border)); color:var(--text-primary); }
 .funds-model-panel .funds-model-notice { margin-top:6px; color:var(--state-warning); }
 .funds-model-panel .funds-model-notice[data-tone="success"] { color:var(--state-success); }
 .funds-model-actions { display:flex; gap:8px; margin-top:10px; }
