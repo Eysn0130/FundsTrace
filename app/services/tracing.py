@@ -33,7 +33,8 @@ BATCH_STEP_LIMIT = 10
 # written number's shape (account_keys.identifier_shape).
 # v16: a single debit that spends the account to zero carries the whole credit,
 # and a debit whose original names no one is drawn once its share is proved.
-TRACE_POLICY = "trace-window-v16"
+# v17: mixed money whose shares the ledger bounds answers with the range, without a dot.
+TRACE_POLICY = "trace-window-v17"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -75,12 +76,16 @@ def record(case_id, canvas_id, anchor_id, direction, decision, shown=()):
 def pending_on_canvas(case_id, canvas_id):
     """Undecided steps whose anchor is on the canvas, the user's judgments applied.
 
+    A step whose money is mixed and whose shares the ledger already bounds
+    shows no dot: nobody could answer it more exactly (``range_settled``).
     A step the user judged shows no dot; one whose judgment sleeps shows its
     dot with ``JUDGMENT_GONE``."""
+    bounded = _bounded(case_id, canvas_id)
     dots = {(row["anchor_id"], row["direction"]): row["reason"] for row in db.q(
         """select p.anchor_id,p.direction,p.reason from trace_pending p
            join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
-           where p.case_id=? and p.canvas_id=?""", [case_id, canvas_id])}
+           where p.case_id=? and p.canvas_id=?""", [case_id, canvas_id])
+        if (row["anchor_id"], row["direction"]) not in bounded}
     # An automatic step's inflow is its account's own record; the canvas may show the other ledger's record
     # of the same transfer (folded with it): the dot goes there (v21).
     away = db.q("""select p.anchor_id,p.direction,p.reason from trace_pending p where p.case_id=? and p.canvas_id=?
@@ -103,6 +108,24 @@ def pending_on_canvas(case_id, canvas_id):
             dots[key] = JUDGMENT_GONE
     return [{"anchor_id": str(anchor), "direction": direction, "reason": reason}
             for (anchor, direction), reason in sorted(dots.items())]
+
+
+def _bounded(case_id, canvas_id):
+    """The steps of a canvas a committed range settles. Imports and withdrawals decide it again with the step."""
+    from .decisions import trace_route
+    found = set()
+    for row in db.q_raw("""select anchor_id,direction,route_receipt_json from trace_requests
+            where case_id=? and canvas_id=? and route_receipt_json is not null""", [case_id, canvas_id]):
+        receipt = json.loads(row["route_receipt_json"])
+        if receipt["policy"] == trace_route.POLICY and trace_route.settled_range(receipt):
+            found.add((row["anchor_id"], row["direction"]))
+    return found
+
+
+def range_settled(decision):
+    """Whether the step answers with a range that leaves nothing for the user to decide."""
+    from .decisions import trace_route
+    return decision["status"] == "pending" and trace_route.settled_range(decision.get("_route"))
 
 
 def reconsider(case_id, canvas_id, flow_ids, skip=()):
@@ -237,7 +260,7 @@ def decide(case_id, account, anchor, direction, *, canvas_id=None):
             from .decisions import trace_route
             receipt = route_receipt(case_id, canvas_id, anchor["id"], reread=True)
             if receipt is None:
-                receipt = trace_route.direct_destination(case_id, canvas_id, anchor, decision)
+                receipt = trace_route.direct_result(case_id, canvas_id, anchor, decision)
             if receipt:
                 return _with_route(decision, receipt)
         return decision
@@ -274,7 +297,7 @@ def _with_route(decision, receipt):
 
 
 def publish_route(case_id, canvas_id, anchor_id, receipt, verdicts):
-    """Commit under the queue transaction. A range leaves both the question and its dot intact."""
+    """Commit under the queue transaction. A range draws nothing and leaves the question open to the user."""
     from . import trace_review
     ids = list(map(int, receipt["row_ids"]))
     if _fold_mates(case_id, [anchor_id, *ids]) & _removed(case_id, canvas_id):

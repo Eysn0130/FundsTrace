@@ -726,7 +726,7 @@ def _assess(case_id, rows, verdicts, peers=None):
     settled = forced or cleared
     unnamed = [row["id"] for index, row in enumerate(rows)
                if not row.get("payee_account" if index else "payer_account")
-               or verdicts[row["id"]]["evidence_status"] != "supported"] if settled else []
+               or verdicts[row["id"]]["evidence_status"] != "supported"] if settled or share_only else []
     if settled and share_only != bool(unnamed):
         return None, "逐笔归属所需的交易对端身份与核对范围不符"
     open_peer = next((reason for key in unnamed if (reason := peers.get(key, UNVERIFIED))), None)
@@ -741,7 +741,9 @@ def _assess(case_id, rows, verdicts, peers=None):
                 if cleared
                 else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
-    if open_peer:
+    if open_peer and not settled:
+        sentence += _OPEN_PEER[open_peer]
+    elif open_peer:
         grade = "balance_range"
         sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
     elif unnamed:
@@ -761,7 +763,14 @@ def rule_result(case_id, window):
     return _proof(case_id, window) or _proof(case_id, window, share_only=True)
 
 
-def direct_destination(case_id, canvas_id, anchor, decision):
+def settled_range(receipt):
+    """Whether a range is all there is to know: mixed money whose shares the ledger bounds, every end read from
+    its original or left unwritten there. With an open party the bounds are shown, but who was paid stays a question."""
+    return (receipt is not None and receipt["result"] == "range" and receipt["proof"]["basis"] == "balance_range"
+            and not receipt.get("open_peer"))
+
+
+def direct_result(case_id, canvas_id, anchor, decision):
     """Run the same original-backed proof before committing a user trace, even without models."""
     if decision["rule"] not in _PENDING or not decision["candidates"] or anchor.get("balance") is None:
         return
@@ -770,7 +779,7 @@ def direct_destination(case_id, canvas_id, anchor, decision):
     if not window:
         return
     result = rule_result(case_id, window)
-    if not result or result["result"] != "destination":
+    if not result or result["result"] != "destination" and not settled_range(result):
         return
     if tracing._fold_mates(case_id, [row["id"] for row in window.rows]) & tracing._removed(case_id, canvas_id):
         return
@@ -831,7 +840,8 @@ def revalidate(case_id, anchor_id, revision, receipt):
     if window and window.digest == receipt["source_sha256"]:
         # The same reading which first decided it: a model's answer passed the check of the named ends only.
         checked = rule_result(case_id, window) if receipt.get("actor") == "rule" else _proof(case_id, window)
-        if checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]:
+        if (checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]
+                and checked.get("open_peer") == receipt.get("open_peer")):
             return {**receipt, **checked, "analysis_revision": revision}
 
 

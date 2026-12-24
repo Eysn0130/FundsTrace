@@ -88,10 +88,11 @@ def test_anything_short_of_one_emptying_debit_stays_a_range(client, make_case, p
     anchor = ids[B, A, "100.00"]
     assert trace(client, cid, anchor)["picked_ids"] == []
     step = _step(client, cid, anchor)
-    assert step["status"] == "pending" and step["conditional_range"] and "route_result" not in step
+    assert (step["status"], step["route_result"]) == ("pending", "range")
     assert (step["proof"]["lower"], step["proof"]["upper"]) == (lower, upper)
     assert step["proof"]["grade"] == "balance_partial" and step["proof"]["basis"] == "balance_range"
-    assert _drawn(client, cid) == {int(anchor)} and graph(client, cid)["trace_pending"]
+    # The bounds are the answer: nothing is drawn for them, and there is nothing to ask.
+    assert _drawn(client, cid) == {int(anchor)} and not graph(client, cid)["trace_pending"]
 
 
 def test_another_book_of_the_account_retracts_the_emptying_debit(client, make_case):
@@ -317,3 +318,32 @@ def test_a_receipt_paired_with_another_payment_is_not_the_other_side(client, mak
         "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
         "analysis_revision": value["analysis_revision"]}).raise_for_status()
     assert trace(client, cid, anchor)["picked_ids"] == out
+
+
+# ---------------- mixed money: the bounds are the answer ----------------
+
+@pytest.mark.parametrize("written,open_", [({}, None), ({"name": "丙"}, None), ({"extra": ("交易对象", "丙")}, "peer_in_unread_column")])
+def test_bounded_shares_leave_a_dot_only_while_a_party_is_open(client, make_case, local, written, open_):
+    """10.00 before the credit: what is certain of 100.03 is 40.03 of the 50.03 paid out."""
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900, **written))
+    anchor = ids[B, A, "100.03"]
+    runtime = local()
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    step = _step(client, cid, anchor)
+    assert step["status"] == "pending" and (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
+    assert _drawn(client, cid) == {int(anchor)} and bool(graph(client, cid)["trace_pending"]) == bool(open_)
+    assert (step.get("route_result"), bool(step.get("conditional_range"))) == ((None, True) if open_ else ("range", False))
+    assert ("尚待识别" in step["proof"]["sentence"]) == bool(open_) != ("原件未写对方账号" in step["proof"]["sentence"])
+    assert [row["reason"] for row in _attempt(client, cid, anchor)] == ([open_] if open_ else []) and not runtime.seen
+
+
+def test_a_possible_other_side_puts_the_dot_back_on_a_bounded_step(client, make_case):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert not graph(client, cid)["trace_pending"]
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    other = imported(client, cid, raw.replace(b",PAYER,,", b",,,"), "other.csv")["result"]
+    assert graph(client, cid)["trace_pending"] and "另一账本" in _step(client, cid, anchor)["proof"]["sentence"]
+    _withdraw(client, cid, other)
+    assert not graph(client, cid)["trace_pending"] and _step(client, cid, anchor)["route_result"] == "range"
