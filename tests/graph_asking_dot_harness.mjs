@@ -356,6 +356,14 @@ test('a question that ended without an answer turns yellow while others are stil
   h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [tracing], ended: [{ ...asking, reason: 'first_disagreement' }] });
   await h.poll();
   assert.equal(h.fills(), [YELLOW, BLUE, YELLOW].join());
+  // The reason of an earlier revision comes back while a question asked again is only on the list to be made.
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [tracing, asking], ended: [] });
+  await h.poll();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [], ended: [{ ...asking, reason: 'first_disagreement' }] });
+  await h.poll(); await h.poll();
+  assert.equal(h.fills(), [BLUE, BLUE, YELLOW].join());
+  h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking, tracing] });
+  await h.poll();
   // One that leaves without a word is kept for as long as a listing is waited for, whatever else is queued.
   h.reply({ analysis_revision: 'r1', busy: true, listing: true, pending: [asking] });
   await h.poll();
@@ -383,8 +391,39 @@ test('one graph read at a time: an answer written meanwhile keeps its dot and ha
   h.context.refreshStats = async () => {};
   finish(); await reading;
   assert.equal(h.step.dot().attrs.fill, BLUE);
-  await h.poll();
+  // A read that never finishes stands in the way for two minutes at most.
+  let now = Date.now() + 60000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.refreshStats = () => new Promise(() => {});
+  h.context.onLoad = undefined;
+  h.reply({ analysis_revision: 'r3', busy: true, listing: false, pending: [more] });
+  void h.poll(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.loads.length, 2);
+  h.context.watchGraphAsking();
+  now += 119000; await h.run(300);
+  assert.equal(h.loads.length, 2);
+  now += 2000; void h.poll(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.loads.length, 3);
+  // Nor does one of a canvas that was left hold up the next, or end its read when it returns at last.
+  let late; h.context.refreshStats = () => new Promise(resolve => { late = resolve; });
+  h.context.resetGraphAsking(); h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [asking, more] });
+  await h.run(300);
+  h.reply({ analysis_revision: 'r4', busy: true, listing: false, pending: [more] });
+  void h.poll(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.loads.length, 4);
+  const former = late;
+  h.context.resetGraphAsking(); h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, listing: false, pending: [asking, tracing, more] });
+  await h.run(300);
+  h.reply({ analysis_revision: 'r5', busy: true, listing: false, pending: [tracing, more] });
+  void h.poll(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.loads.length, 5);
+  former(); await new Promise(resolve => setImmediate(resolve));
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r6', busy: true, listing: false, pending: [more] });
+  await h.run(300);
+  assert.equal(h.loads.length, 5, 'the later one is still being read');
 });
 
 test('another canvas inherits neither a listing waited for nor the rest between two graph reads', async () => {

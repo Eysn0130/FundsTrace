@@ -2833,6 +2833,9 @@ function startGraphEdgeGesture(event, graph, finish) {
   cancelGraphLayout();
   const key = edgeKey(event.item.getModel());
   if (window.dispatchEvent(new CustomEvent('funds:edge-drag-start', { cancelable:true, detail:{key} })) === false) return false;
+  // The press keeps the browser from moving the keyboard here. Without it, undo right after the drag would still go to
+  // the text field that had it.
+  $('#graphContainer')?.focus?.({ preventScroll: true });
   state.graphView.edgeGesture = {key, moved:false, cancel:() => finish?.(true)};
   return true;
 }
@@ -3520,8 +3523,8 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
  * dot itself stays a canvas shape with its place, target and click; only its
  * colour changes, and the breathing is a ring outside the canvas. */
 const DOT_PAINT={open:{fill:'#ffb81c',stroke:'#7a4b00'},asking:{fill:'#3b9eff',stroke:'#0b4a8f'}};
-const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000, ASKING_REST_MS=60000;
-const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,waited:false,held:0,read:'',rest:0,reloading:null,request:null,pulseTimer:0,layer:null};
+const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000, ASKING_REST_MS=60000, ASKING_RELOAD_MS=120000;
+const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,waited:false,held:new Map(),sent:new Set(),read:'',rest:0,reloading:null,request:null,pulseTimer:0,layer:null};
 function graphAskingBinding() { return `${state.caseId}:${state.canvasId||0}:${state.caseGeneration}:${state.canvasGeneration}`; }
 // Only a same-pair group and a traced step are asked in the background.
 function graphHitsAsking(hits) {
@@ -3621,7 +3624,7 @@ function stopGraphAsking(clear) {
 function resetGraphAsking() {
   const watch=graphAsking;
   stopGraphAsking(false);
-  watch.positions.clear();watch.leaving.clear();watch.binding='';watch.waited=false;watch.held=0;watch.read='';watch.rest=0;watch.reloading=null;
+  watch.positions.clear();watch.leaving.clear();watch.binding='';watch.waited=false;watch.held.clear();watch.sent.clear();watch.read='';watch.rest=0;watch.reloading=null;
   clearGraphAskingPulses();
 }
 /* Read the queue when a graph was drawn, a review card closed or a traced
@@ -3678,10 +3681,13 @@ async function pollGraphAsking(context) {
   const relisting=status.listing===true||listing;
   if(relisting)watch.waited=true;
   const missing=[...watch.positions].filter(position=>!next.has(position));
+  // What is queued during a listing was already sent. Only then is the reason given for a missing one its own: for
+  // one that was merely on the former list it may be that of an earlier revision, and the new list asks it again.
   const over=new Set((status.ended||[]).map(item=>`${item.domain} ${item.position}`));
-  let kept=status.listing===true&&goOn?missing.filter(position=>!over.has(position)):[];
-  watch.held=kept.length?watch.held||Date.now():0;
-  if(watch.held&&Date.now()-watch.held>ASKING_LIST_MS)kept=[];
+  const kept=status.listing===true&&goOn?missing.filter(position=>!(over.has(position)&&watch.sent.has(position))
+    &&Date.now()-(watch.held.get(position)??Date.now())<=ASKING_LIST_MS):[];
+  watch.sent=new Set(status.listing===true?next:[]);
+  watch.held=new Map(kept.map(position=>[position,watch.held.get(position)??Date.now()]));
   for(const position of kept)next.add(position);
   const ended=missing.filter(position=>!next.has(position));
   watch.positions=next;
@@ -3692,13 +3698,13 @@ async function pollGraphAsking(context) {
   // A question listed and answered between two reads was never seen here: once the list is there, a new revision tells.
   // Nor can a kept one be told from an answered one: that revision is read once.
   if(stale&&(watch.leaving.size||watch.waited&&!relisting||kept.length&&watch.read!==status.analysis_revision)) {
-    const busy=watch.reloading||state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
+    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
       ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
     // With more questions to come, a graph that is slow to read is not read again for each answer.
     if(busy||goOn&&Date.now()<watch.rest)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
     // its own watch; a graph that still holds it shows it as left undecided.
-    const began=Date.now(),reloading=watch.reloading={},answered=[...watch.leaving];
+    const began=Date.now(),reloading=watch.reloading={began},answered=[...watch.leaving];
     watch.waited=false;watch.read=status.analysis_revision;
     try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next graph load reads the queue again. */ }
     if(watch.reloading!==reloading)return;
