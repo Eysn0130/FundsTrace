@@ -175,9 +175,10 @@ from .cases import ServiceError
 #      ledger's own heading withholds nothing.
 #      posting-identity-v12: two rows that both write a transaction number, or a
 #      balance after the posting, and write them differently are two postings.
-#  37  posting-identity-v14: a row an original lists again anywhere in the file, the same in every
-#      cell, to the second and in the balance after it, counts once where the balances around that
-#      second leave room for it once only (36 belongs to a change under way beside this one).
+#  37  posting-identity-v14: rows are compared by their original cells first. An account listed once for
+#      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
+#      more column count once; where every copy was held one of them counts (36 belongs to a change under
+#      way beside this one).
 REREAD_GENERATION = 37
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

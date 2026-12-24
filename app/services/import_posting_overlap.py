@@ -624,9 +624,10 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v11: number cells nobody can compare leave the balance after the posting to tell (_same_balance_posting).
 # v12 (user ruling of 2026-12-24): two rows that both write a transaction number, or a balance after the
 # posting, and write them differently are two postings, whatever text of theirs reads otherwise (_states_another).
-# v14 (ruling of 2026-12-24; v13 belongs to a change under way beside this one): a row an original lists again,
-# wherever it lists it, the same in every cell, to the second and in the balance after it, is the row it repeats
-# where the balances around that second leave room for the posting once only (app.posting_prints).
+# v14 (rulings of 2026-12-24; v13 belongs to a change under way beside this one): the original cells are compared
+# first (app.posting_prints). One account listed for each of its cards or holder names, rows listed again anywhere
+# in the file and a copy read with one more column are one posting, a blank or unread cell tells nothing apart, and
+# of rows that are one posting exactly one counts. What nothing proves counts and is asked.
 POSTING_IDENTITY_VERSION = 14
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
@@ -2658,7 +2659,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             if member_row.get("role", "table") in ("table", "transaction"):
                 first_copy.setdefault(member_row["sha256"], member_row["member_path"])
 
-    # The rows that print a posting another row or a registered flow states already (v13) leave the
+    # The rows that print a posting another row or a registered flow states already (v14) leave the
     # comparison below: they follow that posting, whatever becomes of it.
     from .imports import READING_HISTORY_LINKS
     barred = linked.keys() | plan.get(READING_HISTORY_LINKS, {}).keys() | {

@@ -491,11 +491,13 @@ def _passed_through(alike, only):
     shared = sorted({leg.clock[1] for leg in alike})
 
     def nets(legs):
-        # A row of the very instant of one both state may stand before or after it.
-        for place in (bisect_left, bisect_right):
+        # A row of the very instant of one both state may stand before or after it, what came in and what went out
+        # each on its own side of it. A row that moves nothing passes through nowhere.
+        for came, went in product((bisect_left, bisect_right), repeat=2):
             sums = Counter()
             for leg in legs:
-                sums[place(shared, leg.clock[1])] += leg.direction * leg.amount
+                if leg.amount:
+                    sums[(came if leg.direction > 0 else went)(shared, leg.clock[1])] += leg.direction * leg.amount
             yield from sums.values()
 
     return all(only) and all(0 in nets(legs) for legs in only)
