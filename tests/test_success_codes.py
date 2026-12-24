@@ -168,3 +168,26 @@ def test_a_reversal_takes_back_the_failed_payment_not_an_earlier_one(balances):
     assert read(plain, columns[:-1]) == ("AA--A" if balances[0] else "AAfAA")
     if not balances[0]:
         assert "原交易未定" in str(records(plain, columns[:-1])[3]["details"])
+
+
+@pytest.mark.parametrize("layout", ["31", "32", "plain"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_retries_beside_a_successful_query_and_balances_all_zero(layout, reverse):
+    """查询反馈结果原因 says that the bank answered, not that the payment went through; a balance column that writes 0
+    on every row, those that succeeded among them, shows no row to have moved."""
+    from test_feedback_cancellations import transaction
+    codes = ["01", "02", "02", "01", "02", "02", "02"]
+    changes = [{"交易时间": f"2026-07-{day:02} 10:00:00", "交易金额": "30.00", "交易余额": "0", "收付标志": "出", "交易是否成功": code,
+                "交易流水号": f"SYN-{day}", "凭证号": f"V-{day}", "交易对手账卡号": "", "对手户名": "", "查询反馈结果原因": "成功"}
+               for day, code in enumerate(codes, 1)]
+    if layout == "plain":
+        columns = [*head(), "查询反馈结果原因"]
+        rows = [[*flow(day, "出", "30.00", "0", code), "成功"] for day, code in enumerate(codes, 1)]
+        for cells in rows:
+            cells[2] = ""
+    else:
+        columns = COLUMNS if layout == "31" else tuple(table_import.BANK_FEEDBACK_32_COLUMNS)
+        make = bank_row if layout == "31" else transaction
+        rows = [[make(**cells).get(name, "") for name in columns] for cells in changes]
+    expected = "".join("A" if code == "01" else "f" for code in codes)
+    assert read(rows[::-1] if reverse else rows, columns).replace("q", "A") == (expected[::-1] if reverse else expected)
