@@ -1774,8 +1774,6 @@ def _table_journals(check, paths):
                     source_ledger.validate_own_card(details[source_ledger.OWN_CARD_FIELD])
                 except ValueError:
                     _invalid("来源本方卡号无效")
-                if source_ledger.FIELD in details or flow_id is None:
-                    _invalid("来源本方卡号与来源记录不一致")
             if feedback_limits.DETAIL_FIELD in details and (
                     reason not in feedback_limits.REASONS or feedback_limits.read(details[feedback_limits.DETAIL_FIELD]) is None):
                 _invalid("查询超限说明与来源记录不一致")
