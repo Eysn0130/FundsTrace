@@ -299,13 +299,14 @@ def test_a_card_written_as_another_books_counterparty_account_stays_with_its_acc
     assert pending == before[1] == 1 and nodes == sorted([OWN, LEFT, RIGHT, card])
 
 
-@pytest.mark.parametrize("holder", ["child", "short", "parent", "several"])
-def test_a_card_written_as_another_books_counterparty_account_changes_nothing(client, make_case, holder):
+@pytest.mark.parametrize("holder,beside", [("child", ""), ("short", ""), ("parent", ""), ("several", ""),
+                                           ("child", "Synthetic bank"), ("short", "Synthetic bank")])
+def test_a_card_written_as_another_books_counterparty_account_changes_nothing(client, make_case, holder, beside):
     """The register gives the card to a subaccount, a short number, a main account or two accounts: whatever that
     leaves a column of accounts and cards at, another file's column of counterparties does not change it."""
     from test_folder_evidence import accepted, account, table, transaction
 
-    cid, card = make_case("SYN card of " + holder), "6222000000000099"
+    cid, card = make_case("SYN card of " + holder + beside), "6222000000000099"
     ledger = "SYN-A" if holder == "short" else OWN
     main, child = (OWN, LEFT + "1") if holder == "parent" else (RIGHT + "1", OWN)
     accounts = [account(number=ledger, card=card)] + [account(number=RIGHT + "2", card=card)] * (holder == "several")
@@ -317,7 +318,7 @@ def test_a_card_written_as_another_books_counterparty_account_changes_nothing(cl
     before = _facts(client, cid)
     if holder in ("child", "short"):
         assert [edge[2:] for edge in before[3] if edge[0] == LEFT] == [(2, "20.50")]
-    _folder(client, cid, _book("other.csv", card, 9, own=RIGHT))
+    _folder(client, cid, _book("other.csv", card, 9, own=RIGHT, banks=beside and (beside, beside)))
     after = _facts(client, cid)
     assert [edge for edge in after[3] if edge[0] == LEFT] == [edge for edge in before[3] if edge[0] == LEFT]
     assert after[1] == before[1]
