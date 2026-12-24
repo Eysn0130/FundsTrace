@@ -1,0 +1,43 @@
+name: Temporary review portability measurement
+on:
+  push:
+    branches: [claude/project-thread-j247zr]
+    paths: ['.github/probe-review/**']
+permissions:
+  contents: read
+concurrency:
+  group: tmp-review-portability
+  cancel-in-progress: true
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - {name: review-writers, os: ubuntu-latest, steps: "qwen35-9b 24 70 5 4 8 6"}
+          - {name: review-variants, os: ubuntu-latest, steps: "qwen35-9b 24 70 5 4 4:haswell 4:skylakex 4:zen4"}
+          - {name: review-plain, os: ubuntu-latest, steps: "qwen35-9b 10 60 5 4 8", also: "--flash-attn off"}
+          - {name: review-arm, os: ubuntu-24.04-arm, steps: "qwen35-9b 24 70 5 4"}
+          - {name: review-windows, os: windows-2022, steps: "qwen35-9b 24 70 5 4 4:haswell"}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with: {python-version: '3.11'}
+      - name: Measure
+        env:
+          PYTHONUTF8: '1'
+          STEPS: ${{ matrix.steps }}
+          ALSO: ${{ matrix.also }}
+        run: |
+          python -m pip install --quiet --disable-pip-version-check uv==0.11.5
+          uv pip install --quiet --system --require-hashes -r requirements-dev.lock || uv pip install --quiet --system -r requirements-dev.lock
+          (lscpu || sysctl -n machdep.cpu.brand_string hw.ncpu || true) 2>/dev/null | head -20
+          [ "$RUNNER_OS" = Windows ] && powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" || true
+          IFS=';' read -ra parts <<< "$STEPS"
+          for part in "${parts[@]}"; do bash .github/probe-review/run.sh $part; done
