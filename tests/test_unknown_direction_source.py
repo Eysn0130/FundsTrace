@@ -73,15 +73,9 @@ def test_public_unknown_direction_query_node_export_reopen_withdraw(client, make
 def test_unknown_direction_does_not_admit_other_missing_fields(client, make_case, changes):
     cid = make_case("SYN unknown direction rejection")
     raw, name = upload_bytes([unknown(**changes)])
-    if "交易账号" in changes:
-        # Without its own account and card the row is read by the typed
-        # endpoint version, whose commit names the current preview revision.
-        from test_automatic_table_import import preview
-        from test_reported_endpoint_refresh import complete_current
-        view = preview(client, cid, raw, name)
-        assert complete_current(client, cid, view)["stage"] == "done"
-    else:
-        view, _ = add_source(client, cid, raw, name)
+    # Blank cells no longer choose another version for the table (F85, 2026-12-24).
+    view, _ = add_source(client, cid, raw, name)
+    assert view["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
     records = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()["items"]
     assert records[0]["disposition"] == "unresolved" and records[0]["flow_id"] is None

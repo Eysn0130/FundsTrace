@@ -44,20 +44,34 @@ def test_public_optional_metadata_keeps_primary_voucher_and_original(client, mak
 
 
 @pytest.mark.parametrize('kind', ['empty-note', 'no-ip'])
-@pytest.mark.parametrize('extra', [
-    (('交易流水号', 'SYN-CONFLICT'),), (('凭证号', 'SYN-CONFLICT'),),
-    (('交易金额', '99.00'),), (('收付标志', '入'),), (('交易账号', 'SYN-OTHER'),),
-    (('交易 流水号', 'SYN-CONFLICT'),), (('凭 证号', 'SYN-CONFLICT'),),
-])
+@pytest.mark.parametrize('extra', [(('交易金额', '99.00'),), (('收付标志', '入'),)])
 def test_optional_metadata_does_not_discharge_real_conflicts(client, make_case, kind, extra):
     cid = make_case('Synthetic optional true conflict')
     view = preview(client, cid, variant(kind, extra=extra))
     assert (view['table_summary']['accepted'], view['table_summary']['unresolved']) == (0, 1)
+    assert complete(client, cid, view)['stage'] == 'done'
+    assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
+
+
+@pytest.mark.parametrize('kind', ['empty-note', 'no-ip'])
+@pytest.mark.parametrize('extra', [
+    (('交易流水号', 'SYN-CONFLICT'),), (('凭证号', 'SYN-CONFLICT'),), (('交易账号', 'SYN-OTHER'),),
+    (('交易 流水号', 'SYN-CONFLICT'),), (('凭 证号', 'SYN-CONFLICT'),),
+])
+def test_two_numbers_of_one_kind_take_no_payment_out(client, database, make_case, kind, extra):
+    """Only an amount, a direction or a currency written two ways holds a row; two numbers do not (2026-12-24)."""
+    cid = make_case('Synthetic second number')
+    view = preview(client, cid, variant(kind, extra=extra))
+    assert (view['table_summary']['accepted'], view['table_summary']['unresolved']) == (1, 0)
+    own = extra[0][0] == '交易账号'
     # Two own-account columns are read by the typed endpoint version, whose
     # commit names the current preview revision.
-    finish = complete_current if extra[0][0] == '交易账号' else complete
-    assert finish(client, cid, view)['stage'] == 'done'
-    assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
+    assert (complete_current if own else complete)(client, cid, view)['stage'] == 'done'
+    [row] = client.get(f'/api/v1/cases/{cid}/flows').json()['items']
+    assert row['amount'] == '12.34' and row['trade_no'] == 'SYN-PRIMARY'
+    [cells] = database.q_raw("select others_json from import_identity_cells where case_id=? and side='self'", [cid])
+    # The other own account stays beside the one that keys the row.
+    assert ('SYN-OTHER' in str(cells['others_json'])) == own
 
 
 @pytest.mark.parametrize('kind', ['empty-note', 'no-ip'])
@@ -110,14 +124,15 @@ def test_normalized_reference_roles_survive_explicit_public_repreview(client, ma
 
 
 @pytest.mark.parametrize('extra', [(('交易 流水号', 'SYN-CONFLICT'),), (('凭 证号', 'SYN-CONFLICT'),)])
-def test_normalized_public_repreview_keeps_conflicting_role_validators(client, make_case, extra):
+def test_normalized_public_repreview_counts_a_row_with_two_numbers_once(client, make_case, extra):
     cid = make_case('Synthetic normalized repreview conflict')
     view = preview(client, cid, variant('normalized-main', extra=extra))
-    assert (view['table_summary']['accepted'], view['table_summary']['unresolved']) == (0, 1)
+    assert (view['table_summary']['accepted'], view['table_summary']['unresolved']) == (1, 0)
     response = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview", json={
         'mode': view['mode'], 'mapping': view['mapping']})
     assert response.status_code == 200, response.text
     again = response.json()
-    assert (again['table_summary']['accepted'], again['table_summary']['unresolved']) == (0, 1)
+    assert (again['table_summary']['accepted'], again['table_summary']['unresolved']) == (1, 0)
     assert complete(client, cid, again)['stage'] == 'done'
-    assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
+    [row] = client.get(f'/api/v1/cases/{cid}/flows').json()['items']
+    assert row['amount'] == '12.34' and row['trade_no'] == 'SYN-PRIMARY'
