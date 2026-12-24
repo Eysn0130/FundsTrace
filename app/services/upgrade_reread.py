@@ -126,6 +126,9 @@ from .cases import ServiceError
 #  27  amount-sign-reading-v5: two rows with one number and opposite directions
 #      are a reversal only where wording, a minus or the balances say so;
 #      the others count again.
+#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      is read whole (written in groups, beside a name, with a currency); a part
+#      of a number, or one of several, is never registered as the own account.
 #  32  amount-sign-reading-v6: what the case's account material calls an
 #      account (account_kinds) says how its balance reads a written flag: money
 #      owed keeps its flags, and where two materials or the postings disagree the
@@ -138,7 +141,7 @@ REREAD_GENERATION = 32
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {32: "cbdca40e7347c69930d29fc7a046f303"}
+READINGS_PINNED = {32: "758be13cc7244f5f24ad2544e5c074ab"}
 
 
 def readings_digest():

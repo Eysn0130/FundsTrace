@@ -46,6 +46,7 @@ import json
 import re
 
 from . import account_kinds
+from .table_structure_reading import split_own_number
 
 POLICY = "amount-sign-direction-v1"
 # Session-level reading version, as the currency and duplicate readings are
@@ -407,9 +408,33 @@ _PAID_BY = re.compile("(?:扣款|还款|付款|划款|代扣|转出|转入|约�
 _PAID_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?=扣款|还款|付款|划款|代扣)")
 
 
-def titles(cells):
-    """The cells that name a table or its account, as a title above a header does."""
-    return {_PAGE.sub("", text) for text in cells
+# Beside an account number read whole, only another currency, a kind of deposit or debt, or further digits
+# name another table: a page may or may not write the yuan, the holder or the branch again.
+_YUAN = r"(?:CNY|RMB|人民币)"
+_HOLDER = re.compile(r"(?:户名|姓名|(?:账户|帐户|客户|户主)名称)\s*:\s*[^\s,;|/()]*[\s,;|/()]*")
+_APART = re.compile(r"[0-9*]+|[A-Za-z$€£]+|[一-龥]{0,3}[元币圆金汇钞]|定期|活期|通知|理财|保证|贷|信用|透支|借记|基金|证券"
+                    "|一本通|积分|零存|整存|大额|存单|钱包|结构|冻结")
+
+
+def _named(text):
+    """What one title cell names, under readings that read an own number whole."""
+    from .table_import import _foreign_currency_alternatives
+    before, number, after = split_own_number(text)
+    if not number:
+        return _PAGE.sub("", before)
+    before = re.sub(_YUAN + r"户?[\s\-_/:]*$", "", _HOLDER.sub("", before), flags=re.IGNORECASE)
+    after = re.sub(_YUAN, " ", _PAGE.sub(" ", _HOLDER.sub(" ", after)), flags=re.IGNORECASE)
+    return _PAGE.sub("", before), number, *sorted({
+        *_APART.findall(after.upper()), *re.findall(_foreign_currency_alternatives(), after)})
+
+
+def titles(cells, *, whole=False):
+    """What names a table or its account, as a title above a header does.
+
+    whole: an own number is read whole (table-structure-reading-v9), so a later
+    page that writes it otherwise names the same table (_named).
+    """
+    return {_named(text) if whole else _PAGE.sub("", text) for text in cells
             if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())}
 
 
@@ -902,9 +927,11 @@ class _Ledger:
         if worded and self.backed(first, second):
             return True
         if self.taken_back(first) or self.taken_back(second):
-            # A minus is also how a table writes a payment: the balance must show the money coming back.
+            # Beside a flag a minus is also how a table writes a payment: the balance must show the money coming
+            # back. A 收入 or 支出 column writes the other way in the other column, so there it is enough itself.
             return (self.follows(first, second) and not self.denied(first) and not self.denied(second)
-                    and any(self.taken_back(fact) and self.moved(fact) == {True} for fact in (first, second)))
+                    and any(self.taken_back(fact) and (fact["column"] or self.moved(fact) == {True})
+                            for fact in (first, second)))
         return not worded and self.returned(first, second)
 
     def backed(self, first, second, number=None):
