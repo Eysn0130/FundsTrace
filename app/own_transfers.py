@@ -232,6 +232,35 @@ def _find(connection, case_id=None):
     return changed
 
 
+def unstated(case_id, flow_ids=None):
+    """The records found here (among ``flow_ids``, when given) whose way no original states: the balances tell it, or
+    nothing does."""
+    from . import db
+    if flow_ids is not None:
+        # The accounts of a case are slow to read (ledger_key_flows): only for those neither the row's own cells
+        # nor its journal gives a way.
+        flow_ids = [int(row["flow_id"]) for row in db.q_raw("""select m.flow_id from own_transfers m
+            join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.flow_id in (select unnest(?::bigint[]))
+              and not (f.payer_account is distinct from f.payee_account and coalesce(f.self_account in (f.payer_account,f.payee_account),false))""",
+                                                            [case_id, sorted(flow_ids)])]
+        flow_ids = flow_ids and [int(row["flow_id"]) for row in db.q_raw(f"""select w.flow_id from (select unnest(?::bigint[]) flow_id) w
+            where not exists (select 1 from flow_sources s join import_records r
+                on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                where s.case_id=? and s.flow_id=w.flow_id and {_STATED} is not null)""", [flow_ids, case_id])]
+        if not flow_ids:
+            return set()
+    return {int(row["flow_id"]) for row in db.q_raw(f"""select m.flow_id from own_transfers m
+        join ledger_key_flows f on f.case_id=m.case_id and f.id=m.flow_id
+        where m.case_id=? and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
+          and not (f.raw_payer_account is distinct from f.raw_payee_account
+                   and coalesce(f.raw_self_account in (f.raw_payer_account,f.raw_payee_account),false))
+          and not exists (select 1 from flow_sources s join import_records r
+              on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+              where s.case_id=m.case_id and s.flow_id=m.flow_id and {_STATED} is not null)
+          {"" if flow_ids is None else "and m.flow_id in (select unnest(?::bigint[]))"}""",
+                                                   [case_id, *([] if flow_ids is None else [sorted(flow_ids)])])}
+
+
 # The balances of the original decide where nothing states the way, and only where a run of rows proves them:
 # the account is a party of every record of its table; the table's clocks run one way, so the row before is
 # known, and each step of the run moves to a later clock (rows of one clock have no order of their own, nor has a
