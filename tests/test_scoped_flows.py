@@ -17,16 +17,21 @@ WRITTEN = [*OWN, *OTHERS, *CARDS, *SPELLED, *PARTIAL, "0000", "无", "", None]
 ENTITIES = [*OWN[:2], *OTHERS[:2], "acct:1", "acct:O'Neil"]
 
 
+def _moves_kept():
+    """Whether this version keeps which way a move inside one account went (own_transfers)."""
+    return bool(db.q_raw("select 1 from information_schema.tables where table_name='own_transfers'"))
+
+
 def _fill(case_id, seed):
     """A case whose stored rows meet in every way the views read them, whatever an import would write."""
     pick = random.Random(seed)
     ids = list(range(case_id * 1000, case_id * 1000 + 300))
-    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials")}
+    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials", "moves")}
     for flow in ids:
         own = pick.choice([*OWN, *SPELLED, *CARDS[:2], "", None])
         payer, payee = pick.choice(WRITTEN), pick.choice(WRITTEN)
         if pick.random() < .8:
-            payer, payee = pick.choice([(own, payee), (payer, own)])
+            payer, payee = pick.choice([(own, payee), (payer, own), (own, own)])
         rows["flows"].append([flow, case_id, 1, str(flow), datetime(2026, 1, 1) + timedelta(minutes=pick.randrange(5000)),
                               pick.choice(["甲", "乙", ""]), payer, pick.choice(["", "银行"]), pick.choice(["甲", "乙", ""]),
                               payee, pick.choice(["", "银行"]), pick.choice(["0", "1.00", "2.50"]), pick.choice([None, "9.00"]),
@@ -42,6 +47,8 @@ def _fill(case_id, seed):
                 rows["cards"] += [[case_id, flow, role, number, card] for card in pick.sample(CARDS, pick.choice([1, 1, 2]))]
         rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
                              for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
+        if payer and payer == payee and pick.random() < .8:
+            rows["moves"].append([case_id, flow, pick.choice(["in", "out", "unknown"]), pick.random() < .8])
     rows["spellings"] = [[case_id, raw, account] for raw, account in SPELLED.items() if pick.random() < .8]
     rows["decided"] = [[case_id, card, pick.choice(OWN), f"d{card}"] for card in CARDS[3:]]
     rows["entities"] = [[case_id, entity, "account", entity, entity, "银行", "{}"] for entity in ENTITIES[::2]]
@@ -50,8 +57,12 @@ def _fill(case_id, seed):
               "ledger": "source_ledger_index(case_id,flow_id,counter_account,counter_name,counter_bank)",
               "endpoints": "resolved_endpoints", "cards": "flow_source_cards", "partials": "account_partials",
               "spellings": "account_spellings", "decided": "mirror_card_aliases", "entities": "resolution_entities"}
+    if _moves_kept():
+        tables["moves"] = "own_transfers"
     with db.transaction() as con:
         for name, found in rows.items():
+            if name not in tables:
+                continue
             marks = "(" + ",".join("?" * len(found[0])) + ")"
             con.execute(f"insert into {tables[name]} values " + ",".join([marks] * len(found)), [v for row in found for v in row])
     return ids
@@ -120,7 +131,7 @@ def test_every_table_the_views_read_is_one_the_scoped_reading_knows():
 
     Extend ``scoped_flows._ACCOUNT_IDS`` when it is, let ``_fill`` write its rows, then name it here."""
     known = {"account_partials", "account_spellings", "card_account_aliases", "flow_source_card_projection",
-             "resolution_entities", "resolved_endpoints", "source_effective_flows"}
+             "resolution_entities", "resolved_endpoints", "source_effective_flows"} | ({"own_transfers"} if _moves_kept() else set())
     text = db.q_raw("select sql from duckdb_views() where view_name='effective_flows'")[0]["sql"]
     stored = {row["n"] for row in db.q_raw("select table_name n from information_schema.tables where table_schema='main'")}
     assert {word for word in text.replace("(", " ").replace(")", " ").split() if word in stored} - {"effective_flows"} == known
