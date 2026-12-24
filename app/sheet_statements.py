@@ -7,12 +7,13 @@ themselves (摘要, 备注, 户名, 开户行). So
 - a cell of a transaction gives its own row's value in its own column; it
   states nothing of another row, another column or the table;
 - what holds for the table (unit, currency, sign, kind of material, whether its
-  rows were posted) is read above the heading, in it, in a line of the source's
-  own among the rows (合计, 制表人, 注：) and in the sheet's name;
-- a row that cannot be told from a transaction is taken for one, also a note
-  alone on its row below a transaction, which may go on from it. Right below
-  the heading, a blank row or a line of the source's own it has nothing to go
-  on from, and is the source's;
+  rows were posted) is read above the heading, in it and in a line of the
+  source's own among the rows (合计, 制表人, 注：);
+- a row that cannot be told from a transaction is taken for one. Text in the
+  parties' columns may go on from a remark above, over a page, a total or a
+  blank row too, unless it opens as a footnote (注：);
+- in a row that shows nothing of a transaction, a day at most, the cells of the
+  other columns (收付标志, 交易网点) are the source's: 币种：美元, 本表各行均未入账;
 - a blank cell is no record: nothing else is inferred from it.
 
 Every reader that looks through a whole sheet for such statements asks here.
@@ -24,8 +25,9 @@ from bisect import bisect_right
 from . import retained_directions as original
 from . import table_import as table
 
-# A transaction with its cells; a line of the source's own; and a row that shows too little to be either.
-PAYMENT, SOURCE, UNCLEAR = "payment", "source", "unclear"
+# A transaction with its cells; a line of the source's own; a row that shows nothing of a transaction but words
+# in its parties' columns too; and one that shows too little to be any of these.
+PAYMENT, SOURCE, LINE, UNCLEAR = "payment", "source", "line", "unclear"
 
 EFFECT_STATEMENT = "交易效力说明"
 ADDITIONAL_NOTES = frozenset(("附注", "资金说明", "金额说明", EFFECT_STATEMENT))
@@ -40,8 +42,8 @@ _PARTIES_HEADING = re.compile(
     r"memo|remark|purpose|narrative|comment", re.I)
 # A column in which the source itself reports whether a transaction went through.
 _OUTCOME_HEADING = re.compile(
-    r"状态|结果|效力|有效|是否|成败|成功|失败|标志|标识|标记|拒|退回|退汇|退票|错误|异常|响应|应答|返回|反馈|回执|"
-    r"与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|到账)(?:情况|意见)|"
+    r"状[态態]|[结結]果|效力|有效|是否|成[败敗]|成功|失[败敗]|标志|標誌|标识|標識|标记|標記|拒|退回|退汇|退票|错误|錯誤|异常|响应|"
+    r"应答|返回|回复|反馈|回执|与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|付款|收款|转账|到账)(?:情况|意见)|"
     r"(?:处理|受理|执行|入账|记账|到账|扣款|退款|银行|系统)(?:说明|描述)|"
     r"status|result|error|response", re.I)
 # What opens a cell of a line the source itself adds to its table: a total, a
@@ -83,6 +85,8 @@ _HAN = re.compile(r"[一-鿿]+")
 _CURRENCY_WORDS = re.compile(r"人民币|RMB|CNY|元(?![一-鿿])", re.I)
 _SERIAL_HEADING = re.compile(r"(?:序|编|行|项|笔)[号次数]|no\.?|#", re.I)
 # What stands in place of a time, or writes one, without saying anything else (无, 不详, 2026年7月1日星期三).
+_CLOCK = re.compile(r"[0-9]{1,2}[:时点]")
+_MIDNIGHT = re.compile(r"[\sT]+00:00(?::00(?:\.0+)?)?$")
 _NO_TIME_WORDS = re.compile(r"[年月日号时分秒点整上中下午晚凌晨早星期周礼拜一二三四五六天]|无|不详|未知|未提供|暂缺|缺失|空白?")
 _NAME_HEADING = re.compile(r"户名|名称|姓名|name", re.I)
 # Any other description is free text (交易说明, 业务描述, 交易内容).
@@ -94,55 +98,57 @@ def _prose(text):
     return sum(map(len, _HAN.findall(_NO_TIME_WORDS.sub("", text))))
 
 
+def reports_outcome(name):
+    """Whether a column of this heading (normalised) is the source's own report on its transactions."""
+    return bool(_OUTCOME_HEADING.search(name)) and not _PARTIES_HEADING.search(name)
+
+
+def names_someone(name):
+    """Whether a column of this heading holds a name (对方户名, 商户名称)."""
+    return bool(_NAME_HEADING.search(name))
+
+
 class Section:
     """The columns below one heading, by who writes them.
 
     ``outcomes``: in these the source reports whether a transaction went
     through (交易状态, 失败原因). ``others``: neither those nor a place where the
-    parties write their words (摘要, 用途, any 说明).
+    parties write their words (摘要, 用途, any 说明), which are ``parties``.
     """
-    def __init__(self, headings, number=0):
-        self.above = number, SOURCE  # the row read last, first the heading itself (``number``)
+    def __init__(self, headings):
         self.names = names = [table._norm(table._text(heading)) for heading in headings]
         self.notes = frozenset(i for i, name in enumerate(names) if name in original._NOTE_HEADINGS | ADDITIONAL_NOTES)
         self.statuses = tuple(i for i, name in enumerate(names) if name in table._ALIASES["status"])
         outcomes, others = set(), set()
         for i, name in enumerate(names):
-            if i in self.statuses or name == EFFECT_STATEMENT:
+            if i in self.statuses or name == EFFECT_STATEMENT or i not in self.notes and reports_outcome(name):
                 outcomes.add(i)
-            elif i not in self.notes and not _PARTIES_HEADING.search(name):
-                if _OUTCOME_HEADING.search(name):
-                    outcomes.add(i)
-                elif not _DESCRIPTION_HEADING.search(name):
-                    others.add(i)
+            elif i not in self.notes and not _PARTIES_HEADING.search(name) and not _DESCRIPTION_HEADING.search(name):
+                others.add(i)
         self.outcomes, self.others = frozenset(outcomes), frozenset(others)
+        self.parties = frozenset(range(len(names))) - self.outcomes - self.others
 
-    def read(self, number, row, shown, typed, *, booked=False):
-        """``kind`` of the next row of the section, in the order of the page; ``booked``: it was accepted."""
-        above, kind = self.above
-        kind = PAYMENT if booked else self.kind(row, shown, typed, kind == SOURCE and above == number - 1)
-        self.above = number, kind
-        return kind
-
-    def kind(self, row, shown, typed, begins=False):
-        """PAYMENT, SOURCE or UNCLEAR, for a row read whole. ``shown``, ``typed``: table_import._row_evidence.
-        ``begins``: no transaction stands right above it."""
-        if not any(map(table._cell_present, row)):
-            return SOURCE  # It says nothing, and nothing goes on past it.
-        if begins and not shown - {"footer"} and not any(i < len(row) and table._cell_present(row[i]) for i in typed):
+    def kind(self, row, shown, typed):
+        """What a row read whole is. ``shown``, ``typed``: table_import._row_evidence."""
+        said = [i for i, cell in enumerate(row) if table._cell_present(cell)]
+        if not said or self._source_line(row, shown, typed):
             return SOURCE
-        if self._source_line(row, shown, typed):
-            return SOURCE
+        if not shown - {"footer", "time"}:
+            days = {i for i in said if typed.get(i) == "time"
+                    and not _CLOCK.search(_MIDNIGHT.sub("", unicodedata.normalize("NFKC", table._text(row[i]))))}
+            words = [i for i in said if i not in days]
+            if not any(i in typed for i in words) and not self.parties.issuperset(words):
+                return SOURCE if len(words) == 1 else LINE
         return PAYMENT if len(shown - {"footer"}) > 1 else UNCLEAR
 
     def speaks(self, column, kind, typed):
         """Whether what the cell at ``column`` (from 0) says may hold for more than its own row."""
-        if kind != UNCLEAR:
+        if kind not in {LINE, UNCLEAR}:
             return kind == SOURCE
-        # Words in place of a time or an account, at the start of the row or beyond the heading. Elsewhere
-        # they go on from the row above or belong to a transaction that lost its other cells.
-        return column >= len(self.names) or (
-            (column in typed or not column) and column in self.others and not _NAME_HEADING.search(self.names[column]))
+        # In a row that may have lost its other cells, words in place of a time or an account, at the start of the
+        # row or beyond the heading. A name may go on from the row above.
+        return column >= len(self.names) or not _NAME_HEADING.search(self.names[column]) and (
+            column not in self.parties if kind == LINE else (column in typed or not column) and column in self.others)
 
     def states(self, column, kind, typed):
         """``speaks``, or the column is kept for what holds for the table (金额符号约定)."""
@@ -190,12 +196,11 @@ class Section:
                 {"time": _DAY, "sum": _COUNT}.get(typed.get(i), _NOTHING).fullmatch(table._text(cell))
                 for i, cell in enumerate(row) if i in typed or i in others):
             return True  # A day and a bare count, and nothing of a transaction beside them (2026-08-01, 4).
-        first = min(said, default=None)
-        if first and all(i < len(names) and i not in others for i in said):
-            # Text in the parties' columns alone goes on from the row above,
-            # unless it opens like a footnote itself (注：).
+        if said and all(i < len(names) and i not in others for i in said):
+            # Text in the parties' columns alone goes on from a remark above, also over a page or a blank line and
+            # where the remark is the first column, unless it opens like a footnote itself (注：).
             return any(map(_SOURCE_LINE.match, said.values()))
-        if first == 0 and "footer" in shown and _prose(said[0]):
+        if 0 in said and "footer" in shown and _prose(said[0]):
             return not (names and _NAME_HEADING.search(names[0]))
         # A number or a time gives way to words only in such a line (盖章, 以下无正文).
         return count < 2 and "account" not in shown and any(
@@ -241,7 +246,7 @@ def payment_words(rows, first, candidates, profile=None):
                     regions.append((at, table._candidates(rows[at], profile), Section(rows[at])))
         return regions[bisect_right([at for at, *_ in regions], index) - 1]
 
-    def judge(index, begins=False):
+    def judge(index):
         nonlocal last
         _, found, section = region(index)
         row = rows[index] or ()
@@ -253,19 +258,11 @@ def payment_words(rows, first, candidates, profile=None):
             return PAYMENT, typed
         if not shown and index > last and sum(map(table._cell_present, row)) <= 2:
             shown = frozenset(("footer",))
-        return section.kind(row, shown, typed, begins), typed
+        return section.kind(row, shown, typed), typed
 
     def kind(index):
-        """What the row is; one that may go on from the row above is read after it."""
-        start = index
-        while start not in judged:
-            judged[start] = judge(start)
-            if judged[start][0] != UNCLEAR or start - 1 == region(start)[0]:
-                break
-            start -= 1
-        for at in range(start, index + 1):
-            if judged[at][0] == UNCLEAR and (at - 1 == region(at)[0] or judged[at - 1][0] == SOURCE):
-                judged[at] = judge(at, True)
+        if index not in judged:
+            judged[index] = judge(index)
         return judged[index]
 
     def said(number, column):

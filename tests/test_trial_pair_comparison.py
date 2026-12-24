@@ -1477,9 +1477,10 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
         content = payload(rows, sorted(table_import.BANK_FEEDBACK_32_COLUMNS))
         view = preview(client, case, content, "synthetic.csv")
         done = complete(client, case, view)["result"]
-        # F69: a reversal naming its original (冲正原交易流水号：SYN-B0) pairs
-        # with that 20.00 出 by the one reversal recognition; neither counts.
-        named = rows is b and competition == "reversal_with_original"
+        # F69: a row its type or its note calls a reversal pairs with the one
+        # earlier 20.00 出 it undoes, named (冲正原交易流水号：SYN-B0) or not
+        # (2026-12-24); neither counts.
+        named = rows is b and reversal
         assert done["ok"] == len(rows) - (rows is b and contains_failed) - 2 * named
         job = base + f"/imports/{view['import_id']}"
         journal = client.get(job + "/records", params={"member_path": "table.csv"}).raise_for_status().json()
@@ -1490,7 +1491,7 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
 
     _, first = register(a)
     source_b, second = register(b)
-    named = competition == "reversal_with_original"
+    named = reversal
     if named:
         records = client.get(base + f"/imports/{source_b['source_id']}/records",
                              params={"member_path": "table.csv"}).raise_for_status().json()["items"]

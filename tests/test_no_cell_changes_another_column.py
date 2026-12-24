@@ -10,7 +10,7 @@ column turns it red. Every table is synthetic.
 """
 import pytest
 
-from app import table_import
+from app import importer, table_import, table_mapping
 from reader_words import reader_words
 from test_table_structure_reading import lines
 
@@ -44,8 +44,8 @@ LAYOUTS = {
 }
 
 
-def read(head, rows):
-    plan = table_import.parse(lines(head, *rows), suffix=".csv", _structure_reading=True, _auto_event_profile=True)
+def read(head, rows, **reading):
+    plan = table_import.parse(lines(head, *rows), suffix=".csv", _structure_reading=True, _auto_event_profile=True, **reading)
     flows = iter(plan["rows"])
     read_rows = []
     for record in plan["records"]:
@@ -142,3 +142,44 @@ def test_the_own_number_on_the_other_side_alone_is_the_only_contradiction():
         ("5.00", "CNY", "SYN-A", "SYN-B"), ("5.00", "CNY", "SYN-B", "SYN-A"), ("5.00", "CNY", "", "SYN-A"),
         ("5.00", "CNY", "SYN-A", "SYN-B"), ("5.00", "CNY", "SYN-A", "SYN-A"), ("5.00", "CNY", "SYN-A", "SYN-B"),
         "conflicting_direction", "conflicting_direction"]
+
+
+PLAIN = {"trade_time": ("交易时间", "2024-01-05 09:00:00"), "self_account": ("本方账号", "SYN-OWN-1"), "self_card": ("本方卡号", "6222021111111111"),
+         "self_name": ("本方户名", "合成甲"), "counter_account": ("对方账号", "SYN-PEER-1"), "counter_card": ("对方卡号", "6222022222222222"),
+         "counter_name": ("对方户名", "合成乙"), "counter_bank": ("对方开户行", "合成银行"), "direction": ("收付标志", "出"),
+         "amount": ("交易金额", "100.00"), "balance": ("余额", "900.00"), "trade_no": ("交易流水号", "SYN-1"), "summary": ("摘要", "转账"),
+         "channel": ("交易类型", "转账"), "status": ("交易状态", "成功")}
+ODD = ("", "-", "无", "****8882", "6222****1111", "合成文字", "1.23E+15", "0", "00000000", "1", "01", "冲", "D", "2024-01-09", "A1B2")
+
+
+def test_every_heading_the_reader_knows_keeps_its_role_whatever_one_of_its_cells_writes():
+    """本人账号, 资金收付标志 and their like once lost their role in the whole table to one cell nobody could read."""
+    known = {field: set() for field in PLAIN if field not in ("trade_time", "amount", "balance")}
+    for source in (importer.FIELD_SYNONYMS, importer.READING_SYNONYMS, table_import._ALIASES, table_import._FINANCIAL_ALIASES,
+                   table_import._CONTRACT_ALIASES, table_mapping.ORDINARY_ROLES):
+        for field, headings in source.items():
+            if field in known:
+                known[field].update(headings)
+    assert sum(map(len, known.values())) > 150
+    wrong = []
+    for field, headings in known.items():
+        fields = ["trade_time", *(name for name in ("self_account", "counter_account", "counter_name", "direction", "amount", "balance")
+                                  if (field, name) not in {("self_card", "self_account"), ("counter_card", "counter_account")})]
+        fields += [] if field in fields else [field]
+        index, plain = fields.index(field), [PLAIN[name][1] for name in fields]
+        for heading in sorted(headings):
+            head = [heading if name == field else PLAIN[name][0] for name in fields]
+            if len(set(head)) < len(head):
+                continue
+            rows = [plain, *([*plain[:index], cell, *plain[index + 1:]] for cell in ODD), plain]
+            first, *odd, last = read(head, rows, _amount_sign=True, _ordinary_source_posting=True)
+            usual = ("100.00", "CNY", PLAIN[field if field == "self_card" else "self_account"][1],
+                     PLAIN[field if field == "counter_card" else "counter_account"][1])
+            if first != usual or last != usual:
+                wrong.append((field, heading, first, last))
+            for cell, found in zip(ODD, odd, strict=True):
+                # Its own row alone may wait: no direction, or no own account.
+                if isinstance(found, str) and not (field == "direction" and found in {"missing_direction", "invalid_direction"} or
+                                                   field in {"self_account", "self_card"} and cell in NO_ACCOUNT and found == "missing_identity"):
+                    wrong.append((field, heading, cell, found))
+    assert not wrong, (len(wrong), wrong[:20])

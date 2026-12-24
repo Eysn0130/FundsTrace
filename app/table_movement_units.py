@@ -528,13 +528,12 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         if pos in boundaries:
             continue
         # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row, whole or broken, only an
-        # amount, currency or unit column, or a column named for the unit, states one.
-        if pos > region and (remarked(rows[pos - 1], col - 1, maps[region], rows[region - 1])
-                             or unit_statement_reading.version() >= 3 and spoken(pos, col)
-                             and col - 1 not in unit_places(maps[region], rows[region - 1])):
+        # amount, currency or unit column, or a column named for the unit, states one, and a remark never does.
+        kind = (line_kind(rows[pos - 1], maps[region], col - 1) if unit_statement_reading.version() >= 3 and pos > region
+                and col - 1 not in unit_places(maps[region], rows[region - 1]) else None)
+        if kind == "posting" or kind and spoken(pos, col):
             continue
-        if (unit_statement_reading.version() >= 3 and pos > region and col - 1 not in unit_places(maps[region], rows[region - 1])
-                and (kind := line_kind(rows[pos - 1], maps[region], col - 1)) in {"broken", "unclear"}):
+        if kind in {"broken", "unclear"}:
             # Neither a posting nor a line of its own: its words scale nothing, and hold the table for
             # a question unless every amount column has its unit written; 本笔 and 本行 hold their own row.
             if stated_amounts(maps[region]):

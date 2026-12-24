@@ -14,6 +14,7 @@ import json
 import pytest
 
 from app import table_amount_sign, table_import
+from test_table_structure_reading import lines
 
 OWN = "6222000000000018"
 HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "账户余额", "交易状态", "币种"]
@@ -162,3 +163,19 @@ def test_flags_the_balances_contradict_count_as_written_with_a_question():
     plan = read(HEAD, *ledger(against=True))
     assert moved(plan) == moved(read(HEAD, *ledger()))
     assert list(questions(plan).values()) == ["direction"]  # one question on the whole ledger
+
+
+@pytest.mark.parametrize("head,cells,parties,marked", [
+    (["本方账号", "对方账号", "对手账号", "收付标志"], ["SYN-A", "SYN-B", "SYN-C", "出"], ("SYN-A", "SYN-B"), "对手账号"),
+    (["本方账号", "对方账号", "对方卡号", "收付标志"], ["SYN-A", "SYN-B", "SYN-C", "出"], ("SYN-A", "SYN-B"), None),
+    (["付款账号", "收款账号", "收款人账号"], ["SYN-A", "SYN-B", "SYN-C"], ("SYN-A", "SYN-B"), "收款人账号"),
+    (["付款账号", "收款账号", "收款人账号"], ["SYN-A", "SYN-B", "SYN-B"], ("SYN-A", "SYN-B"), None),
+    (["付款账号", "收款账号", "收款人账号"], ["SYN-A", "SYN-B", ""], ("SYN-A", "SYN-B"), None),
+])
+def test_two_numbers_for_the_other_side_count_under_one_and_mark_the_row(head, cells, parties, marked):
+    plan = table_import.parse(lines(["交易时间", *head, "交易金额"], ["2024-01-01 10:00:00", *cells, "5.00"]), suffix=".csv",
+                              _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    [flow], [record] = plan["rows"], plan["records"]
+    assert (flow["payer_account"], flow["payee_account"], str(flow["amount"])) == (*parties, "5.00")
+    conflicts = json.loads(record["details"].get("identity_conflict", "[]"))
+    assert [(item["heading"], item["kind"]) for item in conflicts] == ([(marked, "differs")] if marked else [])

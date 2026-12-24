@@ -152,7 +152,7 @@ def validate(encoded):
                 or type(proof["column_index"]) is not int or not 1 <= proof["column_index"] <= table_import.MAX_COLUMNS):
             raise ValueError("来源存款字面与记账方向不一致")
     elif (not unoriented and table_import._enum(value["source_direction"]) not in directions
-            and table_amount_sign.flag_word(table_import._enum(value["source_direction"])) != value["direction"]):
+            and table_amount_sign.flag_word(table_import._enum(value["source_direction"]), beside=True) != value["direction"]):
         # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too.
         raise ValueError("来源标注方向不一致")
     if value["source_currency"] and value["source_currency"] not in table_import._ISO_CURRENCIES:
@@ -962,7 +962,7 @@ def open_count(case_id, canvas_id, view):
 
 def _asking_rows(case_id, flow_ids=None):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
-    from .table_amount_sign import QUESTION
+    from .table_amount_sign import CURRENCY_FIELD, QUESTION
     from .table_cancellation_links import active_support_sql
     chosen, scope = [], ""
     if flow_ids is not None:
@@ -974,7 +974,7 @@ def _asking_rows(case_id, flow_ids=None):
     return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,
                 json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') field,
-                json_extract_string(details_json,'$.canonical_currency') currency
+                json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency
             from import_records where case_id=? and contains(details_json,'"{QUESTION}"')
                 and disposition in ('unresolved','imported','duplicate','non_transaction') {scope}
         ), standing as materialized (

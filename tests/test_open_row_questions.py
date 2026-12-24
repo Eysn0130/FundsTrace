@@ -185,6 +185,20 @@ def test_a_waiting_row_counts_once_beside_its_dot(client, make_case):
     assert "规则未能认定收付方向，待判定；本行未计入资金统计。" in _note(client, case_id, flow_id)
 
 
+def test_a_row_whose_currency_is_open_waits_under_no_currency(client, make_case):
+    """001 is some bank's own number for a currency: the amount joins no currency's total or group."""
+    case_id = make_case("Open question on a currency")
+    _import(client, case_id, "own.csv", _csv(STATED, [
+        ["2030-02-01 09:00:00", OWN, PEER, "100.00", "出", "001", "成功"],
+        ["2030-02-02 09:00:00", OWN, THIRD, "30.00", "出", "CNY", "成功"]]))
+    assert _totals(_stats(client, case_id)) == {"CNY": "30.00"} and _groups(client, case_id) == {"": 1}
+    # Without a currency it is no record, so no line can carry a dot: the group and the export say it.
+    graph = _graph(client, case_id)
+    assert _dots(graph) == {}
+    png, _ = descriptions(client, case_id, [flow_id for edge in graph["edges"] for flow_id in edge["ids"]])
+    assert "另有 本案 1 条原行币种未能认定，均待判定，未计入资金统计" in png
+
+
 def test_a_waiting_row_beside_counted_money_still_shows_its_dot(client, make_case):
     """One relation carries a counted payment and a row that waits: the dot is on that relation."""
     case_id = make_case("Open question on a money relation")
