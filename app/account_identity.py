@@ -1358,41 +1358,58 @@ def _taken_back(case_id):
 
 def _unless_printed(ours, theirs, printed):
     """``ours`` without the legs ``theirs`` lacks only because its export pairs them off (``printed``): the same
-    moment, amount and balance, and nothing else written differently. The money may not have stayed here: this
-    export ends with them, or its next row goes on from the balance before them. Without a balance none is left out."""
+    moment, amount and balance, and nothing else written differently. The money may not have stayed here: no row
+    that this export alone holds goes on from the balance they left or comes to the one before them, and the export
+    ends with them or goes on from the balance before them. The rows of one moment are read together, whatever order
+    they are printed in, each currency by itself. Without a balance none is left out."""
     if not printed:
         return ours
     lacking = Counter(leg.posting() for leg in ours) - Counter(leg.posting() for leg in theirs)
     slots = {}
     for leg in printed.elements():
         slots.setdefault((leg.clock, leg.amount, leg.balance, leg.currency), []).append(leg)
-    rows, gone = sorted(ours, key=lambda leg: leg.clock), {}
-    for at, leg in enumerate(rows):
+    kept, gone = [], []
+    for leg in ours:
         posting = leg.posting()
-        if leg.balance is None or not lacking[posting]:
-            continue
-        slot = slots.get((leg.clock, leg.amount, leg.balance, leg.currency), [])
+        slot = slots.get((leg.clock, leg.amount, leg.balance, leg.currency), []) if leg.balance is not None and lacking[posting] else []
         same = next((row for row in slot if row.direction in (0, leg.direction)
                      and (_serial(row) == _serial(leg) or not (_serial(row) and _serial(leg)))
                      and (row.counter.strip() == leg.counter.strip() or not (row.counter.strip() and leg.counter.strip()))), None)
-        if same is not None:
+        if same is None:
+            kept.append(leg)
+        else:
             slot.remove(same)
             lacking[posting] -= 1
-            # Those side by side were taken back together or not at all.
-            gone[at] = gone[at - 1] if at - 1 in gone else _before(leg)
+            gone.append(leg)
     if not gone:
         return ours
-    after, kept = None, []  # The balances the rows of the next moment, down the export, start from.
-    for at in range(len(rows) - 1, -1, -1):
-        if at in gone and (after is None or gone[at] in after[1]):
-            continue
-        leg = rows[at]
-        kept.append(leg)
-        if after is None or after[0] != leg.clock:
-            after = leg.clock, set()
+    # Money a row of this export alone brought or went on with was not taken back here.
+    starts, ends, moments = {}, {}, {}
+    for leg in kept:
         if leg.balance is not None:
-            after[1].add(_before(leg))
-    return kept[::-1]
+            moments.setdefault(leg.currency, {}).setdefault(leg.clock[1], set()).add(_before(leg))
+            if lacking[leg.posting()]:
+                starts.setdefault((leg.currency, _before(leg)), []).append(leg.clock[1])
+                ends.setdefault((leg.currency, leg.balance), []).append(leg.clock[1])
+
+    def touched(leg):
+        unit, at = leg.currency, leg.clock[1]
+        return (any(stamp >= at for stamp in starts.get((unit, leg.balance), ()))
+                or any(stamp <= at for stamp in ends.get((unit, _before(leg)), ())))
+    # Those that run into one another were taken back together or not at all.
+    runs = []
+    for leg in sorted(gone, key=lambda leg: (leg.currency, leg.clock)):
+        if runs and runs[-1][-1].currency == leg.currency and runs[-1][-1].balance == _before(leg):
+            runs[-1].append(leg)
+        else:
+            runs.append([leg])
+    for run in runs:
+        times = moments.get(run[0].currency, {})
+        after = min((stamp for stamp in times if stamp > run[-1].clock[1]), default=None)
+        beside = {start for stamp in {leg.clock[1] for leg in run} for start in times.get(stamp, ())}
+        if any(map(touched, run)) or after is not None and _before(run[0]) not in beside | times[after]:
+            kept.extend(run)
+    return kept
 
 
 def _joined(case_id, withheld):

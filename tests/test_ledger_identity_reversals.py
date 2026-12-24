@@ -195,6 +195,49 @@ def test_money_that_stayed_in_one_book_keeps_the_two_apart(client, make_case, ta
     assert _read(cid)[0] == {} and _totals(client, cid)[0]["upper"] == 244
 
 
+def _written(name, column, own, rows, backwards=False):
+    """An export with its currency column; ``rows`` end with their currency where it is not CNY."""
+    lines = [f"{row[0]:%Y-%m-%d %H:%M:%S},{own},李四,{row[1]},张三,{row[2]},{row[3]:.2f},{row[6] if len(row) > 6 else 'CNY'},{row[4]:.2f},{row[5]},"
+             f"{'冲正' if row[5] == 'SYN-BACK' else '转账'}" for row in rows]
+    head = f"交易时间,{column},本方户名,对方账号,对方户名,借贷标志,交易金额,币种,余额,交易流水号,摘要"
+    return name, "\n".join([head, *(lines[::-1] if backwards else lines), ""]).encode()
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+@pytest.mark.parametrize("why", ["passed on in the moment of the next row", "received and passed on in one moment", "both, at the end",
+                                 "received again at the end"])
+def test_money_that_stayed_keeps_the_two_apart_in_whatever_order_a_moment_is_printed(client, make_case, why, backwards):
+    """The balance says that a row of this export alone went on from the money, though a common row stands in its moment."""
+    cid, rows, much = make_case("identity reversal moments"), _busy(120), Decimal(777)
+    cut = 120 if "end" in why else 60
+    stamp, left, early, base = rows[cut - 1][0], rows[cut - 1][4], rows[29][0], rows[29][4]
+    guest = [(early + timedelta(minutes=5), COUNTERS[2], "贷", Decimal(333), base + 333, "SYN-G1"),
+             (early + timedelta(minutes=9), COUNTERS[3], "借", Decimal(333), base, "SYN-G2")]
+    first, last, held = ("借", "贷", left - much) if "again" in why else ("贷", "借", left + much)
+    got = (stamp + timedelta(minutes=10), COUNTERS[1], first, much, held, "SYN-W1")
+    back = (stamp + timedelta(minutes=30), COUNTERS[1], last, much, left, "SYN-BACK")
+    if "again" in why:
+        other = [(stamp + timedelta(minutes=20), COUNTERS[4], "借", much, held, "SYN-X9"), back]
+    else:
+        other = [got, (rows[60][0] if "next" in why else got[0], COUNTERS[4], "借", much, left, "SYN-X9")]
+    register(client, cid, _written("acc.csv", "本方账号", ACCOUNT, [*rows[:30], *guest, *rows[30:cut], got, back, *rows[cut:]], backwards), 120)
+    register(client, cid, _written("card.csv", "本方卡号", CARD, [*rows[:cut], *other, *rows[cut:]], backwards), 120)
+    assert _read(cid)[0] == {} and _totals(client, cid)[0]["upper"] == 244
+
+
+@pytest.mark.parametrize("dollars", [0, 1])
+def test_a_row_of_another_currency_says_nothing_of_where_the_money_went(client, make_case, dollars):
+    cid, rows = make_case("identity reversal currencies"), _busy()
+    stamp, left, much = rows[-1][0], rows[-1][4], Decimal(777)
+    pay = (stamp + timedelta(minutes=10), COUNTERS[0], "借", much, left - much, "SYN-W1")
+    back = (stamp + timedelta(minutes=30), COUNTERS[0], "贷", much, left, "SYN-BACK")
+    usd = [(stamp + timedelta(minutes=12), COUNTERS[1], "贷", Decimal(9), Decimal(109), "SYN-U1", "USD")][:dollars]
+    later = [(stamp + timedelta(hours=k), COUNTERS[k], "借", Decimal(k), left - sum(range(1, k + 1)), f"SYN-M{k}") for k in (1, 2, 3)]
+    register(client, cid, _written("acc.csv", "本方账号", ACCOUNT, [*rows, pay, *usd, back, *later]), 120)
+    register(client, cid, _written("card.csv", "本方卡号", CARD, [*rows, pay, *usd]), 120)
+    assert len(_read(cid)[0]) == 1 and _totals(client, cid)[0]["upper"] == 63 + dollars
+
+
 @pytest.mark.parametrize("why", ["kept by one", "a placeholder number", "two receipts and no flag"])
 def test_without_a_balance_a_number_does_not_say_it_was_taken_back(client, make_case, why):
     cid, start = make_case("identity reversal no balance"), datetime(2030, 1, 2, 10, 0, 7)
