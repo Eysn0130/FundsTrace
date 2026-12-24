@@ -44,7 +44,7 @@ html[data-ft-theme="light"] .cases-workspace .sidebar { background: var(--surfac
 .cases-workspace .case-label { display: contents; }
 .cases-workspace .case-label > span { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cases-workspace .case-count { grid-area: 2 / 3; color: var(--muted); font-size: var(--font-size-meta); line-height: var(--line-height-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.cases-workspace .case-label small { grid-area: 2 / 2; display: block; font-size: var(--font-size-meta); color: var(--muted); line-height: var(--line-height-meta); }
+.cases-workspace .case-label small { grid-area: 2 / 2; display: block; word-break: keep-all; font-size: var(--font-size-meta); color: var(--muted); line-height: var(--line-height-meta); }
 .cases-workspace .case-item.selected .case-label > span { font-weight: 600; }
 .cases-workspace .case-item.selected small { color: var(--accent-link); }
 .cases-workspace .sidebar-hint, .cases-workspace .sidebar-footer p { color: var(--muted); font-size: var(--font-size-meta); padding: 6px; }
