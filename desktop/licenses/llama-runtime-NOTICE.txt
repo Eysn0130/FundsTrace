@@ -2,10 +2,14 @@ FundsTrace: local model runtime (resources/llama)
 =================================================
 
 This folder carries, unmodified, part of the official llama.cpp release b12548
-(llama-b12548-bin-win-cpu-x64.zip, source commit f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d,
+(llama-b12548-bin-win-vulkan-x64.zip, source commit f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d,
 https://github.com/ggml-org/llama.cpp/releases/tag/b12548): llama-server (renamed
 funds-trace-llama-server.exe, bytes unchanged), its libraries, the ggml CPU backends
-and the LLVM OpenMP runtime (libomp.dll, its license in LICENSE-LLVM-OpenMP.txt).
+and its Vulkan backend (ggml-vulkan.dll renamed funds-trace-vulkan.dll, bytes unchanged).
+The system Vulkan loader and the GPU driver are not bundled. The Vulkan backend
+uses Khronos Vulkan headers (Copyright The Khronos Group Inc., Apache-2.0,
+license below, https://github.com/KhronosGroup/Vulkan-Headers). Also included is
+the LLVM OpenMP runtime (libomp.dll, its license in LICENSE-LLVM-OpenMP.txt).
 Corresponding source: https://github.com/ggml-org/llama.cpp/tree/b12548
 
 msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll are the Microsoft Visual C++
