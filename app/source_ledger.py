@@ -960,28 +960,18 @@ def open_count(case_id, canvas_id, view):
     return sum(map(_shown(view), rows))
 
 
-def open_questions(case_id, flow_ids=None):
-    """The rows whose registered question nothing has answered yet, whatever was done with them meanwhile.
-
-    One list for every reader: the yellow dots, the case's groups to decide and
-    the exports' notes. A row waits ("pending"), counts with its question
-    ("counted") or was left out with it ("left_out"). A counted row's question is
-    closed once it no longer changes a total: the row counts nowhere, or the
-    counterparty's own ledger states the same payment (a two-ledger pair, a
-    confirmed event). The records of one payment share their ``fact``: one
-    question, however many copies state it. ``flow_ids``: only these records.
-    """
+def _asking_rows(case_id, flow_ids=None):
+    """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
     from .table_amount_sign import QUESTION
     from .table_cancellation_links import active_support_sql
     chosen, scope = [], ""
     if flow_ids is not None:
-        ids = sorted({int(value) for value in flow_ids})
-        if not ids:
+        if not flow_ids:
             return []
-        chosen, scope = [case_id, ids], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
+        chosen, scope = [case_id, sorted(flow_ids)], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
                 where case_id=? and flow_id in (select unnest(?::bigint[])))"""
     # The journal is read once, here; everything after starts from the few rows found.
-    rows = db.q_raw(f"""with asked as materialized (
+    return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,
                 json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') field,
                 json_extract_string(details_json,'$.canonical_currency') currency
@@ -998,19 +988,73 @@ def open_questions(case_id, flow_ids=None):
             where id in (select flow_id from standing where disposition in ('imported','duplicate'))
         )
         select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,
-            coalesce(d.kept_id,s.flow_id) fact_id,coalesce(nullif(f.currency,''),s.currency,'') currency,
+            coalesce(nullif(f.currency,''),s.currency,'') currency,
             case s.disposition when 'unresolved' then 'pending' when 'non_transaction' then 'left_out' else 'counted' end state
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
-        left join same_side_folds d on d.case_id=? and d.flow_id=s.flow_id
-        left join mirror_pairs p on p.case_id=? and p.flow_id=coalesce(d.kept_id,s.flow_id)
-        left join event_members e on e.case_id=? and e.flow_id=s.flow_id and e.status='confirmed'
-        where s.disposition not in ('imported','duplicate')
-            or s.flow_id in (select id from counted) and p.flow_id is null and e.flow_id is null
-        order by s.source_id,s.record_no,s.flow_id""", [case_id, *chosen, *[case_id] * 6])
-    return [{**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": row["field"] or "",
-             "flow_id": None if row["flow_id"] is None else str(row["flow_id"]),
-             "fact": (row["sha256"], row["member_path"], row["source_row"]) if row["fact_id"] is None else row["fact_id"]}
-            for row in rows]
+        where s.disposition not in ('imported','duplicate') or s.flow_id in (select id from counted)
+        order by s.source_id,s.record_no,s.flow_id""", [case_id, *chosen, *[case_id] * 3])
+
+
+def _payments_of(case_id, flow_ids):
+    """The payment each of these counted records states, and the counterparty ledger's records of it."""
+    if not flow_ids:
+        return {}
+    payments = {}
+    for row in db.q_raw("""with posted as materialized (
+            select w.flow_id,coalesce(d.kept_id,w.flow_id) kept_id from (select unnest(?::bigint[]) flow_id) w
+            left join same_side_folds d on d.case_id=? and d.flow_id=w.flow_id
+        ), facing as materialized (
+            select p.flow_id,m.kept_id::varchar fact,m.peer_id other_id
+            from posted p join mirror_pairs m on m.case_id=? and m.flow_id=p.kept_id
+            union all
+            select p.flow_id,e.event_id,case when (mine.self_account=mine.payer_account)
+                    is distinct from (theirs.self_account=theirs.payer_account) then o.flow_id end
+            from posted p join event_members e on e.case_id=? and e.flow_id=p.kept_id and e.status='confirmed'
+            join event_members o on o.case_id=e.case_id and o.event_id=e.event_id and o.status='confirmed'
+            join flows mine on mine.case_id=e.case_id and mine.id=e.flow_id
+            join flows theirs on theirs.case_id=o.case_id and theirs.id=o.flow_id
+        )
+        select p.flow_id,coalesce(f.fact,p.kept_id::varchar) fact,f.other_id
+        from posted p left join facing f on f.flow_id=p.flow_id
+        union all
+        select f.flow_id,f.fact,d.flow_id from facing f
+        join same_side_folds d on d.case_id=? and d.kept_id=f.other_id""", [sorted(flow_ids), *[case_id] * 4]):
+        fact, others = payments.get(row["flow_id"], (row["fact"], frozenset()))
+        # A pair may also be an event; both of its records then settle on one name.
+        payments[row["flow_id"]] = min(fact, row["fact"]), others | {row["other_id"]} - {None}
+    return payments
+
+
+def open_questions(case_id, flow_ids=None):
+    """The rows whose registered question nothing has answered yet, whatever was done with them meanwhile.
+
+    One list for every reader: the yellow dots, the case's groups to decide and
+    the exports' notes. A row waits ("pending"), counts with its question
+    ("counted") or was left out with it ("left_out"). A counted row's question is
+    closed once it no longer changes a total: the row counts nowhere, or a record
+    of the counterparty's own ledger that asks nothing itself states the same
+    payment (a two-ledger pair, a confirmed event). The counted records of one
+    payment share their ``fact`` and are one question. A row that does not count
+    is matched with nothing, so every original row of it is its own question.
+    ``flow_ids``: only these records.
+    """
+    rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids})
+    payments = _payments_of(case_id, {row["flow_id"] for row in rows if row["state"] == "counted"})
+    # The counterpart is asked about whether or not it is among ``flow_ids``.
+    others = frozenset().union(*(others for _, others in payments.values()))
+    asking = {row["flow_id"] for row in (rows if flow_ids is None else _asking_rows(case_id, others))}
+    found = []
+    for row in rows:
+        fact = row["sha256"], row["member_path"], row["source_row"]
+        if row["state"] == "counted":
+            fact, others = payments[row["flow_id"]]
+            if others - asking:
+                continue
+        elif row["flow_id"] is not None:
+            fact = str(row["flow_id"])
+        found.append({**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": row["field"] or "",
+                      "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact})
+    return found
 
 
 def question_counts(questions, key="currency"):
@@ -1108,22 +1152,23 @@ _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收�
 
 
 def direction_question_note(case_id, flow_id):
-    """The explanation the yellow dot opens: the original row, its cells and why."""
+    """The explanation the yellow dot opens: the original row, its cells and why, and a possible reversal besides."""
     from .table_amount_sign import QUESTION, valid_question
     asked = open_questions(case_id, [flow_id])
+    suspect = reversal_suspect_note(case_id, flow_id)
     if not asked:
-        return reversal_suspect_note(case_id, flow_id)
+        return suspect
     [row] = db.q_raw("select source_row,details_json from import_records where case_id=? and source_id=? and record_no=?",
                      [case_id, asked[0]["source_id"], asked[0]["record_no"]])
     encoded = json.loads(row["details_json"]).get(QUESTION)
     if not valid_question(encoded):
-        return None
+        return suspect
     question = json.loads(encoded)
     cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
     counted = "本行已照常计入资金统计" if asked[0]["state"] == "counted" else "本行未计入资金统计"
     return (f"原第 {row['source_row']} 行：{cells}。{question['reason']}。"
-            f"规则未能认定{_subject(question.get('field'))}，待判定；{counted}。")
+            f"规则未能认定{_subject(question.get('field'))}，待判定；{counted}。{suspect or ''}")
 
 
 def reversal_suspect_note(case_id, flow_id):

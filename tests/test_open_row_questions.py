@@ -3,8 +3,8 @@ yellow dot, the case's groups to decide, and what the exports state.
 
 ``source_ledger.open_questions`` is the one list behind all of them. It holds the
 rows that wait, the rows that count with their question, and the rows left out
-with it, and drops a counted row once the counterparty's own ledger states the
-same payment. All values are synthetic and worked by hand.
+with it, and drops a counted row once a record of the counterparty's own ledger
+that asks nothing itself states the same payment. All values are synthetic and worked by hand.
 """
 import io
 
@@ -15,6 +15,7 @@ from app import source_ledger
 from test_cross_source_support import withdraw
 from test_export_pending_note import descriptions
 from test_mirror_pending_groups import decide, export_import
+from test_same_side_split_edges import _judge
 from test_signed_amount_direction import _csv, _import, _records, _stats, _totals
 
 OWN, PEER, THIRD = "0000WOWN", "0000WPEER", "0000WTHIRD"
@@ -74,32 +75,81 @@ def _withdraw(client, case_id, job):
     assert withdraw(client, case_id, job["result"]) == 200
 
 
-@pytest.mark.parametrize("proof", ["shared reference", "user"])
-def test_the_counterpartys_own_ledger_answers_the_question(client, make_case, proof):
-    """The payee's bank states the same payment: it moved, and which way. Nothing is left to ask."""
-    case_id = make_case(f"Open question answered by the other ledger: {proof}")
+def _two_ledgers(client, case_id, proof, received):
+    """ASKING on the payer's book, the same payment ``received`` on the payee's; proved one by a reference both state,
+    or by the user. The payee's import job and the two records, payer's first."""
     # The one balance has none before it: it cannot say whether the row moved.
     headers, cells = [*STATED, "余额"], []
     if proof == "shared reference":
         headers += ["参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号", "本方户名", "对方户名"]
         cells = ["SYN-BANK", "SYN-CLEAR", "SYN-PAY", "SYN-ORDER-1"]
-    _import(client, case_id, "own.csv", _csv(headers, [[*ASKING, "900.00", *cells, *(["SYN-holder-OWN", "SYN-holder-PEER"] if cells else [])]]))
+    names = ["SYN-holder-OWN", "SYN-holder-PEER"] if cells else []
+    _import(client, case_id, "own.csv", _csv(headers, [[*ASKING, "900.00", *cells, *names]]))
     assert _groups(client, case_id) == {"CNY": 1}
+    [asked] = source_ledger.open_questions(case_id)
     _, peer = _import(client, case_id, "peer.csv", _csv(headers, [
-        ["2030-04-01 09:00:20", PEER, OWN, "100.00", "进", "CNY", "成功", "600.00", *cells, *(["SYN-holder-PEER", "SYN-holder-OWN"] if cells else [])]]))
+        ["2030-04-01 09:00:20", PEER, OWN, "100.00", "进", "CNY", received, "600.00", *cells, *reversed(names)]]))
+    [other] = {str(row["id"]) for row in client.get(f"/api/v1/cases/{case_id}/flows", params={
+        "granularity": "observations"}).json()["items"]} - {asked["flow_id"]}
+    return peer, [asked["flow_id"], other]
+
+
+def _same(client, case_id):
+    [group] = _graph(client, case_id)["mirror_pending"]
+    assert decide(client, case_id, group, "same").status_code == 200
+
+
+@pytest.mark.parametrize("proof", ["shared reference", "user"])
+def test_the_counterpartys_own_ledger_answers_the_question(client, make_case, proof):
+    """The payee's bank states the same payment: it moved, and which way. Nothing is left to ask."""
+    case_id = make_case(f"Open question answered by the other ledger: {proof}")
+    peer, flows = _two_ledgers(client, case_id, proof, "成功")
     if proof == "user":
-        graph = _graph(client, case_id)
-        assert _groups(client, case_id) == {"CNY": 2} and len(_dots(graph)) == 1
-        [group] = graph["mirror_pending"]
-        assert decide(client, case_id, group, "same").status_code == 200
+        assert _groups(client, case_id) == {"CNY": 2} and len(_dots(_graph(client, case_id))) == 1
+        _same(client, case_id)
     assert _totals(_stats(client, case_id)) == {"CNY": "100.00"}
-    graph = _graph(client, case_id)
-    assert _groups(client, case_id) == {} and _dots(graph) == {}
-    for flow_id in (flow_id for edge in graph["edges"] for flow_id in edge["ids"]):
+    assert _groups(client, case_id) == {} and _dots(_graph(client, case_id)) == {}
+    for flow_id in flows:
         assert "待判定" not in _note(client, case_id, flow_id)
+        # Asked of one record alone, its counterpart still answers.
+        assert source_ledger.open_questions(case_id, [flow_id]) == []
     # The answer goes with the ledger that gave it.
     _withdraw(client, case_id, peer)
     assert _groups(client, case_id) == {"CNY": 1}
+
+
+@pytest.mark.parametrize("proof", ["shared reference", "user"])
+def test_two_ledgers_that_both_ask_answer_nothing(client, make_case, proof):
+    """Both banks write 处理中: one payment, still undecided, whichever of its records is shown."""
+    case_id = make_case(f"Open question on both ledgers: {proof}")
+    _, flows = _two_ledgers(client, case_id, proof, "处理中")
+    if proof == "user":
+        assert _groups(client, case_id) == {"CNY": 3}  # one possible pair, and two questions until it is judged
+        _same(client, case_id)
+    assert _totals(_stats(client, case_id)) == {"CNY": "100.00"}
+    assert _groups(client, case_id) == {"CNY": 1}
+    note = "1 条记录是否动账待判定，已照常计入"
+    assert source_ledger.question_export_note(case_id) == source_ledger.question_export_note(case_id, flow_ids=flows[:1]) == note
+    for flow_id in flows:
+        [asked] = source_ledger.open_questions(case_id, [flow_id])
+        assert asked["flow_id"] == flow_id
+        assert "规则未能认定是否动账，待判定；本行已照常计入资金统计。" in _note(client, case_id, flow_id)
+    assert {flow_id for ids in _dots(_graph(client, case_id)).values() for flow_id in ids} == set(flows)
+
+
+def test_records_the_user_judged_one_are_one_question(client, make_case):
+    """Two rows of one book that may be one payment: one question once they are, none once the payee's bank states it."""
+    case_id = make_case("Open question on two rows judged one")
+    headers = [*STATED, "支付唯一编号"]
+    _import(client, case_id, "own.csv", _csv(headers, [[*ASKING, "SYN-1"], [*ASKING, "SYN-01"]]))
+    assert _groups(client, case_id) == {"CNY": 3}
+    _graph(client, case_id)
+    _judge(client, case_id)
+    assert _totals(_stats(client, case_id)) == {"CNY": "100.00"} and _groups(client, case_id) == {"CNY": 1}
+    _import(client, case_id, "peer.csv", _csv(STATED, [["2030-04-01 09:00:20", PEER, OWN, "100.00", "进", "CNY", "成功"]]))
+    _same(client, case_id)
+    assert _totals(_stats(client, case_id)) == {"CNY": "100.00"} and _groups(client, case_id) == {}
+    assert _dots(_graph(client, case_id)) == {}
 
 
 def test_a_waiting_row_counts_once_beside_its_dot(client, make_case):
@@ -151,6 +201,31 @@ def test_copies_of_one_row_are_one_question_and_go_with_their_import(client, mak
         assert _groups(client, case_id) == left
 
 
+@pytest.mark.parametrize("headers,asking,settled,total", [
+    (STATED, ["2030-02-01 09:00:00", OWN, PEER, "-100.00", "收", "CNY", "成功"],
+     [[f"2030-04-01 {10 + n}:00:00", OWN, THIRD, f"{n + 3}.00", "出", "CNY", "成功"] for n in range(6)], "33.00"),
+    (TWO_ENDED, ["2026-01-05 10:00:00", OWN, PEER, "100.00", "CNY", "SYN-HOLD", "预授权冻结", "成功"],
+     [[f"2026-01-05 {10 + n}:05:00", OWN, PEER, f"{n + 61}.00", "CNY", f"SYN-CAP-{n}", "解冻转支付", "成功"] for n in range(6)], "381.00"),
+], ids=["waits", "left out"])
+def test_a_row_that_does_not_count_is_asked_about_in_every_export_that_holds_it(client, make_case, headers, asking, settled, total):
+    """Nothing recognises two rows that are no counted record as one: each original row stands for itself."""
+    case_id = make_case(f"Open question in two exports: {settled[0][0]}")
+    _import(client, case_id, "first.csv", _csv(headers, [asking, *settled[:5]]))
+    assert sum(_groups(client, case_id).values()) == 1
+    _import(client, case_id, "second.csv", _csv(headers, [asking, *settled]))
+    assert sum(_groups(client, case_id).values()) == 2
+    assert _totals(_stats(client, case_id)) == {"CNY": total}
+
+
+def test_a_possible_reversal_that_also_asks_says_both(client, make_case):
+    case_id = make_case("Open question on a possible reversal")
+    _import(client, case_id, "own.csv", _csv([*STATED, "摘要"], [
+        [*ASKING, "冲正"], ["2030-04-01 10:00:00", OWN, THIRD, "5.00", "出", "CNY", "成功", "转账"]]))
+    [asked] = source_ledger.open_questions(case_id)
+    note = _note(client, case_id, asked["flow_id"])
+    assert "规则未能认定是否动账，待判定；本行已照常计入资金统计。" in note and "可能为冲正，未能证明" in note
+
+
 def test_a_row_with_no_counterparty_carries_the_dot_on_its_subtotal_line(client, make_case):
     case_id = make_case("Open question without a counterparty")
     _import(client, case_id, "own.csv", _csv(STATED, [
@@ -175,6 +250,18 @@ def test_every_export_states_what_waits_and_what_counts(client, make_case):
     funds = [cell.value for cell in book["资金统计"][2]]
     assert dict(zip([cell.value for cell in book["资金统计"][1]], funds))["待认定组数"] == 2 == _groups(client, case_id)["CNY"]
     assert note in [row[1].value for row in book["统计口径"].iter_rows()]
+
+
+@pytest.mark.parametrize("beside", [[], [["2030-04-02 09:00:00", OWN, THIRD, "9.00", "出", "CNY", "成功"]]], ids=["alone", "with money"])
+def test_the_workbook_lists_a_currency_that_holds_only_rows_that_wait(client, make_case, beside):
+    case_id = make_case(f"Open question in a currency of its own {len(beside)}")
+    _import(client, case_id, "own.csv", _csv(STATED, [
+        ["2030-02-01 09:00:00", OWN, PEER, "-100.00", "收", "USD", "成功"], *beside]))
+    _graph(client, case_id)
+    book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case_id}).content))
+    head, *rows = book["资金统计"].iter_rows(values_only=True)
+    assert [dict(zip(head[:5], row)) for row in rows] == [
+        *([dict(zip(head[:5], ("CNY", 1, "9.00", 1, 0)))] if beside else []), dict(zip(head[:5], ("USD", 0, "0.00", 0, 1)))]
 
 
 def test_a_restored_package_keeps_the_same_questions(client, make_case):

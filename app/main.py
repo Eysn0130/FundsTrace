@@ -3147,10 +3147,14 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     with TableWorkbook(buf) as w:
         df.pipe(w.add, "追踪流水")
         if snapshot and "funds" in snapshot:
+            # A currency may hold nothing but rows that wait: no money, still something to decide.
+            totals = snapshot["transactions"]
+            waiting = sorted(set(snapshot["undecided"]) - {item["currency"] for item in totals})
             pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
                            "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
                            "修订": snapshot["analysis_revision"]}
-                          for item in snapshot["transactions"]],
+                          for item in [*totals, *({"currency": currency, "count": 0, "amount": "0.00", "observations": 0}
+                                                  for currency in waiting)]],
                          columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
                          ).pipe(w.add, "资金统计")
             originals = snapshot["observations"]
