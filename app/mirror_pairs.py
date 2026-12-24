@@ -81,7 +81,8 @@ from .table_import import _ISO_CURRENCIES
 # v34 to v36 are other changes of 0.2.1.
 # v37: a line that states no holder, a product, a card beside the account or its bank otherwise parts no two books
 #      (mirror_relations.ledger_claims).
-POLICY = "ledger-mirror-pairs-v37"
+# v38: an unproven reversal mark neither folds a record nor keeps one from folding (_unnamed_marks).
+POLICY = "ledger-mirror-pairs-v38"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -104,9 +105,11 @@ def _reversals(case_id):
     proved, so this holds for any carrier or former record that kept them as flows.
 
     ``reversals``: every other marked record (a reversal whose original is undecided, a possibly reversed
-    record). It counts as its ledger reads it, never folds with the other ledger by a rule, still
-    competes there (_reversal_competition) and waits for judgment with a dot when the other ledger holds
-    a candidate for it. A record S0 did not mark is an ordinary record whatever its text says."""
+    record). It counts as its ledger reads it. The mark only says that it is in doubt (v38): it folds
+    with the record of the other ledger that shares a number with it, on the evidence any pair needs, and
+    never on time and amount alone; without such a number it stands in no other pair's way and waits for
+    judgment with a dot when the other ledger holds a candidate for it (_unnamed_marks).
+    A record S0 did not mark is an ordinary record whatever its text says."""
     from .table_amount_sign import reversal_marks
     marked, partners = {}, []
     for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,r.details_json from flow_sources fs
@@ -1607,6 +1610,39 @@ def _plain_serial(row):
     return text
 
 
+def _unnamed_marks(payers, payees, reversals, references, near):
+    """The marked records of one relation that no number ties to one record of the other ledger (v38).
+
+    ``reversals``: records marked as a reversal, or as possibly reversed, without proof (_reversals). Such
+    a record takes part in the rules only when it shares a serial or a declared reference with exactly one
+    record of the other ledger that ``near(payer, payee)`` admits, and no other record of its own ledger writes
+    that number. Any other is left out of the rules, so its mark neither folds it nor keeps the records
+    beside it from folding."""
+    if reversals.isdisjoint(row["id"] for row in (*payers, *payees)):
+        return set()
+
+    def numbers(row):
+        serial = _plain_serial(row)
+        return {("reference", scope, value) for scope, values in (references.get(row["id"]) or {}).items()
+                for value in values} | ({("serial", serial)} if serial is not None else set())
+    written = defaultdict(lambda: ([], []))
+    for side, rows in enumerate((payers, payees)):
+        for row in rows:
+            for number in numbers(row):
+                written[number][side].append(row)
+    unnamed = set()
+    for side, rows in enumerate((payers, payees)):
+        for row in rows:
+            if row["id"] not in reversals:
+                continue
+            shared = [written[number] for number in numbers(row) if written[number][1 - side]]
+            others = {other["id"]: other for sides in shared for other in sides[1 - side]}
+            if (len(others) != 1 or any(len(sides[side]) != 1 for sides in shared)
+                    or not near(*((row, *others.values()) if side == 0 else (*others.values(), row)))):
+                unnamed.add(row["id"])
+    return unnamed
+
+
 def _clamped(stamp, delta):
     """``stamp + delta``, held at the calendar's ends (records may sit on 0001-01-01 or 9999-12-31)."""
     try:
@@ -2067,6 +2103,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     for _, members in sorted(by_key.items(), key=_key_order):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
+        if unnamed := _unnamed_marks(payers, payees, reversals, references,
+                                     lambda payer, payee: _may_meet(payer, payee, dated)):
+            payers, payees = ([row for row in side if row["id"] not in unnamed] for side in (payers, payees))
         if not payers or not payees:
             continue
         union = _linked(payers, payees, dated)
@@ -2134,7 +2173,6 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                 wait("counts_unequal", every)
                 continue
             for reason, hit in (("event_conflict", lambda row: row["in_conflict"]),
-                                ("reversal", lambda row: row["id"] in reversals),
                                 ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
                                 ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
@@ -2641,8 +2679,8 @@ def _pending_candidates(case_id, used, classes=None):
         more = found[row["id"]]
         row.update(link_payer=more["link_payer"], link_payee=more["link_payee"],
                    ambiguous_partners=more["ambiguous_partners"], ambiguous=more["ambiguous"])
-    # Both records of a proven reversal pair are no candidates; any other marked record waits for
-    # judgment and never folds by rule (_reversals).
+    # Both records of a proven reversal pair are no candidates; any other marked record folds only with
+    # the record a number names (_unnamed_marks).
     for row in rows:
         row["reversal"] = row["id"] in reversals
     return [row for row in rows if row["id"] not in used and row["id"] not in paired]
@@ -2777,7 +2815,7 @@ def _three_day(buckets, rules, boundary, spans=None):
     never folds here either. The two records share a time basis; a record
     linked to the other ledger by its counterparty's name only
     (_pending_candidates), or one sharing a scoped reference whose facts
-    disagree (no rule pairs it), or a reversal (_reversals), still competes
+    disagree (no rule pairs it), still competes
     but never folds. A date-only
     record on a boundary day of either ledger (``boundary(row)``) waits, as
     under the same-day rule. A record with more than RULE_SCAN records in
@@ -2814,7 +2852,7 @@ def _three_day(buckets, rules, boundary, spans=None):
         if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
                 and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
                 and _covered(payer, payee, spans or {})
-                and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"] or node.get("reversal")
+                and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"]
                             for node in (payer, payee))):
             pairs.append((payer, payee))
     return pairs
@@ -3399,7 +3437,16 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     for row in rows:
         row["_order"] = keys.get(row["id"], ())
     rules = _Rules((), apart)
-    buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
+    buckets, unnamed = [], set()
+    marked = {row["id"] for row in rows if row["reversal"]}
+    for sides in by_key.values():
+        # A marked record no number names is asked about, but neither folds nor competes (v38).
+        if left_out := _unnamed_marks(*sides, marked, references,
+                                      lambda payer, payee: abs(_day(payer) - _day(payee)) <= RULE_DAYS):
+            unnamed |= left_out
+            sides = tuple([row for row in side if row["id"] not in left_out] for side in sides)
+        if sides[0] and sides[1]:
+            buckets.append(sides)
     coverage = classes.pending_coverage if buckets else {}
 
     def boundary(row):
@@ -3418,7 +3465,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # One number names one transfer only when each side writes it once on this relation.
     written = Counter((row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                        row["self_account"] == row["payer_account"], "serial", value)
-                      for row in every if (value := _plain_serial(row)))
+                      for row in every if row["id"] not in unnamed and (value := _plain_serial(row)))
     serials_of = defaultdict(set)
     for row in every:
         if (value := _plain_serial(row)):

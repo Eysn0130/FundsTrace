@@ -39,8 +39,10 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     never adopted); otherwise it is ``Entry(None, ())``. A record of the
     amount-sign reading's reversal class (``reversal_break``: a reversal, the
     row it reverses, a possibly reversed row, a row of a pair) and a cancelled
-    row are ``Entry(None, ())`` in their own stream, at import and at
-    analysis, whatever the carrier. A link touching an entry with no movements never closes: such a
+    row are ``Entry(None, ())`` in their own stream at import, whatever the
+    carrier. At analysis only a proven pair (``reversal_proven``) and a
+    cancelled row are: an undecided mark leaves a booked row its place, with
+    its own direction, amount and balance. A link touching an entry with no movements never closes: such a
     row only breaks the chain and is never a starting point.
 ``streams(rows) -> {key: [(item, entry)]}``
     Split one member's rows, given in physical order as ``(key, item,
@@ -89,7 +91,8 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     (``table_amount_sign.reversal_marks``: role reversal, reversed or
     possibly_reversed, or a pair partner, proven or not); such a record breaks
     its stream in place and is never settled. The one place reversals are
-    recognised and paired is that reading (S0, F69).
+    recognised and paired is that reading (S0, F69). The import reads it;
+    the facts of a registered member ask ``reversal_proven`` instead.
 ``statement(...)`` and ``read_statement(value)``
     A registered description's balance meaning (``STATEMENT_FIELD``, policy
     STATEMENT_POLICY), extracted once at import and stored with its record:
@@ -451,16 +454,18 @@ def _member(case_id, source_id, member_path):
 
     def placed():
         for row in rows:
-            if row["disposition"] == "cancelled" or row[BOOK_KIND_FIELD] == LIABILITY_BOOK or reversal_break(
-                    {field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
-                # A cancelled pair, a reversal candidate or the row it reverses
-                # breaks its own stream in place (its stored account key when it
+            if (row["disposition"] == "cancelled" or row[BOOK_KIND_FIELD] == LIABILITY_BOOK
+                    or reversal_proven({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None})):
+                # A cancelled row, or one of a proven reversal pair, breaks
+                # its own stream in place (its stored account key when it
                 # has no flow), never the member's other streams.
                 own = row["self_account"] if row["flow_id"] is not None else None
                 key = ((account_key(own), row["currency"]) if own and row["currency"]
                        else None if row["flow_id"] is not None else pending_entry(row["pending"])[0])
                 yield key, None, Entry(None, ())
                 continue
+            if row["disposition"] not in DATA_DISPOSITIONS:
+                continue  # read for its mark alone, which proves nothing
             if row["flow_id"] is None or row["disposition"] not in COUNTED_DISPOSITIONS:
                 # An observation with no money of its own (a waiting row kept
                 # as a source line without amount) is read as at import: by
@@ -496,6 +501,14 @@ def _member(case_id, source_id, member_path):
         points.sort()
         segments[scope] = (account, currency, tuple(points))
     return {flow_id: tuple(sorted(set(items))) for flow_id, items in found.items()}, breaks, segments
+
+
+def reversal_proven(details):
+    """Whether a record is one of a reversal pair the amount-sign reading
+    proved. A mark that proves nothing only says the row is in doubt: its
+    money is booked and its balance stands, so it keeps its place."""
+    from .table_amount_sign import reversal_marks
+    return bool(details) and reversal_marks(dict(details))[2]
 
 
 def reversal_break(details):

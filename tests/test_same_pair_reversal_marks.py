@@ -5,13 +5,14 @@ A pays B 20.00 at 08:00:09 (A's ledger). B's ledger is varied. Expected values a
 - named: B pays A 20.00 at 08:00:05 (SYN-B0) and books 20.00 back at 08:00:15 typed 转账冲正 naming SYN-B0.
   S0 proves the pair (reversal_pair): neither is booked, both leave the candidates; A's payment stands
   alone. 1 payment, 20.00, no dot.
-- unproven: the same 转账冲正 naming nothing. S0 cannot prove its original; it never folds with A's
-  payment 6 seconds away and waits with it. 3 records counted, 60.00, one dot.
+- unproven: the same 转账冲正 naming nothing. S0 cannot prove its original, so its mark only says that it
+  is in doubt. With local serials nothing proves it A's payment 6 seconds away: 3 records, 60.00, one
+  dot. With a common clearing reference it is that payment, as any other receipt would be: 2 records, 40.00, no dot.
 - compete: B books an ordinary 20.00 from A at 08:00:39 and a 转账冲正 of 20.00 from A at 08:00:49 that
-  S0 cannot pair. Both are within 120 seconds of A's payment: the reversal competes though it never folds,
-  so A's payment, B's receipt and the reversal wait together. 3 records, 60.00, one dot (before this
-  change the 120-second rule folded A's payment with the receipt and the reversal stood apart: 2, 40.00,
-  no dot).
+  S0 cannot pair. With local serials the three wait together: 60.00, one dot. With a common clearing
+  reference A's payment folds with the receipt it names, and the reversal is booked by itself: 2 records, 40.00,
+  no dot. Until v38 the mark alone kept that fold from being made (60.00, one dot): an undecided mark
+  must not change what is counted.
 - lookalike: B's receipt at 08:00:39 says 撤销预约原交易流水号：SYN-A1. 撤销 of a 预约 (an appointment) is
   no transaction's reversal for S0. With local serials only the two records wait, 40.00. With a
   common clearing reference the rule folds them: 1 payment, 20.00, no dot (bb7adb4's own summary recognition read it as a
@@ -107,7 +108,35 @@ def test_the_rules_read_only_s0s_marks_in_every_carrier_and_order(client, make_c
         b = _clearing(book, "SYN-ORDER-907", *([""] if scene == "compete" else []))
         scoped = make_case(f"Synthetic clearing reversal marks {scene} {carrier} {b_first}")
         _carry(client, scoped, carrier, *((b, a) if b_first else (a, b)))
-        assert _state(client, scoped) == expected
+        assert _state(client, scoped) == ((2, "40.00", 0) if scene == "compete" else expected)
+
+
+@pytest.mark.parametrize("b_first", [False, True])
+@pytest.mark.parametrize("kind", ["转账", "转账冲正"])
+def test_an_undecided_mark_folds_on_the_evidence_any_record_folds_on(client, make_case, kind, b_first):
+    a = _clearing(A, "SYN-ORDER-907")
+    b = _clearing(_book("b.csv", "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,"
+                                 f"SYN-B1,{kind},"), "SYN-ORDER-907")
+    cid = make_case(f"Synthetic marked receipt {kind} {b_first}")
+    _carry(client, cid, "single", *((b, a) if b_first else (a, b)))
+    assert _state(client, cid) == (1, "20.00", 0)
+
+
+@pytest.mark.parametrize("kind", ["转账", "转账冲正"])
+def test_an_undecided_mark_leaves_the_balance_chain_whole(client, make_case, kind):
+    from app import db
+    from app.balance_chain import _member
+    rows = [f"2041-03-02 08:0{at}:00,SYN-B-0002,合成乙,SYN-C-{at},合成丙,贷,{amount}.00,{balance}.00,SYN-B{at},"
+            f"{kind if at == 3 else '转账'}," for at, amount, balance in
+            ((1, 10, 110), (2, 20, 130), (3, 30, 160), (4, 40, 200), (5, 50, 250))]
+    cid = make_case(f"Synthetic chain across a mark {kind}")
+    register(client, cid, _book("b.csv", *rows))
+    [member] = db.q("select distinct source_id,member_path from import_records where case_id=?", [cid])
+    marks = db.q("select 1 from import_records where case_id=? and contains(details_json,'reversal_role')", [cid])
+    assert bool(marks) == (kind == "转账冲正")
+    scopes, breaks, segments = _member(cid, member["source_id"], member["member_path"])
+    assert (len(scopes), breaks, len(segments)) == (5, set(), 1)
+    assert len({scope for found in scopes.values() for scope, _ in found}) == 1
 
 
 def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case):
@@ -136,3 +165,23 @@ def test_a_proven_pair_leaves_the_candidates_with_both_records(client, make_case
     with db.transaction():
         mirror_pairs.rebuild(cid)
     assert _state(client, cid) == (4, "80.00", 0)
+
+
+def test_a_mark_without_a_shared_number_neither_folds_nor_stops_the_fold_beside_it(client, make_case):
+    """A's payment and B's plain receipt name one order; B also books a marked receipt that names nothing."""
+    cid = make_case("Synthetic mark beside a proven pair")
+    _carry(client, cid, "single", _clearing(A, "SYN-ORDER-907"), _clearing(SCENES["compete"][0], "SYN-ORDER-907", ""))
+    assert _state(client, cid) == (2, "40.00", 0)
+    alone = make_case("Synthetic mark alone near a payment")
+    marked = _book("b.csv", "2041-03-02 08:00:15,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,20.00,120.00,SYN-B1,转账冲正,")
+    _carry(client, alone, "single", A, marked)
+    assert _state(client, alone) == (2, "40.00", 1)
+
+
+@pytest.mark.parametrize("b_first", [False, True])
+def test_a_reversal_repeating_the_receipts_number_leaves_that_receipt_its_pair(client, make_case, b_first):
+    a = _clearing(A, "SYN-ORDER-907")
+    b = _clearing(SCENES["compete"][0], "SYN-ORDER-907", "SYN-ORDER-907")
+    cid = make_case(f"Synthetic mark repeating a number {b_first}")
+    _carry(client, cid, "single", *((b, a) if b_first else (a, b)))
+    assert _state(client, cid) == (2, "40.00", 0)
