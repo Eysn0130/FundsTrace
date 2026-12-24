@@ -50,7 +50,8 @@ def archive_members(members):
     with zipfile.ZipFile(stream, "w") as archive:
         for name, content in members.items():
             archive.writestr(name, content)
-    return stream.getvalue()
+    from package_formats import resealed
+    return resealed(stream.getvalue())
 
 
 def mutate_parquet(members, table, sql, tmp_path):

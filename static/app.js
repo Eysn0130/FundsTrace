@@ -692,6 +692,9 @@ async function applyPendingFocusEdge() {
   const endpoints = [state.graph.findById(edge.source), state.graph.findById(edge.target)].filter(Boolean);
   if (!endpoints.length) return false;
   revokePendingGraphTarget();
+  // A first layout has just set the accounts travelling. The amount is placed on the line as it is drawn: draw it where
+  // it comes to rest first.
+  window.FundsGraphMotion?.finish(state.graph);
   closeDrawer(false); selectItem(item); refreshSelectedEdgeAppearance();
   const result = await focusGraphItems(endpoints, { allowHistoryBusy: true, readingEnvelope:true, surround: state.graph.getNodes(),
     preferredZoom:Math.max(.85, state.graph.getZoom?.() || 1) });
@@ -921,7 +924,8 @@ async function trackFlows(ids) {
   state.forceFit = false;  // 追加保持相机；首批无坐标图谱由初布局适配。
   // Records with no account at either end are counted, not drawn (L6).
   const undrawable = Number(result?.undrawable?.count || 0);
-  toast(`已上图 ${ids.length - undrawable} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
+  const offset = Number(result?.offset?.count || 0);  // Taken back by a reversal of another file: counts nowhere.
+  toast(`已上图 ${ids.length - undrawable - offset} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
   await loadGraph();
 }
 
@@ -2300,6 +2304,7 @@ function applyGraphOverview() {
   state.forceFit = true;
   graphMetric('request', { reason: 'overview' });
   renderGraph();
+  watchGraphAsking();
 }
 
 /* ---------------- 图谱 ---------------- */
@@ -2832,6 +2837,9 @@ function startGraphEdgeGesture(event, graph, finish) {
   cancelGraphLayout();
   const key = edgeKey(event.item.getModel());
   if (window.dispatchEvent(new CustomEvent('funds:edge-drag-start', { cancelable:true, detail:{key} })) === false) return false;
+  // The press keeps the browser from moving the keyboard here. Without it, undo right after the drag would still go to
+  // the text field that had it.
+  $('#graphContainer')?.focus?.({ preventScroll: true });
   state.graphView.edgeGesture = {key, moved:false, cancel:() => finish?.(true)};
   return true;
 }
@@ -3519,8 +3527,8 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
  * dot itself stays a canvas shape with its place, target and click; only its
  * colour changes, and the breathing is a ring outside the canvas. */
 const DOT_PAINT={open:{fill:'#ffb81c',stroke:'#7a4b00'},asking:{fill:'#3b9eff',stroke:'#0b4a8f'}};
-const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000;
-const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,request:null,pulseTimer:0,layer:null};
+const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000, ASKING_REST_MS=60000, ASKING_RELOAD_MS=120000;
+const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,waited:false,held:new Map(),sent:new Set(),read:'',rest:0,reloading:null,request:null,pulseTimer:0,layer:null};
 function graphAskingBinding() { return `${state.caseId}:${state.canvasId||0}:${state.caseGeneration}:${state.canvasGeneration}`; }
 // Only a same-pair group and a traced step are asked in the background.
 function graphHitsAsking(hits) {
@@ -3620,7 +3628,7 @@ function stopGraphAsking(clear) {
 function resetGraphAsking() {
   const watch=graphAsking;
   stopGraphAsking(false);
-  watch.positions.clear();watch.leaving.clear();watch.binding='';
+  watch.positions.clear();watch.leaving.clear();watch.binding='';watch.waited=false;watch.held.clear();watch.sent.clear();watch.read='';watch.rest=0;watch.reloading=null;
   clearGraphAskingPulses();
 }
 /* Read the queue when a graph was drawn, a review card closed or a traced
@@ -3663,30 +3671,53 @@ async function pollGraphAsking(context) {
   watch.request=null;watch.failures=0;
   // Import questions are queued too; they change no dot and keep no read going.
   const asked=(status.pending||[]).filter(item=>item.domain==='pair'||item.domain==='trace');
-  // The background is still listing its questions and gave none for this canvas yet. Wait for them, but not for
+  // The background is still listing its questions and gave none of the case yet. Wait for them, but not for
   // ever. A status without the field says so by being busy without a position.
   const listing=!asked.length&&(typeof status.listing==='boolean'?status.listing:!!status.busy&&!(status.pending||[]).length);
   if(!listing) { if(watch.listing)watch.attempts=0;watch.listing=0; }
   else watch.listing=watch.listing||Date.now();
   const goOn=asked.length>0||listing&&Date.now()-watch.listing<=ASKING_LIST_MS;
   const next=new Set(asked.map(item=>`${item.domain} ${item.position}`));
-  const ended=[...watch.positions].filter(position=>!next.has(position));
   const drawn=state.lastGraph?.analysis_revision;
   const stale=!!status.analysis_revision&&!!drawn&&status.analysis_revision!==drawn;
+  // Every graph read has the case listed anew. Until that list is there, a question missing from it has not ended:
+  // its dot stays blue instead of flashing yellow after each answer to another one.
+  const relisting=status.listing===true||listing;
+  if(relisting)watch.waited=true;
+  const missing=[...watch.positions].filter(position=>!next.has(position));
+  // What is queued during a listing was already sent. Only then is the reason given for a missing one its own: for
+  // one that was merely on the former list it may be that of an earlier revision, and the new list asks it again.
+  const over=new Set((status.ended||[]).map(item=>`${item.domain} ${item.position}`));
+  const kept=status.listing===true&&goOn?missing.filter(position=>!(over.has(position)&&watch.sent.has(position))
+    &&Date.now()-(watch.held.get(position)??Date.now())<=ASKING_LIST_MS):[];
+  watch.sent=new Set(status.listing===true?next:[]);
+  watch.held=new Map(kept.map(position=>[position,watch.held.get(position)??Date.now()]));
+  for(const position of kept)next.add(position);
+  const ended=missing.filter(position=>!next.has(position));
   watch.positions=next;
   // An answer was written: the dot stays as it is until the graph that no longer holds it is drawn.
   if(stale)for(const position of ended)watch.leaving.add(position);
   else watch.leaving.clear();
   applyGraphAsking();
-  if(stale&&watch.leaving.size) {
-    const busy=state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
-      ||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
-    if(busy)return again();
+  // A question listed and answered between two reads was never seen here: once the list is there, a new revision tells.
+  // Nor can a kept one be told from an answered one: that revision is read once.
+  if(stale&&(watch.leaving.size||watch.waited&&!relisting||kept.length&&watch.read!==status.analysis_revision)) {
+    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
+      ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+    // With more questions to come, a graph that is slow to read is not read again for each answer.
+    if(busy||goOn&&Date.now()<watch.rest)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
     // its own watch; a graph that still holds it shows it as left undecided.
+    const began=Date.now(),reloading=watch.reloading={began},answered=[...watch.leaving];
+    watch.waited=false;watch.read=status.analysis_revision;
     try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next graph load reads the queue again. */ }
+    if(watch.reloading!==reloading)return;
+    watch.reloading=null;
     if(!current())return;
-    watch.leaving.clear();applyGraphAsking();
+    watch.rest=Date.now()+Math.min(ASKING_REST_MS,10*(Date.now()-began));
+    // Another question may have been answered while the statistics were read.
+    for(const position of answered)watch.leaving.delete(position);
+    applyGraphAsking();
     if(!watch.timer&&goOn)again();
     return;
   }
@@ -8392,6 +8423,14 @@ function recordedDestinationMarkup(value, visible) {
   </section>`;
 }
 
+function ledgerEndText({ state, at, mixed }, role) {
+  const source = role === 'source', side = source ? '来源' : '去向', kind = mixed ? '同币种' : '';
+  if (state === 'elsewhere') return `对方账本另记有本方${source ? '转入' : '转出'}，${side}无法判定。`;
+  if (state === 'held') return `账本另有待核流水，${side}无法判定。`;
+  if (state !== 'seen' || !at) return `账本流水可能不全，${side}无法判定。`;
+  return source ? `自账本${kind}首笔 ${esc(at)} 起，未见更早的${kind}转入。` : `截至账本${kind}末笔 ${esc(at)}，未见${kind}转出。`;
+}
+
 function sourceRecordedDestinationMarkup(value, visible) {
   if (!value || !visible.has(value.anchor.id) || !visible.has(value.debit.id)) return '';
   const { debit } = value;
@@ -8499,8 +8538,7 @@ function renderSuggestions(rows) {
       ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row =>
         `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, proof.currency)} 至 ${moneyHtml(row.upper, proof.currency)}</p>`).join('') : '';
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
-      : settled ? (role === 'source' ? '之前无同类记录：本方账簿在这笔之前既没有转入，也没有上一笔转出，来源无可判定（不打点）。'
-        : '之后无同类记录：本方账簿在这笔之后既没有转出，也没有下一笔转入，去向无可判定（不打点）。')
+      : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
         ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
     const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'

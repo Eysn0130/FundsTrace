@@ -4139,6 +4139,12 @@ def _card_names(case_id, links):
     return owners, stated
 
 
+def card_aliases(case_id):
+    """{(card, account)} the standing answers state (``_judged_cards``)."""
+    return {(row["card"], row["account"]) for row in db.q_raw(
+        "select card,account from mirror_card_aliases where case_id=?", [case_id])}
+
+
 def _judged_cards(case_id):
     """Store the card-to-account aliases the standing "same" answers state; True when they changed.
 
@@ -4659,7 +4665,13 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
         decision_id = decision_ids[0]
+        aliases = card_aliases(case_id)
         rebuild(case_id)
+        if card_aliases(case_id) != aliases:
+            from . import case_reversals, event_resolution
+            if case_reversals.concerned(case_id):
+                # The card's rows now stand in another own ledger, where a reversal looks for its original.
+                event_resolution.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}

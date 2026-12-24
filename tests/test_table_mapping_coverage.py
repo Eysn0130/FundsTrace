@@ -65,11 +65,18 @@ def test_identity_gap_survives_old_envelope_precedence_and_package(client, datab
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert coverage(client, restored)["unresolved_records"] == 1
     assert not coverage(client, restored)["financial_interpretation_complete"]
-    current_case = make_case('Synthetic current envelope keeps the real identity conflict')
+    # Ruling of 2026-12-24: the amount, the direction and the own account are all written, so the payment counts once,
+    # and the record names each column whose account differs.
+    current_case = make_case('Synthetic current envelope marks the identity conflict')
     current_view = preview(client, current_case, archive_payload, 'current.zip')
-    assert current_view['table_summary']['unresolved'] == 1
-    assert complete(client, current_case, current_view)['result']['ok'] == 0
-    assert client.get(f'/api/v1/cases/{current_case}/flows', params={'granularity': 'observations'}).json()['total'] == 0
+    assert current_view['table_summary']['unresolved'] == 0
+    assert complete(client, current_case, current_view)['result']['ok'] == 1
+    current = client.get(f'/api/v1/cases/{current_case}/flows', params={'granularity': 'observations'}).json()
+    assert [(flow['payer_account'], flow['amount']) for flow in current['items']] == [('SYN-A', '1.01')]
+    [record] = client.get(f"/api/v1/cases/{current_case}/imports/{current_view['import_id']}/records").json()['items']
+    conflict = json.loads(record['details']['identity_conflict'])
+    assert {item['heading'] for item in conflict} == {
+        'payee_account', *(['counterparty account number'] if kind == 'candidates' else [])}
 
 
 @pytest.mark.parametrize("profile", ["funds-trace-table-v6", "funds-trace-table-v7"])

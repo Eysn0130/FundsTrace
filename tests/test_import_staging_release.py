@@ -42,13 +42,15 @@ def test_verified_table_journal_releases_staging_before_ledger_read(client, data
     receipt = job["result"]
     summary = receipt["table_summary"]
     assert summary == {**view["table_summary"], "effective_added": 2}
-    assert (summary["record_total"], summary["accepted"], summary["unresolved"]) == (10, 2, 6)
+    # Freeze and feedback rows are no postings however many cells they have (F84), as in test_archive_auxiliary_rows:
+    # 2 payments and 7 auxiliary rows, none left open.
+    assert (summary["record_total"], summary["accepted"], summary["unresolved"]) == (9, 2, 0)
     assert summary["currency_totals"] == {"CNY": "90071992547409.93", "USD": "2.03"}
     assert receipt["self_accounts"] == receipt["main_detected"] == [{"account": "000SYN-A", "name": ""}]
     source_id = view["import_id"]
     base = f"/api/v1/cases/{cid}/imports/{source_id}"
     assert client.get(base).json()["result"] == receipt
-    assert client.get(base + "/records").json()["total"] == 10
+    assert client.get(base + "/records").json()["total"] == 9
     assert client.get(f"/api/v1/cases/{cid}/sources/{source_id}/file").content == payload
     assert database.q_raw("select source_row from source_ledger_records where case_id=? and source_id=? order by source_row",
                           [cid, source_id]) == [{"source_row": 2}, {"source_row": 3}]

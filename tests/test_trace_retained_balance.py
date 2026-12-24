@@ -459,10 +459,13 @@ def test_a_waiting_row_decides_again_only_the_steps_it_can_reach_and_many_in_the
     monkeypatch.setattr(tracing, "decide", lambda *args, **kwargs: decided.append(1) or working(*args, **kwargs))
     monkeypatch.setattr(tracing, "refresh_later", later.append)
     imported(client, cid, _waiting(("2026-08-01 10:30:00", "4.00", "CNY"), ("2026-08-01 10:30:00", "4.00", "CNY")), "far.csv")
-    assert decided == [1] and not later                                 # the last: no next credit ends its window
+    # The last: no next credit ends its window. The background, asked for by the ledger's reading before the import's own
+    # following, finds nothing left to decide.
+    assert decided == [1] and not tracing.needs_refresh(cid)
     decided.clear()
+    later.clear()
     imported(client, cid, _waiting((NEAR, "4.00", "CNY"), (NEAR, "4.00", "CNY")), "near.csv")
-    assert not decided and later == [cid]
+    assert not decided and tracing.needs_refresh(cid) and set(later) == {cid}
     refreshed(client, cid)
     assert not graph(client, cid)["trace_stale"]
     assert sum(item["reason"] == "window_empty" for item in graph(client, cid)["trace_pending"]) == 11

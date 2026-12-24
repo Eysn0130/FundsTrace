@@ -385,7 +385,9 @@ test('a cycle focus link selects its relationship and focuses both endpoint posi
     state.graph.getZoom=()=>0.007;
     state.graphCamera={focus:async(point,options)=>{deepLinkFocusCalls.push({point,bounds:options.bounds,preferredZoom:options.preferredZoom});return {ok:true}}};
   `);
+  h.run(`globalThis.settledBefore=[];window.FundsGraphMotion={finish(graph){settledBefore.push([graph===state.graph,!!state.graphView.selectedEdge].join())}};`);
   assert.equal(await h.run('applyPendingFocusEdge()'), true);
+  assert.equal(h.run('settledBefore[0]'), 'true,false', 'accounts still travelling are at rest before the amount is placed on its line');
   assert.equal(h.run('state.graphView.selectedEdge'), 'SYN-HUB=>SYN-00000');
   assert.equal(h.run('deepLinkFocusCalls.length'), 1, 'edge models have no x/y, so focus must use their endpoint nodes');
   assert.ok(h.run('deepLinkFocusCalls[0].preferredZoom') >= .85, 'a deep link requests a readable scale even from a huge overview');

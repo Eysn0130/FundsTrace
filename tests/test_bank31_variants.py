@@ -19,9 +19,10 @@ VALUES = {"交易账号": "00000001", "交易方户名": "Synthetic", "交易对
           "交易时间": "2026-01-01 02:03:04", "收付标志": "出", "交易金额": "1.25", "交易币种": "CNY",
           "交易余额": "20.00", "交易是否成功": "成功", "交易流水号": "P001", "凭证号": "V002",
           "摘要说明": "SYN original summary", "备注": "SYN independent remark"}
+# Ruling of 2026-12-24: a column no heading explains and a serial number written two ways keep no payment out.
 EXPECTED = {"base": (1, "1.25", "transaction_valid"), "reverse": (1, "1.25", "transaction_valid"),
             "drop-empty-ip": (1, "1.25", "transaction_valid"), "empty-extra": (1, "1.25", "transaction_valid"),
-            "nonempty-extra": (0, "0.00", "conflicting_field"), "conflicting-primary": (0, "0.00", "conflicting_field"),
+            "nonempty-extra": (1, "1.25", "transaction_valid"), "conflicting-primary": (1, "1.25", "transaction_valid"),
             "conflicting-amount": (0, "0.00", "conflicting_amount"), "conflicting-summary": (1, "1.25", "transaction_valid"),
             "conflicting-direction": (0, "0.00", "conflicting_direction"),
             "equal-two": (2, "2.50", "transaction_valid")}
@@ -111,17 +112,17 @@ def test_blank_source_currency_in_bank31_variants_is_cny_beside_a_stated_currenc
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
 
 
-def test_manual_reference_selection_cannot_authorize_nonempty_bank31_extension(client, make_case):
+def test_a_filled_bank31_extension_counts_with_and_without_a_reference_selection(client, make_case):
     cid = make_case("SYN bank31 occupied extension")
     base = f"/api/v1/cases/{cid}/imports"
     response = client.post(base + "/preview", files={"file": ("source.csv", data("nonempty-extra"))})
     assert response.status_code == 200, response.text
     view = response.json()
-    assert (view["table_summary"]["profile"], view["stats"]["ok"]) == ("funds-trace-table-v78", 0)
+    assert (view["table_summary"]["profile"], view["stats"]["ok"]) == ("funds-trace-table-v78", 1)
     response = client.post(f"{base}/{view['import_id']}/preview", json={
         "mode": view["mode"], "mapping": view["mapping"], "reference_policy": "transaction-reference-v1"})
     assert response.status_code == 200, response.text
-    assert response.json()["stats"]["reason_counts"] == {"conflicting_field": 1}
+    assert response.json()["stats"]["reason_counts"] == {"transaction_valid": 1}
 
 
 def extension_currency_matrix():
@@ -191,7 +192,7 @@ def preview_extension_currency(client, cid, route):
     ("directory", "funds-trace-table-archive-v67"),
     ("xls-zip", "funds-trace-table-archive-v68"),
 ])
-def test_bank31_conflicting_extension_preserves_source_currency_after_repreview(client, make_case, route, profile):
+def test_bank31_filled_extension_preserves_source_currency_after_repreview(client, make_case, route, profile):
     cid = make_case("SYN bank31 source currency with extension")
     case = f"/api/v1/cases/{cid}"
     view, member = preview_extension_currency(client, cid, route)
@@ -208,24 +209,24 @@ def test_bank31_conflicting_extension_preserves_source_currency_after_repreview(
     assert response.status_code == 200, response.text
     records = response.json()["items"]
     assert [(row["source_row"], row["disposition"], row["reason_code"]) for row in records] == [
-        (2, "unresolved", "conflicting_field"), (3, "unresolved", "conflicting_field"),
-        (4, "unresolved", "conflicting_field"), (5, "imported", "transaction_valid")]
-    assert [row["flow_id"] for row in records[:3]] == [None, None, None]
-    # The first row's blank cell reads as CNY (maintainer rule 2026-12-02),
-    # which agrees with the yuan balance, so only the extension conflict
-    # remains. The second row's unknown value names no currency and has none
-    # to agree with the yuan balance.
-    assert [row["details"]["validation_issues"] for row in records[:3]] == [
-        "conflicting_field", "conflicting_field,invalid_currency,currency_unit_conflict", "conflicting_field"]
+        (2, "imported", "transaction_valid"), (3, "unresolved", "invalid_currency"),
+        (4, "imported", "transaction_valid"), (5, "imported", "transaction_valid")]
+    # The filled extension holds no row (ruling of 2026-12-24). The first row's
+    # blank cell reads as CNY (maintainer rule 2026-12-02), which agrees with
+    # the yuan balance. The second row's unknown value names no currency and
+    # has none to agree with the yuan balance.
+    assert [bool(row["flow_id"]) for row in records] == [True, False, True, True]
+    assert [row["details"].get("validation_issues") for row in records] == [
+        None, "invalid_currency,currency_unit_conflict", None, None]
     snapshots = [json.loads(row["details"]["source_ledger_evidence"]) for row in records]
     assert [(value["source_currency"], value["row"]["currency"], value["row"]["amount"])
             for value in snapshots] == [
-        ("", "", "12.34"), ("", "", "12.34"), ("JPY", "JPY", "12.34"),
+        ("", "CNY", "12.34"), ("", "", "12.34"), ("JPY", "JPY", "12.34"),
         ("JPY", "JPY", "90071992547409.91")]
     assert [row["details"]["currency_basis"] for row in records[:2]] == [
-        "来源币种未明确，按原始记录保留", "来源已报告币种，现有依据无法核实，按原始记录保留"]
+        "原表币种栏本行为空，按人民币计", "来源已报告币种，现有依据无法核实，按原始记录保留"]
     flows = client.get(case + "/flows").json()["items"]
-    expected = {"SYN-4": ("JPY", "90071992547409.91")}
+    expected = {"SYN-1": ("CNY", "12.34"), "SYN-3": ("JPY", "12.34"), "SYN-4": ("JPY", "90071992547409.91")}
     if route == "xlsx-evidence":
         expected[""] = ("CNY", "1.23")
     assert {row["trade_no"]: (row["currency"], row["amount"]) for row in flows} == expected
@@ -265,7 +266,11 @@ def test_frozen_bank31_extension_currency_survives_reopen_and_package(database, 
         current, _ = preview_extension_currency(client, cid, route)
         current_job = complete(client, cid, current)
         assert current_job["stage"] == "done", current_job
-        assert (current_job["result"]["ok"], current_job["result"]["rows_dup"]) == (0, 1)
+        # The csv was previewed again, by today's headings (ruling of 2026-12-24), and booked three rows; the saved
+        # archive preview held the two with a filled extension, which the current one adds. Nothing counts twice.
+        held = route == "zip"
+        assert (old_job["result"]["ok"], current_job["result"]["ok"], current_job["result"]["rows_dup"]) == (
+            (1, 2, 1) if held else (3, 0, 3))
         assert client.get(task).json()["result"] == old_job["result"]
         assert client.get(old_url).json() == old_journal
         current_url = f"{case}/sources/{current['import_id']}/report"
@@ -276,21 +281,23 @@ def test_frozen_bank31_extension_currency_survives_reopen_and_package(database, 
         for profile, journal in journals.items():
             record = journal["items"][0]
             ledger = json.loads(record["details"]["source_ledger_evidence"])
-            assert (record["member_path"], record["source_row"], record["flow_id"], record["reason_code"]) == (
-                member, 2, None, "conflicting_field")
+            waits = held and profile == previous
+            assert (record["member_path"], record["source_row"], bool(record["flow_id"]), record["reason_code"]) == (
+                member, 2, not waits, "conflicting_field" if waits else "transaction_valid")
             assert ledger["source_currency"] == ""
             # A blank cell under a currency heading reads as CNY in every
-            # profile (maintainer rule 2026-12-02). The current profile keeps a
-            # row held by a conflicting extension at its blank source currency.
-            assert ledger["row"]["currency"] == ("CNY" if profile == previous else "")
+            # profile (maintainer rule 2026-12-02).
+            assert ledger["row"]["currency"] == "CNY"
 
         original = client.get(f"/api/cases/{cid}/export")
         assert original.status_code == 200, original.text
         restored = client.post("/api/cases/import", files={"file": ("bank31.fundcase", original.content)})
         assert restored.status_code == 200, restored.text
         restored_case = f"/api/v1/cases/{restored.json()['case_id']}"
-        row, = client.get(restored_case + "/flows").json()["items"]
-        assert (row["trade_no"], row["currency"], row["amount"]) == ("SYN-4", "JPY", "90071992547409.91")
+        rows = client.get(restored_case + "/flows").json()["items"]
+        assert {row["trade_no"]: (row["currency"], row["amount"]) for row in rows} == {
+            "SYN-1": ("CNY", "12.34"), "SYN-3": ("JPY", "12.34"), "SYN-4": ("JPY", "90071992547409.91")} and len(rows) == 3
+        row = next(row for row in rows if row["trade_no"] == "SYN-4")
         sources = client.get(f"{restored_case}/flows/{row['id']}/sources").json()["items"]
         assert {source["parser_version"] for source in sources} == set(journals)
         for source in sources:
@@ -299,7 +306,10 @@ def test_frozen_bank31_extension_currency_survives_reopen_and_package(database, 
             journal = restored_report.json()
             assert journal["source_available"] is False
             assert journal["profile"] == source["parser_version"]
-            assert journal["items"][:3] == journals[journal["profile"]]["items"][:3]
+            # A restored flow has an id of its own; everything else a record says is as it was.
+            before, after = ([{**item, "flow_id": bool(item["flow_id"])} for item in items[:3]]
+                             for items in (journals[journal["profile"]]["items"], journal["items"]))
+            assert after == before
 
 
 @pytest.mark.parametrize("archive", [False, True], ids=["csv", "zip"])

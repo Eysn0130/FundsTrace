@@ -9,12 +9,24 @@ from types import SimpleNamespace
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from app import table_source_roles
+from app import table_source_roles, table_structure_reading
 from app.services import desktop_model_trial as model, import_reference_trial, import_verbatim_balance, imports
 from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_feedback31_reference import payload
 from test_uniform35_reference import row, workbook
+
+
+@pytest.fixture
+def trial_first_reading(monkeypatch):
+    """Read the whole route as before the user's ruling of 2026-12-24 (F84, F85).
+
+    Known defect, reported to the import line: a trial upload still reads its first
+    preview that way while its session records the current reading, so the commit
+    reads other rows than the preview showed. test_trial_preview_and_commit_agree
+    holds the defect; these tests keep the route's safeguards until it is fixed.
+    """
+    monkeypatch.setattr(table_structure_reading, "fixes_headings", lambda version: False)
 
 
 _HEADER = "交易时间,本方账号,对方账号,交易金额,收付标志,交易币种,凭证号,交易流水号,隐私表头SYN-SENSITIVE"
@@ -27,8 +39,15 @@ _DEFER = {"choice": "DEFER", "transaction": "NONE", "voucher": "NONE"}
 _WRONG = {"choice": "SEPARATE", "transaction": "C7", "voucher": "C8"}
 
 
-def original(client, cid, raw=_PAYLOAD, name="synthetic.csv"):
+def original(client, cid, raw=_PAYLOAD, name="synthetic.csv", *, earlier=False):
+    """Preview an original; ``earlier``: as a session prepared before F84 and F85 (structure reading v11)."""
     value = preview(client, cid, raw, name)
+    if earlier:
+        [session] = imports.db.q_raw("select request_json from import_sessions where import_id=?", [value["import_id"]])
+        request = json.loads(session["request_json"])
+        request[imports.READINGS_KEY][table_structure_reading.RECEIPT_KEY] = 11
+        imports.db.x("update import_sessions set request_json=? where import_id=?",
+                     [json.dumps(request, ensure_ascii=False), value["import_id"]])
     base = f"/api/v1/cases/{cid}"
     route = f"{base}/imports/{value['import_id']}"
     access = value["layout_review"]
@@ -165,7 +184,7 @@ def test_verified_number_suggestion_prepares_manual_commit_and_never_fills_blank
     answers = [_RIGHT, _DEFER, _RIGHT] if recheck else [_RIGHT, _RIGHT]
     called = engine(monkeypatch, client, answers)
     cid = make_case()
-    base, route, default, body = original(client, cid)
+    base, route, default, body = original(client, cid, earlier=True)
     assert default["reference_policy_available"] and default["reference_policy"] is None
     assert not default["automatic"] and default["stats"]["accepted"] == 1
     result = trial(client, route, body).raise_for_status().json()
@@ -213,7 +232,7 @@ def test_verified_number_suggestion_prepares_manual_commit_and_never_fills_blank
 @pytest.mark.parametrize("bad", [_WRONG, {**_RIGHT, "voucher": "C6"}])
 def test_wrong_order_or_unrelated_citations_do_not_change_the_preview(client, make_case, monkeypatch, frozen_model_upload, bad):
     engine(monkeypatch, client, [bad, bad])
-    base, route, _, body = original(client, make_case())
+    base, route, _, body = original(client, make_case(), earlier=True)
     result = trial(client, route, body).raise_for_status().json()
     assert result["state"] in {"pending", "unavailable"} and result["prepared_preview"] is None
     assert result["recheck_calls"] == 0
@@ -223,18 +242,18 @@ def test_wrong_order_or_unrelated_citations_do_not_change_the_preview(client, ma
 def test_scope_duplicate_or_manual_mapping_ends_before_dispatch(client, make_case, monkeypatch, frozen_model_upload):
     called = engine(monkeypatch, client, [])
     repeated = (_HEADER + "\n" + _DATA + _HEADER + "\n" + _DATA).encode()
-    _, route, _, body = original(client, make_case("two scopes"), repeated)
+    _, route, _, body = original(client, make_case("two scopes"), repeated, earlier=True)
     assert trial(client, route, body).raise_for_status().json()["reason"] == "reference_scope_incomplete"
     duplicate = (_HEADER.replace("隐私表头SYN-SENSITIVE", "凭证编号") + "\n" + _DATA).encode()
-    _, route, _, body = original(client, make_case("competing role"), duplicate)
+    _, route, _, body = original(client, make_case("competing role"), duplicate, earlier=True)
     assert trial(client, route, body).raise_for_status().json()["reason"] == "reference_columns_unproved"
-    _, route, view, body = original(client, make_case("explicit override"))
+    _, route, view, body = original(client, make_case("explicit override"), earlier=True)
     override = client.post(route + "/preview", json={
         "mode": view["mode"], "mapping": {**view["mapping"], "channel": "隐私表头SYN-SENSITIVE"},
     }).raise_for_status().json()
     body["revision"] = override["layout_review"]["revision"]
     assert trial(client, route, body).raise_for_status().json()["reason"] == "reference_policy_manual_override"
-    _, route, view, body = original(client, make_case("exact35"), workbook([row()]), "synthetic.xlsx")
+    _, route, view, body = original(client, make_case("exact35"), workbook([row()]), "synthetic.xlsx", earlier=True)
     assert view["reference_policy_basis"] == "uniform35_source_header"
     assert trial(client, route, body).raise_for_status().json()["reason"] == "reference_policy_already_selected"
     assert called == []
@@ -243,7 +262,7 @@ def test_scope_duplicate_or_manual_mapping_ends_before_dispatch(client, make_cas
 def test_ready_digest_and_view_are_rechecked_after_native_response(client, make_case, monkeypatch, frozen_model_upload):
     cid = make_case()
     monkeypatch.setattr(client.app.state, "desktop_model_trial", ({},), raising=False)
-    _, route, view, body = original(client, cid)
+    _, route, view, body = original(client, cid, earlier=True)
     path = imports._path(view["import_id"], ".csv")
 
     class Provider:
@@ -262,7 +281,7 @@ def test_ready_digest_and_view_are_rechecked_after_native_response(client, make_
 
 def test_regular_explicit_reference_option_keeps_its_frozen_fallback(client, make_case, monkeypatch, frozen_model_upload):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
-    _, route, view, body = original(client, make_case())
+    _, route, view, body = original(client, make_case(), earlier=True)
     closed = trial(client, route, body).raise_for_status().json()
     assert closed["state"] == "unavailable" and closed["first_calls"] == 0
     explicit = client.post(route + "/preview", json={
@@ -286,18 +305,18 @@ def test_same_original_same_verified_policy_deduplicates_and_mixed_historical_po
         return poll(client, case, preview_value["import_id"])
 
     prior = make_case("Old reference interpretation")
-    base, route, first, _ = original(client, prior)
+    base, route, first, _ = original(client, prior, earlier=True)
     assert submit(prior, route, first)["result"]["ok"] == 1
-    _, repeated, _, body = original(client, prior)
+    _, repeated, _, body = original(client, prior, earlier=True)
     conflict = trial(client, repeated, body)
     assert (conflict.status_code, conflict.json()["error"]["code"]) == (409, "reference_original_active")
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 1
 
     current = make_case("Verified reference interpretation")
-    base, route, _, body = original(client, current)
+    base, route, _, body = original(client, current, earlier=True)
     first = trial(client, route, body).raise_for_status().json()["prepared_preview"]
     assert submit(current, route, first)["result"]["ok"] == 3
-    _, second_route, plain, second_scope = original(client, current)
+    _, second_route, plain, second_scope = original(client, current, earlier=True)
     conflict = submit(current, second_route, plain)
     assert (conflict.status_code, conflict.json()["error"]["code"]) == (409, "reference_original_active")
     second = trial(client, second_route, second_scope).raise_for_status().json()["prepared_preview"]
@@ -326,7 +345,7 @@ def test_one_provider_error_does_not_skip_other_first_pass(client, make_case, mo
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", ({},), raising=False)
     monkeypatch.setattr(model, "_LoopbackProvider", Provider)
-    _, route, _, body = original(client, make_case())
+    _, route, _, body = original(client, make_case(), earlier=True)
     result = trial(client, route, body).raise_for_status().json()
     assert (result["state"], result["reason"], result["first_calls"], result["recheck_calls"]) == (
         "unavailable", "provider_error", 2, 0)
@@ -339,7 +358,7 @@ def test_restored_verified_reference_source_blocks_reimport_without_its_live_pol
 
     called = engine(monkeypatch, client, [_RIGHT, _RIGHT])
     case = make_case("Verified source before case package")
-    _, route, _, scope = original(client, case)
+    _, route, _, scope = original(client, case, earlier=True)
     decided = trial(client, route, scope).raise_for_status().json()["prepared_preview"]
     assert client.post(route + "/commit", json={
         "mode": decided["mode"], "mapping": decided["mapping"], "mark_accounts": [],
@@ -354,7 +373,7 @@ def test_restored_verified_reference_source_blocks_reimport_without_its_live_pol
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)})
     assert restored.status_code == 200, restored.text
     new_case = restored.json()["case_id"]
-    base, route, plain, scope = original(client, new_case)
+    base, route, plain, scope = original(client, new_case, earlier=True)
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 3
     refused = client.post(route + "/commit", json={
         "mode": plain["mode"], "mapping": plain["mapping"], "mark_accounts": [],
@@ -367,7 +386,7 @@ def test_restored_verified_reference_source_blocks_reimport_without_its_live_pol
 
 
 def test_first_trial_upload_preselects_verified_source_numbers_and_requires_confirmation(
-        client, database, make_case, monkeypatch):
+        client, database, make_case, monkeypatch, trial_first_reading):
     called = engine(monkeypatch, client, [])
     cid = make_case("Source number rule")
     base, route, selected, scope = original(client, cid)
@@ -398,7 +417,7 @@ def test_first_trial_upload_preselects_verified_source_numbers_and_requires_conf
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
 
 
-def test_first_upload_rule_respects_clear_and_leaves_old_ready_sessions_unselected(client, make_case, monkeypatch):
+def test_first_upload_rule_respects_clear_and_leaves_old_ready_sessions_unselected(client, make_case, monkeypatch, trial_first_reading):
     _, old_route, old, _ = original(client, make_case("Nontrial ready"))
     assert old["reference_policy_basis"] is None and old["stats"]["accepted"] == 1
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -431,7 +450,7 @@ def test_source_number_rule_keeps_existing_preview_when_an_accepted_fact_changes
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     monkeypatch.setattr(imports, "_parse", changed)
-    base, _, selected, _ = original(client, make_case("Preserve original ledger facts"))
+    base, _, selected, _ = original(client, make_case("Preserve original ledger facts"), earlier=True)
     assert selected["reference_policy"] is None and selected["reference_policy_basis"] is None
     assert selected["stats"]["accepted"] == 1 and selected["preview"][0]["amount"] == "11.09"
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
@@ -446,7 +465,7 @@ def test_source_number_rule_keeps_existing_preview_when_an_accepted_fact_changes
 def test_first_upload_leaves_multi_region_competing_or_equal_reference_roles_unselected(
         client, make_case, monkeypatch, data):
     called = engine(monkeypatch, client, [])
-    base, _, value, _ = original(client, make_case(), data)
+    base, _, value, _ = original(client, make_case(), data, earlier=True)
     assert value["reference_policy"] is value["reference_policy_basis"] is None
     assert called == [] and client.get(base + "/flows").raise_for_status().json()["total"] == 0
 
@@ -494,7 +513,7 @@ def local_reference(client, database, make_case, monkeypatch, tmp_path):
 
     def ready(raw):
         cid = make_case()
-        base, route, preview, body = original(client, cid, raw, "references.xlsx")
+        base, route, preview, body = original(client, cid, raw, "references.xlsx", earlier=True)
         assert preview["reference_policy_available"] and preview["reference_policy"] is None
         assert preview["stats"]["unresolved"] == 3
         grant = import_reference_trial.LocalReferenceReview(
@@ -519,7 +538,7 @@ def test_authorized_local_reference_sends_the_same_original_cells_to_both_heads_
 
     monkeypatch.setattr(model._LoopbackProvider, "_request", transport)
     split_case = make_case("Split first readings")
-    split_base, split_route, split_preview, split_body = original(client, split_case, raw, "references.xlsx")
+    split_base, split_route, split_preview, split_body = original(client, split_case, raw, "references.xlsx", earlier=True)
     client.app.state.desktop_verbatim_reference_review = import_reference_trial.LocalReferenceReview(
         int(split_case), split_preview["import_id"], split_body["revision"], sha256(raw).hexdigest(),
         split_body["member_path"], (2, 3, 4))
@@ -644,7 +663,7 @@ def test_local_reference_checks_host_original_and_revision_before_the_next_reque
 
 
 def test_desktop_scope_binds_only_approved_case_bytes_and_first_upload_revision(
-        client, make_case, monkeypatch, local_reference):
+        client, make_case, monkeypatch, local_reference, trial_first_reading):
     raw = reference_workbook()
     cid, other_case = make_case("Approved synthetic case"), make_case("Outside approved scope")
     scope = import_reference_trial.DesktopReferenceScope({
@@ -719,7 +738,7 @@ def test_workbook_original_number_proof_preserves_missing_optional_tail_cells(
     monkeypatch.setattr(client.app.state, "desktop_model_trial", ({},), raising=False)
     monkeypatch.setattr(model, "_LoopbackProvider", Provider)
     cid = make_case("Short optional workbook suffix")
-    base, route, view, body = original(client, cid, reference_workbook(), "references.xlsx")
+    base, route, view, body = original(client, cid, reference_workbook(), "references.xlsx", earlier=True)
     assert view["stats"]["unresolved"] == 3 and view["reference_policy"] is None
     result = trial(client, route, body).raise_for_status().json()
     assert (result["state"], result["reason"]) == ("proposal", "first_agreement")
@@ -749,7 +768,7 @@ def test_workbook_original_number_proof_preserves_missing_optional_tail_cells(
 ])
 def test_incomplete_or_ambiguous_workbook_reference_scope_remains_manual(client, make_case, monkeypatch, malformed, reason):
     calls = engine(monkeypatch, client, [])
-    base, route, _, scope = original(client, make_case(), reference_workbook(malformed=malformed), "references.xlsx")
+    base, route, _, scope = original(client, make_case(), reference_workbook(malformed=malformed), "references.xlsx", earlier=True)
     safe = trial(client, route, scope).raise_for_status().json()
     assert safe["state"] == "pending" and safe["reason"] == reason
     assert safe["prepared_preview"] is None and calls == []
@@ -779,7 +798,7 @@ def tab_with_optional_reference_tail(variant=None):
     return buffer.getvalue().encode(), rows
 
 
-def test_verified_original_tab_keeps_physical_tail_and_identifiers(client, database, make_case, monkeypatch):
+def test_verified_original_tab_keeps_physical_tail_and_identifiers(client, database, make_case, monkeypatch, trial_first_reading):
     from app import table_import
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -860,7 +879,7 @@ def test_reference_tail_does_not_promote_unsafe_shapes(client, make_case, monkey
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
 
 
-def test_reference_tail_still_rejects_a_row_with_unrecognized_currency(client, make_case, monkeypatch):
+def test_reference_tail_still_rejects_a_row_with_unrecognized_currency(client, make_case, monkeypatch, trial_first_reading):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case()
     _, route, ready, body = original(client, cid, tab_with_optional_reference_tail("invalid_currency")[0])
@@ -872,3 +891,22 @@ def test_reference_tail_still_rejects_a_row_with_unrecognized_currency(client, m
     job = poll(client, cid, ready["import_id"])
     assert job["stage"] == "done", job
     assert job["result"]["ok"] == 2
+
+
+@pytest.mark.parametrize("trial_route", [
+    False,
+    pytest.param(True, marks=pytest.mark.xfail(strict=True, reason=(
+        "试用入口首次预览仍按旧读法扣下编号不同的行，提交却按新读法入账；已报导入线，修好后去掉本标记"))),
+])
+def test_trial_preview_and_commit_agree(client, make_case, monkeypatch, trial_route):
+    """User ruling of 2026-12-24: a voucher number unlike the transaction number holds no row back."""
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,) if trial_route else None, raising=False)
+    cid = make_case()
+    base, route, ready, body = original(client, cid)
+    assert ready["stats"]["accepted"] == 3
+    assert client.post(route + "/commit", json={"mode": ready["mode"], "mapping": ready["mapping"], "mark_accounts": [],
+                       "ready_revision": body["revision"]}).status_code == 200
+    assert poll(client, cid, ready["import_id"])["result"]["ok"] == 3
+    flows = client.get(base + "/flows").raise_for_status().json()["items"]
+    assert {(flow["payer_account"], flow["payee_account"], flow["amount"]) for flow in flows} == {
+        ("000234", "000123", "12.34"), ("000123", "000235", "18.25"), ("000236", "000123", "11.09")}

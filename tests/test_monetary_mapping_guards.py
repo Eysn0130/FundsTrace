@@ -61,11 +61,13 @@ def test_a_previously_ready_named_conversion_is_blocked_before_confirmation(clie
     case, base, route, ready = _upload(client, make_case)
     request = _selection(ready)
     original = request["mapping"]
-    request["mapping"] = {**original, "amount": "交易金额折人民币"}
+    # 换算金额 names no currency: 折人民币 beside a USD row is already refused as two currencies, guard or none.
+    request["mapping"] = {**original, "amount": "换算金额"}
     with monkeypatch.context() as previous:
         previous.setattr(table_import, "explicit_converted_amount_currency", lambda _: None, raising=False)
+        previous.setattr(table_import, "is_explicit_converted_amount", lambda _: False)
         old = client.post(route + "/preview", json=request).raise_for_status().json()
-    assert any(row["source_row"] == 2 and row["amount"] == "90.00" for row in old["preview"])
+    assert any(row["source_row"] == 2 and row["amount"] == "86.00" for row in old["preview"])
     commit = client.post(route + "/commit", json=_selection(old))
     assert commit.status_code == 422 and commit.json()["error"]["code"] == "invalid_mapping"
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
@@ -85,7 +87,7 @@ def test_converted_raw_cell_cannot_be_a_physical_balance_mapping(client, make_ca
     monkeypatch.setattr(client.app.state, "desktop_model_trial", None)
     region = {"member_path": "table.csv", "header_row": 1, "last_row": 3, "mode": "B",
               "mapping": {"self_account": 1,"counter_account": 2,"trade_time": 3,"direction": 4,
-                          "currency": 5,"amount": 6,"balance": 7}}
+                          "currency": 5,"amount": 6,"balance": 9 if already_ready else 7}}  # 9: 换算金额, no currency
     action = route + "/layout-review/apply"
     payload = {"revision": ready["layout_review"]["revision"], "regions": [region], "confirmed": True}
     if not already_ready:
@@ -94,6 +96,7 @@ def test_converted_raw_cell_cannot_be_a_physical_balance_mapping(client, make_ca
     else:
         with monkeypatch.context() as previous:
             previous.setattr(table_import, "explicit_converted_amount_currency", lambda _: None, raising=False)
+            previous.setattr(table_import, "is_explicit_converted_amount", lambda _: False)
             old = client.post(action, json=payload).raise_for_status().json()
         response = client.post(route + "/commit", json=_selection(old))
         assert response.status_code == 422 and response.json()["error"]["code"] == "invalid_mapping"
@@ -117,11 +120,12 @@ def test_saved_secondary_region_cannot_write_a_converted_balance(client, make_ca
     layout = ready["layout_review"]
     mapping = {"self_account": 1, "counter_account": 2, "trade_time": 3, "direction": 4, "currency": 5, "amount": 6}
     regions = [{"member_path": member["member_path"], "header_row": 1, "last_row": 2, "mode": "B",
-                "mapping": {**mapping, **({"balance": 7} if member["sheet"] == "Second" else {})}}
+                "mapping": {**mapping, **({"balance": 9} if member["sheet"] == "Second" else {})}}
                for member in layout["members"]]
     assert len(regions) == 2
     with monkeypatch.context() as previous:
         previous.setattr(table_import, "explicit_converted_amount_currency", lambda _: None, raising=False)
+        previous.setattr(table_import, "is_explicit_converted_amount", lambda _: False)
         old = client.post(route + "/layout-review/apply", json={"revision": layout["revision"], "regions": regions,
                                                                  "confirmed": True}).raise_for_status().json()
     assert "balance" not in old["mapping"]

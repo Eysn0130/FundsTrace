@@ -1,5 +1,6 @@
 """Exact observed uniform-37 reference roles; query annotations stay annotations."""
 import io
+import json
 import zipfile
 
 import pytest
@@ -21,6 +22,21 @@ def row(**changes):
             "借贷标志": "出", "币种": "CNY", "交易流水号": "SYN-PRIMARY", "凭证号": "SYN-VOUCHER",
             "交易是否成功": "1", "交易对方账号": "SYN-B", "交易对方卡号": "SYN-CB",
             "交易对方名称": "Synthetic counterparty", "交易对方账号开户行": "Synthetic other bank", **changes}
+
+
+def counted(client, cid):
+    """(number, own account, amount, direction) of the payments the case counts."""
+    page = client.get(f"/api/v1/cases/{cid}/flows").json()
+    assert page["funds"]["observation_count"] == page["total"]
+    return [(flow["trade_no"], flow["raw_self_account"], flow["amount"],
+             "out" if flow["payer_account"] == flow["self_account"] else "in") for flow in page["items"]]
+
+
+def asked(client, cid, receipt):
+    """The fields the records of a source put a question on."""
+    records = client.get(f"/api/v1/cases/{cid}/sources/{receipt['source_id']}/report").json()["items"]
+    return [json.loads(record["details"]["amount_sign_question"])["field"] for record in records
+            if "amount_sign_question" in record["details"]]
 
 
 @pytest.mark.parametrize("suffix,headers,predecessor,successor", [
@@ -45,7 +61,8 @@ def test_standalone_exact37_uses_source_reference_roles_without_changing_pinned_
     assert [record["reason_code"] for record in former["records"]][-1] == "missing_identity"
     cid = make_case("Synthetic standalone uniform reference roles")
     view = preview_table(client, cid, raw, "synthetic." + suffix)
-    assert view["automatic"] and view["stats"]["ok"] == 2
+    # A cell under a heading that names nothing keeps no payment out (ruling of 2026-12-24).
+    assert view["automatic"] and view["stats"]["ok"] == 3
     assert view["table_summary"]["profile"] == successor
     import_preview_cache.discard(view["import_id"])
     job = complete(client, cid, view)
@@ -54,9 +71,9 @@ def test_standalone_exact37_uses_source_reference_roles_without_changing_pinned_
     base = f"/api/v1/cases/{cid}"
     flows = sorted(client.get(base + "/flows").json()["items"], key=lambda flow: flow["trade_no"])
     assert [(flow["trade_no"], flow["raw_self_account"], flow["amount"]) for flow in flows] == [
-        ("SYN-PRIMARY", "SYN-A", "12.34"), ("SYN-QUERY", "SYN-A", "12.34")]
+        ("SYN-PADDING", "SYN-A", "12.34"), ("SYN-PRIMARY", "SYN-A", "12.34"), ("SYN-QUERY", "SYN-A", "12.34")]
     journal = client.get(base + f"/sources/{sid}/report").json()["items"]
-    assert [r["reason_code"] for r in journal] == ["transaction_valid", "conflicting_field", "transaction_valid"]
+    assert [r["reason_code"] for r in journal] == ["transaction_valid"] * 3
     assert client.get(base + f"/sources/{sid}/file").content == raw
 
 
@@ -83,14 +100,26 @@ def test_public_exact37_orders_separate_reference_roles_and_keep_originals(clien
 @pytest.mark.parametrize("headers", [COLUMNS[:-1], COLUMNS + ("extra",),
     tuple("交易流水号" if name == "备注" else name for name in COLUMNS),
     tuple("Unnamed:35" if name == "Unnamed: 35" else name for name in COLUMNS)])
-def test_incomplete_extra_duplicate_or_similar37_headers_do_not_inherit_contract(client, make_case, headers):
-    _, receipt = accepted(client, make_case("Synthetic unknown uniform layout"), [("rows.csv", payload([row()], headers))], scope_bank=None)
-    assert receipt["ok"] == 0 and receipt["table_summary"]["unresolved"] == 1
+def test_incomplete_extra_duplicate_or_similar37_headers_count_the_payment_once(client, make_case, headers):
+    """Ruling of 2026-12-24: the headings say what each column is, whatever columns the layout lacks or adds."""
+    cid = make_case("Synthetic unknown uniform layout")
+    _, receipt = accepted(client, cid, [("rows.csv", payload([row()], headers))], scope_bank=None)
+    assert receipt["ok"] == 1 and receipt["table_summary"]["unresolved"] == 0
+    assert counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
 
 
-@pytest.mark.parametrize("changes", [{"Unnamed: 35": "SYN-UNKNOWN-CELL"}, {"Unnamed: 36": "0"},
-    {"交易金额": "12.345"}, {"币种": "unknown"}, {"借贷标志": "unknown"}, {"交易是否成功": "unknown"}])
-def test_unknown_padding_and_invalid_financial_values_are_not_admitted(client, make_case, changes):
+@pytest.mark.parametrize("changes", [{"Unnamed: 35": "SYN-UNKNOWN-CELL"}, {"Unnamed: 36": "0"}, {"交易是否成功": "unknown"}])
+def test_unknown_padding_and_an_unread_status_keep_no_payment_out(client, make_case, changes):
+    """Ruling of 2026-12-24: only a written failure is one, so a status nobody can read counts and is asked about."""
+    cid = make_case("Synthetic uniform padding and status")
+    _, receipt = accepted(client, cid, [("rows.csv", payload([row(**changes)], COLUMNS))], scope_bank=None)
+    assert receipt["ok"] == 1 and receipt["table_summary"]["unresolved"] == 0
+    assert counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
+    assert asked(client, cid, receipt) == (["status"] if "交易是否成功" in changes else [])
+
+
+@pytest.mark.parametrize("changes", [{"交易金额": "12.345"}, {"币种": "unknown"}, {"借贷标志": "unknown"}])
+def test_invalid_financial_values_are_not_admitted(client, make_case, changes):
     _, receipt = accepted(client, make_case("Synthetic uniform financial controls"), [("rows.csv", payload([row(**changes)], COLUMNS))], scope_bank=None)
     assert receipt["ok"] == 0 and receipt["table_summary"]["unresolved"] == 1
 
@@ -131,7 +160,17 @@ def test_old_profile_keeps37_reference_conflict():
     assert not plan["rows"] and plan["records"][0]["reason_code"] == "conflicting_field"
 
 
-@pytest.mark.parametrize("column,value", [("transaction id", "SYN-DIFFERENT"), ("amount", "19.99"),
+def test_another_number_beside_the_same_payment_counts_it_once(client, make_case):
+    """Ruling of 2026-12-24: numbers that differ are no reason to hold a payment."""
+    cid = make_case("Synthetic uniform two numbers")
+    _, receipt = accepted(client, cid, [("rows.csv", payload([
+        row(**{"交易流水号": "SYN-SAME", "凭证号": "SYN-SAME", "transaction id": "SYN-DIFFERENT"})], COLUMNS + ("transaction id",)))],
+        scope_bank=None)
+    assert receipt["ok"] == 1 and receipt["table_summary"]["unresolved"] == 0
+    assert counted(client, cid) == [("SYN-SAME", "SYN-A", "12.34", "out")]
+
+
+@pytest.mark.parametrize("column,value", [("amount", "19.99"),
                                         ("收支方向", "入"), ("transaction time", "2026-01-02 10:00:00")])
 def test_extra_same_role_candidates_cannot_be_hidden_by37_reference_roles(client, make_case, column, value):
     _, receipt = accepted(client, make_case("Synthetic uniform same-role conflict"), [("rows.csv", payload([
