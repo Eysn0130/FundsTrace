@@ -20,6 +20,9 @@ UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "n
 # Parameters: start, end, start, start. An unqualified midnight on the start
 # day may be a date-only entry posted inside the interval; callers that can
 # read its source evidence drop the ones proved to be a time of day.
+# An own end ``s`` that no accounting ledger ``e`` is known to be: it may be of any.
+UNSETTLED = """(s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
+               or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))"""
 _WINDOW = """(coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesce(f.trade_time_utc,f.trade_time) is null
             or (f.trade_time_utc is null and f.trade_time=date_trunc('day',f.trade_time)
                 and f.trade_time>=date_trunc('day',?::timestamp) and f.trade_time<?))"""
@@ -195,8 +198,7 @@ def read(case_id, account, currency, start, end):
         where s.case_id=? and s.role='self'
           and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
           and """ + _WINDOW + """
-          and (s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
-               or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))
+          and """ + UNSETTLED + """
         limit 1""", [case_id,currency,list(UNKNOWN_CURRENCIES),*window]):
         reasons.append("account_ledger_identity_unknown")
     # Cancelled originals may exist only in the journal, with no flow_id or

@@ -17,7 +17,7 @@ import contextlib
 import json
 from datetime import timedelta
 
-from app import counterparty, db, ledger_navigation
+from app import counterparty, db, ledger_navigation, principal_ledger
 
 # An import decides at most this many new automatic steps under its write lock; a batch
 # with more owes them all, and the background refresh draws them in chunks (ruling on 88545dc).
@@ -910,7 +910,7 @@ def watch(case_id, *, waiting=False):
              [case_id, case_id, case_id, accounts, accounts, accounts])
     from .decisions import trace_route
     return {"accounts": accounts, "cards": _cards(case_id, accounts), "kept": _kept_ledgers(case_id, accounts),
-            "mains": _mains(case_id), "rivals": trace_route.rivalled(case_id)}
+            "mains": _mains(case_id), "rivals": trace_route.rivalled(case_id), "open": _open_records(case_id)}
 
 
 def unwatch():
@@ -949,7 +949,8 @@ def _differ(case_id, watched, *, but=None):
             where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)} | (
                 watched["kept"] ^ _kept_ledgers(case_id, accounts)) | (
                 # Main only now: no change was followed for the steps the user traced from it while it was none.
-                _mains(case_id) - watched["mains"])
+                _mains(case_id) - watched["mains"]) | (
+                {row["account"] for row in _routed(case_id)} if watched["open"] != _open_records(case_id) else set())
         moved = {row["account"] for row in db.q_raw(f"select distinct unnest([{ends}]) account from trace_moved where ends or sources")}
     finally:
         with contextlib.suppress(Exception):
@@ -1051,6 +1052,15 @@ def _kept_ledgers(case_id, accounts):
     (``ledger_navigation._keeps_ledger``): with its first own record, or without its last, an account's changes whole."""
     return {row["self_account"] for row in db.q_raw("""select distinct self_account from flows
         where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, accounts])}
+
+
+def _open_records(case_id):
+    """The records that keep a whole ledger from being read, whosever they are (``principal_ledger.read``): of an own
+    account not settled, or with events that contradict each other."""
+    return db.q_raw(f"""select (select sum(hash(s.flow_id)) from resolved_endpoints s left join resolution_entities e
+                on e.case_id=s.case_id and e.entity_id=s.entity_id
+            where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}) unsettled,
+        (select sum(hash(flow_id)) from event_members where case_id=? and status='conflict') conflicting""", [case_id, case_id])
 
 
 def _cards(case_id, accounts):
@@ -1455,7 +1465,7 @@ def _reachable(case_id, requests, changed, gone):
     judged = {(row["anchor_id"], row["direction"]) for row in db.q(
         "select anchor_id,direction from trace_judgments where case_id=? and chosen_id in (select unnest(?::bigint[]))",
         [case_id, sorted(gone)])} if gone else set()
-    routed = {(row["canvas_id"], row["anchor_id"], "target") for row in _routed(case_id)}
+    routed = {(row["canvas_id"], row["anchor_id"], "target") for row in _routed(case_id)} if requests else set()
     reading = ledger_navigation.PROOF_WINDOW + 1
     ledgers, found, beyond = {}, [], []
     # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
@@ -1602,12 +1612,14 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
         account = anchor["payer_account" if request["direction"] == "source" else "payee_account"]
         if account in mains or request["origin"] == "auto":
             steps.append((request, anchor, account))
+    beyond = []
     if NARROW and changed is not None:
         steps, beyond = _reachable(case_id, steps, changed, gone)
         # As many as the user traced on the account: past the limit they wait for the refresh, like the waiting rows' steps.
         if len(beyond) > BATCH_STEP_LIMIT:
             mark_stale(case_id)
             refresh_later(case_id)
+            beyond = []
         else:
             steps = sorted(steps + beyond, key=lambda step: tuple(step[0][name] for name in ("canvas_id", "anchor_id", "direction")))
     if limit is not None and len(steps) > limit:
@@ -1633,10 +1645,12 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
     decisions = adopt(case_id, decisions, [request["anchor_id"] for request, _, _ in steps])
     # A restored package holds no originals: a destination its local answer drew came with the open question
     # beside it (``packaged_pending``), and cannot be proven anew. A pass over the whole case leaves it while the
-    # question is the one that came: the same reason, no candidate it did not have. A change that reaches it does not.
+    # question is the one that came: the same reason, no candidate it did not have. So does a change that only the whole
+    # ledger lets reach it. A change that reaches it otherwise does not.
+    whole, far = changed is None and only is not None, {(request["canvas_id"], request["anchor_id"]) for request, _, _ in beyond}
     asked = {(row["canvas_id"], row["anchor_id"]): (row["reason"], set(json.loads(row["candidate_ids"]))) for row in db.q(
         "select canvas_id,anchor_id,reason,candidate_ids from trace_pending where case_id=? and direction='target'",
-        [case_id])} if changed is None and only is not None else {}
+        [case_id]) if whole or (row["canvas_id"], row["anchor_id"]) in far} if whole or far else {}
     paid = {row["id"]: row["payer_account"] for row in db.q(
         "select id,payer_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
         [case_id, sorted({flow for request, _, _ in steps for flow in json.loads(request["drawn_ids"])
