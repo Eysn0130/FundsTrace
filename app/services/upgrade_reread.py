@@ -120,38 +120,41 @@ from .cases import ServiceError
 #      with a suffix of its own side (借方发生额_取, 贷方发生额_存) is that column.
 #  25  table-structure-reading-v8 (F80): a counterparty account written as the
 #      row's own account names no counterparty; the row is no longer its own payer and payee.
-#  27  unit-statement-reading-v3: one bank notice (账户…，余额请以账户余额为主/…) repeated
-#      word for word in one column before at least three different business
-#      descriptions separates the notice from what follows it. Only closed
-#      forms of a description are let go; one not recognised that names no
-#      measure holds its own row where the balance chain proves the scale.
+#  26  amount-sign-reading-v4: a negative beside a written flag is read by its
+#      balances and its own ledger's usage, and an own ledger whose flags all
+#      stand against its balances by the balances.
+#  29  (27 and 28 belong to other changes.) unit-statement-reading-v3: no
+#      wording in a remark, summary or name of a transaction row sets the unit of an
+#      amount or holds the row or the table; headings, amount, unit and currency cells
+#      and text outside the transactions do.
 #      A currency cell written CN is CNY where its column writes CNY too and
 #      nothing else. A number inside a longer identifier of a running remark
 #      (GW…R4287X7) is no reference to a row where the row's balance follows.
-#      (26 is the direction reading of another change.)
-#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      table-structure-reading-v9 (F81): the own number stated above the header
 #      is read whole (written in groups, beside a name, with a currency); a part
 #      of a number, or one of several, is never registered as the own account.
-#      (26 and 27 belong to other readings.)
-#  29  table-structure-reading-v10 (F82): a row that states a total (收入合计,
+#      table-structure-reading-v10 (F82): a row that states a total (收入合计,
 #      本页合计 ...) and moves no balance is not counted, a dated one included;
 #      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
 #      the plain 账号, 户名 and 开户行 below it to that party.
+#      Newest first, a total is told from a payment by the balances also where
+#      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-#      F84: freeze, feedback and rights material whose lines have another number of
-#      cells than their header is auxiliary, no longer a row that may be a posting.
 #  30  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
 #      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
 #      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
-#  31  table-structure-reading-v11 (F85): the other party's account under a heading of no known meaning
-#      (往来单位代码) is told by the heading and the values together.
-REREAD_GENERATION = 31
+#      table-structure-reading-v11 (F84): freeze, feedback and rights material whose lines have another number
+#      of cells than their header is auxiliary, up to the first line that may be another table's.
+#      F85: the other party's account under a heading of no known meaning (往来单位代码) is told by the heading
+#      and the values together; one query-account column with no other account is the own one. A row of amount 0
+#      whose balance is proved not to move is settled without its direction or status.
+REREAD_GENERATION = 30
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {31: "c5d4db83ec9bae8e18825589a828ddac"}
+READINGS_PINNED = {30: "9cca2652e71227b3b7a1f7ff95f184ef"}
 
 
 def readings_digest():

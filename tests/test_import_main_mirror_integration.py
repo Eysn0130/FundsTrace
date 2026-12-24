@@ -93,7 +93,7 @@ def assert_public_observations(value, endpoint, source_id, ids, indices, groups=
         path = value["paths"][0]
         assert (path["accounts"], path["hops"], path["currency"]) == (["SYN-A", "SYN-B"], 1, "CNY")
         step = path["steps"][0]
-        assert (step["count"], step["amount"]) == (None, None)
+        assert (step["count"], step["amount"]) == (len(groups), f"{len(groups) * 100}.00")
         assert step["funds"] == expected
         # Steps list representatives, as for confirmed events; folds are in flows' mirror_ids.
         assert step["flow_ids"] == [str(ids[group[0]]) for group in sorted(groups, key=lambda group: ids[group[0]])]

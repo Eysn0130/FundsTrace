@@ -541,6 +541,100 @@ describe('AccountWorkspace', () => {
     expect(row.textContent).not.toMatch(/0\.00|NaN/);
   });
 
+  it('orders the list by the service, one currency for amounts, and falls back when the service refuses the order', async () => {
+    const h = fixture();
+    const totals = [{ currency: 'CNY', amount: '1.00' }, { currency: '', amount: '2.00' }];
+    let shown = totals;
+    h.api.activity = vi.fn(async (caseId, query) => ({ case_id: caseId, source: query.source, total: 2, page: query.page, page_size: query.pageSize, items: [row(accountA, { cnt: 0, in_totals: shown, out_totals: [] }), row(accountB, { cnt: 3, in_totals: [], out_totals: shown })] }));
+    render(<AccountWorkspace {...h.props} />); await ready();
+    const header = (name: string) => screen.getByRole('columnheader', { name });
+    await waitFor(() => expect(within(header('笔数')).getByRole('button')).toBeTruthy());
+    fireEvent.click(within(header('笔数')).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30, sort: 'count', order: 'desc' }, expect.any(AbortSignal));
+    await waitFor(() => expect(header('笔数').getAttribute('aria-sort')).toBe('descending'));
+    fireEvent.click(within(header('笔数')).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'count', order: 'asc' }), expect.any(AbortSignal));
+    await waitFor(() => expect(within(header('收入')).getByRole('button')).toBeTruthy());
+    fireEvent.click(within(header('收入')).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'in_amount', order: 'desc', currency: 'CNY' }), expect.any(AbortSignal));
+    const currency = await screen.findByRole('combobox', { name: '排序币种' });
+    fireEvent.change(currency, { target: { value: '__none__' } }); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'in_amount', currency: '__none__' }), expect.any(AbortSignal));
+    // The search and its reset keep the order; a page that shows one currency still names it, and earlier ones stay choices.
+    shown = [{ currency: 'CNY', amount: '1.00' }];
+    fireEvent.change(screen.getByLabelText('搜索户名或账号'), { target: { value: '合成' } });
+    fireEvent.click(screen.getByRole('button', { name: '查询账户' })); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '合成', page: 1, pageSize: 30, sort: 'in_amount', order: 'desc', currency: '__none__' }, expect.any(AbortSignal));
+    await waitFor(() => expect(within(header('账号')).getByRole('button')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '重置' })); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30, sort: 'in_amount', order: 'desc', currency: '__none__' }, expect.any(AbortSignal));
+    await waitFor(() => expect(within(header('账号')).getByRole('button')).toBeTruthy());
+    fireEvent.click(within(header('账号')).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30, sort: 'account', order: 'asc' }, expect.any(AbortSignal));
+    await waitFor(() => expect(within(header('支出')).getByRole('button')).toBeTruthy());
+    fireEvent.click(within(header('支出')).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'out_amount', order: 'desc', currency: 'CNY' }), expect.any(AbortSignal));
+    expect([...(await screen.findByRole('combobox', { name: '排序币种' }) as HTMLSelectElement).options].map(option => option.value)).toEqual(['CNY', '__none__']);
+    vi.mocked(h.api.list).mockImplementationOnce(async () => { throw new Error('本案有多个币种，按金额排序须指定币种'); });
+    await waitFor(() => expect(within(header('收入')).getByRole('button')).toBeTruthy());
+    fireEvent.click(within(header('收入')).getByRole('button')); await ready();
+    expect((await screen.findByRole('alert')).textContent).toContain('按金额排序须指定币种');
+    await waitFor(() => expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30 }, expect.any(AbortSignal)));
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^选择账户 / })).toHaveLength(2));
+  });
+
+  it('keeps the counted rows whole while the same page is read in another order, then shows the new rows with their own totals', async () => {
+    const h = fixture();
+    const counted = (first: string, second: string, cnt: [number, number]) => ({ case_id: '1', source: 'flows' as const, total: 2, page: 1, page_size: 30,
+      items: [row(first, { cnt: cnt[0], in_totals: [{ currency: 'CNY', amount: `${cnt[0]}.00` }], out_totals: [] }), row(second, { cnt: cnt[1], in_totals: [{ currency: 'CNY', amount: `${cnt[1]}.00` }], out_totals: [] })] });
+    const plainOf = (page: ReturnType<typeof counted>) => ({ ...page, items: page.items.map(item => row(item.account)) });
+    let next = counted(accountA, accountB, [1, 7]);
+    const later = deferred<AccountPage>();
+    let hold = false;
+    h.api.list = vi.fn(async () => plainOf(next));
+    h.api.activity = vi.fn(() => hold ? later.promise : Promise.resolve(next));
+    render(<AccountWorkspace {...h.props} />); await ready();
+    const lines = () => within(screen.getByRole('tabpanel')).getAllByRole('row').slice(1);
+    const cells = () => lines().map(line => within(line).getAllByRole('cell').slice(0, 6).map(cell => cell.textContent).join('|'));
+    await waitFor(() => expect(cells()).toEqual([`合成同名主体|${accountA}|||1|1.00 CNY`, `合成同名主体|${accountB}|||7|7.00 CNY`]));
+    next = counted(accountB, accountA, [7, 1]); hold = true;
+    fireEvent.click(within(screen.getByRole('columnheader', { name: '笔数' })).getByRole('button')); await ready();
+    expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'count', order: 'desc' }), expect.any(AbortSignal));
+    // The plain list has answered, the counts have not: nothing empties, and no row carries another row's numbers.
+    expect(cells()).toEqual([`合成同名主体|${accountA}|||1|1.00 CNY`, `合成同名主体|${accountB}|||7|7.00 CNY`]);
+    expect(screen.queryByText('正在加载当前案件账户…')).toBeNull();
+    expect(screen.getByRole('tabpanel').getAttribute('aria-busy')).toBe('true');
+    await act(async () => { later.resolve(next); });
+    await waitFor(() => expect(cells()).toEqual([`合成同名主体|${accountB}|||7|7.00 CNY`, `合成同名主体|${accountA}|||1|1.00 CNY`]));
+    expect(screen.getByRole('tabpanel').getAttribute('aria-busy')).toBe('false');
+    // Counts that never come leave the new rows without them rather than the old rows for good.
+    next = counted(accountA, accountB, [1, 7]); hold = false;
+    h.api.activity = vi.fn(async () => { throw new Error('合成读取失败'); });
+    fireEvent.click(within(screen.getByRole('columnheader', { name: '笔数' })).getByRole('button')); await ready();
+    await waitFor(() => expect(lines().map(line => within(line).getAllByRole('cell')[1].textContent)).toEqual([accountA, accountB]));
+    await waitFor(() => expect(screen.queryByRole('columnheader', { name: '笔数' })).toBeNull());
+  });
+
+  it('withdraws the counted rows at once when the data changes, never leaving totals of withdrawn records on screen', async () => {
+    const h = fixture();
+    const before = { case_id: '1', source: 'flows' as const, total: 2, page: 1, page_size: 30,
+      items: [row(accountA, { cnt: 9, in_totals: [{ currency: 'CNY', amount: '9.00' }], out_totals: [] }), row(accountB, { cnt: 7, in_totals: [{ currency: 'CNY', amount: '7.00' }], out_totals: [] })] };
+    const after = { ...before, total: 1, items: [row(accountB)] };
+    const later = deferred<AccountPage>();
+    let changed = false;
+    h.api.list = vi.fn(async () => changed ? after : { ...before, items: before.items.map(item => row(item.account)) });
+    h.api.activity = vi.fn(() => changed ? later.promise : Promise.resolve(before));
+    const view = render(<AccountWorkspace {...h.props} />); await ready();
+    const cells = () => within(screen.getByRole('tabpanel')).getAllByRole('row').slice(1).map(line => within(line).getAllByRole('cell').slice(1, 6).map(cell => cell.textContent).join('|'));
+    await waitFor(() => expect(cells()).toEqual([`${accountA}|||9|9.00 CNY`, `${accountB}|||7|7.00 CNY`]));
+    changed = true;
+    view.rerender(<AccountWorkspace {...h.props} revision={h.props.revision + 1} />); await ready();
+    expect(cells().join()).not.toMatch(/9\.00|7\.00/);
+    expect(cells().map(line => line.split('|')[0])).toEqual([accountB]);
+    await act(async () => { later.resolve({ ...after, items: [row(accountB, { cnt: 2, in_totals: [{ currency: 'CNY', amount: '2.00' }], out_totals: [] })] }); });
+    await waitFor(() => expect(cells()).toEqual([`${accountB}|||2|2.00 CNY`]));
+  });
+
   it('keeps the drawn list when the activity read fails or answers for other rows', async () => {
     for (const answer of ['reject', 'other'] as const) {
       const h = fixture(); const plain = await h.api.list('1', { source: 'flows', q: '', page: 1, pageSize: 30 }, new AbortController().signal);

@@ -435,7 +435,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/Case"
+              "$ref": "#/components/schemas/CaseListItem"
             },
             "title": "Items",
             "type": "array"
@@ -445,6 +445,74 @@
           "items"
         ],
         "title": "CaseList",
+        "type": "object"
+      },
+      "CaseListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "account_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Count"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "flow_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flow Count"
+          },
+          "id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "undecided_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CurrencyCount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undecided Groups"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
+        "title": "CaseListItem",
         "type": "object"
       },
       "CaseStats": {
@@ -503,6 +571,13 @@
               }
             ],
             "title": "Currency"
+          },
+          "currency_counts": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyCount"
+            },
+            "title": "Currency Counts",
+            "type": "array"
           },
           "event_summary": {
             "anyOf": [
@@ -592,6 +667,58 @@
               }
             ],
             "title": "Statistics Policy"
+          },
+          "time_basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "utc",
+                  "unqualified",
+                  "mixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Basis"
+          },
+          "tmax": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tmax"
+          },
+          "tmin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tmin"
+          },
+          "undecided_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CurrencyCount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undecided Groups"
           }
         },
         "required": [
@@ -1515,6 +1642,25 @@
           "amount"
         ],
         "title": "CurrencyAmount",
+        "type": "object"
+      },
+      "CurrencyCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "count"
+        ],
+        "title": "CurrencyCount",
         "type": "object"
       },
       "DecisionEnded": {
@@ -2517,6 +2663,20 @@
       "FlowPage": {
         "additionalProperties": false,
         "properties": {
+          "amount_totals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProjectedCurrencyAmount"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Totals"
+          },
           "analysis_revision": {
             "anyOf": [
               {
@@ -2532,6 +2692,17 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "cnt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cnt"
           },
           "funds": {
             "anyOf": [
@@ -13163,6 +13334,18 @@
     "/api/v1/cases": {
       "get": {
         "operationId": "v1_list_cases",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "with_counts",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "With Counts",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -13523,6 +13706,91 @@
                 "observations"
               ],
               "title": "Granularity",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "time_from",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Time From",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "time_to",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Time To",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "min_amount",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Amount"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_amount",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Amount"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "time_desc",
+              "enum": [
+                "time_desc",
+                "time_asc",
+                "amount_desc",
+                "amount_asc"
+              ],
+              "title": "Sort",
               "type": "string"
             }
           }

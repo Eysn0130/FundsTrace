@@ -646,6 +646,41 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     assert all(text not in journal for text in ("SYN question", "SYN answer", "SYN.txt", str(folder), doc["sha256"]))
 
 
+def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positions(kb, monkeypatch):
+    from knowledge_fixtures import document
+
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-000000000001"
+    folder = root / head
+    folder.mkdir()
+    texts = ["合同编号：QH-HT-93\n本合同总价为人民币 125000.00 元。", "合同 QH-HT-93 价款为人民币 90000.00 元。"]
+    docs = [document(folder, i, f"资料{i}.md", text.encode()) for i, text in enumerate(texts, 1)]
+    engine.write(folder / "view.json", {"documents": docs, "pages": []})
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
+    panel_worker(kb, monkeypatch, "answer:合同 QH-HT-93 价款为 77777.00 元。")
+    ticket = {**home_ticket(kb, "b" * 36), "question": "合同 QH-HT-93 的价款是多少？", "model": "9b", "skipped": 0}
+    assert kb.service.home({**ticket, "op": "start"}) == {"busy": True}
+    for _ in range(400):
+        if not kb.service.task["busy"]:
+            break
+        time.sleep(0.05)
+    result = kb.service.home({**ticket, "op": "status"})
+    assert "77777" not in json.dumps(result)
+    # Each file keeps its own link. A panel that shows the sentences does not repeat it.
+    assert [ref["ordinal"] for ref in result["references"]] == [0, 1] and all(ref["locator"] for ref in result["references"])
+    rows = result["excerpts"]["rows"]
+    # The second file was never retrieved, yet it states another amount for the same number.
+    assert [row["text"] for row in rows] == ["合同编号：QH-HT-93", "本合同总价为人民币 125000.00 元。", texts[1]]
+    version = {"sequence": 1, "head": head}
+    for row in rows:
+        doc, point = service_module._resolve_citation(row["locator"], kb.service.active["case"], "case", version, docs)
+        assert doc["locations"][point[0]]["text"][point[1]:point[2]] == row["text"]
+    journal = kb.service.journal.read_text("utf8")
+    assert "125000" not in journal and "QH-HT-93" not in journal
+
+
 @pytest.mark.parametrize("ending", ["ready", "absent", "failed", "cancelled", "reopened"])
 def test_a_question_waits_for_the_first_harness_check_without_blocking_the_page(kb, monkeypatch, ending):
     _, bound = opened(kb)

@@ -20,7 +20,7 @@ def run(client, case_id, **params):
 
 
 def upper(item, key="funds"):
-    """Unconfirmed synthetic rows bound rule candidates, never exact totals."""
+    """What confirmed events alone establish, kept beside the amount as currently decided."""
     return item[key]["totals"][0]["upper"]
 
 
@@ -60,7 +60,8 @@ def test_fast_flows_one_cent_difference_at_large_magnitude_is_not_equal(client, 
     insert_flow(database, case, "HUB", "CENT", "0.01", minute=2)
     pair = run(client, case, **params)["fast_flows"]["pairs"][0]
     assert upper(pair["in_flow"]) == upper(pair, "out_funds") == "9999999999999999.99"
-    assert pair["in_flow"]["amount"] is pair["out_total"] is pair["diff"] is None
+    assert pair["in_flow"]["amount"] == pair["out_total"] == "9999999999999999.99" and pair["diff"] == "0.00"
+    assert pair["undecided_groups"] == 0
     assert pair["metric_basis"] == "observation_clue"
     # A threshold one cent higher must exclude the incoming transaction.
     assert run(client, case, **{**params, "ff_min_amount": "10000000000000000.00"})["fast_flows"]["pairs"] == []
@@ -76,7 +77,7 @@ def test_fast_flow_tolerance_uses_exact_inclusive_cent_boundaries(client, databa
     assert bool(pairs) is expected
     if expected:
         assert upper(pairs[0], "out_funds") == out_amount
-        assert pairs[0]["out_total"] is None
+        assert pairs[0]["out_total"] == out_amount
         assert isinstance(pairs[0]["max_delay_min"], (int, float))
 
 
@@ -95,12 +96,12 @@ def test_report_describes_unequal_fast_flow_pair_as_a_tolerance_clue(client, dat
     pairs = run(client, case, **params)["fast_flows"]["pairs"]
     assert len(pairs) == 1
     assert (upper(pairs[0]["in_flow"]), upper(pairs[0], "out_funds")) == ("100.00", "125.00")
-    assert pairs[0]["diff"] is None
+    assert pairs[0]["diff"] == "25.00"
     response = client.post("/api/analysis/report", json={"case_id": case, "params": params})
     assert response.status_code == 200
     assert "快进快出容差配对" in response.text
-    assert "差额待核" in response.text
-    assert "0.00–125.00（待核）" in response.text
+    assert "差额 25.00" in response.text and "125.00" in response.text
+    assert "（待核）" not in response.text and not re.search(r"待认定 \d", response.text)
     assert "±25%" in response.text
     assert "差额与时间仅作为复核线索" in response.text
     assert "未使用余额或来源容量约束" in response.text
@@ -137,8 +138,8 @@ def test_monetary_outlier_mean_has_explicit_half_even_rounding(client, database,
     result = run(client, case, subjects=list("ABCDEF"), out_sigma=1.5)["outliers"]
     row = next(item for item in result["outliers"] if item["account"] == "A")
     assert row["dim"] == "avg_amount"
-    assert row["value"] is None
-    assert row["observation_value"] == "1000.00"
+    assert row["value"] == "1000.00"
+    assert "observation_value" not in row
     assert row["metric_basis"] == "observation_clue"
     assert row["currency"] == "CNY"
     assert isinstance(row["z"], float)
@@ -168,10 +169,9 @@ def test_report_readback_preserves_exact_money_and_script_characters(client, dat
     response = client.post("/api/analysis/report", json={"case_id": case, "params": {
         "ff_min_amount": "9999999999999999.99", "ff_tolerance": 0}})
     assert response.status_code == 200
-    assert "CNY 0.00–9,999,999,999,999,999.99（待核）" in response.text
+    assert "9,999,999,999,999,999.99" in response.text
     assert "9,999,999,999,999,999.98" in response.text
-    assert "差额待核" in response.text
-    assert "CNY 0.00–0.01（待核）" in response.text
+    assert "差额 0.00" in response.text and "（待核）" not in response.text
     encoded = re.search(r'<script type="application/json" id="funds-trace-report-data">(.*?)</script>', response.text, re.S)
     assert encoded
     snapshot = json.loads(encoded.group(1))
@@ -179,7 +179,7 @@ def test_report_readback_preserves_exact_money_and_script_characters(client, dat
     assert snapshot["case"]["case_name"] == case_name
     pair = snapshot["results"]["fast_flows"]["pairs"][0]
     assert upper(pair["in_flow"]) == upper(pair, "out_funds") == "9999999999999999.99"
-    assert pair["in_flow"]["amount"] is pair["out_total"] is pair["diff"] is None
+    assert pair["in_flow"]["amount"] == pair["out_total"] == "9999999999999999.99" and pair["diff"] == "0.00"
     assert pair["out_flows"][0]["observation_amount"] == "9999999999999999.98"
     assert pair["in_flow"]["from"] == "</script><img src=x>"
     assert "</script><img src=x>" not in response.text
@@ -210,7 +210,7 @@ def test_all_algorithms_and_report_overview_share_one_source_snapshot(client, da
     encoded = re.search(r'<script type="application/json" id="funds-trace-report-data">(.*?)</script>', response.text, re.S)
     snapshot = json.loads(encoded.group(1))
     assert loads == [case]
-    assert snapshot["case"]["stats"]["flows"] is None
+    assert snapshot["case"]["stats"]["flows"] == 2
     assert snapshot["case"]["stats"]["accounts"] == 3
     assert snapshot["case"]["stats"]["funds"]["count"] == {"lower":0,"upper":2}
     assert snapshot["case"]["stats"]["import_coverage"] == {
@@ -233,9 +233,8 @@ def test_run_and_report_wire_existing_path_controls_with_exact_cents(client, dat
     response = client.post("/api/analysis/report", json={"case_id": case, "params": params})
     assert response.status_code == 200
     assert "多跳资金路径追踪" in response.text
-    assert "CNY 0.00–10,000,000,000,000,000.01（待核）" in response.text
-    assert "CNY 0.00–9,999,999,999,999,999.99（待核）" in response.text
-    assert "CNY 0.00–0.02（待核）" in response.text
+    assert "CNY 10,000,000,000,000,000.01" in response.text
+    assert "9,999,999,999,999,999.99" in response.text and "（待核）" not in response.text
     encoded = re.search(r'<script type="application/json" id="funds-trace-report-data">(.*?)</script>', response.text, re.S)
     assert json.loads(encoded.group(1))["results"]["paths"] == paths
 
@@ -263,11 +262,11 @@ def test_selected_algorithms_run_and_report_share_scope_without_executing_others
     snapshot = json.loads(encoded.group(1))["results"]
     assert snapshot == results
     incoming = snapshot["fast_flows"]["pairs"][0]["in_flow"]
-    assert incoming["amount"] is None
+    assert incoming["amount"] == "9999999999999999.99"
     assert incoming["observation_amount"] == "9999999999999999.99"
     assert upper(incoming) == "9999999999999999.99"
     assert "本次分析范围：</b>快进快出容差配对" in response.text
-    assert "CNY 0.00–9,999,999,999,999,999.99（待核）" in response.text
+    assert "9,999,999,999,999,999.99" in response.text and "（待核）" not in response.text
     for omitted in ("资金回流环路", "交易行为离群账户", "多跳资金路径追踪", "未发现资金闭环"):
         assert omitted not in response.text
 
@@ -285,7 +284,7 @@ def test_paths_only_scope_retains_exact_snapshot_without_global_no_findings_conc
     assert "本次分析范围：</b>多跳资金路径追踪" in response.text
     assert "找到 1 条同币种资金路径" in response.text
     assert "本次分析未发现显著异常资金模式" not in response.text
-    assert "CNY 0.00–10,000,000,000,000,000.01（待核）" in response.text
+    assert "CNY 10,000,000,000,000,000.01" in response.text
     encoded = re.search(r'<script type="application/json" id="funds-trace-report-data">(.*?)</script>', response.text, re.S)
     assert json.loads(encoded.group(1))["results"] == results
 
@@ -466,7 +465,7 @@ def test_cycle_closes_visually_and_ranks_by_return_ratio(client, database, make_
     assert cycles[0]["accounts_names"] == ["P1", "Q1"]
     # 闭环展示：末尾重复起点，读起来是"出去又回来"。
     assert cycles[0]["loop_names"] == ["P1", "Q1", "P1"]
-    assert (cycles[0]["first_outflow"], cycles[0]["last_inflow"]) == (None, None)
+    assert (cycles[0]["first_outflow"], cycles[0]["last_inflow"]) == ("100.00", "100.00")
     assert [upper(edge) for edge in cycles[0]["edges"]] == ["100.00", "100.00"]
 
     # 比例相同的两档按金额合计降序；首笔为 0 时无从比较，比例为空且排最后。
@@ -545,7 +544,7 @@ def test_cycle_ranking_keeps_best_transaction_representative_before_result_limit
     assert result["count"] == 1
     cycle = result["cycles"][0]
     assert cycle["accounts"] == ["A", "B"]
-    assert cycle["return_ratio"] == 1.0 and cycle["last_inflow"] is None
+    assert cycle["return_ratio"] == 1.0 and cycle["last_inflow"] == "100.00"
     assert upper(cycle["edges"][-1]) == "100.00"
     assert cycle["end_time"] == "2026-01-01 10:02:00"
     assert result["search"]["complete"] is True
@@ -644,8 +643,8 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     snapshot = result['source_snapshot']
     assert snapshot['funds'] == result['funds'] == graph['funds']
     assert snapshot['funds']['observation_count'] == 2
-    assert snapshot['flows'] == (1 if confirmed else None)
-    assert snapshot['amount_total'] == ('100.00' if confirmed else None)
+    # The overview counts the folded pair once either way, as the case page does.
+    assert (snapshot['flows'], snapshot['amount_total']) == (1, '100.00')
     # A user fold limits the upper bound without confirming the event.
     assert snapshot['funds']['count'] == {'lower':int(confirmed),'upper':1}
     assert snapshot['funds'].get('folded_observation_count', 0) == (0 if confirmed else 1)
@@ -653,7 +652,7 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
         'lower':'100.00' if confirmed else '0.00','upper':'100.00'}]
     assert len(result['paths']['paths']) == 1
     for path in result['paths']['paths']:
-        assert path['total'] == ('100.00' if confirmed else None)
+        assert path['total'] == '100.00' and path['undecided_groups'] == 0
         assert str(path['path'][0]['id']) in ids
         assert path['path'][0]['granularity'] == ('confirmed_event' if confirmed else 'unresolved_observation')
     response = client.post('/api/analysis/report', json={'case_id':case,'params':params,'expected_revision':result['analysis_revision']})
@@ -662,8 +661,7 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     assert payload['results'] == result
     assert payload['case']['stats'] == snapshot
     overview = response.text.split('<div class="meta">')[1].split('</div>\n    <p')[0]
-    assert ('1 个事件' if confirmed else '0–1 个事件（待核）') in overview
-    assert ('CNY 100.00' if confirmed else 'CNY 0.00–100.00（待核）') in overview
+    assert '1 笔' in overview and 'CNY 100.00' in overview and '待核' not in overview
     assert '200.00' not in overview
     assert database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case]) == original
     extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION','跨账簿事件参考号':'SYN-NEW-EVENT','交易金额':'3.00'})
@@ -707,15 +705,16 @@ def test_analysis_keeps_unknown_amount_or_currency_in_source_bounds(client, data
     assert funds['observation_count'] == 1
     assert funds['count'] == {'lower':0, 'upper':1}
     assert funds['totals'] == [{'currency':currency, 'amount':None, 'lower':'0.00', 'upper':None}]
-    assert result['source_snapshot']['flows'] is result['source_snapshot']['amount_total'] is None
+    assert result['source_snapshot']['flows'] == 1 and result['source_snapshot']['amount_total'] is None
     assert result['paths']['unassessed_observations'] == (1 if amount is None else 0)
     if amount is not None:
         assert len(result['paths']['paths']) == 1
-        assert result['paths']['paths'][0]['total'] is None
+        assert result['paths']['paths'][0]['total'] == '100.00'
         assert result['paths']['paths'][0]['funds'] == funds
     response = client.post('/api/analysis/report', json={'case_id':case, 'params':params})
     assert response.status_code == 200
-    assert '≥0.00（上界未知）' in response.text
+    assert '上界未知' not in response.text
+    assert ('CNY 金额待定' if amount is None else '100.00') in response.text
     if amount is None:
         assert '1 条观察缺少本规则所需的有效金额或时间' in response.text
 

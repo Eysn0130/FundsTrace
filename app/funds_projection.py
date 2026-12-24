@@ -71,6 +71,92 @@ def currency_transactions(rows):
     return lines
 
 
+def undecided_by_currency(case_id, two_sided, same_side):
+    """How many of these undecided groups (group keys) hold records of each currency ("" where none is stated)."""
+    counts = {}
+    for table, keys in (("mirror_group_members", two_sided), ("same_side_group_members", same_side)):
+        if not keys:
+            continue
+        for row in db.q_raw(f"""select coalesce(f.currency,'') currency,count(distinct m.group_key) n
+                from {table} m join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+                where m.case_id=? and m.group_key in (select unnest(?::varchar[])) group by 1""", [case_id, keys]):
+            counts[row["currency"]] = counts.get(row["currency"], 0) + row["n"]
+    return counts
+
+
+def undecided_among(case_id, selections):
+    """For each selection of facts, how many undecided groups it holds both records of.
+
+    A selection lists its facts, each as the IDs of the records it counts
+    once. A group counts where two records of an open pair stand on two
+    selected facts: the selection's amount may then count one payment twice.
+    A pair with one record outside the selection does not touch its amount
+    (the canvas's own reading, ``mirror_pairs.pending_on_canvas``).
+    """
+    from . import mirror_pairs, same_side_pairs
+
+    selections = [[tuple(map(int, fact)) for fact in selection] for selection in selections]
+    wanted = sorted({flow_id for selection in selections for fact in selection for flow_id in fact})
+    if not wanted:
+        return [0] * len(selections)
+    groups = {}
+    for row in db.q_raw("""select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[]))
+            order by m.group_key,m.flow_id""", [case_id, wanted]):
+        groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
+    groups = [group for group in groups.values() if group["payer"] and group["payee"]]
+    # Each group as its open pairs, a pair as the records either end may be.
+    undecided, crowded = [], {}
+    if groups:
+        standing, _ = mirror_pairs._standing_facts(case_id)
+        apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
+        dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
+
+        def read(payers, payees):
+            found = mirror_pairs._open_pairs(payers, payees, apart, dated)
+            if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT:
+                return True, [((payer,), (payee,)) for payer, payee in found]
+            # Past the limit the pairs are not listed: any payer with any payee, as the canvas marks it.
+            return False, [tuple([row["id"] for row in rows] for rows in (payers, payees))]
+
+        for group in groups:
+            whole, found = read(group["payer"], group["payee"])
+            if not whole:
+                crowded[len(undecided)] = group
+            undecided.append(found)
+    for group in same_side_pairs.undecided_groups(case_id, wanted):
+        members = [int(value) for value in group["member_ids"]]
+        undecided.append([(members, members)] if group["open_pairs"] is None
+                         else [((int(left),), (int(right),)) for left, right in group["open_pairs"]])
+    holding = {}
+    for number, found in enumerate(undecided):
+        for flow_id in {flow_id for pair in found for end in pair for flow_id in end}:
+            holding.setdefault(flow_id, set()).add(number)
+
+    def holds_both(found, fact_of):
+        for pair in found:
+            left, right = ({fact_of[flow_id] for flow_id in end if flow_id in fact_of} for end in pair)
+            if left and right and len(left | right) > 1:
+                return True
+        return False
+
+    def pairs_among(number, fact_of):
+        # Selections are read together; a group past the limit only as a whole is read again within each.
+        if number not in crowded:
+            return undecided[number]
+        return read(*([row for row in crowded[number][side] if row["id"] in fact_of] for side in ("payer", "payee")))[1]
+
+    counts = []
+    for selection in selections:
+        fact_of = {flow_id: number for number, fact in enumerate(selection) for flow_id in fact}
+        near = {number for flow_id in fact_of for number in holding.get(flow_id, ())}
+        counts.append(sum(holds_both(pairs_among(number, fact_of), fact_of) for number in near))
+    return counts
+
+
 def canvas_ledger_summary(case_id, observation_ids, transactions, observation_count, *,
                           source_cache=None, cross_source_only=False):
     """Fold proved mirrors in the canvas display, outside economic projections."""
@@ -132,15 +218,22 @@ def canvas_ledger_summary(case_id, observation_ids, transactions, observation_co
             "observation_count": observation_count, "folded_pairs": len(folded), "amount_totals": totals}
 
 
-def cte(source_sql, *, include_ids=False):
+def cte(source_sql, *, include_ids=False, scope=None):
     """WITH prefix exposing original selected_observations and selected_facts.
 
     Source joins may repeat an ID; an observation is one (case_id,id). Confirmed
     events merge only selected observations, represented by the selected
     member whose original row comes first by content (_funds_event_keys).
     Unresolved observations remain distinct rows without a uniqueness claim.
+
+    ``scope`` names a source column that splits the input into independent
+    selections of one case (one per account): each is folded as if it had been
+    selected alone. Pending-link flags still read the whole input.
     """
-    selected_ids = """,list(cast(id as varchar) order by id) over (partition by case_id,fact_event_id,
+    if scope is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", scope):
+        raise ValueError("invalid funds scope column")
+    within = f"case_id,{scope}" if scope else "case_id"
+    selected_ids = f""",list(cast(id as varchar) order by id) over (partition by {within},fact_event_id,
         case when fact_event_id is null then id end) observation_ids""" if include_ids else ""
     # Isolate joined source filters from DuckDB 1.5.6's window rewrite, whose
     # nullability analysis can miscast a BETWEEN expression.
@@ -149,7 +242,7 @@ def cte(source_sql, *, include_ids=False):
     return f"""with _funds_source as materialized ({source_sql}),
     _funds_selected as (
         select * from _funds_source
-        qualify row_number() over (partition by case_id,id order by id)=1
+        qualify row_number() over (partition by {within},id order by id)=1
     ), _funds_pending_references as (
         select c.case_id,c.flow_id,min(c.reference_key) reference_key
         from event_observation_cache c join _funds_selected s on s.case_id=c.case_id and s.id=c.flow_id
@@ -217,15 +310,15 @@ def cte(source_sql, *, include_ids=False):
         -- judged one (same_side_folds) joins its kept record, and that record
         -- its two-ledger mirror, so one fact may hold more than two records.
         select * exclude (_funds_key_case,_funds_key_flow,_funds_key),
-            row_number() over (partition by case_id,fact_event_id,
+            row_number() over (partition by {within},fact_event_id,
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end
                 order by id<>coalesce(fact_rep_id,id),_funds_key nulls last,id) _funds_rank,
-            count(*) over (partition by case_id,fact_event_id,
+            count(*) over (partition by {within},fact_event_id,
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end) observation_count,
-            count(*) filter (where fact_same_side_kept is null or fact_same_side_kept=id) over (partition by case_id,
+            count(*) filter (where fact_same_side_kept is null or fact_same_side_kept=id) over (partition by {within},
                 fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_mirror_count,
             -- All records of one same-side class share its fact's partition.
-            count(fact_same_side_kept) over (partition by case_id,
+            count(fact_same_side_kept) over (partition by {within},
                 fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_same_side_count{selected_ids}
         from selected_observations left join _funds_event_keys on _funds_key_case=case_id and _funds_key_flow=id
     ), selected_facts as (
@@ -351,7 +444,7 @@ def _summary_parts(group_by=(), *, rollup_groups=None, currency_only=False, with
         from _funds_grouped group by grouping sets ({grouping_sets})"""
 
 
-def page_with_summary(source_sql, params, page_size, offset, *, observations=False, unique_source=False):
+def page_with_summary(source_sql, params, page_size, offset, *, observations=False, unique_source=False, order=None):
     """Share a request's database selection; return only its page and totals.
 
     The two independent scalar aggregates keep totals on an empty/overflow
@@ -362,7 +455,8 @@ def page_with_summary(source_sql, params, page_size, offset, *, observations=Fal
     # Generic joined/projection sources can have different payloads for a
     # repeated key, so they retain the single selected-row interpretation.
     from . import transaction_time
-    order = transaction_time.sql_order() if unique_source else "trade_time desc nulls last,id desc"
+    # ``order`` is a caller's fixed SQL over the narrow columns below, ending in id.
+    order = order or (transaction_time.sql_order() if unique_source else "trade_time desc nulls last,id desc")
     grouped, aggregate = _summary_parts()
     if unique_source:
         # Bind exact page keys as scalars before fetching payloads. A runtime
@@ -443,6 +537,22 @@ def summary(source_sql, params=None, *, observations=False, selected=False):
                  if observations or selected else summary_query(
                      f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input"))
         return (decode_source_summary if observations or selected else decode_summary)(db.q_raw(query, params))
+
+
+def summaries(source_sql, params=None):
+    """``(funds, selected, currency counts)`` of one selection from a single scan: ``summary`` both ways.
+
+    The bounds collapse unknown currency codes and the ledger keeps every
+    spelling, so each aggregates the shared selection on its own."""
+    bounded, bounds = _summary_parts()
+    source, listed, ledger = _source_summary_parts(
+        f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input", canonical=True)
+    with db.read_lock():
+        found = db.q_raw(source + bounded + listed + f""", _funds_bounds as ({bounds}), _funds_ledger as ({ledger})
+            select (select list(b) from _funds_bounds b) bounds,(select list(l) from _funds_ledger l) ledger""", params)[0]
+    counts = [{"currency": row["source_currency"], "count": int(row["source_count"])}
+              for row in sorted((row for row in found["ledger"] if not row["is_total"]), key=lambda row: row["source_currency"])]
+    return decode_summary(found["bounds"]), decode_source_summary(found["ledger"]), counts
 
 
 def grouped_summary(source_sql, params=None, group_by=()):
@@ -737,8 +847,13 @@ def directional_fields(incoming, outgoing):
     return result
 
 
-def source_summary_query(source_sql, group_by=(), *, rollup_groups=None, canonical=False, currency_only=False,
-                         scoped_accounts=False):
+def source_summary_query(source_sql, group_by=(), **options):
+    """The complete query of ``_source_summary_parts``."""
+    return "".join(_source_summary_parts(source_sql, group_by, **options))
+
+
+def _source_summary_parts(source_sql, group_by=(), *, rollup_groups=None, canonical=False, currency_only=False,
+                         scoped_accounts=False, scope=None):
     """Exact selected amounts; confirmed events collapse only in canonical mode.
 
     Unconfirmed observations remain separate, without asserting that proximity
@@ -763,12 +878,12 @@ def source_summary_query(source_sql, group_by=(), *, rollup_groups=None, canonic
     money = "amount"
     pending = "case when fact_time_pending or fact_pair_pending then 1 else 0 end" if canonical else "0"
     pending_pair = "case when fact_pair_pending then 1 else 0 end" if canonical else "0"
-    return cte(source_sql) + f""", _source_grouped as (
+    return cte(source_sql, scope=scope), f""", _source_grouped as (
         select {_account_columns(scoped_accounts)},coalesce(currency,'') source_currency,{money} _source_selected_amount,{pending} _source_pending,{pending_pair} _source_pair_pending,
             count(distinct case_id) over () _source_cases,
             bool_or(case_id is null) over () _source_missing
         from {relation}
-    ) select {prefix}{marker}grouping(source_currency) is_total,source_currency,
+    ) """, f"""select {prefix}{marker}grouping(source_currency) is_total,source_currency,
         coalesce(max(_source_cases),0) case_count,bool_or(_source_missing) missing_case,
         count(*) source_count,count(_source_selected_amount) known_amounts,sum(_source_selected_amount) source_amount,sum(_source_pending) pending_observation_count,
         sum(_source_pair_pending) pending_pair_observation_count
@@ -788,6 +903,53 @@ def decode_source_summary(rows, *, meta=None):
             "cnt": int(meta["source_count"]),
             "total": "0.00" if not meta["source_count"] else totals[0]["amount"] if len(totals) == 1 and totals[0]["currency"] else None,
             "amount_totals": totals}
+
+
+def own_account_source(accounts=None):
+    """One row per effective flow and account at its ends (``_own_account``), as an
+    account's profile selects it. Parameters: the case, then ``accounts`` when given."""
+    chosen = " and account in (select unnest(?::varchar[]))" if accounts is not None else ""
+    return f"""select f.*,own.account _own_account,
+            trim(f.payer_account)=own.account _own_payer,trim(f.payee_account)=own.account _own_payee
+        from (select case_id,id,amount,currency,balance,trade_time,trade_time_utc,payer_account,payee_account,payer_bank,payee_bank
+              from effective_flows where case_id=?) f,
+            lateral (select distinct account from (select unnest([trim(f.payer_account),trim(f.payee_account)]) account)
+                     where account<>''{chosen}) own"""
+
+
+def own_account_activity(case_id, accounts):
+    """``{account: {total, incoming, outgoing, tmin, tmax, time_basis, banks}}`` for many accounts from one scan.
+
+    Each account's counts, money and time span are those of its profile: its
+    flows are folded as selected alone. ``banks`` lists the institutions its
+    own side of any of them names."""
+    from . import transaction_time
+    source, grouped, aggregate = _source_summary_parts(
+        own_account_source(accounts), ("_own_account", "_own_payer", "_own_payee"),
+        rollup_groups=(("_own_account",), ("_own_account", "_own_payee"), ("_own_account", "_own_payer")),
+        canonical=True, scope="_own_account")
+    found = db.q_raw(source + grouped + f""", _own_groups as ({aggregate}), _own_spans as (
+            select _own_account,{transaction_time.sql_bounds()} from ordinary_facts group by _own_account
+        ), _own_banks as (
+            select _own_account,list(distinct bank order by bank) banks from (
+                select _own_account,unnest([case when _own_payer then trim(payer_bank) end,
+                                            case when _own_payee then trim(payee_bank) end]) bank from _funds_source)
+            where coalesce(bank,'')<>'' group by _own_account
+        ) select (select list(g) from _own_groups g) groups,
+                 (select list(s) from (select s.*,b.banks from _own_spans s left join _own_banks b using (_own_account)) s) spans""",
+        [case_id, accounts])[0]
+    groups = {}
+    for row in found["groups"] or []:
+        # Omitted-key bits over (account, payer, payee): 3 total, 2 incoming, 1 outgoing.
+        kind = {3: "total", 2: "incoming", 1: "outgoing"}[row["_account_group"]]
+        if kind != "total" and not row["_own_payee" if kind == "incoming" else "_own_payer"]:
+            continue
+        groups.setdefault(row["_own_account"], {}).setdefault(kind, []).append(row)
+    return {row["_own_account"]: {
+        **{kind: decode_source_summary(rows) if (rows := groups[row["_own_account"]].get(kind)) else empty_source_summary()
+           for kind in ("total", "incoming", "outgoing")},
+        **{key: row[key] for key in ("tmin", "tmax", "time_basis")}, "banks": row["banks"] or []}
+        for row in found["spans"] or []}
 
 
 def empty_source_summary():

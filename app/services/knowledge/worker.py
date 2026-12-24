@@ -109,7 +109,8 @@ def ask(payload, root, engine, before):
         with library.serve(root, before["head"], engine=engine) as store:
             answer, trace = agent.ask(store, provider, payload["question"], harness=payload["harness"], cli=cli,
                                       scratch=Path(payload["scratch"]), scope=payload["scope"])
-            send("answer", text=answer, ids=provider.verified_ids, positions=provider.positions, trace=trace)
+            send("answer", text=answer, ids=provider.verified_ids, positions=provider.positions,
+                 excerpts=provider.excerpts, trace=trace)
 
 
 ACTIONS = {"review": review, "note": note, "upload": upload, "compile": compile_document, "ask": ask}

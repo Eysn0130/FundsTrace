@@ -318,38 +318,9 @@ def _business_note(value, *, reference_slot=False):
     return bool(re.fullmatch(r"[a-zA-Z0-9_-]+|[a-zA-Z0-9]+,[a-zA-Z0-9/ ]+|。", tail))
 
 
-# What stands behind the notice's slash is written by the payer or names the transaction. Its place decides, not its
-# words: no unit is taken from it and no row waits for it (漏万, 3万元货款, USD20481). Two things excepted, both complete
-# declarations: one that names the table or all of its figures speaks for the table, one that names no such range for
-# its own row. (unit-statement-reading-v3)
-_SCALE_WORDS = "[万萬千仟亿億兆百佰拾十毫厘釐角分元圆圓块]"
-_FIGURES = "(?:金额|金額|余额|餘額|数额|數額|数字|数值|数据|发生额|發生額|流水|交易)"
-_RANGE = "(?:所有|全部|各笔|每笔|每个|以下|以上|其余|其他|后续)"
-_WHOLE_TABLE = re.compile(
-    r"(?<![代仪钟手电水气])(?:[本此该整全]表|表[内中])|[本此该](?:页|文件|列)|各行(?!各业)|每行|本(?:对账单|报表|明细|清单)|[下后]同[)。]?$"
-    rf"|{_RANGE}.{{0,8}}?{_FIGURES}.{{0,2}}?(?:均|全|都|一律|统一|已|[以按为是用]|单位|[缩扩放乘除×÷*/=:(])"
-    rf"|{_FIGURES}(?:均|全部|都|一律|统一)(?:[以按为是已用缩扩放乘除×÷]|{_SCALE_WORDS})"
-    rf"|{_RANGE}(?:均|都|一律|统一)?[以按为](?:人民币)?{_SCALE_WORDS}")
-_OF_SCALE = re.compile(r"[万萬千仟亿億兆百佰角厘釐毫倍番元圆圓币幣位零%‰×÷*]|分(?:计|列|为|表|记|$)|缩|扩|放大|乘|除以|比例|口径|单位|單位|折[算合]|换算|"
-                       r"thousand|million|billion|cents?|" + _CURRENCY_CODE, re.I)
-_SCALE_ALONE = re.compile(
-    rf"(?:数|数字|金额)?(?:以|按|用)?(?:人民币|美元)?{_SCALE_WORDS}+(?:计|记|列示|为单位|位|为准|为主)?"
-    r"|(?:数|数字|金额)?(?:以|按|用)?(?:(?:x?1?0+)?(?:k|w|m|b|mn|bn|rm|fen|yuan|wanyuan)|(?:in[- ]?)?(?:thousands?|hundreds?|millions?))(?:计|记|位|为准)?",
-    re.I)
-
-
-def _behind_notice(value):
-    """What a remark says behind the bank's printed account notice, or None where it is no such remark."""
-    match = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
-    return match[2].strip() if match else None
-
-
-def _declares(tail):
-    """"table", "row" or "": what a complete declaration of a scale behind the notice speaks for."""
-    words = re.sub(r"\s+", "", tail)
-    if _WHOLE_TABLE.search(words) and (_OF_SCALE.search(words) or _statement(tail)):
-        return "table"
-    return "row" if _statement(tail) or _SCALE_ALONE.fullmatch(words) else ""
+# The columns of a transaction row that may state its unit: those named for it. The others (备注, 摘要, 附言, names)
+# hold what people wrote about the payment, and no wording there changes, or puts in doubt, the unit of an amount.
+_UNIT_NOTE_HEADERS = frozenset(("单位说明", "计量说明", "币额说明", "币种说明", "金额说明", "金额符号约定"))
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
@@ -414,6 +385,10 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items
                 if "index" in item}
     mapped = {first + 1: mapped_columns(initial)}
+    def stating_columns(mapping):
+        return unit_columns(mapping) | {item["index"] + 1 for field in (*_MONEY, "currency") for item in mapping.get(field, ())
+                                        if "index" in item}
+    stating = {first + 1: stating_columns(initial)}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -424,6 +399,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
             mapped[pos] = mapped_columns(candidates)
+            stating[pos] = stating_columns(candidates)
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -445,6 +421,12 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
             continue
+        # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row only an amount, currency or
+        # unit column, or a column named for the unit, states one.
+        if (unit_statement_reading.version() >= 3 and pos > region and col not in stating[region]
+                and not (col <= len(rows[region - 1]) and source._text(rows[region - 1][col - 1]) in _UNIT_NOTE_HEADERS)
+                and _record_row(rows[pos - 1], record_scopes[region])):
+            continue
         # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
         # record row, an unmapped or summary cell whose cue the former reading
         # no longer finds once its closed narrative phrases are removed states
@@ -456,16 +438,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 and source._text(rows[region - 1][col - 1]) in {"备注", "摘要", "摘要说明"}
                 and _record_row(rows[pos - 1], record_scopes[region])):
             notice = _DISCLAIMER.fullmatch(unicodedata.normalize("NFKC", value).strip())
-            if notice and unit_statement_reading.version() >= 3:
-                speaks_for = _declares(_behind_notice(value))
-                if not speaks_for:
-                    continue
-                if speaks_for == "row":
-                    claim = _Claim((pos, col, "", "", "", bool(signed_contract)))
-                    claim.text = texts[pos, col]
-                    by_region[region, pos].append(claim)
-                    continue
-            elif _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
+            if _business_note(value, reference_slot=bool(notice and (region, col, notice[1]) in reference_slots)):
                 continue
         if pos > region and col in scalar_columns[region]:
             scalar = source._unit_token(rows[pos - 1][col - 1])

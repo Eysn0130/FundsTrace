@@ -320,7 +320,13 @@
   // Give glyphs a narrow paper-coloured edge at reading sizes. Use the
   // renderer's own multiline baselines, never a rectangular label mask.
   // This pass changes neither the text metrics nor the hit box.
-  let detailContext=null, detailScale=0;
+  let detailContext=null, detailScale=0, printing=false;
+  // An exported image is white paper whatever theme the screen shows.
+  function setPrinting(on) { printing=!!on; }
+  function labelEdge() {
+    return printing || root.document?.documentElement?.dataset?.ftTheme==='light'
+      ? 'rgba(255,255,255,.91)' : 'rgba(24,24,24,.91)';
+  }
   function textScale(ctx, text) {
     return ctx===detailContext ? detailScale : Math.abs(text.getTotalMatrix()?.[0] || 1);
   }
@@ -336,8 +342,7 @@
       try {
         ctx.lineJoin='round';
         ctx.lineWidth=Math.min(2.6, size*.18)/zoom;
-        ctx.strokeStyle=root.document?.documentElement?.dataset?.ftTheme==='light'
-          ? 'rgba(255,255,255,.91)' : 'rgba(24,24,24,.91)';
+        ctx.strokeStyle=labelEdge();
         this.stroke(ctx);
       } finally { ctx.restore(); }
     }
@@ -1009,5 +1014,5 @@
     }
     return Object.freeze({ query, include, replace, patch, containsAll, get version() { return version; } });
   }
-  root.FundsGraphViewport = Object.freeze({ build, intersects, textScale, queueLabel, prepareItem, createHitIndex, pickNearby, setReadingOrder, withVisibleItems, prepareLabel, layerEdgeLabels, drawZoomDetail, drawLocalArcs, commitZoom, pan, settlePan, translateSurface, finishSurface, drawOverviewRegion });
+  root.FundsGraphViewport = Object.freeze({ build, intersects, textScale, labelEdge, setPrinting, queueLabel, prepareItem, createHitIndex, pickNearby, setReadingOrder, withVisibleItems, prepareLabel, layerEdgeLabels, drawZoomDetail, drawLocalArcs, commitZoom, pan, settlePan, translateSurface, finishSurface, drawOverviewRegion });
 })(typeof window === 'undefined' ? globalThis : window);

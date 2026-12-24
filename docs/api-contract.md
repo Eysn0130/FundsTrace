@@ -8,10 +8,10 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 | 方法与路径 | 请求 | 响应 |
 | --- | --- | --- |
-| `GET /cases` | 无 | `CaseList`，`items: Case[]` |
+| `GET /cases` | `with_counts=false` | `CaseList`；`with_counts=true` 时每案另有 `flow_count`、`account_count`、`undecided_groups`，大案首次读取需数秒，界面应先出列表再补数 |
 | `POST /cases` | `CaseCreate`，`name` | 201 `Case`；名称唯一冲突 409 |
-| `GET /cases/{case_id}/stats` | 无 | `CaseStats`，流水数、账户数、批次数、金额合计 |
-| `GET /cases/{case_id}/flows` | `account`、`kw`、`page=1`、`page_size=50` | `FlowPage`，`items/total/page/page_size` |
+| `GET /cases/{case_id}/stats` | 无 | `CaseStats`，流水数、账户数、批次数、金额合计，`currency_counts`、`tmin/tmax/time_basis`、`undecided_groups` |
+| `GET /cases/{case_id}/flows` | `account`、`kw`、`page=1`、`page_size=50`、`time_from/time_to`、`min_amount/max_amount`、`currency`、`sort=time_desc` | `FlowPage`，`items/total/page/page_size`，及筛选范围的 `cnt`、`amount_totals` |
 | `GET /cases/{case_id}/flows/{flow_id}/sources` | `page=1`、`page_size=50` | `FlowSourceList`，来源摘要、源行口径及首次／重复关联 |
 | `GET /cases/{case_id}/sources/{source_id}/file` | 无 | 本案已登记的原始上传文件；附件流，`Cache-Control: no-store` |
 | `GET /cases/{case_id}/imports` | `limit=100`，1～200 | `ImportSessionList`，按创建时间、ID 倒序的最近会话与持久回执 |
@@ -35,7 +35,13 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 流水页默认 `granularity=events`；确认事件行不选用某一方的账簿余额，`balance:null`，并提供 `observation_count`。`observation_ids` 只包含当前查询选择内的原观察，事件行的上图/移出以此集合操作；过滤为单侧时不能扩大到未选择的对向分录。历史缺失金额保持 `amount:null`，不能补零。`granularity=observations` 返回原始观察。既有来源详情会列出确认事件涉及的原观察 ID、原金额、本方原余额与本方账号，不能把这些余额相加为事件余额。`analysis_revision` 绑定资金投影和来源状态。
 
-流水按 `trade_time DESC NULLS LAST, id DESC` 排序。`page` 为 1 至 2147483647，`page_size` 为 1 至 200；`account` 在付款、收款、本方及已知中性对方账号上按包含匹配，`kw` 在摘要及流水号上按包含匹配。过滤、计数和分页保持同一案件范围。案件不存在返回 404，不伪装成空列表。
+**筛选、排序与缺值。** `sort` 取 `time_desc`（默认）、`time_asc`、`amount_desc`、`amount_asc`。各种排序都以流水 ID 收尾，修订不变时翻页不漏不重；翻页途中 `analysis_revision` 变化须从第一页重读。带时区的记录先于无时区记录，两种时钟不互相比较。缺时间或缺金额的记录在相应排序中升降序都排最后；设了时间条件就不含缺时间的记录，设了金额条件就不含缺金额的记录。上下限都含等号，只写日期的 `time_to` 含当天全天，只能证明到日期的记录按该日期选入。时间条件与旧 `/api/flows` 同一规则：不带偏移比来源壁钟，带偏移只比 UTC，范围内没有带时区记录时返回 422 `time_basis_incomparable`。`currency` 按登记值精确匹配，`__none__` 表示未标注币种，省略或传空即不筛。按金额排序而所选范围有多个币种时须指定币种，否则 422 `currency_required`，不跨币种比较。金额格式或区间有误为 422 `invalid_amount_range`，时间有误为 `invalid_time_range`。
+
+`cnt` 与 `amount_totals` 是筛选范围内按当前认定计的笔数和分币种金额，口径同案件统计。`total` 是列出的行数，可以大于 `cnt`：已认定同笔的两行都列出但只计一次；资金影响未确定的来源记账行也列出，但不计入 `cnt` 和金额。这类来源记账行同样参与筛选、排序和多币种判断，因此案件统计只有一个币种时，按金额排序仍可能要求指定币种。筛选先于折计，只选中同笔一侧时按一笔计。某币种有金额未知的记录时该币种合计为 `null`，不补零。
+
+`tmin`、`tmax` 只取有时间的记录，缺时间的记录仍计笔数。`time_basis=mixed` 表示带时区与不带时区的记录并存，两种时钟不可比，首尾均为 `null`；没有任何记录带时间时首尾为 `null`，`time_basis` 为 `unqualified`。`undecided_groups` 为全案待认定组数，按币种列出，只列不为 0 的币种，未标注币种写作 `""`；与画布导出工作簿的“待认定组数”同一算法，范围由画布换成全案。这些组仍按原始记录分别计，不为 0 时该币种的笔数和金额还没有扣除可能重复的部分。
+
+默认 `time_desc`：同一时钟内由新到旧，时间相同按 ID 由大到小，缺时间的排最后。`page` 为 1 至 2147483647，`page_size` 为 1 至 200；`account` 在付款、收款、本方及已知中性对方账号上按包含匹配，`kw` 在摘要及流水号上按包含匹配。过滤、计数和分页保持同一案件范围。案件不存在返回 404，不伪装成空列表。
 
 ## 导入、恢复与兼容路由
 

@@ -483,7 +483,7 @@ function lifecycleHarness({ canvas = 0 } = {}) {
         f.state.firstScreen.context = f.context.caseContext();
       }
     },
-    pendingCanvasId: 0,
+    pendingCanvasId: 0, pendingFocusEdge: 0, linkedCanvas: false,
     async caseRequest() { return { id: f.state.canvasId, snapshot: { nodes: [], edges: [] } }; },
     applyCanvasSnapshot() { calls.push('snapshot'); }, async loadBatches() {},
     accountDataWrites: new Set(), nodeWrites: new Map(), pcState: { binding: null }, hasNodeDrafts: () => false,

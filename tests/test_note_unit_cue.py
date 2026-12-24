@@ -1,10 +1,7 @@
-"""A remark withholds a table's amounts only when it can state their unit.
+"""A remark changes no amount of its table; a line above the table that can state a unit withholds it.
 
-Counterexample kept: a remark such as 单位万元 or 本表金额为美元 can change
-every amount of the region, so the region stays unresolved. A remark that
-only names this row, record or table, or uses 单位 for an organisation
-(单位往来款, 本笔货款, 本行转入), says nothing about a unit and no longer
-withholds the whole region, including rows without a remark.
+The user's ruling of 2026-12-24: remarks are written by those who pay, the
+amount is the unit.
 """
 import pytest
 
@@ -29,13 +26,10 @@ def test_remark_naming_a_row_or_an_organisation_keeps_the_amounts(note):
     assert read(note) == (["1.03", "2.05"], ["transaction_valid", "transaction_valid"])
 
 
-@pytest.mark.parametrize("note", ["单位万元", "本表金额为美元", "计量单位千元", "面额",
-                                  # 1.50 yuan recorded as 150 fen would be booked as 150.00.
-                                  "本表以分计", "单位分", "单位(分)", "以分为单位",
+@pytest.mark.parametrize("note", ["单位万元", "本表金额为美元", "计量单位千元", "面额", "本表以分计", "单位分", "单位(分)", "以分为单位",
                                   "本表金额为分", "本表金额均为分", "本表数字均为分", "本表金额已乘100"])
-def test_remark_that_can_state_a_unit_still_withholds_the_region(note):
-    amounts, reasons = read(note)
-    assert amounts == [] and set(reasons) == {"unknown_unit"}
+def test_remark_that_speaks_of_a_unit_keeps_the_amounts_too(note):
+    assert read(note) == (["1.03", "2.05"], ["transaction_valid", "transaction_valid"])
 
 
 @pytest.mark.parametrize("cover", ["本表以分计", "本表金额以分计", "单位万元", "金额单位(万元)",

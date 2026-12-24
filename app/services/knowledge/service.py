@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
 from ... import paths as app_paths
-from . import engine as engine_files, evidence, intake, library, lookup, materials, notes, offline, organize, paths, review
+from . import agent, engine as engine_files, evidence, intake, library, lookup, materials, notes, offline, organize, paths, review
 from . import staging as staging_files, vault
 
 CHANGED = "当前案件或会话已经改变。"
@@ -226,6 +226,9 @@ class KnowledgeService:
         self.journal = paths.knowledge_root() / "events.jsonl"
         self.journal_failed = False
         lookup.owners[paths.knowledge_root()] = self
+        # The library lock above is held, so no question of another process is using these.
+        if left := agent.sweep(paths.knowledge_root() / "scratch"):
+            self.record("scratch_left", folders=left)
 
     # -- bookkeeping
 
@@ -811,6 +814,7 @@ class KnowledgeService:
                     if str(workspace) != payload["root"] or self.current(session, workspace) != payload["base"]:
                         raise RuntimeError("Stale answer")
                     work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
+                                      "excerpts": result.get("excerpts"),
                                       "blocked": result["trace"]["source_guard"], "model": payload["model"],
                                       "head": payload["base"]["head"]}
                     work["event"] = "answered"
@@ -1183,11 +1187,14 @@ class KnowledgeService:
                 if sources != task.get("home_sources"):
                     raise ValueError("Changed source registration")
                 references, cited = evidence.reference_links(documents, answer)
-                if references:
+                listed = answer.get("excerpts") and evidence.excerpt_links(documents, answer["excerpts"])
+                links = [*(cited or references), *(
+                    [*listed["rows"], *(f for note in listed["notes"] for f in note["files"])] if listed else [])]
+                if links:
                     if self.task is not task or self.current(session, workspace) != version:
                         raise HTTPException(409, STALE_QUESTION)
                     marker = _citation_key(self.workspaces["case"], issue=True)
-                    for ref in cited or references:
+                    for ref in links:
                         ordinal = ref["ordinal"]
                         ref["locator"] = _locator(marker, case, scope, version, ordinal, documents[ordinal],
                                                   ref.get("position"))
@@ -1200,7 +1207,8 @@ class KnowledgeService:
                         scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],
                         positioned=len(answer["positions"]))
             return {"text": answer["text"], "binding": binding, "caption": "引用原文" if cited else "已查阅的原文",
-                    "scope": scope, "revision": version["sequence"], "references": cited or references}
+                    "scope": scope, "revision": version["sequence"], "references": cited or references,
+                    **({"excerpts": listed} if listed else {})}
 
     # -- versions
 

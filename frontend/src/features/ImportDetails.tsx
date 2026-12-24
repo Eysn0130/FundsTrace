@@ -49,7 +49,7 @@ const feedbackReasons: Record<string, string> = {
   amount_conflict: '金额字段相互冲突', amount_unit_conflict: '金额单位相互冲突', unknown_amount_unit: '金额单位无法确定',
   conflicting_unit: '金额单位声明相互矛盾',
   balance_amount_conflict: '本笔交易前后账面余额差与金额不一致',
-  balance_direction_conflict: '本笔交易前后账面余额变化与收支方向矛盾',
+  balance_direction_conflict: '余额变化与收支方向矛盾',
   direction_conflict: '方向字段与金额含义冲突', ambiguous_direction: '资金方向无法唯一确定',
   ambiguous_date: '日期格式存在多种解释', field_conflict: '来源字段相互冲突',
   invalid_row_width: '记录列数与表头不一致', repeated_header: '重复表头，未作为交易',
