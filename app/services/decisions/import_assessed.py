@@ -37,7 +37,7 @@ WHOLE, CHAIN, ORDERED = "whole_column", "chain_closed", "chain_ordered"
 # It takes this many steps, this share of them closing, and no open step that another reading of its own cells
 # or another column of the table closes (`_ordered`, `competition`): what stays open may only be a missing row.
 _ORDERED_STEPS, _ORDERED_SHARE = 20, Decimal("0.9")
-_SCALES = tuple(Decimal(10) ** n for n in (2, 3, 4, 6, 8))
+_SCALES = tuple(Decimal(10) ** n for n in (1, 2, 3, 4, 6, 8))
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -183,13 +183,13 @@ def _own_content(field, column, region):
 
 
 def _drops_a_clock(field, column, region):
-    """Whether these are bare dates while another open column writes the time of day in every row."""
+    """Whether these are bare dates while another open column writes the time of day, if not in every row."""
     if field != "trade_time" or "time_part" in region.decided.values():
         return False
     from ... import table_time_columns
     kind = table_time_columns.written_kind
     return kind(region.cells[column]) == "date" and any(
-        kind(cells) in ("clock", "stamp") for n, cells in region.cells.items()
+        kind(_written(cells)) in ("clock", "stamp") and len(_written(cells)) * 2 >= len(cells) for n, cells in region.cells.items()
         if n != column and n not in region.decided and not table_time_columns.OTHER_TIME.search(region.headings.get(n, "")))
 
 
@@ -252,8 +252,8 @@ def _ordered(region, roles):
 
     A row closes when the balance before it is the balance another row of the same instant leaves, or what the
     instant before left; every balance serves one row. A row left open is contradicted where it would close with
-    the opposite sign, on another scale (元 for 万元) or with its balance on the other side of zero. The instants follow the clock, or the rows where none is read. None where a row states no balance, no
-    movement or no time."""
+    the opposite sign, on another scale (元 for 万元) or with its balance on the other side of zero. The instants
+    follow the clock, or the rows where none is read. None where a row states no balance, no movement or no time."""
     from . import import_queue
 
     if (read := _read_chain(region, roles)) is None:
@@ -270,20 +270,27 @@ def _ordered(region, roles):
             stamp = index if stamps is None else stamps[index]
             if movement is None or after is None or stamp is None:
                 return None
-            if movement:
-                entries.append((stamp, after - movement, after, movement, index))
+            entries.append((stamp, after - movement, after, movement, index))
         if len(entries) < 2:
             continue
         entries.sort(key=itemgetter(0))
         ways = []
         for forward in (True, False) if stamps is None else (True,):
-            closing, astray, against = set(), set(), set()
+            closing, astray, against, still = set(), set(), set(), 0
             carried = Counter()
             for _stamp, block in groupby(entries if forward else entries[::-1], key=itemgetter(0)):
                 block = list(block)
+                # An amount of 0 beside a balance that stands still proves nothing; beside one that moved it is a break.
+                stands = {entry[2] for entry in block if entry[3]} | set(carried)
+                moved = {entry[4] for entry in block if not entry[3] and entry[2] not in stands and carried}
+                astray |= moved
+                still += sum(not entry[3] and entry[4] not in moved for entry in block)
+                block = [entry for entry in block if entry[3] or entry[4] in moved or not carried]
                 left = Counter(entry[2] for entry in block)
                 open_rows = []
                 for _s, before, after, movement, index in block:
+                    if not movement:
+                        continue
                     if left[before] > (before == after):
                         left[before] -= 1
                         closing.add(index)
@@ -303,7 +310,7 @@ def _ordered(region, roles):
                     if any(carried[before] > 0 or left[before] > (before == after) for before in others):
                         against.add(index)
                 carried = +left or carried
-            ways.append((len(entries) - 1, closing, astray, against))
+            ways.append((len(entries) - 1 - still, closing, astray, against))
         totals.append(max(ways, key=lambda way: len(way[1])))
     if not totals:
         return None
@@ -360,6 +367,13 @@ def _chain(region, roles):
     return steps, True if steps and len(orders) == 1 and not unread else None
 
 
+def _fills_a_zero(region, column, rival, rows):
+    """Whether on one of ``rows`` the asked column writes 0 and the other one an amount."""
+    from . import import_queue
+    money = import_queue._chain_money
+    return any(money(region.cells[column][row]) == 0 and money(region.cells.get(rival, {row: ""})[row]) for row in rows)
+
+
 def competition(region, field, column, profile, *, ordered=None):
     """Every other physical column of the region: (column, exclusion fact or None), in column order.
 
@@ -368,7 +382,7 @@ def competition(region, field, column, profile, *, ordered=None):
     by its content, by a heading naming another subject, or by a balance chain
     it breaks. An unfamiliar heading over fitting content stays open.
     `ordered`: the rows the asked column itself leaves open where it closes only as
-    `_ordered` reads it. No column that closes one of those rows goes, and a
+    `_ordered` reads it. No column goes that closes one of those rows, or writes an amount where the asked one writes 0, and a
     money column goes only where fewer than half of its own steps close so."""
     from . import import_proofs, import_queue
 
@@ -382,6 +396,8 @@ def competition(region, field, column, profile, *, ordered=None):
         if ordered and n not in roles.values() and written and (
                 other := _ordered(region, {**roles, field: n})) is not None and other[1] & ordered:
             # Whatever its heading says, it closes a step the asked column leaves open.
+            pass
+        elif ordered and field in _MONEY and n not in region.decided and _fills_a_zero(region, column, n, ordered):
             pass
         elif n in region.decided:
             kind, read = "rival_decided", [n, region.decided[n]]

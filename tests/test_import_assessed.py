@@ -245,3 +245,31 @@ def test_a_flag_column_that_closes_the_open_step_is_a_competitor_too():
     made = _astray(15, 3, lambda _text: "4321.00")
     flags = [row[2] for row in made["rows"]]
     assert check("direction", 3, rows=made["rows"], extra=[("另一标志", flags)]).reason == assessed.RIVAL
+
+
+@pytest.mark.parametrize("heading", ["计价数", "现金数额", "手续费"])
+def test_an_amount_of_zero_beside_a_balance_that_moved_is_an_open_step(heading):
+    made = _long(SHUFFLED)
+    beside = ["0.00"] * 30
+    for row in (9, 19, 25):
+        beside[row] = made["rows"][row][3]
+        made["rows"][row] = (*made["rows"][row][:3], "0.00", *made["rows"][row][4:])
+    # Two, then three amounts stand in the column beside it; the one asked about is not all of them.
+    result = check("amount", 4, rows=made["rows"], extra=[(heading, beside)])
+    assert not result.supported
+    if result.exclusions:
+        assert "column:7" in [item.rival for item in result.exclusions if not item.excluded]
+
+
+def test_a_zero_row_whose_balance_stood_still_is_no_break_and_no_proof():
+    made = _long(SHUFFLED)
+    rows = [row for each in made["rows"] for row in (each, (*each[:3], "0.00", *each[4:]))]
+    assert check("amount", 4, rows=rows).path == "amount__chain_ordered"
+    short = _long(SHUFFLED[:9], count=9)["rows"]
+    rows = [row for each in short for row in (each, *[(*each[:3], "0.00", *each[4:])] * 4)]
+    assert not check("amount", 4, rows=rows).supported  # eight steps, however many zeros
+
+
+def test_bare_dates_do_not_pass_beside_a_clock_with_a_blank_cell():
+    days = [(row[0][:10], *row[1:]) for row in ROWS]
+    assert not check("trade_time", 1, rows=days, extra=[("业务时点", ["10:00:01", "", "11:20:30"])]).supported

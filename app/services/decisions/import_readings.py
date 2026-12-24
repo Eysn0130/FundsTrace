@@ -25,7 +25,7 @@ import unicodedata
 from decimal import Decimal
 from itertools import product
 
-from ... import account_keys, import_balance_proof, table_contracts, table_financial, table_import, table_time_formats
+from ... import account_keys, import_balance_proof, table_contracts, table_financial, table_import, table_time_columns, table_time_formats
 
 KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
@@ -556,7 +556,8 @@ def open_header(rows, profile):
       them the time or the amount and not both;
     - no heading sums up many postings (笔数, 总额, 首次交易时间), as a list of accounts or parties does;
     - they are a posting's: a direction or a split amount, or the other party beside a summary, a number or a balance;
-    - a column no rule knows is written as the missing item throughout (dates, or money);
+    - a column no rule knows is written as the missing item throughout (dates, or money), and is no list's
+      own day by its heading (合同签订日期, 统计日期);
     - the known time and money columns are written so too;
     - no other row of the first lines could be the heading, one printed again excepted,
       and none above it is an upper level;
@@ -598,11 +599,17 @@ def open_header(rows, profile):
             texts = [cells[column] for cells in entries if cells.get(column)]
             return bool(texts) and sum(map(form, texts)) >= _FORMED * len(texts) and len(texts) * 2 >= len(entries)
 
+        def other_day(column):
+            """合同签订日期, 约定还款日, 统计日期 over bare dates: a list of contracts, of instalments, of months."""
+            return (table_time_columns.OTHER_TIME.search(names[column])
+                    and all(table_import._date_only(cells[column]) for cells in entries if dated(cells.get(column) or "")))
+
         missing = dated if amounts else money
         if (not entries or not all(formed(n, dated) for n in times)
                 or not any(formed(n, money) for n in amounts) and amounts
                 or not any(formed(n, missing) for n in names if n not in uses
-                           and not import_queue._private_identity(names[n]))):
+                           and not import_queue._private_identity(names[n])
+                           and not (amounts and other_day(n)))):
             continue
         fits.append((number, names))
     if not fits or any(names != fits[0][1] for _number, names in fits):

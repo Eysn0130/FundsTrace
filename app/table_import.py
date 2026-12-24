@@ -8612,6 +8612,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     proved_bank_roles = bool(bank_name_columns) or profile == COUNTER_BANK_NAME_TAB_PROFILE
     if proved_bank_roles:
         opening_bank_columns = {item["index"] for item in candidates.get("counter_bank", ())}
+    if mapping:
+        table_time_columns.yield_to(mapping, labels, candidates)
     pinned_mapping = {}
     # The column the preview shows for each own field of a class read by tier
     # (identity_complement); an explicit remap of either field reads only the

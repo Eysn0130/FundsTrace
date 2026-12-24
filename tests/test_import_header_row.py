@@ -282,7 +282,16 @@ OTHERS = {
     "calls": [["本机号码", "对方号码", "呼叫类型", "开始日期", "通话秒数", "费用", "备注"],
               *[["SYN-A", f"SYN-{n}", "主叫", f"2026-01-0{n} 10:00:00", str(n * 7), f"0.{n}0", ""] for n in range(1, 6)]],
     "freezes": [["账号", "户名", "冻结日期", "到期日期", "冻结余额", "文书号", "状态"],
-                *[[f"SYN-{n}", "合成", f"2026-01-0{n}", f"2027-01-0{n}", f"{n}0.00", f"SYN-D{n}", "生效"] for n in range(1, 6)]]}
+                *[[f"SYN-{n}", "合成", f"2026-01-0{n}", f"2027-01-0{n}", f"{n}0.00", f"SYN-D{n}", "生效"] for n in range(1, 6)]],
+    # In the order of their dates like a ledger, and nothing in them was paid: booked, they would count money twice or early.
+    "contracts": [["付款账号", "收款账号", "付款户名", "收款户名", "金额", "合同签订日期"],
+                  *[["SYN-A", f"SYN-{n}", "合成甲", f"合成{n}", "1000.00", f"2026-0{n}-01"] for n in range(1, 6)]],
+    "contracts with a subject": [["付款账号", "收款账号", "收款户名", "摘要", "金额", "合同签订日期"],
+                                 *[["SYN-A", f"SYN-{n}", f"合成{n}", "合成货款", "1000.00", f"2026-0{n}-01"] for n in range(1, 6)]],
+    "repayments": [["付款账号", "收款账号", "付款户名", "收款户名", "金额", "约定还款日"],
+                   *[["SYN-A", "SYN-B", "合成甲", "合成乙", "1000.00", f"2027-0{n}-01"] for n in range(1, 6)]],
+    "months": [["本方账号", "本方户名", "收入金额", "支出金额", "余额", "统计日期"],
+               *[["SYN-A", "合成甲", "300.00", "100.00", f"{1000 + 200 * n}.00", f"2026-0{n}-01"] for n in range(1, 6)]]}
 
 
 @pytest.mark.parametrize("form", ["csv", "xlsx"])
@@ -294,3 +303,49 @@ def test_a_table_that_is_no_ledger_raises_no_question_and_books_nothing(client, 
     summary = view["table_summary"]
     assert summary["accepted"] == 0 and not summary["documents"][0]["header_rows"]
     assert not models[0] and not db.q_raw("select 1 from import_column_decisions")
+
+
+NAMED = ["申请时间", "约定还款日", "本方账号", "对方账号", "收付方向", "交易金额", "账户余额"]
+
+
+def _entries(*times):
+    """Five rows of one closing ledger, each opening with its cells of ``times``."""
+    return [[*(cells[n] for cells in times), "SYN-BOOK", f"SYN-P{n}", "支", f"{n + 1}.00", f"{1000 - sum(range(1, n + 2))}.00"]
+            for n in range(5)]
+
+
+def _again(client, case, view, mapping):
+    from test_import_column_decision import repreview
+
+    return repreview(client, case, view, mapping=mapping).raise_for_status().json()
+
+
+@pytest.mark.parametrize("names, chosen", [(("业务时点", "清算日期"), "清算日期"), (("业务时点", "系统登记时间"), "系统登记时间"),
+                                          (("申请时间", "约定还款日"), "申请时间"), (("交易创建时间", "清算日期"), "交易创建时间")])
+def test_the_time_the_user_chooses_replaces_the_one_its_cells_told(client, make_case, names, chosen):
+    stamps = [f"2026-01-0{n} 10:0{n}:01" for n in range(1, 6)]
+    others = [f"2026-07-0{n}" for n in range(1, 6)]
+    case = make_case()
+    view = preview(client, case, _csv([*names, *NAMED[2:]], *_entries(stamps, others)))
+    ready = _again(client, case, view, {**view["mapping"], "trade_time": chosen, "self_account": "本方账号", "counter_account": "对方账号",
+                                       "direction": "收付方向", "amount": "交易金额", "balance": "账户余额"})
+    assert ready["table_summary"]["accepted"] == 5
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 5
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    expected = stamps if chosen == names[0] else [f"{day} 00:00:00" for day in others]
+    assert sorted(row["trade_time"] for row in rows) == expected
+
+
+def test_a_clock_the_user_takes_away_is_not_put_back(client, make_case):
+    days, clocks = [f"2026-01-0{n}" for n in range(1, 6)], [f"1{n}:0{n}:01" for n in range(1, 6)]
+    case = make_case()
+    view = preview(client, case, _csv(["交易日期", "业务时刻", *NAMED[2:]], *_entries(days, clocks)))
+    assert view["mapping"]["time_part"] == "业务时刻"
+    # Repeating the shown mapping keeps it; leaving it out takes it away.
+    kept = _again(client, case, view, view["mapping"])
+    assert kept["mapping"]["time_part"] == "业务时刻" and kept["table_summary"]["accepted"] == 5
+    ready = _again(client, case, kept, {field: column for field, column in kept["mapping"].items() if field != "time_part"})
+    assert "time_part" not in ready["mapping"] and ready["table_summary"]["accepted"] == 5
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 5
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    assert sorted(row["trade_time"] for row in rows) == [f"{day} 00:00:00" for day in days]
