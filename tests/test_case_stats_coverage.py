@@ -367,7 +367,7 @@ def test_public_stats_passes_only_the_current_case_count_under_the_same_database
 
 def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
         client, database, make_case, monkeypatch):
-    """The public result stays exact; WINDOW must retain classified columns only.
+    """The public result stays exact; no WINDOW ranks the records, and only an unresolved one's notes are read.
 
     Direct schema-valid journal history is intentional: this tests an existing
     stored case reader, not a new parser-admission rule. Existing tests above
@@ -444,11 +444,11 @@ def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
 
     nodes = list(_measured_operators(measured_plan(plan)))
     windows = [node for node in nodes if node.get("operator_type") == "WINDOW"]
-    assert windows, "the physical-history priority and conflict windows must actually execute"
-    assert max(node["operator_cardinality"] for node in windows) == size + 2
-    assert any("details_json" in str(node.get("extra_info", {}).get("Projections", ""))
-               for node in nodes if node.get("operator_type") == "TABLE_SCAN"), \
-        "the wide source notes must still be read to classify the conflict marker"
+    assert windows and max(node["operator_cardinality"] for node in windows) == 1, \
+        "the sources are ranked, not each of their records"
+    noted = [node["operator_cardinality"] for node in nodes if node.get("operator_type") == "TABLE_SCAN"
+             and "details_json" in str(node["extra_info"].get("Projections", "")) and "'unresolved'" in str(node["extra_info"].get("Filters", ""))]
+    assert noted == [1], "the wide source notes are read to classify the conflict marker, and no other record's"
     wide_windows = [node["extra_info"] for node in windows
                     if any(marker in json.dumps(node.get("extra_info", {})).lower()
                            for marker in ("details_json", "json_extract", "json_value"))]
@@ -521,9 +521,10 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
 
     nodes = list(_measured_operators(measured_plan(plan)))
     windows = [node for node in nodes if node.get("operator_type") == "WINDOW"]
-    assert windows and max(node["operator_cardinality"] for node in windows) == size
-    assert any(node.get("operator_type") == "TABLE_SCAN" and scans_raw_notes(node)
-               and node["operator_cardinality"] == size for node in nodes)
+    assert windows and max(node["operator_cardinality"] for node in windows) == 1
+    assert max(node["operator_cardinality"] for node in nodes if node.get("operator_type") == "TABLE_SCAN") == size
+    assert [node["operator_cardinality"] for node in nodes if node.get("operator_type") == "TABLE_SCAN"
+            and scans_raw_notes(node) and "'unresolved'" in str(node["extra_info"].get("Filters", ""))] == [0]
     wide_builds = []
     for node in nodes:
         if node.get("operator_type") != "HASH_JOIN":
