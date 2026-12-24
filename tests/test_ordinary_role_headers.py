@@ -731,7 +731,8 @@ def test_new_holder_rule_cannot_break_an_existing_role_tie(client, make_case, or
     assert "self_name" not in view["mapping"]
     assert _commit(client, cid, view)["result"]["ok"] == 1
     [written] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert written["amount"] == "10.01" and not written["payer_name"]
+    # Two names differ: the row counts under the heading that writes 户名, in either order (2026-12-24).
+    assert written["amount"] == "10.01" and written["payer_name"] == ("合成甲", "合成丙")[order.index("本人户名")]
     assert written["payee_name"] == ROW[6]
 
 

@@ -576,7 +576,8 @@ def _distinct(row, original, prior, other):
 
 def _states_another(row, prior):
     """Whether two rows of one key state two postings: both write a transaction number, or a balance after
-    the posting, and they differ (v12). A blank or a placeholder on either side is no record and tells nothing."""
+    the posting, and they differ (v12). A blank or a placeholder on either side is no record and tells nothing.
+    One physical row read under two mappings is one posting, whatever column each took its number from."""
     here, there = stated_trade_no(row), stated_trade_no(prior)
     if here and there and here != there:
         return True
@@ -3602,7 +3603,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                if _distinct(item,original,prior,other) or _states_another(item, prior):
+                if _distinct(item,original,prior,other) or (
+                        (sha, old_number) != (members.get(member), number) and _states_another(item, prior)):
                     continue
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)

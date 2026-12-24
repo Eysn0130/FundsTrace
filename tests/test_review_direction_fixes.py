@@ -383,7 +383,7 @@ def test_m7_p24_a_declared_row_of_a_card_ledger_follows_its_declaration(client, 
 
 # M8: 是否冲正=是 in split columns looks for its original by D6.
 
-def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_waits(client, make_case):
+def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_counts(client, make_case):
     case_id = make_case("M8 P26")
     headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "交易币种", "交易流水号", "是否冲正"]
     view, job = _import(client, case_id, "marked.csv", _csv(headers, [
@@ -393,8 +393,9 @@ def test_m8_p26_a_marked_split_row_pairs_with_its_original_or_waits(client, make
         ["2030-06-01 12:00:00", A, D, "40.00", "", "CNY", "SYN-N3", "是"]]))
     records = _records(client, case_id, view)
     assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
-    assert records[5]["disposition"] == "unresolved" and "amount_sign_question" in records[5]["details"]
-    assert _money_flows(client, case_id) == [(A, C, "30.00")]
+    # Its original is unknown: it counts under its column and says so (2026-12-24).
+    assert records[5]["disposition"] == "imported" and records[5]["details"]["reversal_note"]
+    assert sorted(_money_flows(client, case_id)) == sorted([(A, C, "30.00"), (D, A, "40.00")])
 
 
 # M9: what a summary names, an action or a party, stops no row from counting by its sign (2026-12-24).
