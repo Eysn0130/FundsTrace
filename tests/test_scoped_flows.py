@@ -70,8 +70,8 @@ def _fill(case_id, seed):
                 rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick, typed)]
         rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
                              for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
-        if pick.random() < .1:
-            rows["reversals"].append([case_id, "SYN", flow, flow, pick.choice(["reversal", "reversed"]), pick.random() < .7, "SYN-2", flow])
+        if flow % 23 == 0:  # Paired with a row of another file, or only asked about.
+            rows["reversals"].append([case_id, "SYN", flow, flow, "reversal", flow % 3 > 0, "SYN-2", flow])
         if payer and payer == payee and pick.random() < .8:
             rows["moves"].append([case_id, flow, pick.choice(["in", "out", "unknown"]), pick.random() < .8])
         if pick.random() < .1:  # Counted with another record as one leg, whose ends it takes.
