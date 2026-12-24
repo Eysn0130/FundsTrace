@@ -602,7 +602,9 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     head = "edition-000000000001"
     folder = root / head
     folder.mkdir()
-    doc = document(folder, 1, "SYN.txt", b"SYN answer from the source")
+    # Only an amount or a payment that its original states is given in the model's own words.
+    said = "合同 QH-SY-01 价款为人民币 500.00 元。"
+    doc = document(folder, 1, "SYN.txt", f"合成说明\n{said}".encode())
     engine.write(folder / "view.json", {"documents": [doc], "pages": []})
     engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
     engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
@@ -610,14 +612,14 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     if mode.startswith("before"):
         damage_original(original, mode)
 
-    panel_worker(kb, monkeypatch, mode)
+    panel_worker(kb, monkeypatch, f"answer:{said}" if mode == "ok" else mode)
 
     ticket = home_ticket(kb, "b" * 36)
 
     def home(op):
         return kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
                        json={**ticket, "op": op, "model": "9b",
-                             "question": "SYN question", "skipped": 0}).json()
+                             "question": "合同 QH-SY-01 价款多少？" if mode == "ok" else "SYN question", "skipped": 0}).json()
 
     assert home("start") == {"busy": True}
     for _ in range(400):
@@ -641,9 +643,9 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     elif mode == "no_hit":
         assert result["text"].startswith("本次没有取得可回查的原文分块") and result["references"] == []
     else:
-        assert result["text"] == "SYN answer" and result["references"][0]["ordinal"] == 0
+        assert result["text"] == said and result["references"][0]["ordinal"] == 0
     journal = kb.service.journal.read_text("utf8")
-    assert all(text not in journal for text in ("SYN question", "SYN answer", "SYN.txt", str(folder), doc["sha256"]))
+    assert all(text not in journal for text in ("SYN question", "SYN answer", "QH-SY-01", "500.00", "SYN.txt", str(folder), doc["sha256"]))
 
 
 def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positions(kb, monkeypatch):
@@ -672,7 +674,8 @@ def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positio
     assert [ref["ordinal"] for ref in result["references"]] == [0, 1] and all(ref["locator"] for ref in result["references"])
     rows = result["excerpts"]["rows"]
     # The second file was never retrieved, yet it states another amount for the same number.
-    assert [row["text"] for row in rows] == ["合同编号：QH-HT-93", "本合同总价为人民币 125000.00 元。", texts[1]]
+    # The sentence that names the number and the price asked for comes first, the rest as in the originals.
+    assert [row["text"] for row in rows] == [texts[1], "合同编号：QH-HT-93", "本合同总价为人民币 125000.00 元。"]
     version = {"sequence": 1, "head": head}
     for row in rows:
         doc, point = service_module._resolve_citation(row["locator"], kb.service.active["case"], "case", version, docs)
@@ -814,7 +817,7 @@ def test_panel_worksheet_locator_survives_restart_only_with_verified_case_and_so
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "合成"
-    sheet["A1"], sheet["A4"], sheet["D4"] = "编号", "🚀AA-100-X", "AA-100 金额100元。"
+    sheet["A1"], sheet["D1"], sheet["A4"], sheet["D4"] = "编号", "说明", "🚀AA-100-X", "AA-100 金额100元。"
     data = BytesIO()
     workbook.save(data)
     head = "edition-" + "b" * 12

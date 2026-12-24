@@ -1293,12 +1293,12 @@ class _Originals:
             name = row.headers[-1].get(k, "") if row.headers else ""
             if _NUMBERED.fullmatch(name):
                 found.append(cell)
-                contract |= not re.search("流水|单据|凭证|业务|受理|登记|申请", name)
+                contract |= bool(re.search("合同|协议|借据", name)) or not around and own in ("", "?")
             # A remark such as 付2026-001货款 names the contract without the word.
             if _NUMBERED.fullmatch(name) or re.search("附言|备注|用途|摘要|说明", name) and not re.search(r"\d(?:元|万|年|月|日|%|次|笔|期)", cell):
                 found += re.findall("<([^>]+)>", _coded("合同 " + re.sub(r"^\s*(?:支付|付|转|汇)", "", raw)))
             found += self._written(cell, raw)
-            contract |= bool(re.search("(?:合同|协议|订单|借据)[^<]{0,6}<", _coded(raw)))
+            contract |= bool(re.search("(?:合同|协议|借据)[^<]{0,6}<", _coded(raw)))
         if not contract:
             found += around
             # A document that leaves its own number open says nothing against the number a row gives.
@@ -1318,18 +1318,20 @@ class _Originals:
         rows = [row for row in self.rows if any(self._amount(cell, values) for cell in row.cells.values()) and (
             not isinstance(owner, str) or owner in ("", "?") or not {owner, "", "?"}.isdisjoint(row.owners or ("",)))]
         return bool(lines or rows) and all(self.complete(line, stated, False) for line in named or lines) and all(
-            self._plain(row, values, "".join(stated)) for row in rows)
+            self._plain(row, owner, values, "".join(stated)) for row in rows)
 
     @staticmethod
     def _amount(cell, values):
         return any(Decimal(number.replace(",", "")) * scale in values for number in re.findall(r"\d[\d,]*(?:\.\d+)?", cell)
                    for scale in (1, 10**4, 10**8, Decimal("0.01")))
 
-    def _plain(self, row, values, everything):
+    def _plain(self, row, owner, values, everything):
         """Whether the answer keeps every remark in the row, in the name of the amount's column and around the table."""
         if row.doubted or any((turns(line) or _HEDGE.search(line)) and _settle(_MARKUP.sub("", line)).rstrip("。") not in everything
                               for line in row.notes):
             return False
+        # A cell may open with the number the answer is about, which the answer's own words leave out.
+        opening = re.compile(rf"{re.escape(owner)}(?![a-z\d\-])" if isinstance(owner, str) and owner not in ("", "?") else "(?!)", re.I)
         for k, cell in row.cells.items():
             names = [header[k] for header in row.headers if k in header]
             name = names[-1] if names else ""
@@ -1338,7 +1340,7 @@ class _Originals:
                         part not in everything for one in names for part in re.split(r"\W+", _COLUMN.sub(" ", one)) if part):
                     return False
             elif not (re.fullmatch(r"无|正常|人民币|[美港欧日]元|[A-Z]{3}|[\d年月日时分秒\-/.: ]+|(?i:(?=.*\d)[a-z\d\-]+)", cell) or _NUMBERED.fullmatch(name) or
-                      _NAMED.fullmatch(name) and re.fullmatch(_CLEAN, cell) or _settle(cell) in everything):
+                      _NAMED.fullmatch(name) and re.fullmatch(_CLEAN, cell) or _settle(opening.sub("", cell, count=1) if opening.match(cell) else cell).rstrip("。") in everything):
                 return False
         return True
 

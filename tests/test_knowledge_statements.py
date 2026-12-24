@@ -548,6 +548,7 @@ def test_a_table_names_a_record_as_the_text_does(tmp_path, kind, code, shape, st
 @pytest.mark.parametrize("column,cell,state,allowed", [
     ("序号", "1", "交易失败", False), ("收款账号", "000000000001", "交易失败", False), ("发票号", "00000001", "交易失败", False),
     ("流水号", "202606010001", "交易失败", False), ("回单编号", "HD-2026-001", "交易失败", False),
+    ("编号", "1", "交易失败", False), ("订单编号", "DD20260601", "交易失败", False), ("附言", "订单 DD20260601 货款", "交易失败", False),
     ("流水号", "202606010001", "交易成功", True), ("序号", "1", "交易成功", True),
     ("合同编号", "QH-AF-22", "交易失败", True), ("附言", "合同 QH-AF-22 货款", "交易失败", True),
 ])
@@ -582,3 +583,12 @@ def test_long_text_is_read_in_linear_time():
                  "合同 QH-AB-99 " + "乙方未交货，" * 3000, "合同 QH-AB-99 乙方未交货。" * 1500, "甲方已签字，乙方未交货。\n" * 1500):
         evidence._statement_risk(text, [({"id": "x", "locations": [{"text": text}]}, {"content": text})], "合同 QH-AB-99 如何？")
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize("cell,allowed", [("QH-AF-23 价款500.00元。", True), ("价款500.00元。", True), ("QH-AF-24 价款500.00元。", False),
+                                          ("QH-AF-23 价款500.00元，已作废。", False)])
+def test_a_cell_may_open_with_the_number_asked_about(tmp_path, cell, allowed):
+    doc = document(tmp_path, 1, "台账.xlsx", _ledger("xlsx", [["编号", "说明"], ["QH-AF-23", cell]]))
+    held = evidence.verified_answer(tmp_path, [doc], [_reply(doc, chunk) for chunk in doc["chunks"]], "QH-AF-23 价款多少？",
+                                    "QH-AF-23 价款为 500.00 元。")[2]
+    assert held != allowed

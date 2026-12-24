@@ -317,25 +317,60 @@ w.dispatchEvent(new w.Event('focus'))
 await until(()=>root.textContent.includes('无法核对知识库会话'))
 assert.equal(root.querySelector('.workspace'),null)
 checks.push('unverifiable_foreground_fails_closed')
-// A page that holds no library (reloaded, or taken over) opens its own first, and the citation then names that binding.
+// The service's own rule: a citation is opened only by the page binding it holds now. Replies take a moment.
+let held=null
+const answer=w.fetch
+w.fetch=async(path,init)=>{
+  if(!path.endsWith('/bind'))return answer(path,init)
+  const body=JSON.parse(init.body),fits=!body.citation||body.page_binding===held
+  // A background bind never takes a library over from the page that held it before the reload.
+  if(body.background)return reply({allowed:false,busy:true})
+  requests.push({op:'bind',...body,fits})
+  if(fits)held='p'+body.request
+  await new Promise(resolve=>setTimeout(resolve,40))
+  if(!fits||body.citation==='gone')return reply({detail:'无法核对这份引文'},409)
+  return reply({...manifest,session:'s'+body.request,page_binding:'p'+body.request,
+    interrupted:body.citation?null:{discarded:1}})
+}
 const cited=start=>requests.slice(start).filter(r=>r.op==='bind')
+const opened=async(start,citation)=>{
+  await until(()=>cited(start).at(-1)?.citation===citation)
+  await until(live)
+  assert.ok(cited(start).every(r=>r.fits)&&!root.textContent.includes('无法核对'))
+}
+// A page that holds no library (reloaded, or taken over) opens its own first, and the citation then names that binding.
 handlers.shown(false)
 let from=requests.length
 status=()=>reply({busy:false})
 Object.assign(w.FundsAppNavigation,{page:'home',show(){handlers.shown(true);return true}})
+notices.length=0
 handlers.locate('7',{scope:'case',locator:'first'})
-await until(()=>cited(from).length===2)
-const [plain,first]=cited(from)
-assert.equal(plain.citation,undefined)
-assert.deepEqual([first.citation,first.page_binding],['first','p'+plain.request])
-assert.ok(first.request>plain.request)
+await opened(from,'first')
+assert.deepEqual(cited(from).map(r=>r.citation),[undefined,'first'])
+await until(()=>notices.length)
+assert.deepEqual(notices.map(n=>n.title),['上次处理未完成，已清理未发布的临时副本。原版本仍可使用。'])
 checks.push('citation_after_reload_binds_the_page_first')
-await until(live)
 from=requests.length
 handlers.locate('7',{scope:'case',locator:'second'})
-await until(()=>cited(from).length)
-assert.deepEqual([cited(from)[0].citation,cited(from)[0].page_binding],['second','p'+first.request])
+await opened(from,'second')
+assert.equal(cited(from).length,1)
 checks.push('second_citation_opens_from_the_knowledge_page')
+// A double click, on the home page and on the knowledge page, before the first reply is back.
+for(const home of [true,false]){
+  if(home)handlers.shown(false)
+  from=requests.length
+  handlers.locate('7',{scope:'case',locator:'third'})
+  await new Promise(resolve=>setTimeout(resolve,10))
+  handlers.locate('7',{scope:'case',locator:'fourth'})
+  await opened(from,'fourth')
+}
+checks.push('double_click_opens_the_last_citation')
+handlers.locate('7',{scope:'case',locator:'gone'})
+await until(()=>root.textContent.includes('无法核对'))
+from=requests.length
+handlers.locate('7',{scope:'case',locator:'fifth'})
+await opened(from,'fifth')
+checks.push('a_refused_citation_does_not_spoil_the_next')
 await until(live)
 handlers.shown(false)
 w.close()

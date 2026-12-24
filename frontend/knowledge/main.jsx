@@ -420,18 +420,26 @@ function bind(){
   const waiting=text=>root.render(<div className="fallback"><Empty icon={LockSimple} title={text}/></div>)
   waiting(b.scope==='general'?'正在打开通用知识库…':'正在打开本案知识库…')
   const data={case:String(b.context.caseId || ''),generation,request:b.request,window:epoch,scope:b.scope}
-  settled.then(async()=>{
+  // One opening at a time: a second click waits, and names the binding the service then holds.
+  const opening=settled.then(async()=>{
     if(!valid(b))return
+    let recovery=null
     if(b.cite&&!pageBinding){
       // After a reload this page holds no library yet. The click opens the page, so it is bound like any other opening.
       const opened=await post('bind',{...data})
+      if(opened.allowed&&isCurrentCase(b.context,false))pageBinding=opened.page_binding
       if(!valid(b)||!opened.allowed)return opened
-      pageBinding=opened.page_binding
+      recovery=opened.interrupted // Told once by the service, shown once the citation has opened.
       data.request=b.request=++requestId
     }
     if(b.cite)Object.assign(data,{citation:b.cite.locator,page_binding:pageBinding})
-    return post('bind',data)
+    const payload=await post('bind',data).catch(error=>{if(b.cite)pageBinding=null;throw error})
+    if(payload.allowed&&isCurrentCase(b.context,false))pageBinding=payload.page_binding
+    if(recovery)payload.interrupted=recovery
+    return payload
   })
+  settled=opening.then(()=>true,()=>false)
+  opening
     .then(payload=>{
       if(!valid(b)||!payload)return
       if(!payload.allowed)return waiting('当前案件已不存在或已关闭，请重新选择案件。')
