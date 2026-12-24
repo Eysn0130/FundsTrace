@@ -2,7 +2,7 @@
 
 import unicodedata
 
-from app import db, evidence_resolution
+from app import analysis_snapshot, db, evidence_resolution
 from .cases import ServiceError, require_case
 
 
@@ -70,9 +70,10 @@ limit ? offset ?
 """
 
 
+@analysis_snapshot.beside_writes("account_suggestions")
 def suggest_accounts(case_id, q="", source="flows", page_size=30, offset=0):
     """Keep original account/identity strings; normalization affects search only."""
-    with db._lock:
+    with db.read_lock():
         cid = require_case(str(case_id))
         if source not in {"flows", "identity", "all"}:
             raise ServiceError(422, "invalid_account_source", "账户来源无效")

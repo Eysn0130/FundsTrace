@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
-from . import db, diagnostics, importer, sample_data, table_import
+from . import analysis_snapshot, db, diagnostics, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
@@ -371,8 +371,9 @@ def gen_sample(body: CaseIdIn):
 
 @app.get("/api/batches")
 def batches(case_id: int = 1):
-    return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
-                "from batches where case_id = ? order by id desc", [case_id])
+    with db.read_snapshot():
+        return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
+                    "from batches where case_id = ? order by id desc", [case_id])
 
 
 @app.delete("/api/batches/{batch_id}")
@@ -633,24 +634,24 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
 @app.post("/api/flows/by-ids")
 def selected_flow_rows(body: FlowSelectionIn):
     """Page a frozen relationship without putting its complete ID set in a URL."""
-    with db._lock:
+    with db.read_snapshot():
         _require_canvas(body.case_id, body.canvas_id)
         ids = _require_flows(body.case_id, body.flow_ids)
-        result = flows(case_id=body.case_id, ids=",".join(str(value) for value in ids),
-                       page=body.page, size=body.size, granularity="events")
-        for row in result["rows"]:
-            row["id"] = str(row["id"])
-            row["observation_ids"] = [str(value) for value in row["observation_ids"]]
-        return result
+    result = flows(case_id=body.case_id, ids=",".join(str(value) for value in ids),
+                   page=body.page, size=body.size, granularity="events")
+    for row in result["rows"]:
+        row["id"] = str(row["id"])
+        row["observation_ids"] = [str(value) for value in row["observation_ids"]]
+    return result
 
 
 @app.get("/api/accounts/{account}/profile")
 def profile(account: str, case_id: int = 1):
-    with db._lock:
-        return _profile(account, case_id)
+    return _profile(case_id, account)
 
 
-def _profile(account: str, case_id: int):
+@analysis_snapshot.beside_writes("account_profile")
+def _profile(case_id: int, account: str):
     from . import funds_projection, analysis_snapshot
     source = "select * from effective_flows where case_id=? and (payer_account=? or payee_account=?)"
     selection = [case_id, account, account]
@@ -2104,8 +2105,9 @@ def account_id_set(body: AccountIdIn):
 
 @app.get("/api/account-ids/list")
 def account_ids_list(case_id: int = 1):
-    return db.q("select account, id_no, updated_at from account_ids where case_id = ? order by updated_at desc",
-                [case_id])
+    with db.read_snapshot():
+        return db.q("select account, id_no, updated_at from account_ids where case_id = ? order by updated_at desc",
+                    [case_id])
 
 
 @app.get("/api/account-ids/template")

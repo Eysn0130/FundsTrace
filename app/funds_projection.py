@@ -677,7 +677,7 @@ def summaries(source_sql, params=None, *, unique=False):
 
 def grouped_summary(source_sql, params=None, group_by=()):
     """One SQL read returns bounded funds per direction/pair, without ID lists."""
-    with db._lock:
+    with db.read_lock():
         rows = db.q_raw(summary_query(source_sql, group_by), params)
         groups = {}
         for row in rows:
@@ -859,7 +859,7 @@ def profile_summaries(source_sql, params, account, *, observations=False, select
     columns = ("payer_account", "payee_account", "_own_payer", "_own_payee")
     groupings = ((), ("_own_payer",), ("_own_payee",),
                  ("payer_account", "_own_payee"), ("payee_account", "_own_payer"))
-    with db._lock:
+    with db.read_lock():
         query = (source_summary_query(source, columns, rollup_groups=groupings, canonical=selected)
                  if observations or selected else summary_query(source, columns, rollup_groups=groupings))
         rows = db.q_raw(query, [account, account, *params])
