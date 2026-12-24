@@ -36,7 +36,7 @@ from .table_mapping import (
     payer_bank_identifier, reported_counter_bank_name_header,
 )
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
-from . import table_amount_sign, table_status
+from . import table_amount_sign, table_answers, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading, table_time_columns
 from . import feedback_limits, long_number_reading
@@ -6902,6 +6902,8 @@ def _day_month_candidates(candidates, row, member, headers, orders, proofs, stat
 # What a held row leaves open, by the fields whose columns could settle it. For the background
 # reading only: it says where to look, never what the answer is.
 COLUMN_QUESTIONS = "open_columns"
+# The questions the user may answer (table_answers).
+VALUE_QUESTIONS = "value_questions"
 _MAX_COLUMN_QUESTIONS = 512
 _MONEY_QUESTION = ("amount", "income_amt", "expense_amt")
 _QUESTION_FIELDS = {
@@ -6937,6 +6939,14 @@ def _open_columns(asked):
     """The first questions of a member, in the order of its rows; a table of many regions names no more."""
     return [{"header_row": header, "column_index": column, "field": field, "reason_code": reason, "rows": rows}
             for (header, column, field, reason), rows in list(asked.items())[:_MAX_COLUMN_QUESTIONS]]
+
+
+def _day_options(orders, path, headers, column):
+    """The day/month orders left for a column: a table of the same headings elsewhere in the source may prove one."""
+    names = tuple(_text(header) for header in headers)
+    told = {order for (member, heading, index), order in (orders or {}).items()
+            if member != path and heading == names and index == column}
+    return tuple(told) if len(told) == 1 else table_answers.VALUES[table_answers.DAY]
 
 
 def _undecided_day_month(row_candidates):
@@ -9104,7 +9114,7 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows):
+    def __init__(self, units, day_orders, header_rows, answers=None):
         self.units = {region: dict(columns) for region, columns in (units or {}).items() if columns}
         self.day_orders = {region: dict(columns) for region, columns in (day_orders or {}).items() if columns}
         self.header_rows = {path: tuple(sorted(rows)) for path, rows in (header_rows or {}).items() if rows}
@@ -9116,6 +9126,11 @@ class _RegionReadings:
                        | {("header", (path, row)) for path, rows in self.header_rows.items() for row in rows})
         self.met = set()
         self.unit_heads = {}  # (member, headings): the units answered for them, {} where none are
+        self.answers = {region: dict(places) for region, places in (answers or {}).items() if places}
+        if any(value not in table_answers.VALUES.get(reading, ()) for places in self.answers.values()
+               for (reading, _column), value in places.items()):
+            raise ModelColumnError("所选答案不在可选范围内")
+        self.wanted |= {("answer", (*region, *place)) for region, places in self.answers.items() for place in places}
 
 
 # What a heading may write in the place of its unit and still leave it open. Any other wording may name
@@ -9223,25 +9238,28 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 
 @contextlib.contextmanager
-def region_readings(units=None, day_orders=None, header_rows=None):
+def region_readings(units=None, day_orders=None, header_rows=None, answers=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
     names no unit or one that cannot be read. ``day_orders``: the same key, {column: "dmy" or "mdy"}, for
     a column whose dates do not prove their order. ``header_rows``: {member_path: [row]}, for a member
     in which no header was recognised; what each column means is still the rules' and model_columns'.
+    ``answers``: the user's own (table_answers), {(member_path, header_row): {(reading, column): value}}, each to a
+    question the parse lists for that place under ``VALUE_QUESTIONS``; an answer to none is refused.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows)
+    readings = _RegionReadings(units, day_orders, header_rows, answers)
     token = _REGION_READINGS.set(readings if readings.wanted else None)
     try:
         yield
     finally:
         _REGION_READINGS.reset(token)
-    if readings.wanted - readings.met:
-        raise ModelColumnError("所选表区与原件不符")
+    if lost := readings.wanted - readings.met:
+        raise ModelColumnError("这一处没有待答的题，或所选答案与原件不符" if all(kind == "answer" for kind, _ in lost)
+                               else "所选表区与原件不符")
 
 
 _HEADING_WORDS = frozenset(chain.from_iterable(
@@ -9293,6 +9311,12 @@ def _units_stated(path):
     """Whether any region of this member has a frozen unit."""
     readings = _REGION_READINGS.get()
     return bool(readings and any(member == _member_path(path) for member, _ in readings.units))
+
+
+def _units_stated_below(path, header_row):
+    """Whether the rules froze a unit for the table below this header."""
+    readings = _REGION_READINGS.get()
+    return bool(readings and readings.units.get((_member_path(path), header_row)))
 
 
 def _stated_units(candidates, path, header_row, headers, rows, profile, seen):
@@ -9350,18 +9374,42 @@ def _units_answered(row, candidates, notes):
     return bool(texts) and all(text and _noted_factor(text) in factors for text in texts)
 
 
-def _stated_day_orders(path, header_row, headers, candidates):
-    """This region's frozen day/month orders, keyed as the orders the source proves are."""
+def _stated_day_orders(path, header_row, headers, candidates, answered):
+    """This region's frozen day/month orders, keyed as the orders the source proves are; ``answered``: {column: the user's}."""
     readings = _REGION_READINGS.get()
-    stated = readings.day_orders.get((_member_path(path), header_row)) if readings else None
+    ruled = readings.day_orders.get((_member_path(path), header_row), {}) if readings else {}
+    stated = {**answered, **ruled}
     if not stated:
         return {}
     dated = {item["index"] for field in ("trade_time", "time_part") for item in candidates.get(field, ()) if "index" in item}
     if any(type(column) is not int or column - 1 not in dated for column in stated):
         raise ModelColumnError("所选列不是本表区的日期列")
-    readings.met.add(("day", (_member_path(path), header_row)))
+    if ruled:
+        readings.met.add(("day", (_member_path(path), header_row)))
     region = (path, tuple(_text(header) for header in headers))
     return {(*region, column - 1): order for column, order in stated.items()}
+
+
+def _open_places(path):
+    """What the user may answer in this member, with the answers given (table_answers.Open)."""
+    readings = _REGION_READINGS.get()
+    member = _member_path(path)
+    return table_answers.Open({row: places for (name, row), places in readings.answers.items() if name == member}
+                              if readings else {})
+
+
+def _list_open_places(documents, opens):
+    """Write each member's questions into its document, and mark the answers one of them offers as met."""
+    readings = _REGION_READINGS.get()
+    for document in documents:
+        path = document["member_path"]
+        if path not in opens or not (questions := opens[path].questions()):
+            continue
+        document[VALUE_QUESTIONS] = sorted([*document.get(VALUE_QUESTIONS, ()), *questions],
+                                           key=lambda item: (item["header_row"], item["column"], item["reading"]))
+        if readings:
+            readings.met.update(("answer", (_member_path(path), item["header_row"], item["reading"], item["column"]))
+                                for item in questions if item["value"] in item["options"])
 
 
 def _model_region(path, header_row):
@@ -12099,6 +12147,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
     precision_candidates, chain_rows, kept_readings, measured_rows = {}, {}, {}, {}
+    opens, blank_rows = {}, {}  # what the user may answer (table_answers)
     # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
     identity_rows = {}
     carry = chain_carry if chain_carry is not None else {"units": {}, "later": {}, "pending": {}}
@@ -12278,6 +12327,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
             endpoint_notes=direct_endpoint_notes, tiers=tiers))
+        places = opens[sheet["path"]] = _open_places(sheet["path"])
+
+        def answered_units(candidates, header_row):
+            return places.region(header_row, candidates, raw_rows, headers, profile, unit_words, movement_units,
+                                 sheet["path"] in workbook_money_issues, _units_stated_below(sheet["path"], header_row))
+        if header_no is not None and (read := answered_units(candidates, header_no + 1)) is not candidates:
+            candidates = read
+            source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
         if prove_previous_money and (movement_units or any(
                 _unit_token(_value(row, item)) in table_movement_units.MINOR_UNITS
                 for field, items in candidates.items() if field.endswith("_unit")
@@ -12541,7 +12598,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
-                candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
+                candidates = answered_units(
+                    _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words), index)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
@@ -12639,6 +12697,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, row_money_candidates, lambda: table_movement_units.notes(
                             movement_units, document["header_rows"][-1], index)):
                     money_problem, unit_origin = None, ""
+                if money_problem == "unknown_unit" and places.answered(document["header_rows"][-1]) and not (
+                        movement_units.get((document["header_rows"][-1], index))):
+                    money_problem, unit_origin = None, ""
                 if money_problem is None and unit_rows and _unit_contradicted(
                         row, row_money_candidates, headers, lambda: _carried(
                             unit_speech, places := _unit_places(candidates), lambda: _unit_speech(
@@ -12647,10 +12708,21 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
                 if index in merged_units and money_problem is None and not unit_origin:
                     unit_origin = "；".join(f"第 {column + 1} 列合并单元格写「{word}」" for column, word in merged_units[index].items())
-                region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
+                answered_days = places.day_orders(document["header_rows"][-1])
+                region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates,
+                                                 answered_days)
                 stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs, region_days)
+                # The columns this row reads in the order the user gave; none where the source or a rule tells it.
+                answered_days = {} if not answered_days else {
+                    item["index"]: item["day_month"] for field in ("trade_time", "time_part")
+                    for item in row_money_candidates.get(field, ()) if "day_month" in item
+                    and answered_days.get(item["index"] + 1) == item["day_month"]
+                    and (sheet["path"], tuple(map(_text, headers)), item["index"]) not in (day_month_orders or {})}
+                for column in answered_days:
+                    places.ask(document["header_rows"][-1], table_answers.DAY, (column,),
+                               _day_options(day_month_orders, sheet["path"], headers, column))
                 row_money_candidates = _cn_candidates(row_money_candidates, index, cn_cells)
                 interpreted = True
                 if own_account:
@@ -12729,7 +12801,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The source states no direction: its ledger observation is not one.
                     from . import source_ledger as ledger
                     parsed_details.pop(ledger.FIELD, None)
-                if adopted and result is not None:
+                if adopted and "answered" in adopted:
+                    if result is not None:
+                        parsed_details["reason"] = _beside_formula_basis(parsed_details, adopted["answered"])
+                elif adopted and result is not None:
                     parsed_details["balance_chain_basis"] = adopted["basis"]
                     if adopted["original"] is not None:
                         parsed_details["balance_chain_original"] = adopted["original"]
@@ -12742,7 +12817,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         which, full = candidate.pop("reading")
                         kept_readings.setdefault((sheet["path"], index), {})[which] = _kept_reading(
                             full, check_direction_declaration)
+                if (chain_amounts is None and not money_problem and "unknown_unit" in parsed_details.get("validation_issues", "").split(",")
+                        and (column := places.blank(document["header_rows"][-1], row, merged_units.get(index, ()))) is not None):
+                    blank_rows[(sheet["path"], index)] = (document["header_rows"][-1], column)
                 if reason == "invalid_time" and (column := _undecided_day_month(row_candidates)):
+                    places.ask(document["header_rows"][-1], table_answers.DAY, (column - 1,),
+                               _day_options(day_month_orders, sheet["path"], headers, column - 1))["rows"] += 1
                     # The row waits for the order to be decided at its original position (F10).
                     parsed_details["reason"] = f"原表第 {column} 列日期的日、月顺序不能由整列确定，待决。"
                 summable = structure
@@ -12765,6 +12845,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                       "reason": _beside_formula_basis(parsed_details, unit_origin)}
                 elif unit_origin and result is not None:
                     parsed_details["reason"] = _beside_formula_basis(parsed_details, "交易金额依据原表尺度核定：" + unit_origin)
+                if places.answers and result is not None and (
+                        said := places.said(document["header_rows"][-1], row, row_candidates, answered_days)):
+                    parsed_details["reason"] = _beside_formula_basis(parsed_details, said)
+                if reason == "unknown_unit" and disposition == "unresolved":
+                    places.wait(document["header_rows"][-1], table_answers.UNIT)
+                elif result is not None and any(
+                        "scale_open" in item and _text(_value(row, item)) and not _row_in_yuan(row, item["scale_open"])
+                        for item in row_candidates.get("balance", ())):
+                    places.wait(document["header_rows"][-1], table_answers.BALANCE)
                 # A row of the amount-sign reading's reversal class keeps its
                 # account key, so it breaks only its own stream.
                 reversal = result is None and balance_chain.reversal_break(parsed_details)
@@ -13308,9 +13397,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                    else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
         return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "day_month_orders": proven,
                          "chain_readings": None, "chain_carry": None})
-    if precision_candidates and (proved := _chain_amounts(
-            plan, precision_candidates, chain_rows,
-            table_amount_sign.chain_breaks(sign_facts) if sign_reading else frozenset(), measured_rows)):
+    proved = _chain_amounts(
+        plan, precision_candidates, chain_rows,
+        table_amount_sign.chain_breaks(sign_facts) if sign_reading else frozenset(), measured_rows) if precision_candidates else {}
+    for path, places in opens.items() if blank_rows else ():
+        told = {number: cell["amount"] for (member, number), cell in proved.items() if member == path}
+        filled = places.fill({number: place for (member, number), place in blank_rows.items() if member == path}, told)
+        proved.update({(path, number): cell for number, cell in filled.items()})
+    if proved:
         # The balance chain reads the records the amount-sign reading left
         # (its reversal marks included) and keeps its decisions as they are.
         sign_fallback = plan.get(table_amount_sign.FALLBACK)
@@ -13331,6 +13425,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                      else {} if sign_reading else None)})
         if sign_fallback:
             result[table_amount_sign.FALLBACK] = sign_fallback
+        # The second pass lists its own questions; what a blank unit cell stands for is settled here.
+        _list_open_places(result["documents"], {path: places.blanks() for path, places in opens.items()})
         return result
     if withhold_sheets is None and (defaulted or yen_signed):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
@@ -13355,6 +13451,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             # The chain's kept readings and checks belong to its own second pass.
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
                              "withhold_yen": yen_needed, "chain_readings": None, "chain_carry": None})
+    _list_open_places(plan["documents"], opens)
     if day_watch is not None and _summary_rows(day_watch):
         structure_used.add("summary_row")
     if any(entry["basis"] == table_structure_reading.SPLIT_BASIS for entry in plan["mapping_evidence"]):
