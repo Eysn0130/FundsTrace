@@ -149,5 +149,147 @@ def test_an_earlier_session_reads_as_it_did():
 
 
 def test_two_columns_that_both_close_prove_nothing():
-    rows = [original_currency.Row(Decimal(5), Decimal(7), "USD", Decimal(balance), ()) for balance in (0, 5, 12, 17, 24, 29, 36)]
-    assert original_currency.meaning(rows).kind == original_currency.OPEN
+    rows = [original_currency.Row(Decimal(5), Decimal(7), "USD", Decimal(balance), "")
+            for balance in (0, 5, 12, 17, 24, 29, 36)]
+    assert original_currency.meanings(rows)[""].kind == original_currency.OPEN
+
+
+def test_an_earlier_session_still_keeps_columns_to_their_headings():
+    # 币种 written - and 无: what version 11 counts, a replay under its number counts.
+    rows = [["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "余额"]] + [
+        [f"2026-01-0{i + 1}", "6222000000000001", "无" if i % 2 else "62280000000001", "付", "10.00",
+         ("-", "无", "人民币")[i % 3], f"{90 - 10 * i}.00"] for i in range(8)]
+    assert len(read(rows, 11)["rows"]) == 8 and flows(read(rows, 11)) == flows(read(rows))
+
+
+def way(plan):
+    return [row["payee_account"] == "6222000000000001" for row in plan["rows"]]
+
+
+@pytest.mark.parametrize("split", (False, True))
+def test_the_sign_of_the_original_amount_never_turns_the_direction(split):
+    rows = ledger(split=split, balance=False)
+    before = way(read(rows))
+    for row in rows[1:]:
+        row[4] = "-" + row[4]
+    plan = read(rows)
+    assert way(plan) == before and len(before) == 12
+    assert [row["amount"] for row in plan["rows"]] == [-value for value in column(rows, "原币金额")]
+
+
+def test_an_unsigned_amount_takes_no_direction_from_the_original():
+    rows = ledger(signed=True, balance=False)
+    for row in rows[1:]:
+        row[3], row[5] = ("-" + row[3] if row[5].startswith("-") else row[3]), row[5].lstrip("-")
+    assert not read(rows)["rows"]
+
+
+@pytest.mark.parametrize("cell", ("", "0.00", "--"))
+def test_a_blank_original_amount_does_not_give_its_currency_away(cell):
+    rows = ledger(balance=False)
+    rows[2][4] = cell
+    plan = read(rows)
+    assert flows(plan)[1] == (Decimal(rows[2][6]), "CNY") and len(questions(plan)) == 8
+    proved = ledger()
+    proved[2][4] = cell
+    assert flows(read(proved))[1] == (Decimal(proved[2][6]), "CNY") and not questions(read(proved))
+
+
+@pytest.mark.parametrize("cell", ("100.123", "100美元", "见附件"))
+def test_an_unread_original_amount_holds_the_row(cell):
+    rows = ledger(balance=False)
+    rows[2][4] = cell
+    held = next(record for record in read(rows)["records"] if record["source_row"] == 3)
+    assert held["disposition"] == "unresolved" and "原币金额" in held["details"]["reason"]
+
+
+def test_an_original_column_nobody_filled_in_leaves_the_table_as_it_was():
+    rows = ledger(balance=False)
+    for row in rows[1:]:
+        row[4] = ""
+    assert flows(read(rows)) == flows(read(rows, 11))
+
+
+def test_the_tail_of_a_stored_number_is_no_difference():
+    rows = ledger(balance=False)
+    rows[2][4] = "111.00000000000001"
+    assert flows(read(rows))[1] == (Decimal("111.00"), "USD")
+
+
+def test_an_amount_with_more_decimals_is_never_read_in_the_original_currency():
+    rows = ledger()
+    rows[6][6] = "885.004"
+    assert "USD" not in {currency for _, currency in flows(read(rows))}
+
+
+def test_two_amount_columns_that_say_the_same_are_one():
+    rows = ledger("交易金额")
+    rows = [[*row, "发生额" if not i else row[6]] for i, row in enumerate(rows)]
+    assert {currency for _, currency in flows(read(rows))} == {"CNY"}
+
+
+def test_the_booked_income_heading_does_not_switch_the_rule_off():
+    rows = ledger(split=True)
+    rows[0][6:8] = ["入账金额", "出账金额"]
+    assert {currency for _, currency in flows(read(rows))} == {"CNY"}
+
+
+def test_an_account_stated_above_the_table_is_proved_too():
+    rows = [[value for at, value in enumerate(row) if at != 1] for row in ledger()]
+    rows.insert(0, ["账号：6222000000000001", *[""] * (len(rows[0]) - 1)])
+    plan = read(rows)
+    assert len(plan["rows"]) == 12 and {currency for _, currency in flows(plan)} == {"CNY"} and not questions(plan)
+
+
+@pytest.mark.parametrize("balance", (False, True))
+def test_one_account_never_speaks_for_another(balance):
+    first, second = ledger(rows=28), ledger(rows=6, moved="original", equal=False)
+    for row in second[1:]:
+        row[1] = "6222000000000002"
+        if not balance:
+            row[7] = ""
+    plan = read(first + second[1:])
+    assert flows(plan)[:28] == [(value, "CNY") for value in column(first, "变动金额")]
+    assert flows(plan)[28:] == [(value, "USD") for value in column(second, "原币金额")]
+    assert len(questions(plan)) == (0 if balance else 6)
+
+
+@pytest.mark.parametrize("note", ("本账户币种：美元", "以上金额均为美元"))
+def test_a_note_of_a_foreign_currency_keeps_cny_from_being_assumed(note):
+    rows = ledger(equal=False)
+    rows.append([note, *[""] * (len(rows[0]) - 1)])
+    assert {currency for _, currency in flows(read(rows))} == {"USD"} and len(questions(read(rows))) == 12
+
+
+def test_a_format_showing_a_foreign_currency_keeps_cny_from_being_assumed():
+    import openpyxl
+    book = openpyxl.Workbook()
+    for row in ledger(equal=False):
+        book.active.append([float(cell) if at in (4, 6, 7) and cell[0].isdigit() else cell for at, cell in enumerate(row)])
+        for at in (7, 8):
+            book.active.cell(book.active.max_row, at).number_format = '"US$"#,##0.00'
+    raw = io.BytesIO()
+    book.save(raw)
+    plan = table_import.parse(io.BytesIO(raw.getvalue()), suffix=".xlsx", _source_name="syn.xlsx",
+                              _structure_reading=True, _amount_sign=True)
+    assert "CNY" not in {currency for _, currency in flows(plan)}
+
+
+def test_a_header_printed_again_goes_on_with_the_same_table():
+    rows = ledger()
+    rows.insert(11, rows[0])
+    assert {currency for _, currency in flows(read(rows))} == {"CNY"} and not questions(read(rows))
+
+
+def test_the_pages_of_a_table_are_read_once(monkeypatch):
+    calls = []
+    facts = table_import._OriginalPair.facts
+    monkeypatch.setattr(table_import._OriginalPair, "facts", lambda *given: calls.append(1) or facts(*given))
+    rows = ledger(rows=28)
+    read([rows[0], *(row for page in range(1, 29, 4) for row in (*rows[page:page + 4], rows[0]))])
+    assert len(calls) < 28 * 4
+
+
+def test_a_second_currency_column_is_not_a_way_back():
+    rows = [[*row, "币种名称" if not at else {"CNY": "人民币", "USD": "美元"}[row[5]]] for at, row in enumerate(ledger())]
+    assert {currency for _, currency in flows(read(rows))} == {"CNY"}

@@ -24,6 +24,7 @@ from itertools import chain, islice
 import json
 from pathlib import Path
 import re
+import typing
 import unicodedata
 import zipfile
 
@@ -7884,134 +7885,202 @@ def _booked_amount(row, headers, candidates, declared=None):
     return amount.copy_abs(), currency
 
 
-_ORIGINAL_AMOUNTS = frozenset(("原币金额", "原币发生额", "原币交易金额"))
+_ORIGINAL_AMOUNTS = frozenset(("原币金额", "原币发生额", "原币交易金额", "原币种金额", "原币币种金额", "原始币种金额"))
 _FOREIGN_AMOUNTS = frozenset(("外币金额", "外币发生额"))
 ORIGINAL_AMOUNT_REASON = "本行两个金额不同，原表只写了原币金额的币种，余额也证明不了记账的是哪一个，已按原币金额和它的币种计入"
 _ORIGINAL_PAIR = "“{original}”与“{currency}”是一对，"
 
 
+_ORIGINAL_SOURCES = {original_currency.NAMED: "列名写明", original_currency.STATED: "原表写明账户币种",
+                     original_currency.EQUAL: "取两个金额相等各行的币种",
+                     original_currency.DEFAULT: "原表没有写明账户币种，按人民币计"}
+_FLOAT_TAIL = Decimal("0.000001")
+
+
 class _OriginalPair:
-    """F87: a region whose currency column names 原币金额 and not the amount columns read (original_currency)."""
+    """F87: the columns of a header whose currency names 原币金额 and not the amounts read (original_currency)."""
 
-    def __init__(self, money, original, currency, balance, headers, named, foreign):
-        self.money, self.original, self.currency, self.balance = money, original, currency, balance
+    def __init__(self, money, original, currency, balance, headers, named, foreign, candidates):
+        self.money, self.original, self.currencies, self.balance = money, original, currency, balance
         self.headers, self.named, self.foreign = headers, named, foreign
-        self.meaning = None
+        self.accounts, self.cards = candidates.get("self_account", ()), candidates.get("self_card", ())
+        self.meanings = {}
 
-    def figure(self, row, item):
-        amount, issue = _money(_value(row, item), item)
-        return None if issue or not amount else amount
+    @staticmethod
+    def figure(row, item, *, rounded=False):
+        """(the amount a cell writes, None where none or zero; whether it writes one that is not read).
+
+        ``rounded``: more than two decimals are read to the cent, to compare; else only a stored
+        float's tail is."""
+        value = _value(row, item)
+        amount, issue = _money(value, item)
+        if issue == "amount_precision" and (plain := _plain_amount(_text(value)) or _text(value).replace(",", "")):
+            try:
+                with localcontext() as context:
+                    context.prec = 60
+                    exact = Decimal(plain) * item["factor"]
+                    near = exact.quantize(_CENT)
+                    if rounded or abs(exact - near) < _FLOAT_TAIL:
+                        amount, issue = near, None
+            except (DecimalException, ValueError):
+                pass
+        unread = issue is not None or not _text(value) and isinstance(value, _WorkbookValue) and bool(value.formula)
+        return (None if unread or not amount else amount), unread
 
     def moved(self, row):
-        """The one amount column this row writes, with its amount as signed there."""
-        written = [(item, amount) for item in self.money if (amount := self.figure(row, item)) is not None]
-        return written[0] if len(written) == 1 else (None, None)
+        """(the amount columns this row writes, its amount as signed there); none where they differ."""
+        written = {}
+        for field, item in self.money:
+            if (amount := self.figure(row, item, rounded=True)[0]) is not None:
+                written.setdefault((field, amount), []).append(item)
+        if len(written) != 1:
+            return [], None
+        (_, amount), items = written.popitem()
+        return items, amount
 
     def currency_of(self, row):
-        value = _text(_value(row, self.currency))
-        return "" if not value or _no_entry(value) else _source_currency(value)
+        return next((_source_currency(value) for item in self.currencies
+                     if (value := _text(_value(row, item))) and not _no_entry(value)), "")
 
     def reported(self, row):
         """Whether the row's currency speaks of 原币金额: beside 外币金额 a CNY row's does not."""
         return not (self.foreign and self.currency_of(row) in ("", "CNY"))
 
-    def facts(self, row, candidates, account):
-        _, amount = self.moved(row)
-        original = self.figure(row, self.original) if self.reported(row) else amount
+    def own(self, row):
+        """The own account a row names, else its card. One stated above the header is every row's alike."""
+        for items in (self.accounts, self.cards):
+            for item in items:
+                if (value := _text(_value(row, item))) and not _identity_placeholder(value):
+                    return value
+        return ""
+
+    def facts(self, row, account):
+        amount = self.moved(row)[1]
+        original = self.figure(row, self.original)[0] if self.reported(row) else amount
         balance = _money(_value(row, self.balance), self.balance) if self.balance else (None, None)
-        stated = _text(row[account]) if account is not None and account < len(row) else ""
+        stated = _source_currency(_text(row[account])) if account is not None and account < len(row) else ""
         return original_currency.Row(
             None if amount is None else abs(amount), None if original is None else abs(original),
-            self.currency_of(row) or "CNY", None if balance[1] else balance[0],
-            tuple(_text(_value(row, item)) for field in ("self_account", "self_card")
-                  for item in candidates.get(field, ())),
-            _source_currency(stated) if stated and not _no_entry(stated) else "")
+            self.currency_of(row), None if balance[1] else balance[0], self.own(row),
+            stated if stated in _ISO_CURRENCIES else "", "".join(_text(_value(row, item)) for item in self.cards))
 
-
-def _original_pair(headers, candidates, profile):
-    """The pair of a region, or None where it has none or its headings pair the currency otherwise."""
-    names = [_norm(_text(value)) for value in headers]
-    parts = [_header_parts(value, profile) for value in headers]
-    originals = [index for index, part in enumerate(parts) if part[0] in _ORIGINAL_AMOUNTS | _FOREIGN_AMOUNTS]
-    money = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())]
-    currencies = candidates.get("currency", ())
-    if (len(originals) != 1 or not money or len(currencies) != 1 or currencies[0].get("index") is None
-            or any(item.get("index") is None or item["index"] == originals[0] or item["factor"] is None for item in money)
-            or any(len(candidates.get(field, ())) > 1 for field in ("amount", "income_amt", "expense_amt"))
-            or any(name in BOOKED_AMOUNT_HEADINGS for name in names)):
-        return None
-    # 交易币种 beside 交易金额 is the currency of 交易金额: the two headings share their word.
-    word = re.sub("(?:币种|币别|货币).*$", "", names[currencies[0]["index"]])
-    if word and any(names[item["index"]].startswith(word) for item in money):
-        return None
-    part, first = parts[originals[0]], money[0]
-    if part[1] is None:
-        return None
-    # A unit stated for the whole table is that of both amounts; one in a heading is its own column's.
-    stated = first["factor"] != parts[first["index"]][1] and part[1] == 1
-    original = {**first, "index": originals[0], "factor": first["factor"] if stated else part[1],
-                "unit_currency": "", "source_name": _text(headers[originals[0]])}
-    balances = candidates.get("balance", ())
-    named = {item.get("unit_currency") or "" for item in money}
-    return _OriginalPair(money, original, currencies[0], balances[0] if len(balances) == 1 and _chain_columns(
-        candidates, headers) else None, [_text(value) for value in headers], named.pop() if len(named) == 1 else "",
-        part[0] in _FOREIGN_AMOUNTS)
-
-
-def _original_meaning(pair, rows, candidates, *, declared, foreign_note):
-    """Read what the region's own amounts are, from the rows below its header up to another header."""
-    account = [index for index, name in enumerate(pair.headers) if _norm(name) in ACCOUNT_CURRENCY_HEADINGS]
-    account = account[0] if len(account) == 1 else None
-    columns = [item["index"] for item in (*pair.money, pair.original)]
-
-    def facts():
+    def read(self, rows, declared):
+        """Read what each own account's amounts are, from the rows under this header, each time it is printed."""
+        account = [index for index, name in enumerate(self.headers) if _norm(name) in ACCOUNT_CURRENCY_HEADINGS]
+        account = account[0] if len(account) == 1 else None
+        facts, written, under = [], False, True
         for row in rows:
             if not row:
                 continue
-            cells = [_text(row[column]) if column < len(row) else "" for column in columns]
-            if any(_norm(cell) in _ALIASES["amount"] and cell != pair.headers[column]
-                   for cell, column in zip(cells, columns)):
-                return
-            yield pair.facts(row, candidates, account)
-    return original_currency.meaning(facts(), named=pair.named, declared=declared,
-                                     default=None if foreign_note else "CNY")
+            fact = self.facts(row, account) if under else None
+            if fact is None or fact.amount is None and fact.balance is None:
+                cells = [_text(value) for value in row]
+                if sum(bool(cell) and _norm(cell) in _HEADING_WORDS for cell in cells) >= 3:
+                    under = cells == self.headers
+                    continue
+                if not under:
+                    continue
+                fact = fact or self.facts(row, account)
+            written = written or bool(_text(_value(row, self.original))) or self.figure(row, self.original)[1]
+            facts.append(fact)
+        # A 原币金额 column nobody filled in says nothing: the currency is the other amount's.
+        self.meanings = original_currency.meanings(facts, named=self.named, declared=declared) if written else {}
 
 
-def _original_reading(pair, row, candidates):
-    """(the row as its amount is read, the details to record, whether to ask) where the pair decides it, else None."""
-    meaning = pair.meaning
-    item, amount = pair.moved(row)
-    if meaning is None or item is None or not pair.reported(row):
+_HEADING_WORDS = frozenset().union(*_ALIASES.values(), *_FINANCIAL_ALIASES.values())
+
+
+def _original_pair(headers, candidates, profile):
+    """The pair of a header, or None where it has none or its headings pair the currency otherwise."""
+    names = [_norm(_text(value)) for value in headers]
+    parts = [_header_parts(value, profile) for value in headers]
+    originals = ([index for index, part in enumerate(parts) if part[0] in _ORIGINAL_AMOUNTS]
+                 or [index for index, part in enumerate(parts) if part[0] in _FOREIGN_AMOUNTS])
+    money = [(field, item) for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())]
+    currencies = candidates.get("currency", ())
+    if (len(originals) != 1 or not money or not currencies or any(item.get("index") is None for item in currencies)
+            or any(item.get("index") is None or item["index"] == originals[0] or item["factor"] is None
+                   for _, item in money)):
         return None
-    original, written = pair.figure(row, pair.original), pair.currency_of(row)
+    # 交易币种 beside 交易金额 is the currency of 交易金额: the two headings share their word.
+    words = {re.sub("(?:币种|币别|货币).*$", "", names[item["index"]]) for item in currencies} - {""}
+    if any(names[item["index"]].startswith(word) for _, item in money for word in words):
+        return None
+    part, first = parts[originals[0]], money[0][1]
+    # A unit stated for the whole table is that of both amounts; one in a heading is its own column's.
+    stated = first["factor"] != parts[first["index"]][1] and part[1] == 1
+    if part[1] is None:
+        return None
+    original = {**first, "index": originals[0], "factor": first["factor"] if stated else part[1],
+                "unit_currency": "", "source_name": _text(headers[originals[0]])}
+    balances = candidates.get("balance", ())
+    named = {item.get("unit_currency") or "" for _, item in money}
+    return _OriginalPair(money, original, currencies, balances[0] if len(balances) == 1 and _chain_columns(
+        candidates, headers) else None, [_text(value) for value in headers], named.pop() if len(named) == 1 else "",
+        part[0] in _FOREIGN_AMOUNTS, candidates)
+
+
+class _PairReading(typing.NamedTuple):
+    row: list
+    details: dict
+    asked: bool = False
+    held: str = ""
+    default: bool = False
+
+
+def _original_reading(pair, row, candidates, foreign_note):
+    """How the pair has this row read, or None where it reads as it is written. ``foreign_note``: something
+    beside the table names a foreign currency, so CNY is not taken for want of another."""
+    items, amount = pair.moved(row)
+    meaning = pair.meanings.get(pair.own(row))
+    if meaning is None or not items or not pair.reported(row):
+        return None
+    (original, unread), written = pair.figure(row, pair.original), pair.currency_of(row)
     if original is not None and abs(original) == abs(amount):
         return None
-    own = tuple(_text(_value(row, column)) for field in ("self_account", "self_card")
-                for column in candidates.get(field, ()))
-    booked = meaning.currencies.get(own) if meaning.kind == original_currency.ACCOUNT else None
-    names = {"original": pair.original["source_name"], "currency": pair.headers[pair.currency["index"]]}
-    heading = pair.headers[item["index"]]
-    lead = _ORIGINAL_PAIR.format(**names)
-    if booked:
+    heading, name = pair.headers[items[0]["index"]], pair.original["source_name"]
+    lead = _ORIGINAL_PAIR.format(original=name, currency=pair.headers[pair.currencies[0]["index"]])
+    foreign = foreign_note or bool(_foreign_money_format(row, candidates))
+    marked = any(_written_cny(_value(row, item)) or _text(_value(row, item)).strip("+-").startswith(("¥", "￥"))
+                 for item in items)
+    booked, source = (("CNY", original_currency.NAMED) if marked else (meaning.currency, meaning.source)
+                      if meaning.kind == original_currency.ACCOUNT else (None, ""))
+    if booked and foreign and (source == original_currency.DEFAULT or booked == "CNY" and _foreign_money_format(row, candidates)):
+        booked = None
+
+    def in_currency(currency):
         changed = list(row)
-        changed[pair.currency["index"]] = booked
-        why = (f"“{heading}”自己写明币种" if pair.named else f"余额按“{heading}”变动") + f"，本行按“{heading}”计，币种为{booked}"
-        details = {"currency_basis": lead + why}
+        for item in pair.currencies:
+            changed[item["index"]] = currency
+        return changed
+
+    if booked:
+        why = ("本格金额写明人民币" if marked else f"“{heading}”自己写明币种" if pair.named
+               else f"余额按“{heading}”变动，{_ORIGINAL_SOURCES[source]}")
+        details = {"currency_basis": f"{lead}{why}，本行按“{heading}”计，币种为{booked}"}
         if original is not None:
             details.update(source_transaction_amount=format(abs(original), ".2f"),
                            source_transaction_currency=written or "CNY")
-        return changed, details, False
+        return _PairReading(in_currency(booked), details, default=source == original_currency.DEFAULT)
+    if unread:
+        return _PairReading(row, {}, held=f"{lead}本行“{name}”读不出，“{heading}”没有写币种，金额待核。")
     if original is None:
-        # Nothing beside the currency: the row stays as it reads, and a foreign one is asked.
-        return (row, {}, True) if written not in ("", "CNY") else None
-    # The amount's own sign says the direction; 原币金额 gives its size.
-    size = abs(original) if amount > 0 and original > 0 else -abs(original) if amount < 0 else original
+        if written in ("", "CNY"):
+            return None
+        # The currency names a cell left blank, and nothing says the account's own.
+        if foreign:
+            return _PairReading(row, {}, held=f"{lead}本行“{name}”空着，“{heading}”的币种不能确认，金额待核。")
+        return _PairReading(in_currency("CNY"), {
+            "currency_basis": f"{lead}本行“{name}”空着，“{heading}”没有写币种，按人民币计"}, asked=True, default=True)
+    # 原币金额 gives the size; the direction stays what the row's own amount says.
+    changed = list(row)
     with localcontext() as context:
         context.prec = 50
-        changed = _with_cell(row, item["index"], size / item["factor"])
+        for item in items:
+            changed = _with_cell(changed, item["index"], abs(original).copy_sign(amount) / item["factor"])
     proved = meaning.kind == original_currency.ORIGINAL
-    why = f"余额按“{names['original']}”变动" if proved else f"“{heading}”没有写币种，余额也证明不了"
-    return changed, {"currency_basis": lead + why + f"，本行按“{names['original']}”计"}, not proved
+    why = f"余额按“{name}”变动" if proved else f"“{heading}”没有写币种，余额也证明不了"
+    return _PairReading(changed, {"currency_basis": f"{lead}{why}，本行按“{name}”计"}, asked=not proved)
 
 
 @functools.lru_cache(256)
@@ -11224,7 +11293,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     enabled = profile in READING_PROFILES and ordinary and _structure_reading
     # A saved session of a closed bank layout replays by that layout's own
     # profile, which keeps F84 and F85 with the amount-sign reading.
-    fixed = ordinary and _structure_reading is True and (enabled is True or bool(options.get("_amount_sign")))
+    fixed = ordinary and _structure_reading in (True, 11) and (enabled is True or bool(options.get("_amount_sign")))
     with (table_structure_reading.reading(enabled, _source_name, fixed), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
@@ -12659,17 +12728,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 if sign_reading else None)
 
                 # F87: the currency column names 原币金额, not this row's own amount.
-                pair_region = sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0
-                if pair_region not in original_pairs:
-                    original_pairs[pair_region] = pair = (_original_pair(headers, candidates, profile)
+                pair_header = sheet["path"], tuple(_text(value) for value in headers)
+                if pair_header not in original_pairs:
+                    original_pairs[pair_header] = pair = (_original_pair(headers, candidates, profile)
                                                           if table_structure_reading.original_currency() else None)
                     if pair is not None:
-                        pair.meaning = _original_meaning(
-                            pair, (row, *raw_rows[index:]), candidates, declared=declared_account_currency,
-                            foreign_note=bool(preamble_foreign_row or preamble_blank_row))
-                pair = original_pairs[pair_region]
-                paired = _original_reading(pair, row, row_money_candidates) if pair is not None else None
-                money_row = paired[0] if paired else row
+                        pair.read((row, *raw_rows[index:]), declared_account_currency)
+                pair = original_pairs[pair_header]
+                paired = (_original_reading(pair, row, row_money_candidates, bool(
+                    preamble_foreign_row or preamble_blank_row or preamble_withhold or forced or foreign_elsewhere))
+                          if pair is not None and not _booked_amount(row, headers, row_money_candidates,
+                                                                     declared_account_currency) else None)
+                money_row = paired.row if paired else row
 
                 def read_row(reading, chain_direction=None):
                     return _interpret_table_row(
@@ -12823,9 +12893,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     result, disposition, reason = None, "unresolved", "invalid_currency"
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "currency_basis": UNBOUND_CURRENCY_BASIS, "reason": currency_reason}
-                if paired and result is not None:
-                    parsed_details.update(paired[1])
-                    if paired[2] and table_amount_sign.QUESTION not in parsed_details:
+                if paired and paired.held and result is not None:
+                    result, disposition, reason = None, "unresolved", "invalid_currency"
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
+                                      "currency_basis": UNBOUND_CURRENCY_BASIS, "reason": paired.held}
+                elif paired and result is not None:
+                    parsed_details.update(paired.details)
+                    if paired.default:
+                        # Later notes and other sheets are looked at as for any CNY default.
+                        defaulted.add(sheet["path"])
+                    if paired.asked and table_amount_sign.QUESTION not in parsed_details:
                         asked = ORIGINAL_AMOUNT_REASON
                         cells = _question_cells(row, row_candidates, currency=True)
                         cells.append({"role": "amount", "column": pair.original["index"] + 1,
