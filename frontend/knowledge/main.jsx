@@ -321,7 +321,7 @@ function Library({b,initial}){
 
 // Unwritten text stays in this window, isolated by case incarnation, scope and edition.
 // Only a fresh binding can compare it with the current draft.
-let settled=Promise.resolve(true)
+let settled=Promise.resolve(true),opened=settled
 const interrupted=new Map()
 // An earlier edition can supply text for copying only after a fresh grant
 // for the same case instance, library and page with the same originals.
@@ -421,15 +421,16 @@ function bind(){
   waiting(b.scope==='general'?'正在打开通用知识库…':'正在打开本案知识库…')
   const data={case:String(b.context.caseId || ''),generation,request:b.request,window:epoch,scope:b.scope}
   // One opening at a time: a second click waits, and names the binding the service then holds.
-  const opening=settled.then(async()=>{
+  // Kept apart from settled, so that closing the window never waits for a slow opening.
+  const opening=Promise.all([settled,opened]).then(async()=>{
     if(!valid(b))return
     let recovery=null
     if(b.cite&&!pageBinding){
       // After a reload this page holds no library yet. The click opens the page, so it is bound like any other opening.
-      const opened=await post('bind',{...data})
-      if(opened.allowed&&isCurrentCase(b.context,false))pageBinding=opened.page_binding
-      if(!valid(b)||!opened.allowed)return opened
-      recovery=opened.interrupted // Told once by the service, shown once the citation has opened.
+      const first=await post('bind',{...data})
+      if(first.allowed&&isCurrentCase(b.context,false))pageBinding=first.page_binding
+      if(!valid(b)||!first.allowed)return first
+      recovery=first.interrupted // Told once by the service, shown once the citation has opened.
       data.request=b.request=++requestId
     }
     if(b.cite)Object.assign(data,{citation:b.cite.locator,page_binding:pageBinding})
@@ -438,7 +439,7 @@ function bind(){
     if(recovery)payload.interrupted=recovery
     return payload
   })
-  settled=opening.then(()=>true,()=>false)
+  opened=opening.then(()=>true,()=>false)
   opening
     .then(payload=>{
       if(!valid(b)||!payload)return
