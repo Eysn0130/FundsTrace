@@ -30,12 +30,12 @@ CLAIM = "PAIR-SAME-ASSESSED"
 # Three calibrated paths. The payer's ledger closed over the whole reach: the receipt has a payment, and there
 # is one. The payee's: the payment has one receipt, if it was received at all. Closed around the pair only, a
 # partner booked days apart and missing stays conceivable.
-PAYER_PATH, PAYEE_PATH, NEAR_PATH = "closed_reach_payer", "closed_reach_payee", "closed_around"
+PAYER_PATH, PAYEE_PATH = "closed_reach_payer", "closed_reach_payee"
 # Booked more than TOLERANCE apart, proved as PAYER_PATH is: a unit of its own, since no such pair is known yet.
 LATE_PATH = "closed_reach_payer_late"
 # Both ledgers whole: the one path the program takes by itself (`prove`), and never the model's.
 BOTH_PATH = "closed_both"
-VERSION = "pair-assessed-v8"
+VERSION = "pair-assessed-v9"
 # The three-day rule's own reach, in calendar days: a counterpart is not looked for beyond it.
 HORIZON_DAYS = 3
 # The same to the second, for how far a ledger must be whole: no longer than this lies between the two bookings.
@@ -269,12 +269,13 @@ def _naming_others(case_id, found, through=frozenset()):
                     else payee_name end as name from {db.case_flows(case_id)}
                 where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, accounts]):
             holders[row["self_account"]].add(row["name"])
+    holders = dict(holders)  # Looking a number up must not make it one with a ledger of its own.
     return [all(number and not counterparty.is_placeholder(number) and not account_keys.unusable_identifier(number)
                 and not account_keys.partial_number(number)
                 for number in (item[other + "_account"], item[f"raw_{other}_account"]))
             and item[other + "_account"] != peer
             and (item[other + "_account"] in holders or (item.get("self_account"), item[other + "_account"]) not in through)
-            and _strangers({name for name in {item[other + "_name"], *holders[item[other + "_account"]]} if name},
+            and _strangers({name for name in {item[other + "_name"], *holders.get(item[other + "_account"], ())} if name},
                            {name for name in names if name})
             for item, other, peer, names in found]
 
@@ -309,15 +310,35 @@ def _paid_before(case_id, ledgers, payer, payee):
                                   _through(ledgers, (payer, payee))))
 
 
+def _as_written(stamp):
+    """The time a row can stand for: a midnight may write a day only, and no seconds a minute only."""
+    if stamp.time() == time.min:
+        return stamp, datetime.combine(stamp.date(), time.max)
+    return stamp, stamp + timedelta(seconds=59) if not (stamp.second or stamp.microsecond) else stamp
+
+
 def _sent_again(ledgers, payer, payee):
-    """Whether the payer's ledger takes this amount in after the payment and pays it out again before the receipt can
-    have been booked, whoever either names: the payment may have come back and gone out once more."""
-    latest = _on_clock_of(payer, mirror_pairs._clamped(payee["trade_time"], mirror_pairs.TOLERANCE), payee)
-    since = [item for item in ledgers[payer["self_account"]] if item["id"] != payer["id"] and item["trade_time"]
-             and item["amount"] == payer["amount"] and (item["currency"] or "") in ("", payer["currency"])
-             and payer["trade_time"] <= item["trade_time"] <= latest]
-    back = min((item["trade_time"] for item in since if not _paying(item)), default=None)
-    return back is not None and any(_paying(item) and item["trade_time"] >= back for item in since)
+    """Whether this amount may have gone twice and come back once, whoever the rows name: the payer paid it out once
+    more beside the receipt and took it in again after its payment, or the payee took it in once more beside the
+    payment and had paid it out before its receipt. The receipt may then be the other payment's, or a return."""
+    def moved(row, paying, low, high):
+        for item in ledgers[row["self_account"]]:
+            if (item["id"] != row["id"] and item["amount"] == row["amount"] and _paying(item) == paying
+                    and (item["currency"] or "") in ("", row["currency"])):
+                first, last = _as_written(item["trade_time"]) if item["trade_time"] else (low, high)
+                if first <= high and last >= low:
+                    return True
+        return False
+
+    def beside(row, other):
+        first, last = _as_written(other["trade_time"])
+        return (_on_clock_of(row, mirror_pairs._clamped(first, -mirror_pairs.TOLERANCE), other),
+                _on_clock_of(row, mirror_pairs._clamped(last, mirror_pairs.TOLERANCE), other))
+
+    return (moved(payer, True, *beside(payer, payee))
+            and moved(payer, False, payer["trade_time"], _days(payer, WIDER)[1])
+            or moved(payee, False, *beside(payee, payer))
+            and moved(payee, True, _days(payee, WIDER)[0], _as_written(payee["trade_time"])[1]))
 
 
 def _unanswered(case_id, ledgers, pair, row, low, high):
@@ -347,15 +368,18 @@ def _unanswered(case_id, ledgers, pair, row, low, high):
     back = moved([*ledgers[row[other + "_account"]], *third], paying, low - reach, high + reach)
     here = [item for item in moved(own, not paying, low - 2 * reach, high + 2 * reach) if item["trade_time"]]
     names, through = _known_as(ledgers, row["self_account"]), _through(ledgers, pair)
-    # A row of this ledger answers only for the ledger that books the return, not where it names somebody else.
+    # A row of this ledger answers for the ledger that books the return unless it writes another complete number
+    # without a name that ledger goes by.
     writers, known = {item["self_account"] for item in back}, {}
     for writer in writers:
         books = {**ledgers, writer: ledgers.get(writer) or [entry for entry in ledgers.get(None, ())
                                                             if entry["self_account"] == writer]}
         known[writer] = _known_as(books, writer)
-    asked = [(mine, "payer" if paying else "payee", writer, known[writer]) for writer in writers for mine in here]
-    apart = {(mine["id"], writer) for (mine, _, writer, _), elsewhere in zip(asked, _naming_others(case_id, asked, through))
-             if elsewhere}
+    end = "payer" if paying else "payee"
+    apart = {(mine["id"], writer) for writer in writers for mine in here
+             if (number := mine[end + "_account"]) and number != writer and not counterparty.is_placeholder(number)
+             and not account_keys.unusable_identifier(number) and not account_keys.partial_number(number)
+             and mine[end + "_name"] not in known[writer] - {None, ""}}
     for item, elsewhere in zip(back, _naming_others(
             case_id, [(item, other, row["self_account"], names) for item in back], through)):
         if elsewhere:
@@ -549,7 +573,7 @@ def _both(case_id, ledgers, pair, spans, apart, standing):
 
 
 def _either(case_id, ledgers, pair, spans, apart, standing):
-    """(the ledgers closed around the pair, those closed over a counterpart's whole reach, the path): one is enough."""
+    """(the ledgers closed around the pair, those closed over a counterpart's whole reach, the path): the second is needed."""
     payer, payee = pair
     # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
     # The two rows stand for each other here, however far apart, and for no other row.
@@ -575,7 +599,10 @@ def _either(case_id, ledgers, pair, spans, apart, standing):
         raise Refused("pair_ledger_short")
     if not held[4]:
         raise Refused("pair_payee_open")
-    return closed, reach, (LATE_PATH if apart else PAYER_PATH if "payer" in reach else PAYEE_PATH if reach else NEAR_PATH)
+    # Closed around the two rows only, a ledger cut short can hide the payment this receipt is really of.
+    if not reach:
+        raise Refused("pair_ledger_open")
+    return closed, reach, (LATE_PATH if apart else PAYER_PATH if "payer" in reach else PAYEE_PATH)
 
 
 def _check(case_id, group, target, records, originals, program):

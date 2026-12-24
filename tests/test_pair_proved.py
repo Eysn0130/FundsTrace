@@ -79,6 +79,19 @@ def test_two_whole_ledgers_prove_the_pair(client, make_case, ours, theirs):
     *[([P], [(paid, "SYN-X-0010", -43, {"name": "合成钱包科技有限公司"}), R,
              ("10:00:40", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"})], {}, reason)
       for paid, reason in (("09:59:00", "pair_rival_open"), ("2041-03-10 10:00:00", "pair_rival_open"))],
+    # The payer's return bears a day only.
+    ([("10:00:05", B, -43, ASKED), ("2041-03-15", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"}),
+      ("10:01:10", "SYN-X-0011", -43, {"name": "合成网络科技有限公司"})], [("10:01:12", A, 43, ASKED)], {}, "pair_rival_open"),
+    # Paid through one account first, then directly; the direct one comes back next day.
+    ([("09:59:50", "SYN-X-0011", -43, {"name": "合成网络科技有限公司"}), P,
+      ("2041-03-16 10:00:00", "SYN-X-0010", 43, {"name": "合成钱包科技有限公司"})], [("10:00:03", A, 43, ASKED)], {},
+     "pair_rival_open"),
+    # The payee's own payment through one account comes back as the receipt; the true one names another.
+    *[([P], [(paid, "SYN-X-0010", -43, {"name": "合成钱包科技有限公司"}), R,
+             ("10:00:40", "SYN-X-0011", 43, {"name": "合成网络科技有限公司"})], {}, "pair_rival_open")
+      for paid in ("09:59:00", "2041-03-10 10:00:00")],
+    # A return is not answered by a payment on to a complete number that bears no name.
+    ([P, ("10:01:00", BANK, 43)], [R, ("10:02:05", C, -43, {"name": ""})], {}, "pair_return_open"),
     # A return to the payer is not answered by what the payee pays on to somebody else, in the pair's second or not.
     ([P, ("10:01:00", BANK, 43)], [R, ("10:01:05", C, -43)], {}, "pair_return_open"),
     ([P, ("10:00:00", BANK, 43)], [R, ("10:00:05", C, -43)], {}, "pair_return_open"),

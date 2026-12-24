@@ -23,7 +23,7 @@ def model_path(monkeypatch):
 
 
 def _books(client, make_case, paid=(), received=(), after=(), summary=("", ""), kind=("转账", "转账"),
-           clocks=("10:00:00", "10:00:05"), wide=False, balance=543, extra=None, gap=None, above="", currency=True,
+           clocks=("10:00:00", "10:00:05"), wide=True, balance=543, extra=None, gap=None, above="", currency=True,
            name="Synthetic one closed ledger"):
     """The payer's ledger closes around its 43, or over the whole reach if wide; the payee's closes only up to it.
 
@@ -77,7 +77,7 @@ def _other(stamp, own, way, balance, serial, number="", name="", amount="43.00")
     return [stamp, own, "合成甲" if own == A else "合成乙", number, name, way, amount, str(balance), "CNY", serial, "转账", ""]
 
 
-def _runtime(local, monkeypatch, path=pair_assessed.NEAR_PATH, choice="R2"):
+def _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH, choice="R2"):
     runtime = local()
     entry = calibrate(monkeypatch, runtime, "pair", pair_assessed.CLAIM, path, _question())
     runtime.response = choice
@@ -117,7 +117,7 @@ def test_an_assessed_pair_is_written_read_back_cold_and_overturned(client, datab
 
 def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, monkeypatch):
     cid, anchor, _ = _books(client, make_case)
-    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
+    _runtime(local, monkeypatch, path=pair_assessed.PAYEE_PATH)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == "first_vote_unmeasured" and not _decisions(cid)
 
@@ -138,7 +138,7 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
       "balance": 500}, "pair_ledger_short"),
     ({"extra": ("交易名称", "退款")}, "pair_text_objects"),
     # More than two minutes apart: one late transfer only where the payer's ledger is whole for three days before.
-    ({"clocks": ("10:00:00", "10:30:00")}, "pair_clocks_apart"),
+    ({"wide": False, "clocks": ("10:00:00", "10:30:00")}, "pair_clocks_apart"),
     ({"wide": "payee", "clocks": ("10:00:00", "10:30:00")}, "pair_clocks_apart"),
     ({"wide": True, "clocks": ("10:00:00", "2041-03-05 10:00:01")}, "pair_clocks_apart"),
     # Rows never entered: the counterpart itself, and a payment with its return that balances hide.
@@ -195,13 +195,21 @@ def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
 
 
 @pytest.mark.parametrize("wide,path", [
-    (True, pair_assessed.PAYER_PATH), ("payee", pair_assessed.PAYEE_PATH), (False, pair_assessed.NEAR_PATH)])
+    (True, pair_assessed.PAYER_PATH), ("payee", pair_assessed.PAYEE_PATH)])
 def test_each_path_writes_under_its_own_unit(client, make_case, local, monkeypatch, wide, path):
     cid, anchor, _ = _books(client, make_case, wide=wide)
     _runtime(local, monkeypatch, path=path)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["outcome"] == "adopted"
     assert json.loads(_decisions(cid)[0]["basis_json"])["model_proof"]["path"] == path
+
+
+def test_a_ledger_closed_around_the_two_rows_only_leaves_them_open(client, make_case, local, monkeypatch):
+    """Cut short, it may lack the earlier payment this receipt is really of."""
+    cid, anchor, _ = _books(client, make_case, wide=False)
+    runtime, _ = _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == "pair_ledger_open" and not runtime.seen and not _decisions(cid)
 
 
 @pytest.mark.parametrize("change", [
@@ -245,7 +253,7 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     """A payment and its return both missing leave the balances closed. The next row that proves them closed can
     stand long after the pair: whatever the other ledger books up to it must be there."""
     cid, anchor, _ = _books(client, make_case, wide=wide, after=[back])
-    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH if wide else pair_assessed.NEAR_PATH)
+    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
     review(client, cid, anchor)
     near = back[0] < "2041-03-06"
     assert _settled(client, cid, "pair")["reason"] == ("pair_return_open" if near else "pair_ledger_open")
