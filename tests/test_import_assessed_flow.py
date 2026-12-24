@@ -1,6 +1,7 @@
 """An assessed column use from two first answers to the ledger and back. Synthetic originals, stub models.
 
 The calibration entries here exist only inside these tests; the product table stays empty."""
+from contextlib import contextmanager
 import json
 
 import pytest
@@ -276,3 +277,52 @@ def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_
         [decision] = staged(client, case, view).json()["decisions"]
         ready = _submit(client, case, view, decision).raise_for_status().json()
         assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
+
+
+@pytest.mark.parametrize("confidences, admission", [((.95,), "auto"), ((.3,), "confirm_required"),
+                                                    ((.95, .3), "confirm_required")])
+def test_a_question_asked_again_keeps_nothing_an_earlier_review_passed(
+        client, make_case, monkeypatch, runtime, confidences, admission):
+    """The case's sources change after a first review passed the threshold; the one that counts does not."""
+    from app.services.decisions import queue
+    from test_decisions_review import Answers, gateway
+    from test_official_review_tools import agent_review, calls
+
+    reviews = []
+
+    class Reviewer(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                                tools=(), thinking=False, reasoning=None):
+            if not tools:
+                return {"choice": "direction"}
+            reviews.append(confidences[len(reviews)])
+            return agent_review(self, [calls("column_profile", {"column": 3}), gateway.says(
+                {"answer": "direction", "confidence": reviews[-1]})], prompt, offers, read, fresh, binding,
+                tools=tools, answer_schema=answer_schema, thinking=thinking)
+
+    runtime(Reviewer({"d1-2b": ("direction", .9), "d3-nano": ("direction", .6)}, None))
+    host = client.app.state.model_runtime
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "import", import_assessed.CLAIM, PATH, import_assessed.question(False),
+        calibration.model_revision(host, review.REVIEW_VERSION), .9, .8, 300, 0, "0" * 64),))
+    lease = host.lease
+
+    @contextmanager
+    def both(_roles):      # asked again from the review on, the stand-in still answers for every model
+        with lease(("d1-2b", "d3-nano")) as provider:
+            yield provider
+
+    monkeypatch.setattr(host, "lease", both)
+    case, trial = make_case(), import_assessed.trial
+
+    def changed_after(*args):
+        found = trial(*args)
+        if len(confidences) == 2 and len(reviews) == 1:
+            queue.source_changed(case)
+        return found
+
+    monkeypatch.setattr(import_assessed, "trial", changed_after)
+    view = preview(client, case, REVIEWED)
+    assert import_queue.settle(client.app, 20)
+    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert tuple(reviews) == confidences and decision["admission"] == admission

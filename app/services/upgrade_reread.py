@@ -124,9 +124,10 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-#  27  amount-sign-reading-v5: two rows with one number and opposite directions
-#      are a reversal only where wording, a minus or the balances say so;
-#      the others count again.
+#  27  amount-sign-reading-v5: a row is a reversal where its summary, remark,
+#      kind or mark column says 冲正, 撤销, 冲销 or 抹账 and nowhere else; rows
+#      left out for one number, a minus or their balances count again, and so
+#      do remittances returned (退汇).
 #  28  table-structure-reading-v9 (F81): the own number stated above the header
 #      is read whole (written in groups, beside a name, with a currency); a part
 #      of a number, or one of several, is never registered as the own account.
@@ -806,7 +807,8 @@ def _diff():
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
         values = [key[column] for column in _KEY]
         found = db.q_raw(f"select * from reread_unmatched where {match} order by side, rank", values)
-        name = db.q_raw(f"select filename from reread_after where {match} union all select filename from reread_before where {match} limit 1",
+        name = db.q_raw(f"""select filename from (select 0 side,filename from reread_after where {match}
+                            union all select 1,filename from reread_before where {match}) order by side,filename limit 1""",
                         [*values, *values])
         identity = {"filename": name[0]["filename"] if name else "", "member_path": key["member_path"],
                     "original": key["original"][:12], "source_row": key["source_row"]}

@@ -10,6 +10,8 @@ on:
       - app/native.py
       - app/code_identity.py
       - app/import_staging.py
+      - app/table_import.py
+      - app/xlsx_cells.py
       - scripts/build_native.py
       - scripts/build_desktop_backend.py
       - desktop/host-policy.cjs
@@ -21,6 +23,13 @@ on:
       - tests/test_import_plan_staging.py
       - tests/test_details_pool_memory_policy.py
       - tests/test_staged_*.py
+      - tests/test_formula_results.py
+      - tests/test_workflow_ui.py
+      - tests/test_diagnostics.py
+      - tests/test_table_xls_reader.py
+      - tests/test_review_xlsx_date_cells.py
+      - tests/test_spreadsheet_xml_path.py
+      - scripts/compare_workbooks.py
       - .github/workflows/native.yml
   workflow_dispatch:
 
@@ -55,16 +64,17 @@ jobs:
         run: python scripts/build_native.py
       # FUNDS_TRACE_NATIVE=1 turns a missing module into a failure instead of skipped comparisons.
       - name: Compare it with the Python code
-        run: python -m pytest tests/test_native_staging.py -q -rs
+        run: python -m pytest tests/test_native_staging.py tests/test_native_xlsx.py -q -rs
         env:
           FUNDS_TRACE_NATIVE: '1'
-      - name: Run the import staging tests on it
+      - name: Run the import staging and workbook tests on it
         if: runner.os == 'Linux'
         run: >-
           python -m pytest tests/test_import_staging.py tests/test_import_staging_spill.py tests/test_import_plan_staging.py
           tests/test_details_pool_memory_policy.py tests/test_staged_items_layout.py tests/test_staged_identity_index.py
           tests/test_staged_binding_costs.py tests/test_preview_binding_cache.py tests/test_journal_spool.py
-          tests/test_import_auto_resume.py -q
+          tests/test_import_auto_resume.py tests/test_spreadsheet_xml_path.py tests/test_review_xlsx_date_cells.py
+          tests/test_formula_results.py tests/test_workflow_ui.py tests/test_diagnostics.py tests/test_table_xls_reader.py -q
         env:
           FUNDS_TRACE_NATIVE: '1'
 

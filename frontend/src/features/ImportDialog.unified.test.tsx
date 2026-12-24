@@ -529,7 +529,9 @@ describe('the common import workspace', () => {
       fireEvent.contextMenu(child);
       fireEvent.click(screen.getByRole('menuitem', { name: '文件信息' }));
       const info = screen.getByRole('dialog', { name: '文件信息' });
-      expect(await within(info).findByText('2026-11-13 10:01:01 UTC')).toBeTruthy();
+      // Registered in UTC, shown in this computer's time zone.
+      const at = new Date('2026-11-13T10:01:01Z'), two = (part: number) => String(part).padStart(2, '0');
+      expect(await within(info).findByText(`${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:01`)).toBeTruthy();
       fireEvent.keyDown(info, { key: 'Escape' });
       fireEvent.contextMenu(child);
       fireEvent.click(await screen.findByRole('menuitem', { name: '删除所属压缩包…' }));

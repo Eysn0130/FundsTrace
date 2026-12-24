@@ -144,6 +144,10 @@
     function pick(x, y, nativePick) {
       let priority = 0, topNode = null, topNodeOrder = 0, nodePriority = 0;
       const hits = [];
+      // A selected relation's amount is repainted over the accounts, with its
+      // review dot. Collect what the pointer meets of each such relation.
+      const fronts = [];
+      for (const [text, level] of raised) if (level > 1 && !text.destroyed && text.get('parent')) fronts.push({ group:text.get('parent'), text:null, dot:null });
       for (const [size, level] of levels) {
         const bucket = level.get(cell(Math.floor(x / size), Math.floor(y / size)));
         if (bucket === undefined) continue;
@@ -156,12 +160,21 @@
           if (item.destroyed || shape.destroyed || shape.get('visible') === false) continue;
           const group = item.getContainer();
           if (group.get('visible') === false) continue;
+          const level = raised.size ? raised.get(shape) || 0 : 0;
+          const front = fronts.length && fronts.find(entry => entry.group === group);
+          if (front && (level > 1 || weight > 1)) {
+            // The amount is hit on its whole plate, the dot on its own disc.
+            if (level > 1) front.text = shape;
+            else if (!shape.isHit || shape.isHit(x, y)) front.dot = shape;
+            continue;
+          }
           const order = nodeOrder.get(group);
           if (order ? order < topNodeOrder || (order === topNodeOrder && weight < nodePriority)
             : weight < priority) continue;
           // Edge groups are in world space; node groups translate their shapes.
           const m = item.getModel();
-          if (shape.isHit && !shape.isHit(x - (m.source ? 0 : m.x), y - (m.source ? 0 : m.y))) continue;
+          // An amount raised among the amounts is hit on its whole plate.
+          if (shape.isHit && !level && !shape.isHit(x - (m.source ? 0 : m.x), y - (m.source ? 0 : m.y))) continue;
           // In G6's typed layers the node group paints above the relations.
           // Compare whole node groups before comparing their internal targets.
           if (order) {
@@ -172,7 +185,16 @@
           hits.push(shape);
         } while (link!==bucket);
       }
+      // Painted after the accounts, in this order: amount, then its dot.
+      for (let i = fronts.length - 1; i >= 0; i--) {
+        if (fronts[i].dot || fronts[i].text) return fronts[i].dot || fronts[i].text;
+      }
       if (topNode) return topNode;
+      if (hits.length > 1 && raised.size) {
+        // Among the amounts, a raised one is painted above those it covers.
+        const up = hits.filter(hit => raised.has(hit));
+        if (up.length) hits.splice(0, hits.length, ...up);
+      }
       if (hits.length < 2) return hits[0];
       const native = nativePick();
       if (hits.includes(native)) return native;
@@ -334,10 +356,46 @@
     if (pass?.ctx===ctx) pass.labels.push(label);
     else label.draw(ctx);
   }
+  // The amount of the relation under the pointer is painted on a plate of
+  // the canvas colour after every other amount, so that it reads in full
+  // where amounts lie on each other (level 1). Hovering never changes what
+  // is in front of an account. The amount of the selected relation is also
+  // painted once more after the accounts (level 2), so that an account or
+  // its name cannot hide it either.
+  const raised=new Map();
+  const companions=text=>(text.get('parent')?.getChildren?.()||[]).filter(shape=>
+    shape!==text&&['funds-label-underline','funds-mirror-dot'].includes(shape.get?.('name')));
+  function raiseLabel(text,level) {
+    // A rebuilt graph destroys its shapes without lowering them first.
+    for (const shape of raised.keys()) if (shape.destroyed) raised.delete(shape);
+    level=level===true?1:Number(level)||0;
+    const previous=text&&raised.get(text)||0;
+    if (!text || previous===level) return false;
+    if (level) raised.set(text,level); else raised.delete(text);
+    // Mark the glyph area for repainting without touching metrics or hit box.
+    text.onCanvasChange?.('attr');
+    // Over the accounts its dot is repainted too, partly outside that area.
+    if (level>1 || previous>1) for (const shape of companions(text)) shape.onCanvasChange?.('attr');
+    return true;
+  }
   function fillLabel(ctx) {
     const zoom=textScale(ctx,this);
     const size=this.attr('fontSize')*zoom;
-    if (size>=7 && !this.attr('stroke')) {
+    let plate=false;
+    if (!printing && raised.has(this)) {
+      // The plate is the text's own box. Nothing of a raised amount is
+      // painted outside it, so repainting that box always restores the scene.
+      const box=this.getBBox?.();
+      if (box && [box.minX,box.minY,box.maxX,box.maxY].every(Number.isFinite)) {
+        ctx.save();
+        try {
+          ctx.fillStyle=labelEdge().replace(/,\.91\)$/,',1)');
+          ctx.fillRect(box.minX,box.minY,box.maxX-box.minX,box.maxY-box.minY);
+          plate=true;
+        } finally { ctx.restore(); }
+      }
+    }
+    if (size>=7 && !plate && !this.attr('stroke')) {
       ctx.save();
       try {
         ctx.lineJoin='round';
@@ -372,7 +430,15 @@
           Object.getPrototypeOf(path).afterDrawPath.call(path,ctx);
         } finally { ctx.restore(); }
       }
-      for (const batch of [frame.labels, frame.dots]) {
+      // Raised amounts go last, in their own order, over every other amount.
+      // An underline lies inside its amount's plate and follows it.
+      let labels=frame.labels;
+      if (raised.size && labels.some(shape=>raised.has(shape))) {
+        const up=labels.filter(shape=>raised.has(shape)),groups=new Set(up.map(shape=>shape.get('parent')).filter(Boolean));
+        const follows=shape=>!raised.has(shape)&&groups.has(shape.get('parent'));
+        labels=[...labels.filter(shape=>!raised.has(shape)&&!follows(shape)),...up,...labels.filter(follows)];
+      }
+      for (const batch of [labels, frame.dots]) {
         for (const shape of batch) Object.getPrototypeOf(shape).draw.call(shape,ctx,region);
       }
     } finally { pass = parent; }
@@ -398,12 +464,40 @@
     const target = this.get('name') === 'funds-mirror-dot' ? pass.dots : pass.labels;
     target.push(this);
   }
+  // The account layer paints after the relation layer. Repaint the amount of
+  // the selected relation, its underline and its review dot right after it,
+  // in the same transform and dirty region. Their groups, metrics and place
+  // in the scene stay as they are.
+  const topped = new WeakSet();
+  function raiseOverNodes(edgeLayer) {
+    const nodes = edgeLayer.get('parent')?.getChildren?.().find(child => child.get?.('className') === 'node-container');
+    if (!nodes || typeof nodes.draw !== 'function' || topped.has(nodes)) return;
+    topped.add(nodes);
+    const draw = nodes.draw;
+    nodes.draw = function (ctx,region) {
+      draw.call(this,ctx,region);
+      if (!raised.size || printing || this.getMatrix?.() || this.getClip?.()) return;
+      for (const [text, level] of raised) {
+        if (level < 2) continue;
+        const group = text.get('parent');
+        // Only what the relation layer itself would paint in this frame.
+        if (text.destroyed || text.get('visible') === false || !group || group.get('visible') === false
+          || group.getMatrix?.() || group.get('parent') !== edgeLayer || !edgeLayer.getChildren().includes(group)) continue;
+        const rest = companions(text);
+        for (const shape of [text, ...rest.filter(child => child.get('name') !== 'funds-mirror-dot'),
+          ...rest.filter(child => child.get('name') === 'funds-mirror-dot')]) {
+          if (shape.get('visible') !== false) Object.getPrototypeOf(shape).draw.call(shape,ctx,region);
+        }
+      }
+    };
+  }
   const layered = new WeakSet();
   function layerEdgeLabels(item) {
     const group = item.getContainer(), layer = group?.get?.('parent');
     if (layer?.get?.('className') !== 'edge-container' || typeof layer.draw !== 'function') return;
     if (!layered.has(layer)) {
       layered.add(layer);
+      raiseOverNodes(layer);
       const draw = layer.draw;
       layer.draw = function (ctx,region) {
         if (this.getMatrix?.() || this.getClip?.()) return draw.call(this,ctx,region);
@@ -1014,5 +1108,5 @@
     }
     return Object.freeze({ query, include, replace, patch, containsAll, get version() { return version; } });
   }
-  root.FundsGraphViewport = Object.freeze({ build, intersects, textScale, labelEdge, setPrinting, queueLabel, prepareItem, createHitIndex, pickNearby, setReadingOrder, withVisibleItems, prepareLabel, layerEdgeLabels, drawZoomDetail, drawLocalArcs, commitZoom, pan, settlePan, translateSurface, finishSurface, drawOverviewRegion });
+  root.FundsGraphViewport = Object.freeze({ build, intersects, textScale, labelEdge, setPrinting, queueLabel, prepareItem, createHitIndex, pickNearby, setReadingOrder, withVisibleItems, prepareLabel, raiseLabel, layerEdgeLabels, drawZoomDetail, drawLocalArcs, commitZoom, pan, settlePan, translateSurface, finishSurface, drawOverviewRegion });
 })(typeof window === 'undefined' ? globalThis : window);

@@ -587,22 +587,24 @@ def test_a_source_recorded_by_v1_with_the_same_facts_is_a_duplicate(client, data
 
 # Second review of b8c7795 ------------------------------------------------
 
-@pytest.mark.parametrize("variant", ["invalid_time", "reversal", "only_uncounted_blank"])
+@pytest.mark.parametrize("variant", ["invalid_time", "reversal", "reversal_pair", "only_uncounted_blank"])
 def test_a_blank_currency_beside_an_uncounted_row_never_rejects_the_table(client, make_case, variant):
     # 阻断1: 出 10.00 counted, 出 20.00 not counted, a dateless 本页合计 30.00, currency cells blank:
-    # the preview reads (no 400); 1 flow CNY 10.00.
+    # the preview reads (no 400); 1 flow CNY 10.00. A reversal whose original is not in the table counts (2026-12-24).
     counted = row(0, "000123", "出", "10.00", "", "SYN-01", "合成消费甲")
     uncounted = row(1, "SYN-DST", "出", "20.00", "", "SYN-02", "合成消费乙")
     if variant == "invalid_time":
         uncounted[0] = "2026-13-45 10:00:00"
     elif variant == "reversal":
         uncounted[4], uncounted[-1] = "-20.00", "冲正"
+    elif variant == "reversal_pair":
+        uncounted = [row(1, "SYN-DST", "出", "20.00", "", "SYN-02", "合成消费乙"), row(2, "SYN-DST", "出", "-20.00", "", "SYN-02", "冲正")]
     else:
         counted[5] = "CNY"
         uncounted[0] = "2026-13-45 10:00:00"
-    payload = lines(HEAD, counted, uncounted, ["", "", "", "", "30.00", "", "", "本页合计"])
+    payload = lines(HEAD, counted, *(uncounted if variant == "reversal_pair" else [uncounted]), ["", "", "", "", "30.00", "", "", "本页合计"])
     booked, _unresolved, _reasons, totals = money(carried(client, make_case, f"blank-{variant}.csv", payload))
-    assert (booked, totals) == (1, {"CNY": "10.00"})
+    assert (booked, totals) == ((2, {"CNY": "30.00"}) if variant == "reversal" else (1, {"CNY": "10.00"}))
 
 
 def test_one_rows_notes_never_fail_the_whole_table():

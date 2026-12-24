@@ -563,3 +563,69 @@ def test_a_copy_being_read_for_one_window_is_not_read_for_another(client, case):
     assert (answer.status_code, answer.json()["error"]["code"]) == (409, "import_intake_wait")
     queue.unclaim(case, listed[0]["entry_id"])
     assert client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview").status_code == 200
+
+
+def test_a_file_that_is_no_statement_is_marked_so_until_it_is_chosen_again(client, case):
+    bad, good = b"garbage\x00\x01\x02 not a table\n", _csv("B", "2.00")
+    listed = queue.record(case, GROUP, _sized(("bad.csv", bad), ("b.csv", good)))["items"]
+    # Read from its kept copy and refused by the reader.
+    _keep(case, listed[0], bad)
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview")
+    assert answer.status_code == 400, answer.text
+    # Read straight from the window and refused there: the window says so.
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/forget",
+                         json={"entry_ids": [listed[1]["entry_id"]], "stopped": False, "unreadable": True})
+    assert answer.status_code == 200, answer.text
+    assert [(item["name"], item["state"], item["unreadable"], item["staged"]) for item in queue.pending(case)["items"]] == [
+        ("bad.csv", "missing", True, False), ("b.csv", "missing", True, False)]
+    # Chosen again, the line is read afresh and may keep a copy again.
+    client.post(f"/api/v1/cases/{case}/imports/selections/forget", json={"entry_ids": [listed[1]["entry_id"]], "stopped": False})
+    _keep(case, listed[1], good)
+    assert [(item["name"], item["unreadable"], item["staged"]) for item in queue.pending(case)["items"]] == [
+        ("bad.csv", True, False), ("b.csv", False, True)]
+
+
+def test_an_import_already_committed_from_is_never_marked_unreadable(client, case):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    _over_v1(client, case, listed[0])
+    client.post(f"/api/v1/cases/{case}/imports/selections/forget",
+                json={"entry_ids": [listed[0]["entry_id"]], "stopped": False, "unreadable": True})
+    assert queue.pending(case)["items"] == []
+    assert db.q_raw("select state from import_intake_entries where entry_id=?", [listed[0]["entry_id"]])[0]["state"] == "listed"
+
+
+@pytest.mark.parametrize("kind", ["damaged", "unnamed_400", "program"])
+def test_only_a_file_the_reader_refused_is_marked_unreadable(client, case, monkeypatch, kind):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    if kind == "damaged":
+        # A copy damaged where it was kept was never read: the import is still unfinished.
+        kept = next(path for path in (queue._root() / listed[0]["entry_id"]).iterdir() if path.is_file())
+        kept.write_bytes(b"x" * len(a))
+        expected = 409
+    else:
+        # A 400 that does not name the file as the cause, and a failure of the program, are not the reader's refusal.
+        from app.api import v1
+        failure = ServiceError(400, "invalid_import_file", "合成失败") if kind == "unnamed_400" else RuntimeError("synthetic")
+
+        async def fail(*_args, **_kwargs):
+            raise failure
+        monkeypatch.setattr(v1, "upload", fail)
+        expected = 400 if kind == "unnamed_400" else 500
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview")
+    assert answer.status_code == expected, answer.text
+    assert [(item["name"], item["unreadable"], item["staged"]) for item in queue.pending(case)["items"]] == [("a.csv", False, False)]
+
+
+def test_a_refused_file_read_into_a_preview_after_all_is_unreadable_no_more(client, case):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    queue.forget(case, [listed[0]["entry_id"]], False, True)
+    assert queue.pending(case)["items"][0]["unreadable"]
+    made = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.csv", a, "text/csv")})
+    assert made.status_code == 200, made.text
+    queue.bind(case, listed[0]["entry_id"], [made.json()["import_id"]], False, read_directly=True)
+    assert not queue.pending(case)["items"][0]["unreadable"]

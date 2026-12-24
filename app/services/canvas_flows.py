@@ -3,13 +3,14 @@
 The local model fills in the conditions. The amounts, currencies, sides and counts of the answer are written here
 from the ledger, never by the model: `canvas_answer` puts the answer together from these results.
 """
-from dataclasses import dataclass, field
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 import json
 import re
 
-from .. import principal_ledger
-from . import canvas_dates, case_database as database, case_database_drill as drill
+from .. import counterparty
+from . import canvas_dates, canvas_pairs, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -77,6 +78,54 @@ class Total:
     count: int
 
 
+@dataclass(frozen=True)
+class Party:
+    party: str
+    label: str
+    account: str | None = None
+    own: bool = False
+
+
+NOBODY = Party("", "未写对方")
+SECONDS = 120  # For the statements written here. Those of the model keep their own limit.
+
+
+@dataclass
+class Sum:
+    """One line of the sums. `kind`: 出 and 入 are between the own side and others, 内 between two of the case's own
+    accounts, 外 between two others, None where neither side is written."""
+    kind: str | None
+    label: str | None
+    currency: str
+    payers: set = field(default_factory=set)
+    payees: set = field(default_factory=set)
+    count: int = 0
+    amount: Decimal | None = Decimal(0)
+
+    def add(self, payer, payee, count, amount):
+        self.payers.add(payer)
+        self.payees.add(payee)
+        self.count += count
+        self.amount = None if None in (self.amount, amount) else self.amount + amount
+
+
+def _alike(rows):
+    """The parties each name stands for: of those the case's own accounts pay one another, of the payers, of the payees."""
+    inside, payers, payees = defaultdict(set), defaultdict(set), defaultdict(set)
+    for one in rows:
+        if one.kind == "内":
+            for party in one.payers | one.payees:
+                inside[party.label].add(party.party)
+        for parties, names in ((one.payers, payers), (one.payees, payees)):
+            for party in parties:
+                if not party.own:
+                    names[party.label].add(party.party)
+    return inside, payers, payees
+
+
+KINDS = {"出": "付出", "入": "收入", "内": "本方账户之间互转", "外": "两边都不是本方", None: "没有写明两方"}
+
+
 @dataclass
 class Facts:
     """What the program has read for one question."""
@@ -86,6 +135,8 @@ class Facts:
     listed: set = field(default_factory=set)  # Those a result lists already.
     nothing: bool = False  # A free query found no record.
     unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
+    unread: str = ""  # Why the case could not be read for questions at all.
+    unfinished: set = field(default_factory=set)  # What ran out of memory or time and was not asked again with success.
     empties: int = 0
     used: bool = False
     own: set = field(default_factory=set)
@@ -106,6 +157,13 @@ class Facts:
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
+    pair: tuple = ()  # (payer, payee) where the question says outright who paid whom.
+    clear: bool = False  # It asks of nothing but what the one paid the other.
+    shown: bool = False  # The pair's own sum was given: what is asked after it is the model's.
+    plain: bool = False  # It asks for no more than their whole sum.
+    held: frozenset = frozenset()  # What else `first` was held to.
+    alone: str = ""  # The one of the case's several own people the question names.
+    first: str = ""  # The result that answers the question's own pair. It is shown before all others.
     # What was read for the last question of the same session that read anything.
     earlier: object = None
 
@@ -114,6 +172,7 @@ class Facts:
 
 
 NONE = "**没有查到"
+PAIR = "pair"  # In `Facts.unfinished`: who pays whom in the question could not be looked up.
 CURRENCIES = {"人民币": "CNY", "元": "CNY", "块": "CNY", "¥": "CNY", "￥": "CNY", "RMB": "CNY", "美元": "USD", "美金": "USD", "$": "USD",
               "US$": "USD", "港币": "HKD", "港元": "HKD", "HK$": "HKD", "欧元": "EUR", "€": "EUR", "英镑": "GBP", "£": "GBP",
               "日元": "JPY", "澳元": "AUD", "加元": "CAD", "新元": "SGD", "韩元": "KRW", "卢布": "RUB", "澳门元": "MOP"}
@@ -270,6 +329,8 @@ def _settled(given, own, parties):
     side = MONEY.get(given.pop("money", None))
     if side is None:
         return given
+    if all(given.get(name, OWN) not in OWN_WORDS for name in ("payer", "payee")) and given["payer"] != given["payee"]:
+        return given  # Who paid whom is said in full.
     other = "payee" if side == "payer" else "payer"
     if (side not in given or _ours(given[side], own, parties)) and not (other in given and _ours(given[other], own, parties)):
         given.setdefault(side, OWN)
@@ -283,28 +344,21 @@ def _settled(given, own, parties):
     return given
 
 
-# Both sides of each record, by the direction the ledger holds. A record without one belongs to neither side.
-_BASE = """with named as (
-    select l.*, coalesce(nullif(trim(own_name),''),nullif(trim(own_account),''),'本方') own_label,
-        coalesce(nullif(trim(peer_name),''),nullif(trim(peer_account),''),'未写对方') peer_label,
-        coalesce(nullif(trim(peer_account),''),nullif(trim(peer_name),''),'未写对方') peer_key
-    from ledger_rows l),
-base as (
-    select n.*, strftime(n."time",'%Y-%m') "month",
-        case way when '出' then own_label when '入' then peer_label end payer_label,
-        case way when '入' then own_label when '出' then peer_label end payee_label,
-        exists(select 1 from pending_members p where p.flow_no=n.flow_no) pending
-    from named n)
-"""
+# The snapshot's records with both sides as the canvas draws them (canvas_sums.ROWS).
+_BASE = "with base as (select * from sided_rows)\n"
 
 
-def _named(value):
-    """A person or account on one side: part of the name, or the whole number."""
-    def on(prefix, cards=False):
-        numbers = [f"{prefix}_account=?"] + (["own_card=?"] if cards else [])
-        return (f"(contains(lower(coalesce({prefix}_name,'')),lower(?)) or " + " or ".join(numbers) + ")",
-                [value] * (1 + len(numbers)))
-    return on("own", True), on("peer")
+def _named(side, value):
+    """A person or account on one side: the whole name where the case has it, else part of one, or the whole number.
+    What one record leaves out or writes otherwise, another of the same account may say (canvas_sums.ask)."""
+    own_way, like = {"payer": "出", "payee": "入"}[side], canvas_sums.LIKE.format
+    def written(name):
+        # Looked for among the names there are, not in every record.
+        return f"coalesce({name},'') in (select coalesce({name},'') from {side}_names where {like(name)})"
+    return (f"({written(side + '_name')} or (way='{own_way}' and ({written('own_name')} or own_card=?))"
+            f" or {side}_party in (select party from party_numbers where number=?)"
+            f" or {side}_key in (select key from party_names where known and number is null and {like('name')})"
+            f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 12)
 
 
 def _where(given):
@@ -315,20 +369,18 @@ def _where(given):
         params.extend(values)
         said.append(words)
 
-    for name, own_way, words in (("payer", "出", "付款方"), ("payee", "入", "收款方")):
+    for name, words in (("payer", "付款方"), ("payee", "收款方")):
         if name not in given:
             continue
         value = given[name]
         if value in OWN_WORDS:
-            add("way=?", [own_way], f"{words}：{OWN}")
-            continue
-        (own, own_values), (peer, peer_values) = _named(value)
-        add(f"((way=? and {own}) or (way<>? and {peer}))", [own_way, *own_values, own_way, *peer_values], f"{words}：{value}")
+            add(f"{name}_own", [], f"{words}：{OWN}")
+        else:
+            add(*_named(name, value), f"{words}：{value}")
     if given.get("party") and given["party"] not in OWN_WORDS:
         value = given["party"]
-        add("(contains(lower(coalesce(payer_name,'')),lower(?)) or contains(lower(coalesce(payee_name,'')),lower(?))"
-            " or contains(lower(coalesce(peer_name,'')),lower(?)) or payer_account=? or payee_account=? or peer_account=?)",
-            [value] * 6, f"往来涉及：{value}")
+        (paid, values), (got, more) = _named("payer", value), _named("payee", value)
+        add(f"({paid} or {got})", [*values, *more], f"往来涉及：{value}")
     if "currency" in given:
         code = CURRENCIES.get(given["currency"].upper(), given["currency"])
         add("upper(trim(currency)) in (upper(?),upper(?))", [code, given["currency"]], f"币种：{given['currency']}")
@@ -376,14 +428,25 @@ class Flows:
     name = "case_db_summary"
     description, input_schema = DESCRIPTION, SCHEMA
 
-    def __init__(self, facts, opened):
-        self.facts, self.opened = facts, opened
+    def __init__(self, facts, opened, canvas=None):
+        self.facts, self.opened, self.canvas = facts, opened, canvas
+        self.called = {}  # Each account asked for by name, and what it is called for that.
 
     def read(self, snap, target):
         """The text for the model. Less its last paragraph it is what the person is shown."""
         given = _arguments(target)
-        with database.checked_read(snap, "select flow_no from ledger_rows"):
-            block, places = self._block(snap.connection, given)
+        self.snap, self.sums = snap, {}
+        asked = json.dumps(target, ensure_ascii=False, sort_keys=True)
+        try:
+            with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
+                block, places = self._block(snap.connection, given)
+        except database.QueryError as error:
+            if error.code in ("memory", "timeout"):
+                self.facts.unfinished.add(asked)
+            raise
+        except canvas_sums.Moved:
+            raise database.QueryError("snapshot_closed", "案件已有新的变化，请重试。") from None
+        self.facts.unfinished.discard(asked)
         # Outside the snapshot's lock: the retained original is reread and verified.
         for place in places:
             try:
@@ -395,11 +458,14 @@ class Flows:
             block += (f"\n\n原件 {_text(place.member)} 第 {place.row} 行原格："
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
         empty = block.startswith("**没有查到")
+        self.facts.shown = self.facts.shown or self.paired
+        if self.answers:
+            self.facts.first, self.facts.held = block, self.held
         if again := repeated(self.facts, block):
             return again
         self.facts.blocks.append(block)
         self.facts.unshown = False
-        database.record(snap.case_id, digest_text=database.digest(json.dumps(target, ensure_ascii=False, sort_keys=True)),
+        database.record(snap.case_id, digest_text=database.digest(asked),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
         note = ("\n\n以上结果由程序原样显示给用户，你写的话不会显示。还缺什么就接着查，查够了就只写用到的结果编号来结束，"
                 f"这个结果是 [[R{len(self.facts.blocks)}]]。"
@@ -411,8 +477,12 @@ class Flows:
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
-        given = _settled(given, facts.own, facts.parties)
+        self.answers = self.paired = self.unsure = self.named_alone = False
+        given = _settled(self._asked(db, given), facts.own, facts.parties)
+        self._people(db, given)
         self._checked(db, given)
+        if self.named_alone:
+            facts.objected.add("alone")  # Asked back, the same is read again of the next try.
         if given.get("by") == RETURNED:
             # A pair has one record each way: the own side on one side only would leave half of every pair.
             given = {k: v for k, v in given.items() if k not in ("payer", "payee") or v not in OWN_WORDS}
@@ -460,18 +530,16 @@ class Flows:
         title = f"**{_text_long(said) or '本案全部往来'}**{span}"
         if given.get("by") == RETURNED:
             return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys()), *notes]), []
-        parts = [title, self._totals(db, given.get("by", "不分组"), where, params, notes)]
+        parts = [title, self._totals(db, given, where, params, notes)]
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
         named = [given[name] for name in ("payer", "payee", "party") if name in given]
         if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(
                 # One account of a person is not all the person paid.
                 "select count(*) from ledger_rows where list_has_any([own_account,own_card,peer_account],?::varchar[])", [named]).fetchone()[0]:
-            fresh = {}
-            for one in self._grouped(db, "不分组", where, params):
-                total = self._total(one)
-                fresh.setdefault((total.payer, total.payee), []).append(
-                    None if notes or one["pending"] or one["excluded"] or total.amount is None else total)
-            facts.paid.update((pair, sums) for pair, sums in fresh.items() if all(pair))
+            fresh, unsure = {}, bool(notes) or self.unsure or self._undecided(db, where, params)[1]
+            for one in self._between(db, where, params):
+                fresh.setdefault((one.payer, one.payee), []).append(None if unsure or one.amount is None else one)
+            facts.paid.update(fresh)
         side = next((name for name in ("payer", "payee") if given.get(name) in OWN_WORDS), None)
         other = {"payer": "payee", "payee": "payer"}.get(side)
         back = self._back(db, {k: v for k, v in given.items() if k != "by"} if who_asked else given)
@@ -480,13 +548,13 @@ class Flows:
             turned = {**{k: v for k, v in given.items() if k not in ("payer", "payee")},
                       "payee" if side == "payer" else "payer": OWN}
             sql, values, _ = _where(turned)
-            if leaders := self._leaders(self._grouped(db, "对方", sql, values), "对方"):
+            if leaders := self._leaders(self._grouped(db, "对方", sql, values), "对方", turned):
                 parts.append("反过来看，" + "；".join(leaders) + "。")
         if not _ours(given.get("party", OWN), facts.own, facts.parties) and not {"payer", "payee"} & given.keys():
-            ways = {row[0] for row in db.execute(_BASE + f"select distinct way from base where {where}", params).fetchall()}
-            if len(ways) == 1 and None not in ways:
+            ways = {row[0] for row in db.execute(_BASE + f"select distinct kind from base where {where}", params).fetchall()}
+            if len(ways) == 1 and ways < {"出", "入"}:
                 one_way = {k: v for k, v in given.items() if k not in ("party", "by")}
-                back = self._back(db, {**one_way, "payee" if ways == {"出"} else "payer": given["party"]})
+                back = self._back(db, {**one_way, "payee" if ways == {"出"} else "payer": given["party"]}, alone=False)
         places = []
         order = ORDERS[given.get("order", "不列明细")]
         if order is None and found <= FEW and (who_asked or given.get("by", "不分组") == "不分组"):
@@ -499,13 +567,20 @@ class Flows:
         if back:
             # Asked for this very way, that there is none of it is the answer, and what went the other way comes after.
             side = next((name for name in ("payer", "payee") if name in given and _ours(given[name], facts.own, facts.parties)), None)
-            first = back.startswith("没有查到") and side and _asked_way(re.sub(r"\s", "", facts.question), facts.own, facts.parties) not in (None, side)
+            first = back.startswith("没有查到") and side and not self._both(given) and _asked_way(re.sub(r"\s", "", facts.question), facts.own, facts.parties) not in (None, side)
             parts.insert(1 if first else len(parts), back + ("下面是反方向的，不是所问的。" if first else ""))
         return "\n\n".join(parts + notes), places
 
-    def _back(self, db, given, told=True):
+    def _both(self, given):
+        """Who paid whom is settled, or no word of 付 or 收 tells it: the question's own two, or two of the case's own people."""
+        return self.paired or canvas_pairs.apart(self.facts.question, self.facts.own) or all(
+            given.get(name, OWN) not in OWN_WORDS and _ours(given[name], self.facts.own, self.facts.parties) for name in ("payer", "payee"))
+
+    def _back(self, db, given, told=True, alone=True):
         """The other direction under the same conditions: one side of a dealing is easily taken for the whole of it."""
         named = [name for name in ("payer", "payee") if not _ours(given.get(name, OWN), self.facts.own, self.facts.parties)]
+        if not named and all(given.get(name, OWN) not in OWN_WORDS for name in ("payer", "payee")):
+            named = ["payee"]  # Two of the case's own people.
         # Asked for what went out and what came in, and given one of them: the other half is part of the answer.
         half = not named and "party" not in given and len({"payer", "payee"} & given.keys()) == 1 and (
             _PAID_WORD.search(self.facts.question) and _RECEIVED_WORD.search(self.facts.question))
@@ -514,26 +589,26 @@ class Flows:
         swapped = {"payer": "payee", "payee": "payer"}
         # 借款 comes back as 还款: held to the one word, the books would seem to say it never did.
         free = "summary" in given and (not half or "借" in given["summary"])
-        sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items() if k != "summary" or not free})
+        turned = {swapped.get(k, k): v for k, v in given.items() if k != "summary" or not free}
+        sql, values, _ = _where(turned)
+        apart = "".join(self._apart(db, turned) + self._spelled(db, turned, sql, values)) if alone or free else ""  # Without the summary it is wider than what was told of already.
         # The person may have meant the condition for the one way only, so it is named beside the other.
         held = _where({k: v for k, v in given.items() if k not in ("payer", "payee", "party") and (k != "summary" or not free)})[2]
         kept = [*([f"同样只算 {_text_long(held)}"] if held else []), *(["不限摘要"] if free else [])]
         lead = "反过来看" + (f"（{'；'.join(kept)}）" if kept else "") + "，"
-        totals = self._grouped(db, "不分组", sql, values)
-        back = [(self._total(one), self._shown(one, [one], "不分组"),
-                 (f"，另有 {one['excluded']} 条有冲突未计入" if one["excluded"] else "")
-                 + (f"，{one['pending']} 条是否同一笔还待核" if one["pending"] else "")) for one in totals]
-        few = 0 < sum(t.count for t, *_ in back) <= FEW
-        back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
-                for t, sides, left in back if t.way]
+        totals = [one for one in self._grouped(db, "不分组", sql, values) if one.kind]
+        few = 0 < sum(one.count for one in totals) <= FEW
+        alike = _alike(totals)
+        back = [f"{' 付给 '.join(self._shown(one, alike, '不分组'))} {_text(one.currency)} {_money(one.amount)}（{one.count} 笔）"
+                for one in totals]
         if not back:
             if not told:
                 return ""
             sides = [given.get("payee", OWN), given.get("payer", OWN)] if named else [OWN if "payee" in given else "别人", "别人" if "payee" in given else OWN]
             sides = [OWN if one in OWN_WORDS else _text(one) for one in sides]
-            return "没有查到 " + " 付给 ".join(sides) + " 的流水" + (f"（{'；'.join(kept)}）" if kept else "") + "。"
+            return "没有查到 " + " 付给 ".join(sides) + " 的流水" + (f"（{'；'.join(kept)}）" if kept else "") + "。" + apart
         # A repayment is asked of the one side and stands on the other: so few are shown with their dates.
-        return lead + "；".join(back) + "。" + (
+        return lead + "；".join(back) + "。" + self._undecided(db, sql, values)[0] + apart + (
             "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[0] if few else "")
 
     def _checked(self, db, given):
@@ -573,7 +648,7 @@ class Flows:
             facts.objected.add("amount")
             doubts.append("用户像是问这个数" + ("以下的，这次填的是以上" if side == "under" else "以上的，这次填的是以下"))
         repaid = "借" in asked and _REPAID.search(asked)  # Of a loan and its return, either way may be the one looked at.
-        way = None if repaid else _asked_way(asked, facts.own, facts.parties)
+        way = None if repaid or self._both(given) else _asked_way(asked, facts.own, facts.parties)
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
         if way and side and side != way and "side" not in facts.objected:
@@ -583,7 +658,7 @@ class Flows:
                 name for name in given if given[name] not in OWN_WORDS} and given.get("by") not in ("对方", RETURNED):
             words = {row[0] for row in db.execute("select distinct summary from ledger_rows where summary is not null order by summary limit 500").fetchall()}
             rest = asked
-            for word in sorted(filter(None, words), key=len, reverse=True):
+            for word in sorted(filter(None, words), key=lambda word: (-len(word), word)):
                 rest = rest.replace(word, " ")
             named = [name for name in facts.parties if any(name[at:] in rest for at in range(len(name) - 1))]
             # A tail shared by several names names none of them.
@@ -604,18 +679,72 @@ class Flows:
             # All at once: told one after another, the model takes the second for a reason to undo the first.
             raise Refused("核对条件：" + "；".join(doubts) + "。填错或漏填的，几处一起改好再查，没填错的保持不变。都没填错就照原条件再查一次。")
 
+    def _people(self, db, given):
+        """Those asked for by name. An account is called by the name they were found under on it."""
+        self.called = {}
+        for person in {value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS}:
+            canvas_sums.ask(db, person)
+            for party, label in db.execute(f"""select p.party,min(a.label) from asked_names a join parties p using(key) where a.asked=? and a.label<>'' group by 1
+                    union all select p.party,min(n.name) from party_names n join parties p using(key)
+                        where not n.known and {canvas_sums.LIKE.format('n.name')} group by 1""", [person] * 4).fetchall():
+                self.called.setdefault(party, set()).add(label)
+
+    def _apart(self, db, given):
+        """What the account of a person asked for by name holds under names that are not, or may not be, that person's."""
+        notes = []
+        where, params, _ = _where(given)
+        for person in dict.fromkeys(value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS):
+            names = [name for name in ("payer", "payee", "party") if given.get(name) == person]
+            rest, values, _ = _where({key: value for key, value in given.items() if key not in names})
+            numbers = dict(db.execute("""select key,min(number) from party_names where key in (select key from asked_names where asked=? and key<>'')
+                group by 1""", [person]).fetchall())
+            for state in [row[0] for row in db.execute(
+                    "select distinct state from asked_names where asked=? and state in ('other','unsure') order by 1", [person]).fetchall()]:
+                sums, count, called, held = [], 0, {}, set()
+                for side, word in (("payer", "付出"), ("payee", "收进")):
+                    if side not in names and "party" not in names:
+                        continue
+                    # A payment one ledger of the two writes with the asked name is counted already, and one it
+                    # writes with another's name is that other's.
+                    sql = f"""{rest} and ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state=?)
+                        and not coalesce(({where}),false) and (fact_key is null or fact_key not in (
+                            select fact_key from sided_rows base where fact_key is not null and ({where})))"""
+                    given_ = [*values, person, state, *params, *params]
+                    if state == "unsure":
+                        sql += f""" and (fact_key is null or fact_key not in (select fact_key from sided_rows base where fact_key is not null and ({rest})
+                            and ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state='other')))"""
+                        given_ += [*values, person]
+                    whole = {}
+                    for one, _, _ in self._edges(db, sql, given_):
+                        whole.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
+                    if whole:
+                        count += sum(one.count for one in whole.values())
+                        sums.append(f"{word}合计 " + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}" for currency, one in sorted(whole.items())))
+                        for name, key, n in db.execute(_BASE + f"select {side}_written,{side}_key,count(*) from base where {sql} group by 1,2", given_).fetchall():
+                            called[name] = called.get(name, 0) + n
+                            held.add(numbers[key])
+                if not count:
+                    continue
+                listed = sorted(called, key=lambda name: (-called[name], name))
+                shown = "".join(f"“{_text(name)}”" for name in listed[:3] if name) + (f"等 {len(listed)} 种" if len(listed) > 3 else "")
+                # Of several accounts of the person, which.
+                account = f"（{'、'.join(sorted(held)[:3])}{f' 等 {len(held)} 个' if len(held) > 3 else ''}）" if len(set(numbers.values())) > 1 else ""
+                notes.append(f"{_text(person)}用的账号{account}另有 {count} 笔" + (
+                    f"户名写作别的名字（{shown}）" if state == "other" else "户名空着、打码，或对得上不止一个人，分不清是谁的") + f"，{'，'.join(sums)}，没有计入。")
+        return notes
+
     def _parties(self):
         return f"本案出现过的对方有：{'、'.join(self.facts.parties)}。" if self.facts.parties else ""
 
     def _left_out(self, db, given, where, params):
         """Records the conditions could not decide, so that leaving them out is said."""
-        notes = []
+        notes = self._apart(db, given)
         if "payer" in given or "payee" in given:
             rest = {key: value for key, value in given.items() if key not in ("payer", "payee")}
             sql, values, _ = _where(rest)
-            count = db.execute(_BASE + f"select count(*) from base where way is null and {sql}", values).fetchone()[0]
+            count = db.execute(_BASE + f"select count(*) from base where kind is null and {sql}", values).fetchone()[0]
             if count:
-                notes.append(f"另有 {count} 条流水方向未定，没有计入。")
+                notes.append(f"另有 {count} 条流水没有写明付款方和收款方，没有计入。")
         if {"when", "clock_from", "clock_to"} & given.keys():
             rest = {key: value for key, value in given.items() if not key.startswith(("when", "clock"))}
             sql, values, _ = _where(rest)
@@ -631,100 +760,303 @@ class Flows:
         if {"clock_from", "clock_to"} & given.keys():
             rest = {key: value for key, value in given.items() if not key.startswith("clock")}
             sql, values, _ = _where(rest)
+            if self.snap.unread:
+                self.snap.clocks([row[0] for row in db.execute(_BASE + f"select flow_no from base where {sql}", values).fetchall()])
             count = db.execute(_BASE + f"""select count(*) from base b where {sql} and not exists (select 1 from source_records s
                 where s.flow_no=b.flow_no and s.time_precision in ('minute','second','fraction'))""", values).fetchone()[0]
             if count:
                 notes.append(f"另有 {count} 条流水原件没有写明时刻，按时刻筛选对它们不可靠。")
         return notes
 
+    def _edges(self, db, where, params, labelled=None):
+        """The canvas's own sums of the chosen records, relation by relation, with both sides by name."""
+        key = where, tuple(map(str, params)), labelled
+        if key not in self.sums:
+            edges = canvas_sums.edges(self.snap, where, params, labelled)
+            keys = sorted({key for one in edges for key in (one.payer, one.payee) if key})
+            known = {row[0]: Party(*row[1:]) for row in db.execute(
+                "select key,party,label||case when several then '等多个户名' else '' end,account,own from parties where key in (select unnest(?::varchar[]))", [keys]).fetchall()}
+            known = {key: replace(party, label=min(self.called[party.party])) if len(self.called.get(party.party, ())) == 1 else party for key, party in known.items()}
+            self.sums[key] = [(one, known.get(one.payer, NOBODY), known.get(one.payee, NOBODY)) for one in edges]
+        return self.sums[key]
+
+    def _drawn(self, db, given, where, params):
+        """What of it the canvas in front of the person shows, where that is not all of it."""
+        held = canvas_sums.drawn(self.snap, self.canvas) if self.canvas is not None else ()
+        if not held:
+            return ""
+        inside, values = f"({where}) and flow_no in (select unnest(?::bigint[]))", [*params, sorted(held)]
+        shown, chosen = (db.execute(_BASE + f"select count(*) from base where {sql}", given_).fetchone()[0]
+                         for sql, given_ in ((inside, values), (where, params)))
+        if not shown:
+            return "当前画布上没有显示这些流水。"
+
+        def whole(edges):
+            sums = {}
+            for one in edges:
+                sums.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
+            return {currency: (one.count, one.amount) for currency, one in sorted(sums.items())}
+        here, there = whole(canvas_sums.edges(self.snap, inside, values)), whole(one for one, _, _ in self._edges(db, where, params))
+        if shown == chosen or here == there:
+            return ""
+        return f"当前画布上显示 {sum(count for count, _ in here.values())} 笔" + ("，合计 " + "、".join(
+            f"{_text(currency or '未写')} {_money(amount)}" for currency, (_, amount) in here.items()) if {"payer", "payee"} & given.keys() else "") + "。"
+
     def _grouped(self, db, by, where, params):
-        keys = GROUPS[by]
-        columns = ["currency", "way", *keys]
-        listed = ",".join(columns)
-        rows = db.execute(_BASE + f""", chosen as (select * from base where {where}),
-            ranked as (select *, row_number() over (partition by {listed},fact_key order by flow_no) rn from chosen)
-            select {listed}, count(distinct fact_key) transactions,
-                case when lower(trim(coalesce(currency,''))) not in (select unnest(?::varchar[])) and
-                    count(*) filter (where fact_key is not null and (fact_currency is distinct from currency or fact_amount is null))=0
-                    then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
-                count(*) filter (where pending) pending, count(*) filter (where fact_key is null) excluded,
-                count(distinct coalesce(own_account,own_label)) owns, any_value(own_label) own_label, count(distinct own_label) own_names,
-                count(distinct peer_key) peers,
-                coalesce(min(peer_label) filter (where peer_label<>peer_key),any_value(peer_label)) peer_label
-            from ranked group by {listed}
-            order by currency nulls last, way desc nulls last, {'"month"' if by == '月份' else 'total desc nulls last'}, {listed}""",
-                          [*params, ["", *principal_ledger.UNKNOWN_CURRENCIES]]).fetchall()
-        names = [*columns, "transactions", "total", "pending", "excluded", "owns", "own_label", "own_names", "peers", "peer_label"]
-        return [dict(zip(names, row)) for row in rows]
+        rows = {}
+        for one, payer, payee in self._edges(db, where, params, {"月份": "month", "摘要": "summary"}.get(by)):
+            kind = "内" if payer.own and payee.own else "出" if payer.own else "入" if payee.own else "外" if one.payer or one.payee else None
+            own, peer = (payer, payee) if kind != "入" else (payee, payer)
+            # Between two own accounts, or two others, there is no one side to sum on: each relation stands by itself.
+            sides = (payer.party, payee.party) if kind in ("内", "外") else (
+                own.party if by == "本方账户" else None, peer.party if by == "对方" else None)
+            key = kind, one.label, one.currency, *sides
+            if key not in rows:
+                rows[key] = Sum(kind, one.label, one.currency)
+            rows[key].add(payer, payee, one.count, one.amount)
+        order = list(KINDS)
+        return sorted(rows.values(), key=lambda one: (
+            not one.currency, one.currency, order.index(one.kind), (one.label or "") if by == "月份" else "",
+            one.amount is None, -(one.amount or 0), one.label or "", *(sorted(p.party for p in side)[0] for side in (one.payers, one.payees))))
 
-    def _total(self, one):
-        own = one["own_label"] if one["own_names"] == 1 else None
-        peer = one["peer_label"] if one["peers"] == 1 else None
-        payer, payee = (own, peer) if one["way"] == "出" else (peer, own)
-        return Total(payer, payee, one["way"], one["currency"] or "未写", one["total"], one["transactions"])
+    def _between(self, db, where, params):
+        """The sums between two single names, where a line of the whole has only one on either side."""
+        found = {}
+        for one in self._grouped(db, "不分组", where, params):
+            names = [{party.label for party in side} for side in (one.payers, one.payees)]
+            if one.kind and all(len(side) == 1 for side in names) and not (one.kind in "出入" and len(one.payees if one.kind == "出" else one.payers) > 1):
+                (payer,), (payee,) = names
+                before = found.get((payer, payee, one.currency), Total(payer, payee, one.kind, one.currency or "未写", Decimal(0), 0))
+                found[payer, payee, one.currency] = Total(payer, payee, one.kind, before.currency, None if None in (
+                    before.amount, one.amount) else before.amount + one.amount, before.count + one.count)
+        return found.values()
 
-    def _shown(self, one, rows, by):
-        own = f"本方 {one['owns']} 个账户" if one["own_names"] > 1 else _text(one["own_label"]) + (
-            f"（{one['owns']} 个账户）" if one["owns"] > 1 else "")
-        peer = _text(one["peer_label"]) if one["peers"] == 1 else f"{one['peers']} 个对方"
-        # One name on several accounts is told apart by the account.
-        if by == "对方" and len({other["peer_key"] for other in rows if other["peer_label"] == one["peer_label"]}) > 1:
-            peer += f"（{_text(one['peer_key'])}）"
-        return own, peer
+    def _shown(self, one, alike, by):
+        """Both sides of one line, in words. `alike` is _alike of all the lines."""
+        def side(parties, others):
+            names = {party.label for party in parties}
+            if all(party.own for party in parties):
+                if len(names) > 1:
+                    return f"本方 {len(parties)} 个账户"
+                name = _text(*names)
+                if one.kind == "内":
+                    return name + (f"（{_text(next(iter(parties)).account)}）" if len(alike[0][next(iter(names))]) > 1 else "")
+                return name + (f"（{len(parties)} 个账户）" if len(parties) > 1 else "")
+            if len(parties) > 1:
+                return f"{len(parties)} 个对方"
+            # One name on several accounts is told apart by the account.
+            (party,) = parties
+            return _text(party.label) + (f"（{_text(party.account) if party.account else '未写账号'}）" if by == "对方" and len(others[party.label]) > 1 else "")
+        return side(one.payers, alike[1]), side(one.payees, alike[2])
 
-    def _leaders(self, rows, by):
+    def _leaders(self, rows, by, given):
         """Who or what comes first in each currency and direction, in words that name the direction."""
-        leaders = {}
+        if by not in ("对方", "摘要", "月份"):
+            return []
+        turn = "出" if "payer" in given else "入" if "payee" in given else None
+        leaders, alike = {}, _alike(rows)
         for one in rows:
-            leaders.setdefault((one["currency"] or "未写", one["way"]), []).append(
-                (self._total(one), self._shown(one, rows, by)[1], [_text(one[GROUPS[by][0]])] if by in ("月份", "摘要") else []))
+            # Asked whom the own side paid, another of its own accounts is one of those paid.
+            way = turn if one.kind == "内" else one.kind
+            if way not in ("出", "入"):
+                continue
+            shown = _text(one.label) if by != "对方" else self._shown(one, alike, by)[way == "出"] + ("（也是本方）" if one.kind == "内" else "")
+            group = leaders.setdefault((one.currency, way), {})
+            before = group.get(shown, Decimal(0))
+            group[shown] = None if None in (before, one.amount) else before + one.amount
         said = []
         for (currency, way), group in leaders.items():
-            if by not in ("对方", "摘要", "月份") or len(group) < 2 or way is None or any(t.amount is None for t, _, _ in group):
+            if len(group) < 2 or None in group.values():
                 continue
-            best = max(t.amount for t, _, _ in group)
-            top = [(t, peer, extra) for t, peer, extra in group if t.amount == best]
-            what = "、".join(extra[0] if extra else peer for _, peer, extra in top)
+            best = max(group.values())
             role = {"对方": {"出": "收本方钱最多的", "入": "付给本方钱最多的"}[way],
                     "摘要": {"出": "付出最多的摘要", "入": "收入最多的摘要"}[way],
                     "月份": {"出": "付出最多的月份", "入": "收入最多的月份"}[way]}[by]
-            said.append(f"{role}：{what}，{_text(currency)} {_money(best)}")
+            said.append(f"{role}：{'、'.join(shown for shown, amount in group.items() if amount == best)}，{_text(currency or '未写')} {_money(best)}")
         return said
 
-    def _totals(self, db, by, where, params, notes):
-        rows = self._grouped(db, by, where, params)
-        lines, pending, excluded = [], 0, 0
-        for one in rows:
-            pending += one["pending"]
-            excluded += one["excluded"]
-            shown_own, shown_peer = self._shown(one, rows, by)
-            sides = {"出": (shown_own, shown_peer), "入": (shown_peer, shown_own)}.get(one["way"], ("方向未定", "方向未定"))
-            extra = [_text(one[GROUPS[by][0]])] if by in ("月份", "摘要") else []
-            lines.append([*extra, *sides, _text(one["currency"] or "未写"), str(one["transactions"]), _money(one["total"])])
-        said = self._leaders(rows, by)
-        if by != "不分组" and len(rows) > 1:
+    def _undecided(self, db, where, params, directed=True):
+        """What the undecided groups among the chosen records leave open, and whether anything is."""
+        key = "undecided", where, tuple(map(str, params)), directed
+        if key not in self.sums:
+            self.sums[key] = self._open(db, where, params, directed)
+        return self.sums[key]
+
+    def _open(self, db, where, params, directed):
+        rows = db.execute(_BASE + f"""select b.flow_no,coalesce(b.fact_key,'flow:'||b.flow_no),b.currency,b.amount,p.kind||':'||p.group_key
+            from base b join pending_members p on p.flow_no=b.flow_no where {where} order by all""", params).fetchall()
+        if not rows:
+            return "", False
+        payments, groups = {}, {}
+        for flow, payment, currency, amount, group in rows:
+            payments.setdefault(payment, set()).add(flow)
+            if not group.startswith("event:"):
+                groups.setdefault(group, {})[payment] = currency, amount
+        groups = [group for group in groups.values() if len(group) > 1]
+        count = canvas_sums.undecided(self.snap, [tuple(sorted(flows)) for flows in payments.values()]) if groups else 0
+        if not count:
+            return f"另有 {len({row[0] for row in rows})} 条流水和别的流水是否同一笔还待核，这里各按原样计。", True
+        said = f"其中 {count} 组待核，暂按原样分别计"
+        # Each group two payments of one amount, and no payment in two groups: then one answer is left, and it can be told.
+        if count == len(groups) and all(len(group) == 2 and len(set(group.values())) == 1 and None not in next(iter(group.values()))
+                                        for group in groups) and len({payment for group in groups for payment in group}) == 2 * count:
+            less = {}
+            for group in groups:
+                currency, amount = next(iter(group.values()))
+                less[currency] = [a + b for a, b in zip(less.get(currency, (0, 0)), (1, amount))]
+            if not directed:
+                # What went out and what came in are not one sum to take it from.
+                return said + f"。{'若为同一笔' if count == 1 else '若每组都是同一笔'}，就要少计 " + "、".join(
+                    f"{n} 笔 {_text(currency)} {_money(amount)}" for currency, (n, amount) in less.items()) + "。", True
             whole = {}
-            for one in self._grouped(db, "不分组", where, params):
-                total = self._total(one)
-                if one["way"]:
-                    whole.setdefault(one["way"], []).append(f"{_text(total.currency)} {_money(total.amount)}（{total.count} 笔）")
-            said = [f"{words}合计 " + "、".join(whole[way]) for way, words in (("出", "付出"), ("入", "收入")) if way in whole] + said
-        distinct = db.execute(_BASE + f"select count(distinct fact_key) from base where {where}", params).fetchone()[0]
-        ways = {}
+            for one, _, _ in self._edges(db, where, params):
+                before = whole.get(one.currency, (0, Decimal(0)))
+                whole[one.currency] = before[0] + one.count, None if None in (before[1], one.amount) else before[1] + one.amount
+            if all(whole[currency][1] is not None for currency in less):
+                return said + f"。{'若为同一笔' if count == 1 else '若每组都是同一笔'}，则为 " + "、".join(
+                    f"{whole[currency][0] - n} 笔 {_text(currency)} {_money(whole[currency][1] - amount)}" for currency, (n, amount) in less.items()) + (
+                        "，其余币种不变" if len(whole) > len(less) else "") + "。", True
+        return said + "，笔数和合计还没有扣除可能重复的部分。", True
+
+    def _lead(self, db, given, rows):
+        """The answer in one sentence: whose money went to whom, how many payments and how much."""
+        def whole(some, counted=True):
+            sums = {}
+            for one in some:
+                sums.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
+            return "、".join(f"{_text(currency or '未写')} {_money(one.amount)}" + (f"（{one.count} 笔）" if counted and len(sums) > 1 else "")
+                            for currency, one in sorted(sums.items(), key=lambda item: (not item[0], item[0])))
+
+        def named(name, side):
+            value = given.get(name, OWN)
+            labels = {party.label for one in rows for party in getattr(one, side)}
+            return OWN if value in OWN_WORDS else _text(*labels) if len(labels) == 1 else _text(value)
+
+        count, own = sum(one.count for one in rows), [one for one in rows if one.kind == "内"]
+        inside = f"，其中 {sum(one.count for one in own)} 笔 {whole(own, False)} 是本方账户之间互转" if own and len(own) < len(rows) else ""
+        if {"payer", "payee"} <= given.keys():
+            return f"{named('payer', 'payers')} 付给 {named('payee', 'payees')} 共 {count} 笔，合计 {whole(rows)}{inside}"
+        for name, side, word in (("payer", "payers", "付出"), ("payee", "payees", "收进")):
+            if name in given:
+                return f"{named(name, side)} {word}共 {count} 笔，合计 {whole(rows)}{inside}"
+        if own and given.get("party", OWN) not in OWN_WORDS:
+            # Of one own person asked about, a payment to another own account is money paid, not a thing between accounts.
+            sql, values = _named("payer", given["party"])
+            mine = {row[0] for row in db.execute(_BASE + f"select distinct payer_party from base where payer_own and {sql}", values).fetchall()}
+            sql, values = _named("payee", given["party"])
+            mine |= {row[0] for row in db.execute(_BASE + f"select distinct payee_party from base where payee_own and {sql}", values).fetchall()}
+            sides = {"付出": [], "收进": [], "自己账户之间互转": []}
+            for one in rows:
+                paid, got = ({party.party for party in side} <= mine for side in (one.payers, one.payees))
+                if paid or got:
+                    sides["自己账户之间互转" if paid and got else "付出" if paid else "收进"].append(one)
+            if mine and sum(map(len, sides.values())) == len(rows):
+                return f"{_text(given['party'])} 共 {count} 笔：" + "，".join(
+                    f"{word} {sum(one.count for one in some)} 笔 {whole(some, False)}" for word, some in sides.items() if some)
+        kinds = {}
         for one in rows:
-            ways[one["way"]] = ways.get(one["way"], 0) + one["transactions"]
-        summary = f"共 {distinct} 笔" + (f"（付出 {ways['出']} 笔，收入 {ways['入']} 笔）" if {"出", "入"} <= ways.keys() else "")
-        if excluded:
-            notes.insert(0, f"另有 {excluded} 条流水有冲突，没有计入合计。")
-        if by == "对方" and len({one["peer_label"] for one in rows}) < len({one["peer_key"] for one in rows}):
+            kinds[one.kind] = kinds.get(one.kind, 0) + one.count
+        return f"共 {count} 笔" + ("（" + "，".join(f"{KINDS[kind]} {kinds[kind]} 笔" for kind in KINDS if kind in kinds) + (
+            "，互转每笔只计一次" if own else "") + "）" if len(kinds) > 1 else "")
+
+    def _totals(self, db, given, where, params, notes):
+        by = given.get("by", "不分组")
+        rows, whole = self._grouped(db, by, where, params), self._grouped(db, "不分组", where, params)
+        lines, alike = [], _alike(rows)
+        for one in rows[:GROUP_ROWS]:
+            sides = self._shown(one, alike, by) if one.kind else ("方向未定", "方向未定")
+            extra = [_text(one.label)] if by in ("月份", "摘要") else []
+            lines.append([*extra, *sides, _text(one.currency or "未写"), str(one.count), _money(one.amount)])
+        said = self._leaders(rows, by, given)
+        if by != "不分组" and len(rows) > 1 and not {"payer", "payee"} & given.keys():
+            ways = {}
+            for one in whole:
+                if one.kind in ("出", "入", "内"):
+                    ways.setdefault(one.kind, {}).setdefault(one.currency, Sum(one.kind, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
+            said = [f"{KINDS[kind]}合计 " + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}（{one.count} 笔）" for currency, one in ways[kind].items())
+                    for kind in KINDS if kind in ways] + said
+        conflicts = db.execute(_BASE + f"select count(*) from base where event_status='conflict' and {where}", params).fetchone()[0]
+        clash = f"其中 {conflicts} 条流水的事件判定有冲突，按原流水各自计入，与画布相同，可能重复。" if conflicts else ""
+        self.unsure = bool(conflicts)
+        notes += self._merged(db, given, by, where, params)
+        others = {party for one in rows for side in (one.payers, one.payees) for party in side if not party.own and party.party}
+        if by == "对方" and len({party.label for party in others}) < len(others):
             notes.append("同名的不同账户分开列，没有合并。")
-        if pending:
-            notes.append(f"其中 {pending} 条是否同一笔还待核。")
         head = [*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"]
-        table = _table(head, lines[:GROUP_ROWS])
-        if len(lines) > GROUP_ROWS:
-            table += f"\n\n另有 {len(lines) - GROUP_ROWS} 组未列。"
-        return "\n\n".join([summary + "。" + "；".join(said) + ("。" if said else ""), table])
+        table = _table(head, lines)
+        if len(rows) > GROUP_ROWS:
+            table += f"\n\n另有 {len(rows) - GROUP_ROWS} 组未列。"
+        return "\n\n".join([self._lead(db, given, whole) + "。" + clash + self._undecided(db, where, params, bool({"payer", "payee"} & given.keys()))[0]
+                            + self._drawn(db, given, where, params)
+                            + ("\n\n" if said else "") + "；".join(said) + ("。" if said else ""), table])
+
+    def _merged(self, db, given, by, where, params):
+        """Where a person of the answer is put together from no more than how an account is written."""
+        people = [value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS]
+        if not people and by != "对方":
+            return []
+        notes, leaves = [], {}
+        for one, payer, payee in self._edges(db, where, params):
+            for key, party in ((one.payer, payer), (one.payee, payee)):
+                if key and key.startswith(counterparty.LEAF_PREFIX):
+                    leaves.setdefault(party.label, set()).add(key)
+        if alike := sorted(name for name, keys in leaves.items() if len(keys) > 1):
+            notes.append(f"{'、'.join(map(_text, alike[:3]))}{f'等 {len(alike)} 个对方' if len(alike) > 3 else ''}没有账号，按户名合在一起，不一定是同一人。")
+        bare = db.execute(_BASE + "select count(*) from base where (" + " or ".join(f"""not {side}_own and (nullif(trim({side}_name),'') is null
+                    or ({side}_key,{side}_written) in (select key,written from party_names where number is not null and name=''))
+                and {side}_key in (select key from party_names n join parties p using(key) where n.known and n.name not in ('',coalesce(p.account,'')))"""
+            for side in ("payer", "payee")) + f") and ({where})", params).fetchone()[0]
+        if bare:
+            notes.append(f"其中 {bare} 条流水没有写对方户名，按账号相同归入。")
+        return notes + self._spelled(db, given, where, params)
+
+    def _spelled(self, db, given, where, params):
+        """Of a person asked for by name, how the records counted for them otherwise write it."""
+        notes = []
+        for person in dict.fromkeys(value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS):
+            ends = [side for side in ("payer", "payee") if given.get(side) == person or given.get("party") == person]
+            found = db.execute(_BASE + "select name,count(distinct flow_no) n from (" + " union all ".join(
+                f"""select b.flow_no,a.name from base b join asked_names a on a.key=b.{side}_key and a.written=b.{side}_written
+                    where a.asked=? and a.state='same' and a.name<>'' and b.flow_no in (select flow_no from base where {where})""" for side in ends)
+                + ") group by 1 order by n desc,1", [person, *params] * len(ends)).fetchall()
+            if found:
+                notes.append(f"{_text(person)}的流水中，户名写作{'、'.join(f'“{_text(name)}”的有 {count} 条' for name, count in found[:3])}"
+                             f"{f'，另有 {len(found) - 3} 种写法' if len(found) > 3 else ''}，账号相同，已一并计入。")
+        return notes
+
+    def _asked(self, db, given):
+        """The two the question names outright, or the one of several own people, put where the model left them out."""
+        facts = self.facts
+        if "pair" not in facts.objected:
+            facts.objected.add("pair")
+            facts.pair, facts.alone = canvas_pairs.read(db, facts.question)
+            facts.clear = bool(facts.pair) and canvas_pairs.clear(db, facts.question)
+            facts.plain = facts.clear and canvas_pairs.plain(db, facts.question) == facts.pair
+        if {"trade_no", "original", "file"} & given.keys() or given.get("by") == RETURNED:
+            return given
+        people = {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
+        held = frozenset(given) - {"payer", "payee", "party", "money", "by", "order", "limit"}
+        # Asked of a day or an amount too, the sum without it is no answer to put first, nor one to stay there.
+        wanted = not held and not facts.first if facts.plain else bool(held) and held > facts.held
+        def one_of(value, names):
+            return any(value in one or one in value for one in names)
+        payer, payee = facts.pair or ("", "")
+        # Of a question that asks for more, 转回来多少, the other way round may be the model's next step and no slip.
+        # Once the two have had their sum there, every further question is the model's own.
+        fits = {"payer": (payer,), "payee": (payee,), "party": () if held else facts.pair} if not facts.clear else dict.fromkeys(("payer", "payee", "party"), facts.pair)
+        if facts.pair and (wanted and facts.clear or not facts.shown) and all(one_of(value, fits[name]) for name, value in people.items()):
+            given = {key: value for key, value in given.items() if key not in ("party", "money")}
+            given["payer"], given["payee"] = facts.pair
+            if given.get("by") in ("对方", "本方账户"):
+                del given["by"]
+        elif facts.alone and not people and "alone" not in facts.objected:
+            self.named_alone = True
+            side = MONEY.get(given.pop("money", None)) or next((name for name in ("payer", "payee") if name in given), "party")
+            given = {**{key: value for key, value in given.items() if key not in ("payer", "payee", "party")}, side: facts.alone}
+        self.paired = bool(facts.pair) and (given.get("payer"), given.get("payee")) == facts.pair
+        self.answers = self.paired and wanted
+        self.held = held
+        return given
 
     def _listed(self, db, order, limit, where, params, original):
         by_amount = order.startswith("amount")
@@ -733,11 +1065,11 @@ class Flows:
                 order by flow_no) rn from base where {where}),
             placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many
                 from chosen where rn=1)
-            select flow_no,"time",payer_label,payee_label,way,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
+            select flow_no,"time",payer_label,payee_label,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
                 fact_key is null conflicted,pending,place,many from placed where place<=?
             order by {"currency nulls last," if by_amount else ""} place""", [*params, limit]).fetchall()
         lines, places, many = [], [], {}
-        for flow, when, payer, payee, way, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count in rows:
+        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count in rows:
             self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
@@ -775,7 +1107,7 @@ class Flows:
 
     def seen(self, snap, flows):
         """The records a free query or a drill showed, with both sides as the ledger has them."""
-        with database.checked_read(snap, "select flow_no from ledger_rows"):
+        with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
             scope(snap.connection, self.facts)
             rows = snap.connection.execute(_BASE + """select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending from base
                 where flow_no in (select unnest(?::bigint[]))""", [list(flows)[:200]]).fetchall()
@@ -812,7 +1144,9 @@ def who(db, facts):
         facts.own = {row[0] for row in db.execute(
             "select distinct unnest([own_name,own_account]) from ledger_rows").fetchall() if row[0]}
         facts.parties = [database._cell(row[0], 20) for row in db.execute(
-            _BASE + "select peer_label from base where peer_label<>'未写对方' group by 1 order by count(*) desc,1 limit 20").fetchall()]
+            _BASE + """, others as (select case when payer_several then nullif(trim(payer_name),'') else payer_label end label from base where payer_key is not null and not payer_own
+                union all select case when payee_several then nullif(trim(payee_name),'') else payee_label end from base where payee_key is not null and not payee_own)
+            select label from others where label is not null group by 1 order by count(*) desc,1 limit 20""").fetchall()]
 
 
 def listing(facts):

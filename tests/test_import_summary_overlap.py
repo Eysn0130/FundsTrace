@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from app.services import import_posting_overlap
-from app.services.decisions import import_agreement
+from app.services.decisions import calibration
 from test_automatic_table_import import preview
 from test_cross_source_support import cold_reopen
 from test_decisions_import_queue import models  # noqa: F401
@@ -38,7 +38,7 @@ def _adopt(client, case, data, *, manual=False):
     assert not adopted["automatic"]
     result = _complete(client, case, adopted)
     assert result["ok"] == 4
-    assert result["model_mapping"][0]["basis"] == ("manual_override" if manual else "model_agreed")
+    assert result["model_mapping"][0]["basis"] == ("manual_override" if manual else "model_verified")
     return result
 
 
@@ -68,7 +68,7 @@ def test_unadopted_summary_cannot_book_the_same_export_twice(
     if archive:
         _, case = export_import(client, case)
         assert not database.q_raw("select 1 from import_sessions where case_id=?", [case])
-    monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", None)
+    monkeypatch.setattr(calibration, "ENTRIES", ())
     later = original if unchanged else original.replace(b"\n", b"\r\n")
     view = _preview(client, case, later, carrier)
     assert "summary" not in view["mapping"]
@@ -108,10 +108,9 @@ def test_different_issued_numbers_still_add_independent_payments(
 def test_unadopted_first_cannot_gain_a_second_payment_when_manually_confirmed(
         client, database, make_case, measured, monkeypatch, archive):
     case = make_case("SYN new summary evidence")
-    with monkeypatch.context() as off:
-        off.setattr(import_agreement, "SUMMARY_MEASUREMENT", None)
-        first = _complete(client, case, preview(client, case, _data()))
-        assert first["ok"] == 4
+    monkeypatch.setattr(calibration, "ENTRIES", ())
+    first = _complete(client, case, preview(client, case, _data()))
+    assert first["ok"] == 4
     if archive:
         _, case = export_import(client, case)
     view = preview(client, case, _data(ending="\r\n"))
@@ -123,6 +122,23 @@ def test_unadopted_first_cannot_gain_a_second_payment_when_manually_confirmed(
     assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 0, 4)
     _assert_book(database, case, 4, "11.00")
     assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {""}
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_a_summary_adopted_unaided_cannot_book_an_earlier_import_again(
+        client, database, make_case, measured, monkeypatch, archive):
+    case = make_case("SYN summary adopted later")
+    with monkeypatch.context() as off:
+        off.setattr(calibration, "ENTRIES", ())
+        assert _complete(client, case, preview(client, case, _data()))["ok"] == 4
+    if archive:
+        _, case = export_import(client, case)
+    view = preview(client, case, _data(ending="\r\n"))
+    [decision] = _offers(client, case, view)
+    assert decision["admission"] == "auto"
+    again = _complete(client, case, _submit(client, case, view, decision).raise_for_status().json())
+    assert (again["ok"], again["table_summary"]["unresolved"]) == (0, 4)
+    _assert_book(database, case, 4, "11.00")
 
 
 def test_an_extra_occurrence_and_a_different_literal_do_not_use_the_same_old_flow_twice(

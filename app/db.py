@@ -162,6 +162,7 @@ def read_snapshot():
             if reader is not None:
                 _read_state.after = after
                 _read_state.connection = reader
+                _read_state.tables = {}
                 try:
                     yield True
                 finally:
@@ -174,6 +175,30 @@ def read_snapshot():
     # The unsupported path must not wait for the writer while holding admission.
     with _lock:
         yield False
+
+
+def snapshot_table(name, sql, params=None):
+    """Keep the rows of a SELECT for the rest of this private read snapshot, under a name its connection finds
+    before the same name in the database (``case_book``)."""
+    reader = _read_state.connection
+    statements = reader.extract_statements(sql)
+    if len(statements) != 1 or str(statements[0].type) != "StatementType.SELECT":
+        raise RuntimeError("Only one SELECT is allowed in a read snapshot")
+    reader.execute(f'create temp table "{name}" as ' + sql, params or [])
+    _read_state.tables[name] = (sql, list(params or []))
+
+
+def snapshot_tables():
+    """What this thread's read snapshot keeps: ``{name: (sql, params)}``."""
+    return _read_state.tables if in_read_snapshot() else {}
+
+
+def restart_snapshot():
+    """Leave a failed snapshot for a new one, without the tables kept in it. Only before any fact was read of it."""
+    reader = _read_state.connection
+    reader.execute("rollback")
+    reader.execute("begin transaction read only")
+    _read_state.tables = {}
 
 
 class TransactionRollbackError(RuntimeError):
@@ -351,7 +376,8 @@ def _headroom(reason):
             # increase. Restore before this write uses the old high limit.
             _set_memory_limit(c, previous)
             _headroom_text = None
-    _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
+        # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
+        _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
     try:
         yield target
     finally:
@@ -496,6 +522,66 @@ def transaction():
                             raise
                 finally:
                     state.rollback_only = False
+
+
+# Taken to open or close the time canvases may be saved beside a long write, and for each such save.
+_canvas_gate = threading.Lock()
+# What such saves may still add to the engine's one budget, in characters; none outside that time. The engine
+# keeps every version saved until the long write ends, and has no memory to spare for a write at its limit.
+CANVASES_BESIDE = 32 * 1024**2
+_canvases_beside = 0
+
+
+@contextmanager
+def canvases_beside():
+    """Inside the transaction of a long write that uses no canvas row: until this ends, which is before that
+    write commits, ``canvas_write`` does not wait for it."""
+    global _canvases_beside
+    with _canvas_gate:
+        _canvases_beside = CANVASES_BESIDE
+    try:
+        yield
+    finally:
+        with _canvas_gate:
+            _canvases_beside = 0
+
+
+def canvas_write(operation, size=0):
+    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``,
+    by ``size`` characters.
+
+    Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
+    writers' lock. While the holder says so (``canvases_beside``) it runs on a connection of its own instead:
+    nobody else can write then, a case or canvas cannot be deleted, and the two transactions share no row.
+    Once what was saved beside the holder reaches ``CANVASES_BESIDE``, or memory is short, it waits as before.
+    """
+    global _canvases_beside
+    _require_writable()
+    if getattr(_transaction_state, "depth", 0):
+        with transaction() as connection:
+            return operation(connection)
+    beside = True
+    while not _lock.acquire(timeout=0.1 if beside else -1):
+        with _canvas_gate:
+            if _canvases_beside <= size:
+                continue
+            connection = _connect(DB_PATH)
+            try:
+                connection.execute("begin transaction")
+                result = operation(connection)
+                _canvases_beside -= size
+                connection.execute("commit")
+                return result
+            except (duckdb.OutOfMemoryException, duckdb.TransactionException):
+                beside = False  # Rolled back. A commit short of memory is a TransactionException.
+            finally:
+                connection.close()  # An open transaction is rolled back.
+    try:
+        with transaction() as connection:
+            return operation(connection)
+    finally:
+        _lock.release()
+
 
 SCHEMA = """
 create sequence if not exists flow_seq;
@@ -1275,12 +1361,27 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger, counterparty
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
                 source_ledger.install_source_views(candidate)
-                def source_effective_sql(case=None):
+                def source_effective_sql(case=None, rows="flows", *, cancellations=True):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
-                    every lookup started from that case's rows (the same rows as filtering the whole)."""
+                    every lookup started from that case's rows (the same rows as filtering the whole);
+                    ``rows``: the relation of the records wanted, when not all of them (scoped_flows).
+
+                    Without ``cancellations``, those of a case holding no import record of the disposition
+                    'cancelled'. Every cancelled flow below is derived from one (a02_roots, table_cancel_proofs
+                    and feedback_proofs all start there): such a case has none, and need not look."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    nonfinancial = f"""nonfinancial as materialized (
+                      select l.case_id,l.flow_id from source_ledger_index l join {rows} f
+                        on l.case_id=f.case_id and l.flow_id=f.id
+                      where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
+                    )
+                    select f.* from {rows} f
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id"""
+                    chosen = f"where f.case_id={case}" if case is not None else ""
+                    if not cancellations:
+                        return f"with {nonfinancial} {chosen}"
                     return f"""with recursive {table_cancellation_links.ctes(case=case)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
@@ -1308,7 +1409,7 @@ def con():
                     ), table_cancel_candidates as materialized (
                       select r.case_id,r.source_id,r.source_row,r.flow_id,r.source_details_json,
                         r.cancellation_details_json,f.self_account,f.self_name
-                      from flows f
+                      from {rows} f
                       join table_cancel_source_links r on f.case_id=r.case_id and f.id=r.flow_id
                     ), table_same_path_cancelled_links as materialized (
                       select distinct case_id,source_id,source_row,flow_id from table_cancel_candidates
@@ -1354,21 +1455,17 @@ def con():
                       from flow_sources fs join feedback_records r on r.case_id=fs.case_id
                         and r.source_id=fs.source_id and r.record_no=fs.source_row
                     ), feedback_cancelled_flows as materialized (
-                      select f.case_id,f.id from flows f join feedback_links p
+                      select f.case_id,f.id from {rows} f join feedback_links p
                         on p.case_id=f.case_id and p.flow_id=f.id and (p.any_currency or p.currency=f.currency)
-                    ), nonfinancial as materialized (
-                      select l.case_id,l.flow_id from source_ledger_index l join flows f
-                        on l.case_id=f.case_id and l.flow_id=f.id
-                      where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
-                    )
-                    select f.* from flows f
-                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    ), {nonfinancial}
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
-                    {"where f.case_id=" + case if case is not None else ""}"""
+                    {chosen}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
-                                  + source_effective_sql("cid"))
+                                  + scoped_flows.qualified(candidate, source_effective_sql("cid")))
+                candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
+                                  + scoped_flows.qualified(candidate, source_effective_sql("cid", cancellations=False)))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1463,8 +1560,18 @@ def con():
                                             "left join (select * from flow_source_card_projection where case_id=cid) c on", 1))
                 if case_projection.count("cid") != 3:
                     raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
-                candidate.execute("create or replace macro case_effective_flows(cid) as table " + case_projection)
+                candidate.execute("create or replace macro case_effective_flows(cid) as table "
+                                  + scoped_flows.qualified(candidate, case_projection))
+                # All that is seen of a case whose source-effective records the reader already has (case_book).
+                seen = source_ledger.source_visible_sql("(select * from flows where case_id=cid)",
+                                                        effective="(select cid case_id,unnest(effective::bigint[]) id)")
+                text = "from case_source_effective_flows(cid) f"
+                if case_projection.count(text) != 1:
+                    raise RuntimeError("case_visible_flows: the case projection no longer reads its records once")
+                candidate.execute("create or replace macro case_visible_flows(cid,effective) as table " + scoped_flows.qualified(
+                    candidate, source_ledger.with_counter_sql(case_projection.replace(text, f"from ({seen}) f"))))
                 source_ledger.install_visible_view(candidate, effective_projection)
+                scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
                       select distinct f.case_id,f.payer_account raw_account,e.entity_id
@@ -1654,8 +1761,10 @@ def q_raw(sql, params=None):
 
 
 @contextmanager
-def raw_rows(sql, params=None):
+def raw_rows(sql, params=None, *, frames=False):
     """Read raw rows in bounded batches on the current transaction/snapshot.
+
+    With ``frames`` each batch is handed over as a data frame of its columns, not row by row.
 
     Consume rows only inside this context, without other database operations;
     its borrowed connection owns the active result until the context exits.
@@ -1674,10 +1783,14 @@ def raw_rows(sql, params=None):
         def iterate():
             nonlocal exhausted
             while True:
-                batch = cur.fetchmany(1024)
-                if not batch:
+                batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
+                if not len(batch):
                     exhausted = True
                     return
+                if frames:
+                    yield batch
+                    del batch
+                    continue
                 for row in batch:
                     yield dict(zip(cols, row))
                 del row, batch

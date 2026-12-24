@@ -42,10 +42,10 @@ def test_a_pair_between_two_lone_records_waits_with_them(client, make_case):
 @pytest.mark.parametrize("transfers,expected", [
     # The same pair alone: one transfer, 5 records, 204.00.
     ([("10:00:00", "09:58:51")], (5, "104.00", 0)),
-    # A lone receipt eleven minutes away is no competitor: the pair folds, the receipt counts on its own.
-    ([("10:00:00", "09:58:51"), (None, "09:47:51")], (6, "204.00", 0)),
+    # With a lone receipt eleven minutes away the two books disagree on what went between them: the three wait (v36).
+    ([("10:00:00", "09:58:51"), (None, "09:47:51")], (7, "304.00", 1)),
 ])
-def test_a_pair_without_a_lone_record_nearby_folds(client, make_case, transfers, expected):
+def test_a_pair_folds_when_both_books_write_the_same_between_them(client, make_case, transfers, expected):
     cid = make_case("SYN pair without lone records")
     for item in _books(transfers):
         register(client, cid, item)
@@ -67,13 +67,14 @@ def test_a_same_day_pair_beside_a_120_second_pair_is_no_lone_record(client, make
     assert mirror_pairs.unproven_reasons(cid)["lone_nearby"] == 0
 
 
-def _ledgers(payments, receipts):
-    """[(clock, serial)] of 100.00 on A's and B's ledgers, bookends of 1.00 closing both."""
+def _ledgers(payments, receipts, lost=()):
+    """[(clock, serial)] of 100.00 on A's and B's ledgers, bookends of 1.00 closing both; the rows at the times in
+    ``lost`` are in the balances only."""
     def ledger(own, peer, sign, entries, start):
         step = -100 if sign == "借" else 100
         rows = [row("2041-01-01 09:00:00", own, Z, sign, 1, start)]
         rows += [row(clock, own, peer, sign, 100, start + step * (index + 1), serial)
-                 for index, (clock, serial) in enumerate(sorted(entries))]
+                 for index, (clock, serial) in enumerate(sorted(entries)) if clock[11:] not in lost]
         last = start + step * len(entries) + (-1 if sign == "借" else 1)
         return rows + [row("2041-01-06 09:00:00", own, Z, sign, 1, last)]
     return [book("a.csv", ledger(A, B, "借", payments, 999)), book("b.csv", ledger(B, A, "贷", receipts, 501))]
@@ -99,3 +100,21 @@ def test_the_waiting_pair_still_competes_in_the_three_day_rule(client, make_case
         register(client, cid, item)
     assert state(client, cid) == expected
     assert mirror_pairs.unproven_reasons(cid)["lone_nearby"] == int(pair)
+
+
+@pytest.mark.parametrize("lost,expected", [
+    # Two transfers, each booked at B sixteen minutes late: P1 09:45, P2 10:00; R1 10:01, R2 10:16. P2 and R1 alone meet
+    # within 120 seconds. Every row is there: the four wait as one group (4 bookends, 8 records, 404.00).
+    ((), (8, "404.00", 1)),
+    # A's book lacks P1 and B's lacks R2; the balances show it, far from the pair: 6 records, 204.00, the two wait.
+    (("09:45:00", "10:16:00"), (6, "204.00", 1)),
+    # Only B's lacks a row, so its balances do not close around R1: the three wait (4 bookends, 7 records, 304.00).
+    (("10:16:00",), (7, "304.00", 1)),
+])
+def test_a_payment_and_the_receipt_of_an_earlier_one_do_not_fold(client, make_case, lost, expected):
+    cid = make_case("SYN two late transfers")
+    payments, receipts = ([(f"2041-01-03 {clock}", f"SYN-{clock}") for clock in clocks]
+                          for clocks in (("09:45:00", "10:00:00"), ("10:01:00", "10:16:00")))
+    for item in _ledgers(payments, receipts, lost):
+        register(client, cid, item)
+    assert state(client, cid) == expected

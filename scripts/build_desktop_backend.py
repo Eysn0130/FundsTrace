@@ -45,7 +45,7 @@ STATIC_NAMES = (
     "workspace-drafts.js", "workspace-session.js", "account-workspace.js", "app-navigation.js",
     "feedback-core.mjs", "feedback-ui.mjs", "feedback-viewport.mjs", "feedback-workspace.js", "feedback-dialogs.js", "feedback.css",
     "index.html", "analysis.html", "license.html", "license.js", "app.js",
-    "analysis.js", "analysis.css", "principal-analysis.js", "case-workspace.js", "table-scroll.js", "style.css", "money.js", "graph-view.js", "graph-layout.js", "graph-layout-worker.js", "graph-layout-quality.js", "graph-routing.js", "graph-route-quality.js",
+    "analysis.js", "analysis.css", "principal-analysis.js", "case-workspace.js", "table-scroll.js", "style.css", "money.js", "graph-view.js", "graph-layout.js", "graph-layout-worker.js", "graph-layout-quality.js", "graph-layout-motion.js", "graph-routing.js", "graph-route-quality.js",
     "graph-labels.js", "graph-gpu.js", "graph-viewport.js", "graph-scene.js", "graph-metrics-worker.js", "graph-minimap.js", "minimap-navigation.js", "graph-selection.js", "logo.png", "favicon.ico", "favicon-32.png",
     "vendor/g6.min.js", "vendor/G6-PATCH.md", "vendor/G6-LICENSE",
     "workspace-shell.js", "canvas-history.js", "canvas-editor.js", "canvas-investigation.js", "desktop-updates.js", "desktop-updates.css",

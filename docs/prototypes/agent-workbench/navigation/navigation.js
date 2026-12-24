@@ -409,7 +409,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   function openSearch(){window.parent.agentPreviewDock.openSearch(window)}
   function searchRecords(){
     return order.filter(s=>s.name!=='新会话'||s.manuallyNamed||s.messages.length||s.draft||s.files.length).map(s=>{
-      return {id:s.id,seedKey:s.seedKey,name:s.name,touched:s.touched,
+      return {id:s.id,harnessId:s.harnessId,seedKey:s.seedKey,name:s.name,touched:s.touched,
         archived:!!s.archived,parts:[s.draft,...s.messages.map(m=>m.text),...seedMessages(s.seed)].filter(Boolean),
         files:[...s.files.map(f=>({name:f.file.name,kind:f.kind,thumbnail:f.url})),...s.messages.flatMap(m=>(m.files||[]).map(f=>({...f,messageId:m.id})))]};
     });

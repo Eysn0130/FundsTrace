@@ -63,7 +63,7 @@ export interface FundsCaseClientV1 {
     /** Keeping a copy of a listed file, and previewing an entry from its copy, so that a stopped selection goes on by itself. */
     store?(entryId: string, ordinal: number, file: Blob, signal?: AbortSignal): Promise<ImportIntakeStored>;
     preview?(entryId: string, signal?: AbortSignal, previewId?: string): Promise<ImportPreview>;
-    forget?(entryIds: string[], stopped: boolean): Promise<ImportIntakeList>;
+    forget?(entryIds: string[], stopped: boolean, unreadable?: boolean): Promise<ImportIntakeList>;
   }>;
   /** Re-reading retained originals after an upgrade (P5); a host may leave these out. */
   reread?(signal?: AbortSignal): Promise<RereadStatus>;

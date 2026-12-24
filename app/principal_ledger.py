@@ -17,6 +17,9 @@ MAX_WITNESS_CELLS = 500_000
 POLICY = "source-evidence-book-ledger-v4"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
 UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "null", "nan")
+# An own end ``s`` that no accounting ledger ``e`` is known to be: it may be of any.
+UNSETTLED = """(s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
+               or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))"""
 # Parameters: start, end, start, start. An unqualified midnight on the start
 # day may be a date-only entry posted inside the interval; callers that can
 # read its source evidence drop the ones proved to be a time of day.
@@ -55,21 +58,36 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     # identity evidence. The operation and journal determine live support.
     # An unqualified midnight can represent a date-only posting after start.
     scan_start = start.replace(second=0, microsecond=0) if has_window else None
-    gaps = db.q_raw("""select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
+    # The account's records first, then their own links and journal rows: joining the case's
+    # endpoints, links and journal before choosing took the memory of all of them.
+    gaps = db.q_raw("""with own as materialized (
+          select id from flows where case_id=? and self_account=?
+          union select flow_id from resolved_endpoints where case_id=? and role='self' and entity_id=?
+        ), picked as materialized (
+          select f.id,f.trade_time,f.trade_time_utc from flows f
+          where f.case_id=? and (f.id in (select unnest(?::bigint[])) or
+            (? and f.id in (select id from own) and
+              ((f.trade_time_utc is not null)<>? or coalesce(f.trade_time_utc,f.trade_time) between ? and ?
+               or (? and f.trade_time=date_trunc('day',?::timestamp))
+               or coalesce(f.trade_time_utc,f.trade_time) is null)))
+        ), links as materialized (
+          select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs
+          where fs.case_id=? and fs.flow_id in (select id from picked)
+        ), records as materialized (
+          select r.source_id,r.record_no,r.disposition,r.details_json
+          from import_records r join (select distinct source_id,source_row from links) l
+            on r.source_id=l.source_id and r.record_no=l.source_row
+          where r.case_id=?
+        )
+        select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-        from flows f
-        left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
-        join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
-        where f.case_id=? and (f.id in (select unnest(?::bigint[])) or
-          (? and (f.self_account=? or s.entity_id=?) and
-            ((f.trade_time_utc is not null)<>? or coalesce(f.trade_time_utc,f.trade_time) between ? and ?
-             or (? and f.trade_time=date_trunc('day',?::timestamp))
-             or coalesce(f.trade_time_utc,f.trade_time) is null)))
-          and op.active is distinct from false and r.disposition in ('imported','duplicate')
+        from picked f join links fs on fs.flow_id=f.id
+        join records r on r.source_id=fs.source_id and r.record_no=fs.source_row
+        left join import_source_operations op on op.case_id=? and op.source_id=r.source_id
+        where op.active is distinct from false and r.disposition in ('imported','duplicate')
           and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?)""",
-        [case_id, list(ids), has_window, account, account, zoned, scan_start, end, has_window and not zoned, start,
+        [case_id, account, case_id, account,
+         case_id, list(ids), has_window, zoned, scan_start, end, has_window and not zoned, start, case_id, case_id, case_id,
          "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS])
     if not has_window or not gaps:
         return gaps
@@ -195,8 +213,7 @@ def read(case_id, account, currency, start, end):
         where s.case_id=? and s.role='self'
           and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
           and """ + _WINDOW + """
-          and (s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
-               or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))
+          and """ + UNSETTLED + """
         limit 1""", [case_id,currency,list(UNKNOWN_CURRENCIES),*window]):
         reasons.append("account_ledger_identity_unknown")
     # Cancelled originals may exist only in the journal, with no flow_id or

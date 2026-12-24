@@ -1173,8 +1173,8 @@ def test_native32_empty_numbers_answer_a_reciprocal_account_pair_by_the_two_ledg
     a, b, c = "000100111", "000100112", "000100113"
     card_a = "0007001120"
 
-    def posting(own, card, counter, minute, marker, amount, balance):
-        return {"交易账号": own, "交易卡号": card, "交易对手账卡号": counter, "交易时间": f"2041-07-08 10:{minute:02}:05",
+    def posting(own, card, counter, minute, marker, amount, balance, hour=10):
+        return {"交易账号": own, "交易卡号": card, "交易对手账卡号": counter, "交易时间": f"2041-07-08 {hour:02}:{minute:02}:05",
                 "交易金额": amount, "交易余额": balance, "收付标志": marker, "交易币种": "CNY",
                 "交易是否成功": "1", "查询反馈结果原因": "", "对手开户银行": "Synthetic bank"}
 
@@ -1185,7 +1185,9 @@ def test_native32_empty_numbers_answer_a_reciprocal_account_pair_by_the_two_ledg
     b0 = posting(b, "", c, 1, "进", "3.00", "20.00")
     b1 = posting(b, "", a, 4, "进", "17.25", "37.25")
     b2 = posting(b, "", c, 7, "出", "2.00", "35.25")
-    rows = [b1, a0, a2, b2, a1, b0]
+    # a's book begins an hour before: were it to begin right beside the pair, and b's to end so, neither could
+    # show the other half of another transfer (v36, counter_records).
+    rows = [b1, a0, a2, b2, a1, b0, posting(a, card_a, c, 0, "进", "1.00", "80.00", hour=9)]
     if variant == "broken_balance":
         b2["交易余额"] = "36.25"
     elif variant == "account_also_card":
@@ -1466,7 +1468,9 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
         failed = row(card_b, account_b, card_a, 19, "进", "20.00", "100.00", "SYN-B3")
         b.insert(2, {**failed, "交易是否成功": "转账失败（原报）"})
     if reversal:
-        b[0].update(row(card_b, account_b, card_a, 5, "出", "20.00", "80.00", "SYN-B0"))
+        # Paid to another party, SYN-B0 is not what the reversal took back: that is not in the table.
+        paid = card_a if competition == "reversal_with_original" else other
+        b[0].update(row(card_b, account_b, paid, 5, "出", "20.00", "80.00", "SYN-B0"))
         b[1]["交易类型"] = "转账冲正"
         b[2]["交易时间"] = ""
     if competition == "reversal_with_original":

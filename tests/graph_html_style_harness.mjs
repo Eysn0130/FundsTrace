@@ -306,7 +306,7 @@ function assertCompact(item, message='automatic quadratic follows a short, forwa
   const control=controls[0],along=((control.x-from.x)*dx+(control.y-from.y)*dy)/(span*span);
   near(along,.5);
   const bend=((control.x-from.x)*-dy+(control.y-from.y)*dx)/span;
-  assert.ok(bend>=0&&bend<=Math.min(28,span*.08)+1e-9,message);
+  assert.ok(Math.abs(bend-span*.16)<=1e-9*Math.max(1,span),message);
   let previous=-1,length=0,last;
   for(let index=0;index<=64;index++){
     const current=item.getKeyShape().getPoint(index/64);
@@ -801,6 +801,42 @@ vm.runInNewContext(withData(sourceSnapshot),context);
 assert.equal(text(graph.edges[0]).attr('text'),'CNY 10.00\n1笔');
 assert.ok(!text(graph.edges[1])?.attr('text'));
 assert.equal(graph.edges[1].model.data.source_ledger.records[0].signed_amount,'-5.00');
+
+// Two straight relations, one each way, reopen side by side in the offline
+// page, each amount on the outer side of its own line.
+{
+  const registered=[],pathPoint=Item.prototype.pathPoint;
+  const lanes={...context,G6:{Graph,registerEdge(name,definition,base){registered.push({name,base,definition});}}};
+  Item.prototype.pathPoint=function(ratio){
+    const m=this.model,shape=m.type==='line'&&m.lane&&registered[0]?.definition;
+    if(!shape)return pathPoint.call(this,ratio);
+    const at=id=>{const node=this.graph.nodes.find(item=>item.model.id===id).model;return {x:node.x,y:node.y};};
+    const ends=shape.getPathPoints({...m,startPoint:at(m.source),endPoint:at(m.target)});
+    return {x:ends.startPoint.x+(ends.endPoint.x-ends.startPoint.x)*ratio,y:ends.startPoint.y+(ends.endPoint.y-ends.startPoint.y)*ratio};
+  };
+  try{
+    const pair=plain(oldData),[a,b]=pair.nodes;
+    Object.assign(a,{x:200,y:100});Object.assign(b,{x:200,y:400});
+    pair.nodes=[a,b];pair.display={...pair.display,edgeType:'line'};
+    const straight={...plain(oldData.edges[0]),type:'line',lane:1,routeManual:false,curvePolicy:null,controlPoints:[],labelPlacement:'side'};
+    pair.edges=[{...straight,source:a.id,target:b.id,label:'CNY 1.00'},{...straight,source:b.id,target:a.id,label:'CNY 2.00'}];
+    vm.runInNewContext(withData(pair),lanes);
+    assert.deepEqual(registered.map(entry=>[entry.name,entry.base,typeof entry.definition.getPathPoints]),[['line','line','function']],
+      'the offline page draws a straight relation with the same lane rule as the canvas');
+    const [down,up]=graph.edges;
+    assert.equal(down.model.lane,1);assert.equal(up.model.lane,1);assert.equal(down.model.type,'line');
+    assert.deepEqual([down.pathPoint(.5).x,up.pathPoint(.5).x],[193,207],'each direction keeps to the right of its own travel');
+    const left=text(down).getBBox(),right=text(up).getBBox();
+    assert.ok(left.maxX<=193-4,'the amount of the line on the left is outside it: '+left.maxX);
+    assert.ok(right.minX>=207+4,'the amount of the line on the right is outside it: '+right.minX);
+    for(const box of [left,right])assert.ok(Math.abs((box.minY+box.maxY)/2-250)<1e-6,'both amounts are level with the middle of the pair');
+    // A corner on one of them takes both back to the direct line.
+    const bent=plain(pair);bent.edges[0]={...bent.edges[0],type:'polyline',routeManual:true,controlPoints:[{x:260,y:250}]};bent.edges[1].lane=0;
+    vm.runInNewContext(withData(bent),lanes);
+    assert.equal(graph.edges[0].model.lane,0,'a line with a corner has no lane');assert.equal(graph.edges[1].model.lane,0);
+    assert.equal(graph.edges[1].pathPoint(.5).x,200);
+  }finally{Item.prototype.pathPoint=pathPoint;}
+}
 
 for (const [data, expectedLabel] of [
   [{cnt:2,total:'74.82',amount_totals:[{currency:'CNY',amount:'74.82'}],funds:{status:'bounded',confirmed_event_count:0,unresolved_observation_count:2,observation_count:2}},'¥74.82\n2笔'],

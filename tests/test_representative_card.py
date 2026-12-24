@@ -210,3 +210,40 @@ def test_disagreeing_cards_for_same_observation_revoke_only_card_display(databas
         assert staged[0] == after and list(staged[1]) == endpoints
     restored, restored_endpoints, _, _ = resolution._compute(copy.deepcopy(first))
     assert (restored, restored_endpoints) == (before, before_endpoints)
+
+
+def test_the_card_of_an_account_is_chosen_from_its_own_records_as_from_the_whole_case(database, make_case, monkeypatch):
+    """Read alone, read with the case because they are most of it, or read in a scope the caller names."""
+    import random
+    from app import representative_cards, scoped_flows
+    from test_large_case_pages import named_case
+
+    cid, _ = named_case(database, make_case)
+    draw = random.Random(5)
+    for row in database.q_raw("select flow_id,role from resolved_endpoints where case_id=?", [cid]):
+        database.x("update resolved_endpoints set endpoint_card=? where case_id=? and flow_id=? and role=?",
+                   [draw.choice(("", "SYN-CARD-4", "SYN-CARD-8", "SYN-CARD-9")), cid, row["flow_id"], row["role"]])
+    database.x("""update flows set trade_time=case when id%9=0 then null else date_trunc('day',trade_time) end,
+        trade_time_utc=case when id%7=0 then trade_time end where case_id=?""", [cid])
+    details = '{"account_number":"SYN","reliable_cards":["SYN-CARD-1"]}'
+    database.x("update resolution_entities set details_json=? where case_id=?", [details, cid])
+    accounts = sorted({row[side] for row in database.q_raw("select * from effective_flows where case_id=?", [cid])
+                       for side in ("payer_account", "payee_account", "self_account")} | {"SYN-NOBODY"})
+    named = "select * from effective_flows where case_id=? and true"
+
+    def cards(ids, scope):
+        return representative_cards.decorate(cid, [{"account": account, "cards": ["SYN-OWN"]} for account in ids], source_sql=scope, params=[cid])
+
+    expected = cards(accounts, named)
+    assert len({row.get("display_card_order") for row in expected}) > 3, expected
+    for share in (0, 1):
+        monkeypatch.setattr(scoped_flows, "LARGEST_SHARE", share)
+        assert cards(accounts, representative_cards._WHOLE_CASE) == expected
+        assert [row for account in accounts for row in cards([account], representative_cards._WHOLE_CASE)] == expected
+    # An account is whatever its source wrote, also what a query or a format would read as its own.
+    odd = ["SYN{1}", "SYN{}", "SYN}", "SYN{entity}", "SYN'--", "SYN?;$1"]
+    for number, account in enumerate(odd, 5000):
+        database.x("insert into flows(id,case_id,payer_account,payee_account,amount,currency) values (?,?,?,'SYN-B1',1,'CNY')", [number, cid, account])
+        database.x("insert into resolved_endpoints values (?,?,'payer',?,'resolved','synthetic',?,?,'confirmed')",
+                   [cid, number, account, account, f"SYN-CARD-{number}"])
+    assert [row["display_account"] for row in cards(odd, representative_cards._WHOLE_CASE)] == [f"SYN-CARD-{5000 + n}" for n in range(6)]

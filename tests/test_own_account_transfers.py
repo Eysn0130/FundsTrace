@@ -5,10 +5,13 @@ account and counts once, the way the account booked it. Synthetic data only.
 The expected sums are the originals' own columns, added by hand beside each table."""
 from decimal import Decimal
 import io
+import time
 
 import pandas as pd
 import pytest
 
+import playback_frames
+from test_canvas_playback import counted_in_memory  # noqa: F401
 from test_card_ledger_direction import _csv, _import
 from test_feedback_parser import archive, table, transaction
 
@@ -147,6 +150,47 @@ def test_an_own_number_left_out_at_import_reads_the_same_way(client, make_case):
     assert lines == {"本人账户内划转·转出": (1, "300.00", None), "本人账户内划转·转入": (1, "50.00", None)}
 
 
+SPELLED = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方卡号", "收付标志", "交易金额", "余额", "币种"]
+
+
+@pytest.mark.parametrize("nothing", ["", "-", "无", "****", "6217****9999"], ids=["blank", "dash", "word", "stars", "masked"])
+@pytest.mark.parametrize("own_card,account,card", [
+    (None, None, "6222000055550005"), (CARD, None, "6222000055550005"), (None, "6222000055550005", None), (None, None, None), (CARD, None, None)],
+    ids=["other card alone", "own card stated", "other account alone", "nobody", "nobody, own card stated"])
+def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_case, nothing, own_card, account, card):
+    """The payment keeps the party its row names, by either number, whichever cells beside it name nothing."""
+    from test_mirror_pending_groups import export_import
+    case_id, own = make_case("SYN blank beside blank"), "6222000033330003"
+    cells = [own, *(nothing if value is None else value for value in (own_card, account, card))]
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", *cells, "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", own, CARD, "6222000044440004", "", "进", "20.00", "720.00", "CNY"]]))
+    assert _found(database, case_id) == []
+    # A masked number is read as no party's, and the card beside it does not stand in for it.
+    party = account or (None if nothing.endswith("9999") else card)
+    paid = {party: ("0.00", "300.00")} if party else {}
+    count, income, expense, parties = sums = _sums(client, case_id, own)
+    assert (count, income, expense) == (2, "20.00", "300.00")
+    assert {number: money for number, money in parties.items() if number} == {**paid, "6222000044440004": ("20.00", "0.00")}
+    _, restored = export_import(client, case_id)
+    assert (_found(database, restored), _sums(client, restored, own)) == ([], sums)
+
+
+def test_an_own_number_spelled_otherwise_is_no_counterparty_before_and_after_a_restore(client, database, make_case):
+    """The import leaves the number out however it is spelled; each record stays one posting of the account."""
+    from test_mirror_pending_groups import export_import
+    case_id, own = make_case("SYN own number spelled otherwise"), "6222000033330003"
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", own, CARD, "6222 0000 3333 0003", "", "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", own, CARD, "'" + own, "", "进", "50.00", "750.00", "CNY"],
+        ["2026-01-07 10:00:00", own, CARD, "6222000044440004", "", "出", "20.00", "730.00", "CNY"]]))
+    found = _found(database, case_id)
+    assert found == [("out", True), ("in", True)]
+    assert _sums(client, case_id, own) == (3, "50.00", "320.00", {"6222000044440004": ("0.00", "20.00")})
+    _, restored = export_import(client, case_id)
+    assert (_found(database, restored), _sums(client, restored, own)) == (found, _sums(client, case_id, own))
+
+
 def _fixed(counter, card=CARD):
     """The closed 28-column bank table (原件收 1,050、付 320) in its archive."""
     return archive([("syn/transactions.csv", table("transaction", [transaction(**{
@@ -173,7 +217,7 @@ def test_a_book_an_earlier_version_registered_with_both_ends_alike_needs_no_new_
     # Opening the library states the same ways again.
     kept = "select * from own_transfers order by flow_id"
     before = database.q(kept)
-    own_transfers.refresh(database.con())
+    own_transfers._find(database.con())
     assert database.q(kept) == before and [row["direction"] for row in before] == ["out", "in"]
     # The original's own words stay as they were written.
     assert {row["raw_payee_account"] for row in database.q("select raw_payee_account from effective_flows where case_id=? and own_transfer is not null", [case_id])} == {A}
@@ -378,7 +422,7 @@ def test_a_withdrawal_that_moves_the_card_moves_the_reading(client, database, ma
     if not stated_twice:
         assert kept == (5, "1050.01", "320.00", {SHOP: ("1000.01", "20.00")})
     from app import own_transfers
-    assert own_transfers.refresh(database.con(), case_id) is False
+    assert own_transfers._find(database.con(), case_id) is False
 
 
 def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, make_case, monkeypatch, tmp_path):
@@ -403,7 +447,7 @@ def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, mak
     assert _sums(client, case_id) == (4, "1050.00", "320.00", {SHOP: ("1000.00", "20.00")})
 
 
-def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page_states(client, make_case):
+def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page_states(client, make_case, counted_in_memory):
     """The own holder's name beside the own number makes no leaf anywhere; a move with no way stands on the account."""
     from app import canvas_totals
     case_id = make_case("SYN inside, every canvas figure")
@@ -432,6 +476,13 @@ def test_the_canvas_its_window_and_the_relation_sums_state_what_the_account_page
         assert [node[key] for key in ("in_totals", "out_totals", "terminal_subtotals")] == [
             drawn[key] for key in ("in_totals", "out_totals", "terminal_subtotals")]
         assert (shown["summary"]["selected_count"], shown["summary"]["excluded_non_graphable_count"]) == (6, 0)
+        # Played back, every moment states what it states read on its own.
+        for point in shown["timeline"]:
+            read = playback_frames.view if scope else playback_frames.read
+            assert read(client, {**window, **scope, "until": point["time"]}).status_code == 200
+            assert counted_in_memory[-1] is not None
+    last = client.post("/api/canvas/investigation/frame", json={**window, "until": shown["timeline"][-1]["time"]}).json()
+    assert next(item for item in last["nodes"] if item["account"] == A)["terminal_subtotals"] == drawn["terminal_subtotals"]
 
 
 def _alike(rows, head=FLAGGED):
@@ -740,6 +791,17 @@ def test_moves_inside_an_account_change_no_other_fold(client, database, make_cas
     assert folds == bare != [] and flows - counted == len(rows - kept) > 0
 
 
+def _played(client, case_id):
+    """Every moment of the canvas played back states what it states read on its own; the last one's lines of A."""
+    window = {"case_id": case_id, "include_undated": False}
+    points = playback_frames.read(client, window).json()["timeline"]
+    for point in points:
+        assert playback_frames.read(client, {**window, "until": point["time"]}).status_code == 200
+    frame = client.post("/api/canvas/investigation/frame", json={**window, "until": points[-1]["time"]}).json()
+    node = next(node for node in frame["nodes"] if node["account"] == A)
+    return {line["label"]: line["cnt"] for line in node.get("terminal_subtotals", ())}
+
+
 def _judge(client, case_id, verdict="same"):
     graph = _get(client, "/api/graph", case_id=case_id)
     [group] = graph["same_side_pending"]
@@ -776,9 +838,11 @@ def test_records_judged_one_move_count_the_way_one_of_them_proves(client, databa
     # Not judged yet: two records, the one with no way beside the other.
     assert _sums(client, case_id)[:3] == (4, "1000.00", "300.00")
     assert {label: line[0] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": 1, "本人账户内划转·收付未定": 1}
+    assert _played(client, case_id) == {"本人账户内划转·转出": 1, "本人账户内划转·收付未定": 1}
     group = _judge(client, case_id)
     assert _sums(client, case_id)[:3] == (3, "1000.00", "300.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·转出": (1, "300.00")}
+    assert _played(client, case_id) == {"本人账户内划转·转出": 1}
     # Withdrawn with the file that proves the way, the record left has none again.
     source = database.q("select batch_id from flows where case_id=? group by batch_id having count(*)=3", [case_id])[0]["batch_id"]
     client.delete(f"/api/batches/{source}", params={"case_id": case_id}).raise_for_status()
@@ -796,3 +860,211 @@ def test_records_judged_one_move_of_two_ways_count_neither(client, make_case):
     _judge(client, case_id)
     assert _sums(client, case_id)[:3] == (5, "1400.00", "0.00")
     assert {label: line[:2] for label, line in _drawn(client, case_id)[1].items()} == {"本人账户内划转·收付未定": (1, "300.00")}
+    assert _played(client, case_id) == {"本人账户内划转·收付未定": 1}
+
+
+@pytest.mark.parametrize("holder,name", [("张三", "张三"), (None, "整存整取户")])
+def test_a_move_inside_one_account_opens_no_path_to_its_written_name(client, make_case, holder, name):
+    case_id = make_case("SYN own move path")
+    header = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "交易类型"]
+    _import(client, case_id, "book.csv", _csv(header, [
+        ["2026-01-05 10:00:00", A, holder or "", SHOP, "某公司", "进", "1000.00", "1000.00", "CNY", "转账"],
+        ["2026-01-08 10:00:00", A, holder or "", A, name, "出", "50.00", "950.00", "CNY", "活期转定期"]]))
+    from app import db
+    assert [row["own_transfer"] for row in db.q_raw(
+        "select own_transfer from effective_flows where case_id=? order by id", [case_id])] == [None, "out"]
+    found = client.post("/api/analysis/paths", json={"case_id": case_id, "src": A if holder else SHOP, "dst": name}).json()
+    assert found["count"] == 0 and found["paths"] == []
+
+
+def _large_library(connection, accounts, rows, journal):
+    """Stand-ins of the tables refresh reads: one table of ``accounts`` accounts, ``rows`` records, journals of
+    ``journal`` times 32 characters. Every fourth record is a move inside its account whose journal states no way."""
+    connection.execute("""create table own_transfers(case_id integer,flow_id bigint,direction varchar,own boolean);
+        create table import_identity_cells(case_id integer,source_id varchar,record_no bigint,side varchar,
+            account_value varchar,card_value varchar,joined_value varchar);
+        create table evidence_sources(case_id integer,source_id varchar,active boolean);
+        create table flow_source_cards(case_id integer,flow_id bigint,own_account varchar,own_card varchar);
+        create table effective_main_accounts(case_id integer,account varchar,name varchar);
+        create table resolution_entities(case_id integer,entity_id varchar,kind varchar,account_number varchar,bank varchar,details_json varchar);
+        create table same_side_folds(case_id integer,flow_id bigint,kept_id bigint);
+        create table import_sources as select 1 case_id,'s' source_id""")
+    connection.execute("create table flow_sources as select 1 case_id,'s' source_id,i source_row,i flow_id from range(?) t(i)", [rows])
+    connection.execute("""create table import_records as select 1 case_id,'s' source_id,i record_no,'' member_path,'flow' disposition,
+        '{"journal":"'||(select string_agg(md5((i*200+k)::varchar),'') from range(?) p(k))||'"}' details_json from range(?) t(i)""", [journal, rows])
+    # Each account's own balance: +10, -10, and a move of 5 out of it that its next record's balance shows too.
+    connection.execute("""create table flows as with r as (select i,i%? a,i//? turn from range(?) t(i)),
+        w as (select *,'SYN'||a acct,turn%4=3 inside,case turn%4 when 0 then 10 when 1 then -10 when 2 then 10 else -5 end step from r)
+        select 1 case_id,i id,acct self_account,case when inside or step<0 then acct else 'P'||i end payer_account,
+            case when inside or step>0 then acct else 'P'||i end payee_account,self_account raw_self_account,payer_account raw_payer_account,
+            payee_account raw_payee_account,'合成市某某贸易有限公司'||i payer_name,'合成市某某贸易有限公司'||i payee_name,'' self_name,'' summary,'' channel,
+            timestamp '2026-01-01 00:00:01'+to_seconds(i) trade_time,abs(step)::decimal(18,2) amount,
+            (1000+sum(step) over(partition by a order by i))::decimal(18,2) balance,'CNY' currency from w""", [accounts, accounts, rows])
+    connection.execute("create view ledger_key_flows as select * from flows")
+
+
+@pytest.mark.parametrize("accounts,rows,journal,known", [(400, 64_000, 120, False), (1, 64_000, 120, True), (400, 256_000, 1, False)],
+                         ids=["many-accounts", "one-account", "many-names"])
+@pytest.mark.parametrize("importing", [False, True], ids=["opening", "importing"])
+def test_a_large_table_is_judged_within_a_small_budget(tmp_path, accounts, rows, journal, known, importing):
+    """A table of hundreds of accounts once read all its rows for each, an import held every journal,
+    and the names of every record were laid out three times."""
+    from app import duckdb_engine, own_transfers
+    with duckdb_engine.connect(str(tmp_path / "large.duckdb"), config={"temp_directory": "", "threads": 2}) as connection:
+        _large_library(connection, accounts, rows, journal)
+        connection.execute("checkpoint")
+        if importing:  # joins as written (db.import_transaction)
+            connection.execute("set disabled_optimizers=?", [duckdb_engine.policy(
+                connection.execute("select current_setting('disabled_optimizers')").fetchone()[0], "join_order", "build_side_probe_side")])
+        connection.execute("set memory_limit='190MB'")
+        assert own_transfers._find(connection, 1 if importing else None) is True
+        found = dict(connection.execute("select direction,count(*) from own_transfers group by all").fetchall())
+    # Only the balances of a table that is one account's prove a way (_BY_BALANCE).
+    assert found == ({"out": rows // 4} if known else {"unknown": rows // 4})
+
+
+def _watched(database, monkeypatch):
+    """(the cases found again since the last question, open the library again)."""
+    from app import own_transfers
+    found, find = [], own_transfers._find
+    monkeypatch.setattr(own_transfers, "_find", lambda connection, case_id=None: (found.append(case_id), find(connection, case_id))[1])
+
+    def asked():
+        cases = list(found)
+        found.clear()
+        return cases
+
+    def opened():
+        asked()
+        with database._lock:
+            database._con.close()
+            database._con = None
+        database.con()
+        return asked()
+    return asked, opened
+
+
+def test_an_opening_finds_again_only_what_changed(client, database, make_case, monkeypatch):
+    """The library is opened with nothing to find again, unless a case's stored rows or the program changed."""
+    from app import own_transfers
+    first, second = make_case("SYN inside, opened"), make_case("SYN inside, changed")
+    for case_id in (first, second):
+        _import(client, case_id, "a.csv", _csv(FLAGGED, BOOK))
+        _card_stated(client, case_id)
+    asked, opened = _watched(database, monkeypatch)
+    assert opened() == [] == opened()
+    assert _sums(client, first)[:3] == _sums(client, second)[:3] == (5, "1050.01", "320.00")
+    # Rows written behind the program's back: what was found, and what it is found from.
+    database.x("update own_transfers set direction='unknown' where case_id=?", [int(second)])
+    assert opened() == [int(second)] and opened() == []
+    assert _sums(client, second)[:3] == (5, "1050.01", "320.00")
+    database.x("insert into main_accounts(case_id,account,name) values (?,?,'合成王五')", [int(first), A])
+    assert opened() == [int(first)] and opened() == []
+    monkeypatch.setattr(own_transfers, "_program", lambda: "another")
+    assert None in opened() and opened() == []
+    monkeypatch.setattr(own_transfers, "_program", lambda: None)
+    assert None in opened() and None in opened()
+
+
+def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, make_case):
+    """Each reading of the view holds the case's endpoints: three at once did not fit the budget of an opening."""
+    from app import own_transfers
+    case_id = make_case("SYN inside, one reading")
+    _import(client, case_id, "book.zip", _fixed(A))
+    statements = []
+
+    class Recorded:
+        def execute(self, sql, *parameters):
+            statements.append(sql)
+            return database.con().execute(sql, *parameters)
+    own_transfers._find(Recorded(), int(case_id))
+    assert _found(database, case_id)
+    assert max(sql.count("ledger_key_flows") for sql in statements) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "update flow_source_cards set own_card='6222000099990000'", "update import_identity_cells set card_value='6222000099990000' where side='counter'",
+    "update flows set payee_name='合成王五',payer_name='合成王五'", "update flows set balance=balance+1", "update flows set trade_time=trade_time+interval 1 day",
+    "update evidence_sources set active=false", "insert into main_accounts(case_id,account,name) select case_id,min(self_account),'合成王五' from flows group by case_id",
+    "insert into same_side_folds(case_id,flow_id,kept_id) select case_id,max(id),min(id) from flows group by case_id",
+    "update import_records set disposition='auxiliary'", "delete from flow_sources",
+    "insert into resolution_entities select min(case_id),'SYN-E','account','SYN-E','SYN-E','','{}' from flows", "update import_sources set parser_version='SYN-other'"])
+def test_a_change_of_anything_the_finding_reads_is_seen(client, database, make_case, change):
+    """Whatever ``_find`` reads is among ``_INPUTS``: the refresh leaves nothing for a finding from nothing."""
+    from app import own_transfers
+    case_id = make_case("SYN inside, read")
+    _import(client, case_id, "a.csv", _csv(FLAGGED, BOOK))
+    _card_stated(client, case_id)
+    marks = "select inputs from own_transfer_marks"
+    own_transfers.refresh(database.con())
+    before = database.q(marks)
+    database.x(change)
+    own_transfers.refresh(database.con(), int(case_id))
+    assert database.q(marks) != before
+    assert not own_transfers._find(database.con(), int(case_id))
+
+
+def test_every_change_of_a_case_finds_its_own_moves_again_at_once(client, database, make_case, monkeypatch):
+    """An import, 账户资料表, a withdrawal, another mapping and a restored package: each is read when it is made,
+    as a finding from nothing reads it, and the next opening has nothing left to find."""
+    from app import own_transfers
+    from test_folder_evidence import accepted
+    from test_mirror_pending_groups import export_import
+    case_id = make_case("SYN inside, every change")
+    asked, opened = _watched(database, monkeypatch)
+
+    def changed(case_id, expected):
+        assert asked() and _found(database, case_id) == expected
+        assert not own_transfers._find(database.con(), int(case_id)) and _found(database, case_id) == expected
+        assert opened() == []
+
+    def withdraw(which):
+        batches = database.q("select batch_id from import_source_operations where case_id=? and active order by batch_id", [case_id])
+        client.delete(f"/api/batches/{batches[which]['batch_id']}", params={"case_id": case_id}).raise_for_status()
+
+    named, unnamed = [("out", True), ("in", True)], [("out", False), ("in", False)]
+    book = _csv([*NAMED, "另一账号"], [[*row, SHOP] for row in JIA])
+    _import(client, case_id, "book.csv", book)
+    changed(case_id, unnamed)  # nothing says that 甲 is the holder
+    accepted(client, case_id, [_holders((BANK, CARD, "甲"))], scope_bank=None)
+    changed(case_id, named)
+    changed(export_import(client, case_id)[1], named)
+    accepted(client, case_id, [_holders((BANK, OTHER_CARD, "丙"))], scope_bank=None)
+    changed(case_id, unnamed)
+    withdraw(-1)
+    changed(case_id, named)
+    withdraw(0)
+    changed(case_id, [])
+    # The same book again, its counterparty mapped to the other column.
+    preview = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": ("again.csv", book, "text/csv")}).json()
+    mapping = {key: column for key, column in preview["mapping"].items() if key != "counter_card"}
+    chosen = {"mode": preview["mode"], "mapping": {**mapping, "counter_account": "另一账号"}}
+    client.post(f"/api/v1/cases/{case_id}/imports/{preview['import_id']}/preview", json=chosen).raise_for_status()
+    response = client.post(f"/api/v1/cases/{case_id}/imports/{preview['import_id']}/commit", json={**chosen, "mark_accounts": []})
+    assert response.status_code < 300, response.text
+    while (stage := client.get(f"/api/v1/cases/{case_id}/imports/{preview['import_id']}").json()["stage"]) not in ("done", "failed"):
+        time.sleep(0.05)
+    assert stage == "done"
+    changed(case_id, [])
+    assert database.q("select count(*) n from flows where case_id=?", [case_id])[0]["n"] == len(JIA)
+
+
+def test_a_main_accounts_name_tells_its_own_moves_at_once(client, database, make_case):
+    """The book names nobody: only the mark says that the name beside the own number is the account's holder."""
+    case_id = make_case("SYN inside, named by the mark")
+    head = ["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "币种", "交易类型"]
+    _import(client, case_id, "a.csv", _csv(head, [["2026-01-05 10:00:00", A, A, "合成王五", "出", "300.00", "CNY", "转账"]]))
+
+    def marks():
+        return database.q("select own_transfer from effective_flows where case_id=?", [case_id])[0]["own_transfer"]
+
+    def opened():
+        with database._lock:
+            database._con.close()
+            database._con = None
+        return marks()
+    assert marks() is None and opened() is None
+    client.post("/api/main-accounts", json={"case_id": int(case_id), "account": A, "name": "合成王五"}).raise_for_status()
+    assert marks() == "out" and opened() == "out"
+    client.request("DELETE", "/api/main-accounts", json={"case_id": int(case_id), "account": A}).raise_for_status()
+    assert marks() is None and opened() is None

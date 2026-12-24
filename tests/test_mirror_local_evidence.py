@@ -133,26 +133,14 @@ def test_unposted_row_in_another_source_competes_at_its_own_precision(
     assert state(client, cid) == (5, "104.00", 0)
 
 
-@pytest.mark.parametrize("notes,expected", [
-    (("本次付款指令编号：东/第3笔", "本次付款指令编号：西/第4笔"), True),
-    (("订单号 PY-5610", "订单号 PY-5611"), True),
-    (("转账", "转账"), False), (("转账", "货款"), False),
-    (("本次付款指令：状态已受理", "本次付款指令：状态已完成"), False),
-    pytest.param(("本次付款指令编号：状态已受理", "本次付款指令编号：状态已完成"), False, id="status-as-id"),
-    (("订单号 CLEAR-902", "订单号 CLEAR-903"), False),
-    (("本次付款行交易流水号 CLEAR-902", "本次付款行交易流水号 CLEAR-903"), False),
-    *[pytest.param((f"本次付款指令编号：CLEAR-902{suffix}", f"本次付款指令编号：CLEAR-903{suffix}"),
-                   False, id=f"copied-serial-{i}")
-      for i, suffix in enumerate(("；备注", ";备注", "，备注", ",备注", "  ；  备注", " 备注"))],
-    pytest.param(("本次付款指令编号：CLEAR-902；本笔支付指令号：共同订单",
-                  "本次付款指令编号：CLEAR-903；本笔支付指令号：共同订单"), False, id="copied-with-same-instruction"),
-    pytest.param(("本次付款指令编号：CLEAR-902；本笔支付指令号：东/第3笔",
-                  "本次付款指令编号：CLEAR-903；本笔支付指令号：西/第4笔"), True, id="copied-with-different-instructions"),
-    pytest.param(("本次付款指令编号：东/第3笔；备注", "本次付款指令编号：西/第4笔；备注"),
-                 True, id="independent-with-note"),
+@pytest.mark.parametrize("notes", [
+    ("转账", "转账"), ("转账", "货款"), ("订单号 PY-5610", "订单号 PY-5611"), ("订单号 CLEAR-902", "订单号 CLEAR-903"),
+    ("本次付款指令编号：东/第3笔", "本次付款指令编号：西/第4笔"), ("本次付款指令：状态已受理", "本次付款指令：状态已完成"),
+    ("本次付款行交易流水号 CLEAR-902", "本次付款行交易流水号 CLEAR-903"),
+    ("本次付款指令编号：CLEAR-902；本笔支付指令号：东/第3笔", "本次付款指令编号：CLEAR-903；本笔支付指令号：西/第4笔"),
 ])
-def test_complete_series_uses_independent_instruction_conflicts_to_rule_out_swaps(
-        client, make_case, notes, expected):
+def test_no_note_rules_out_a_swap_of_two_transfers(client, make_case, notes):
+    """The clocks let either receipt follow either payment, whatever the notes name (v34: the parties write them)."""
     cid = make_case("SYN independent instructions on complete statement spans")
     for name, account, other, side, start, clocks, balances in (
         ("p.csv", A, B, "借", 900, ("10:00:03", "10:00:30"), (841, 782)),
@@ -163,7 +151,7 @@ def test_complete_series_uses_independent_instruction_conflicts_to_rule_out_swap
             row(clocks[0], account, other, side, 59, balances[0], "CLEAR-902", notes[0]),
             row(clocks[1], account, other, side, 59, balances[1], "CLEAR-903", notes[1]),
             row("10:40:01", account, Z, "借", 4, balances[1] - 4)]))
-    assert state(client, cid) == ((6, "132.00", 0) if expected else (8, "250.00", 1))
+    assert state(client, cid) == (8, "250.00", 1)
 
 
 @pytest.mark.parametrize("first,expected", [

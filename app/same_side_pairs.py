@@ -45,6 +45,7 @@ apply in the order given; every one is kept.
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
+import datetime
 import hashlib
 import heapq
 from itertools import islice
@@ -1477,13 +1478,13 @@ def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
 
 
 def _named(case_id, decision_ids):
-    """``（第 N 项认定，time UTC）`` for the decisions a refusal points to (L11)."""
+    """``（第 N 项认定，time）`` for the decisions a refusal points to (L11), in this computer's time zone as the group shows it."""
     if not decision_ids:
         return ""
     found = db.q_raw("""select seq,created_at_utc,coalesce(scope,'pair') as scope from same_side_decisions
         where case_id=? and decision_id in (select unnest(?::varchar[])) order by seq""", [case_id, sorted(set(decision_ids))])
     return "（" + "、".join(f"第 {row['seq']} 项{'整组' if row['scope'] == 'group' else ''}认定，"
-                           f"{row['created_at_utc'].isoformat(sep=' ', timespec='minutes')} UTC" for row in found[:4]) + "）"
+                           f"{row['created_at_utc'].replace(tzinfo=datetime.timezone.utc).astimezone().strftime('%Y-%m-%d %H:%M')}" for row in found[:4]) + "）"
 
 
 def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope="pair", actor="user"):

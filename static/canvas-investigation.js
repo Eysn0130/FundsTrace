@@ -197,7 +197,8 @@
     const key = windowKey(w), source = state.lastGraph, context = caseContext();
     if (cache.has(key)) return cache.get(key);
     if (inflight.has(key)) return inflight.get(key);
-    const promise = read('/api/canvas/investigation/time', requestBody(w)).then(result => {
+    // A frame is counted from the window its playback has read; a window is read from the case.
+    const promise = read(`/api/canvas/investigation/${w.until ? 'frame' : 'time'}`, requestBody(w)).then(result => {
       if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
       checkProjection(result, context, source);
       cache.set(key, result); errors.delete(key);
@@ -207,6 +208,18 @@
     }).catch(error => { projectionFailure(error, key, context, source); throw error; })
       .finally(() => { if (live(context, source)) inflight.delete(key); });
     inflight.set(key, promise); return promise;
+  }
+  /** Read a window once for its playback: its points in time, and the clock they share. */
+  async function openPlayback(w) {
+    ensureSource();
+    const source = state.lastGraph, context = caseContext();
+    try {
+      const result = await read('/api/canvas/investigation/playback', requestBody(w));
+      if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
+      checkBasis(result, context, source);
+      errors.delete(windowKey(w));
+      return result;
+    } catch (error) { projectionFailure(error, windowKey(w), context, source); throw error; }
   }
   function displayGraph(full) {
     ensureSource();
@@ -266,7 +279,7 @@
         nodes: withCurrentMetadata(graph.nodes.map(node => byAccount.get(String(node.account)) || node)), edges: found.edges };
     }
     if (!inflight.has(key) && !errors.has(key)) {
-      const promise = read('/api/graph/view', body).then(result => {
+      const promise = read(body.until ? '/api/canvas/investigation/frame' : '/api/graph/view', body).then(result => {
         if (!live(context, source)) return;
         checkProjection(result, context, source, true);
         cache.set(key, result); errors.delete(key);
@@ -459,9 +472,9 @@
     });
     on('investigationStartPlayback', async (_, t) => {
       const w = { ...readWindow(), includeUndated: false };
-      const result = await loadProjection(w); if (!currentDialog(t)) return;
+      const result = await openPlayback(w); if (!currentDialog(t)) return;
       if (result.summary?.time_basis === 'mixed') throw new Error('含未标时区的记录，绝对先后未知，无法共同播放；可用来源壁钟窗口核对');
-      const times = [...new Set((result.timeline || []).map(item => item.time).filter(Boolean))].sort();
+      const times = (result.timeline || []).map(item => item.time);
       if (!times.length) throw new Error('此范围没有可播放的带时间流水');
       closeDialog(); playback = { times, index: -1, context, source, base: w, playing: false };
       await showFrame(0); updateTransport();
@@ -629,7 +642,8 @@
     el('investigationPlay').addEventListener('click', () => { if (!playback) return; if (playback.playing || playback.loading) pause(); else { playback.playing = true; void advance(); } updateTransport(); });
     el('investigationPrevious').addEventListener('click', () => { pause(); void showFrame(playback.index - 1); });
     el('investigationNext').addEventListener('click', () => { pause(); void showFrame(playback.index + 1); });
-    el('investigationSeek').addEventListener('change', () => { pause(); void showFrame(Number(el('investigationSeek').value)); });
+    // Pausing writes the current frame back into the slider: read where it was dragged to first.
+    el('investigationSeek').addEventListener('change', event => { const index = Number(event.target.value); pause(); void showFrame(index); });
     el('investigationStop').addEventListener('click', () => {
       pause();
       if (!ready() || state.graphSelection?.status?.().dragging) return toast('画布正在处理，请完成后再结束预览', 'err');

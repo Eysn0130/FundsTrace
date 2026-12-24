@@ -180,8 +180,8 @@ export const api = {
   bindSelection: (id: string, entryId: string, body: ImportIntakeBinding, signal?: AbortSignal) =>
     request<ImportIntakeList>(`${casePath(id)}/imports/selections/${encodeURIComponent(entryId)}/sessions`, { ...json(body), signal }),
   // Sent when the user stops, often as the window closes: it outlives the page and waits for nothing.
-  forgetSelectionFiles: (id: string, entryIds: string[], stopped: boolean) =>
-    request<ImportIntakeList>(`${casePath(id)}/imports/selections/forget`, { ...json({ entry_ids: entryIds, stopped }), keepalive: true }),
+  forgetSelectionFiles: (id: string, entryIds: string[], stopped: boolean, unreadable = false) =>
+    request<ImportIntakeList>(`${casePath(id)}/imports/selections/forget`, { ...json({ entry_ids: entryIds, stopped, ...(unreadable ? { unreadable } : {}) }), keepalive: true }),
   removeSelection: (id: string, entryId: string, signal?: AbortSignal) =>
     request<ImportIntakeList>(`${casePath(id)}/imports/selections/${encodeURIComponent(entryId)}`, { method: 'DELETE', signal }),
   storeSelectionFile: (id: string, entryId: string, ordinal: number, file: Blob, signal?: AbortSignal) =>

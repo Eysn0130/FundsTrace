@@ -1,0 +1,312 @@
+"""Two books that write each other: their only payment and receipt of an amount are one transfer (``mutual``, v36).
+
+A pays 43 to B on 15 March. Every case states what was booked, and how many of the 43 are counted. Only the books in
+``whole`` write balances, so no older rule can fold the pair.
+"""
+import pytest
+
+from app import db, mirror_mutual, mirror_pairs
+from test_cross_source_support import register
+from test_mirror_second_review import A, B, HEAD, book
+
+C, OTHER = "SYN-C-0003", "SYN-D-0004"
+NAMES = {A: "合成甲", B: "合成乙", C: "合成丙", OTHER: "合成丁戊", "": ""}
+P, R = ("10:00:00", B, -43), ("10:00:05", A, 43)
+LOST = "lost"
+
+
+def _stamp(clock):
+    return clock if len(clock) > 8 else f"2041-03-15 {clock}"
+
+
+def _ledger(own, moves, balances=False, first="2041-02-10 09:00:00", last="2041-04-20 09:00:00"):
+    """The book's rows, one of its own business well before and one well after. A LOST move is in the balances only."""
+    ends = [(first, OTHER, -1), (last, OTHER, -1)]
+    balance, rows = 1000, []
+    for clock, peer, amount, *rest in sorted([*moves, *ends], key=lambda move: _stamp(move[0])):
+        balance += amount
+        given = next((item for item in rest if isinstance(item, dict)), {})
+        if LOST not in rest:
+            rows.append([given.get("written", _stamp(clock)), own, NAMES[own], peer, given.get("name", NAMES.get(peer, "")),
+                         "贷" if amount > 0 else "借", f"{abs(amount)}.00", f"{balance}.00" if balances else "",
+                         given.get("currency", "CNY"), given.get("serial", ""), "转账", given.get("summary", "")])
+    return rows
+
+
+def _case(client, make_case, ours, theirs, whole=(A,), **options):
+    cid = make_case("Synthetic mutual ledgers")
+    for own, moves in ((A, ours), (B, theirs)):
+        register(client, cid, book(f"{own}.csv", _ledger(own, moves, own in whole, **options), head=HEAD))
+    return cid
+
+
+def _rules(cid):
+    """The rule of each folded pair."""
+    return sorted(row["rule"] for row in db.q_raw(
+        "select rule from mirror_pairs where case_id=? and flow_id<>kept_id", [cid]))
+
+
+@pytest.mark.parametrize("ours,theirs,folded", [
+    ([P], [R], 1),
+    # Other amounts, and the same amount to somebody the books tell apart.
+    ([("09:59:58", B, -12), P, ("10:00:20", C, -43)], [("09:59:59", A, 12), R, ("10:00:30", C, 43)], 2),
+    # Two transfers ten minutes apart, each with its own receipt.
+    ([P, ("10:10:00", B, -43)], [R, ("10:10:05", A, 43)], 2),
+    # Sent back three days later, and booked so by both; the return is a transfer of its own.
+    ([P, ("2041-03-18 10:00:00", B, 43)], [R, ("2041-03-18 10:00:03", A, -43)], 2),
+    # A remark decides nothing, nor do two banks' own serials.
+    ([("10:00:00", B, -43, {"summary": "退款 订单号 PY-1", "serial": "AB0001"})],
+     [("10:00:05", A, 43, {"summary": "订单号 PY-2", "serial": "ZX0907"})], 1),
+    # Two minutes apart, and the receipt's clock half a minute ahead.
+    ([P], [("10:02:00", A, 43)], 1),
+    ([P], [("09:59:30", A, 43)], 1),
+])
+@pytest.mark.parametrize("whole", [A, B])
+def test_the_only_payment_and_receipt_are_one_transfer(client, make_case, ours, theirs, folded, whole):
+    cid = _case(client, make_case, ours, theirs, whole=(whole,))
+    assert _rules(cid) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("ours,theirs", [
+    # One more payment, or one more receipt, within the fifteen days.
+    ([P, ("2041-03-29 10:00:00", B, -43)], [R]),
+    ([P], [R, ("2041-03-02 10:00:00", A, 43)]),
+    # As many of each, and one of them far from its own.
+    ([P, ("2041-03-20 10:00:00", B, -43)], [R, ("2041-03-20 10:02:01", A, 43)]),
+    # Either receipt may follow either payment.
+    ([P, ("10:01:00", B, -43)], [R, ("10:01:05", A, 43)]),
+    # A row of the amount whose other end is blank, masked, or bears the peer's name under another number.
+    ([P, ("2041-03-17 10:00:00", "", -43)], [R]),
+    ([P], [R, ("2041-03-17 10:00:00", "", 43)]),
+    ([P, ("2041-03-17 10:00:00", "SYN-**-0002", -43)], [R]),
+    ([P, ("2041-03-17 10:00:00", OTHER, -43, {"name": NAMES[B]})], [R]),
+    # What went back stands in one book only.
+    ([P, ("2041-03-18 10:00:00", B, 43)], [R]),
+    ([P], [R, ("2041-03-18 10:00:00", A, -43)]),
+    # Over two minutes, a receipt well before its payment, a day without a clock.
+    ([P], [("10:02:01", A, 43)]),
+    ([P], [("09:59:29", A, 43)]),
+    ([("2041-03-15", B, -43)], [("2041-03-15", A, 43)]),
+    # Only one side writes the other.
+    ([P], [("10:00:05", "", 43)]),
+])
+def test_anything_else_that_could_be_the_counterpart_keeps_both_waiting(client, make_case, ours, theirs):
+    cid = _case(client, make_case, ours, theirs)
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("options", [
+    # Neither book writes balances; the payer's begins two days before the pair; the payee's ends two days after it.
+    {"whole": ()}, {"first": "2041-03-13 10:00:00"}, {"whole": (B,), "last": "2041-03-17 10:00:00"},
+])
+def test_two_books_neither_of_them_proved_whole_keep_the_pair_waiting(client, make_case, options):
+    assert _rules(_case(client, make_case, [P], [R], **options)) == []
+
+
+@pytest.mark.parametrize("own,lost,whole,folded", [
+    # A row the payer's book lacks up to three days before the pair, or the payee's up to three days after, whatever
+    # its amount, leaves that book unproved.
+    (A, "10:00:01", (A,), 0), (A, "2041-03-13 12:00:00", (A,), 0),
+    (B, "10:00:01", (B,), 0), (B, "2041-03-17 12:00:00", (B,), 0),
+    # On the other side of the pair it could not be the missing payment, or receipt, of these two.
+    (A, "2041-03-17 12:00:00", (A,), 1), (B, "2041-03-13 12:00:00", (B,), 1),
+    # Further off; and missing from one book while the other is whole: that book is known to lack rows.
+    (A, "2041-03-10 10:00:00", (A,), 1), (A, "10:00:01", (A, B), 0),
+])
+def test_one_book_that_lacks_no_row_is_enough(client, make_case, own, lost, whole, folded):
+    around = [("2041-03-11 09:00:00", C, 4), ("2041-03-14 09:00:00", C, -5), ("10:01:30", C, 6),
+              ("2041-03-16 09:00:00", C, -8), ("2041-03-19 09:00:00", C, 4)]
+    books = {A: [P], B: [R]}
+    books[own] += [*around, (lost, C, -7, LOST)]
+    assert _rules(_case(client, make_case, books[A], books[B], whole=whole)) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("day", ["2041-03-12", "2041-03-10"])
+@pytest.mark.parametrize("lost,ties,folded", [(True, 0, 0), (False, 0, 1), (True, 7, 0), (False, 7, 1)])
+def test_a_record_that_states_only_its_day_hides_no_gap(client, make_case, day, lost, ties, folded):
+    """A record of 43 received at noon states only its day. The row that takes 43 out again the next day is missing."""
+    ours = [(f"{day} 09:00:00", C, 2), (f"{day} 12:00:00", OTHER, 43, {"written": day}),
+            ("2041-03-13 12:00:00", B, -43, LOST) if lost else ("2041-03-13 12:00:00", C, -43),
+            *(("2041-03-14 09:00:00", OTHER, amount) for amount in (5, -3, 7, -2, 11, -4, 9)[:ties]),
+            ("2041-03-14 11:00:00", C, 2), P]
+    assert _rules(_case(client, make_case, ours, [R])) == [mirror_mutual.RULE] * folded
+
+
+def _chain(client, make_case, count, gap, lag, whole, cut, blank=False):
+    """Transfers ``gap`` seconds apart, each booked by B ``lag`` seconds after A paid it. Cut: there are count + 1, and
+    each book lacks the one at its own end that leaves the payments beside the receipts of others. Blank: its outermost
+    row there writes no balance."""
+    from datetime import datetime, timedelta
+
+    at = lambda seconds: str(datetime(2041, 3, 15, 10) + timedelta(seconds=seconds))  # noqa: E731
+    cid = make_case("Synthetic chain of transfers")
+    later = {A: int(lag >= gap), B: int(lag < gap)}  # the book that starts after the first transfer; the other ends early
+    for own, peer, sign, late in ((A, B, -43, 0), (B, A, 43, lag)):
+        moves = [(at(gap * (n + (cut and later[own])) + late), peer, sign) for n in range(count)]
+        end = {"first": at(late + 1)} if cut and later[own] else {"last": at(gap * count + late - 1)} if cut else {}
+        rows = _ledger(own, moves, own in whole, **end)
+        if blank:
+            rows[0 if later[own] else -1][7] = ""
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+    return cid
+
+
+@pytest.mark.parametrize("count,gap,lag", [(4, 110, 5), (8, 110, 5), (8, 60, 5), (6, 86400, 86405), (4, 172800, 172805)])
+@pytest.mark.parametrize("whole", [(A, B), (A,), (B,)])
+def test_books_cut_at_either_end_of_a_chain_do_not_lose_a_transfer(client, make_case, count, gap, lag, whole):
+    """Each payment stands beside the receipt of another. One book is whole around the first pairs, the other around
+    the last."""
+    rules = _rules(_chain(client, make_case, count, gap, lag, whole, True))
+    assert mirror_mutual.RULE not in rules
+    # Where both books are whole around the two minutes themselves, the older rule asks no more of them.
+    assert rules == ([] if lag < gap or len(whole) < 2 else ["120s"] * count)
+
+
+@pytest.mark.parametrize("gap,lag,folded", [(130, 100, 6), (170, 60, 6), (86400, 5, 6), (172800, 5, 6), (110, 5, 0)])
+@pytest.mark.parametrize("whole", [(A,), (B,)])
+def test_a_chain_one_book_is_whole_around_folds(client, make_case, gap, lag, folded, whole):
+    """Unless the clocks let a payment exchange its receipt (110 seconds apart)."""
+    assert _rules(_chain(client, make_case, 6, gap, lag, whole, False)) == [mirror_mutual.RULE] * folded
+
+
+EARLY = [("2041-03-12 09:00:00", OTHER, -43), ("2041-03-12 09:00:00", C, 43)]
+LATE = [(stamp.replace("-12 ", "-19 "), peer, amount) for stamp, peer, amount in EARLY]
+UNPAID, UNRECEIVED = ("09:44:00", B, -43, LOST), ("10:20:00", A, 43, LOST)
+
+
+@pytest.mark.parametrize("ours,theirs,whole", [
+    ([*EARLY, UNPAID, P], [R, UNRECEIVED], (A,)),
+    ([*EARLY, ("2041-03-13 11:00:00", B, -43, LOST), P], [R, UNRECEIVED], (A,)),
+    ([UNPAID, P], [R, UNRECEIVED, *LATE], (B,)),
+    ([*EARLY, UNPAID, P], [R, UNRECEIVED, *LATE], (A, B))])
+def test_the_same_amount_in_and_out_at_the_outer_time_hides_no_missing_row(client, make_case, ours, theirs, whole):
+    """In either order the two come back to where they began: read alone, they make up for a missing 43."""
+    assert _rules(_case(client, make_case, ours, theirs, whole=whole)) == []
+
+
+@pytest.mark.parametrize("ours,theirs,whole", [([*EARLY, P], [R], (A,)), ([P], [R, *LATE], (B,))])
+def test_the_same_amount_in_and_out_at_the_outer_time_of_a_whole_book_folds(client, make_case, ours, theirs, whole):
+    assert _rules(_case(client, make_case, ours, theirs, whole=whole)) == [mirror_mutual.RULE]
+
+
+def _answer(client, cid, group, ids, verdict):
+    revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+    response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": list(map(str, ids)), "verdict": verdict,
+        "analysis_revision": revision, "scope": "pair"})
+    assert response.status_code == 200, response.text
+
+
+def test_a_pair_the_user_answered_stays_in_the_chain(client, make_case):
+    """Payments two days apart: the first pair and the last could not have each other's receipts but for the middle."""
+    cid = _chain(client, make_case, 3, 172800, 172805, (A, B), True, blank=True)
+    ids = [row["id"] for row in db.q_raw(
+        "select id from effective_flows where case_id=? and amount=43 order by trade_time", [cid])][2:4]
+    _answer(client, cid, mirror_pairs.groups_for_rows(cid, ids)[0], ids, "same")
+    assert _rules(cid) == ["decided_same"]
+
+
+@pytest.mark.parametrize("written", ["2041-03-19 13:00:00", "2041-03-19"])
+@pytest.mark.parametrize("third,folded", [(True, 0), (False, 1)])
+def test_a_third_book_is_read_as_far_as_the_record_that_carries_the_balance(client, make_case, written, third, folded):
+    """B lacks 43 received and 43 paid to C, which cancel out; C's book writes the second, beside B's next record."""
+    theirs = [("2041-03-11 09:00:00", OTHER, 1), R, ("2041-03-17 12:00:00", A, 43, LOST), ("2041-03-19 12:00:00", C, -43, LOST),
+              ("2041-03-19 13:00:00", OTHER, 2, {"written": written})]
+    cid = _case(client, make_case, [P], theirs, whole=(B,))
+    if third:
+        register(client, cid, book("c.csv", _ledger(C, [("2041-03-19 12:00:00", B, 43)]), head=HEAD))
+    assert _rules(cid) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_row_whose_flag_is_blank_does_not_prove_its_ledger_whole(client, make_case, lost):
+    """22 received with no flag: after a missing 44 paid out, the balances read it as 22 paid."""
+    rows = _ledger(A, [("2041-03-14 08:00:00", C, -1), *([("2041-03-14 09:00:00", B, -44, LOST)] if lost else []),
+                       ("2041-03-14 10:00:00", OTHER, 22), ("2041-03-14 12:00:00", C, 3), ("10:00:00", B, -44)], True)
+    for row in rows:
+        if row[0] == "2041-03-14 10:00:00":
+            row[5] = ""
+    cid = make_case("Synthetic blank flag")
+    register(client, cid, book("a.csv", rows, head=HEAD))
+    register(client, cid, book("b.csv", _ledger(B, [("10:00:05", A, 44)]), head=HEAD))
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("lost,inside,stated,folded", [
+    # 44 paid out is missing and 22 came in from inside the account: together they read as 22 gone inside it.
+    (True, (22,), False, 0), (True, (22, 5), False, 0), (True, (22,), True, 0), (True, (21,), False, 0),
+    # Nothing is missing. Where the original states no way, the balances prove one only if no row is.
+    (False, (22,), False, 0), (False, (22,), True, 1),
+])
+def test_a_way_read_from_the_balances_does_not_prove_them_whole(client, make_case, lost, inside, stated, folded):
+    head = ["交易时间", "本方账号", "本方户名", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "余额", "币种", "交易类型",
+            *(["借贷标志"] if stated else [])]
+    moves = [("2041-02-10 09:00:00", OTHER, -1), ("2041-03-14 08:00:00", C, -1), *([("2041-03-14 09:00:00", B, -44)] if lost else []),
+             *(("2041-03-14 10:00:00", A, amount) for amount in inside), ("2041-03-14 12:00:00", C, 3), ("2041-03-15 10:00:00", B, -44),
+             ("2041-04-20 09:00:00", OTHER, -1)]
+    balance, rows = 1000, []
+    for clock, peer, amount in moves:
+        balance += amount
+        if (clock, peer) == ("2041-03-14 09:00:00", B):
+            continue
+        ends = (A, NAMES[A], peer, NAMES[peer]) if amount < 0 else (peer, NAMES[peer], A, NAMES[A])
+        rows.append([clock, A, NAMES[A], *ends, f"{abs(amount)}.00", f"{balance}.00", "CNY", "转账",
+                     *(["贷" if amount > 0 else "借"] if stated else [])])
+    cid = make_case("Synthetic moves inside an account")
+    register(client, cid, book("a.csv", rows, head=head))
+    register(client, cid, book("b.csv", _ledger(B, [("10:00:05", A, 44)]), head=HEAD))
+    assert db.q_raw("select count(*) n from own_transfers where case_id=?", [cid])[0]["n"] == len(inside)
+    assert _rules(cid) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("minutes", [2, 16, 59])
+def test_two_transfers_booked_late_each_missing_one_row_are_not_made_one(client, make_case, minutes):
+    """Both reach B late. A lacks the first payment, B the second receipt, so the second payment meets the first receipt."""
+    ours = [(f"09:{59 - minutes:02}:30", B, -43, LOST), P]
+    theirs = [R, (f"10:{minutes:02}:30", A, 43, LOST)]
+    assert _rules(_case(client, make_case, ours, theirs, whole=(A, B))) == []
+
+
+def test_the_users_answer_stands_over_the_rule_and_back(client, make_case):
+    cid = _case(client, make_case, [P], [R])
+    ids = [row["id"] for row in db.q_raw("select id from effective_flows where case_id=? and amount=43 order by trade_time", [cid])]
+
+    assert mirror_pairs.rule_pairs(cid, ids)[ids[0]]["statement"].startswith("已按双方互写规则")
+    _answer(client, cid, mirror_pairs.rule_groups(cid, ids)[0], ids, "separate")
+    assert _rules(cid) == []
+    _answer(client, cid, mirror_pairs.groups_for_rows(cid, ids)[0], ids, "same")
+    assert _rules(cid) == ["decided_same"]
+
+
+def test_rows_are_counted_apart_again_when_a_later_import_competes(client, make_case):
+    cid = _case(client, make_case, [P], [R])
+    assert _rules(cid) == [mirror_mutual.RULE]
+    register(client, cid, book("more.csv", _ledger(B, [("2041-03-16 11:00:00", A, 43)])[1:2], head=HEAD))
+    assert _rules(cid) == []
+
+
+def test_three_transfers_that_lose_a_row_on_either_side_are_never_matched_across(client, make_case):
+    """Three payments of 43 and their receipts, at most one row missing from each book, in every place and at
+    every rhythm: a receipt is never folded with another transfer's payment, even where as many of each are left."""
+    truth, books = {}, {"A": [], "B": []}
+    combos = [(gap, lag, lost, gone) for gap in (30, 60, 90, 118) for lag in (3, 40, 100)
+              for lost in (None, 0, 1, 2) for gone in (None, 0, 1, 2)]
+    for number, (gap, lag, lost, gone) in enumerate(combos):
+        payer, payee = f"SYN-P-{number:04}", f"SYN-Q-{number:04}"
+        NAMES.update({payer: f"合成付{number}", payee: f"合成收{number}"})
+        clock = lambda seconds: f"10:{seconds // 60:02}:{seconds % 60:02}"  # noqa: E731
+        paid = [(clock(gap * n), payee, -43, *([LOST] if n == lost else [])) for n in range(3)]
+        got = [(clock(gap * n + lag), payer, 43, *([LOST] if n == gone else [])) for n in range(3)]
+        books["A"] += _ledger(payer, paid, True)
+        books["B"] += _ledger(payee, got, True)
+        truth.update({(payer, _stamp(clock(gap * n))): _stamp(clock(gap * n + lag)) for n in range(3)})
+    cid = make_case("Synthetic three transfers")
+    for name, rows in books.items():
+        register(client, cid, book(f"{name}.csv", rows, head=HEAD))
+    folded = db.q_raw("""select p.self_account payer,strftime(p.trade_time,'%Y-%m-%d %H:%M:%S') paid,
+            strftime(r.trade_time,'%Y-%m-%d %H:%M:%S') got from mirror_pairs m
+        join effective_flows a on a.id=m.flow_id join effective_flows b on b.id=m.kept_id
+        join effective_flows p on p.id in (a.id,b.id) and p.self_account=p.payer_account
+        join effective_flows r on r.id in (a.id,b.id) and r.id<>p.id
+        where m.case_id=? and m.flow_id<>m.kept_id""", [cid])
+    assert folded and [row for row in folded if truth[row["payer"], row["paid"]] != row["got"]] == []

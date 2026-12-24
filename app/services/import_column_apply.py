@@ -28,7 +28,7 @@ from app import db
 
 from . import import_column_decision, imports, upgrade_reread
 from .cases import ServiceError
-from .decisions import import_agreement, import_queue
+from .decisions import import_queue
 
 # The user's own decisions in an import's request that a plain preview does not
 # reproduce and this entry does not replay: the source then needs the user.
@@ -102,11 +102,7 @@ def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
     revision = (preview.get("ready_evidence") or {}).get("revision")
     if revision is None:
         raise _needs_review()
-    # Replaying a user's own confirmation never transfers the automatic
-    # authority of the old preview into this replacement.
-    _restage(case_id, new_id, revision, [
-        (import_agreement.current(decision, ready=False) if mine and decision["field"] == "summary" else decision,
-         origin, receipt) for decision, receipt, mine in items])
+    _restage(case_id, new_id, revision, [(decision, origin, receipt) for decision, receipt, _mine in items])
     return imports.repreview(case_id, new_id, RepreviewRequest(
         mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
         column_decisions=[ColumnDecisionChoice(receipt_id=receipt, confirmed_by_user=mine)
@@ -151,12 +147,10 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         # The user settled a column of this import by hand: nothing replaces it without them.
         raise ServiceError(409, "column_apply_needs_review", "这份导入含有你手动确认过的读法，请核对后再采用")
     expected = frozen.get("mapping")
-    if (manual and len(earlier) == 1 and earlier[0].get("proof_kind") == import_agreement.SUMMARY_KIND
-            and earlier[0]["field"] == "summary" and earlier[0]["basis"] == import_column_decision.AGREED):
-        # A new review starts from the rule mapping. The admission belonged
-        # to the original revision and cannot authorize its replacement.
-        expected = {field: column for field, column in expected.items() if field != "summary"}
-        earlier = []
+    if manual and (gone := [entry for entry in earlier if import_column_decision.unqualified(entry)]):
+        # Its calibration no longer stands, or the user withdrew the column: the review starts without it.
+        expected = {field: column for field, column in expected.items() if field not in {e["field"] for e in gone}}
+        earlier = [entry for entry in earlier if entry not in gone]
     with imports._source(old, snapshot=True) as stream:
         preview = imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
                                        replacing=frozenset({import_id}), review_of=import_id, review_binding=binding)
@@ -193,10 +187,7 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
                     "changed": changed}
         second = _freeze(case_id, new_id, current, [(decision, choice.receipt_id, choice.confirmed_by_user)
                                                     for choice, decision in batch], import_id)
-        request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
-                                      [new_id])[0]["request_json"] or "{}")
-        agreed = any(entry["basis"] == import_column_decision.AGREED for entry in import_column_decision.frozen(request))
-        if preview_only or changed or agreed:
+        if preview_only or changed:
             # The host can now reserve this ID before it starts the ordinary commit.
             return {"import_id": new_id, "committed": False, "preview": second, "changed": changed}
         ready = (second.get("ready_evidence") or {}).get("revision")

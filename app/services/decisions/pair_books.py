@@ -11,6 +11,17 @@ from . import counterparty_numbers, evidence_pair, unread_postings
 _COLUMNS = ("payer_name", "payee_name")
 
 
+def holder_names(case_id, accounts=None):
+    """{own account: every name its ledger writes for itself, None among them}, of these accounts or of all."""
+    found = defaultdict(set)
+    for row in db.q_raw(f"""select distinct self_account,case when payer_account=self_account then payer_name
+                else payee_name end as name from {db.case_flows(case_id)} where case_id=?""" + (
+            "" if accounts is None else " and self_account in (select unnest(?::varchar[]))"),
+            [case_id] if accounts is None else [case_id, sorted(accounts)]):
+        found[row["self_account"]].add(row["name"])
+    return dict(found)  # Looking a number up must not make it one with a ledger of its own.
+
+
 class Case:
     """What the pairs of a case share, and the pairs' own rows, while `pair_assessed._standing` holds."""
 
@@ -24,12 +35,8 @@ class Case:
 
     @cached_property
     def names(self):
-        """{own account: every name its ledger writes for itself, None among them} of every ledger of the case."""
-        found = defaultdict(set)
-        for row in db.q_raw(f"""select distinct self_account,case when payer_account=self_account then payer_name
-                    else payee_name end as name from {db.case_flows(self.case_id)} where case_id=?""", [self.case_id]):
-            found[row["self_account"]].add(row["name"])
-        return dict(found)  # Looking a number up must not make it one with a ledger of its own.
+        """`holder_names` of every ledger of the case."""
+        return holder_names(self.case_id)
 
     @cached_property
     def unread(self):

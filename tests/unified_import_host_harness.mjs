@@ -173,6 +173,17 @@ test('files not reached before a stop open the import and are announced once', a
   await h.api.restore(); await turns();
   assert.equal(h.warnings.length, 1);
 });
+test('a file that could not be read stays listed without opening the import; beside one left unfinished the import opens', async () => {
+  const unreadable = name => ({ ...entry(name), unreadable: true });
+  const quiet = harness(undefined, undefined, owedPorts([], () => [unreadable('bad.csv'), entry('d.csv', 'working')]));
+  await quiet.api.restore(); await turns();
+  assert.deepEqual(quiet.warnings, []);
+  assert.equal(quiet.mounted.length, 0);
+  const mixed = harness(undefined, undefined, owedPorts([], () => [unreadable('bad.csv'), entry('b.csv')]));
+  await mixed.api.restore(); await turns();
+  assert.deepEqual(mixed.warnings, ['上次有 1 项没有导完，请重新选择。']);
+  assert.equal(mixed.mounted.length, 1);
+});
 test('with nothing owed the import stays closed and nothing is said', async () => {
   const h = harness(undefined, undefined, owedPorts([], () => [entry('d.csv', 'working')]));
   await h.api.restore(); await turns();

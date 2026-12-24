@@ -9,6 +9,7 @@ pass then differ by no more than all of it.
 from http.client import HTTPConnection
 import json
 import math
+from selectors import DefaultSelector, EVENT_READ
 from time import monotonic
 
 # For all questions to one model together: as much as both first answers of a real question have
@@ -88,28 +89,38 @@ def log_odds(confidence):
 
 
 def holds(port, weights, limit, stopped=lambda: False):
-    """None if stopped between two questions. Raises on a failed or late request and on an ill-formed reply.
+    """None if stopped. Raises on a failed or late request and on an ill-formed reply.
     Weights without expected answers never hold."""
     expected = EXPECTED.get(weights)
     if expected is None:
         return False
     deadline = monotonic() + SECONDS
     for question, (choice, confidence) in zip(QUESTIONS, expected, strict=True):
-        if stopped():
+        answer = _ask(port, question, deadline, stopped)
+        if answer is None:
             return None
-        answer = _ask(port, question, deadline - monotonic())
         if answer["choice"] != choice or abs(log_odds(answer["confidence"]) - log_odds(confidence)) > limit:
             return False
     return True
 
 
-def _ask(port, question, seconds):
-    if seconds <= 0:
+def _ask(port, question, deadline, stopped):
+    if stopped():
+        return None
+    if deadline <= monotonic():
         raise TimeoutError
-    connection = HTTPConnection("127.0.0.1", port, timeout=seconds)
+    connection = HTTPConnection("127.0.0.1", port, timeout=deadline - monotonic())
     try:
         connection.request("POST", "/v1/systemone", body=json.dumps(question, ensure_ascii=False).encode(),
                            headers={"Content-Type": "application/json"})
+        # An answer can take a minute. The model stops with the connection.
+        with DefaultSelector() as answered:
+            answered.register(connection.sock, EVENT_READ)
+            while not answered.select(.2):
+                if stopped():
+                    return None
+                if deadline <= monotonic():
+                    raise TimeoutError
         response = connection.getresponse()
         answer = json.loads(response.read(65536))["answers"]["choice"]
         if response.status != 200 or type(answer["choice"]) is not str or type(answer["confidence"]) not in (int, float):

@@ -12,6 +12,25 @@ import json
 from . import db
 
 
+# The scope of a caller that names none (evidence_resolution.decorate_accounts).
+_WHOLE_CASE = "select * from effective_flows where case_id=?"
+_READ = "case_id,id,trade_time,trade_time_utc,payer_account,payee_account,self_account"
+
+
+def _card_source(case_id, source_sql, stating):
+    """The columns read here of the scope's records, of those alone that ``stating`` finds to state a card.
+
+    A scope can be a case of a million records and the accounts a page of thirty: neither whole rows nor the
+    records of every other account are held for them."""
+    from . import scoped_flows
+    if source_sql != _WHOLE_CASE:
+        return f"select {_READ} from ({source_sql}) where id in ({stating})", False
+    [held] = db.q_raw(f"select (select count(*) from ({stating})) stating,(select count(*) from flows where case_id=?) records", [case_id])
+    if held["stating"] > held["records"] * scoped_flows.LARGEST_SHARE:
+        return f"select {_READ} from {db.case_flows(case_id)} where id in ({stating})", True
+    return f"select {_READ} from effective_flows_among({int(case_id)},(select list(flow_id) from ({stating})))", True
+
+
 def decorate(case_id, rows, *, source_sql, params=None, key="account"):
     """Decorate a batch in one selected scope; callers hold the database lock.
 
@@ -25,7 +44,11 @@ def decorate(case_id, rows, *, source_sql, params=None, key="account"):
     # No case-wide source JSON or per-node scan is needed to choose a label.
     # Card evidence needs original scoped observations, not event-money
     # aggregation. DISTINCT below removes repeated source joins by endpoint.
-    query = f"with _card_source as materialized ({source_sql})" + """, _card_observations as (
+    from . import scoped_flows
+    wanted = lambda column: f"case_id={int(case_id)} and {column} in (select unnest({scoped_flows._listed(ids)}))"
+    source, own = _card_source(case_id, source_sql, f"""select distinct flow_id from resolved_endpoints
+        where {wanted("entity_id")} and state='resolved' and card_state='confirmed' and endpoint_card<>''""")
+    query = f"with _card_source as materialized ({source})" + """, _card_observations as (
         select distinct ep.entity_id,cast(f.id as varchar) id,coalesce(f.trade_time_utc,f.trade_time) trade_time,
             f.trade_time_utc is not null zoned,
             f.self_account,ep.endpoint_card card
@@ -50,7 +73,7 @@ def decorate(case_id, rows, *, source_sql, params=None, key="account"):
                               "where f.case_id=$_cards_case_id and ep.entity_id in (select unnest($_cards_ids::varchar[]))")
         query_params = {**params, "_cards_case_id": case_id, "_cards_ids": ids}
     else:
-        query_params = [*(params or []), case_id, ids]
+        query_params = [*(() if own else params or ()), case_id, ids]
     candidates = defaultdict(list)
     for item in db.q_raw(query, query_params):
         candidates[item["entity_id"]].append(item)
@@ -59,7 +82,8 @@ def decorate(case_id, rows, *, source_sql, params=None, key="account"):
     # a temporal fallback; all aliases remain available in scoped details.
     source_cards = {}
     missing = set(ids) - candidates.keys()
-    fallback = f"with _card_source as materialized ({source_sql})" + """, _own_cards as (
+    source, own = _card_source(case_id, source_sql, f"select distinct flow_id from flow_source_card_aliases where {wanted('account')}")
+    fallback = f"with _card_source as materialized ({source})" + """, _own_cards as (
             select l.account entity_id, cast(f.id as varchar) id,
                    coalesce(f.trade_time_utc,f.trade_time) trade_time,
                    f.trade_time_utc is not null zoned, f.self_account, l.own_card card,
@@ -82,7 +106,7 @@ def decorate(case_id, rows, *, source_sql, params=None, key="account"):
             "where f.case_id=$_own_case_id and l.account in (select unnest($_own_ids::varchar[]))")
         fallback_params = {**params, "_own_case_id": case_id, "_own_ids": ids}
     else:
-        fallback_params = [*(params or []), case_id, ids]
+        fallback_params = [*(() if own else params or ()), case_id, ids]
     for item in db.q_raw(fallback, fallback_params):
         if item["source_candidate"] and item["entity_id"] in missing:
             candidates[item["entity_id"]].append(item)

@@ -15,6 +15,7 @@ rows.
 """
 import pytest
 
+from app import mirror_pairs
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import ledger, listing, stats, track_all
 
@@ -118,11 +119,11 @@ def test_a_candidate_beyond_three_days_does_not_compete(client, make_case):
     assert _state(client, cid) == (3, 0, [(1, 2)])
 
 
-def test_differing_order_numbers_never_fold_by_the_three_day_rule(client, make_case):
-    """The only pair, a day apart, whose summaries name different orders: it waits with a dot (12-03 rule)."""
+def test_differing_order_numbers_in_the_summaries_do_not_hold_the_three_day_rule(client, make_case):
+    """The only pair, a day apart, one serial and both ledgers closed: what the summaries name decides nothing (v34)."""
     cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 10:00:00"],
                 payer_notes=["订单号 PAY-0001"], payee_notes=["订单号 PAY-0002"])
-    assert _state(client, cid) == (2, 0, [(1, 1)])
+    assert _state(client, cid) == (1, 1, [])
 
 
 def test_a_three_day_fold_can_be_answered_two_payments_and_back(client, make_case):
@@ -197,11 +198,12 @@ def test_a_ledger_missing_a_record_between_the_two_leaves_them_for_judgment(clie
     two days after its one payment, but the export lacks the first (the balance does not chain where it was).
     The payment and the later receipt are then each other's only candidate within 3 days, yet the payee's
     ledger shows a gap between them: the rule waits with a dot instead of folding the payment onto the other
-    receipt (one payment fewer). With the gap closed the payment folds with the first receipt by the
-    120-second rule and the later one stands alone."""
+    receipt (one payment fewer). With the gap closed the payer's ledger still lacks what the later receipt was paid
+    with, so the two ledgers disagree within three days, and the payment is not given to the nearer receipt either
+    (v36, counter_records)."""
     payer = [("2026-01-02 10:00:00", "SYN-B-0002", 10000)]
     receipts = [("2026-01-02 10:00:30", "SYN-A-0001", 10000), ("2026-01-04 10:00:00", "SYN-A-0001", 10000)]
-    for drop, expected in ((False, (2, 1, [])), (True, (2, 0, [(1, 1)]))):
+    for drop, expected in ((False, (3, 0, [(1, 2)])), (True, (2, 0, [(1, 1)]))):
         cid = make_case(f"Synthetic three-day gap {drop}")
         payee = _chained("SYN-B-0002", "贷", receipts)
         if drop:
@@ -211,6 +213,7 @@ def test_a_ledger_missing_a_record_between_the_two_leaves_them_for_judgment(clie
         register(client, cid, ledger("payee.csv", payee))
         track_all(client, cid)
         assert _state(client, cid) == expected, drop
+        assert drop or mirror_pairs.unproven_reasons(cid) == {"counter_records": 1}
 
 
 def test_a_three_day_pair_without_a_balance_chain_waits(client, make_case):

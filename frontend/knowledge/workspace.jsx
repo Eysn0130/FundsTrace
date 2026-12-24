@@ -294,7 +294,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   }
   function editWiki(){
     if(!page?.editable)return
-    edit({wiki:true,id:page.id,version:page.version,title:page.title,aliases:[],content:readable(page.content,book)})
+    edit({wiki:true,id:page.id,version:page.version,title:page.title,aliases:[],content:readable(page.body??page.content,book)})
   }
   async function writeDraft(value){
     const stamp=++b.stamp

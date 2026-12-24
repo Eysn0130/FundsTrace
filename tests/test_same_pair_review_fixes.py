@@ -74,7 +74,7 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
     mirror_pairs.ensure()
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v33"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v36"
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
@@ -370,29 +370,33 @@ def test_two_readings_that_changed_a_former_session_are_named_together(client, d
 REV_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,交易类型,摘要\n"
 
 
-def _reversal_books(with_original):
-    """A pays B 20.00 at 08:00:09. B's ledger pays A 20.00 at 08:00:05 (SYN-B0) and books 20.00 from A at
-    08:00:15 typed 转账冲正, the reversal of SYN-B0 when ``with_original`` says so in its summary."""
+def _reversal_books(original):
+    """A pays B 20.00 at 08:00:09. B's ledger pays 20.00 at 08:00:05 (SYN-B0) and books 20.00 from A at
+    08:00:15 typed 转账冲正. ``original``: "named", SYN-B0 paid A and the summary names it; "unnamed", it paid A;
+    "absent", it paid C, so nothing in the table is what the reversal took back."""
     a = ("a.csv", (REV_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1,转账,\n").encode())
-    note = "冲正原交易流水号：SYN-B0" if with_original else ""
-    b = ("b.csv", (REV_HEAD + "2041-03-02 08:00:05,SYN-B-0002,乙,SYN-A-0001,甲,借,20.00,80.00,SYN-B0,转账,\n"
+    note = "冲正原交易流水号：SYN-B0" if original == "named" else ""
+    paid = "SYN-C-0003,丙" if original == "absent" else "SYN-A-0001,甲"
+    b = ("b.csv", (REV_HEAD + f"2041-03-02 08:00:05,SYN-B-0002,乙,{paid},借,20.00,80.00,SYN-B0,转账,\n"
                    f"2041-03-02 08:00:15,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,100.00,SYN-B1,转账冲正,{note}\n").encode())
     return a, b
 
 
-@pytest.mark.parametrize("with_original,expected", [
+@pytest.mark.parametrize("original,expected", [
     # The reversal's original is B's own SYN-B0: S0 proves the pair (F69 reversal_pair) and books neither
     # record, so neither is a candidate. A's payment has no other record of B within 120 seconds or 3 days:
     # one payment of its own, no dot. 1 record counted, 20.00 (before S0: both of B's records counted, 60.00).
-    (True, (1, [("CNY", "20.00")], 0)),
-    # No original named: the reversal and A's payment, 6 seconds apart, wait with a dot instead of folding.
-    (False, (3, [("CNY", "60.00")], 1)),
+    ("named", (1, [("CNY", "20.00")], 0)),
+    # 转账冲正 says it is a reversal, and SYN-B0 is the one payment to A before it (maintainer, 2026-12-24).
+    ("unnamed", (1, [("CNY", "20.00")], 0)),
+    # No original in the table: the reversal and A's payment, 6 seconds apart, wait with a dot instead of folding.
+    ("absent", (3, [("CNY", "60.00")], 1)),
 ])
-def test_a_reversal_never_folds_with_the_other_ledger(client, make_case, with_original, expected):
+def test_a_reversal_never_folds_with_the_other_ledger(client, make_case, original, expected):
     """Accounts written directly (no card, no F34): on 5b449de the 120-second rule folded A's payment with
     B's 转账冲正 receipt: 2 payments, 40.00, no dot."""
-    a, b = _reversal_books(with_original)
-    cid = make_case(f"Synthetic reversal {with_original}")
+    a, b = _reversal_books(original)
+    cid = make_case(f"Synthetic reversal {original}")
     register(client, cid, a)
     upload = register(client, cid, b)
     track_all(client, cid)
@@ -415,7 +419,7 @@ def test_a_reversal_never_folds_with_the_other_ledger(client, make_case, with_or
 
 def test_a_same_answer_folds_a_reversal_the_rules_left(client, make_case):
     """The reversal waiting with A's payment is the user's to judge: "same" folds them."""
-    a, b = _reversal_books(False)
+    a, b = _reversal_books("absent")
     cid = _case(client, make_case, a, b, title="Synthetic reversal answered")
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert _answer(client, cid, "same", group).status_code == 200

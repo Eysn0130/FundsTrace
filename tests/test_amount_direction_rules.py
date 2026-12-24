@@ -309,10 +309,11 @@ def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_chain_o
     """Trial v98 aligned with D4/D6: "D:借 -x 冲正" agrees in flag and sign but
     its wording marks a reversal, so neither decides it. The balance chain
     does when the balance moved by exactly the amount (here it rose: the
-    money came back); otherwise the row is a question and adds no money."""
+    money came back); otherwise its minus takes the flag back (2026-12-24), and
+    without an original in the table it counts and waits for 2+1."""
     from test_automatic_table_import import coded_bank_csv, complete, preview
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
-    for index, (balance, expected, booked) in enumerate((("95.00", ("unresolved", "negative_amount"), ["25.13", "4.25"]),
+    for index, (balance, expected, booked) in enumerate((("95.00", ("imported", "transaction_valid"), ["1.25", "25.13", "4.25"]),
                                                          ("97.13", ("imported", "transaction_valid"), ["1.25", "25.13", "4.25"]))):
         case_id = make_case(f"Trial coded reversal {index}")
         payload = coded_bank_csv([
@@ -327,6 +328,7 @@ def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_chain_o
         records = {item["source_row"]: item for item in client.get(
             f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]}
         assert (records[4]["disposition"], records[4]["reason_code"]) == expected
+        assert "possible_reversal_pair" in records[4]["details"]
         flows = {row["amount"]: row for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                                           params={"granularity": "observations"}).json()["items"]
                  if row.get("source_ledger") is None}

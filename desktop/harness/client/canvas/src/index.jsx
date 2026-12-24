@@ -311,6 +311,14 @@ function Board({initial, resourceAddress, slot, host}) {
     return () => { stopped = true; clearInterval(every); window.removeEventListener(SAVED, told); channel?.removeEventListener('message', told); };
   }, [path, adopt]);
 
+  // A step that did not reach the file is tried again by itself every few seconds while the board is in view; this is the same try, on the user's word.
+  const saveAgain = () => {
+    const h = history.current;
+    if (saving.current || h.restoring) return;
+    if (pending.current === null) { if (!h.unsaved || shown.current !== h.last) return; pending.current = JSON.stringify(JSON.parse(h.last), null, '\t') + '\n'; }
+    clearTimeout(timer.current); setState('正在保存…'); flush();
+  };
+
   const restore = useCallback(serialized => {
     const next = fromCanvas(JSON.parse(serialized));
     history.current.restoring = true; history.current.unsaved = true;
@@ -375,6 +383,7 @@ function Board({initial, resourceAddress, slot, host}) {
         <button type="button" onClick={redo} title="重做（⇧⌘Z）">重做</button>
         <button type="button" onClick={() => flow.fitView({padding: 0.2, maxZoom: 1})}>适应窗口</button>
         <span className="ftc-state" aria-live="polite">{state}</span>
+        {state === '未能保存' && <button type="button" onClick={saveAgain}>重试</button>}
       </div>
       <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView={fitted.current} fitViewOptions={{padding: 0.2, maxZoom: 1}} minZoom={0.1} maxZoom={4}
         defaultViewport={history.current.view || undefined} onMove={(_event, viewport) => { history.current.view = viewport; }}
