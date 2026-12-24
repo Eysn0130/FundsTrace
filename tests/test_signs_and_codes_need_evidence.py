@@ -101,6 +101,86 @@ def test_a_card_whose_purchases_lower_the_balance_holds_it():
                                          ("in", "120.00", "CNY", None), ("out", "10.00", "CNY", None)]
 
 
+def running(start, *moves, signed=False, own="SYN-OWN"):
+    """Rows of a deposit whose balances close: (class, movement), the amount with its sign or without one."""
+    rows = []
+    for day, (kind, moved) in enumerate(moves, 1):
+        start += moved
+        rows.append([f"2024-01-{day:02d} 10:00:00", own, "SYN-PEER", kind, f"{moved if signed else abs(moved)}.00", f"{start}.00"])
+    return rows
+
+
+SHOP_DAY = (("收款", 200), ("转账", 30), ("退款", -20), ("转账", -20), ("退款", -20), ("退款", -10), ("转账", 40), ("转账", -3))
+
+
+@pytest.mark.parametrize("signed", [True, False])
+@pytest.mark.parametrize("blank", [None, 0, 3, 6, 7])
+def test_a_class_never_overrules_the_balances_of_an_account(signed, blank):
+    """A shop's refund is paid. One row without its own account leaves every other row's direction as it was."""
+    rows = running(1000, *SHOP_DAY, signed=signed)
+    if blank is not None:
+        rows[blank][1] = ""
+    plan = table_import.parse(lines([*PLAIN, "余额"], *rows), suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    flows, ways = iter(plan["rows"]), []
+    for record in plan["records"]:
+        flow = next(flows) if record["disposition"] == "accepted" else None
+        ways.append(None if flow is None else 1 if flow["payee_account"] == "SYN-OWN" else -1)
+    waits = {place for place, way in enumerate(ways) if way is None}
+    assert all(way in {None, 1 if moved > 0 else -1} for way, (_, moved) in zip(ways, SHOP_DAY))
+    # Unsigned, a row with no balance read before it waits: the first, and the one below the blank.
+    assert waits <= {place for place in (blank, *(() if signed else (0, (blank or 0) + 1))) if place is not None}
+
+
+def test_refunds_alone_that_lower_the_balance_are_paid_and_the_first_waits():
+    assert read([*PLAIN, "余额"], running(1000, ("退款", -20), ("退款", -30), ("退款", -15))) == [
+        ("missing_direction", "direction"), ("out", "30.00", "CNY", "direction"), ("out", "15.00", "CNY", "direction")]
+
+
+def test_a_cards_number_beside_the_account_changes_nothing():
+    head = [*PLAIN[:2], "本方卡号", *PLAIN[2:]]
+    rows = [[row[0], row[1], "", *row[2:]] for row in plain(*(("转账", f"{'-' * (day % 2)}{day}.00") for day in range(1, 13)))]
+    expected = [("out" if day % 2 else "in", f"{day}.00", "CNY", None) for day in range(1, 13)]
+    assert read(head, rows) == expected
+    rows[3][2] = CARD
+    assert read(head, rows) == expected
+    # A shop's sales raise its balance: no card's debt, with or without the number.
+    sales = running(1000, ("消费", 100), ("消费", 50), ("消费", 30), ("消费", 20), ("转账", -120))
+    without = read([*PLAIN, "余额"], sales)
+    assert [row[0] for row in without] == ["missing_direction", "in", "in", "in", "out"]
+    assert read([*head, "余额"], [[*row[:2], CARD, *row[2:]] for row in sales]) == without
+
+
+@pytest.mark.parametrize("place,kind", [(51, "退款"), (50, "消费")])
+def test_one_class_never_withholds_a_table_of_an_account(place, kind):
+    rows = [("转账", f"{'-' * (n % 2)}{n + 1}.00") for n in range(200)]
+    expected = [("out" if n % 2 else "in", f"{n + 1}.00", "CNY", None) for n in range(200)]
+    def table(rows):
+        return [[f"2024-01-{1 + n // 24:02d} {n % 24:02d}:00:00", "SYN-OWN", "SYN-PEER", *cells] for n, cells in enumerate(rows)]
+    assert read(PLAIN, table(rows)) == expected
+    rows[place] = kind, rows[place][1]
+    expected[place] = *expected[place][:3], "direction"
+    assert read(PLAIN, table(rows)) == expected
+
+
+def test_signs_that_every_balance_denies_are_read_by_the_balances_and_asked_once():
+    """Payments written as plus and receipts as minus: every balance but the first row's shows it."""
+    head, rows = [*PLAIN[:3], "交易金额", "余额"], []
+    balance = 1000
+    for day, paid in enumerate((50, 100, -70, 30, -20, 40), 1):
+        balance -= paid
+        rows.append([f"2024-01-{day:02d} 10:00:00", "SYN-OWN", "SYN-PEER", f"{paid}.00", f"{balance}.00"])
+    assert read(head, rows) == [("out", "50.00", "CNY", None), ("out", "100.00", "CNY", "direction"), ("in", "70.00", "CNY", None),
+                                ("out", "30.00", "CNY", None), ("in", "20.00", "CNY", None), ("out", "40.00", "CNY", None)]
+
+
+def test_a_card_that_owes_is_no_deposit_where_one_row_names_no_card():
+    rows = bill(("消费", "100.00", "1100.00"), ("消费", "50.00", "1150.00"), ("取现", "30.00", "1180.00"), ("消费", "20.00", "1200.00"),
+                ("还款", "120.00", "1080.00"), ("消费", "5.00", "1085.00"))
+    rows[-1][1] = ""
+    assert read([*BILL, "余额"], rows) == [("out", "100.00", "CNY", None), ("out", "50.00", "CNY", None), ("out", "30.00", "CNY", None),
+                                         ("out", "20.00", "CNY", None), ("missing_direction", "direction"), ("missing_identity", None)]
+
+
 def test_what_people_write_in_a_remark_is_no_class_of_a_posting():
     head, kinds = [*BILL[:4], "备注", "交易金额"], ("消费", "消费", "退货退税")
     assert {row[0] for row in read(head, bill(*zip(kinds, ("100.00", "50.00", "-20.00"))))} == {"missing_direction", "negative_amount"}
@@ -133,8 +213,9 @@ def test_a_currency_cell_that_names_cny_in_other_words_is_cny(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", "CNY", None)]
 
 
-@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "日圆", "840"])
-def test_a_currency_cell_that_names_none_or_another_is_asked(word):
+@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "日圆", "840", "人民币万元", "人民币千元", "人民币亿元", "人民币分", "人民币角", "CNY万",
+                                  "万元", "人民币 千", "人民币，万元"])
+def test_a_currency_cell_that_names_none_or_another_or_a_unit_is_asked(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("invalid_currency", "currency")]
 
 

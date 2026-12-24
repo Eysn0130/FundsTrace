@@ -70,6 +70,34 @@ def test_a_hold_beside_a_row_without_a_balance_is_out_only_where_nothing_else_ex
     assert read(hours([row("", "进", "500", "500"), *(row("", *cells) for cells in rows)])) == reading
 
 
+NOW = "2026-07-01 11:00:00"
+
+
+@pytest.mark.parametrize("batch,reading", [
+    # Rows of one moment print the last balance, 600 after 500: together they moved it, so all count.
+    ([("进", "70", "600", "转账"), ("进", "30", "600", "解冻")], "AAAA"),
+    ([("进", "30", "600", "圈存"), ("进", "50", "600", "解冻"), ("进", "20", "600", "解冻")], "AAAAA"),
+    ([("进", "130", "600", "转账"), ("出", "30", "600", "冻结")], "AAAA"),
+    # The others alone make up the 100, wherever the hold stands among them: it moved nothing.
+    ([("进", "100", "600", "转账"), ("出", "30", "600", "冻结")], "AAxA"),
+    ([("出", "30", "600", "冻结"), ("进", "100", "600", "转账")], "AxAA"),
+    ([("进", "70", "600", "转账"), ("出", "40", "600", "冻结"), ("进", "30", "600", "转账")], "AAxAA"),
+])
+def test_rows_of_one_moment_that_print_one_balance_are_added_up(batch, reading):
+    rows = [["2026-07-01 10:00:00", *row("", "进", "500", "500")[1:]], *([NOW, *row("", *cells)[1:]] for cells in batch),
+            ["2026-07-01 12:00:00", *row("", "出", "10", "590")[1:]]]
+    assert read(rows) == reading and read(rows[::-1]) == reading[::-1]
+
+
+def test_a_moment_the_page_opens_with_proves_no_hold():
+    """What stood before 70 and 30 is not written: the 30 may have moved too, and counts with a question."""
+    rows = [[NOW, *row("", *cells)[1:]] for cells in (("进", "70", "600", "转账"), ("进", "30", "600", "解冻"))]
+    after = ["2026-07-01 12:00:00", *row("", "出", "10", "590")[1:]]
+    assert read([*rows, after]) == "AAA" and read([after, *rows[::-1]]) == "AAA"
+    # Another second is another balance.
+    assert read([["2026-07-01 10:59:59", *rows[0][1:]], rows[1], after]) == "AxA"
+
+
 def test_a_hold_whose_balance_moved_by_its_amount_is_a_payment():
     """Four rows of a real ledger read as 余额未变 though each balance was the one before less the amount."""
     rows = [row("", "进", "500", "500"), row("", "出", "100", "400", "冻结"), row("", "出", "50", "350", "止付"),

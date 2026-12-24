@@ -851,10 +851,15 @@ def _aliased_cny(value):
             and _CURRENCY.get(value, value.upper()) not in _ISO_CURRENCIES and _cny_alias(value))
 
 
+# What a currency cell may write on to CNY: the kind of money or of account it holds. A unit (万元, 分) is none of these.
+_CNY_CELL_WORD = re.compile("(?:(?:人民币|人民幣|CNY|RMB|CNH|本币|156|¥|￥)元?|元)(?:现钞|现汇|钞|汇|活期|定期|存款|储蓄|结算|基本|一般|账|帐|卡|户)*", re.I)
+
+
 def _worded_cny(value):
     """A currency cell every word of which names CNY and nothing else (元, 人民币户, CNY钞, 156-人民币)."""
+    words = _currency_words(value)
     return (table_structure_reading.fixed_headings() and value not in _CNY_SYMBOLS and _CURRENCY.get(value, value.upper()) != "CNY"
-            and {_currency_word_kind(word) for word in _currency_words(value)} == {"CNY"})
+            and bool(words) and all(_currency_word_kind(word) == "CNY" and _CNY_CELL_WORD.fullmatch(word) for word in words))
 
 
 def _source_currency(value):
@@ -7936,7 +7941,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
         "retail": "零售交易" in (book.get("type") or "") and table_amount_sign.spending(book.get("type")) == "spend",
         "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
-        "by_card": bool(card_number) or _card_heading(notes.get("source_account_column")), "table": book.get("table"), "columns": book.get("names"),
+        "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state,
