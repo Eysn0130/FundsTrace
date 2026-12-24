@@ -51,7 +51,7 @@ def test_an_assessed_use_reaches_the_ledger(client, make_case, models, monkeypat
         (field, 0.95) if asked_column(text) == f"C{column}" else ("NONE", 0.99))
     model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
     monkeypatch.setattr(calibration, "ENTRIES", tuple(calibration.Entry(
-        "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.9, None, 300, 0, "0" * 64)
+        "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.8, None, 300, 0, "0" * 64)
         for narrowed in (False, True)))
     case = make_case()
     view = (preview(client, case, _archive(_table(field)), filename="合成.zip") if packed
@@ -88,7 +88,7 @@ def _zip(members):
 def _calibrate(client, monkeypatch, *paths):
     model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
     monkeypatch.setattr(calibration, "ENTRIES", tuple(calibration.Entry(
-        "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.9, None, 300, 0, "0" * 64)
+        "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.8, None, 300, 0, "0" * 64)
         for path in paths for narrowed in (False, True)))
 
 

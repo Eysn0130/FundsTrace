@@ -10,7 +10,7 @@ from .cases import ServiceError, require_case
 
 _FLOW_ACCOUNTS = """
 with case_flows as materialized (
-    select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name,source_counter_id,source_counter_name
+    select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name,source_counter_id,source_counter_name,own_transfer
     from effective_visible_flows where case_id=?
 ), own_card_names as (
     select c.account, list(distinct c.own_card) as cards
@@ -24,9 +24,9 @@ with case_flows as materialized (
     select trim(payee_account), trim(coalesce(payee_name, ''))
     from case_flows where payee_account is not null
     union all
-    select trim(f.self_account), trim(coalesce(f.self_name, ''))
-    from case_flows f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-    where coalesce(f.self_account,'')<>''
+    select trim(f.self_account), trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))
+    from case_flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+    where coalesce(f.self_account,'')<>'' and (l.flow_id is not null or f.own_transfer='unknown')
     union all
     select source_counter_id,source_counter_name from case_flows where source_counter_id<>''
 ), flow_accounts as (
@@ -59,46 +59,59 @@ def _item(row):
 
 
 SORTS = ("account", "count", "in_amount", "out_amount")
-# The last ranking read, so that turning its pages does not sum the case again.
+# The last case summed, so that turning pages, taking another column or another currency does not sum it again.
 _RANKING = None
 
 
 def _ranking(cid, sort, currency):
-    global _RANKING
-    from app import analysis_snapshot
-    key = str(db.DB_PATH), cid, analysis_snapshot.revision(cid), sort, currency
-    held = _RANKING
-    if held is None or held[0] != key:
-        held = _RANKING = key, _read_ranking(cid, sort, currency)
-    return held[1]
-
-
-def _read_ranking(cid, sort, currency):
     """Each account's sort key over the whole case; an account without one is absent.
 
     One currency at a time: amounts of two currencies are never compared.
     """
-    from app import funds_projection
+    global _RANKING
+    from app import analysis_snapshot
     from .cases import UNMARKED_CURRENCY
-    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
+    key = str(db.DB_PATH), cid, analysis_snapshot.revision(cid)
+    held = _RANKING
+    if held is None or held[0] != key:
+        held = _RANKING = key, _read_rankings(cid)
+    counts, amounts = held[1]
     if sort == "count":
-        # An account without a transaction has a known count: none.
-        return defaultdict(int, {row["account"]: row["value"] for row in db.q_raw(
-            source + "select _own_account account,count(*) value from ordinary_facts group by _own_account", [cid])})
+        return counts
     if not currency:
-        currencies = [row["currency"] for row in db.q_raw(
-            "select distinct coalesce(currency,'') currency from effective_flows where case_id=? limit 2", [cid])]
-        if len(currencies) > 1:
+        if len(amounts) > 1:
             raise ServiceError(422, "currency_required", "本案有多个币种，按金额排序须指定币种")
-        if not currencies:
+        if not amounts:
             return {}
-        currency = currencies[0]
+        currency = next(iter(amounts))
     elif currency == UNMARKED_CURRENCY:
         currency = ""
-    side = "_own_payee" if sort == "in_amount" else "_own_payer"
-    return {row["account"]: row["value"] for row in db.q_raw(source + f"""
-        select _own_account account,sum(amount) value from ordinary_facts
-        where {side} and coalesce(currency,'')=? group by _own_account having count(amount)=count(*)""", [cid, currency])}
+    return amounts.get(currency, ({}, {}))[0 if sort == "in_amount" else 1]
+
+
+def _read_rankings(cid):
+    """One pass over the case for every column the list can be sorted by: each account's number of transactions,
+    and per currency what came in and what went out. An account some amount of which is unknown on a side has no
+    sum there. The currencies are those of the case's effective transactions, whether or not any is counted."""
+    from app import funds_projection
+    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
+    # An account without a transaction has a known count: none.
+    counts, amounts = defaultdict(int), {row["currency"]: ({}, {}) for row in db.q_raw(
+        "select distinct coalesce(currency,'') currency from effective_flows where case_id=?", [cid])}
+    for row in db.q_raw(source + """
+        select _own_account account,coalesce(currency,'') currency,count(*) n,
+               sum(amount) filter (where _own_payee) paid_in,count(*) filter (where _own_payee) in_rows,
+               count(amount) filter (where _own_payee) in_known,
+               sum(amount) filter (where _own_payer) paid_out,count(*) filter (where _own_payer) out_rows,
+               count(amount) filter (where _own_payer) out_known
+        from ordinary_facts group by _own_account,coalesce(currency,'')""", [cid]):
+        counts[row["account"]] += row["n"]
+        incoming, outgoing = amounts.setdefault(row["currency"], ({}, {}))
+        if row["in_rows"] and row["in_known"] == row["in_rows"]:
+            incoming[row["account"]] = row["paid_in"]
+        if row["out_rows"] and row["out_known"] == row["out_rows"]:
+            outgoing[row["account"]] = row["paid_out"]
+    return counts, amounts
 
 
 def _ranked(accounts, ranking, descending):
@@ -219,8 +232,9 @@ def account_profile(case_id, account):
                for key in ("crop_cx", "crop_cy", "crop_r")},
         }
         from app import funds_projection, analysis_snapshot
-        source = "select * from effective_flows where case_id=? and (trim(payer_account)=? or trim(payee_account)=?)"
-        selection = [cid, account, account]
+        source = """select * from effective_flows where case_id=?
+            and (trim(payer_account)=? or trim(payee_account)=? or own_transfer='unknown' and trim(self_account)=?)"""
+        selection = [cid, account, account, account]
         rollups = funds_projection.profile_summaries(source, selection, account)
         funds = rollups[(15, None)]
         sources = funds_projection.profile_summaries(source, selection, account, selected=True)

@@ -166,16 +166,66 @@ def test_an_unclear_status_is_settled_by_the_balances_around_it(client, make_cas
 
 
 def test_a_recorded_failure_stands_whatever_else_the_row_says(client, make_case):
-    """失败, 未成功 and 拒付 are records of a failure, also beside a second status cell that says 成功."""
+    """失败, 未成功 and 拒付 are records of a failure, also beside a second status cell that is blank."""
     case_id = make_case("Recorded failures")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易是否成功", "处理结果"]
-    values = [("失败", ""), ("未成功", ""), ("已拒付", ""), ("成功", "交易失败"), ("", "支付失败"), ("否", ""), ("成功", ""), ("", ""), ("01", "")]
+    values = [("失败", ""), ("未成功", ""), ("已拒付", ""), ("", "交易失败"), ("", "支付失败"), ("否", ""), ("成功", ""), ("", ""), ("01", "")]
     view, job = _import(client, case_id, "failed.csv", _csv(headers, [
         [f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 1}.00", "出", "CNY", *value]
         for number, value in enumerate(values)]))
     records = _records(client, case_id, view)
     assert [records[row]["reason_code"] for row in range(2, 11)] == ["failed_transaction"] * 6 + ["transaction_valid"] * 3
     assert _money_flows(client, case_id) == [(OWN, PEER, "7.00"), (OWN, PEER, "8.00"), (OWN, PEER, "9.00")]
+
+
+@pytest.mark.parametrize("first,second", [("成功", "交易失败"), ("失败", "已入账"), ("交易未成功", "交易成功"), ("01", "支付失败"), ("已拒付", "交易成功")])
+def test_a_success_and_a_failure_on_one_row_are_told_by_the_balances(client, make_case, first, second):
+    """The balance moved: counted. It did not: no payment. It cannot tell: counted, with a question."""
+    case_id = make_case("Two columns of the outcome")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易是否成功", "处理结果"]
+    cells = [("5.00", "500.00", "成功", ""), ("30.00", "470.00", first, second), ("7.00", "470.00", first, second),
+             ("20.00", "450.00", "成功", ""), ("11.00", "", first, second)]
+    view, job = _import(client, case_id, "outcome.csv", _csv(headers, [
+        [f"2030-04-01 09:0{number}:00", OWN, PEER, amount, "出", balance, "CNY", *said]
+        for number, (amount, balance, *said) in enumerate(cells)]))
+    records = _records(client, case_id, view)
+    assert [records[row]["reason_code"] for row in range(2, 7)] == [
+        "transaction_valid", "transaction_valid", "failed_transaction", "transaction_valid", "transaction_valid"]
+    assert [row for row in range(2, 7) if "amount_sign_question" in records[row]["details"]] == [6]
+    assert _question(records[6])["field"] == "status" and "一列写成功、一列写失败" in _question(records[6])["reason"]
+    assert _totals(_stats(client, case_id)) == {"CNY": "66.00"}
+
+
+def test_a_failure_beside_a_reason_or_a_code_is_still_a_failure():
+    for values in ([("交易状态", "失败", "state"), ("失败原因", "余额不足", "reason")], [("交易状态", "失败", "state"), ("失败原因", "0", "reason")],
+                   [("交易状态", "失败", "state"), ("过账状态", "3", "posting")], [("交易状态", "失败", "state"), ("处理结果", "处理中", "state")]):
+        assert table_status.status(values) == "not_happened", values
+
+
+@pytest.mark.parametrize("heading,value,succeeded", [
+    ("是否拒付", "否", False), ("处理状态", "已处理", False), ("处理状态", "处理完成", False), ("处理结果", "有效", False),
+    ("处理结果", "退款成功", False), ("处理结果", "受理成功", False), ("响应信息", "短信发送成功", False), ("响应信息", "上一笔交易成功", False),
+    ("到账标志", "是", True), ("入账标志", "Y", True), ("交易结果", "交易成功(00)", True), ("交易结果", "成功[0000]", True),
+    ("响应信息", "交易成功，已入账", True), ("交易结果", "0000-交易成功", True), ("处理结果", "处理成功", True), ("交易结果", "交易处理成功", True), ("交易结果", "正常", True),
+    ("交易结果", "0000交易成功", True), ("响应信息", "款项已到账", True), ("交易结果", "交易处理完成", False), ("处理结果", "退款:成功", False),
+    ("响应信息", "受理:成功", False), ("响应信息", "冲正成功，已记账", False),
+    ("响应信息", "交易成功，短信已发送", True), ("交易结果", "已受理，交易成功", True), ("响应信息", "交易成功，请勿重复提交", True),
+    ("交易结果", "交易成功，未冲正", True), ("交易结果", "成功，是否冲正：否", True), ("交易结果", "成功：否", False),
+    ("响应信息", "通讯:正常", False),
+    ("响应信息", "审核通过，已入账", True), ("交易结果", "审批通过，支付完成", True), ("交易结果", "已受理，已支付", True), ("交易结果", "未冲正，成功", True),
+    ("交易结果", "0000:正常", True), ("交易结果", "退款成功，已入账", False), ("交易结果", "已受理，处理成功", False), ("交易结果", "审核:成功", False), ("是否失败", "否", True),
+    ("是否成功", "是", True), ("交易结果", "已完成", True)])
+def test_what_beside_a_failure_says_that_the_payment_went_through(heading, value, succeeded):
+    """Without a balance: counted with a question beside a success, no payment beside anything else."""
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易状态", heading]
+    for order in (1, -1):
+        rows = [headers, *([f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 5}.00", "出", "CNY", state, value]
+                           for number, state in enumerate(("成功", "交易失败:余额不足", "成功")))]
+        plan = table_import.parse(_csv(*(lambda head, *body: (head, body))(*(row[::order] for row in rows))), suffix=".csv",
+                                  _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+        [record] = [record for record in plan["records"] if record["source_row"] == 3]
+        assert record["reason_code"] == ("transaction_valid" if succeeded else "failed_transaction")
+        assert ("amount_sign_question" in record["details"]) == succeeded
 
 
 # A blank cell is no record (user ruling of 2026-12-24).
@@ -510,3 +560,57 @@ def test_each_column_of_one_code_asks_and_a_withheld_row_passes_its_question_on(
     assert marks(head("交易状态"), [*rows(1, "9"), head("交易状态"), *rows(2, "9")]) == "?AA-AAA"  # The next page.
     assert marks(head("交易状态"), [*rows(1, "9"), head("交易状态"), *rows(2, "8")]) == "?AA-?AA"
     assert marks(head("交易状态"), [*rows(1, "9"), ["以上第2行交易失败", *[""] * 5]]) == "-??-"
+
+
+def _reversed(client, make_case, name, rows):
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", "交易币种", "交易状态", "摘要"]
+    case_id = make_case(name)
+    _import(client, case_id, "book.csv", _csv(headers, [
+        [f"2030-04-01 {clock}:00", OWN, PEER, flag, amount, balance, "CNY", state, words] for clock, flag, amount, balance, state, words in rows]))
+    return sorted(amount for *_, amount in _money_flows(client, case_id))
+
+
+def test_rows_under_way_are_no_witness_that_a_book_stands_still(client, make_case):
+    """The balance fell by the payment and nothing gave it back. Two rows 处理中 that moved nothing do not make the book
+    one whose balance never moves: the payment and the reversal both count."""
+    booked = _reversed(client, make_case, "under way", [
+        ("09:00", "进", "1000.00", "1000.00", "成功", ""), ("10:00", "出", "100.00", "900.00", "成功", ""), ("10:10", "出", "50.00", "900.00", "处理中", ""),
+        ("10:20", "出", "60.00", "900.00", "处理中", ""), ("10:30", "进", "100.00", "900.00", "成功", "冲正"), ("11:00", "出", "10.00", "890.00", "成功", "")])
+    assert booked.count("100.00") == 2
+
+
+def test_one_code_on_every_row_leaves_a_standing_book_its_pairs(client, make_case):
+    booked = _reversed(client, make_case, "zero book", [
+        ("09:00", "进", "1000.00", "0.00", "00", ""), ("10:00", "出", "100.00", "0.00", "00", ""), ("10:10", "出", "50.00", "0.00", "00", ""),
+        ("10:20", "出", "60.00", "0.00", "00", ""), ("10:30", "进", "100.00", "0.00", "00", "冲正"), ("11:00", "出", "10.00", "0.00", "00", "")])
+    assert booked == ["10.00", "1000.00", "50.00", "60.00"]  # A balance of 0 on every row shows of none that it did not move.
+
+
+def _coded(client, make_case, name, rows):
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", "交易币种", "交易状态"]
+    case_id = make_case(name)
+    _import(client, case_id, "coded.csv", _csv(headers, [
+        [f"2030-04-01 09:{at:02d}:00", own, PEER, flag, amount, balance, "CNY", state] for at, (own, flag, amount, balance, state) in enumerate(rows)]))
+    return sorted(amount for *_, amount in _money_flows(client, case_id))
+
+
+def test_a_table_of_zero_balances_and_one_code_counts_every_account_of_it(client, make_case):
+    """Three accounts of two rows each: no one of them is long, the table is."""
+    booked = _coded(client, make_case, "zero table", [
+        (f"SYN-OWN-{own}", "出", f"{own}{at}.00", "0.00", "00") for own in (1, 2, 3) for at in (1, 2)])
+    assert booked == ["11.00", "12.00", "21.00", "22.00", "31.00", "32.00"]
+
+
+@pytest.mark.parametrize("state", ["成功", "0", "9"])
+def test_a_balance_that_stands_still_beside_books_that_move_leaves_its_rows_out(client, make_case, state):
+    """The other account's balances follow its rows, so the table prints true ones."""
+    booked = _coded(client, make_case, f"beside {state}", [
+        *(("SYN-OWN-B", flag, amount, balance, state) for flag, amount, balance in (
+            ("进", "1000.00", "1000.00"), ("出", "100.00", "900.00"), ("出", "50.00", "850.00"), ("出", "51.00", "799.00"))),
+        *(("SYN-OWN-A", "出", amount, "1000.00", "9") for amount in ("310.00", "320.00", "330.00"))])
+    assert booked == ["100.00", "1000.00", "310.00", "50.00", "51.00"]
+
+
+def test_one_code_beside_one_balance_that_is_not_zero_shows_nothing_moved(client, make_case):
+    booked = _coded(client, make_case, "still", [("SYN-OWN-A", "出", amount, "1000.00", "9") for amount in ("310.00", "320.00", "330.00")])
+    assert booked == ["310.00"]

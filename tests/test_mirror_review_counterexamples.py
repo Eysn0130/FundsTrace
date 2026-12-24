@@ -9,7 +9,7 @@ import pytest
 
 from test_cross_source_support import register
 from test_folder_evidence import accepted
-from test_same_side_split_edges import _judge_rows
+from test_same_side_split_edges import _judge_rows, short
 
 HEAD = "交易时间 本方账号 本方户名 对方账号 对方户名 借贷标志 交易金额 余额 交易流水号 交易类型 摘要".split()
 JHEAD = "交易时间 本方账号 本方户名 对方账号 对方户名 借贷标志 交易金额 支付唯一编号".split()
@@ -70,22 +70,24 @@ def test_a_date_only_payment_naming_a_receipts_order_takes_part_in_its_window(cl
     assert all(rows[key]["mirror_peer_id"] is None for key in ("SYN-P1", "SYN-P2", "SYN-B1", "SYN-B2"))
 
 
+@pytest.mark.parametrize("numbers,dots", [(short, 2), (tuple, 1)], ids=["short", "full"])
 @pytest.mark.parametrize("stamp,reversal", [("10:00:40", False), (DAY, False), ("10:00:40", True)])
-def test_a_judged_payment_against_two_receipts_on_its_two_relations_waits(client, make_case, stamp, reversal):
+def test_a_judged_payment_against_two_receipts_on_its_two_relations_waits(client, make_case, stamp, reversal, numbers, dots):
     """Items 3 and 4: one payment, judged one across the folder ledger and payer.csv, and two candidate
     receipts on its two relations (one written with its date only, or marked a reversal): 3 records of
-    100.00 counted each, both relations with a dot."""
-    cid = make_case(f"SYN joint {stamp} {reversal}")
+    100.00 counted each, both relations with a dot. Full numbers are one account in every file: one
+    relation, one dot, the same three records."""
+    cid = make_case(f"SYN joint {stamp} {reversal} {dots}")
     head = [*JHEAD, "交易类型"]
-    accepted(client, cid, [book("ledger.csv", head, [line("10:00:00", "P", ["SYN-1-23", "转账"], "100.00"),
-                                                     line("10:00:10", "R", ["SYN-R2", "转账"], "100.00")])],
+    accepted(client, cid, [numbers(book("ledger.csv", head, [line("10:00:00", "P", ["SYN-1-23", "转账"], "100.00"),
+                                                             line("10:00:10", "R", ["SYN-R2", "转账"], "100.00")]))],
              scope_bank=None)
-    register(client, cid, book("payer.csv", head, [line("10:00:00", "P", ["SYN123", "转账"], "100.00")]))
-    register(client, cid, book("payee.csv", head, [line(stamp, "R", ["SYN-R1", "转账冲正" if reversal else "转账"],
-                                                        "100.00")]))
+    register(client, cid, numbers(book("payer.csv", head, [line("10:00:00", "P", ["SYN123", "转账"], "100.00")])))
+    register(client, cid, numbers(book("payee.csv", head, [line(stamp, "R", ["SYN-R1", "转账冲正" if reversal else "转账"],
+                                                                "100.00")])))
     track(client, cid)
     _judge_rows(client, cid, {"ledger.csv#2", "payer.csv#2"})
-    assert state(client, cid) == (3, "300.00", 2)
+    assert state(client, cid) == (3, "300.00", dots)
 
 
 @pytest.mark.parametrize("stamp,expected", [("08:00:49", (3, "60.00", 1)), (DAY, (3, "60.00", 1))])

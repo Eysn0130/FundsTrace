@@ -1,15 +1,15 @@
 """A payment judged one across two relations counts on one edge, and a path through it is timed on the
 node it passes (recheck of 99d0198, items 7 and 8).
 
-E is the payer's record in an evidence folder: its endpoints resolve to typed entities. P is the
+E is the payer's record in an evidence folder: its endpoints, short numbers, resolve to typed entities. P is the
 payer's plain-table record of the same payment on the raw accounts; the user judges E≡P. Q is the
-payee's plain ledger row, C a plain onward payment SYN-B-0002 → SYN-C-0003. Every amount is 100.
+payee's plain ledger row, C a plain onward payment SYN-B-02 → SYN-C-0003. Every amount is 100.
 
 Item 7: the record kept for E≡P follows the original rows' content (member digest, physical row),
 never the import order nor the container a member came in; the fact's money sits on that record's
 relation however the two-ledger rule pairs Q with it, and a verdict on a row follows the same member
-bytes into another container (follow-up C). Item 8: a path SYN-A-0001 → SYN-B-0002 →
-SYN-C-0003 passes the raw account SYN-B-0002, so the hop there is timed by that account's own rows
+bytes into another container (follow-up C). Item 8: a path SYN-A-01 → SYN-B-02 →
+SYN-C-0003 passes the raw account SYN-B-02, so the hop there is timed by that account's own rows
 only, never by the evidence entity's. Expected values are worked by hand from these rows.
 """
 import io
@@ -33,7 +33,7 @@ def _files(q_time="10:00:00", c_time="11:00:00", receipt=None, *, scoped=True):
     (none when None) and C at ``c_time``; _build adds P."""
     folder = FILES["E"][1].decode()
     if receipt is not None:
-        folder += f"2026-01-02 {receipt},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-1,SYN-XFER-01\n"
+        folder += f"2026-01-02 {receipt},SYN-B-02,SYN-A-01,贷,100.00,SYN-R-1,SYN-XFER-01\n"
         if scoped:
             # E and R are posted by one source. P and C remain on the raw accounts.
             header, payment, credit = folder.splitlines()
@@ -44,10 +44,10 @@ def _files(q_time="10:00:00", c_time="11:00:00", receipt=None, *, scoped=True):
         folder = _with_balance(folder.encode()).decode()
     files = {"E": ("ledger.csv", folder.encode()),
              "C": ("onward.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额\n"
-                                  f"2026-01-02 {c_time},SYN-B-0002,SYN-C-0003,借,100.00\n").encode())}
+                                  f"2026-01-02 {c_time},SYN-B-02,SYN-C-0003,借,100.00\n").encode())}
     if q_time is not None:
         files["Q"] = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额,交易流水号\n"
-                                    f"2026-01-02 {q_time},SYN-B-0002,SYN-A-0001,贷,100.00,600.00,SYN-XFER-01\n").encode())
+                                    f"2026-01-02 {q_time},SYN-B-02,SYN-A-01,贷,100.00,600.00,SYN-XFER-01\n").encode())
     return files
 
 
@@ -134,7 +134,7 @@ def _assert_counted(state, kept):
     assert (payment[side][2:4], payment[other][2:4]) == ((1, "100.00"), (0, "0.00")), view
     assert payment[other][5] == len(payment[other][4]) > 0, view
     # The raw relation holds P and Q, the entity one E.
-    target, held = {"raw": "SYN-B-0002", "entity": "entity"}, {"raw": 2, "entity": 1}
+    target, held = {"raw": "SYN-B-02", "entity": "entity"}, {"raw": 2, "entity": 1}
     assert state["window"] == sorted([(side, target[side], 1, "100.00", 0), (other, target[other], 0, "0.00", held[other]),
                                       ("raw", "SYN-C-0003", 1, "100.00", 0)]), state["window"]
     assert state["workbook"] == sorted([(side, side, "100.00"), ("raw", "raw", "100.00")]), state["workbook"]
@@ -216,7 +216,7 @@ def test_the_kept_record_ignores_the_container_a_member_came_in(client, database
             assert _kept(client, database, cid, kept), (carrier, order)
             edges = _edges(client.get("/api/graph", params={"case_id": cid}).json())
             side, other = _counted_on(kept)
-            target = {"raw": "SYN-B-0002", "entity": "entity"}
+            target = {"raw": "SYN-B-02", "entity": "entity"}
             assert edges == sorted([(side, target[side], 1, "100.00", 0), (other, target[other], 0, "0.00", 1)]), (
                 carrier, order, edges)
             assert _window(client, cid) == edges, (carrier, order)
@@ -225,14 +225,14 @@ def test_the_kept_record_ignores_the_container_a_member_came_in(client, database
 
 
 def _case_paths(client, cid):
-    response = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-A-0001", "dst": "SYN-C-0003"})
+    response = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-A-01", "dst": "SYN-C-0003"})
     assert response.status_code == 200, response.text
     return response.json()["paths"]
 
 
 def _strict_paths(client, cid):
     response = client.post("/api/canvas/investigation/paths", json={
-        "case_id": cid, "start_account": "SYN-A-0001", "end_account": "SYN-C-0003", "mode": "chronological"})
+        "case_id": cid, "start_account": "SYN-A-01", "end_account": "SYN-C-0003", "mode": "chronological"})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -252,7 +252,7 @@ def test_the_entity_receipt_needs_more_than_its_local_serial(client, database, m
 
 @pytest.mark.parametrize("kept", ["evidence", "plain"])
 def test_a_path_through_the_raw_account_is_timed_by_its_own_receipt(client, database, make_case, kept):
-    """Q (10:00:20) and C (11:00:00) are SYN-B-0002's own rows: it received before it paid.
+    """Q (10:00:20) and C (11:00:00) are SYN-B-02's own rows: it received before it paid.
 
     On 99d0198, with E kept, the case-wide path read the entity's ledger: no time, ``unknown``; the strict
     canvas kept the path but showed no receipt time for the hop."""
@@ -260,10 +260,10 @@ def test_a_path_through_the_raw_account_is_timed_by_its_own_receipt(client, data
     for order in ("EPQC", "QPEC"):
         cid = _build(client, make_case, files, order, "timed", kept)
         assert _kept(client, database, cid, kept), order
-        expected = {"account": "SYN-B-0002", "credit_time": "2026-01-02 10:00:20", "credit_time_source": "own_ledger",
+        expected = {"account": "SYN-B-02", "credit_time": "2026-01-02 10:00:20", "credit_time_source": "own_ledger",
                     "debit_time": "2026-01-02 11:00:00", "order": "credit_first"}
         [path] = _case_paths(client, cid)
-        assert [step["to"] for step in path["path"]] == ["SYN-B-0002", "SYN-C-0003"], path
+        assert [step["to"] for step in path["path"]] == ["SYN-B-02", "SYN-C-0003"], path
         assert (path["temporal_status"], [_hop(check) for check in path["hop_checks"]]) == ("continuous", [expected]), path
         strict = _strict_paths(client, cid)
         [path] = strict["paths"]
@@ -272,7 +272,7 @@ def test_a_path_through_the_raw_account_is_timed_by_its_own_receipt(client, data
 
 @pytest.mark.parametrize("c_time", ["11:00:00", "10:00:12"])
 def test_a_receipt_on_the_entity_does_not_time_the_raw_account(client, database, make_case, c_time):
-    """No row of SYN-B-0002's own records the receipt; the evidence receipt R (10:00:20) is the entity's.
+    """No row of SYN-B-02's own records the receipt; the evidence receipt R (10:00:20) is the entity's.
     The path passes the raw account, so its order is not proved either way, as on the strict canvas.
 
     On 99d0198 the case-wide path read R: ``continuous`` with C at 11:00:00, ``reversed`` at 10:00:12."""
@@ -281,9 +281,9 @@ def test_a_receipt_on_the_entity_does_not_time_the_raw_account(client, database,
         cid = _build(client, make_case, files, order, "receipt " + c_time, "evidence")
         assert _kept(client, database, cid, "evidence"), order
         [path] = _case_paths(client, cid)
-        assert [step["to"] for step in path["path"]] == ["SYN-B-0002", "SYN-C-0003"], path
+        assert [step["to"] for step in path["path"]] == ["SYN-B-02", "SYN-C-0003"], path
         assert (path["temporal_status"], [(check["account"], check["order"]) for check in path["hop_checks"]]) == (
-            "unknown", [("SYN-B-0002", "unknown")]), path
+            "unknown", [("SYN-B-02", "unknown")]), path
         strict = _strict_paths(client, cid)
         assert (strict["paths"], strict["summary"]["excluded_unproved_order_step_count"],
                 strict["summary"]["excluded_reversed_order_step_count"]) == ([], 1, 0), strict

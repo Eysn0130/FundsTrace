@@ -12,9 +12,10 @@ balance chain, then the decision channel (2+1), then the yellow dot.
   2026-12-24): it says neither success nor failure, and the row counts.
 - Not happened (not counted, not pending, the row stays retrievable):
   失败, 未成功, 拒付, 关闭, 撤销, 取消, 作废, 驳回, 未支付, 未到账, with or
-  without 交易, 订单 or 已 before it. A failure one status cell records
-  stands, whatever another cell says. A word denied (未拒付, 无失败) and a
-  cancellation that failed (撤销失败) record none. A cell that writes both a
+  without 交易, 订单 or 已 before it. A word denied (未拒付, 无失败) and a
+  cancellation that failed (撤销失败) record none. Where another status cell
+  of the row records a success (成功, 已到账, 是否成功 是), neither is taken: the
+  balances settle it, and where they cannot the row counts with a question. A cell that writes both a
   failure and money that moved after it (付款失败，款项退回; 失败重发成功)
   settles neither: the row counts and is asked about.
 - The heading says what the column holds (outcome_heading): any column named
@@ -28,6 +29,10 @@ balance chain, then the decision channel (2+1), then the yellow dot.
   nothing: the row counts with a question for 2+1, and waits only where the
   balances right before and after it show that it moved nothing. One code on
   every row of a table tells no row from another and is asked about once.
+- A column that asks whether the transaction succeeded (是否成功, 成功标志) and writes 1 or 01 for a success writes 2 or
+  02 for none (user ruling of 2026-12-24: a failure on record is a failure): the row is not counted, unless the
+  balances show that it moved money (success_code). Under 是否失败 a 2 denies the failure. Any other code there, and
+  the same digits under any other heading (状态码, 返回码, 交易类型), say nothing without their codebook.
 - 是/否 and Y/N read by their heading: 是否成功, 是否入账, 是否失败, 是否拒付.
 - Accepted-only values (受理成功, 已受理, 已提交) in receipt material
   (回执, 不作为…到账依据) are instruction observations: not counted, no dot.
@@ -61,6 +66,20 @@ _OWN = "(?:本笔|该笔|此笔|本次|本行|本交易)?"
 _END = "[。.!！]?"
 _DONE = re.compile(f"(?:0+[-:：])?{_OWN}{_DEED}*(?:(?:已经|已){_DEED}+(?:成功|完成|完毕)?|(?:已经|已|处理)?(?:成功|完成|完毕)|"
                    "已处理|有效|ok|succ(?:ess|eeded)?)[。.!！]?")
+# A part of a cell that says its transaction itself went through: 已处理, 处理完成 and 有效 may stand beside a failure,
+# and what another act did (退款:成功, 受理成功, 短信发送成功) is no word on it.
+_WENT_THROUGH = re.compile(f"0*{_OWN}(?:(?:款项|资金)?{_DEED}*(?:已经|已)(?:成功)?{_DEED}+(?:成功|完成|完毕)?|"
+                           f"{_DEED}*(?:已经|已)?(?:成功|完成|完毕)|{_DEED}*处理成功|成功{_DEED}+)0*|"
+                           "提现已到账|已存入零钱|朋友已收钱|对方已收钱|ok|(?:trade_)?succ(?:ess|eeded)?")
+# Money that went back answers for 已入账 behind it too (退款成功，已入账); a step on the way (审核通过，已入账) for a bare 成功 only.
+_BACK = "(?:退款|退货|退汇|退回|退票|退费|返还|撤销|撤消|取消|关闭|冲正|冲销|抹账)"
+_WENT_BACK = re.compile(_BACK)
+_NOT_BACK = re.compile(f"(?:未|没有|无|不)(?:被|曾|予)?{_BACK}|是否(?:已|被)?{_BACK}[:=]?(?:否|无|n(?![a-z]))")
+_STEP = re.compile("受理|发送|短信|通知|提醒|请求|提交|审核|审批|查询|签约|验证|登录")
+_NAMED_SUCCESS = re.compile(f"0*{_OWN}{_DEED}+(?:处理|已经|已)?成功0*")
+_BARE_SUCCESS = re.compile("0*(?:已经|已|处理)?(?:成功|完成|完毕)0*")
+_NORMAL = re.compile(f"[\\W_0]*{_OWN}(?:{_DEED})*正常[\\W_0]*")
+_ANSWERED_NO = re.compile("[:=](?:否|无|n)(?![0-9a-z_.一-鿿])")
 _NOT_DONE = re.compile(f"{_OWN}(?:交易|订单|业务|款项|资金)*(?:尚未|并未|暂未|仍未|没有|未能|未予|未)(?:实际)?"
                        f"(?:支付|付款|收款|扣款|转账|汇款|划款|划转|入账|记账|到账|过账|上账|成交|执行|发生)(?:成功)?{_END}")
 # A failure and what the cell adds to it (交易失败:余额不足, E001:交易失败); 代付失败退回 names a movement of its own.
@@ -123,6 +142,7 @@ YES = frozenset(("是", "y", "yes"))
 NO = frozenset(("否", "n", "no"))
 # Status headings beyond the established ones (交易是否成功, 交易状态, status).
 STATUS_HEADINGS = frozenset(("受理结果", "处理结果", "处理状态", "交易结果", "当前状态", "是否失败", "是否拒付", "交易是否失败"))
+_STATUS_NAMES = frozenset(("交易是否成功", "交易状态", "transactionstatus", "status"))
 _FLAG = "(?:与否|标志|标识|标记)"
 # A heading that asks, whole: 是否到账 does, 是否到账短信通知 asks something else.
 _ASKS = f"{_OWN}(?:{_DEED}|处理)*是否(?:已经|已)?"
@@ -170,7 +190,10 @@ LIMIT_REASON = "额度变动（冻结、解冻、止付等），余额未变，�
 INSTRUCTION_REASON = "受理回执，只是指令受理，不作为已过账资金；保留为指令观察"
 NOTED_REASON = "原文写有冻结、圈存、预授权等字样，余额未能核对本行是否动账，已照常计入"
 TYPED_REASON = "交易类型整格写明冻结、解冻、预授权或额度调整，表中没有余额和收付标志可核对本行是否动账，未计入"
+CONFLICTING_REASON = "交易状态一列写成功、一列写失败，余额未能核对本行是否动账，已照常计入"
 UNKNOWN_REASON = "交易状态的写法不能认定成功或失败，已照常计入"
+CONFLICTING_STANDING = "同一行的状态列一列写成功、一列写失败，前后余额显示本行没有动账，按失败不计入"
+REFUSED_REASON = "本列问是否成功，本行写 2 或 02，即未成功，余额也没有显示动账，不计入"
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
 
 
@@ -269,7 +292,9 @@ def receipt_material(texts):
 
 
 def status(values, *, receipt=False):
-    """'counted', 'not_happened', 'instruction', 'unknown' or None (no status cell).
+    """'counted', 'not_happened', 'conflicting', 'instruction', 'unknown' or None (no status cell).
+
+    'conflicting': one column writes a failure and another a success; the balances tell (user ruling of 2026-12-24).
 
     values: (heading, text) or (heading, text, kind) of the row's cells in
     status columns. kind "code" is the established 1/01 code basis of
@@ -282,7 +307,7 @@ def status(values, *, receipt=False):
     """
     if not values:
         return None
-    readings = set()
+    readings, succeeded = set(), False
     for heading, text, *kind in values:
         value, heading = _plain(text), _heading(heading)
         kind = kind[0] if kind else ""
@@ -310,13 +335,63 @@ def status(values, *, receipt=False):
             readings.add("counted")
         elif _ASKS_SUCCESS.fullmatch(heading) and value in YES | NO | {"1", "01"}:
             readings.add("not_happened" if value in NO else "counted")
-        elif _ASKS_FAILURE.fullmatch(heading) and value in YES | NO | {"1", "01", "0", "00"}:
+        elif _ASKS_FAILURE.fullmatch(heading) and value in YES | NO | {"1", "01", "0", "00", "2", "02"}:
             readings.add("not_happened" if value in YES | {"1", "01"} else "counted")
         elif value in ACCEPTED_ONLY:
             readings.add("instruction" if receipt else "unknown")
         else:
             readings.add("unknown")
+        succeeded = succeeded or _told_success(heading, value, kind)
+    if "not_happened" in readings and succeeded:
+        return "conflicting"
     return next(reading for reading in ("not_happened", "instruction", "unknown", "counted") if reading in readings)
+
+
+def success_code(values):
+    """"yes" or "no" where a column that asks whether the transaction succeeded answers with a code (1 or 01, 2 or 02),
+    else None. A "no" stands only where the same column writes a "yes" elsewhere (table_amount_sign.decide) and no
+    other cell of the row records a success."""
+    codes = [_success_code(*cell[:2]) for cell in values]
+    if "no" in codes:
+        return None if any(_told_success(_heading(heading), _plain(text), kind[0] if kind else "") for heading, text, *kind in values) else "no"
+    return "yes" if "yes" in codes else None
+
+
+@functools.lru_cache(8192)
+def _success_code(heading, text):
+    # A heading that lists its codes (1成功 2处理中) says itself what a 2 is.
+    listed, heading, value = _plain(heading), _heading(heading), _plain(text)
+    if "2" in listed and not re.search("2[^0-9]{0,3}(?:失败|未成功|不成功|否)", listed):
+        return None
+    if value not in {"1", "01", "2", "02"} or "成功" not in heading or not _ASKS_SUCCESS.fullmatch(heading):
+        return None
+    return "yes" if value in {"1", "01"} else "no"
+
+
+def _told_success(heading, value, kind):
+    """Whether a status cell writes that its transaction went through, a code or more words beside it or not
+    (交易成功(00), 交易成功，已入账). A blank, a bare posting code, 已处理, a refund and 是否拒付 answered 否 do not."""
+    if kind in {"code", "unknown_code", "literal"} and value in {"1", "01"} or _POSTED_FLAG.fullmatch(heading) and value in YES:
+        return True
+    if kind == "other" or _ANOTHER.search(value) or _failed(value):
+        return False
+    if _NORMAL.fullmatch(value):
+        return True
+    # Behind another act a bare 成功 is that act's (退款:成功); 交易成功 names its own wherever it stands.
+    place = 0
+    for part in _PARTS.split(value):
+        place = value.index(part, place)
+        after = value[place + len(part):]
+        if _WENT_THROUGH.fullmatch(part) and not _ANSWERED_NO.match(after):
+            before = _NOT_BACK.sub("", value[:place])
+            if _NAMED_SUCCESS.fullmatch(part) or not _WENT_BACK.search(before) and not (
+                    _BARE_SUCCESS.fullmatch(part) and _STEP.search(before)):
+                return True
+        place += len(part)
+    if kind in {"reason", "reply"}:
+        return False
+    return bool(_ASKS_SUCCESS.fullmatch(heading) and value in YES | {"1", "01"}
+                or _ASKS_FAILURE.fullmatch(heading) and "拒付" not in heading and value in NO | {"0", "00"})
 
 
 def without_denials(text):

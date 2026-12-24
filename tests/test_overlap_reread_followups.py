@@ -98,10 +98,10 @@ def test_a_standalone_original_that_no_longer_decodes_names_the_hold(client, dat
     registered = database.q("select source_id from import_sources where case_id=?", [case])[0]["source_id"]
     real, original_rows, current = import_posting_overlap._decode_table, import_posting_overlap._original_rows, {}
 
-    def broken(raw, suffix, profile, readings):
+    def broken(raw, suffix, profile, readings, **kwargs):
         if current.get("registered"):
             raise import_posting_overlap.table.TableImportError("synthetic decode failure")
-        return real(raw, suffix, profile, readings)
+        return real(raw, suffix, profile, readings, **kwargs)
 
     def tracking(session, *args, **kwargs):
         current["registered"] = session.get("import_id") == registered

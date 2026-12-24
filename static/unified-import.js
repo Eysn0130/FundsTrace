@@ -34,7 +34,7 @@
         canWrite,
         caseId: String(context.caseId), name, generation: context.generation, signal: controller.signal, resume,
         acquire: async (id, surface) => {
-          if (!canWrite()) throw new Error('当前案件不可编辑，请重新打开');
+          if (!canWrite()) throw Object.assign(new Error('当前案件不可编辑，请重新打开'), { code: 'case_not_editable' });
           return window.FundsImportWorkflow.acquireExternal(context, id, surface);
         },
         release: (id, jobId, rejected) => window.FundsImportWorkflow.releaseExternal(context, id, jobId, rejected),
@@ -62,11 +62,31 @@
       if (!current(context) || value.case_id !== key) return;
       // A second reading for the same case, begun before the first one answered, adds nothing to it.
       if (owedShown.has(key) && !owedWaiting.has(key)) return;
-      const owed = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial').length;
+      const unfinished = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial');
+      // A file that was read and is no statement stays in the list, but opening the case does not bring the import up for it.
+      const owed = unfinished.filter(entry => !entry.unreadable).length;
       if (owed && view) { owedWaiting.add(key); return; }
       owedShown.add(key); owedWaiting.delete(key);
       if (!owed) return;
-      toast('上次有 ' + owed + ' 项没有导完，请重新选择。', 'warn');
+      // A file whose copy was kept goes on by itself once the import opens. Behind one that must be chosen again
+      // every later file of the case waits to be chosen too.
+      // With a lock between windows the import itself finds out whether another window is at these files.
+      const locks = !!window.navigator?.locks?.request;
+      let held = false;
+      const chosenAgain = unfinished.filter(entry => {
+        if (entry.state === 'missing' && entry.staged && (locks || entry.interrupted) && !held) return false;
+        if (!(entry.state === 'missing' && entry.import_ids.length)) held = true;
+        return !entry.unreadable;
+      }).length;
+      if (chosenAgain) toast('上次有 ' + chosenAgain + ' 项没有导完，请重新选择。', 'warn');
+      else {
+        // Going on writes to the case: the import opens once the case can be edited, not over its first loading.
+        const loading = () => state.firstScreen || state.graphLoading || state.screenRefreshRequired;
+        for (let turn = 0; turn < 300 && loading() && !state.screenFailed && current(context) && !view; turn++) await new Promise(resolve => setTimeout(resolve, 200));
+        // Whatever kept it from opening, the case is looked at again when it is entered or the import in front closes.
+        if (!current(context) || view || loading() || state.screenFailed) { owedShown.delete(key); owedWaiting.add(key); return; }
+        toast('上次没有导完的 ' + owed + ' 项正在接着导入。');
+      }
       await display(context);
     } catch (failure) {
       if (owedShown.has(key) && !owedWaiting.has(key)) return;

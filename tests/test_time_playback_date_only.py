@@ -11,9 +11,11 @@ by hand from these rows.
 """
 import csv
 import io
+import json
 
 import pytest
 
+import playback_frames
 from test_export_integrity import imported
 from test_ledger_mirror_pairs import date_case, track_all
 from test_mirror_pending_groups import decide
@@ -50,7 +52,7 @@ def scene(client, make_case):
 
 
 def projection(client, cid, **window):
-    response = client.post("/api/canvas/investigation/time", json={"case_id": cid, "include_undated": False, **window})
+    response = playback_frames.read(client, {"case_id": cid, "include_undated": False, **window})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -247,6 +249,7 @@ def test_a_frame_reads_only_the_source_postings_its_point_leaves_open(client, ma
         return information(case_id, ids)
     monkeypatch.setattr(source_ledger, "selected_rows", counted_rows)
     monkeypatch.setattr(source_ledger, "information", counted_information)
+    monkeypatch.setattr(playback_frames, "read", lambda client, body: client.post("/api/canvas/investigation/time", json=body))
     # The day's end leaves nothing open: no source posting is read.
     assert projection(client, cid, until="2037-02-03 23:59:59.999999")["summary"]["time_of_day_unknown"]["source_ledger_count"] == 0
     assert reads == {"canvas": 0, "information": []}
@@ -284,7 +287,11 @@ def test_a_narrower_view_names_its_frame_figures_as_the_whole_canvas(client, mak
     cid, _ = scene(client, make_case)
     # The first frame draws A paying D; the view keeps A alone, as a neighborhood can.
     shown, answers = played_in_controller(client, cid, tmp_path, start="", end="", scope_accounts=["SYN-A"])
-    assert any(key.startswith("/api/graph/view\n") for key in answers)
+    # The narrower view was asked for on its own, and its frame equals that moment read from the database.
+    frames = [json.loads(body) for path, body in (key.split("\n", 1) for key in answers) if path.endswith("/frame")]
+    [narrower] = [body for body in frames if body.get("scope") == "visible"]
+    assert (narrower["visible_accounts"], narrower["until"]) == (["SYN-A"], "2026-03-04 09:00:00")
+    assert playback_frames.view(client, narrower).status_code == 200
     assert shown["errors"] == []
     sentence = "全画布本帧：" + SENTENCE + "（可能大于当前可见子图）"
     frame, description, html = frame_sentences(client, shown)

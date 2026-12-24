@@ -277,6 +277,11 @@ NUMBER_COLUMN, TEXT_COLUMN = "number", "text"
 _NUMBER_FIELDS = frozenset(field for field in OTHER_END if field.endswith(("_account", "_card")))
 
 
+def names_other_end(fields):
+    """Whether the import mapped a column to the other end's account or card."""
+    return not _NUMBER_FIELDS.isdisjoint(fields)
+
+
 def scanned(evidence, header_row):
     """How a column of one table area is read, by the import's mapping: NUMBER_COLUMN (mapped to the other
     end's account or card), TEXT_COLUMN (the other end's name or bank, free text, or unmapped) or None (not
@@ -358,22 +363,27 @@ def _related(written, aliases, originals_only=False):
     return seen
 
 
-def own_numbers(case_id, record, *, originals_only=False):
-    """The own book as written, and all its aliases. Never promote an answered alias to original evidence."""
+def own_rows(case_id, flow_ids):
+    """{record: how it writes its own book}."""
     from ... import db
 
-    found = db.q_raw("""select self_account,raw_self_account,self_source_account,self_source_card,
-                            self_card,self_card_state from effective_flows where case_id=? and id=?""",
-                     [case_id, int(record.id)])
-    if not found:
+    return {row["id"]: row for row in db.q_raw("""select id,self_account,raw_self_account,self_source_account,
+                self_source_card,self_card,self_card_state from effective_flows
+            where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, list(flow_ids)])}
+
+
+def own_numbers(case_id, record, *, originals_only=False, rows=None, aliases=None):
+    """The own book as written, and all its aliases. Never promote an answered alias to original evidence.
+    ``rows``, ``aliases``: the `own_rows` and `_aliases` a caller has read for several records."""
+    row = (own_rows(case_id, [int(record.id)]) if rows is None else rows).get(int(record.id))
+    if not row:
         return frozenset()
-    [row] = found
     written = {row["raw_self_account"]}
     if not originals_only:
         written.update((row["self_account"], row["self_source_account"], row["self_source_card"]))
     if not originals_only or row["self_card_state"] == "confirmed":
         written.add(row["self_card"])
-    return frozenset(filter(None, map(_key, _related(written, _aliases(case_id), originals_only))))
+    return frozenset(filter(None, map(_key, _related(written, _aliases(case_id) if aliases is None else aliases, originals_only))))
 
 
 def disputed(case_id, keys):

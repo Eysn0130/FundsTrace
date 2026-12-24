@@ -333,3 +333,22 @@ def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_ca
     assert page["funds"]["observation_count"] == 2
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert not any(r["disposition"] == "cancelled" for r in records)
+
+
+@pytest.mark.parametrize("order", ["member first", "member last"])
+def test_a_table_beside_a_closed_member_in_its_file_excludes_none_of_its_accepted_money(client, make_case, order):
+    # What is decided for the ordinary table, read before or after the member, is not decided for the member.
+    from test_feedback_cancellations import round_trip
+    rows = round_trip()
+    rows[0]["交易时间"], rows[1]["交易时间"], rows[2]["交易时间"] = VALID[0], VALID[1], "2101-01-01 10:00:00.1"
+    member = table("transaction", rows).decode("utf-8-sig")
+    width = member.splitlines()[0].count(",") + 1
+    plain = "".join(",".join(cells + [""] * (width - len(cells))) + "\n" for cells in (
+        ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "摘要"],
+        ["2030-06-01 09:00:00", "SYN-91", "SYN-92", "7.00", "出", "93.00", "CNY", "转账"]))
+    gap = "," * (width - 1) + "\n"
+    both = member + gap + plain if order == "member first" else plain + gap + member
+    cid = make_case("Synthetic member beside a table")
+    view = preview(client, cid, [("tables.csv", both.encode()), ("readme.txt", b"Synthetic attachment")], scope_bank=None)
+    assert complete(client, cid, view)["stage"] == "done"
+    assert flows(client, cid)["funds"]["observation_count"] == 3

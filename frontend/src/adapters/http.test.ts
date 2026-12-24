@@ -10,6 +10,22 @@ function transport(overrides: Partial<FundsApi> = {}): FundsApi {
 }
 
 describe('case-bound HTTP adapter', () => {
+  it('keeps and gives up copies of chosen files whether or not the case can be edited, and gives up after the panel closed', async () => {
+    const stored = vi.fn(async (case_id: string, entry_id: string, ordinal: number) => ({ case_id, entry_id, ordinal, stored: true }));
+    const forgotten = vi.fn(async (case_id: string) => ({ case_id, items: [] }));
+    const list = async (case_id: string) => ({ case_id, items: [] });
+    const bound = createHttpFundsSession({
+      context: { caseId: '1', name: 'Synthetic' }, scopeKey: 'panel', generation: 1, canWrite: () => false,
+      transport: transport({ selections: list, recordSelection: unused, bindSelection: unused, removeSelection: unused,
+        storeSelectionFile: stored, previewSelection: unused, forgetSelectionFiles: forgotten }),
+    });
+    const selections = bound.session.client.selections!;
+    expect(await selections.store!('e'.repeat(32), 0, new Blob(['synthetic']))).toMatchObject({ stored: true });
+    await expect(selections.preview!('e'.repeat(32))).rejects.toMatchObject({ code: 'case_not_editable' });
+    bound.revoke();
+    await selections.forget!(['e'.repeat(32)], true);
+    expect(forgotten).toHaveBeenCalledWith('1', ['e'.repeat(32)], true);
+  });
   it('rechecks captured mutations while keeping receipt and job reads available', async () => {
     const mutate = vi.fn(unused);
     let writable = true;

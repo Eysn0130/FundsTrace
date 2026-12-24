@@ -1,6 +1,6 @@
 """Uploads read and recorded as the program before F84 and F85 did.
 
-Table-structure reading v11 and amount-sign reading v8 (user ruling of
+Table-structure reading v12 and amount-sign reading v9 (user ruling of
 2026-12-24) no longer let a cell choose how a table is read, so no new upload
 is read as a bank 39-column workbook of v181. Cases still hold such sources:
 the tests of their rules register them after ``earlier_program``.

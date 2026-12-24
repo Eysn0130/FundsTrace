@@ -50,10 +50,8 @@ test('same-size topologies and directed cycles are profiled without order or dup
 });
 
 test('auto proposes at most one existing alternative; explicit layouts preserve user choice', () => {
-  assert.deepEqual(clone(quality.candidates(shape('star'))), ['auto', 'structural']);
-  assert.deepEqual(clone(quality.candidates(shape('chain'))), ['auto', 'dagre']);
-  assert.deepEqual(clone(quality.candidates(shape('cycle'))), ['auto', 'partition']);
-  assert.deepEqual(clone(quality.candidates(shape('mesh'))), ['auto', 'partition']);
+  // The automatic kernel compares its own arrangements and owns the direction.
+  for (const name of ['star', 'chain', 'cycle', 'mesh']) assert.deepEqual(clone(quality.candidates(shape(name))), ['auto']);
   for (const kind of ['force', 'dagre', 'partition', 'structural']) assert.deepEqual(clone(quality.candidates({ ...shape('mesh'), kind })), [kind]);
 });
 

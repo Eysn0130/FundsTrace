@@ -112,6 +112,12 @@ def names_someone(name):
     return bool(_NAME_HEADING.search(name))
 
 
+def parties_words(headings, column, text):
+    """Whether a cell under one of these headings holds what the parties write (备注, 摘要) and does not open as a footnote."""
+    return column < len(headings) and column in Section(headings).parties and not _SOURCE_LINE.match(
+        unicodedata.normalize("NFKC", text).strip())
+
+
 class Section:
     """The columns below one heading, by who writes them.
 

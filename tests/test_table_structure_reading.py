@@ -241,7 +241,9 @@ def test_one_split_heading_without_its_other_side_is_not_guessed(client, make_ca
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "入账金额"]
     rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "收", "100.00"]]
     summary = preview(client, case, lines(head, *rows))["table_summary"]
-    assert summary["accepted"] == 0 and summary["reason_counts"] == {"unknown_table": 2}
+    # The heading row is kept with the columns it names; the amount stays open and nothing is booked.
+    assert summary["accepted"] == 0 and summary["reason_counts"] == {"missing_amount": 1}
+    assert not {"amount", "income_amt", "expense_amt"} & {entry["field"] for entry in summary["mapping_evidence"]}
 
 
 def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(client, make_case):
@@ -1274,7 +1276,7 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v8",
+                "amount_sign": "amount-sign-reading-v10",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
                 "unit_statement": "unit-statement-reading-v3"}

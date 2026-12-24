@@ -1,0 +1,323 @@
+"""Money that came back in a row writing the direction of the payment again (2026-12-24).
+
+A failed transfer is often booked twice: 出 20.00, then 出 20.00 once more (or 出 -20.00) with the balance back where
+it was. Read as written the second row is another payment. This module finds such rows and says how their money moved;
+it names no reversal. A row that says 冲正 is no concern of it: ``table_amount_sign`` pairs it with what it takes back,
+or counts it as the balances say. Every other row, one that says 退款 included, is a posting and counts.
+
+A flag gives way to the balances only where all of this holds:
+
+* the ledger is one of money held, and whole: ``LEAST`` rows or more join as their flags say, ``EITHER`` or more of
+  them money in and as many money out, and no more than ``BROKEN`` of its rows join nothing;
+* the row joins the rows on both sides of it the other way round, and none beside it as written;
+* the amount was paid shortly before: a row of the same direction, amount and party, that the second row's minus or
+  own balance before it, 120 seconds at most, or one long number no other row of that day bears, ties to it.
+
+出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
+both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
+them: no payment need stand before it, and a payment tried again right after it is no reason to wait.
+
+The balances cannot tell money that came back from twice the amount received just before the row and left out of the
+export: a ledger that misses that one row and no other is still read wrong. That is why the ledger must be whole, and why the wording of a refund proves nothing: a shop pays refunds out.
+A table with a column for income and one for expense is never turned: its headings say how the money moved.
+
+Pure functions over the facts of ``table_amount_sign.decide``; nothing here reads a file or a database.
+"""
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from . import ledger_sequences as sequences
+from . import table_amount_sign as signs
+
+WITHIN = timedelta(seconds=120)
+DAY = timedelta(days=1)
+# Payments of one amount looked at before a row, nearest first.
+REACH = 64
+# Readings of a ledger: the rows that do not prove the other way are read as written again in the next.
+ROUNDS = 6
+# Rows a ledger must join as written, how many of them each way, and the share of its rows, the first aside, that may
+# join nothing.
+LEAST, EITHER, BROKEN = 20, 5, Decimal("0.01")
+# The same share where the only rows in question bear a minus that the ledger's own payments go without.
+TORN = Decimal("0.2")
+# Prints of one row that are compared: a row a table repeats more often is left as it is.
+PRINTS = 64
+
+
+def table_ledger(fact):
+    """One own ledger of one table, a header printed again included."""
+    return fact["path"], fact.get("table") or fact["header"], *signs._ledger(fact)[2:]
+
+
+def copies(facts):
+    """{(path, row): the first row printed alike} of the rows of a table that prints a run of them again.
+
+    One posting printed twice reads the same in every cell of the original ("cells") and stands in a run of rows
+    printed again in the same order, over more than one moment. Two rows alike within one moment are no copies: a
+    payment that failed, came back and was tried again on one date reads so too."""
+    tables = defaultdict(list)
+    for fact in facts:
+        if fact.get("cells"):
+            tables[fact["path"]].append(fact)
+    found = {}
+    for path, rows in tables.items():
+        rows.sort(key=lambda fact: fact["row"])
+        printed, runs, live = defaultdict(list), [], {}
+        for index, fact in enumerate(rows):
+            going = {}
+            for first in printed[fact["cells"]] if len(printed[fact["cells"]]) < PRINTS else ():
+                run = live.get(index - first)
+                if run is None:
+                    runs.append(run := [index - first, index, index, False])
+                run[2], run[3] = index, run[3] or run[1] < index and fact["time"] != rows[index - 1]["time"]
+                going[index - first] = run
+            live = going
+            printed[fact["cells"]].append(index)
+        firsts = {}
+        for back, start, end, moments in runs:
+            if moments:
+                for index in range(start, end + 1):
+                    firsts[index] = min(firsts.get(index, index), index - back)
+        for index in sorted(firsts):
+            first = rows[firsts[index]]["row"]
+            found[path, rows[index]["row"]] = found.get((path, first), first)
+    return found
+
+
+def spread(values, folded):
+    """The same answer for every copy of a row."""
+    return {**values, **{key: values[key[0], first] for key, first in folded.items() if (key[0], first) in values}}
+
+
+def _span(fact):
+    moment = datetime.fromisoformat(fact["time"])
+    return (moment, moment + DAY - timedelta(seconds=1)) if fact.get("midnight") else (moment, moment)
+
+
+def _number(value):
+    return None if value is None else Decimal(value)
+
+
+def _own_before(fact):
+    return _number(fact.get("before_balance"))
+
+
+class _Book:
+    """One own ledger."""
+
+    def __init__(self, rows, majorities, numbers, loose, paired, fixed):
+        self.majorities, self.numbers, self.path = majorities, numbers, rows[0]["path"]
+        self.loose = [*loose, *(fact for fact in rows if not fact["time"])]
+        self.rows = sorted((fact for fact in rows if fact["time"]), key=lambda fact: (fact["time"], fact["row"]))
+        self.times = sorted({fact["time"] for fact in self.rows})
+        self.left = defaultdict(set)    # the balances the rows of a moment leave
+        for fact in self.rows:
+            if self._balanced(fact):
+                self.left[fact["time"]].add(Decimal(fact["balance"]))
+        self.paired, self.fixed = ({fact["row"] for fact in self.rows if (self.path, fact["row"]) in named}
+                                   for named in (paired, fixed))
+        self.alike, self.minus = defaultdict(list), {}
+        for fact in self.rows:
+            if self._usable(fact):
+                self.alike[fact["flag"], Decimal(fact["amount"])].append(fact)
+        self.starts = {key: [fact["time"] for fact in facts] for key, facts in self.alike.items()}
+
+    def _usable(self, fact):
+        return (fact["flag"] and not fact["column"] and signs._pairable(fact) and fact["amount"] is not None
+                and Decimal(fact["amount"]) and fact["row"] not in self.paired)
+
+    @staticmethod
+    def _balanced(fact):
+        return fact.get("balance") is not None and fact.get("chain_balance", True)
+
+    def candidates(self):
+        """{row: (the row, the payment it returns or None)} of the rows that start, moving against their flag, from
+        a balance written beside them, and as written from none."""
+        found, spent = {}, set()
+        for back in self.rows:
+            if back.get("reversal") or not self._usable(back) or not self._balanced(back) or back["row"] in self.fixed:
+                continue
+            turned = signs._turned(back["flag"])
+            if not self._starts_from(back, turned) or self._starts_from(back, back["flag"]):
+                continue    # What the rows beside it say; the whole ledger is asked in ``settle``.
+            near = [fact for fact in self._earlier(back) if fact["row"] not in spent and fact["row"] not in found]
+            paid = next((fact for fact in near if self.tied(fact, back)), None)
+            if paid is not None:
+                spent.add(paid["row"])
+            elif not self.signed(back) or any(fact["sign"] == "-" and signs._one_party(fact, back) for fact in near):
+                continue
+            if not self.filled(paid or back, back):
+                found[back["row"]] = back, paid
+        return found
+
+    def _earlier(self, back):
+        """The payments of its flag and amount, a day before ``back`` at most or on its date, nearest first."""
+        key, (start, _) = (back["flag"], Decimal(back["amount"])), _span(back)
+        dated, facts = back.get("midnight"), self.alike.get(key, ())
+        end = bisect_right(self.starts.get(key, ()), back["time"][:10] + "~" if dated else back["time"])
+        near = []
+        for fact in reversed(facts[max(end - REACH, 0):end]):
+            if start - _span(fact)[0] > DAY:
+                break
+            if fact is not back and not fact.get("reversal") and (not (dated or fact.get("midnight")) or fact["time"][:10] == back["time"][:10]):
+                near.append(fact)
+        # Of one moment, the row printed next to it.
+        return sorted(near, key=lambda fact: (fact["time"], -abs(fact["row"] - back["row"])), reverse=True)
+
+    def _starts_from(self, fact, way):
+        """Whether a row of the moment before, or of its own, left the balance the row starts from, moving so."""
+        return self._left(fact, _change(fact, way))
+
+    def _left(self, fact, move):
+        before, moment = Decimal(fact["balance"]) - move, bisect_left(self.times, fact["time"])
+        return before in self.left[fact["time"]] or moment > 0 and before in self.left[self.times[moment - 1]]
+
+    def tied(self, paid, back):
+        """Whether more than the balance says that ``back`` returns ``paid``, of the same party."""
+        return signs._one_party(paid, back) and bool(
+            paid["sign"] == "+" and self.signed(back) or _own_before(back) is not None or self.numbers.sole(paid, back)
+            or not paid.get("midnight") and not back.get("midnight") and _span(back)[0] - _span(paid)[0] <= WITHIN)
+
+    def signed(self, back):
+        """Whether the row's minus says itself that the money came back: the ledger writes more rows of its flag
+        without one, and no balance reads another minus beside that flag as a movement the flag's way."""
+        way = back["flag"]
+        if back["sign"] != "-" or not way:
+            return False
+        if way not in self.minus:
+            rows = [fact for fact in self.rows if fact["flag"] == way and self._usable(fact)]
+            minus = [fact for fact in rows if fact["sign"] == "-"]
+            self.minus[way] = len(rows) <= 2 * len(minus) or any(
+                self._balanced(fact) and self._starts_from(fact, way) and not self._starts_from(fact, signs._turned(way))
+                for fact in minus)
+        return not self.minus[way]
+
+    def filled(self, paid, back):
+        """Whether a row of the table nobody could place may be what the ledger misses as the two are written:
+        one of a time between them, one without a time beside them, of their amount or twice it, or not read."""
+        low, high = sorted((paid["row"], back["row"]))
+        start, end, amount = _span(paid)[0], _span(back)[1], Decimal(back["amount"])
+        if paid is back:
+            start -= DAY
+        for fact in self.loose:
+            if fact["time"]:
+                if _span(fact)[0] <= end and _span(fact)[1] >= start:
+                    return True
+            elif fact["amount"] is None or Decimal(fact["amount"]) in (amount, 2 * amount) or low - 1 <= fact["row"] <= high + 1:
+                return True
+        # A row the reader kept without any fact is only known by its missing number.
+        return self.numbers.unread(back, low - 1, high + 1)
+
+    def settle(self):
+        """{(path, row): the way it moved} of the candidates the ledger proves, all read the other way together."""
+        candidates = self.candidates()
+        ledger, proved = self._proved(candidates)
+        for fact in self.rows if proved else ():
+            if (self.signed(fact) and self._usable(fact) and fact["row"] not in proved
+                    and (move := ledger.proofs[fact["row"]].move) and (move > 0) == (fact["flag"] == "in")):
+                self.minus[fact["flag"]] = True    # A minus on a row that moved as written says nothing.
+                return self.settle()
+        if proved and not self._whole(ledger, proved, BROKEN):
+            # Too much is missing to deny a flag. A minus is not denied but read, by the balances beside it.
+            ledger, proved = self._proved({row: pair for row, pair in candidates.items() if self.signed(pair[0])})
+            if proved and not self._whole(ledger, proved, TORN):
+                return {}
+        return {(self.path, row): signs._turned(back["flag"]) for row, (back, _) in proved.items()}
+
+    def _proved(self, candidates):
+        for _ in range(ROUNDS):
+            if not candidates:
+                break
+            ledger = sequences.rebuild([self._row(fact, candidates) for fact in self.rows])
+            proved = {row: pair for row, pair in candidates.items() if self._joined(ledger, candidates, *pair)}
+            if len(proved) == len(candidates):
+                return ledger, proved
+            candidates = proved
+        return None, {}
+
+    def _row(self, fact, turned):
+        # A status nobody can read (00, N on every row) leaves the row to its flag where a balance is printed beside it.
+        if fact["amount"] is None or (fact["balance"] is None if fact.get("doubt") == "status" else fact.get("doubt")) or fact["status"] == "other" and Decimal(fact["amount"]):
+            moves = ()
+        else:
+            # Rows an earlier step paired moved the balance too, one there and one back, and so did a reversal
+            # whose original is not found, which may write either way.
+            way = (None if fact["row"] in self.paired or fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
+                   else signs._read(fact, self.majorities) if fact["flag"] or fact["column"] else fact["direction"])
+            amount = Decimal(fact["amount"])
+            moves = (amount,) if way == "in" else (-amount,) if way == "out" else (amount, -amount)
+        return sequences.Row(fact["row"], *_span(fact), moves, _number(fact["balance"]) if self._balanced(fact) else None,
+                             _own_before(fact))
+
+    def _joined(self, ledger, turned, back, paid):
+        """Whether the ledger closes before and after the row, and has the payment before it that it needs."""
+        # A payment tried again and again looks like one round printed twice: the row moved so in either.
+        around, proof = set(ledger.span(*_span(back)).reasons), ledger.proofs[back["row"]]
+        if self.signed(back):
+            # Its minus needs no payment beside it, and it is no print of one written without.
+            return not around - {"repeat_or_real", "loose_edge", "gap_nearby"}
+        return (not around - {"repeat_or_real"} and proof.move is not None
+                and (paid is None or ledger.order(paid["row"], back["row"]) == "before"))
+
+    def _whole(self, ledger, turned, share):
+        """Whether the balances, read as money held, bear the flags out from end to end: then nothing is left out
+        where one is denied. Money owed moves the other way, and joins nothing read so."""
+        proofs = [(fact, ledger.proofs[fact["row"]]) for fact in self.rows]
+        joined = Counter(proof.move > 0 for fact, proof in proofs if proof.move and fact["row"] not in turned)
+        # Where a few amounts come again and again the ledger joins a row in several ways and may name no gap: there
+        # the balance the row starts from is looked for beside it.
+        broken = sum(proof.verdict == sequences.NONE or proof.stretch is None or proof.verdict == sequences.SEVERAL
+                     and self._balanced(fact) and not any(self._left(fact, move) for move in self._row(fact, turned).moves)
+                     for fact, proof in proofs)
+        return (sum(joined.values()) >= LEAST and min(joined[True], joined[False]) >= EITHER
+                and broken - 1 <= len(proofs) * share)    # nothing stands before the first row
+
+
+def _change(fact, way):
+    """What the balance of money held moves by where ``fact`` moves ``way``."""
+    amount = Decimal(fact["amount"])
+    return amount if way == "in" else -amount
+
+
+class _Numbers:
+    """Which rows of a table bear a number on a day, and which rows of it were read at all, copies included."""
+
+    def __init__(self, facts, unlocated, folded):
+        self.borne, self.rows, self.unlocated = defaultdict(set), defaultdict(set), unlocated
+        for path, row in folded:
+            self.rows[path].add(row)
+        for fact in facts:
+            self.rows[fact["path"]].add(fact["row"])
+            if fact["number"]:
+                self.borne[fact["path"], fact["number"], (fact["time"] or "")[:10]].add(fact["row"])
+
+    def unread(self, fact, low, high):
+        return ((fact["path"], fact["header"]) in self.unlocated
+                and any(row not in self.rows[fact["path"]] for row in range(low, high + 1)))
+
+    def sole(self, paid, back):
+        """One reliable long number that no other row of those days bears: in many exports it names a batch."""
+        return (paid["number"] == back["number"] and signs._serial(paid["number"])
+                and {row for fact in (paid, back) for row in self.borne[
+                    fact["path"], fact["number"], fact["time"][:10]]} == {paid["row"], back["row"]})
+
+
+def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
+    """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
+    as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
+    rows that are left as they are written."""
+    found, ledgers, loose = {}, defaultdict(list), defaultdict(list)
+    numbers = _Numbers(facts, unlocated, folded)
+    for fact in facts:
+        if fact["own"] and fact["currency"]:
+            ledgers[table_ledger(fact)].append(fact)
+        elif fact["sign"] != "0":
+            loose[fact["path"]].append(fact)
+    for rows in ledgers.values():
+        if len({bool(fact.get("utc")) for fact in rows if fact["time"]}) == 1:
+            found.update(_Book(rows, majorities, numbers, loose[rows[0]["path"]], paired, fixed).settle())
+    return found

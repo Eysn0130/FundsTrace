@@ -198,16 +198,58 @@
   }
 
   // Keep the control point halfway along the directed chord. The perpendicular
-  // bend is continuous, bounded and reverses with transfer direction, so the
-  // quadratic cannot overshoot its endpoint along that chord.
+  // bend is a fixed share of the span, so every automatic curve has the same
+  // visible shape at any length (its rise is half the bend, 8% of the span).
+  // It reverses with transfer direction and cannot overshoot its endpoints.
+  // The planner (graph-routing.js) and the GPU arcs (graph-gpu.js) repeat it.
+  const ARC_BEND = .16;
   function compactControlPoint(source, target) {
     if (!point(source) || !point(target)) return null;
     const dx = target.x - source.x, dy = target.y - source.y, span = Math.hypot(dx, dy);
     const middle = { x: source.x / 2 + target.x / 2, y: source.y / 2 + target.y / 2 };
     if (!finite(span)) return null;
     if (span < 1e-9) return middle;
-    const bend = Math.min(28, span * .08);
+    const bend = span * ARC_BEND;
     return { x: middle.x - dy / span * bend, y: middle.y + dx / span * bend };
+  }
+
+  // Two straight relations between the same two accounts, one each way, would
+  // lie on top of each other. Each keeps to the right of its own direction, so
+  // the pair reads as two parallel straight lines and neither becomes a curve.
+  const LANE_GAP = 7;
+  function laneNormal(start, end, lane) {
+    const side = Number(lane);
+    if (!side || !point(start) || !point(end)) return null;
+    const dx = end.x - start.x, dy = end.y - start.y, span = Math.hypot(dx, dy);
+    if (!finite(span) || span < 1e-9) return null;
+    return { x: -dy / span * Math.sign(side), y: dx / span * Math.sign(side) };
+  }
+  function lanePoints(cfg) {
+    if (!cfg?.lane || cfg.controlPoints?.length) return cfg;
+    const start = cfg.startPoint, end = cfg.endPoint, normal = laneNormal(start, end, cfg.lane);
+    if (!normal) return cfg;
+    // Each end sits on its account's outline along the line between the two
+    // centres. Keep the lane inside the smaller account, and slide each end
+    // back along the line so that it still meets the round outline.
+    const centre = node => { const m = node?.getModel?.(); return point(m) ? m : null; };
+    const from = centre(cfg.sourceNode), to = centre(cfg.targetNode);
+    const radius = (c, p) => c ? Math.hypot(p.x - c.x, p.y - c.y) : Infinity;
+    const r0 = radius(from, start), r1 = radius(to, end);
+    const gap = Math.min(LANE_GAP, .6 * Math.min(r0, r1)) * Math.abs(cfg.lane);
+    if (!(gap > 0)) return cfg;
+    const span = Math.hypot(end.x - start.x, end.y - start.y), ax = (end.x - start.x) / span, ay = (end.y - start.y) / span;
+    const back = r => finite(r) ? r - Math.sqrt(Math.max(0, r * r - gap * gap)) : 0;
+    const a = back(r0), b = back(r1);
+    return { ...cfg, startPoint: { ...start, x: start.x + normal.x * gap - ax * a, y: start.y + normal.y * gap - ay * a },
+      endPoint: { ...end, x: end.x + normal.x * gap + ax * b, y: end.y + normal.y * gap + ay * b } };
+  }
+  // The straight shape of the graph engine reads its two ends through this
+  // hook. Other shapes and straight lines without a lane are unaffected.
+  function installStraightLanes(engine) {
+    if (typeof engine?.registerEdge !== 'function' || engine.fundsStraightLanes) return false;
+    engine.registerEdge('line', { getPathPoints: lanePoints }, 'line');
+    engine.fundsStraightLanes = true;
+    return true;
   }
 
   function plain(item) {
@@ -370,6 +412,12 @@
       || !equal(current.matrix, saved.matrix)) return null;
     return { type: current.clipType, attrs: current.clipAttrs };
   }
+  // A unit direction from the line to the side its amount sits on, or null
+  // for an amount drawn on the line itself.
+  function sideOf(config) {
+    const side = config?.side, length = point(side) ? Math.hypot(side.x, side.y) : 0;
+    return !config?.above && length > 1e-9 ? { x: side.x / length, y: side.y / length } : null;
+  }
   function rememberPlacement(state, item, text, config, path, anchor, shown, result) {
     // During a drag the next path changes again. Snapshot the settled path
     // on release instead of cloning every shape and its clip on every move.
@@ -379,7 +427,7 @@
     }
     const visible = children(item).find(shape => named(shape, visibleName)), outline = config.outline || null;
     state.placement = { text, visible, outline, group: item.getContainer?.(), children: children(item).slice(), input: copy({ path, anchor, shown,
-      above: !!config.above, gap: finite(config.gap) ? Math.max(0, config.gap) : 4, base: state.base,
+      above: !!config.above, side: sideOf(config), gap: finite(config.gap) ? Math.max(0, config.gap) : 4, base: state.base,
       fontGeneration, fontStatus: fonts?.status }), keyState: shapeState(state.key), textState: shapeState(text),
       visibleState: shapeState(visible || null), outlineState: shapeState(outline), result: copy(result) };
     return result;
@@ -389,7 +437,7 @@
     if (!prior || prior.text !== text || prior.outline !== outline || prior.group !== item.getContainer?.()
       || prior.visible !== list.find(shape => named(shape, visibleName)) || text && !list.includes(text)
       || outline && !list.includes(outline) || prior.children.length !== list.length || prior.children.some((shape, i) => shape !== list[i])) return null;
-    const input = { path, anchor, shown, above: !!config.above, gap: finite(config.gap) ? Math.max(0, config.gap) : 4,
+    const input = { path, anchor, shown, above: !!config.above, side: sideOf(config), gap: finite(config.gap) ? Math.max(0, config.gap) : 4,
       base: state.base, fontGeneration, fontStatus: fonts?.status };
     if (!equal(prior.input, input) || !sameShape(prior.keyState, state.key) || !sameShape(prior.textState, text)
       || !sameShape(prior.visibleState, prior.visible || null) || !sameShape(prior.outlineState, outline)) return null;
@@ -599,7 +647,8 @@
     const anchor = point(config.anchor) ? config.anchor : key.getPoint?.(0.5);
     // The direct path retains its native style. Only the two-shape fallback
     // needs an independent copy of the original paint and a placement snapshot.
-    const direct = config.singlePath && !config.above && !visible
+    const side = sideOf(config);
+    const direct = config.singlePath && !config.above && !side && !visible
       && !config.outline && !states.get(item)?.outline && config.gap === 4
       && typeof key._applyClip === 'function' && typeof key.onCanvasChange === 'function'
       && (!Object.hasOwn(key, '_applyClip') || key._applyClip === paintGap) && !key.getClip?.();
@@ -621,12 +670,18 @@
       y: config.above ? anchor.y + anchor.y - box.maxY - lineWidth / 2 - gap
         : anchor.y + anchor.y - (box.minY + box.maxY) / 2
     });
+    if (side && box) {
+      // Beside the line: move the centred text along the given direction
+      // until its box clears the stroke by the gap, whatever the line's angle.
+      const reach = Math.abs(side.x) * (box.maxX - box.minX) / 2 + Math.abs(side.y) * (box.maxY - box.minY) / 2 + lineWidth / 2 + gap;
+      attrs(text, { x: text.attr('x') + side.x * reach, y: text.attr('y') + side.y * reach });
+    }
     box = boxOf(text);
     if (!box) return restoreEdge(item, config);
-    if (config.above) {
+    if (config.above || side) {
       restoreEdge(item, config);
       return rememberPlacement(state, item, text, config, path, anchor, shown,
-        { mode: 'above', anchor: { x: anchor.x, y: anchor.y }, bbox: box, gap, clip: false, visibleShape: null });
+        { mode: side ? 'side' : 'above', anchor: { x: anchor.x, y: anchor.y }, bbox: box, gap, clip: false, visibleShape: null });
     }
     const group = item.getContainer?.();
     if (typeof group?.addShape !== 'function' || typeof key.setClip !== 'function') return restoreEdge(item, config);
@@ -677,159 +732,6 @@
       { mode: 'inline', anchor: { x: anchor.x, y: anchor.y }, bbox: box, gap, clip: true, visibleShape: visibleName });
   }
 
-  // An automatic relation label may rest anywhere along its own path. Where
-  // the middle would sit under an account, on an account's name or on another
-  // relation's text, pick the nearest clear stretch of the same path instead.
-  // Pure geometry: boxes and polylines in one coordinate space. A label the
-  // user placed (fixed) stays put and is an obstacle to the others.
-  const anchorRatios = [.5];
-  for (let step = 1; step <= 9; step++) anchorRatios.push(.5 - step * .04, .5 + step * .04);
-  function pathLengths(points) {
-    if (!Array.isArray(points) || points.length < 2 || !points.every(point)) return null;
-    const lengths = [0];
-    for (let i = 1; i < points.length; i++) {
-      lengths.push(lengths[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
-    }
-    return lengths[lengths.length - 1] > 1e-9 ? lengths : null;
-  }
-  function pathPoint(points, lengths, ratio) {
-    const target = Math.max(0, Math.min(1, ratio)) * lengths[lengths.length - 1];
-    let low = 1, high = lengths.length - 1;
-    while (low < high) {
-      const middle = low + high >> 1;
-      if (lengths[middle] >= target) high = middle; else low = middle + 1;
-    }
-    const span = lengths[low] - lengths[low - 1] || 1, u = (target - lengths[low - 1]) / span;
-    return { x: points[low - 1].x + (points[low].x - points[low - 1].x) * u,
-      y: points[low - 1].y + (points[low].y - points[low - 1].y) * u };
-  }
-  const fineStops = new Map();
-  function fineRatios(stops) {
-    let ratios = fineStops.get(stops);
-    if (!ratios) {
-      ratios = Array.from({ length: stops + 1 }, (_, stop) => .08 + .84 * stop / stops)
-        .sort((a, b) => Math.abs(a - .5) - Math.abs(b - .5) || a - b);
-      fineStops.set(stops, ratios);
-    }
-    return ratios;
-  }
-  function chooseEdgeAnchors(scene) {
-    const result = new Map(), nodes = scene?.nodes || [], edges = scene?.edges || [];
-    const margin = finite(scene?.margin) ? Math.max(0, scene.margin) : 2;
-    const workLimit = finite(scene?.workLimit) ? scene.workLimit : 250000;
-    const labels = [];
-    let cell = 0;
-    for (const edge of edges) {
-      const lengths = finite(edge?.width) && finite(edge.height) && edge.width > 0 && edge.height > 0 ? pathLengths(edge.points) : null;
-      if (!lengths) continue;
-      const fixed = finite(edge.fixedRatio);
-      labels.push({ edge, lengths, fixed, dx: finite(edge.offsetX) ? edge.offsetX : 0, dy: finite(edge.offsetY) ? edge.offsetY : 0 });
-      cell = Math.max(cell, edge.width, edge.height);
-    }
-    if (!labels.length) return result;
-    cell = Math.max(48, Math.min(512, cell));
-    const grid = new Map();
-    const cells = function* (box) {
-      const x0 = Math.floor(box.minX / cell), x1 = Math.floor(box.maxX / cell);
-      const y0 = Math.floor(box.minY / cell), y1 = Math.floor(box.maxY / cell);
-      // One oversized obstacle cannot enumerate an unbounded number of cells.
-      if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) { yield 'wide'; return; }
-      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) yield x + ':' + y;
-    };
-    const valid = box => box && [box.minX, box.minY, box.maxX, box.maxY].every(finite) && box.maxX >= box.minX && box.maxY >= box.minY;
-    const put = (box, weight, owner) => {
-      if (!valid(box)) return null;
-      const entry = { box, weight, owner };
-      for (const key of cells(box)) {
-        const list = grid.get(key);
-        if (list) list.push(entry); else grid.set(key, [entry]);
-      }
-      return entry;
-    };
-    // Text under an account's body is lost altogether. Text across other text
-    // leaves both hard to read.
-    for (const node of nodes) { put(node?.body, 12, null); put(node?.label, 4, null); }
-    const boxAt = (label, ratio) => {
-      const at = pathPoint(label.edge.points, label.lengths, ratio), w = label.edge.width / 2 + margin, h = label.edge.height / 2 + margin;
-      return { minX: at.x + label.dx - w, maxX: at.x + label.dx + w, minY: at.y + label.dy - h, maxY: at.y + label.dy + h };
-    };
-    // Counted work, not elapsed time: the same picture always settles the same way.
-    let work = 0;
-    const cost = (label, box) => {
-      const seen = new Set(), area = (box.maxX - box.minX) * (box.maxY - box.minY) || 1;
-      let total = 0;
-      const visit = list => {
-        if (!list) return;
-        work += list.length;
-        for (const entry of list) {
-          if (entry.owner === label || !entry.weight || seen.has(entry)) continue;
-          seen.add(entry);
-          const w = Math.min(box.maxX, entry.box.maxX) - Math.max(box.minX, entry.box.minX);
-          const h = Math.min(box.maxY, entry.box.maxY) - Math.max(box.minY, entry.box.minY);
-          if (w > 0 && h > 0) total += entry.weight * (1 + w * h / area);
-        }
-      };
-      for (const key of cells(box)) visit(grid.get(key));
-      visit(grid.get('wide'));
-      return total;
-    };
-    for (const label of labels) if (label.fixed) put(boxAt(label, label.edge.fixedRatio), 4, label);
-    // Labels already clear at the middle stay there, whatever happens to the
-    // others. The rest are settled shortest path first: it has the least room.
-    const free = labels.filter(label => !label.fixed).map(label => ({ label, box: boxAt(label, .5) }));
-    for (const entry of free) entry.clear = cost(entry.label, entry.box) === 0;
-    const middles = new Map();
-    for (const entry of free) for (const key of cells(entry.box)) {
-      const list = middles.get(key);
-      if (list) list.push(entry); else middles.set(key, [entry]);
-    }
-    const crowded = new Set();
-    for (const list of middles.values()) for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-      const a = list[i].box, b = list[j].box;
-      if (a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY) { crowded.add(list[i]); crowded.add(list[j]); }
-    }
-    const pending = [];
-    for (const entry of free) {
-      if (entry.clear && !crowded.has(entry)) put(entry.box, 4, entry.label); else pending.push(entry);
-    }
-    const total = entry => entry.label.lengths[entry.label.lengths.length - 1];
-    const order = (a, b) => total(a) - total(b) || (String(a.label.edge.id) < String(b.label.edge.id) ? -1 : String(a.label.edge.id) > String(b.label.edge.id) ? 1 : 0);
-    pending.sort(order);
-    // A second look lets a label that had to share use a stretch a later one
-    // left clear. It starts from the place the first look found and leaves it
-    // only for a better one.
-    for (let pass = 0; pass < 2; pass++) for (const entry of pending) {
-      if (pass && !entry.cost) continue;
-      if (entry.placed) entry.placed.weight = 0;
-      let best = entry.ratio ?? .5, bestBox = entry.placed ? entry.placed.box : entry.box;
-      let bestCost = cost(entry.label, bestBox) + Math.abs(best - .5) * .5;
-      const consider = ratio => {
-        if (ratio === best) return;
-        const box = boxAt(entry.label, ratio), value = cost(entry.label, box) + Math.abs(ratio - .5) * .5;
-        if (value < bestCost - 1e-9) { best = ratio; bestBox = box; bestCost = value; }
-      };
-      // Stops run outward from the middle, so the first clear one is the
-      // nearest. A knot of hundreds of amounts has no clear stretch to find:
-      // past the budget the remaining amounts keep the place they have.
-      for (const ratio of anchorRatios) {
-        if (bestCost < 1 || work >= workLimit) break;
-        consider(ratio);
-      }
-      // A long path through a busy stretch: look for a gap between the usual stops.
-      const stops = Math.min(48, Math.floor(total(entry) / 12));
-      if (stops > 18) for (const ratio of fineRatios(stops)) {
-        if (bestCost < 1 || work >= workLimit / 2) break;
-        consider(ratio);
-      }
-      entry.ratio = best;
-      entry.placed = put(bestBox, 4, entry.label);
-      entry.cost = bestCost >= 1;
-      if (best !== .5) result.set(entry.label.edge.id, best); else result.delete(entry.label.edge.id);
-    }
-    if (scene && typeof scene === 'object' && scene.report) scene.report.work = work;
-    return result;
-  }
-
-  return Object.freeze({ isSimpleGraph, compactControlPoint, clipInline, measureText, clearTextMeasurements, layoutFont, chooseEdgeAnchors,
+  return Object.freeze({ isSimpleGraph, compactControlPoint, ARC_BEND, LANE_GAP, laneNormal, lanePoints, installStraightLanes, clipInline, measureText, clearTextMeasurements, layoutFont,
     plain, nodeBodyBounds, placeNode, placeEdge, currentInlineArc, moveInlineArc, restoreEdge, paintEdge, syncArrows, useTextLineHit });
 });

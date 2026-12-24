@@ -321,6 +321,11 @@ class PostingEvidence:
         # (sheet_statements). In any other row the outcome columns report on
         # the transaction, and no other cell states anything of its posting.
         entry = not self.notes and header_row is not None and not is_header
+        # One column that writes a success and one a failure hold nothing by themselves: the balances tell (table_status.status).
+        reported = [i for i in section.outcomes if i < len(row) and section.names[i] != sheet_statements.EFFECT_STATEMENT]
+        told_twice = entry and aligned and line == sheet_statements.PAYMENT and len(reported) > 1 and table_status.status(
+            [(headings[i], raw, table_status.outcome_heading(headings[i])) for i in reported
+             if isinstance(raw := table._raw(row[i]), str)]) == "conflicting"
         for i,cell in enumerate(row):
             if entry and i not in section.outcomes and not section.speaks(i, line, typed, cell):
                 continue
@@ -349,10 +354,12 @@ class PostingEvidence:
             # names a bank, this row or this table withholds nothing.
             # 未失败 and 撤销失败 in an outcome cell record no failure of the transaction.
             own = entry and i in section.outcomes
+            if told_twice and i in reported and not section.speaks(i, line, typed, cell):
+                continue
             if (own and line == sheet_statements.PAYMENT and table_status.moved_after_failure(raw)
                     and section.names[i] not in {sheet_statements.EFFECT_STATEMENT, *table._ALIASES["feedback_reason"]}):
-                # A payment that says 付款失败，款项退回 counts and is asked about (table_status.status). The same words in
-                # a line of the source's own hold what they name.
+                # A payment that says 付款失败，款项退回, or 成功 in one column and 失败 in another, counts and is asked
+                # about (table_status.status). The same words in a line of the source's own hold what they name.
                 continue
             said = table_status.without_denials(raw) if own else raw
             for scope,target,kind in _claims(said,number,statement_field=nominated or header_row is None,

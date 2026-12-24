@@ -1,4 +1,4 @@
-"""F84 (table-structure-reading-v11, amount-sign-reading-v8): a heading says what its column holds.
+"""F84 (table-structure-reading-v12, amount-sign-reading-v9): a heading says what its column holds.
 
 User ruling of 2026-12-24: no cell may change that, and a blank cell only says
 that nothing was recorded. A second writing of a name, a bank or a number, a

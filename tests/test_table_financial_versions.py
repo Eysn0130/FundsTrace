@@ -169,7 +169,6 @@ def test_explicit_unit_repreview_keeps_financial_gap_visible_over_old_archive(cl
 
 @pytest.mark.parametrize("field,value,issue", [
     ("currency", "USD", "invalid_currency"),
-    ("status", "failed", "unknown_status"),
     ("trade_time", "2026-01-02 10:00:00", "conflicting_time"),
     ("direction", "in", "conflicting_direction"),
 ])
@@ -203,6 +202,21 @@ def test_custom_financial_candidate_mapping_survives_repreview_and_commit_with_a
     assert coverage(client, cid)["unresolved_records"] == 1
     assert database.q_raw("select * from flows where case_id=?", [cid]) == facts
     assert client.get(f"/api/v1/cases/{cid}/imports/{archived['import_id']}").json()["result"] == archived_job["result"]
+
+
+def test_a_second_status_that_records_a_failure_leaves_the_row_counted_and_asked_about(client, make_case):
+    """One column records a success, the other a failure, and no balance settles it (ruling of 2026-12-24)."""
+    cid = make_case("Synthetic contradicting statuses")
+    payload = ("date,payer_account,payee_account,amount,currency,status,direction,synthetic field\n"
+               "2026-01-01 10:00:00,SYN-A,SYN-B,1.01,CNY,success,out,failed\n").encode()
+    view = preview(client, cid, payload)
+    rechecked = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview", json={
+        "mode": view["mode"], "mapping": {**view["mapping"], "status": "synthetic field"}})
+    assert rechecked.status_code == 200, rechecked.text
+    job = complete(client, cid, rechecked.json())
+    assert job["stage"] == "done" and job["result"]["ok"] == 1
+    item = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()["items"][0]
+    assert item["disposition"] == "imported" and item["details"]["amount_sign_question"]
 
 
 @pytest.mark.parametrize("profile,kind,marker", [

@@ -14,7 +14,7 @@ OPEN_DIRECTION = ("交易时间,交易金额,标记,账号,对方\n"
                   "2026-01-01 10:05:00,22.50,付,SYN-A,SYN-C\n"
                   "2026-01-01 10:07:00,3.00,收,SYN-A,SYN-D\n").encode()
 # The same with a counterparty column that has the shape of accounts (five written rows, all digits, distinct).
-OPEN_ACCOUNTS = ("交易时间,交易金额,标记,账号,对方\n" + "".join(
+OPEN_ACCOUNTS = ("交易时间,交易金额,标记,账号,往来方编号\n" + "".join(
     f"2026-01-01 10:0{n}:00,{n}.00,{'收付'[n % 2]},SYN-A,622200001111000{n}\n" for n in range(1, 6))).encode()
 
 
