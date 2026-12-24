@@ -448,12 +448,22 @@ def test_a_balance_that_goes_on_never_books_what_moved_or_was_lost(case):
         assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width"), end
 
 
+def test_a_copy_of_either_split_amount_is_a_copy():
+    rows = [["2024-01-03", OWN, "", "1010.00", "1010.00", "1010.00", ""], ["2024-01-04", OWN, "10.00", "", "1000.00", "10.00", ""],
+            ["2024-01-05", OWN, "", "50.00", "1050.00", "50.00", ""]]
+    record, booked_row = _last_record(["交易日期", "本方账号", "支出", "收入", "余额", "原币金额", "备注"], rows,
+                                      ["2024-01-06", OWN, "200.00", "", "850.00", "200.00"])
+    assert record["disposition"] == "accepted" and booked_row["payer_account"] == OWN and str(booked_row["amount"]) == "200.00"
+
+
 @pytest.mark.parametrize("rows,last", [
     (OLDEST_FIRST, ["2024-01-05", OWN, "借", "950.00", "0.00", "10013"]),                                      # emptied
     ([OLDEST_FIRST[0], ["2024-01-04", OWN, "借", "1000.00", "0.00"]], ["2024-01-05", OWN, "贷", "60.00", "60.00", "10013"])])   # and filled
 def test_an_account_emptied_or_filled_beside_a_teller_is_counted(rows, last):
-    record, booked_row = _last_record([*WHOLE, "柜员号", "摘要"], _with(rows, ["10011", "转存"], ["10012", "消费"]), last)
-    assert record["disposition"] == "accepted" and str(booked_row["amount"]) == last[3]
+    available = [row[4] for row in rows]
+    for right, above, own in (("柜员号", ("10011", "10012"), "10013"), ("可用余额", available, last[4])):
+        record, booked_row = _last_record([*WHOLE, right, "摘要"], _with(rows, [above[0], "转存"], [above[1], "消费"]), [*last[:5], own])
+        assert record["disposition"] == "accepted" and str(booked_row["amount"]) == last[3], right
 
 
 @pytest.mark.parametrize("right,above,number", [

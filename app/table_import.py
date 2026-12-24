@@ -4049,8 +4049,12 @@ _NUMBER_HEADING = re.compile(r"号(?!.*名)|电话|手机|联系|身份证|证[�
 _FEE_OR_MONEY = re.compile(_MONEY_WORD.pattern + r"|费用?$")
 
 
+def _plain_number(text):
+    return unicodedata.normalize("NFKC", text).strip().replace(",", "")
+
+
 def _same_number(left, right):
-    left, right = (unicodedata.normalize("NFKC", text).strip().replace(",", "") for text in (left, right))
+    left, right = _plain_number(left), _plain_number(right)
     return all(_cell_kind(text) in {"decimal", "digits", "number"} for text in (left, right)) and abs(Decimal(left)) == abs(Decimal(right))
 
 
@@ -4178,12 +4182,13 @@ def _cut_tail(rows, start, last, candidates, *, ended):
                         or not _same_number(row[column], row[balance]))
                    for other in entries for column in range(balance + 1, width) if column not in placed):
                 return 0, {}
-    # An outgoing amount and the balance left change places without a trace, so a
-    # column that repeats either in the row above must repeat it here.
-    for column in range(width) if own else ():
-        copied = [source for source in (*money, *balances) if column not in placed and _same_number(entries[-1][column], entries[-1][source])]
-        if copied and not any(column < len(row) and _same_number(row[column], row[source]) for source in copied):
-            return 0, {}
+    # An outgoing amount and the balance left change places without a trace, so
+    # where the row above repeats either in another column, this one must too.
+    def repeats(cells, sources):
+        return any(_same_number(cells[column], cells[source]) and (source in balances or Decimal(_plain_number(cells[source])))
+                   for column in range(len(cells)) if column not in placed for source in sources)
+    if own and any(repeats(entries[-1], sources) and not repeats(row, sources) for sources in (money, balances)):
+        return 0, {}
     for column, kind in enumerate(row_kinds):
         written = {other[column] for other in kinds}
         if shown and own and column not in accounts and kind in numeric and written & numeric:
