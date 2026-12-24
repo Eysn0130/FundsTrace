@@ -912,6 +912,7 @@ class DecisionQueue:
             outcome, reason = _outcome(refusal.reason)
             self._record(item, outcome, reason, decision, revision)
 
+
 def for_app(app):
     """The application's queue, reading its model runtime on each item."""
     with _creation:
