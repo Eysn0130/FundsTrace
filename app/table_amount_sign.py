@@ -1099,6 +1099,7 @@ class _Ledgers:
         # A day that holds a row without a clock is one moment.
         self.days = {(_book(fact), fact["time"][:10]) for rows in self.rows.values() for fact in rows if fact.get("midnight")}
 
+        self.spans = {}
         # The rows of a book in time and, within a moment, down or up the page as its times run, else its balances.
         self.line = {}
         for rows in self.rows.values():
@@ -1157,15 +1158,39 @@ class _Ledgers:
         end = next((at for at in range(place, min(place + 65, len(rows))) if self.balance(rows[at]) is not None), None)
         if start is None or end is None:
             return set()
-        sums = {self.balance(rows[end]) - self.balance(rows[start])}
-        for other in rows[start + 1:end + 1]:
-            if other is fact or not self.ordinary(other):
-                continue
-            either = other["flag"] == "out" and other["sign"] == "-" and not _says(other)
-            sums = {left - self.change(other, way) for left in sums for way in (("in", "out") if either else (self.way(other),))}
-            if len(sums) > 2048:
-                return {"in", "out"}
-        return {way for way in ("in", "out") if self.change(fact, way) in sums}
+        key = _book(fact), start, end
+        if key not in self.spans:
+            self.spans[key] = self.span(rows[start + 1:end + 1], self.balance(rows[end]) - self.balance(rows[start]))
+        return self.spans[key].get(fact["row"], set())
+
+    def span(self, rows, moved):
+        """{row: ways} of the open rows between two balances: 出 with a minus and no word of a reversal."""
+        rows = [fact for fact in rows if self.ordinary(fact)]
+        opened = [fact for fact in rows if fact["flag"] == "out" and fact["sign"] == "-" and not fact.get("reversal")]
+        # What the open rows must have brought back, were all the others and they paid as their flags say: a row
+        # received instead brings twice its amount, one way for all, so nothing left means that every one was paid.
+        left = moved - sum(self.change(fact, "out" if fact in opened else self.way(fact)) for fact in rows)
+        if not left:
+            return {fact["row"]: {"out"} for fact in opened}
+        turns = [self.change(fact, "in") - self.change(fact, "out") for fact in opened]
+
+        def reach(turns):
+            sums = [{left * 0}]
+            for turn in turns:
+                sums.append({total for had in sums[-1] for total in (had, had + turn) if abs(total) <= abs(left)})
+                if len(sums[-1]) > 256:
+                    return None
+            return sums
+        before, after = reach(turns), reach(turns[::-1])
+        if before is None or after is None:
+            return {fact["row"]: {"in", "out"} for fact in opened}
+        ways = {}
+        for at, (fact, turn) in enumerate(zip(opened, turns)):
+            others = {had + more for had in before[at] for more in after[len(turns) - at - 1]
+                      } if len(before[at]) * len(after[len(turns) - at - 1]) <= 4096 else None
+            ways[fact["row"]] = ({"in", "out"} if others is None
+                                 else {way for way, total in (("in", left - turn), ("out", left)) if total in others})
+        return ways
 
     def above(self, fact):
         """The balance of the row the page puts just before this one, past the same row printed again."""
@@ -1893,6 +1918,8 @@ def flag_outcomes(books, proven, paired, ledgers):
                     and fact["time"] is not None and verdict != "unshown" else set())
             received = (fact["flag"] == "out" and not proved[key] and not fact.get("reversal") and fact["time"] is not None
                         and (moved.get(fact["row"]) == {"in"} or ways == {"in"}))
+            # The balances say that some of the open rows about it came back, not which.
+            unclear = ways == {"in", "out"}
             held, decided = fact["held"] and not remark, fact["status"] == DECIDED or remark
             peers = plain + proofs[fact["flag"], True] if held else plain
             steady = verdict in {"stand", "rows", "owing"} and not held and not fact.get("witness")
@@ -1918,7 +1945,7 @@ def flag_outcomes(books, proven, paired, ledgers):
                 direction = "out", "explicit_direction"
             else:
                 direction = None
-            if received and direction and direction[0] == "out" and (remark or len(direction) == 2 and direction[1] == "explicit_direction"):
+            if (received or unclear) and direction and direction[0] == "out" and (remark or len(direction) == 2 and direction[1] == "explicit_direction"):
                 direction = None
             if (direction is None and fact["flag"] == "out" and stated_out and not proved[key] and key not in owed
                     and verdict != "unshown" and fact["time"] is not None and agreed[True] and not agreed[False]):
