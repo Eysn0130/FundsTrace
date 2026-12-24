@@ -839,7 +839,7 @@
     const frame = graph.mirrored ? { x: Math.sqrt(3 / 5) * CW, y: Math.sqrt(5 / 3) * CW } : { x: Math.sqrt(5 / 3) * CW, y: Math.sqrt(3 / 5) * CW };
     // Where nearly everything relates to everything no place is out of the way.
     // Counted, never timed, so one case always takes the same path.
-    const between = items.reduce((sum, item) => sum + item.near.size, 0) / 2, tangled = between > 130;
+    const between = items.reduce((sum, item) => sum + item.near.size, 0) / 2, tangled = between > Math.max(130, items.length * 1.2);
     const crowded = items.length > 400 || tangled, angles = crowded ? 12 : 24;
     let sumX = 0, sumY = 0, area = 0;
     const settle = item => { grid.add(boxOf(item, item.x, item.y), item);
