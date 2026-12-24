@@ -548,8 +548,12 @@ def repreview(case_id: CaseId, import_id: ImportId, body: RepreviewRequest, requ
                                                   request.headers.get("X-FundsTrace-Preview-Id")), request)
     if body.region_values:
         # What the answers let the rules prove, on its own: a refusal leaves the answers as they stand.
-        value = {**_apply_rules(value, {item.member_path for item in body.region_values}), "automatic": False,
-                 "answer_added_rows": value.get("answer_added_rows", 0)}
+        try:
+            ruled = _apply_rules(value, {item.member_path for item in body.region_values})
+        except Exception:  # the answers are kept already: the user gets the preview that holds them
+            logging.getLogger(__name__).exception("import rules failed after an answer")
+            ruled = value
+        value = {**ruled, "automatic": False, "answer_added_rows": value.get("answer_added_rows", 0)}
     if value.get("layout_model_trial") and not value.get("layout_model_trial_conflict"):
         from app.services import import_trial_rules
 

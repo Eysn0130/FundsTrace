@@ -201,3 +201,124 @@ def test_a_row_booked_without_the_answer_is_never_moved(client, make_case, monke
         with pytest.raises(answers.ServiceError):
             check(after, **kinds)
     assert check({2: (22, 2)}, r1="cancelled") == 0  # its reversal is read now
+
+
+BLANK = ["交易时间,本方账号,对方账号,收付标志,交易金额,单位,备注", "2026-07-01 10:00:00,SYN-BOOK1,SYN-PEER1,入,1.5,万元,",
+         "2026-07-02 10:00:00,SYN-BOOK1,SYN-PEER1,入,2,,", "2026-07-03 10:00:00,SYN-BOOK1,SYN-PEER1,入,3000,元,"]
+
+
+def answered(client, case, value="万元", lines=None, filename="synthetic.csv"):
+    view = preview(client, case, text(lines or ledger()), filename)
+    return answer(client, case, view, *chosen(view, value)).raise_for_status().json()
+
+
+def stopped(client, case, view, monkeypatch):
+    """A commit whose worker never ran, as a stopped process leaves it."""
+    from app.services import imports
+
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/commit", json={"mode": view["mode"], "mapping": view["mapping"],
+                    "mark_accounts": [], "ready_revision": view["ready_evidence"]["revision"]}).raise_for_status()
+    db.x("update import_sessions set owner_token='previous-process' where import_id=?", [view["import_id"]])
+
+
+@pytest.mark.parametrize("updated", [False, True])
+def test_an_interrupted_import_keeps_the_answer_or_waits_for_the_user(client, make_case, monkeypatch, updated):
+    from app.services import imports
+    from test_import_column_decision import finished
+
+    case = make_case()
+    view = answered(client, case)
+    stopped(client, case, view, monkeypatch)
+    if updated:
+        request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]["request_json"])
+        db.x("update import_sessions set request_json=? where import_id=?",
+             [json.dumps({**request, imports._CODE_IDENTITY_KEY: "0" * 32}), view["import_id"]])
+    imports.recover_interrupted()
+    job = finished(client, case, view["import_id"])
+    if updated:
+        assert job["stage"] == "error" and flows(client, case) == []
+    else:
+        assert job["stage"] == "done" and flows(client, case) == written(client, make_case, ledger("交易金额(万元)"))
+
+
+def test_an_update_rereads_what_waits_and_leaves_what_was_answered_to_the_user(client, make_case, monkeypatch):
+    waiting, told = make_case("Waiting"), make_case("Told")
+    view = preview(client, waiting, text(BLANK))
+    assert view["awaiting_answer"] is True and view["automatic"] is True
+    complete(client, waiting, view, ready=True)
+    complete(client, told, answered(client, told, lines=BLANK), ready=True)
+    before = flows(client, waiting), flows(client, told)
+    assert [len(rows) for rows in before] == [2, 3]
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    upgrade_reread.run_pending()
+    assert (flows(client, waiting), flows(client, told)) == before
+    status = {case: client.get(f"/api/v1/cases/{case}/reread").raise_for_status().json() for case in (waiting, told)}
+    assert status[waiting]["needs_review"] == []
+    [review] = status[told]["needs_review"]
+    assert review["reason"] == "reread_needs_review"
+    again = client.post(f"/api/v1/cases/{told}/reread/sources/{review['source_id']}/preview").raise_for_status().json()
+    assert again["awaiting_answer"] is True and questions(again)[0]["value"] is None
+    after = answer(client, told, again, *chosen(again, "万元")).raise_for_status().json()
+    assert complete(client, told, after, ready=True)["stage"] == "done"
+    assert flows(client, told) == before[1]
+
+
+def test_another_file_booked_meanwhile_does_not_refuse_the_answer(client, make_case):
+    case = make_case()
+    view = preview(client, case, text(ledger()), "waits.csv")
+    other = preview(client, case, text([line.replace("SYN-BOOK1", "SYN-BOOK9") for line in ledger("交易金额(元)")]), "reads.csv")
+    assert other["automatic"] is True and "awaiting_answer" not in other
+    complete(client, case, other, ready=True)
+    assert len(flows(client, case)) == 3
+    after = answer(client, case, view, *chosen(view, "元"))
+    assert after.status_code == 200, after.text
+    complete(client, case, after.json(), ready=True)
+    assert len(flows(client, case)) == 6
+
+
+def test_the_answer_stays_when_the_rules_cannot_run_again(client, make_case, monkeypatch):
+    from app.services.decisions import import_queue
+
+    case = make_case()
+    view = preview(client, case, text(ledger()))
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(import_queue, "apply_rules", fail)
+    after = answer(client, case, view, *chosen(view, "元")).raise_for_status().json()
+    assert questions(after)[0]["value"] == "元" and after["table_summary"]["accepted"] == 3
+
+
+def test_the_legacy_surface_takes_no_answer(client, make_case):
+    case = make_case()
+    view = client.post("/api/import/preview", data={"case_id": case}, files={"file": ("synthetic.csv", text(ledger()))})
+    assert view.status_code == 200, view.text
+    assert "awaiting_answer" not in view.json()
+    body = {"case_id": int(case), "import_id": view.json()["import_id"], "mode": view.json()["mode"], "mapping": view.json()["mapping"]}
+    refused = client.post("/api/import/repreview", json={**body, "region_values": [
+        {"member_path": "synthetic.csv", "header_row": 1, "column": 5, "reading": "unit", "value": "元"}]})
+    assert refused.status_code != 200 or refused.json()["table_summary"]["accepted"] == 0
+
+
+def test_a_package_carries_what_the_answer_booked(client, make_case):
+    case = make_case()
+    complete(client, case, answered(client, case), ready=True)
+    exported = client.get(f"/api/cases/{case}/export")
+    assert exported.status_code == 200, exported.text
+    restored = client.post("/api/cases/import", files={"file": ("case.fundcase", exported.content)})
+    assert restored.status_code == 200, restored.text
+    assert flows(client, restored.json()["case_id"]) == flows(client, case) != []
+
+
+def test_the_same_original_under_another_unit_is_not_booked_twice(client, make_case):
+    case = make_case()
+    complete(client, case, answered(client, case, "元"), ready=True)
+    first = flows(client, case)
+    view = preview(client, case, text(ledger()), "again.csv")
+    response = answer(client, case, view, *chosen(view, "万元")) if view.get("awaiting_answer") else None
+    if response is not None and response.status_code == 200:
+        complete(client, case, response.json(), ready=True)
+    assert len(flows(client, case)) == len(first), (response and response.text)
