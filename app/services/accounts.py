@@ -14,8 +14,8 @@ with flow_names as materialized (
     select distinct party.account, party.name from (
         select unnest([{account: trim(f.payer_account), name: trim(coalesce(f.payer_name, ''))},
                        {account: trim(f.payee_account), name: trim(coalesce(f.payee_name, ''))},
-                       {account: case when l.flow_id is not null and f.self_account<>'' then trim(f.self_account) end,
-                        name: trim(coalesce(f.self_name, ''))},
+                       {account: case when (l.flow_id is not null or f.own_transfer='unknown') and f.self_account<>'' then trim(f.self_account) end,
+                        name: trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))},
                        {account: nullif(f.source_counter_id, ''), name: f.source_counter_name}]) as party
         from effective_visible_flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
         where f.case_id=?)
@@ -228,8 +228,9 @@ def account_profile(case_id, account):
                for key in ("crop_cx", "crop_cy", "crop_r")},
         }
         from app import funds_projection
-        source = "select * from effective_flows where case_id=? and (trim(payer_account)=? or trim(payee_account)=?)"
-        selection = [cid, account, account]
+        source = """select * from effective_flows where case_id=?
+            and (trim(payer_account)=? or trim(payee_account)=? or own_transfer='unknown' and trim(self_account)=?)"""
+        selection = [cid, account, account, account]
         rollups = funds_projection.profile_summaries(source, selection, account)
         funds = rollups[(15, None)]
         sources = funds_projection.profile_summaries(source, selection, account, selected=True)

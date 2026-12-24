@@ -114,7 +114,7 @@ def _endpoint_columns(batch_id, case_id, sides):
 
 _CASE_ACCOUNTS_SQL = """
     with ledger as materialized (
-        select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name
+        select case_id,id,payer_account,payer_name,payee_account,payee_name,self_account,self_name,own_transfer
         from effective_visible_flows where case_id=?
     ), account_rows as (
         select trim(payer_account) as account, trim(coalesce(payer_name, '')) as name
@@ -123,9 +123,9 @@ _CASE_ACCOUNTS_SQL = """
         select trim(payee_account), trim(coalesce(payee_name, ''))
         from ledger where payee_account is not null
         union all
-        select trim(f.self_account), trim(coalesce(f.self_name, ''))
-        from ledger f join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-        where coalesce(f.self_account,'')<>''
+        select trim(f.self_account), trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))
+        from ledger f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        where coalesce(f.self_account,'')<>'' and (l.flow_id is not null or f.own_transfer='unknown')
     ), accounts as (
         select account, max(name) as name from account_rows where account<>'' group by account
     )

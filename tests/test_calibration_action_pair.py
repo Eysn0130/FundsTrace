@@ -14,8 +14,8 @@ from test_pair_group import _books, _refresh, _runtime, _settled, local, model_p
 @pytest.mark.parametrize("blind", ["R2", "DEFER"])
 def test_checked_pair_suggestion_keeps_both_ledgers_open(client, make_case, local, monkeypatch, blind):
     cid, anchor, _, _ = _books(client, make_case, "forced")
-    # Four postings of 43.00 plus four bookends of 1.00. No fold before confirmation.
-    assert state(client, cid) == (8, "176.00", 1)
+    # Four postings of 43.00 plus four bookends of 1.00, and the distant receipt of 43.00. No fold before confirmation.
+    assert state(client, cid) == (9, "219.00", 1)
     runtime = _runtime(local, monkeypatch, reviewed=.90)
     monkeypatch.setattr(calibration, "ENTRIES", tuple(entry._replace(action="suggest")
                                                       for entry in calibration.ENTRIES))
@@ -44,4 +44,4 @@ def test_checked_pair_suggestion_keeps_both_ledgers_open(client, make_case, loca
     assert card["review"]["model_check"]["state"] == "unresolved"
     assert not card["review"].get("pair_check_receipt")
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
-    assert state(client, cid) == (8, "176.00", 1)
+    assert state(client, cid) == (9, "219.00", 1)

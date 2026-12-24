@@ -1490,14 +1490,19 @@ def con():
                       pe.endpoint_account payer_source_account,qe.endpoint_account payee_source_account,
                       se.endpoint_account self_source_account,
                       pe.card_state payer_card_state,qe.card_state payee_card_state,se.card_state self_card_state,
-                      case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy
+                      case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy,
+                      ot.direction _moved,ot.own _own
                     from source_effective_flows f
+                    left join own_transfers ot on ot.case_id=f.case_id and ot.flow_id=f.id
                     left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
                     {endpoint_joins}
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
                     {key_joins}"""
+                # A record between two numbers of one account is one posting of it (own_transfers).
+                from . import own_transfers
+                effective_projection = own_transfers.sql_projection(effective_projection)
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
@@ -1569,6 +1574,7 @@ def con():
                       select *,row_number() over(partition by case_id,account order by
                         source='manual' desc,marked_at desc,raw_account) choice from effective_main_account_declarations
                     ) select case_id,account,name,source,marked_at,raw_account from ranked where choice=1""")
+                own_transfers.refresh(candidate)
                 # Every record a fold joins, with the record that represents its
                 # fact: a same-side payment judged one (same_side_folds) joins its
                 # kept record, and that record its two-ledger mirror (mirror_pairs).
