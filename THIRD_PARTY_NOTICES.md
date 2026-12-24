@@ -153,7 +153,7 @@ The Agent workbench ships the upstream DeepSeek Harness installation for its tar
 
 - LibreOffice Kit (`@deepseek-ai/libreoffice-kit` and its platform build, 0.2.4) for document previews — Mozilla Public License 2.0; LibreOffice is © The Document Foundation and contributors. Source: https://www.libreoffice.org/about-us/source-code/ and the npm packages' own source references.
 - sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4; on Windows inside `@img/sharp-win32-x64`) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
-- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input. The Windows build carries ONNX Runtime 1.28.2 (MIT, © Microsoft Corporation).
+- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input. On Windows its library comes from upstream's own release of the same version without text to speech ([archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts.tar.bz2)), in place of the npm build, which links espeak-ng (GPL-3.0-or-later). The Windows build carries ONNX Runtime 1.28.2 (MIT, © Microsoft Corporation; its own [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt)).
 - koffi 3.1.1 (MIT, © Niels Martignène) and its platform build.
 - The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness).
 
