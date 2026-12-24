@@ -210,30 +210,38 @@ test('overlapping hits use current G6 painter order within each priority', () =>
   assert.equal(index.pick(10, 10, () => a), a);
 });
 
-test('the raised amount owns the pointer wherever it covers another amount', () => {
+test('the raised amount owns the pointer on its whole plate, over amounts and accounts alike', () => {
   const index = viewport.createHitIndex();
   const root = { get: () => null, getChildren: () => order };
   const group = () => ({ get: key => key === 'parent' ? root : true });
-  const low = group(), high = group(), order = [low, high];
-  const item = container => ({getContainer: () => container, getModel: () => ({source:'A'})});
+  const low = group(), high = group(), account = group(), order = [low, high];
+  const item = (container, model = {source:'A'}) => ({getContainer: () => container, getModel: () => model});
   const shape = parent => ({get: key => key === 'parent' ? parent : true, onCanvasChange(){}});
-  const under = shape(low), over = shape(high), dot = shape(high);
-  index.put('under', box(), under, item(low), 1);
-  index.put('over', box(), over, item(high), 1);
-  const noNativeScan = () => assert.fail('one raised amount needs no native traversal');
+  const under = shape(low), over = shape(high), dot = shape(high), ownDot = shape(low), body = shape(account);
+  const lowItem = item(low), highItem = item(high);
+  index.put('under', box(), under, lowItem, 1);
+  index.put('over', box(), over, highItem, 1);
+  const noNativeScan = () => assert.fail('a raised amount needs no native traversal');
   assert.equal(index.pick(10, 10, () => over), over);
   viewport.raiseLabel(under, true);
   try {
     assert.equal(index.pick(10, 10, noNativeScan), under);
     under.isHit = () => false;
     assert.equal(index.pick(10, 10, noNativeScan), under, 'the plate also covers the blank corners of its box');
-    index.put('dot', box(6, 6, 12, 12), dot, item(high), 3);
-    assert.equal(index.pick(10, 10, noNativeScan), dot, 'a review dot keeps its own target');
-    index.remove('dot');
+    index.put('dot', box(6, 6, 12, 12), dot, highItem, 3);
+    assert.equal(index.pick(10, 10, noNativeScan), under, 'the dot of another relation lies under the plate');
+    index.put('own-dot', box(6, 6, 12, 12), ownDot, lowItem, 3);
+    assert.equal(index.pick(10, 10, noNativeScan), ownDot, 'its own review dot is repainted over it and keeps its target');
+    index.remove('dot'); index.remove('own-dot');
+    // An account under the plate: the picture shows the amount, so the amount is hit.
+    index.put('body', box(), body, item(account, {x:0, y:0}), 2);
+    index.setNodeOrder([account]);
+    assert.equal(index.pick(10, 10, noNativeScan), under);
+    assert.equal(index.pick(60, 60, noNativeScan), under);
     viewport.raiseLabel(over, true);
-    assert.equal(index.pick(10, 10, () => null), over, 'two raised amounts keep the painter order');
+    assert.equal(index.pick(10, 10, noNativeScan), over, 'of two raised amounts the one raised last is on top');
   } finally { viewport.raiseLabel(under, false); viewport.raiseLabel(over, false); }
-  assert.equal(index.pick(10, 10, noNativeScan), over, 'once lowered, only its glyph rows are hit');
+  assert.equal(index.pick(10, 10, noNativeScan), body, 'once lowered, the account is in front again');
 });
 
 test('visible node groups own the hit in painter order before internal hit priority', () => {
@@ -629,18 +637,36 @@ test('the hovered or selected amount is painted last on a plate of the canvas co
   }
   const [under,over,third]=['under','over','third'].map(name=>new Label(name));
   for(const text of [under,over,third])viewport.prepareLabel(text);
-  const layer={get:k=>k==='className'?'edge-container':null,draw(context){for(const text of [under,over,third])text.draw(context);}};
-  viewport.layerEdgeLabels({getContainer:()=>({get:()=>layer,getChildren:()=>[under,over,third]})});
-  layer.draw(ctx);
+  class Dot{get(k){return k==='name'?'funds-mirror-dot':null;}draw(){log.push('dot');}}
+  const dot=new Dot();
+  const accounts={get:k=>k==='className'?'node-container':null,draw(){log.push('accounts');}};
+  const root={getChildren:()=>[layer,accounts]},edges=[];
+  const layer={get:k=>k==='className'?'edge-container':k==='parent'?root:null,getChildren:()=>edges,
+    draw(context){for(const text of [under,over,third])text.draw(context);}};
+  // Each amount belongs to its own relation group; the first also has a review dot.
+  for(const text of [under,over,third]){
+    const group={get:k=>k==='parent'?layer:null,getChildren:()=>text===under?[dot,text]:[text]};
+    edges.push(group);const get=text.get.bind(text);text.get=k=>k==='parent'?group:get(k);
+  }
+  for(const group of edges)viewport.layerEdgeLabels({getContainer:()=>group});
+  layer.draw(ctx);accounts.draw(ctx);
+  assert.equal(log.pop(),'accounts','nothing is repainted over the accounts while no amount is raised');
   assert.deepEqual(log.splice(0),['under:edge','under:ink','over:edge','over:ink','third:edge','third:ink']);
   assert.equal(viewport.raiseLabel(under,true),true);assert.equal(viewport.raiseLabel(under,true),false);
   assert.equal(under.changes,1,'raising repaints the glyph area once');
   layer.draw(ctx);
   assert.deepEqual(log.splice(0),['over:edge','over:ink','third:edge','third:ink',
-    ['plate','rgba(24,24,24,1)',9,19,62,32],'under:edge','under:ink'],'the raised amount covers what lies under it');
+    ['plate','rgba(24,24,24,1)',10,20,60,30],'under:edge','under:ink'],'the raised amount covers what lies under it');
+  accounts.draw(ctx);
+  assert.deepEqual(log.splice(0),['accounts',['plate','rgba(24,24,24,1)',10,20,60,30],'under:edge','under:ink','dot'],
+    'after the accounts the raised amount and its own review dot are painted once more');
+  // A relation the layer is not painting in this frame is not painted over the accounts either.
+  edges.shift();accounts.draw(ctx);assert.deepEqual(log.splice(0),['accounts']);edges.unshift(under.get('parent'));
   viewport.setPrinting(true);
-  try{layer.draw(ctx);}finally{viewport.setPrinting(false);}
-  assert.equal(log.splice(0).some(entry=>Array.isArray(entry)),false,'an exported picture has no plate');
+  try{layer.draw(ctx);accounts.draw(ctx);}finally{viewport.setPrinting(false);}
+  const printed=log.splice(0);
+  assert.equal(printed.some(entry=>Array.isArray(entry)),false,'an exported picture has no plate');
+  assert.equal(printed.at(-1),'accounts','and nothing over its accounts');
   assert.equal(viewport.raiseLabel(under,false),true);assert.equal(under.changes,2);
   layer.draw(ctx);
   assert.deepEqual(log.splice(0),['under:edge','under:ink','over:edge','over:ink','third:edge','third:ink']);

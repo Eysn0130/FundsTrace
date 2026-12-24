@@ -499,7 +499,9 @@ else {
           if (!menuReady || quitting) return;
           const key = input.key.toLowerCase();
           if (key === 'alt') {
-            if (input.type === 'keyDown' && !input.control && !input.meta && !input.shift) altMenuPending = true;
+            // A held Alt repeats its key-down. Only the press itself arms the
+            // menu, so a repeat cannot arm it again after the mouse was used.
+            if (input.type === 'keyDown' && !input.isAutoRepeat && !input.control && !input.meta && !input.shift) altMenuPending = true;
             if (input.type === 'keyUp') {
               if (altMenuPending) { event.preventDefault(); openMenu(win); }
               altMenuPending = false;

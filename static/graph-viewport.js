@@ -143,7 +143,7 @@
     }
     function pick(x, y, nativePick) {
       let priority = 0, topNode = null, topNodeOrder = 0, nodePriority = 0;
-      const hits = [];
+      const hits = [], owners = [], lifted = new Map();
       for (const [size, level] of levels) {
         const bucket = level.get(cell(Math.floor(x / size), Math.floor(y / size)));
         if (bucket === undefined) continue;
@@ -156,30 +156,32 @@
           if (item.destroyed || shape.destroyed || shape.get('visible') === false) continue;
           const group = item.getContainer();
           if (group.get('visible') === false) continue;
+          // A raised amount is painted on a plate over everything else, the
+          // accounts included, and is hit on the whole plate.
+          if (raised.has(shape)) { lifted.set(shape, item); continue; }
           const order = nodeOrder.get(group);
           if (order ? order < topNodeOrder || (order === topNodeOrder && weight < nodePriority)
             : weight < priority) continue;
           // Edge groups are in world space; node groups translate their shapes.
           const m = item.getModel();
-          // A raised amount is hit on its whole plate, not only on its glyph rows.
-          if (shape.isHit && !raised.has(shape)
-            && !shape.isHit(x - (m.source ? 0 : m.x), y - (m.source ? 0 : m.y))) continue;
+          if (shape.isHit && !shape.isHit(x - (m.source ? 0 : m.x), y - (m.source ? 0 : m.y))) continue;
           // In G6's typed layers the node group paints above the relations.
           // Compare whole node groups before comparing their internal targets.
           if (order) {
             topNode = shape; topNodeOrder = order; nodePriority = weight;
             continue;
           }
-          if (weight > priority) { hits.length = 0; priority = weight; }
-          hits.push(shape);
+          if (weight > priority) { hits.length = owners.length = 0; priority = weight; }
+          hits.push(shape); owners.push(item);
         } while (link!==bucket);
       }
-      if (topNode) return topNode;
-      if (hits.length > 1 && raised.size) {
-        // A raised amount is painted above the other amounts it covers.
-        const up = hits.filter(hit => raised.has(hit));
-        if (up.length) hits.splice(0, hits.length, ...up);
+      if (lifted.size) {
+        // The last one raised is painted last. Only its own review dot,
+        // repainted with it, lies above it.
+        const top = [...raised].findLast(shape => lifted.has(shape));
+        return priority > 1 && hits[owners.indexOf(lifted.get(top))] || top;
       }
+      if (topNode) return topNode;
       if (hits.length < 2) return hits[0];
       const native = nativePick();
       if (hits.includes(native)) return native;
@@ -342,8 +344,9 @@
     else label.draw(ctx);
   }
   // The amount of the relation under the pointer, or of the selected one, is
-  // painted after every other amount and on a plate of the canvas colour, so
-  // that it reads in full where amounts lie on top of each other.
+  // painted on a plate of the canvas colour after every other amount, and
+  // once more after the accounts, so that it reads in full wherever another
+  // amount, an account or an account's name lies on it.
   const raised=new Set();
   function raiseLabel(text,on) {
     // A rebuilt graph destroys its shapes without lowering them first.
@@ -358,12 +361,13 @@
     const zoom=textScale(ctx,this);
     const size=this.attr('fontSize')*zoom;
     if (!printing && raised.has(this)) {
-      const box=this.getBBox?.(), pad=2/zoom;
+      // The plate is the text's own box, which every repaint of it covers.
+      const box=this.getBBox?.();
       if (box && [box.minX,box.minY,box.maxX,box.maxY].every(Number.isFinite)) {
         ctx.save();
         try {
           ctx.fillStyle=labelEdge().replace(/,\.91\)$/,',1)');
-          ctx.fillRect(box.minX-pad,box.minY-pad,box.maxX-box.minX+2*pad,box.maxY-box.minY+2*pad);
+          ctx.fillRect(box.minX,box.minY,box.maxX-box.minX,box.maxY-box.minY);
         } finally { ctx.restore(); }
       }
     }
@@ -431,12 +435,36 @@
     const target = this.get('name') === 'funds-mirror-dot' ? pass.dots : pass.labels;
     target.push(this);
   }
+  // The account layer paints after the relation layer. Repaint the raised
+  // amounts and their review dots right after it, in the same transform and
+  // dirty region. Their groups, metrics and place in the scene stay as they are.
+  const topped = new WeakSet();
+  function raiseOverNodes(edgeLayer) {
+    const nodes = edgeLayer.get('parent')?.getChildren?.().find(child => child.get?.('className') === 'node-container');
+    if (!nodes || typeof nodes.draw !== 'function' || topped.has(nodes)) return;
+    topped.add(nodes);
+    const draw = nodes.draw;
+    nodes.draw = function (ctx,region) {
+      draw.call(this,ctx,region);
+      if (!raised.size || printing || this.getMatrix?.() || this.getClip?.()) return;
+      for (const text of raised) {
+        const group = text.get('parent');
+        // Only what the relation layer itself would paint in this frame.
+        if (text.destroyed || text.get('visible') === false || !group || group.get('visible') === false
+          || group.getMatrix?.() || group.get('parent') !== edgeLayer || !edgeLayer.getChildren().includes(group)) continue;
+        for (const shape of [text, ...group.getChildren().filter(child => child.get('name') === 'funds-mirror-dot')]) {
+          if (shape.get('visible') !== false) Object.getPrototypeOf(shape).draw.call(shape,ctx,region);
+        }
+      }
+    };
+  }
   const layered = new WeakSet();
   function layerEdgeLabels(item) {
     const group = item.getContainer(), layer = group?.get?.('parent');
     if (layer?.get?.('className') !== 'edge-container' || typeof layer.draw !== 'function') return;
     if (!layered.has(layer)) {
       layered.add(layer);
+      raiseOverNodes(layer);
       const draw = layer.draw;
       layer.draw = function (ctx,region) {
         if (this.getMatrix?.() || this.getClip?.()) return draw.call(this,ctx,region);

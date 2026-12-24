@@ -2876,6 +2876,7 @@ function initEdgeBendDrag(graph) {
       const upd = { controlPoints: state.edgeBendPos[bend.key], curvePolicy:null };
       upd.type = graphEdgeType(bend.edge.getModel());
       try { graph.updateItem(bend.edge, upd); } catch (err) { /* 忽略 */ }
+      syncGraphEdgeLanes(bend.edge);
       syncGraphEdgeLabel(bend.edge); refreshSelectedEdgeAppearance();
     } catch (err) { /* 忽略 */ }
   };
@@ -2887,6 +2888,7 @@ function initEdgeBendDrag(graph) {
       if(active.original.points)state.edgeBendPos[active.key]=active.original.points;
       else delete state.edgeBendPos[active.key];
       graph.updateItem(active.edge,{type:active.original.type,controlPoints:active.original.controlPoints,curvePolicy:active.original.curvePolicy});
+      syncGraphEdgeLanes(active.edge);
       syncGraphEdgeLabel(active.edge);refreshSelectedEdgeAppearance();
     }
     finishGraphEdgeGesture(active, cancelled);
@@ -2908,6 +2910,7 @@ function initEdgeBendDrag(graph) {
     if (remaining.length) state.edgeBendPos[key] = remaining;
     else delete state.edgeBendPos[key];
     graph.updateItem(e.item, { controlPoints:remaining, type:graphEdgeType(e.item.getModel()) });
+    syncGraphEdgeLanes(e.item);
     syncGraphEdgeLabel(e.item);
     refreshSelectedEdgeAppearance();
     finishGraphEdgeGesture({ edge:e.item, key }, false, true);
@@ -2951,11 +2954,11 @@ function graphHasSimpleGeometry(positions) {
 // The other direction between the same two accounts, in the complete tracked
 // graph, so that a display filter cannot move a line sideways.
 function graphReverseEdge(edge) {
-  const full=state.lastGraph,view=state.graphView;
-  if(view.reverseEdges?.graph!==full) {
+  const full=state.lastGraph,view=state.graphView,edges=full?.edges||[];
+  if(view.reverseEdges?.graph!==full||view.reverseEdges.edges!==edges||view.reverseEdges.count!==edges.length) {
     const map=new Map();
-    for(const e of full?.edges||[])if(e.source!==e.target&&!map.has(e.source+'\u0001'+e.target))map.set(e.source+'\u0001'+e.target,e);
-    view.reverseEdges={graph:full,map};
+    for(const e of edges)if(e.source!==e.target&&!map.has(e.source+'\u0001'+e.target))map.set(e.source+'\u0001'+e.target,e);
+    view.reverseEdges={graph:full,edges,count:edges.length,map};
   }
   return view.reverseEdges.map.get(edge.target+'\u0001'+edge.source);
 }
@@ -2986,6 +2989,17 @@ function graphEdgeIsStraight(edge) {
   const key=edgeKey(edge),type=graphEdgeType(edge);
   return !state.edgeBendPos[key]?.length
     &&(type==='line'||type==='polyline'&&!Object.prototype.hasOwnProperty.call(state.edgeTypes,key));
+}
+// Running side by side is a property of the pair. When one of the two gains
+// or loses a corner, both take the lane a full redraw would give them.
+function syncGraphEdgeLanes(item) {
+  const graph=state.graph,back=graphReverseEdge(item.getModel());
+  for(const member of [item,back&&state.graphView.edgeItems.get(edgeKey(back))]) {
+    if(!member||member.destroyed)continue;
+    const model=member.getModel(),route=graphEdgeRoute(model);
+    if((model.lane||0)===route.lane&&model.type===route.type)continue;
+    graph.updateItem(member,{type:route.type,lane:route.lane});syncGraphEdgeLabel(member);
+  }
 }
 
 // Routing reads complete tracked geometry. Display filters never become a new
@@ -4879,6 +4893,7 @@ function appendGraphItems(graph, nodes, edges, currentNodes, currentEdges, chang
     if (!item) { changed?.edge.add(edgeKey(model)); additions.push({ type: 'edge', model }); continue; }
     const current = item.getModel();
     if (current.type !== model.type || current.curvePolicy !== model.curvePolicy || current.label !== model.label
+      || (current.lane || 0) !== (model.lane || 0)
       || JSON.stringify(current.controlPoints || []) !== JSON.stringify(model.controlPoints)
       || !matchesGraphStyle(current.style, model.style) || !matchesGraphStyle(current.labelCfg?.style, model.labelCfg.style)) {
       changed?.edge.add(edgeKey(model));

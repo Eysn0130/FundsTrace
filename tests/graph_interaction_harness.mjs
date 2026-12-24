@@ -1752,6 +1752,7 @@ test('line shape: a straight canvas keeps every line straight and draws a two-wa
   assert.equal(control.disabled,false);assert.equal(control.value,'quadratic');assert.equal(control.title,'全部关系线型');
   await control.onchange({target:{value:'line'}});
   assert.equal(f.state.edgeType,'line');assert.deepEqual(plainGraph(f.state.edgeTypes),{},'the canvas line is not written onto each relation');
+  assert.equal(f.h.run("preferenceStorage.getItem('fund_edge_type')"),'line','new canvases on this device start with the same line');
   for(const item of f.state.graph.getEdges()){
     assert.equal(item.model.type,'line');assert.equal(item.model.curvePolicy,null);
     assert.deepEqual(Array.from(item.getKeyShape().attr('path'),part=>part[0]).join(''),'ML','a straight line has no bend');
@@ -1789,6 +1790,63 @@ test('line shape: a straight canvas keeps every line straight and draws a two-wa
     assert.equal(item.model.labelPlacement==='side',false);
   }
   assert.equal(JSON.stringify(f.state.lastGraph),facts);
+});
+
+test('line shape: a corner dragged into or out of one of a two-way pair moves both lines at once',async()=>{
+  const f=cleanLabelScene(),graph=f.state.graph;
+  f.state.lastGraph.edges.push({source:'A',target:'U',cnt:1,ids:[5],amount_totals:[{currency:'USD',amount:'3500.00'}]});
+  f.state.lastGraph.tracked_ids.push(5);const facts=JSON.stringify(f.state.lastGraph);
+  f.state.edgeType='line';f.render();
+  const xs=key=>Array.from(f.edge(key).getKeyShape().attr('path'),part=>part[1]).join();
+  const lanes=()=>[f.edge('U=>A').model.lane||0,f.edge('A=>U').model.lane||0].join();
+  assert.equal(lanes(),'1,1');assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
+  const press=()=>graph.emit('edge:mousedown',{item:f.edge('U=>A'),clientX:193,clientY:150,button:0,preventDefault(){}});
+  // Cancelled: both lines are side by side again.
+  press();f.event('mousemove',{clientX:260,clientY:150,buttons:1});
+  assert.equal(f.edge('U=>A').model.type,'polyline');
+  assert.equal(lanes(),'0,0','while one of the pair has a corner the other runs on the direct line');
+  assert.equal(xs('A=>U'),'200,200');
+  f.event('pointercancel',{pointerType:'mouse',isPrimary:true});
+  assert.equal(f.state.edgeBendPos['U=>A'],undefined);assert.equal(f.edge('U=>A').model.type,'line');
+  assert.equal(lanes(),'1,1');assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
+  // Committed, then the corner is removed with a double click.
+  press();f.event('mousemove',{clientX:260,clientY:150,buttons:1});f.event('mouseup');
+  assert.deepEqual(plainGraph(f.state.edgeBendPos['U=>A']),[{x:260,y:150}]);
+  assert.equal(lanes(),'0,0');assert.equal(xs('A=>U'),'200,200');
+  assert.equal(f.edge('A=>U').model.labelPlacement==='side',false,'alone on the direct line, its amount is on the line again');
+  f.render();assert.equal(lanes(),'0,0','a full redraw agrees with what the gesture left');
+  graph.emit('edge:dblclick',{item:f.edge('U=>A'),clientX:260,clientY:150,button:0});
+  assert.equal(f.state.edgeBendPos['U=>A'],undefined);
+  assert.equal(f.edge('U=>A').model.type,'line');assert.equal(lanes(),'1,1');
+  assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207','the two lines never end up on top of each other');
+  assert.equal(f.edge('U=>A').model.labelPlacement,'side');assert.equal(f.edge('A=>U').model.labelPlacement,'side');
+  // A geometry refresh alone, as after a node move, also brings the lane up to date.
+  f.state.edgeBendPos['A=>U']=[{x:140,y:150}];f.h.run('refreshGraphRoutesAndLabels()');
+  assert.equal(lanes(),'0,0');assert.equal(xs('U=>A'),'200,200');
+  delete f.state.edgeBendPos['A=>U'];f.h.run('refreshGraphRoutesAndLabels()');
+  assert.equal(lanes(),'1,1');assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
+  assert.equal(JSON.stringify(f.state.lastGraph),facts);
+});
+
+test('line shape: a relation added the other way moves the one already drawn into its own lane',()=>{
+  const f=cleanLabelScene(),graph=f.state.graph;
+  f.state.edgeType='line';f.render();
+  assert.equal(f.edge('U=>A').model.lane||0,0);
+  // The live graph takes additions without being rebuilt.
+  let appended=0;
+  graph.addItems=function(additions){
+    appended+=additions.length;
+    this.changeData({nodes:[...this.nodes.map(item=>item.model),...additions.filter(a=>a.type==='node').map(a=>a.model)],
+      edges:[...this.edges.map(item=>item.model),...additions.filter(a=>a.type==='edge').map(a=>a.model)]});
+  };
+  const kept=f.edge('U=>A');
+  f.state.lastGraph.edges.push({source:'A',target:'U',cnt:1,ids:[5],amount_totals:[{currency:'USD',amount:'3500.00'}]});
+  f.state.lastGraph.tracked_ids.push(5);f.state.justAdded=new Set([5]);f.render();
+  assert.equal(appended,1,'the reverse relation was appended to the live graph');
+  assert.equal(f.edge('U=>A'),kept);
+  assert.equal(f.edge('U=>A').model.lane,1);assert.equal(f.edge('A=>U').model.lane,1);
+  const xs=key=>Array.from(f.edge(key).getKeyShape().attr('path'),part=>part[1]).join();
+  assert.equal(xs('U=>A'),'193,193');assert.equal(xs('A=>U'),'207,207');
 });
 
 test('line shape: a right-angled canvas line with no corner yet is the straight line it looks like',async()=>{
