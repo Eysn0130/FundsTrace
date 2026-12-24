@@ -432,6 +432,9 @@ def test_an_account_on_another_line_of_the_table_leaves_the_blank_column_open():
         for number, ok in ((OTHER, 0), (CARD, 6)):
             line = [word, *amounts, "", "", "账号：" + number]
             assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == ok, line
+    # Written close together, it falls into a money column.
+    for line in (["小计", "", "", "150.00", "30.00", OTHER], ["小计", "", "", "账号：" + OTHER, "150.00", "30.00"]):
+        assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == 0, line
     numbered = lambda table: [[str(index), *row] for index, row in enumerate(table, 1)]
     for text, ok in (("账号：" + OTHER, 0), ("小计 账号：" + OTHER, 0), (OTHER, 0), ("账号：" + CARD, 6), ("合计", 6)):
         plan = parsed(head, ["序号", *SPLIT_HEAD], *numbered(rows), [text, *amounts, ""], *numbered(split_rows("—", day=5)))

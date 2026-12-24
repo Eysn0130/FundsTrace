@@ -3979,7 +3979,9 @@ def _own_account_goes_on(rows, header_no, candidates, stated):
         entry, looked = _writes_entry(texts, candidates), texts
         money = {field: {item["index"] for item in candidates.get(field, ())} for field in _MONEY_COLUMNS}
         wrote = {field for field, columns in money.items() if any(_money_cell(texts[index]) for index in columns if index < len(texts))}
-        rest = [text for index, text in enumerate(texts) if not any(index in columns for columns in money.values())]
+        # A number standing in a money column is looked at unless it is an amount.
+        rest = [text for index, text in enumerate(texts) if not any(index in columns for columns in money.values())
+                or not _money_cell(text) or _account_shapes([text])]
         total = {"income_amt", "expense_amt"} <= wrote or any(map(_TOTAL_IN_LINE.search, map(_compact_text, rest)))
         if entry and total:
             looked = rest
