@@ -830,13 +830,17 @@ def _bank32_journal(case_id, original, locator, document, evidence):
                           {account: sorted(gaps) for account, gaps in currency_gaps.items()}, incomplete)
 
 
-def _bank32_posting_text(row, *, literal_failure_only=False):
+def _bank32_posting_text(row, *, literal_failure_only=False, notes=True):
+    """Whether the row's own words leave it an ordinary posting. ``notes=False`` leaves out its summary and
+    remark, which the parties write themselves: they may hold a match back, never clear a competitor away."""
     status = table_import._enum(row[15])
     if (source_transaction_status.explicitly_failed(row[15]) or not literal_failure_only and status
             and not (status.isascii() and status.isdecimal())
             and status not in {"成功", "交易成功", "success", "succeeded"}):
         return False
     source = dict(zip(feedback_import.COLUMNS, row, strict=True))
+    if not notes:
+        source.update({"摘要说明": "", "备注": ""})
     voucher_kind = {"摘要说明": "", "备注": "", "交易类型": source["凭证种类"].removesuffix("凭证")}
     if feedback_import.cancellation_text(source) or feedback_import.cancellation_text(voucher_kind):
         return False
@@ -1565,7 +1569,7 @@ def _bank32_competing_reference(journal, pair, amount, currency):
                 references = journal.references.get((column, value), ())
                 if len(references) > 1:
                     rivals.update(references)
-        if rivals and any(other in rivals and _bank32_posting_text(journal.rows[other])
+        if rivals and any(other in rivals and _bank32_posting_text(journal.rows[other], notes=False)
                           for other in _bank32_peer_candidates(journal, position, peer_position, amount, currency)):
             return True
     return False

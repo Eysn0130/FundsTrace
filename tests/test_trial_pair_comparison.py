@@ -1639,3 +1639,28 @@ def test_registered_csv32_cross_source_cards_recall_only_reciprocal_observation_
                       headers={"X-FundsTrace-Review": old_token}).status_code == 409
     assert context(flow)["review"]["pair"]["candidate_ids"] == []
     assert client.delete(source_a + "/operation", params={"expected_batch_id": batch_a}).status_code == 200
+
+
+@pytest.mark.parametrize("words,rival", [({}, True), ({"备注": "交易冲正"}, True), ({"摘要说明": "冲正"}, True),
+                                         ({"交易类型": "转账冲正"}, False), ({"交易是否成功": "交易失败"}, False)])
+def test_a_rivals_own_summary_or_remark_does_not_clear_it_away(words, rival):
+    """The parties write those two cells themselves; only the bank's type or result says it is no posting."""
+    from types import SimpleNamespace
+    from app import feedback_import
+    from app.services import trial_pair_comparison as pairs
+
+    def row(card, account, peer, side, **cells):
+        cells = {"交易卡号": card, "交易账号": account, "交易对手账卡号": peer, "收付标志": side, "交易金额": "20.00",
+                 "交易余额": "100.00", "交易时间": "2041-03-02 08:00:09", "交易币种": "人民币", "交易流水号": "SYN-SAME-01", **cells}
+        return tuple(cells.get(name, "") for name in feedback_import.COLUMNS)
+    first, second = row("000001234567", "000004567891", "000001234568", "出"), row("000001234568", "000004567892", "000001234567", "进")
+    third = row("000001234568", "000004567892", "000001234567", "进", **words)
+    # The payer's serial stands on its own row and on the rival's; the row paired with it writes another.
+    second = tuple("SYN-OTHER-02" if value == "SYN-SAME-01" else value for value in second)
+    rows, clock = {2: first, 3: second, 4: third}, pairs._bank32_clock(first[2])
+    currency = pairs._feedback_currency(first[12])
+    column = first.index("SYN-SAME-01")
+    journal = SimpleNamespace(rows=rows, references={(column, "SYN-SAME-01"): [2, 4]},
+                              ledger={("000004567892", currency): ([clock], {clock: [3, 4]}), ("000004567891", currency): ([clock], {clock: [2]})})
+    assert column in (16, 20)
+    assert pairs._bank32_competing_reference(journal, (2, 3), Decimal("20.00"), currency) is rival
