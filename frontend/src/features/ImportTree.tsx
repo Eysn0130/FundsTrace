@@ -16,6 +16,23 @@ export function ImportProgress({ value, visualValue = value, label, active = fal
     <span className="ft-progress-track" aria-hidden="true"><span className="ft-progress-fill" style={visualValue === undefined ? undefined : { transform: `scaleX(${Math.max(0, Math.min(visualValue, 1))})` }} /></span>
   </div>;
 }
+/** Whether a settled file or member was read and none of its rows is a transaction of the case, new or already there. */
+export function bookedNothing(node?: ImportTreeNode) {
+  const counts = node?.dispositions;
+  if (node?.empty) return true;
+  return !!counts && Object.values(counts).some(Boolean) && !counts.imported && !counts.duplicate && !counts.removed && !counts.cancelled;
+}
+/** How many files under a settled source booked nothing. Attachments and unread members are told apart already. */
+export function filesBookedNothing(node: ImportTreeNode): number {
+  if (node.attachment || node.failure) return 0;
+  return node.kind === 'folder' || node.kind === 'archive' ? node.children.reduce((total, child) => total + filesBookedNothing(child), 0)
+    : bookedNothing(node) ? 1 : 0;
+}
+/** How many files under a settled source could not be read. */
+export function filesUnread(node: ImportTreeNode): number {
+  return node.children.length ? node.children.reduce((total, child) => total + filesUnread(child), 0) : node.failure ? 1 : 0;
+}
+const onlyAttachments = (node: ImportTreeNode): boolean => node.children.length ? node.children.every(onlyAttachments) : !!node.attachment && !node.failure;
 export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.job?.withdrawn) return { label: '已撤回', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'failed') return { label: '失败', icon: 'import-circle-x', tone: 'danger', active: false };
@@ -29,11 +46,15 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
     if (item.loadingMembers && node?.memberPaths.length) return { label: '读取中', icon: 'import-loader', tone: 'muted', active: false };
     if (node?.memberPaths.length && item.job?.member_results === undefined) return { label: '成员处置待核对', icon: 'import-clock', tone: 'warning', active: false };
     const counts = node?.dispositions ?? {}, unresolved = (counts.unresolved ?? 0) + (counts.review ?? 0);
-    if (node?.attachment) {
+    if (node && onlyAttachments(node)) {
       const retained = !unresolved && counts.auxiliary;
       return { label: retained ? '附件已保留' : '附件待核对', icon: retained ? 'import-circle-check' : 'import-clock',
         tone: retained ? 'success' : 'warning', active: false };
     }
+    // Nothing entered the ledger from this file or member: never a tick.
+    if (bookedNothing(node)) return unresolved
+      ? { label: `待核对 ${unresolved} 条`, icon: 'import-clock', tone: 'warning', active: false }
+      : { label: '未计入', icon: 'import-circle-minus', tone: 'muted', active: false };
     return { label: unresolved ? `完成 · 待核对 ${unresolved} 条` : counts.imported ? `已导入 ${counts.imported} 条` : counts.removed ? `已移除 ${counts.removed} 条` : counts.duplicate ? `重复 ${counts.duplicate} 条` : '处理完成',
       icon: unresolved ? 'import-clock' : 'import-circle-check', tone: unresolved ? 'warning' : 'success', active: false };
   }
@@ -165,13 +186,13 @@ export function ImportTree({ roots, items, selectedId, onOpen, onContext, query 
     const actionLabel = action?.kind === 'preview' ? '查看原因' : '定位待核对';
     const completed = item.phase === 'done' && (!node.memberPaths.length || !item.loadingMembers && item.job?.member_results !== undefined);
     const failed = item.phase === 'failed';
-    const showTerminal = metadata && !item.job?.withdrawn && (completed || failed);
+    const showTerminal = metadata && !item.job?.withdrawn && (completed && !node.failure && !bookedNothing(node) || failed);
     const childCount = node.children.length ? (node.kind === 'file' ? `${node.children.length} 个工作表` : `${node.fileCount} 个文件`) : '';
     const groupStatus = node.kind === 'file' || item.phase === 'done' ? '' : ` · ${state.active ? '处理中' : state.label}`;
     const live = original && state.active && item.job?.stage === 'importing';
     const stateText = item.job?.withdrawn ? state.label : childCount ? childCount + (live ? ` · ${state.label}` : groupStatus)
       : (node.kind === 'archive' || node.kind === 'folder') && !node.fileCount ? (state.active ? state.label : `— 个文件 · ${state.label}`)
-        : state.label.replace(/^完成 · 待核对 (\d+) 条$/, '$1 待核对').replace(/^已导入 /, '');
+        : state.label.replace(/^(?:完成 · )?待核对 (\d+) 条$/, '$1 待核对').replace(/^已导入 /, '');
     return <div key={node.id} role="none"><div ref={element => { if (element) elements.current.set(node.id, element); else elements.current.delete(node.id); }}
       role="treeitem" aria-level={level} aria-selected={node.id === selectedId} aria-expanded={node.children.length ? isOpen : undefined} aria-describedby={metadataActive ? descriptionId : undefined}
       aria-haspopup={onContext ? 'menu' : undefined} data-import-node={node.id}

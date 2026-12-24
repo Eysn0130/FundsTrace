@@ -10,6 +10,8 @@ export interface ImportTreeNode {
   /** The member could not be read; it was retained and not imported. */
   failure?: string;
   containsAttachments?: boolean;
+  /** The receipt is in and holds no row of this file or member at all: only a heading, or nothing. */
+  empty?: boolean;
   sizeBytes?: number;
   dataRows?: number;
 }
@@ -84,6 +86,10 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
         node.sizeBytes = item.sizeBytes;
         if (!summary && node.kind === 'file') node.dataRows = item.job?.result?.total ?? item.preview?.stats.total;
       }
+      const result = item.job?.result;
+      node.empty = !node.attachment && !node.failure && (summary
+        ? item.job?.member_results !== undefined && node.memberPaths.length > 0 && !node.dataRows && !Object.values(node.dispositions).some(Boolean)
+        : node === root && !!result && !result.ok && !result.rows_dup) || undefined;
       if (node.sizeBytes === undefined && node.kind === 'file' && soleMember && !['xls', 'xlsx'].includes(soleMember.encoding)) node.sizeBytes = soleMember.size_bytes;
       return node.fileCount;
     }

@@ -133,17 +133,30 @@ from .cases import ServiceError
 #      no longer withholds it, another row or the table (R and digits inside a
 #      number were read as a row of the table), and a number written so above
 #      the header or in a footnote no longer withholds the table.
+#  30  unit-statement-reading-v3: no
+#      wording in a remark, summary or name of a transaction row sets the unit of an
+#      amount or holds the row or the table; headings, amount, unit and currency cells
+#      and text outside the transactions do.
+#      A currency cell written CN is CNY where its column writes CNY too and
+#      nothing else.
+#      table-structure-reading-v10 (F82): a row that states a total (收入合计,
+#      本页合计 ...) and moves no balance is not counted, a dated one included;
+#      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
+#      the plain 账号, 户名 and 开户行 below it to that party.
+#      Newest first, a total is told from a payment by the balances also where
+#      every flag of its ledger stands against them; one above every posting is held.
+#      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
 #  33  posting-identity-v11: a row whose number cells cannot be compared is one more
 #      print of a registered posting when own account, written second, amount,
 #      direction and balance after it are the same and either side has one such row
-#      (30 to 32 belong to changes under way beside this one).
+#      (31 and 32 belong to changes under way beside this one).
 REREAD_GENERATION = 33
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {33: "75d021bb59b973fc74e24b32b78da38b"}
+READINGS_PINNED = {33: "bde4618f67d772c3b275dae94cf3130d"}
 
 
 def readings_digest():
