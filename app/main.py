@@ -43,7 +43,7 @@ from .services import account_suggestions as account_suggestion_service
 from .services import trace_review
 from .services import decisions
 from .services.knowledge import routes as knowledge_routes
-from .services.cases import ServiceError
+from .services.cases import ServiceError, entity_condition
 from .api.models import FundsProjection
 from .main_account_routes import CaseIdIn, router as main_account_router
 from .money import money_decimal, money_string, money_display
@@ -506,41 +506,28 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         return f"%{v.strip()}%"
 
     if account.strip():
+        entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
-            or exists (select 1 from flow_source_card_aliases c where c.case_id=flows.case_id
-                and c.flow_id=flows.id and c.own_card ilike ?)
-            or exists (select 1 from resolution_entities e,
-                unnest(json_extract_string(e.details_json,'$.cards[*]')) card(value)
-                where e.case_id=flows.case_id and e.entity_id in (flows.payer_account,flows.payee_account,flows.self_account)
-                  and card.value ilike ?)
-            or exists (select 1 from resolution_entities e where e.case_id=flows.case_id
-                and e.entity_id in (flows.payer_account,flows.payee_account,flows.self_account) and e.account_number ilike ?))""")
-        params += [account.strip() if account_exact else like(account)] * (4 if account_exact else 9)
+            or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+            or """ + entities[0] + ")")
+        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] + entities[1]
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if account_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [account.strip() if account_exact else like(account)] * 2
     entity_query = unicodedata.normalize("NFKC", entity).strip().lower()
+    identities = "(select account from effective_account_ids where case_id=? and contains(lower(coalesce(id_no,'')), ?))"
     if entity_query:
         # A free query searches complete row facts, independently of the bounded
         # suggestion pages. Identity is attached only to that case/account key.
-        conds.append("""(
+        entities = entity_condition(("payer_account", "payee_account"), "contains(lower({}),?)", entity_query, case_id)
+        conds.append(f"""(
             contains(lower(coalesce(payer_account,'')), ?) or contains(lower(coalesce(payee_account,'')), ?)
             or contains(lower(coalesce(payer_name,'')), ?) or contains(lower(coalesce(payee_name,'')), ?)
             or contains(lower(coalesce(payer_display_account,'')), ?) or contains(lower(coalesce(payee_display_account,'')), ?)
-            or exists (select 1 from flow_source_card_aliases c where c.case_id=flows.case_id
-                and c.flow_id=flows.id and contains(lower(c.own_card), ?))
-            or exists (select 1 from resolution_entities e,
-                unnest(json_extract_string(e.details_json,'$.cards[*]')) card(value)
-                where e.case_id=flows.case_id and e.entity_id in (flows.payer_account,flows.payee_account)
-                  and contains(lower(card.value), ?))
-            or exists (select 1 from resolution_entities e where e.case_id=flows.case_id
-                and e.entity_id in (flows.payer_account,flows.payee_account)
-                and contains(lower(e.account_number), ?))
-            or exists (select 1 from effective_account_ids identity
-                where identity.case_id=flows.case_id
-                  and (identity.account=flows.payer_account or identity.account=flows.payee_account)
-                  and contains(lower(coalesce(identity.id_no,'')), ?))
+            or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and contains(lower(c.own_card), ?))
+            or {entities[0]}
+            or payer_account in {identities} or payee_account in {identities}
         )""")
-        params += [entity_query] * 10
+        params += [entity_query] * 6 + [case_id, entity_query] + entities[1] + [case_id, entity_query] * 2
     if name.strip():
         conds.append("(payer_name ilike ? or payee_name ilike ?)")
         params += [like(name)] * 2
@@ -549,19 +536,12 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             conds.append("(payer_account = ? or payee_account = ?)")
             params += [counter.strip()] * 2
         else:
-            conds.append("""(payer_name ilike ? or payer_account ilike ? or payee_name ilike ? or payee_account ilike ?
-                or exists (select 1 from resolution_entities e,
-                    unnest(json_extract_string(e.details_json,'$.cards[*]')) card(value)
-                    where e.case_id=flows.case_id and e.entity_id in (flows.payer_account,flows.payee_account)
-                      and contains(lower(card.value), ?))
-                or exists (select 1 from resolution_entities e where e.case_id=flows.case_id
-                    and e.entity_id in (flows.payer_account,flows.payee_account)
-                    and contains(lower(e.account_number), ?))
-                or exists (select 1 from effective_account_ids identity
-                    where identity.case_id=flows.case_id
-                      and (identity.account=flows.payer_account or identity.account=flows.payee_account)
-                      and contains(lower(coalesce(identity.id_no,'')), ?)))""")
-            params += [like(counter)] * 4 + [unicodedata.normalize("NFKC", counter).strip().lower()] * 3
+            wanted = unicodedata.normalize("NFKC", counter).strip().lower()
+            entities = entity_condition(("payer_account", "payee_account"), "contains(lower({}),?)", wanted, case_id)
+            conds.append(f"""(payer_name ilike ? or payer_account ilike ? or payee_name ilike ? or payee_account ilike ?
+                or {entities[0]}
+                or payer_account in {identities} or payee_account in {identities})""")
+            params += [like(counter)] * 4 + entities[1] + [case_id, wanted] * 2
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if counter_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [counter.strip() if counter_exact else like(counter)] * 2
     if kw.strip():
@@ -599,24 +579,20 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         if time_clause:
             conds.append(time_clause)
             params.extend(time_params)
-        where = "where " + " and ".join(conds)
+        where = " and ".join(conds)
         # Keep identity filters bound to this case and committed snapshot.
-        from . import funds_projection
+        from . import funds_projection, source_ledger
         if granularity not in {"events", "observations"}:
             raise HTTPException(422, "无效的明细粒度")
-        source = f"select * from effective_visible_flows as flows {where}"
-        off = (page - 1) * size
-        rows, page_funds = funds_projection.page_with_summary(
-            source, params, size, off, observations=granularity == "observations", unique_source=True)
-        total = (page_funds["observation_count"] if granularity == "observations"
-                 else page_funds["count"]["upper"] + page_funds.get("folded_observation_count", 0))
+        listing = funds_projection.ledger_page(
+            source_ledger.visible_selection(where), params, size, (page - 1) * size,
+            payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=source_ledger.financial_selection(case_id, where))
         # Match db.q's legacy wire conversion after the bounded raw lookup.
+        rows = listing.rows
         for row in rows:
             if "trade_time" in row and row.get("trade_time_original"):
                 row.update(transaction_time.public(row))
         rows = db.clean(rows)
-        from . import source_ledger
-        funds = funds_projection.summary(source_ledger.financial_source(source), params)
         resolution = evidence_resolution.summary(case_id)
         from . import analysis_snapshot, event_resolution
         revision = analysis_snapshot.revision(case_id)
@@ -643,10 +619,9 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
                        observation_ids=row.get("observation_ids", [str(row["id"])]),
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")
         events = event_resolution.summary(case_id)
-        from . import source_ledger
         source_ledger.decorate(case_id, rows)
-        return {**canvas, "total": total, "page": page, "size": size, "rows": rows, "resolution": resolution,
-                "analysis_revision": revision, "case_event_summary": events, "funds": funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
+        return {**canvas, "total": listing.total, "page": page, "size": size, "rows": rows, "resolution": resolution,
+                "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
 
 @app.post("/api/flows/by-ids")
