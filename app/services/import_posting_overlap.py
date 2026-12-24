@@ -2666,9 +2666,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     def numbers_of(pos):
         original = actual.get((collision_records[pos].member, collision_records[pos].number))
-        cells = _unmapped_cells(original, frozenset().union(*roles.get(
+        named = _named_cells(original, frozenset().union(*roles.get(
             (collision_records[pos].member, original[0]), {}).values())) if original else None
-        return _issued_numbers(cells) if cells is not None else None
+        # A cell no heading names may hold a number of its own wherever it holds a digit.
+        return _issued_numbers(named[0]) if named is not None and not any(
+            character.isdigit() for text in _unnamed_texts(named[1]) for character in str(text)) else None
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of)

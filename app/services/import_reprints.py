@@ -648,7 +648,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 rows, by_position, originals, snapshot).items():
             if kinds & {"account", "balance"} or reasons[pos, flow] in ("blank", "text"):
                 del reasons[pos, flow]
-        for pos in positions:
+        for pos in sorted(positions):
             edges[pos] = sorted((flow for flow in found[pos] if (pos, flow) in reasons), key=lambda flow: (_SURE[reasons[pos, flow]], flow))
         booked.update({pos: (flow, priors[flow], _NOTES[reasons[pos, flow]]) for pos, flow in posting_prints.paired(
             dict(sorted(edges.items(), key=lambda item: min((_SURE[reasons[item[0], flow]] for flow in item[1]), default=9)))).items()})
