@@ -197,15 +197,13 @@ def test_unit_candidates_must_agree_with_each_other_and_explicit_header(amount_h
 
 
 @pytest.mark.parametrize("units,amounts", [
-    (("万元", "", ""), ["10000.00", "20000.00", "30000.00"]), (("", "", "分"), ["0.01", "0.02", "0.03"]),
+    (("万元", "", ""), ["10000.00"]), (("", "", "分"), ["0.03"]),
     (("元", "", ""), ["1.00", "2.00", "3.00"]), (("元", "人民币元", ""), ["1.00", "2.00", "3.00"]), (("", "", ""), ["1.00", "2.00", "3.00"])])
-def test_a_blank_unit_takes_the_one_unit_its_column_writes(units, amounts):
-    """The coordinator's reading of the user's ruling of 2026-12-24: a blank cell only says nothing was entered."""
+def test_a_blank_unit_takes_none_from_the_rows_beside_it(units, amounts):
+    """The user's ruling of 2026-12-24: a blank cell only says nothing was entered. Yuan where nothing else is written."""
     plan = parse(["date", "payer_account", "payee_account", "amount", "金额单位"], [
         [f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), unit] for day, unit in enumerate(units, 1)])
     assert [str(row["amount"]) for row in plan["rows"]] == amounts
-    told = [bool(record["details"].get("unit_basis")) for record in plan["records"] if record["disposition"] == "accepted"]
-    assert told == [not unit and any(units) and "元" not in units for unit in units][:len(told)]
 
 
 @pytest.mark.parametrize("units", [("万元", "美元", ""), ("万元", "百万", ""), ("分", "美分", "")])
@@ -213,6 +211,13 @@ def test_a_blank_unit_beside_two_kinds_waits(units):
     plan = parse(["date", "payer_account", "payee_account", "amount", "金额单位"], [
         [f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), unit] for day, unit in enumerate(units, 1)])
     assert_unresolved(plan["records"][2], "unknown_unit")
+
+
+@pytest.mark.parametrize("heading,held", [("金额单位(万元)", True), ("金额单位（分）", True), ("金额单位(元)", False)])
+def test_a_blank_unit_column_whose_heading_names_the_unit_is_not_dropped(heading, held):
+    plan = parse(["date", "payer_account", "payee_account", "amount", heading], [
+        [f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), ""] for day in (1, 2)])
+    assert [str(row["amount"]) for row in plan["rows"]] == ([] if held else ["1.00", "2.00"])
 
 
 def test_a_unit_only_a_total_writes_is_no_unit_of_the_rows():

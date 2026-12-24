@@ -155,6 +155,7 @@ from .cases import ServiceError
 #      and the values together; one query-account column with no other account is the own one. A row of amount 0
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
+#      A blank unit cell is yuan where its column writes nothing or yuan, and waits where it writes another unit.
 REREAD_GENERATION = 36
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
