@@ -37,10 +37,10 @@ balance chain, then the decision channel (2+1), then the yellow dot.
   without a balance column counts the row its flag or its sum's column gives a
   direction, whatever its words say; only where the bank's own type column
   holds nothing but such a type (limit_label) does it also ask 2+1. A row of
-  that type without any direction, or in a table of payer and payee, is no
-  payment, 圈存 excepted, which also loads a card from the account. 预授权完成,
-  解冻转支付, 扣款, 扣划 (冻结扣划), 划转 and 消费 are payments; 未冻结 and
-  无冻结 name no hold.
+  that type without any direction, or in a table of payer and payee, is not
+  counted, with the same question; 圈存 is, as it also loads a card from the
+  account. 预授权完成, 解冻转支付, 扣款, 扣划 (冻结扣划), 划转 and 消费 are
+  payments; 未冻结 and 无冻结 name no hold.
 """
 import functools
 import re
@@ -98,6 +98,7 @@ INSTRUCTION = "instruction_receipt"
 LIMIT_REASON = "额度变动（冻结、解冻、止付等），余额未变，不是收付"
 INSTRUCTION_REASON = "受理回执，只是指令受理，不作为已过账资金；保留为指令观察"
 NOTED_REASON = "原文写有冻结、圈存、预授权等字样，余额未能核对本行是否动账，已照常计入"
+TYPED_REASON = "交易类型整格写明冻结、解冻、预授权或额度调整，表中没有余额和收付标志可核对本行是否动账，未计入"
 UNKNOWN_REASON = "交易状态的写法不能认定成功或失败，已照常计入"
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
 

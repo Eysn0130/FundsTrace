@@ -6912,8 +6912,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if hold_type == "limit" and mode != "B" and not amount_sign.get("balances"):
             # The bank's own type of the row is a hold, and the table has
             # neither a balance nor a direction that says money moved.
-            return None, "non_transaction", table_status.LIMIT_CHANGE, {
-                "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
+            return None, "non_transaction", table_status.LIMIT_CHANGE, _typed_hold(row, candidates, amount_sign)
         if status_reading is not None and cells or status_candidates:
             # A blank cell, a posting status or a code without a codebook
             # counts the row without being a reported success (as before).
@@ -7615,8 +7614,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           status_columns=reading.get("status_columns", ()))
     if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
         # Nothing on the row says that money moved, or which way.
-        return None, "non_transaction", table_status.LIMIT_CHANGE, {
-            "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
+        return None, "non_transaction", table_status.LIMIT_CHANGE, _typed_hold(row, candidates, amount_sign)
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -7797,6 +7795,14 @@ def _reversal_mark_columns(headers, _cache={}):
 
 _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_direction", "negative_amount",
                                    "missing_direction", "balance_direction_conflict", "unknown_status"))
+
+
+def _typed_hold(row, candidates, reading):
+    """Why a row left out for the bank's own type alone is, and the question it leaves for 2+1."""
+    return {"financial_effect": "not_a_flow", "reason": table_status.TYPED_REASON,
+            table_amount_sign.QUESTION: table_amount_sign.question(
+                {"counted", "not_counted"}, _question_cells(row, candidates, reading.get("status_columns", ())),
+                table_status.TYPED_REASON, field="status")}
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,

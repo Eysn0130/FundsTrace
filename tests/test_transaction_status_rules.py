@@ -94,6 +94,11 @@ def test_f49_x20_only_the_captured_part_of_a_pre_authorisation_is_paid(client, m
     assert _totals(_stats(client, case_id)) == {"CNY": "61.00"}
     assert [item["reason_code"] for item in _records(client, case_id, view).values()] == [
         "limit_change", "transaction_valid", "limit_change"]
+    # Neither is dropped in silence: each keeps why it is left out and its question for 2+1.
+    for row in (2, 4):
+        record = _records(client, case_id, view)[row]
+        assert "预授权" in record["details"]["reason"] and _question(record)["field"] == "status"
+        assert {cell["raw"] for cell in _question(record)["cells"]} >= {"预授权冻结" if row == 2 else "预授权解冻", "成功"}
 
 
 def test_f49_x21_a_hold_alone_is_neither_money_nor_pending(client, make_case):

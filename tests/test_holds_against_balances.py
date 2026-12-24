@@ -105,7 +105,7 @@ def test_a_status_that_cannot_be_read_waits_only_where_nothing_moved():
 
 
 def asked(rows, head=HEAD):
-    """The places of the rows that count with a question."""
+    """The places of the rows that leave 2+1 a question."""
     raw = io.StringIO()
     csv.writer(raw).writerows([head, *rows])
     plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True,
@@ -136,10 +136,10 @@ def test_a_load_or_a_release_fee_is_a_payment_by_its_balance_and_only_a_still_ba
     assert read(hours(still)) == ("AxA" if limit else "AAA")
 
 
-def test_a_type_that_is_a_hold_beside_no_direction_is_no_payment():
+def test_a_type_that_is_a_hold_beside_no_direction_is_left_out_with_a_question():
     head = [name for name in HEAD if name != "账户余额"]
     rows = [cells[:5] + cells[6:] for cells in hours([row("", "进", "500", ""), row("", "", "100", "", "冻结"), row("", "", "30", "", "额度调整")])]
-    assert read(rows, head) == "Axx"
+    assert (read(rows, head), asked(rows, head)) == ("Axx", [1, 2])
 
 
 def test_no_payment_of_a_whole_ledger_is_ever_read_as_a_limit_change():
