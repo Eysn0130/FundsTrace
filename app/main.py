@@ -1606,6 +1606,7 @@ def track_bulk(body: BulkTrackIn):
                 # undecided step (F31), the ledger cannot say (ordering.reasons)
                 # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "range" if decision is not None and tracing.range_settled(decision) else
                                         "pending" if decision is not None and decision["status"] == "pending" else
                                         "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
