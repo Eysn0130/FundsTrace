@@ -640,3 +640,19 @@ def test_a_sum_that_failed_is_told_of_at_the_time_limit_and_no_more_once_it_was_
     asked("case_db_summary")
     shown = asked("case_db_answer", text="[[R1]]")
     assert "本案全部往来" in shown and "没有算出来" not in shown
+
+
+def test_a_case_that_could_not_be_read_is_said_so_once(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def short(*_):
+        raise duckdb.OutOfMemoryException("synthetic")
+    case_database.release(two)
+    monkeypatch.setattr(case_database, "_load", short)
+    ask = {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_db_answer", "arguments": {"text": "一共 1.00 元。"}, "question": "林合成付给周测试一共多少钱？"}}
+    shown = send(desktop, ask)["content"][0]["text"] or send(desktop, ask)["content"][0]["text"]
+    assert shown.count("没有算出来") == 1 and "1.00" not in shown

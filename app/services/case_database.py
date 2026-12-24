@@ -656,14 +656,14 @@ def snapshot(case_id, *, store=None):
                       and (one == key or fresh.revision != current)), None)
         if newer is not None:
             newer.used = time.monotonic()
+        else:
+            # An earlier revision goes however it was kept: the case may have been a large one then.
+            stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and _cache[one].revision != fresh.revision]
+            _cache[key] = fresh
+            expired = _expire_locked()
     if newer is not None:
         fresh.close()
         return newer
-    with _cache_lock:
-        # An earlier revision goes however it was kept: the case may have been a large one then.
-        stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and _cache[one].revision != fresh.revision]
-        _cache[key] = fresh
-        expired = _expire_locked()
     for old in [*stale, *expired]:
         if old is not None and old is not fresh:
             old.close()
@@ -808,11 +808,16 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
         snap.stopped = stopped = threading.Event()
+        done = threading.Event()
 
         def stop():
-            stopped.set()
-            snap.connection.interrupt()
-        timer = threading.Timer(timeout, stop)
+            # An interruption between two statements is lost, so it is repeated until the read has ended.
+            wait = timeout
+            while not done.wait(wait):
+                stopped.set()
+                snap.connection.interrupt()
+                wait = 0.1
+        timer = threading.Thread(target=stop, daemon=True, name="case-query-limit")
         timer.start()
         try:
             if "source_records" in sql.lower():
@@ -831,7 +836,8 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             # The engine's own words (a missing column, a failed cast) let the model correct the statement.
             raise QueryError("failed", f"查询未能执行：{str(error)[:400]}") from None
         finally:
-            timer.cancel()
+            done.set()
+            timer.join()  # It must not reach the next read.
             snap.used = time.monotonic()
 
 

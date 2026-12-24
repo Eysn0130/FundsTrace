@@ -149,7 +149,8 @@ class _Task:
             if error.code == "snapshot_closed":
                 self.closed.set()
                 raise HTTPException(409) from None
-            self.facts.unfinished.add(canvas_flows.PAIR)  # Told in the answer.
+            if not self.facts.unread:  # Else the answer says already that nothing could be read.
+                self.facts.unfinished.add(canvas_flows.PAIR)
             return
         self.facts.unfinished.discard(canvas_flows.PAIR)
         if pair:

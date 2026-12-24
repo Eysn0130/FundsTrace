@@ -308,6 +308,22 @@ def test_reading_the_clocks_ends_at_the_time_limit_and_when_the_case_is_closed(c
     assert case_database.query(case_database.snapshot(cases[0]), sql).text == expected
 
 
+def test_a_limit_that_falls_between_two_statements_still_ends_the_read(cases):
+    import time
+    snap = case_database.snapshot(cases[0])
+    slow = "select count(*) from range(100000000) a, range(1000) b where (a.range*b.range)%7=3"
+    began = time.monotonic()
+    with pytest.raises(case_database.QueryError) as late:
+        with case_database.checked_read(snap, "select flow_no from ledger_rows", timeout=0.2):
+            time.sleep(0.35)
+            snap.connection.execute(slow).fetchall()
+    assert late.value.code == "timeout" and time.monotonic() - began < 10
+    # The next read has its own limit and is not reached by the last one's.
+    for _ in range(20):
+        with case_database.checked_read(snap, "select flow_no from ledger_rows", timeout=30):
+            assert snap.connection.execute("select count(*) from ledger_rows").fetchone()[0] == 3
+
+
 def test_a_copy_finished_late_neither_closes_a_newer_one_nor_outlives_its_case(cases, client, database, monkeypatch):
     from app import analysis_snapshot
     monkeypatch.setattr(case_database, "LARGE", 0)
