@@ -995,8 +995,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     # Within one precision both ends of the intervals are in the same order. Index each
     # separately so a single date-only record never forces every search to scan a whole day.
     timelines, intervals = {}, _Movements(lambda: defaultdict(list))
-    intervals.cards = _claimed_cards(case_id, {end for rows in books.values() for row in rows
-                                               for end in (row["payer_account"], row["payee_account"]) if end})
+    intervals.cards, intervals.names = _claimed_cards(case_id, [row for rows in books.values() for row in rows])
     for (key, basis), records in books.items():
         if copies:
             records = [row for row in records if row["id"] not in copies]
@@ -1032,23 +1031,41 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
 
 
 class _Movements(defaultdict):
-    """The movements of each ledger by clock, and ``cards``: {card that keeps a node of its own: the accounts
-    the case's register or records say it belongs to}."""
+    """The movements of each ledger by clock. ``cards``: {number that keeps a node of its own, a card or a short
+    number of two holders: the accounts the case's register or records state for it}; ``names``: {record that
+    writes one of either: its (payer, payee) names}."""
+    cards, names = {}, {}
 
-    def alike(self, left, right):
-        """Whether two ends may be one account: the same, or a card and an account it is stated for."""
-        return left == right or right in self.cards.get(left, ()) or left in self.cards.get(right, ())
+    def books(self, own, other, end):
+        """Whether a ledger's record may book the movement another book records: the ledger's own end the same,
+        and at the other ``end`` a number stated for the other book's account, beside no other holder's name.
+        Where the records name nobody the two may be one payment, and are taken for it."""
+        from .account_identity import _holder_conflict
+        (_, _, movement, one), (_, _, transfer, two) = own, other
+        left, right = movement[end], transfer[end]
+        return (movement[1 - end] == transfer[1 - end] and (right in self.cards.get(left, ()) or left in self.cards.get(right, ()))
+                and not _holder_conflict({self.names.get(record, ("", ""))[end] for record in (one, two)}))
 
 
-def _claimed_cards(case_id, ends):
+def _claimed_cards(case_id, records):
+    """``cards`` and ``names`` of these records (``_Movements``)."""
     from . import db
-    found = defaultdict(set)
+    ends = {end for row in records for end in (row["payer_account"], row["payee_account"]) if end}
+    cards = defaultdict(set)
     for row in db.q_raw("""with claims as (select card,account from card_accounts where case_id=? and card<>account
                 and card in (select unnest(?::varchar[])))
             select card,account from claims union select c.card,e.entity_id from claims c
             join resolution_entities e on e.case_id=? and e.account_number=c.account""", [case_id, sorted(ends), case_id]):
-        found[row["card"]].add(row["account"])
-    return dict(found)
+        cards[row["card"]].add(row["account"])
+    if not cards:
+        return {}, {}
+    either = cards.keys() | set().union(*cards.values())
+    asked = sorted({int(row["id"]) for row in records if not either.isdisjoint((row["payer_account"], row["payee_account"]))})
+    names = {row["id"]: (row["payer"], row["payee"]) for row in db.q_raw("""select id,
+                coalesce(nullif(trim(payer_name),''),case when self_account=payer_account then self_name end,'') payer,
+                coalesce(nullif(trim(payee_name),''),case when self_account=payee_account then self_name end,'') payee
+            from flows where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, asked])}
+    return dict(cards), names
 
 
 def _missing_movements(key, start, end, rows, intervals, reserved):
@@ -1066,7 +1083,7 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
             last = bisect_right(entries, upper, key=lambda entry: entry[0])
             for stamp, movement, flow_id in entries[first:last]:
                 if flow_id not in reserved:
-                    yield stamp, stamp + width, movement
+                    yield stamp, stamp + width, movement, flow_id
 
     # Bring each book's clock to this ledger's wall time, allowing all supported offsets
     # when just one side has an explicit zone. Do not infer an order across mixed clocks.
@@ -1083,36 +1100,40 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
             early, late = offset - _BARE_AHEAD, offset + _BARE_BEHIND
         else:
             early = late = timedelta()
-        for low, high, movement in overlapping(basis, _clamped(start, -late), _clamped(end, -early)):
-            required.append((_clamped(low, early - TOLERANCE), _clamped(high, late + TOLERANCE), movement))
+        for low, high, movement, flow_id in overlapping(basis, _clamped(start, -late), _clamped(end, -early)):
+            required.append((_clamped(low, early - TOLERANCE), _clamped(high, late + TOLERANCE), movement, flow_id))
     if not required:
         return False
     # A counterpart can be just outside the proof window. Each own row may explain only
     # one other-book record. No existing or about-to-be-made fold is used as evidence.
     own = defaultdict(list)
-    lower, upper = min(low for low, _, _ in required), max(high for _, high, _ in required)
-    for low, high, movement in overlapping("own", lower, upper):
-        own[movement].append((low, high))
+    lower, upper = min(item[0] for item in required), max(item[1] for item in required)
+    for record in overlapping("own", lower, upper):
+        own[record[2]].append(record)
     # In order of earliest deadline, consume the compatible own interval that ends first.
     # Swapping it with a later-ending match leaves the latter available to every later deadline.
     for slots in own.values():
-        slots.sort(key=lambda span: span[1], reverse=True)
-    def booked(slots, low, high):
+        slots.sort(key=lambda record: record[1], reverse=True)
+
+    def booked(slots, other, fits=lambda record: True):
         for index in reversed(range(len(slots))):
-            left, right = slots[index]
-            if left <= high and low <= right:
+            if slots[index][0] <= other[1] and other[0] <= slots[index][1] and fits(slots[index]):
                 slots.pop(index)
                 return True
         return False
 
     required.sort(key=lambda item: item[1])
     # The rows that write the same ends first: what a card may stand for takes only what they leave.
-    open_ = [item for item in required if not booked(own[item[2]], *item[:2])]
-    if not open_ or not intervals.cards:
-        return bool(open_)
-    return any(not any(movement[2] == transfer[2] and movement != transfer
-                       and all(map(intervals.alike, movement[:2], transfer[:2])) and booked(slots, low, high)
-                       for movement, slots in list(own.items())) for low, high, transfer in open_)
+    required = [other for other in required if not booked(own[other[2]], other)]
+    if not required or not intervals.cards:
+        return bool(required)
+    left = defaultdict(list)
+    for movement, slots in own.items():
+        left[movement[2]] += slots
+    for slots in left.values():
+        slots.sort(key=lambda record: record[1], reverse=True)
+    return not all(booked(left[other[2][2]], other, lambda record: intervals.books(record, other, int(other[2][0] == key[0])))
+                   for other in required)
 
 
 def _paying(row):
