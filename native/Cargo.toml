@@ -22,6 +22,7 @@ pyo3-build-config = "=0.30.1"
 [profile.release]
 lto = "fat"
 codegen-units = 1
-strip = true
+# strip leaves a module that macOS 27.3 refuses to load (ld-27200, mis-aligned LINKEDIT string pool).
+strip = false
 # A panic must reach Python as an exception, never end the process.
 panic = "unwind"

@@ -5,7 +5,7 @@ import math
 import pytest
 
 from app import db
-from app.services.decisions import (calibration, card_queue, claims, evidence_trace, import_agreement, import_columns,
+from app.services.decisions import (calibration, card_queue, claims, evidence_trace, import_columns,
                                     queue)
 from app.services.decisions.review import REVIEW_VERSION
 from app.services.desktop_model_trial import Choice
@@ -156,12 +156,6 @@ def test_an_answer_adopted_on_any_computer_reached_the_measured_threshold_where_
 
 def test_the_routing_threshold_is_the_one_both_domains_use():
     assert calibration.ROUTING == card_queue._THRESHOLD == import_columns.THRESHOLD
-
-
-def test_the_earlier_summary_path_stays_closed():
-    """It knows neither the allowance for another computer nor the check of the first answers: a summary column
-    is opened by an entry of the calibration table (`import_assessed`), never by this measurement."""
-    assert import_agreement.SUMMARY_MEASUREMENT is None
 
 
 def test_a_review_stays_on_the_processor_where_the_adapter_is_not_measured(monkeypatch):

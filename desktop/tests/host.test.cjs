@@ -1069,6 +1069,28 @@ test('Windows F10 and a standalone Alt release open the caption menu without con
     assert.equal(input(source, 'keyDown', 'F10', { alt: true }), 0);
     assert.equal(input(source, 'keyUp', 'a'), 0);
     assert.equal(harness.state.menuPopups.length, count, 'Alt combinations and unrelated key releases do not open a menu');
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true }), 0);
+    source.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left', modifiers: ['alt'] });
+    source.emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left', modifiers: ['alt'] });
+    assert.equal(input(source, 'keyUp', 'Alt'), 0);
+    assert.equal(harness.state.menuPopups.length, count, 'Alt held for a mouse press is a pointer modifier and opens no menu on release');
+    // Windows repeats the key-down of a held Alt for as long as a drag lasts.
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true }), 0);
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true, isAutoRepeat: true }), 0);
+    source.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left', modifiers: ['alt'] });
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true, isAutoRepeat: true }), 0);
+    source.emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left', modifiers: ['alt'] });
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true, isAutoRepeat: true }), 0);
+    assert.equal(input(source, 'keyUp', 'Alt'), 0);
+    assert.equal(harness.state.menuPopups.length, count, 'a repeated Alt key-down during a drag does not arm the menu again');
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true }), 0);
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true, isAutoRepeat: true }), 0);
+    assert.equal(input(source, 'keyUp', 'Alt'), 1, 'a long standalone Alt still opens the menu once');
+    assert.equal(harness.state.menuPopups.length, ++count);
+    assert.equal(input(source, 'keyDown', 'Alt', { alt: true }), 0);
+    source.emit('before-mouse-event', {}, { type: 'mouseMove', modifiers: ['alt'] });
+    assert.equal(input(source, 'keyUp', 'Alt'), 1, 'moving the pointer alone does not cancel the standalone Alt menu');
+    assert.equal(harness.state.menuPopups.length, ++count);
   }
   assert.equal(win.webContents.focusCount, 0);
   assert.ok(business.focusCount > 0);
