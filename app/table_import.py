@@ -6655,7 +6655,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     reversal_role = reading.get("role") if reading is not None else None
     if reversal_role:
         # F69: the one reversal recognition, written where the direction is.
-        notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
+        if reversal_role.get("role"):
+            notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
         if reversal_role.get("note"):
             notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
     if sign is not None and sign["status"] == table_amount_sign.PAIRED:
@@ -12011,6 +12012,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
                                            "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
+                                           "cells": table_amount_sign.cells_digest(row),
                                            # Only the ordinary balance vocabulary feeds the chain.
                                            "chain_balance": _chain_columns(candidates, headers)})
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
