@@ -936,8 +936,10 @@ def visible_selection(case_id, where, params):
 
 def any_zoned(case_id, where, params):
     """Whether a record that meets the filter states its time with an offset."""
-    chosen, chosen_params, _ = visible_selection(case_id, where, params)
-    return bool(db.q_raw(f"select 1 from ({chosen}) where trade_time_utc is not null limit 1", chosen_params))
+    if not db.q_raw("select 1 from flows where case_id=? and trade_time_utc is not null limit 1", [case_id]):
+        return False
+    chosen, chosen_params, _ = visible_selection(case_id, f"{where} and trade_time_utc is not null", params)
+    return bool(db.q_raw(f"{chosen} limit 1", chosen_params))
 
 
 # Also excludes positive, unoriented source observations from the legacy

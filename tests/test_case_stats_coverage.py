@@ -449,6 +449,9 @@ def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
     noted = [node["operator_cardinality"] for node in nodes if node.get("operator_type") == "TABLE_SCAN"
              and "details_json" in str(node["extra_info"].get("Projections", "")) and "'unresolved'" in str(node["extra_info"].get("Filters", ""))]
     assert noted == [1], "the wide source notes are read to classify the conflict marker, and no other record's"
+    assert not [node for node in nodes if node.get("operator_type") == "TABLE_SCAN" and node["operator_cardinality"] > 1
+                and "details_json" in str(node["extra_info"].get("Projections", ""))
+                and "case_id" in str(node["extra_info"].get("Filters", ""))], "the notes are not read with the records of the case"
     wide_windows = [node["extra_info"] for node in windows
                     if any(marker in json.dumps(node.get("extra_info", {})).lower()
                            for marker in ("details_json", "json_extract", "json_value"))]
@@ -642,3 +645,18 @@ def test_public_stats_keeps_money_and_resolution_in_one_locked_read(
         coverage_ready.set()
         writer.join(timeout=5)
         assert not writer.is_alive(), "synthetic writer must be joined before database fixture cleanup"
+
+
+def test_unreadable_notes_do_not_keep_a_case_from_its_coverage(client, database, make_case):
+    cid = make_case("Synthetic unreadable notes")
+    for number, kind in enumerate(("unknown", "archive_record", "table_record")):
+        source = f"synthetic-{number}"
+        database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind)
+            values (?,?,'synthetic.csv','',1,'B','{}','','funds-trace-table-v19',?)""", [source, cid, kind])
+        database.x("""insert into import_members(case_id,source_id,member_path,role,sha256,size_bytes,encoding,row_count)
+            values (?,?,?,'table','',1,'utf-8',1)""", [cid, source, source])
+        database.x("""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
+            values (?,?,1,?,1,?,'unresolved','conflicting_field',?)""", [cid, source, source, source, ("", "{", "SYN")[number]])
+    response = client.get(f"/api/v1/cases/{cid}/stats")
+    assert response.status_code == 200, response.text
+    assert "'unresolved_records': 2" in str(response.json())

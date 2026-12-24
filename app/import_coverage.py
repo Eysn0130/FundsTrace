@@ -390,9 +390,10 @@ def import_coverage(case_id, *, known_excluded=None):
               select distinct p.place,c.source_row from conflicts c join places p on p.member_path=c.member_path and p.sha256=c.sha256
             ), unresolved as (
               -- The details of a large case are gigabytes: only these records' are asked for.
-              select r.source_id,r.record_no,json_extract_string(r.details_json,'$.counterparty_basis') counterparty_basis,
-                json_extract_string(r.details_json,'$.validation_basis') validation_basis
-              from import_records r where r.case_id=? and r.disposition='unresolved'
+              select r.source_id,r.record_no,json_extract_string(try_cast(r.details_json as json),'$.counterparty_basis') counterparty_basis,
+                json_extract_string(try_cast(r.details_json as json),'$.validation_basis') validation_basis
+              from import_records r semi join sources s on s.source_id=r.source_id
+              where r.case_id=? and r.disposition='unresolved'
             ), source_classifications as (
               select p.place,r.source_row,r.record_no,r.source_id,r.disposition,s.standing,
                 case when s.parser_version in ('funds-trace-bank-feedback-v1',
