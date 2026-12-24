@@ -422,3 +422,48 @@ def _flows_changed(content, change):
         for name, value in members.items():
             target.writestr(name, value)
     return resealed(stream.getvalue())
+
+
+@pytest.mark.parametrize("own", ["6217000022220002", "现金"])
+def test_an_own_side_the_case_keeps_after_its_import_was_withdrawn_restores(client, database, make_case, own):
+    """A longer copy of the first table still names its own side, so the withdrawal leaves it; also what
+    v0.1.17 left, whose package names none and is exported again by this program."""
+    head, facts = "交易时间,本方账号,付款账号,付款户名,收款账号,收款户名,交易金额,余额,币种\n", "6222000011110001,合成甲,6222000099990003,合成乙"
+    line, case = f"2026-01-01 10:00:00,{own},{facts},10.00,990.00,CNY\n", make_case("SYN own side kept")
+    first = _imported(client, case, "file", (head + line).encode("utf-8-sig"))
+    _imported(client, case, "file", ("交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种\n"
+              f"2026-01-01 10:00:00,{facts},出,10.00,990.00,CNY\n").encode("utf-8-sig"))
+    copied = _imported(client, case, "file", (head + line + f"2026-01-01 11:00:00,{own},{facts},5.00,985.00,CNY\n").encode("utf-8-sig"))
+    assert copied["rows_dup"] == 1
+    assert client.delete(f"/api/batches/{first['batch_id']}", params={"case_id": case}).status_code == 200
+    [kept] = database.q_raw("select self_account own from flows where case_id=? and amount=10", [case])
+    assert kept["own"] == own
+    content = _package(client, case)
+    with zipfile.ZipFile(io.BytesIO(content)) as source:
+        assert len(json.loads(source.read("meta.json"))["own_sides_kept"]) == 1
+    # Stripped of both, it is as an older version wrote it.
+    old = _changed(content, meta=lambda meta: (meta.pop("content_sha256"), meta.pop("own_sides_kept")))
+    for package in (content, old):
+        restored = _restore(client, package)
+        assert restored.status_code == 200, restored.text
+        again = _restore(client, _package(client, restored.json()["case_id"]))
+        assert again.status_code == 200, again.text
+        assert _facts(client, again.json()["case_id"]) == _facts(client, case)
+    assert _restore(client, _changed(content, meta=lambda meta: meta.update(own_sides_kept=[]))).status_code == 400
+    assert _restore(client, _forged(content, "payee_account='SYN-ELSE'", sealed=True)).status_code == 400
+
+
+@pytest.mark.parametrize("how", ["alone", "zip", "directory"])
+def test_a_row_that_conflicts_with_an_earlier_table_restores_waiting(client, database, make_case, how):
+    from test_overlap_reread_followups import four_row_versions, send
+    case, (first, differs, _) = make_case("SYN conflict " + how), four_row_versions()
+    send(client, case, how, [("b.csv", first)])
+    send(client, case, how, [("d.csv", differs)])
+    waiting = "select count(*) n from import_records where case_id=? and disposition='unresolved'"
+    assert database.q_raw(waiting, [case]) == [{"n": 1}]
+    restored = _restore(client, _package(client, case))
+    assert restored.status_code == 200, restored.text
+    # Page keys of accounts whose bank is not told are made of the new flow numbers: the stored rows are compared.
+    stored = "select * exclude (id, case_id, batch_id) from flows where case_id=? order by id"
+    copy = restored.json()["case_id"]
+    assert database.q_raw(stored, [copy]) == database.q_raw(stored, [case]) and database.q_raw(waiting, [copy]) == [{"n": 1}]

@@ -126,6 +126,8 @@ MAX_PACKAGE_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PACKAGE_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_META_BYTES = 1024 * 1024
 CONTENT_DIGEST = "content_sha256"
+# In meta.json: flows whose own side the case keeps though no record left in it wrote it (``_own_sides_kept``).
+OWN_SIDES_KEPT = "own_sides_kept"
 _PARTIES = tuple(f"{side}_{field}" for side in ("payer", "payee") for field in ("name", "account", "bank"))
 MAX_PACKAGE_MEMBERS = 10_000
 MAX_PACKAGE_ROWS = 10_000_000
@@ -286,6 +288,8 @@ def export_package(case_id):
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
                 metadata['materials']=material_metadata
+            if has_table_records and (kept := _own_sides_kept(con, case_id)):
+                metadata[OWN_SIDES_KEPT] = kept
             digests = {}
             # The digest has one length whatever the members hold: the budget counts it before it is known.
             encoded_meta = _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)})
@@ -392,6 +396,20 @@ def export_package(case_id):
         # The central directory and end record also count toward the input limit.
         _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
         return buf.getvalue(), case_name
+
+
+def _own_sides_kept(con, case_id):
+    """The flows whose own side no record left in the case explains to a restore: the import that wrote it was
+    withdrawn and those that only link the flow name another own account, not the other end of the payment."""
+    return [flow for flow, in con.execute("""with linked as (
+                select flow_id from flow_sources where case_id=? group by flow_id having bool_and(disposition='duplicate'))
+            select distinct f.id from linked l join flows f on f.case_id=? and f.id=l.flow_id
+                join flow_sources s on s.case_id=? and s.flow_id=f.id
+                join import_records r on r.case_id=? and r.source_id=s.source_id and r.record_no=s.source_row,
+                lateral (select json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.self_account') as own) e
+            where coalesce(f.self_account,'')<>'' and e.own<>f.self_account
+                and not ((f.payer_account=e.own and f.payee_account=f.self_account) or (f.payee_account=e.own and f.payer_account=f.self_account))
+            order by f.id""", [case_id] * 4).fetchall()]
 
 
 def _encoded_meta(metadata):
@@ -1192,7 +1210,14 @@ def _turned(flow, parties):
     return kept[0] != kept[1] and kept == (parties[1] or "", parties[0] or "")
 
 
-def _table_journals(check, paths, unlike, sealed):
+def _kept_sides(meta):
+    kept = meta.get(OWN_SIDES_KEPT, [])
+    if not isinstance(kept, list) or any(type(flow) is not int for flow in kept):
+        _invalid("保留本方的流水清单无效")
+    return frozenset(kept)
+
+
+def _table_journals(check, paths, unlike, kept_sides):
     """Validate automatic-table journals independently of bank-feedback rules.
 
     A record's flow is the one its flow_sha256 names. Its parties are not derived from the declared cells
@@ -1913,8 +1938,8 @@ def _table_journals(check, paths, unlike, sealed):
                 if disposition == "duplicate" and any((stated[field] or "") != (kept[field] or "") for field in ("self_account", "self_name")):
                     # The flow keeps the own side its first import wrote, which this record does not know: none, its
                     # holder otherwise, a card, 现金, or (up to v0.1.17) the other end of the payment. With no record left
-                    # that wrote it, a package of this program can only hold none or an end: it asks the rest on withdrawal.
-                    if (sealed and kept["self_account"] and kept["self_account"] != stated["self_account"] and flow_id in unwritten
+                    # that wrote it, a package of this program lists the flow where it is none of the first or last.
+                    if (kept_sides is not None and kept["self_account"] and kept["self_account"] != stated["self_account"] and flow_id in unwritten and flow_id not in kept_sides
                             and {kept["self_account"], stated["self_account"]} != {kept["payer_account"], kept["payee_account"]}):
                         _invalid("来源记账与保留原始分录不一致")
                     unlike.add((source_id, path, source_row))
@@ -2017,7 +2042,7 @@ def _table_journals(check, paths, unlike, sealed):
                     _invalid("事件参考声明与来源处置不一致")
             if event_resolution.LEDGER_FIELD in details:
                 ledger_evidence = event_resolution.validate_ledger(details[event_resolution.LEDGER_FIELD])
-                if role != "table" or disposition not in {"imported", "duplicate", "cancelled", "removed"}:
+                if role != "table" or disposition not in {"imported", "duplicate", "unresolved", "cancelled", "removed"}:
                     _invalid("账本声明与来源处置不一致")
                 if (ledger_evidence["posting_scope"] and
                         int(ledger_evidence["posting_scope"]) != header_regions.get((source_id, path))):
@@ -2860,7 +2885,7 @@ def _validate_package(content, directory, unlike=None):
                         _invalid("记录日志引用了不存在或不支持的来源")
                 unlike = set() if unlike is None else unlike
                 _feedback_journals(check, paths, unlike)
-                _table_journals(check, paths, unlike, CONTENT_DIGEST in exported)
+                _table_journals(check, paths, unlike, _kept_sides(exported) if CONTENT_DIGEST in exported else None)
                 _pdf_journals(check, paths)
                 _pdf_text_journals(check, paths)
             from .services import materials
