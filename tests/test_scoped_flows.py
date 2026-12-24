@@ -199,6 +199,9 @@ def test_the_macros_name_every_stored_table_by_its_schema():
     """A name left bare would be read from whoever calls the macro (``qualified`` knows ``from`` and ``join`` alone)."""
     macros = {row["n"]: row["sql"] for row in db.q_raw("""select function_name n,macro_definition sql from duckdb_functions()
         where function_type='table_macro' and (function_name similar to '(case_|effective_|account_flow|visible_flow).*')""")}
-    assert len(macros) == 7
+    assert len(macros) == 9
+    # Nor do they read a view that a canvas's snapshot stands its own case's rows in for (case_book).
+    laid_out = r"\b(source_effective_flows|effective_flows|effective_visible_flows|effective_main_accounts)\b"
     for name, sql in macros.items():
+        assert not re.search(laid_out, sql), name
         assert not {found for found in re.findall(r"(?<![\w.\"])\"?(\w+)\"?(?![\w(.\"])", sql) if found in _stored()}, name
