@@ -4108,8 +4108,8 @@ def _cut_tail(rows, start, last, candidates, *, ended):
     joined = [_balance_joins(earlier, later, money, balances) for earlier, later in zip(above, [*above[1:], row])]
     # A balance that goes on from the row above stands where it was written, and so does all to its left.
     shown = bool(joined and joined[-1]) and max(columns(_ENTRY_FIELDS) - columns(("currency", "status"))) < min(balances)
-    if shown and any(_same_number(row[amount], row[balance]) for amount in money for balance in balances):
-        # Another balance written to the right may have moved here, and the balance into the amount.
+    if shown and any(_same_number(row[column], row[balance]) for balance in balances for column in range(balance)):
+        # Another balance written to the right may have moved here, and the balance to the left.
         if any(other[column] in {"decimal", "digits"} and (column >= len(row) or row_kinds[column] not in {"decimal", "digits"})
                for other in (list(map(_cell_kind, cells)) for cells in entries)
                for column in range(max(balances) + 1, width) if column not in placed):
