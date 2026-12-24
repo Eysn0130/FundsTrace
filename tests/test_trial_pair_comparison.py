@@ -1481,10 +1481,10 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
         content = payload(rows, sorted(table_import.BANK_FEEDBACK_32_COLUMNS))
         view = preview(client, case, content, "synthetic.csv")
         done = complete(client, case, view)["result"]
-        # F69: a row its type or its note calls a reversal pairs with the one
-        # earlier 20.00 出 it undoes, named (冲正原交易流水号：SYN-B0) or not
-        # (2026-12-24); neither counts.
-        named = rows is b and reversal
+        # F69: a reversal and the earlier 20.00 出 it names (冲正原交易流水号：SYN-B0)
+        # do not count. Where that payment went to another party the reversal's
+        # original is not in the table: both rows count (2026-12-24).
+        named = rows is b and competition == "reversal_with_original"
         assert done["ok"] == len(rows) - (rows is b and contains_failed) - 2 * named
         job = base + f"/imports/{view['import_id']}"
         journal = client.get(job + "/records", params={"member_path": "table.csv"}).raise_for_status().json()
@@ -1495,7 +1495,7 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
 
     _, first = register(a)
     source_b, second = register(b)
-    named = reversal
+    named = competition == "reversal_with_original"
     if named:
         records = client.get(base + f"/imports/{source_b['source_id']}/records",
                              params={"member_path": "table.csv"}).raise_for_status().json()["items"]

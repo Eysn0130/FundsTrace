@@ -38,11 +38,11 @@ def test_beside_any_other_code_the_domestic_one_stays_open(other):
     booked = _read([*[_row(i, currency="01") for i in range(4)], _row(4, currency=other)])
     if other in ("人民币", "CNY"):
         # Two ways to write the yuan in one column may not mean the same.
-        assert [row["currency"] for row in booked] == ["CNY"] and str(booked[0]["trade_time"]).startswith("2026-01-05")
+        assert [row["currency"] for row in booked] == ["01"] * 4 + ["CNY"]
         return
     # The code is read cell by cell; what the other one means is its own row's question.
     assert [row["currency"] for row in booked if not str(row["trade_time"]).startswith("2026-01-05")] == ["CNY"] * 4
-    assert all(row["currency"] == "USD" for row in booked if str(row["trade_time"]).startswith("2026-01-05"))
+    assert all(row["currency"] == ("USD" if other in ("USD", "美元") else other) for row in booked if str(row["trade_time"]).startswith("2026-01-05"))
 
 
 def test_a_foreign_note_keeps_the_domestic_code_open():
@@ -53,7 +53,7 @@ def test_a_foreign_note_keeps_the_domestic_code_open():
 
 
 def test_the_earlier_reading_leaves_the_domestic_code_open():
-    assert not _read([_row(i, currency="01") for i in range(4)], _unit_statement=3)
+    assert {row["currency"] for row in _read([_row(i, currency="01") for i in range(4)], _unit_statement=3)} == {"01"}
 
 
 OWN = "6222000000000001"

@@ -196,6 +196,8 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
+#      A currency cell nobody can read (02, XYZ) keeps no row out: it counts, its currency open and asked about once.
+#      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
 #  43  unit-statement-reading-v4: the currency the lines above and below the
 #      transactions state is read however its label is spaced (币　种：美元) or
 #      written beside the own number (账号：6222… USD). A blank currency cell is
@@ -209,8 +211,8 @@ from .cases import ServiceError
 #      a time written to the minute and to the second counts by the latter.
 #      F87: 原币金额 is the amount where no other
 #      heading speaks of money; 2020-01-02-03.04.05.123456 is read; the currency
-#      code 001 is CNY cell by cell, proved by an equal yuan amount and asked about
-#      where it cannot be; a status I or A nowhere explained counts as blank;
+#      code 001 is CNY cell by cell, proved by an equal yuan amount, and an open
+#      currency where one denies it; a status I or A nowhere explained counts as blank;
 #      a flag I or O is in or out, or what the balances prove; a day that reads counts
 #      where its clock does not (20240105., 5).
 #      A counterparty number named twice in one heading, or as the payee or payer
@@ -221,7 +223,7 @@ REREAD_GENERATION = 43
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {43: "b1297c1a9700cb153a40225639ee7313"}
+READINGS_PINNED = {43: "5f1321af17d5d5ba45526d9689cc8d97"}
 
 
 def readings_digest():

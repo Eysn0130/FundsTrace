@@ -32,7 +32,17 @@ def _read(*rows, version=None):
 
 
 def _money(plan):
-    return [(row["currency"], format(row["amount"], ".2f"), "out" if row["payer_account"] == OWN else "in") for row in plan["rows"]]
+    """What counts in a known currency; the rows whose currency stays open are _open's."""
+    return [(row["currency"], format(row["amount"], ".2f"), "out" if row["payer_account"] == OWN else "in") for row in plan["rows"]
+            if row["currency"] in table_import._ISO_CURRENCIES]
+
+
+def _open(plan):
+    """The rows that count with the code as written for their currency."""
+    rows = [record["source_row"] for record in plan["records"]
+            if (record["details"].get("currency_basis") or "").startswith(table_import.OPEN_CURRENCY_BASIS)]
+    assert len(rows) == len(plan["rows"]) - len(_money(plan)) and (not rows or _asked(plan))
+    return rows
 
 
 def _held(plan):
@@ -130,9 +140,11 @@ def test_an_equal_yuan_amount_proves_the_domestic_code():
 
 def test_a_different_yuan_amount_denies_the_code_and_asks():
     plan = _codes(("001", "10.00", "71.00"), ("001", "20.00", "20.00"))
-    assert _money(plan) == [("CNY", "20.00", "out")] and _held(plan) == [(2, "invalid_currency")]
-    [question] = [record["details"]["currency_question"] for record in plan["records"] if record["disposition"] == "unresolved"]
-    assert json.loads(question)["line"] == 2
+    # The row counts, not as yuan, and is asked about.
+    assert _money(plan) == [("CNY", "20.00", "out")] and _open(plan) == _asked(plan) == [2] and not _held(plan)
+    assert [(row["currency"], str(row["amount"])) for row in plan["rows"]][0] == ("001", "10.00")
+    [question] = [json.loads(record["details"]["amount_sign_question"]) for record in plan["records"] if record["source_row"] == 2]
+    assert question["field"] == "currency"
 
 
 @pytest.mark.parametrize("heading", ["折算金额(美元)", "美元等值金额", "非人民币金额"])
@@ -155,15 +167,14 @@ def test_the_original_amount_is_read_beside_what_is_no_money(beside):
 @pytest.mark.parametrize("other", ["156", "CNY", "人民币"])
 def test_the_code_beside_another_spelling_of_the_yuan_is_asked_about(other):
     plan = _codes(("001", "10.00", ""), (other, "20.00", ""), beside="备注")
-    assert _money(plan) == [("CNY", "20.00", "out")] and _held(plan) == [(2, "invalid_currency")]
-    assert all("currency_question" in record["details"] for record in plan["records"] if record["disposition"] == "unresolved")
+    assert _money(plan) == [("CNY", "20.00", "out")] and _open(plan) == [2]
 
 
 @pytest.mark.parametrize("code", ["01", "001"])
 def test_the_code_alone_or_beside_a_foreign_currency_is_the_yuan(code):
     assert _money(_codes((code, "10.00", ""), beside="备注")) == [("CNY", "10.00", "out")]
     plan = _codes((code, "10.00", ""), ("美元", "20.00", ""), ("014", "30.00", ""), beside="备注")
-    assert _money(plan) == [("CNY", "10.00", "out"), ("USD", "20.00", "out")] and _held(plan) == [(4, "invalid_currency")]
+    assert _money(plan) == [("CNY", "10.00", "out"), ("USD", "20.00", "out")] and _open(plan) == [4]
 
 
 def test_a_foreign_heading_still_keeps_the_code_from_the_yuan():
@@ -211,9 +222,10 @@ def test_a_currency_named_beside_the_code_is_what_it_means(names, booked):
             for day, (code, name) in enumerate(zip(names[::2], names[1::2]), 3)]
     plan = _read([*HEAD, "人民币金额", "币种名称"], *rows)
     if booked is None:
-        assert {row["trade_time"].day for row in plan["rows"]} <= {4}
-        plan = _read([*HEAD, "币种名称"], *[[*row[:6], row[7]] for row in rows])
-        assert {row["trade_time"].day for row in plan["rows"]} <= {4}
+        def yuan(plan):
+            return {row["trade_time"].day for row in plan["rows"] if row["currency"] == "CNY"}
+        assert yuan(plan) <= {4}
+        assert yuan(_read([*HEAD, "币种名称"], *[[*row[:6], row[7]] for row in rows])) <= {4}
     else:
         assert _money(plan) == booked
 
@@ -262,7 +274,7 @@ def test_a_remark_says_nothing_of_the_code():
 @pytest.mark.parametrize("heading", ["外币折人民币余额", "外币余额(折人民币)"])
 def test_two_yuan_balances_do_not_vouch_for_each_other(heading):
     plan = _read([*HEAD, "余额", heading, "人民币余额"], ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "90.00", "648.00", "648.00"])
-    assert _money(plan) == [] and _held(plan) == [(2, "invalid_currency")]
+    assert _money(plan) == [] and _open(plan) == [2]
 
 
 @pytest.mark.parametrize("heading", ["账面余额", "当前余额", "折算余额(美元)"])
@@ -419,7 +431,8 @@ def test_every_yuan_amount_heading_proves_or_denies_the_code(heading):
         ("CNY", "10.00", "out"), ("CNY", "20.00", "out")]
     plan = _codes(("001", "100.00", "710.00"), ("001", "20.00", "20.00"), beside=heading)
     assert _money(plan) == [("CNY", "20.00", "out")]
-    assert all("currency_question" in record["details"] for record in plan["records"] if record["disposition"] == "unresolved")
+    # 人民币金额 is a heading of the amount itself: two amounts that differ leave the row out, and asked about.
+    assert _held(plan) == [(2, "invalid_currency")] and "currency_question" in plan["records"][1]["details"] if heading == "人民币金额" else _open(plan) == [2]
 
 
 def test_a_pair_of_letters_is_booked(client, make_case):
