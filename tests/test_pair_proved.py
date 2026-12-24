@@ -3,9 +3,11 @@
 A pays 43 to B on 15 March. Each ledger runs from 20 February to 10 April and moves the balance row by row; a move
 marked LOST took place and is missing from the file, so the balances after it show it.
 """
+import itertools
+
 import pytest
 
-from app.services.decisions import pair_assessed
+from app.services.decisions import pair_assessed, pair_books
 from test_cross_source_support import register
 from test_mirror_second_review import A, B, HEAD, book
 
@@ -151,6 +153,46 @@ def test_whether_a_row_names_somebody_else_does_not_depend_on_the_rows_asked_bef
         item = {"self_account": own, "payee_account": BANK, "raw_payee_account": BANK, "payee_name": "合成钱包科技有限公司"}
         return item, "payee", A, {NAMES[A]}
 
-    through = {(B, BANK)}
+    through, read = {(B, BANK)}, pair_books.Books(pair_books.Case(cid), ())
     for order in ((A, B), (B, A)):
-        assert dict(zip(order, pair_assessed._naming_others(cid, [asked(own) for own in order], through))) == {A: True, B: False}
+        assert dict(zip(order, pair_assessed._naming_others(read, [asked(own) for own in order], through))) == {A: True, B: False}
+
+
+@pytest.mark.parametrize("share", [pair_assessed.SHARE_ROWS, 1], ids=["one-share", "a-share-each"])
+def test_many_pairs_are_answered_as_each_alone(client, make_case, monkeypatch, share):
+    """Three ledgers paying each other: whole, short of a row, sent back, twice in one window, never the same."""
+    cid, ids = make_case("Synthetic many pairs"), {}
+    at = lambda day, clock: f"2041-0{day // 100}-{day % 100:02} {clock}"
+    books = {A: [(at(310, "10:00:00"), B, -43), (at(312, "10:00:00"), C, -57), (at(314, "10:00:00"), B, -61),
+                 (at(314, "10:01:00"), B, -61), (at(316, "10:00:00"), C, 71)],
+             B: [(at(310, "10:00:04"), A, 43), (at(314, "10:00:03"), A, 61), (at(314, "10:01:03"), A, 61),
+                 (at(318, "10:00:00"), C, -83), (at(318, "12:00:00"), C, 83, LOST)],
+             C: [(at(312, "10:00:02"), A, 57), (at(316, "09:59:58"), A, -71), (at(318, "10:00:05"), B, 83),
+                 (at(318, "12:00:04"), B, -83)]}
+    for own, moves in books.items():
+        rows = _ledger(own, moves)
+        receipt = register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+        for n, item in enumerate(rows):
+            ids[own, item[3], item[5], item[6], item[0]] = int(receipt["rows"][n + 2]["flow_id"])
+    paid = [(key, flow) for key, flow in ids.items() if key[2] == "借" and key[1] != OTHER]
+    pairs = [(flow, other) for (own, peer, _, amount, _), flow in paid for (writer, named, way, moved, _), other in ids.items()
+             if way == "贷" and (writer, named, moved) == (peer, own, amount)]
+    alone = {pair: pair_assessed.prove(cid, *pair) for pair in pairs}
+    assert len(pairs) >= 7 and {held.path or held.reason for held in alone.values()} > {pair_assessed.BOTH_PATH}
+    monkeypatch.setattr(pair_assessed, "SHARE_ROWS", share)
+    # A row that is no payment, and one no longer there, are refused beside the others.
+    odd = [(pairs[0][1], pairs[0][0]), (pairs[0][0], 10 ** 9)]
+    together = dict(pair_assessed.prove_all(cid, [*pairs, *odd, pairs[0]]))
+    assert {pair: together.pop(pair).reason for pair in odd} == dict.fromkeys(odd, "pair_shape_unsupported")
+    assert together == alone
+
+
+def test_a_case_changed_while_its_pairs_were_read_answers_none_of_them(client, make_case, monkeypatch):
+    cid = make_case("Synthetic changed under way")
+    flows = [int(register(client, cid, book(f"{own}.csv", _ledger(own, [move]), head=HEAD))["rows"][3]["flow_id"])
+             for own, move in ((A, P), (B, R))]
+    assert pair_assessed.prove(cid, *flows).path == pair_assessed.BOTH_PATH
+    revisions = itertools.count()
+    monkeypatch.setattr(pair_assessed.mirror_pairs, "_model_revision", lambda case_id: str(next(revisions)))
+    [(_, held)] = pair_assessed.prove_all(cid, [tuple(flows)])
+    assert held.reason == "pair_unread_unchecked" and not held.path
