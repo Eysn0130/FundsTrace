@@ -6,10 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import zipfile
 
-import duckdb
 import pytest
 
-from app import main
+from app import duckdb_engine, main
 
 
 def insert_flow(database, case_id, flow_row, **overrides):
@@ -66,7 +65,7 @@ def rewrite_parquet(entries, table, sql, tmp_path):
     source = tmp_path / f"{table}-source.parquet"
     target = tmp_path / f"{table}-target.parquet"
     source.write_bytes(entries[f"{table}.parquet"])
-    with duckdb.connect() as con:
+    with duckdb_engine.connect() as con:
         con.execute("create table rows as select * from read_parquet(?)", [str(source)])
         con.execute(sql)
         con.table("rows").write_parquet(str(target))
@@ -172,7 +171,7 @@ def test_concurrent_exports_have_independent_workspaces(client, database, make_c
         assert json.loads(entries["meta.json"])["name"] == f"Concurrent export {case_ids.index(cid)}"
         path = tmp_path / f"export-{i}.parquet"
         path.write_bytes(entries["flows.parquet"])
-        with duckdb.connect() as con:
+        with duckdb_engine.connect() as con:
             assert con.execute("select trade_no from read_parquet(?)", [str(path)]).fetchall() == [(f"EXPORT-{case_ids.index(cid)}",)]
 
 
@@ -375,7 +374,7 @@ def test_invalid_snapshot_cannot_create_case_or_photos(client, database, make_ca
     path = tmp_path / "snapshot.parquet"
     path.write_bytes(entries["canvases.parquet"])
     target = tmp_path / "invalid-snapshot.parquet"
-    with duckdb.connect() as connection:
+    with duckdb_engine.connect() as connection:
         connection.execute("create table rows as select * from read_parquet(?)", [str(path)])
         connection.execute("update rows set snapshot=?", [json.dumps(snapshot)])
         connection.table("rows").write_parquet(str(target))

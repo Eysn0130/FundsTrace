@@ -2,13 +2,15 @@
 import pytest
 
 from app.services.knowledge import engine, evidence, library, lookup, paths, review
-from knowledge_fixtures import document
+from knowledge_fixtures import document, record_only
 from test_knowledge_citation_binding import split_doc, verify
 from test_knowledge_generated_claims import QUESTION, SOURCE
 from test_knowledge_reference_scope import summary
 from test_knowledge_service import bind, kb
 from test_knowledge_wiki_edit import HEAD, change, desk, post, publish, row
 from test_knowledge_wiki_publication import exports
+
+pytestmark = pytest.mark.usefixtures("record_only")
 
 
 @pytest.mark.parametrize("first,last", [("A", "B"), ("甲", "乙"), ("001", "002"), ("0001", "1"),
@@ -559,7 +561,7 @@ def _check_home(client, current, monkeypatch, question, text, allowed):
     from test_knowledge_service import P, home_ticket, panel_worker, wait
 
     with monkeypatch.context() as setup:
-        panel_worker(client, setup, "answer:" + text)
+        panel_worker(client, setup, "record:" + text)
         ticket = home_ticket(client, "a" * 36)
         headers = {"x-ftkb-owner": "desktop-main"}
         start = dict(ticket, op="start", question=question, model="9b", skipped=0)
