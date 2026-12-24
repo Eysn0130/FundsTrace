@@ -167,7 +167,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   const inRuntime=name=>typeof name==='string' && /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name) && !name.includes('..')
     && lstat(path.join(runtimeDir,'node_modules',...name.split('/'),'package.json')).then(info=>info.isFile(),()=>false);
   const shipped=async name=>optional.has(name) && await inRuntime(name);
-  const official=async name=>['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'].includes(name) || await shipped(name);
+  const required=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'];
+  const official=async name=>required.includes(name) || await shipped(name);
   // Upstream is never handed a bundle name that is not one of these: any other (a package installed somewhere, one an
   // earlier runtime had) is taken off the profile a Host is about to start on, so nothing of it is looked for or loaded.
   const ownBundles=async profile=>{
@@ -175,6 +176,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const manifest=await readFile(file,'utf8').then(JSON.parse,error=>{ if(error?.code==='ENOENT') return null; throw error; });
     const names=manifest?.dsh?.profile?.bundles;
     if (!Array.isArray(names)) return;
+    // A package of the profile's own could stand in for a plugin of the runtime: with any bundle beyond upstream's two
+    // such a profile is refused, before upstream reads it and without a second try on other settings.
+    if (names.some(name=>!required.includes(name)) && (Object.keys(manifest.dependencies ?? {}).length
+      || await lstat(path.join(profile,'node_modules')).then(()=>true,()=>false))) throw Error('Unrecognized Harness web bundle composition');
     const own=[];
     for (const name of names) if (await official(name)) own.push(name);
     if (own.length===names.length) return;
@@ -363,12 +368,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
       ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
     // The same release on an untouched profile, asked for only when the user's own bundles changed the default dump.
-    // They are upstream's optional ones from this runtime (ownBundles); a package of the profile's own could still
-    // stand in for one of their plugins, so such a profile is refused.
+    // They are upstream's optional ones from this runtime (ownBundles).
     const pristine=async()=>{
-      const profileDir=path.join(home,'dsh','profiles','web'), fresh=path.join(home,'composition-pristine'), gone={recursive:true,force:true,maxRetries:5,retryDelay:100};
-      const manifest=JSON.parse(await readFile(path.join(profileDir,'package.json'),'utf8'));
-      if (Object.keys(manifest.dependencies ?? {}).length || await lstat(path.join(profileDir,'node_modules')).then(()=>true,()=>false)) throw Error('Unrecognized Harness web bundle composition');
+      const fresh=path.join(home,'composition-pristine'), gone={recursive:true,force:true,maxRetries:5,retryDelay:100};
       await rm(fresh,gone);
       try { return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
       finally { await rm(fresh,gone); }

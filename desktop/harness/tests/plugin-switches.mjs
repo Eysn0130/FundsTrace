@@ -194,13 +194,30 @@ try {
   }
   if (nodePath === undefined) delete process.env.NODE_PATH; else process.env.NODE_PATH = nodePath;
   for (const modules of [path.join(root, 'node_modules'), path.join(homeOf('2'), 'dsh', 'node_modules')]) await rm(modules, {recursive: true});
-  // A package of the profile's own could stand in for a plugin of a bundle: with voice input on it is refused.
-  const own = JSON.parse(goodManifest);
-  own.dsh.profile.bundles.push(VOICE); own.dependencies = {'synthetic-package': '1.0.0'};
-  await rm(profile + '.good', {recursive: true, force: true});
-  await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
-  await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+  // A package of the profile's own could stand in for a plugin of the runtime: with any bundle beyond upstream's two
+  // the case is refused and nothing of it runs, also with last good settings at hand.
+  one = await start('1');
+  assert.ok(await exists(profile + '.good'));
+  await install(path.join(profile, 'node_modules'), review, '[]\n');
+  await install(path.join(profile, 'node_modules'), 'synthetic-installed', '- insert:\n    - id: synthetic-installed\n      name: SELF\n');
+  for (const name of [VOICE, 'synthetic-installed']) {
+    const own = JSON.parse(goodManifest); own.dsh.profile.bundles.push(name);
+    await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
+    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+    assert.equal(await exists(ran), false, 'nothing of the profile\'s own packages ran: ' + name);
+  }
+  // So a switch made in a case is not carried into such settings: it would keep every case from starting.
   await writeFile(path.join(profile, 'package.json'), goodManifest);
+  await switchBundle(caseProfile('1'), VOICE);
+  await one.stop();
+  assert.equal(await readFile(path.join(profile, 'package.json'), 'utf8'), goodManifest);
+  await rm(path.join(profile, 'node_modules'), {recursive: true});
+  // The settings Host's own profile is held to the same names (it is the settings, so they go from there).
+  await settings.dispose();
+  await switchBundle(profile, 'synthetic-nowhere');
+  settings = workbenchSettings({startHost, settingsHome, idleMs: 600000});
+  await settings.request('read', undefined, () => true);
+  assert.equal(await readFile(path.join(profile, 'package.json'), 'utf8'), goodManifest);
 
   // The speech model, once in the shared folder (downloaded by a case, or put there by hand on an offline computer),
   // is in every case that starts, as the same file where the disk allows.

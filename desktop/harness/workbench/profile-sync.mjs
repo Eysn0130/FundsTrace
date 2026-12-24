@@ -117,7 +117,10 @@ export async function carryBack({home, settings, shipped, keptOff, valid, quiet 
     const [settingsPatch, settingsManifest] = [await text(patchFile), await text(manifestFile)];
     if (settingsManifest === null) return;
     const nextPatch = mergePatch(record.patch, patch, settingsPatch ?? '', keptOff);
-    const nextManifest = mergeBundles(record.bundles, manifest, settingsManifest, shipped);
+    // Settings with packages of their own take no bundle: a Host would refuse the two together (host.mjs).
+    const packages = Object.keys(JSON.parse(settingsManifest).dependencies ?? {}).length > 0
+      || await stat(path.join(settings, 'node_modules')).then(() => true, () => false);
+    const nextManifest = packages ? null : mergeBundles(record.bundles, manifest, settingsManifest, shipped);
     if (nextPatch !== null && !await valid(nextPatch)) console.warn('[agent-workbench] plugin switches not taken: the settings layer would not be readable');
     else if (nextPatch !== null) { await replace(patchFile, nextPatch); wrote = true; }
     if (nextManifest !== null) { await replace(manifestFile, nextManifest); wrote = true; }
