@@ -396,6 +396,14 @@ class ImportMemberFailure(ContractModel):
     rows: int = 1
 
 
+class DirectionAmounts(ContractModel):
+    """A currency's counted money by the side of the row's own account; a side the file cannot tell is null."""
+    income: Amount | None = Field(alias="in")
+    out: Amount | None
+    # Counted rows with no side of their own (payer and payee stated, own account not): in, out and this make the total.
+    undirected: Amount | None = Field(default=None, exclude_if=lambda amount: amount is None)
+
+
 class TableSummary(ContractModel):
     unsupported_attachments: int = 0
     non_business_attachments: int = 0
@@ -411,6 +419,7 @@ class TableSummary(ContractModel):
     auxiliary: int
     reason_counts: dict[str, int]
     currency_totals: dict[str, Amount]
+    currency_direction_totals: dict[str, DirectionAmounts] = Field(default_factory=dict, exclude_if=lambda totals: not totals)
     members: list[FeedbackMember]
     unresolved_examples: list[FeedbackExample] = Field(default_factory=list)
     documents: list[dict[str, Any]] = Field(default_factory=list)
