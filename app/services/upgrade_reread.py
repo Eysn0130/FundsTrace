@@ -196,17 +196,20 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
-#      A currency cell nobody can read (01, XYZ) keeps no row out: it counts, its currency open and asked about once.
 #      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
-#  37  amount-sign-reading-v11: an account whose every row writes one same flag while its balances rise and fall
+#  46  amount-sign-reading-v11: 冲账 is paired with the payment its balance or its
+#      number proves; of one day a reversal pairs with the one payment its balance
+#      returns past though the two name the party differently. (37 to 45 are taken by
+#      changes that enter main beside this one.)
+#  47  amount-sign-reading-v12: an account whose every row writes one same flag while its balances rise and fall
 #      is read by the balances that prove a row; its other rows count as written, with a question.
-REREAD_GENERATION = 37
+REREAD_GENERATION = 47
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {37: "1603317e99f1b224f4965897dcd78a4c"}
+READINGS_PINNED = {47: "543674967edcaa90403af0f5e580fb26"}
 
 
 def readings_digest():
@@ -1513,10 +1516,11 @@ def reread_case(case_id):
             if appending:
                 summary = _combined(json.loads(previous["summary_json"]), summary)
             analysis_snapshot.invalidate(case_id)
+            issued = analysis_snapshot.revision(case_id)
             if previous.get("snapshot_dir") and not appending:
                 _queue_folder(previous["snapshot_dir"])
             _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(directory), staging_dir=None,
-                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
+                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=issued, issued_revision=issued,
                  progress_done=len(sources), attempts=0, forced=False, restore_due=False, mapping_file=mapping,
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
                  **({} if appending else {"code_identity": imports.code_identity()}))
@@ -1992,7 +1996,9 @@ def revert(case_id, *, expected_revision):
             raise ServiceError(409, "reread_revert_unavailable", NOTHING_TO_REVERT)
         # Reapplying the same generation and appending a restored original
         # both issue a fresh write revision, even with the same snapshot.
-        if not expected_revision or expected_revision != row.get("write_revision"):
+        # What the case's ledgers were read to be since (same_write) is no new revision to the user, and
+        # this very request may have waited for that read: the one the re-read issued still names it.
+        if not expected_revision or expected_revision not in (row.get("write_revision"), row.get("issued_revision")):
             raise ServiceError(409, "reread_revision_changed", "重读修订已变化，请刷新导入记录并重新确认。")
         if reason := _blocked(case_id, row):
             raise ServiceError(409, "reread_revert_blocked", reason)

@@ -707,6 +707,7 @@ def test_analysis_keeps_unknown_amount_or_currency_in_source_bounds(client, data
     assert funds['totals'] == [{'currency':currency, 'amount':None, 'lower':'0.00', 'upper':None}]
     assert result['source_snapshot']['flows'] == 1 and result['source_snapshot']['amount_total'] is None
     assert result['paths']['unassessed_observations'] == (1 if amount is None else 0)
+    assert result['paths']['date_only_observations'] == 0
     if amount is not None:
         assert len(result['paths']['paths']) == 1
         assert result['paths']['paths'][0]['total'] == '100.00'

@@ -30,8 +30,8 @@ function call(port,header,bootstrap,request) {
 }
 
 // Mounted on every case Host of an installation that has the knowledge engine, without asking the data service
-// first: a Host start never waits on the knowledge base, and a library bound later still answers. Each question
-// checks the bound case (same incarnation) and the product Qwen before anything starts.
+// first: a Host start never waits on the knowledge base. Each question connects the library of this Host's own case
+// (same incarnation), whatever the pages show, and checks the product Qwen before anything starts.
 export function homeRoute(options,port,header,bootstrap,origin){
   if((options.role||'case')!=='case')return undefined
   const {caseId,caseKey,signal}=options

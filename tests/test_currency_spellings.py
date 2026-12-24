@@ -4,7 +4,7 @@ Maintainer list F9 (2026-12-04): 156 (the ISO numeric code), 本币, 人民币 a
 CNY/RMB in any case or width, and the offshore CNH are CNY; the record keeps
 the written value. A blank currency is CNY (ruled 2026-12-02), also in the
 legacy bank feedback package. Row-level codes such as 01 and 001 have no
-single meaning: those rows count with their currency open (2026-12-24).
+single meaning: those rows stay pending with their position and reason.
 """
 import io
 import json
@@ -85,14 +85,14 @@ def test_spellings_read_before_keep_their_reading_and_record(client, value, curr
 
 
 @pytest.mark.parametrize("value", ["01", "001", "1", "10", "CNX", "XYZ", "本外币", "人民币/美元", "RMBX"])
-def test_a_row_code_or_another_value_counts_with_its_currency_open(client, value):
-    # A code no list knows is not guessed, and keeps no payment out (ruling of 2026-12-24): it is asked about.
+def test_a_row_code_or_another_value_stays_pending_with_its_reason(client, value):
+    # 01 or 001 is a row-level code whose meaning varies by bank: it is not guessed.
     cid = _case(client, f"Synthetic undecided currency {value}")
-    job = _commit(client, cid, _preview(client, cid, f"{HEAD},币种\nSYN-1,2026-01-02 10:00:00,SYN-A,SYN-B,3.00,{value}\n"))
-    [record] = _records(client, cid, job).values()
-    assert record["reason_code"] == "transaction_valid" and value in record["details"]["currency_basis"]
-    assert json.loads(record["details"]["amount_sign_question"])["field"] == "currency"
-    assert _totals(client, cid) == {value: "3.00"}
+    view = _preview(client, cid, f"{HEAD},币种\nSYN-1,2026-01-02 10:00:00,SYN-A,SYN-B,3.00,{value}\n")
+    assert view["stats"]["accepted"] == 0
+    assert view["stats"]["reason_counts"] == {"invalid_currency": 1}
+    assert view["stats"]["bad_examples"] == [
+        {"row": "来源记录", "reason": "币种栏的写法不能认定是哪种货币。规则未能认定币种，待判定；保留原行，未计入资金统计。", "source_row": 2}]
 
 
 @pytest.mark.parametrize("value", ["CNH", "本币", "156"])

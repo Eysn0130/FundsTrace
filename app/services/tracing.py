@@ -557,6 +557,26 @@ def mains_changed(case_id, accounts):
     return withdrawn
 
 
+def main_accounts(case_id):
+    return {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
+
+
+def mains_marked(case_id, accounts):
+    """An import marked these accounts main, which they were not: the automatic steps registered on them, or on an
+    account that pays them, are decided again, since nothing of the batch need reach those (``between_mains`` leaves
+    a registered step alone). Past the limit the whole case waits for the background refresh. Returns how many
+    automatic steps it took off the canvas."""
+    if not accounts:
+        return 0
+    steps = db.q("""select r.canvas_id,r.anchor_id,r.direction,a.payee_account account from trace_requests r
+        join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
+        where r.case_id=? and r.origin='auto' and (a.payee_account in (select unnest(?::varchar[])) or a.payee_account in
+            (select payer_account from effective_flows where case_id=? and payee_account in (select unnest(?::varchar[]))))""",
+                 [case_id, sorted(accounts), case_id, sorted(accounts)])
+    return rederive(case_id, {row["account"] for row in steps}, limit=BATCH_STEP_LIMIT,
+                    only={(row["canvas_id"], row["anchor_id"], row["direction"]) for row in steps}) if steps else 0
+
+
 def clone(case_id, canvas_id, new_id):
     """A canvas saved as another carries its steps, dots and removals: a ledger change decides them there too."""
     db.x("""insert or ignore into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn,route_receipt_json)
@@ -714,7 +734,8 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     """A traced step, kept with the records its decision drew, so that a ledger change decides it again (M1).
 
     The records the decision draws that were not already on the canvas by the
-    user's hand are its own (``drawn_ids``). When it no longer draws one of
+    user's hand are its own (``drawn_ids``). One that another step drew is
+    its own too, so that it stays when that step goes, whichever came first. When it no longer draws one of
     them, that record leaves the canvas, unless another traced step on the
     canvas draws it or it is the anchor of one: the canvas is the current
     decisions plus what the user did, whatever the order of events (Mid 2).
@@ -734,9 +755,10 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     rows = {int(row["id"]) for row in decision["rows"]} if decision["status"] in ("proven", "judged") else set()
     if origin == "auto" and decision["status"] in ("proven", "judged"):
         rows.add(int(anchor_id))
-    drawn = {flow for flow in rows if flow not in tracked or flow in old}
     others = db.q("""select anchor_id,drawn_ids,origin from trace_requests where case_id=? and canvas_id=?
         and not (anchor_id=? and direction=?)""", [case_id, canvas_id, int(anchor_id), direction])
+    shared = {flow for row in others for flow in json.loads(row["drawn_ids"])}
+    drawn = {flow for flow in rows if flow not in tracked or flow in old or flow in shared}
     keep = ({int(anchor_id)} if origin == "user" else set()) | {
         row["anchor_id"] for row in others if row["origin"] == "user"} | {
         flow for row in others for flow in json.loads(row["drawn_ids"])}

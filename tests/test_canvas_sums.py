@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 import canvas_money_reference as reference
-from app import analysis_snapshot, canvas_totals, db
+from app import analysis_snapshot, canvas_totals, db, duckdb_engine
 from app.services import canvas_answer, canvas_flows, canvas_sums, case_database, case_database_review as review
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_money_reference import effective, generate, track
@@ -257,14 +257,14 @@ def test_a_short_number_without_a_name_is_not_the_one_another_book_names(client,
         (LIN, "2026-03-06 09:00:00", LIN, ("", "孙丙"), "1.00", "CNY"), (ZHOU, "2026-03-07 09:00:00", ZHOU, ("", "孙丙"), "2.00", "CNY")])
     try:
         text = asker(cid)(payee="钱乙")
-        assert first(text).startswith("钱乙 收进共 1 笔，合计 CNY 20.00。") and "另有 1 条流水写的是钱乙的账号，户名却不同，没有计入。" in text
+        assert first(text).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。") and "钱乙的流水中，户名写作“钱*”的有 1 条，账号相同，已一并计入。" in text
         text = asker(cid)(payee="孙丙")
         assert first(text).startswith("孙丙 收进共 2 笔，合计 CNY 3.00。") and "孙丙没有账号，按户名合在一起，不一定是同一人。" in text
     finally:
         case_database.release(cid)
 
 
-def test_what_an_account_written_with_another_name_holds_is_told_of_either_side(client, make_case):
+def test_what_an_account_written_with_another_name_holds_is_counted_and_told_of_either_side(client, make_case):
     """Asked by `party`, and in books without a card column, which leave the condition itself unknown."""
     who, starred = ("6200000000000777", "钱乙"), ("6200000000000777", "钱*")
     cid = load(client, make_case, [
@@ -272,9 +272,178 @@ def test_what_an_account_written_with_another_name_holds_is_told_of_either_side(
         (ZHOU, "2026-03-06 09:00:00", ZHOU, who, "20.00", "CNY")])
     try:
         for given in {"party": "钱乙"}, {"party": "钱乙", "by": "对方"}:
-            assert "另有 2 条流水写的是钱乙的账号，户名却不同，没有计入。" in asker(cid)(**given)
+            text = asker(cid)(**given)
+            assert "共 3 笔" in text and "钱乙的流水中，户名写作“钱*”的有 2 条，账号相同，已一并计入。" in text
+        paid, got = asker(cid)(payer="钱乙"), asker(cid)(payee="钱乙")
+        assert first(paid).startswith("钱乙 付出共 1 笔，合计 CNY 11.00。") and first(got).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。")
+        # Asked by the starred name or by the number it is the same account; by the number no name needs explaining.
+        assert first(asker(cid)(payee="钱*")).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。")
+        text = asker(cid)(payee=who[0])
+        assert first(text).startswith("钱乙 收进共 2 笔，合计 CNY 30.00。") and "写作" not in text
     finally:
         case_database.release(cid)
+
+
+@pytest.mark.parametrize("number", ["8888", "6222****0777"])
+def test_only_a_whole_number_is_one_account_whoever_its_records_name(client, make_case, number):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, (number, "孙丙"), "10.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, (number, "钱乙"), "20.00", "CNY"),
+        (LIN, "2026-03-06 09:00:00", LIN, (number, "钱*"), "1.00", "CNY")])
+    try:
+        text = asker(cid)(payee="钱乙")
+        assert first(text).startswith("钱乙 收进共 1 笔，合计 CNY 20.00。") and "另有" not in text and "写作" not in text
+    finally:
+        case_database.release(cid)
+
+
+@pytest.fixture
+def shared(client, make_case):
+    """One whole number, as of a payment platform, with people on it who have nothing to do with one another."""
+    number = "6200000000000777"
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, "钱乙"), "20.00", "CNY"), (LIN, "2026-03-02 09:00:00", LIN, (number, "钱 乙"), "5.00", "CNY"),
+        (LIN, "2026-03-03 09:00:00", LIN, (number, "孙丙"), "300.00", "CNY"), (LIN, "2026-03-04 09:00:00", LIN, (number, "孙丙"), "400.00", "USD"),
+        (LIN, "2026-03-05 09:00:00", LIN, (number, "钱丁"), "1000.00", "CNY"), (ZHOU, "2026-03-06 09:00:00", (number, "孙丙"), ZHOU, "7.00", "CNY"),
+        (LIN, "2026-03-07 09:00:00", LIN, (number, ""), "50.00", "CNY"), (LIN, "2026-03-08 09:00:00", LIN, (number, "钱*"), "60.00", "CNY")])
+    yield cid, number
+    case_database.release(cid)
+
+
+def test_people_who_share_an_account_are_not_counted_for_one_another(shared):
+    cid, number = shared
+    text = asker(cid)(payee="钱乙")
+    assert first(text).startswith("钱乙 收进共 2 笔，合计 CNY 25.00。")
+    assert "钱乙的流水中，户名写作“钱 乙”的有 1 条，账号相同，已一并计入。" in text
+    assert "钱乙用的账号另有 3 笔户名写作别的名字（“孙丙”“钱丁”），收进合计 CNY 1,300.00、USD 400.00，没有计入。" in text
+    # Left blank or starred over it may be either: it is given to neither, and said.
+    assert "钱乙用的账号另有 2 笔户名空着、打码，或对得上不止一个人，分不清是谁的，收进合计 CNY 110.00，没有计入。" in text
+    # What the other name was paid under is told where the asked one has nothing at all.
+    text = asker(cid)(payer="钱乙")
+    assert "没有查到符合条件的流水" in text and "钱乙用的账号另有 1 笔户名写作别的名字（“孙丙”），付出合计 CNY 7.00，没有计入。" in text
+    text = asker(cid)(party="孙丙")
+    assert "共 3 笔" in text and "孙丙用的账号另有 4 笔户名写作别的名字（“钱 乙”“钱*”“钱丁”等 4 种），收进合计 CNY 1,085.00，没有计入。" in text
+    # 钱* may be 钱乙 or 钱丁: neither is guessed at.
+    text = asker(cid)(payee="钱*")
+    assert "收进共 1 笔，合计 CNY 60.00。" in first(text) and "孙丙" in text and "分不清是谁的，收进合计 CNY 1,075.00，没有计入。" in text
+    # The account itself is asked for by its number: all of it, under no one of the names.
+    text = asker(cid)(payee=number)
+    assert first(text).startswith("孙丙等多个户名 收进共 7 笔，合计 CNY 1,435.00（6 笔）、USD 400.00（1 笔）。") and "没有计入" not in text
+    assert "孙丙等多个户名" in asker(cid)(by="对方")
+    # The record without a name is listed as no one's either.
+    for given in {"payee": number, "at_least": "50.00", "at_most": "50.00"}, {"at_least": "50.00", "at_most": "50.00"}:
+        listed = [line for line in asker(cid)(**given).splitlines() if line.startswith("| 2026-03-07")]
+        assert len(listed) == 1 and "| 孙丙等多个户名 |" in listed[0]
+
+
+def test_what_another_ledger_calls_an_own_account(client, make_case):
+    """Its holder is known: 钱* and a blank are the holder's whoever else is written there, and 孙丙 is told apart.
+    Of one payment in two ledgers, the name in either is enough."""
+    number = "6200000000000107"
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, "孙丙"), "8000.00", "CNY"), ((number, "钱*"), "2026-03-01 09:00:00", LIN, (number, "钱*"), "8000.00", "CNY"),
+        (ZHOU, "2026-03-05 09:00:00", ZHOU, (number, "钱乙"), "5.00", "CNY"), (ZHOU, "2026-03-07 09:00:00", ZHOU, (number, ""), "6.00", "CNY"),
+        (ZHOU, "2026-03-09 09:00:00", ZHOU, (number, "孙丙"), "70.00", "CNY")])
+    try:
+        text = asker(cid)(payee="钱乙")
+        assert first(text).startswith("钱乙 收进共 3 笔，合计 CNY 8,011.00。"), text
+        assert "钱乙用的账号另有 2 笔户名写作别的名字（“孙丙”），收进合计 CNY 8,070.00，没有计入。" in text
+        track(db, cid, effective(db, cid))
+        [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+        assert decide(client, cid, group, "same").status_code == 200
+        text = asker(cid)(payee="钱乙")
+        assert first(text).startswith("钱乙 收进共 3 笔，合计 CNY 8,011.00。")
+        assert "钱乙用的账号另有 1 笔户名写作别的名字（“孙丙”），收进合计 CNY 70.00，没有计入。" in text
+    finally:
+        case_database.release(cid)
+
+
+def test_a_payment_is_told_of_once(client, make_case):
+    """Left blank in one ledger and written 钱乙 in the other it is 钱乙's; and with one way only in the answer, the other
+    way does not tell again what is not counted."""
+    number = "6200000000000107"
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, ""), "8000.00", "CNY"), ((number, "钱乙"), "2026-03-01 09:00:00", LIN, (number, "钱乙"), "8000.00", "CNY"),
+        (ZHOU, "2026-03-05 09:00:00", ZHOU, (number, "孙丙"), "5.00", "CNY"), (ZHOU, "2026-03-07 09:00:00", (number, "周*"), ZHOU, "6.00", "CNY")])
+    try:
+        track(db, cid, effective(db, cid))
+        [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+        assert decide(client, cid, group, "same").status_code == 200
+        text = asker(cid)(payee="孙丙")
+        assert first(text).startswith("孙丙 收进共 1 笔，合计 CNY 5.00。") and text.count("8,000.00") == 1
+        assert "孙丙用的账号另有 1 笔户名写作别的名字（“钱乙”），收进合计 CNY 8,000.00，没有计入。" in text
+        text = asker(cid)(party="孙丙")
+        assert text.count("8,000.00") == 1 and text.count("CNY 6.00") == 1
+        # On the account of another the asked name is shown as the record has it.
+        assert any("| 孙丙 |" in line for line in asker(cid)(payee="孙丙").splitlines() if line.startswith("| 2026-03-05"))
+    finally:
+        case_database.release(cid)
+
+
+def test_the_other_way_without_the_summary_tells_what_it_leaves_out(client, make_case, monkeypatch):
+    number = "6200000000000777"
+    monkeypatch.setitem(globals(), "csv_rows", lambda lines, _csv=csv_rows: _csv(
+        [{**line, "摘要": "借款" if line["收款人名称"] == "钱乙" else "还款"} for line in lines]))
+    cid = load(client, make_case, [
+        (LIN, "2026-03-01 09:00:00", LIN, (number, "钱乙"), "100.00", "CNY"), (LIN, "2026-03-02 09:00:00", (number, "钱*"), LIN, "20.00", "CNY"),
+        (LIN, "2026-03-03 09:00:00", (number, "孙丙"), LIN, "30.00", "CNY"), (LIN, "2026-03-04 09:00:00", LIN, (number, ""), "7.00", "CNY")])
+    try:
+        for given in {"party": "钱乙"}, {"payee": "钱乙"}:
+            ask = asker(cid)
+            text = ask(**given, summary="借款")
+            assert "不限摘要" in text and "户名写作“钱*”的有 1 条" in text, text
+            assert text.count("钱乙用的账号另有 1 笔户名写作别的名字（“孙丙”），付出合计 CNY 30.00，没有计入。") == 1
+            # The one no record names is no party of the case.
+            assert set(ask.facts.parties) == {"钱乙", "钱*", "孙丙"}
+    finally:
+        case_database.release(cid)
+
+
+def test_an_account_under_another_is_one_whole_number_too(client, make_case):
+    from test_folder_evidence import table, transaction
+
+    cid, child = make_case(f"Synthetic child {uuid4().hex[:8]}"), "622200000000001801"
+    accepted(client, cid, [
+        ("tx.csv", table("transaction", [transaction(**{"交易卡号": "", "交易账号": "6222000000000034", "交易对手账卡号": child, "对手户名": name,
+                                                        "对手开户银行": "Synthetic bank", "交易流水号": f"SYN-T{turn}"})
+                                         for turn, name in enumerate(["钱乙", "钱*", ""])])),
+        ("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": "6222000000000018", "子账户账号": child}]))])
+    try:
+        by_number, by_name = asker(cid)(party=child), asker(cid)(party="钱乙")
+        assert re.search("共 3 笔", first(by_number)) and first(by_number) == first(by_name), (by_number, by_name)
+        assert "户名写作“钱*”的有 1 条" in by_name and "其中 1 条流水没有写对方户名" in by_name
+    finally:
+        case_database.release(cid)
+
+
+def test_one_number_the_case_holds_for_two_accounts():
+    """The second account is not the asked person's, and what it has is told of."""
+    connection = duckdb_engine.connect()
+    for sql in canvas_sums.TABLES.values():
+        connection.execute(sql)
+    number = "6200000000000777"
+    parties, names, _ = canvas_sums._parties([
+        ("fte_a", number, "钱乙", False, 2, "钱乙"), ("fte_b", number, "钱*", False, 1, "钱*"), ("fte_b", number, "孙丙", False, 1, "孙丙"),
+        ("fte_c", "8888", "钱*", False, 1, "钱*"), ("fte_d", number, "钱乙", False, 1, "钱乙"), ("fte_d", "6200000000000888", "赵甲", False, 1, "赵甲")], {})
+    connection.executemany("insert into parties values (?,?,?,?,?,?)", parties)
+    connection.executemany("insert into party_names values (?,?,?,?,?,?,?,?)", names)
+    canvas_sums.ask(connection, "钱乙")
+    assert connection.execute("select key,name,state from asked_names where key<>'' order by all").fetchall() == [
+        ("fte_a", "钱乙", "named"), ("fte_b", "孙丙", "other"), ("fte_b", "钱*", "unsure")]
+
+
+@pytest.mark.parametrize("one, other, same", [
+    ("钱乙", "钱*", True), ("钱乙", "*乙", True), ("钱*", "*乙", True), ("钱乙", "钱　乙", True), ("ＡＢ公司", "ab公司", True), ("钱乙", "", True),
+    ("合成商贸", "合成商贸有限公司", True), ("平台-钱乙", "钱乙", True), ("合成**公司", "合成商贸公司", True),
+    ("钱乙", "孙*", False), ("钱乙", "孙丙", False), ("张三", "张三丰", False), ("钱乙", "钱乙商行", True), ("张*", "张家港合成公司", False), ("合成商贸有限公司", "合成科技有限公司", False)])
+def test_which_names_may_be_one_person(one, other, same):
+    assert canvas_sums._same(one, other) is canvas_sums._same(other, one) is same
+
+
+def test_what_one_account_is_called():
+    called = canvas_sums._called
+    assert called({"钱*": 5, "钱乙": 1}, None) == "钱乙" == called({"钱*": 5, "钱乙": 1}, "钱乙公司")
+    assert called({"钱乙": 2, "钱一": 3, "钱*": 9}, None) == "钱一" and called({"钱乙": 2, "钱一": 3}, "钱乙") == "钱乙"
+    assert called({"钱*": 2, "*乙": 3}, None) == "*乙" and called({"钱*": 2}, "钱乙") == "钱乙" and called({"钱*": 2, "*乙": 3}, "钱*") == "*乙"
 
 
 def test_two_own_people_side_by_side_still_have_a_way(two):
@@ -392,7 +561,7 @@ def test_every_sum_equals_the_canvas_relation_by_relation(client, make_case, see
             graph = client.get("/api/graph", params={"case_id": cid}).json()
             shown = {(edge["source"], edge["target"]): (edge["cnt"], reference.money(edge["amount_totals"])) for edge in graph["edges"] if edge["cnt"]}
             got, total = defaultdict(lambda: [0, {}]), [0, defaultdict(int)]
-            for one in canvas_sums.edges(snap, chosen):
+            for one in canvas_sums.edges(snap, *(("flow_no in (select unnest(?::bigint[]))", [chosen]) if chosen else ())):
                 cents = None if one.amount is None else int(one.amount * 100)
                 total[0] += one.count
                 total[1][one.currency] += cents
@@ -511,8 +680,171 @@ def test_odd_and_missing_currencies_and_amounts_are_the_canvass_too(client, two)
         for one in edges:
             got[one.payer, one.payee, one.currency] = None if one.amount is None else f"{one.amount:.2f}"
         assert got == want and sum(one.count for one in edges) == sum(edge["cnt"] for edge in graph["edges"])
-        labelled = canvas_sums.edges(snap, [row["id"] for row in rows], ["x"] * len(rows))
+        labelled = canvas_sums.edges(snap, label="month")
         assert {(one.payer, one.payee, one.currency, one.count, one.amount) for one in labelled} == {
             (one.payer, one.payee, one.currency, one.count, one.amount) for one in edges}
     finally:
         snap.close()
+
+
+def test_no_sum_is_taken_from_the_ends_of_an_earlier_revision(client, two):
+    track(db, two, effective(db, two))
+    before = case_database.snapshot(two)
+    assert sum(one.count for one in canvas_sums.edges(before)) == 8
+    [group] = client.get("/api/graph", params={"case_id": two}).json()["mirror_pending"]
+    assert decide(client, two, group, "same").status_code == 200
+    for read in (lambda: canvas_sums.edges(before), lambda: canvas_sums.undecided(before, [(1,), (2,)])):
+        with pytest.raises(canvas_sums.Moved):
+            read()
+    after = case_database.snapshot(two)
+    assert after is not before and before.closed and sum(one.count for one in canvas_sums.edges(after)) == 7
+
+
+@pytest.mark.parametrize("seed, proof", [(3, False), (4, True)])
+def test_a_case_kept_as_a_large_one_answers_the_same(client, make_case, monkeypatch, seed, proof):
+    """From a file, with the written clocks read only when they are asked for."""
+    _, files = generate(seed, proof=proof, size=40)
+    cid = make_case(f"Synthetic large {seed}")
+    accepted(client, cid, files, scope_bank=None)
+    given = ({}, {"payer": "本方"}, {"by": "对方"}, {"by": "月份"}, {"clock_from": "09:00", "clock_to": "18:00"}, {"order": "金额从大到小", "limit": 5})
+
+    def read(large):
+        monkeypatch.setattr(case_database, "LARGE", large)
+        case_database.release(cid)
+        said = [asker(cid)(**one) for one in given]
+        snap = case_database.snapshot(cid)
+        assert (snap.store, snap.unread) == (("file", True) if not large else ("memory", False))
+        # A statement of the model's own reads them all.
+        clocks = case_database.query(snap, "select * from source_records order by source_id, record_no").text
+        assert not snap.unread
+        tables = {table: snap.connection.execute(f"select * from {table}").fetchall() for table in (
+            *case_database.TABLES, "flow_sides", "parties", "party_numbers", "sided_rows")}
+        return said, clocks, tables
+
+    try:
+        small, large = read(200_000), read(0)
+        assert small == large
+        assert any(row[-1] for row in small[2]["source_records"])
+        folder, path = db.DATA_DIR / "case-query", case_database.snapshot(cid).path
+        case_database.release(cid)
+        assert not [one for one in folder.iterdir() if one.name.startswith(path.name) or one.suffix == ".parts"]
+    finally:
+        case_database.release(cid)
+
+
+def test_what_takes_more_memory_than_there_is_gets_no_sum_and_says_so(two, monkeypatch):
+    import duckdb
+    ask = asker(two, "全案一共多少钱？")
+
+    def short(*_, **__):
+        raise duckdb.OutOfMemoryException("synthetic")
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_sums, "edges", short)
+        assert ask().startswith("查询超出内存上限") and not ask.facts.blocks
+    assert canvas_answer.answer(ask.facts, "一共 136,000.00 元。") == (
+        "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。可以按时间、对方或金额缩小范围再问。")
+    ask(payer="林合成", payee="周测试")
+    shown = canvas_answer.answer(ask.facts, "")
+    assert "136,000.00" in shown and "另有一次查询涉及的流水太多" in shown and "以上不含那次的结果" in shown
+
+
+def test_a_case_too_large_to_be_read_is_said_to_be_and_not_tried_again(two, monkeypatch):
+    import duckdb
+    tries = []
+
+    def short(*_):
+        tries.append(1)
+        raise duckdb.OutOfMemoryException("synthetic")
+    case_database.release(two)
+    ask = asker(two, "林合成付给周测试一共多少钱？")
+    with monkeypatch.context() as patch:
+        patch.setattr(case_database, "_load", short)
+        for _ in range(3):
+            assert "没有读成" in ask(payer="林合成", payee="周测试")
+        assert review.pair(two, analysis_snapshot.revision(two), ask.facts) == ()
+    assert tries == [1]
+    assert canvas_answer.answer(ask.facts, "一共 136,000.00 元。").startswith("这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。")
+
+
+@pytest.mark.parametrize("kind", ["InterruptException", "OutOfMemoryException"])
+def test_the_two_the_question_names_are_said_not_to_be_summed_when_looking_them_up_fails(two, client, desktop, monkeypatch, kind):  # noqa: F811
+    import duckdb
+    from app.services import canvas_pairs
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "林合成付给周测试一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_):
+        raise getattr(duckdb, kind)("synthetic")
+    asked("case_db_summary", payer="林合成", payee="丁测试")
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_pairs, "plain", short)
+        shown = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+    assert "36,000.00" in shown and "136,000.00" not in shown
+    assert "两方之间的合计，这次没有算出来，以上结果不能代替" in shown
+    # Looked up after all, the sum is there and nothing is said to be missing.
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "136,000.00" in shown and "没有算出来" not in shown
+
+
+def test_a_sum_that_failed_is_told_of_at_the_time_limit_and_no_more_once_it_was_read(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "全案一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_, **__):
+        raise duckdb.InterruptException("synthetic")
+    assert asked("case_db_answer", text="", late=True) == ""
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_sums, "edges", short)
+        asked("case_db_summary")
+        assert "没有算出来，这里不给数" in asked("case_db_answer", text="一共 1.00 元。", late=True)
+    asked("case_db_summary")
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "本案全部往来" in shown and "没有算出来" not in shown
+
+
+def test_a_case_that_could_not_be_read_is_said_so_once(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def short(*_):
+        raise duckdb.OutOfMemoryException("synthetic")
+    case_database.release(two)
+    monkeypatch.setattr(case_database, "_load", short)
+    ask = {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_db_answer", "arguments": {"text": "一共 1.00 元。"}, "question": "林合成付给周测试一共多少钱？"}}
+    shown = send(desktop, ask)["content"][0]["text"] or send(desktop, ask)["content"][0]["text"]
+    assert shown.count("没有算出来") == 1 and "1.00" not in shown
+
+
+def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead, case_database_check
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "全案一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_, **__):
+        raise duckdb.InterruptException("synthetic")
+    sql = "select count(*) from ledger_rows"
+    with monkeypatch.context() as patch:
+        patch.setattr(case_database_check, "execute", short)
+        assert "已中止" in asked("case_db_query", sql=sql)
+    asked("case_db_summary")
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "本案全部往来" in shown and "没有算出来，以上不含那次的结果" in shown
+    asked("case_db_query", sql=sql)
+    assert "没有算出来" not in asked("case_db_answer", text="[[R1]]")

@@ -2511,8 +2511,11 @@ for (const end of ['settled', 'switched', 'offline', 'revoked']) test('pending r
     }
     return null;
   });
+  const watched = [];
+  f.env.window.watchGraphAsking = bound => watched.push(bound.caseId);
   assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['2']), true);
   await flush();
+  assert.deepEqual(watched, [1], 'the canvas reads the queue once the steps were sent, after their graph was drawn');
   for (let n = 0; n < 61; n++) {
     assert.equal(timers.length, 1);
     timers.shift()();
