@@ -3915,15 +3915,18 @@ def _blank_own_holders(rows, header_no, candidates):
     own = [item for field in ("self_account", "self_card") for item in candidates.get(field, ())]
     if not own or any(item.get("contract_owner") or item.get("coded_bank_csv") or item.get("index") is None for item in own):
         return None
-    headings, holders = [_text(cell) for cell in rows[header_no]], set()
+    def heading(item):
+        return _text(_value(rows[header_no], item))
+
+    holders = set()
     for row in rows[header_no + 1:]:
         if not row:
             continue
-        entry = any(_text(_value(row, item)) not in ("", headings[item["index"]]) for item in candidates.get("trade_time", ())
+        entry = any(_text(_value(row, item)) not in ("", heading(item)) for item in candidates.get("trade_time", ())
                     if item.get("index") is not None)
         for item in own:
             text = _text(_value(row, item))
-            if (text and not _identity_placeholder(text) and text != headings[item["index"]] and (entry or re.search(r"\d", text))
+            if (text and not _identity_placeholder(text) and text != heading(item) and (entry or re.search(r"\d", text))
                     and not table_structure_reading.total_cell(text)):
                 return None
         if entry:
@@ -3932,8 +3935,14 @@ def _blank_own_holders(rows, header_no, candidates):
     return holders
 
 
+def _names_another_number(texts, stated):
+    """Whether a line speaks of an account and writes another account-shaped number than ``stated`` (账号 6222…, no colon)."""
+    return (any(re.search(r"账号|帐号|卡号|account", unicodedata.normalize("NFKC", text), re.IGNORECASE) for text in texts)
+            and bool(_account_shapes(texts) - {re.sub(r"\D", "", str(stated["cell"]["value"]))}))
+
+
 def _own_account_goes_on(rows, header_no, candidates, stated, profile, headers):
-    """Whether no entry before the next heading stands below a line stating another own account than ``stated``.
+    """Whether no entry of any page stands below a line of that page stating another own account than ``stated``.
 
     Such a line (账号：…) right above a reprinted heading begins that table (_reprint_continues).
     """
@@ -3941,15 +3950,15 @@ def _own_account_goes_on(rows, header_no, candidates, stated, profile, headers):
     for row in rows[header_no + 1:]:
         texts = [_text(cell) for cell in row or ()]
         if texts == heading:
-            break
-        if _writes_entry(texts, candidates):
+            another = False
+        elif _writes_entry(texts, candidates):
             # What an entry says of an account, in a remark too, is its own content.
             if another:
                 return False
         elif any(_LEDGER_LABEL.search(unicodedata.normalize("NFKC", text)) for text in texts):
             other, pending = _own_account_above([row], bare, profile, headers)
             another = another or bool(pending or other and not table_structure_reading.same_own_number(
-                other["cell"]["value"], stated["cell"]["value"]))
+                other["cell"]["value"], stated["cell"]["value"]) or other is None and _names_another_number(texts, stated))
     return True
 
 

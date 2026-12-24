@@ -418,9 +418,20 @@ def test_an_account_on_another_line_of_the_table_leaves_the_blank_column_open():
     # Stated halfway down, with no heading of its own.
     assert parsed(head, SPLIT_HEAD, *rows, ["账号：" + OTHER], *split_rows("—", day=5))["stats"]["ok"] == 0
     assert parsed(head, SPLIT_HEAD, *rows, head, *split_rows("—", day=5))["stats"]["ok"] == 6
+    # On a later page too, and written with no colon.
+    for line in (["账号：" + OTHER], ["账号 " + OTHER]):
+        assert parsed(head, SPLIT_HEAD, *rows, SPLIT_HEAD, *split_rows("—", day=4), line, *split_rows("—", day=7))["stats"]["ok"] == 0
     # A remark that names an account says nothing of the table.
     remarked = [[*row, "转入账号：" + OTHER if row is rows[1] else ""] for row in rows]
     assert parsed(head, [*SPLIT_HEAD, "备注"], *remarked)["stats"]["ok"] == 3
+
+
+def test_a_two_row_header_of_uneven_length_is_read():
+    rows = [["2024-01-01 10:00:00", "100.00", "", "1100.00", OTHER, "甲", "货款", CARD],
+            ["2024-01-02 10:00:00", "", "30.00", "1070.00", OTHER, "甲", "货款", CARD]]
+    plan = parsed(["交易时间", "收入金额", "支出金额", "余额", "对方信息", "", "摘要", "本方账号"],
+                  ["", "", "", "", "账号", "户名"], *rows)
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 2
 
 
 def test_a_holder_spaced_otherwise_is_one_holder():
