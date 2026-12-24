@@ -1,6 +1,6 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
 from bisect import bisect_left, bisect_right
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
@@ -11,6 +11,8 @@ from . import account_keys, db, event_resolution, principal_ledger, time_precisi
 import json
 import re
 import threading
+
+import duckdb
 
 MAX_NEIGHBORS = 4096
 
@@ -196,7 +198,7 @@ def context_window(case_id, account, anchor, count, *, own_entry):
 
 def own_anchor(case_id, account, anchor):
     """Only confirmed event membership can bridge an opposite observation."""
-    rows = _query("""select f.* from effective_visible_flows f where f.case_id=? and f.self_account=?
+    rows = _query(f"""select f.* from {_flows(case_id, account, "effective_visible_flows")} f where f.case_id=? and f.self_account=?
         and (f.id=? or f.id in (
           select m.flow_id from event_members m join event_members a
             on a.case_id=m.case_id and a.event_id=m.event_id
@@ -226,7 +228,7 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     # terminal of the own account, never skipped (F37); the own side must be named.
     # A two-ended table (payer and payee on every row, no own side) is read by
     # endpoint: payer = account is its outflow, payee = account its inflow (F28).
-    source = f"""from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='')
+    source = f"""from {_flows(case_id, account)} f where case_id=? and (self_account=? or coalesce(self_account,'')='')
           and {endpoint}=? and currency=? and payer_account is distinct from payee_account"""
     params = [case_id, account, account, currency]
     # On the anchor's day a record with no proved time of day, or any record for such an anchor,
@@ -347,11 +349,15 @@ def one_reading():
         if getattr(_reading, "kept", None) is not None:
             yield
             return
-        _reading.kept = {}
+        _reading.kept, _reading.tables, _reading.made = {}, {}, 0
         try:
             yield
         finally:
             _reading.kept = None
+            for name in _reading.tables.values():
+                # One made in a transaction that failed has gone with it.
+                with suppress(duckdb.Error):
+                    db.con().execute(f"drop table if exists {name}")
 
 
 def _once(key, read):
@@ -361,6 +367,39 @@ def _once(key, read):
     if key not in kept:
         kept[key] = read()
     return kept[key]
+
+
+# A round over many accounts keeps the copies of the last few; one step reads at most two accounts, in two views.
+_TABLES_KEPT = 8
+
+
+def _flows(case_id, account, view="effective_flows", ids=()):
+    """What to read the account's records of ``view`` from: within ``one_reading``, a temporary table of every
+    record it is an end or the own side of; else the view, which computes the whole case for each question.
+
+    The same questions are put to either. ``ids``: records the question needs whatever their accounts are;
+    the table answers only when it holds them all."""
+    if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not account:
+        return view
+
+    key = view, case_id, account
+
+    def copy():
+        if len(_reading.tables) >= _TABLES_KEPT:
+            oldest = next(iter(_reading.tables))
+            db.con().execute(f"drop table if exists {_reading.tables.pop(oldest)}")
+            del _reading.kept[oldest]
+        _reading.made += 1
+        name = f"temp.trace_read_{_reading.made}"
+        db.con().execute(f"""create or replace temp table {name} as select * from {view}
+            where case_id=? and (self_account=? or payer_account=? or payee_account=?)""", [case_id, account, account, account])
+        _reading.tables[key] = name
+        return name
+    table = _once(key, copy)
+    if ids and db.q_raw(f"select count(*) n from {table} where id in (select unnest(?::bigint[]))",
+                        [sorted(set(map(int, ids)))])[0]["n"] < len(set(map(int, ids))):
+        return view
+    return table
 
 
 def _proven(case_id, account, anchor, direction):
@@ -561,7 +600,7 @@ def _other_basis_between(case_id, account, zoned, low, high):
     if high is not None:
         clauses.append(f"{transaction_time.sql_clock()} <= cast(? as timestamp)")
         params.append(transaction_time.text(high + after))
-    return bool(db.q_raw(f"""select 1 from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
+    return bool(db.q_raw(f"""select 1 from {_flows(case_id, account)} where case_id=? and (self_account=? or coalesce(self_account,'')='')
         and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
         and trade_time is not null and trade_time_utc is {'null' if zoned else 'not null'}
         {''.join(' and ' + clause for clause in clauses)} limit 1""", params))
@@ -633,7 +672,7 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, ba
     # endpoint names this account. Keep it regardless of time and currency.
     return db.q_raw(f"""with related as materialized (
             select id,self_account,payer_account,payee_account,currency,amount,trade_time,trade_time_utc
-            from effective_flows where case_id=? and (self_account=? or payer_account=? or payee_account=?
+            from {_flows(case_id, account, ids=shown)} where case_id=? and (self_account=? or payer_account=? or payee_account=?
                 or id in (select unnest(?::bigint[])))),
         own as (select id from related where self_account=?{"" if bare else " or coalesce(self_account,'')=''"}
             or id in (select unnest(?::bigint[]))),
@@ -720,7 +759,7 @@ def _own_ledger(case_id, account, currency):
     """The account's own timed records in this currency, in the order of their clocks: (clocks, records)."""
     clock = transaction_time.sql_clock()
     rows = db.q_raw(f"""select id,payer_account,payee_account,balance,trade_time,trade_time_utc,trade_time_original,{clock} _clock
-        from effective_flows where case_id=? and self_account=? and currency=? and {clock} is not null order by _clock,id""",
+        from {_flows(case_id, account)} where case_id=? and self_account=? and currency=? and {clock} is not null order by _clock,id""",
                     [case_id, account, currency])
     return [row["_clock"] for row in rows], rows
 
@@ -1146,7 +1185,7 @@ class _StepLedger:
             return
         rows = db.q(f"""select f.*,cast({transaction_time.sql_clock("f")} as varchar) _clock,
                 ({_NOT_THE_ANCHOR}) _candidate
-            from effective_flows f where case_id=? and (payer_account=? or payee_account=?)
+            from {_flows(case_id, account)} f where case_id=? and (payer_account=? or payee_account=?)
                 and payer_account is distinct from payee_account limit ?""",
             [anchor["id"], case_id, anchor["id"], case_id, anchor["id"], case_id, account, account, PROOF_WINDOW + 1])
         if len(rows) > PROOF_WINDOW:
@@ -1212,7 +1251,7 @@ def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=Non
         clauses.append(f"trade_time {'<=' if comparison.startswith('>') else '>='} cast(? as timestamp)")
         params.append(transaction_time.text(until))
     rows = _query(f"""select {'f.*' if full else 'f.id,f.amount,f.currency,f.trade_time_utc'},cast(trade_time as varchar) _clock
-        from effective_flows f where case_id=? and (self_account=?{bare}) and {endpoint}
+        from {_flows(case_id, account)} f where case_id=? and (self_account=?{bare}) and {endpoint}
           and {"currency is distinct from ?" if other_currency else "currency=?"}
           and payer_account is distinct from payee_account and trade_time is not null
           {''.join(' and ' + clause for clause in clauses)} and {_NOT_THE_ANCHOR}
@@ -1234,12 +1273,13 @@ def _display(row):
 
 
 def _mixed_context(case_id, account, anchor, count):
-    kinds = db.q_raw("""select count(*) total,bool_or(trade_time_utc is not null) zoned,
-        bool_or(trade_time_utc is null and trade_time is not null) bare from effective_visible_flows
+    table = _flows(case_id, account, "effective_visible_flows")
+    kinds = db.q_raw(f"""select count(*) total,bool_or(trade_time_utc is not null) zoned,
+        bool_or(trade_time_utc is null and trade_time is not null) bare from {table}
         where case_id=? and (payer_account=? or payee_account=?)""", [case_id, account, account])[0]
     if not (kinds["zoned"] and kinds["bare"]):
         return None
-    rows = db.q("""select * from effective_visible_flows where case_id=? and (payer_account=? or payee_account=?)
+    rows = db.q(f"""select * from {table} where case_id=? and (payer_account=? or payee_account=?)
         order by id limit ?""", [case_id, account, account, 2 * count + 1])
     for row in rows:
         row["context_relation"] = "anchor" if row["id"] == anchor["id"] else "unordered"
