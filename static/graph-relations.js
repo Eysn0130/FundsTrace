@@ -81,21 +81,19 @@
     }
   }
 
+  // The money a relation is read by: the total drawn on it, counted as currently identified (amount_totals).
+  // The bounds in edge.funds are evidence of what later identification could change, never an amount to filter,
+  // order or draw by: a relation showing 100,000 must not pass "at most 50".
+  const drawnTotals = edge => (Array.isArray(edge.amount_totals) ? edge.amount_totals : []).filter(row => row && typeof row.currency === 'string');
+
   function amountRange(edge, currency) {
-    const projected = Array.isArray(edge.funds?.totals);
-    const totals = projected ? edge.funds.totals : Array.isArray(edge.amount_totals) ? edge.amount_totals : [];
-    const matches = totals.filter(row => row && row.currency === currency);
-    const unknownCurrency = projected && totals.some(row => row?.currency == null);
+    const matches = drawnTotals(edge).filter(row => row.currency === currency);
     if (matches.length > 1) throw failure('AMBIGUOUS_CURRENCY_TOTAL', '同一关系包含重复的币种合计，不能确定金额');
-    if (!matches.length) return unknownCurrency ? {lower: 0n, upper: null, exact: false} : null;
-    const row = matches[0];
-    if (!projected || row.amount != null) {
-      const amount = exactAmount(row.amount, 'amount_totals');
-      return {lower: amount, upper: unknownCurrency ? null : amount, exact: !unknownCurrency};
-    }
-    const lower = exactAmount(row.lower, 'funds.totals'), upper = row.upper == null || unknownCurrency ? null : exactAmount(row.upper, 'funds.totals');
-    if (upper !== null && upper < lower) throw failure('INVALID_AMOUNT', '资金金额范围无效');
-    return {lower, upper, exact: false};
+    if (!matches.length) return null;
+    // A record whose amount cannot be read leaves the total unknown, never zero.
+    if (matches[0].amount == null) return {lower: 0n, upper: null, exact: false};
+    const amount = exactAmount(matches[0].amount, 'amount_totals');
+    return {lower: amount, upper: amount, exact: true};
   }
 
   function data(graph = {}, input = {}, options = {}) {
@@ -112,7 +110,7 @@
       if (filter.active) {
         const range = amountRange(edge, filter.currency);
         if (range === null) { missingCurrencyEdges += 1; continue; }
-        // Keep every relation whose evidence permits an amount in the requested interval.
+        // A relation whose total is unknown could lie in the interval: it is kept and counted apart.
         if (minimum !== null && range.upper !== null && range.upper < minimum || maximum !== null && range.lower > maximum) continue;
         if (!validNodes.has(edge.source) || !validNodes.has(edge.target)) continue;
         if (!range.exact) unresolvedAmountEdges += 1;
@@ -135,12 +133,7 @@
 
   function currencyChoices(edges = []) {
     const currencies = new Set();
-    for (const edge of edges || []) {
-      for (const total of Array.isArray(edge.funds?.totals) ? edge.funds.totals : Array.isArray(edge.amount_totals) ? edge.amount_totals : []) {
-        if (total && typeof total.currency === 'string') currencies.add(total.currency);
-        else if (total && total.currency == null && edge.funds) currencies.add('');
-      }
-    }
+    for (const edge of edges || []) for (const total of drawnTotals(edge)) currencies.add(total.currency);
     return [...currencies].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
       .map(value => ({ value, label: value === '' ? '未标注币种' : value, unknown: value === '' }));
   }
