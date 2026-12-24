@@ -38,8 +38,9 @@ BATCH_STEP_LIMIT = 10
 # and a debit whose original names no one is drawn once its share is proved.
 # v17: only a column whose heading names the other party or an account may write the party.
 # v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
+# v21: of payments and receipts only counted as one group, none is read as another's other side.
 # v20: credits of the inflow's own time, and debits of the next credit's, stand where that ledger's balances place them.
-TRACE_POLICY = "trace-window-v20"
+TRACE_POLICY = "trace-window-v21"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -443,7 +444,8 @@ def restored(case_id, canvas_id, flow_ids):
 
 
 def _fold_mates(case_id, ids):
-    """The records and every record folded with one of them (a two-ledger mirror, a same-side fold)."""
+    """The records and every record counted as one with one of them (a two-ledger mirror, a same-side fold): what the
+    canvas shows once. Not evidence of which record is another's other side (``ledger_navigation.SAME_PAYMENT``)."""
     ids = sorted(set(map(int, ids)))
     mates = {row["flow_id"] for row in db.q("""select m.flow_id from fact_fold_members m join fact_fold_members a
             on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))""",
@@ -1059,8 +1061,9 @@ def _catch_up(case_id, *, report=True):
 # What a step reads of a record beside its written facts: its ends, its clock, what it is counted with, and the
 # original rows that state it (their precision and order).
 _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
-        m.kept_id,e.event_id,coalesce(l.links,0) links
+        m.kept_id,p.rule='mutual_group' grouped,e.event_id,coalesce(l.links,0) links
     from {flows} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
+    left join mirror_pairs p on p.case_id=m.case_id and p.flow_id=f.id
     left join (select flow_id,sum(hash(source_id,source_row,disposition)) links from flow_sources
                where case_id=? group by flow_id) l on l.flow_id=f.id
     left join event_members e on e.case_id=? and e.flow_id=f.id and e.status='confirmed'
@@ -1481,7 +1484,7 @@ def _reachable(case_id, requests, changed, gone):
     ledgers, found = {}, []
     # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
     own_payment, ids = {}, [case_id, case_id, sorted({request["anchor_id"] for request, _, _ in requests})]
-    for row in db.q("""select a.flow_id anchor_id,m.flow_id from fact_fold_members a join fact_fold_members m
+    for row in db.q(f"""select a.flow_id anchor_id,m.flow_id from {ledger_navigation.SAME_PAYMENT} a join {ledger_navigation.SAME_PAYMENT} m
                 on m.case_id=? and m.kept_id=a.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))
             union select a.flow_id,m.flow_id from event_members a join event_members m on m.case_id=? and m.event_id=a.event_id
                 where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'""",

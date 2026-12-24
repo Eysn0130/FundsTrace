@@ -451,6 +451,11 @@ def _proven(case_id, account, anchor, direction):
         if _ledger_records(case_id, account, anchor, "any", ">=", _shift(start, -_SKEW - timedelta(microseconds=999_999)),
                            until=_shift(start, _SKEW + width + timedelta(microseconds=999_999)), limit=1):
             return {**pending("order_unknown"), "note": OTHER_LEDGER}
+        # Of a group counted as one, no record of the account is known to be this one: its place there is unknown.
+        if db.q_raw("""select 1 from mirror_pairs where case_id=? and rule=? and flow_id in (select ? union all
+                select kept_id from same_side_folds where case_id=? and flow_id=?) limit 1""",
+                    [case_id, GROUPED, int(anchor["id"]), case_id, int(anchor["id"])]):
+            return {**pending("order_unknown"), "note": OTHER_LEDGER}
     ledger = _StepLedger(case_id, account, anchor)
     # A record that states only its date may fall anywhere in that day (H1).
     day = datetime.combine(at.date(), time.min)
@@ -1271,7 +1276,16 @@ def _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dat
     return [row for row in rows if competes(row)]
 
 
-_NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_members m join fact_fold_members a
+# Records counted as one that are known to be one payment (fact_fold_members without the groups whose payments and
+# receipts are equal in number but not told apart: there kept_id only counts, and names no record's other side).
+GROUPED = "mutual_group"
+SAME_PAYMENT = f"""(select s.case_id,s.flow_id,coalesce(p.kept_id,s.kept_id) kept_id from same_side_folds s
+        left join mirror_pairs p on p.case_id=s.case_id and p.flow_id=s.kept_id and p.rule<>'{GROUPED}'
+    union all select p.case_id,p.flow_id,p.kept_id from mirror_pairs p where p.rule<>'{GROUPED}'
+        and not exists(select 1 from same_side_folds s where s.case_id=p.case_id and s.flow_id=p.flow_id))"""
+
+
+_NOT_THE_ANCHOR = f"""f.id<>? and f.id not in (select m.flow_id from {SAME_PAYMENT} m join {SAME_PAYMENT} a
         on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id=?)
     and f.id not in (select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
         and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')"""
