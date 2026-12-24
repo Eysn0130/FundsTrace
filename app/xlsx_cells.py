@@ -82,13 +82,17 @@ def rows(sheet, value, number):
         return
     except Exception as error:
         failed = error
-    if _native is not None:
-        # openpyxl reads every sheet that states no dimensions when it opens the workbook, so damage in any of
-        # them is what it reports. Not within the handler: an error raised there would name the first as its
-        # context, and a damaged file would not be taken for one.
-        for found in sheet.parent.worksheets:
-            ReadOnlyWorksheet._get_size(found)
-    raise failed
+    try:
+        if _native is not None:
+            # openpyxl reads every sheet that states no dimensions when it opens the workbook, so damage in any of
+            # them is what it reports. Not within the handler: an error raised there would name the first as its
+            # context, and a damaged file would not be taken for one.
+            for found in sheet.parent.worksheets:
+                ReadOnlyWorksheet._get_size(found)
+        raise failed
+    finally:
+        # The error holds this frame and, through its callers, the rows read so far.
+        del failed
 
 
 def _either_rows(sheet, value, number):

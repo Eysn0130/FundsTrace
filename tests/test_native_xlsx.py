@@ -1,7 +1,8 @@
 """The Rust worksheet reader gives the cells openpyxl gives, or leaves the sheet to it."""
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import date, datetime, time, timedelta
+import gc
 import importlib.util
 import io
 import os
@@ -10,6 +11,7 @@ import random
 import re
 import subprocess
 import sys
+import weakref
 import zipfile
 
 from openpyxl import Workbook
@@ -513,3 +515,37 @@ def test_an_upload_is_read_or_refused_alike(client, database, make_case, monkeyp
         assert database.q_raw("select id from flows where case_id=?", [case_id]) == []
     assert answers[0] == answers[1]
     assert (answers[0][0] == 200) == (name in {"whole.xlsx", "whole.xls"} or "named" in name), answers[0]
+
+
+@pytest.mark.parametrize("module", [None, rust])
+def test_a_failed_read_lets_go_of_the_rows_before_it(monkeypatch, module):
+    class Row(list):
+        """A list that can be watched."""
+
+    monkeypatch.setattr(xlsx_cells, "_native", module)
+    book = Workbook()
+    for number in range(3):
+        book.active.append([number, date(2026, 1, 1)])
+    stream = io.BytesIO()
+    book.save(stream)
+
+    def value(row_no, index, cell):
+        if row_no == 3 and index == 1:
+            raise RuntimeError("synthetic")
+        return cell.value
+
+    def read():
+        kept = Row()
+        watched.append(weakref.ref(kept))
+        for row in xlsx_cells.rows(xlsx_cells.load(stream.getvalue()).active, value, lambda number, _: number):
+            kept.append(row)
+
+    watched = []
+    gc.collect()
+    gc.disable()
+    try:
+        with suppress(RuntimeError):
+            read()
+        assert watched[0]() is None
+    finally:
+        gc.enable()
