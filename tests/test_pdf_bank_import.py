@@ -530,7 +530,7 @@ def test_an_account_whose_end_is_unclear_holds_the_original():
     assert_whole_hold(ledger.raw(rows), "账号分组不清")
 
 
-@pytest.mark.parametrize("statement", ["币　种：美元", "币 种：USD", f"账号：{CARD} 美元", "美元活期明细"])
+@pytest.mark.parametrize("statement", ["币　种：美元", "Curr: USD", "Cur.: USD", "币 种：USD", f"账号：{CARD} 美元", "美元活期明细"])
 def test_a_foreign_ledger_is_never_counted_in_yuan(statement):
     items = entries(6)
     ledger, rows = plain_list(items)
@@ -879,3 +879,41 @@ def test_a_hidden_row_beside_a_repeated_watermark_is_missed_on_no_page():
             if number == lost:
                 page.text(900, 300, "20240105 100000").text(1000, 300, "消费 12.34 987.66")
         assert_whole_hold(document(pages), "没有读入")
+
+
+@pytest.mark.parametrize("every", [True, False])
+@pytest.mark.parametrize("lines", [
+    [["币种", "期初余额", "借方发生额", "贷方发生额", "期末余额"], ["人民币", "{first}", "{out}", "{came}", "{last}"]],
+    [["账号", "币种", "支出笔数", "支出金额"], [CARD, "人民币", "4", "CNY {out}"]],
+    [["起止日期", "支出合计", "收入合计"], ["2024-01-01", "￥ {out}", "￥ {came}"]],
+    [["项目", "支出", "收入"], ["笔数", "4", "8"], ["金额", "{out}", "{came}"]],
+    [["", "笔数", "金额"], ["支出", "4", "{out}"], ["收入", "8", "{came}"]],
+    [["支出合计", "收入合计"], ["(元)", "(元)"], ["{out}", "{came}"]],
+    [["支出合计", "收入合计"], ["Withdrawals", "Deposits"], ["{out}", "{came}"]]])
+def test_a_box_that_also_tells_whose_sums_they_are(every, lines):
+    items = entries(36)
+    ledger, rows = plain_list(items, per_page=12)
+    above = ledger.head
+
+    def head(number, count):
+        chunk = items[12 * (number - 1):12 * number]
+        sums = {"first": money(chunk[0][2] - chunk[0][1]), "last": money(chunk[-1][2]),
+                "out": money(-sum(change for _t, change, _b in chunk if change < 0)),
+                "came": money(sum(change for _t, change, _b in chunk if change > 0))}
+        box = [[(300 + 90 * index, text.format(**sums)) for index, text in enumerate(line) if text] for line in lines]
+        return above(number, count) + (box if every or number == 1 else [])
+
+    ledger.head = head
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(items)
+    assert {row[side] for row in plan["rows"] for side in ("payer_name", "payee_name")} == {"测试甲", "测试乙", "测试丁贸易有限公司"}
+
+
+def test_a_lone_row_under_an_unknown_date_name_is_no_box():
+    items = entries(11)
+    columns = [("凭证日期", 20, 90, "left"), ("支出", 100, 170, "right"), ("收入", 180, 250, "right"), ("余额", 260, 330, "right")]
+    rows = [[f"{time:%Y-%m-%d}", money(-change) if change < 0 else "", money(change) if change > 0 else "", money(balance)]
+            for time, change, balance in items]
+    head = [[(20, f"账号：{CARD}"), (300, "币种：人民币")]]
+    known = Ledger([("交易日期", *columns[0][1:]), *columns[1:]], head=head)
+    assert_whole_hold(document(Ledger(columns, head=head).pages(rows[:1]) + known.pages(rows[1:])), "没有读进表格")

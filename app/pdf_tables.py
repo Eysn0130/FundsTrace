@@ -100,7 +100,7 @@ _SERIAL = re.compile(r"流水|编号|查询|验证|防伪|序列|单号|回单|�
 _CARD = re.compile(r"(?<![\w*-])\d[\d-]+\d(?![\w*-])")
 _GROUPS = re.compile(r"\d{4}(?:-\d{4}){2,}(?:-\d{1,4})?")
 # What a statement line says its table is of: each new value starts another ledger.
-_LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账户序号|分户账号|(?i:currency|\bccy|\bcur(?=\s*[:：])))[^:：]{0,4}[:：]\s*(\S+)")
+_LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账户序号|分户账号|(?i:currency|\bccy|\bcur(?!rent\b)[a-z]*\.?(?=\s*[:：])))[^:：]{0,4}[:：]\s*(\S+)")
 _OWNER = re.compile(r"(?:户\s*名|[账帐]\s*[号户]|卡\s*号|客户|币\s*种|货\s*币|(?i:account|currency|card))[^:：]{0,8}[:：]")
 _FOREIGN_MONEY = re.compile(r"(?:美元|港币|港元|欧元|日元|英镑|澳元|加元|澳大利亚元|加拿大元|新加坡元|瑞士法郎|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|CHF)"
                             r"(?:账户|帐户|户|活期|定期|存款|现钞|现汇|钞|汇|交易|对账单|明细|清单)*(?=$|[\s(（])")
@@ -534,9 +534,13 @@ _NAMED_NUMBER = re.compile(r"[:：][^\s:：]+|(?:余额|笔数|条数|总数|记
 
 # Under a known heading the columns tell a teller's number from an amount.
 _TELLER = re.compile(r"(?:柜员|操作员|网点|机构|客服|版本)\s*[A-Za-z]?\d+(?=\s|$)")
-_NAMES_AMOUNT = re.compile(r"[:：]$|(?:收入|支出|借方|贷方|转入|转出|存入|支取|余额|结余|结转|额度|[合总累小]计|总额|金额|发生额|笔数|(?i:credit|debit|balance|total))"
+_NAMES_AMOUNT = re.compile(r"[:：]$|(?:收入|支出|借方|贷方|转入|转出|存入|支取|余额|结余|结转|额度|[合总累小]计|总额|金额|发生额|净额|差额|收支差|[入出取存]额|流[入出]|笔数|(?i:credits?|debits?|withdrawals?|deposits?|balance|total))"
                            r"(?:[(（][^)）]{1,6}[)）])?$")
-_BOX_NAME = re.compile(r"日期?$|^[(（].{1,6}[)）]$|^(?:本期|总|本页|(?i:total))$")
+# What a box of sums names beside its amounts, and of these what covers a time.
+_BOX_MORE = re.compile(r"^(?:[(（][^)）]{1,6}[)）]|[A-Za-z./&]+)$")
+_BOX_NAME = re.compile(r"币\s*种|货币|[账帐卡]\s*号|户\s*名|项目|类型|储种|钞汇|[笔次]数|利息|可用|冻结|额$|^(?:本期|本页|总)$|" + _BOX_MORE.pattern)
+_BOX_TIME = re.compile(r"月份|期间|周期|(?:起|止|始|束)(?:日期?|时间)$")
+_BOX_MONEY = re.compile(r"(?:人民币|CNY|RMB|[¥￥])?\s*(?:[-－—]+|(?P<number>[+-]?[\d,]+(?:\.\d+)?))?\s*[元笔次]?")
 _NAMES_NUMBER = re.compile(r"(?:余额|结余|金额|发生额|[合总]计|总额|[笔条总页]数|[号户码])\s*[:：]$")
 
 
@@ -575,21 +579,48 @@ def _dayed(line):
     return _DAY_WORD.search(_NAMED_DATE.sub(" ", _SPAN.sub(" ", line.text))) is not None
 
 
-def _box(names, values):
-    """Whether two lines are a box of sums: names alone, and nothing but their values under them.
-    Names with a trade date among them are a table's heading."""
-    if (len(names.words) < 2 or values.y - names.y > 3 * names.size
-            or not any(_NAMES_AMOUNT.search(word.text) for word in names.words)
-            or not all(_NAMES_AMOUNT.search(word.text) or _BOX_NAME.search(word.text) for word in names.words)
+def _box_values(names, line):
+    """Whether every word of a line is a value under its name in a box of sums, and one of them a sum."""
+    slack, sums = 2 * line.size, 0
+    timed = any(_BOX_TIME.search(name.text) for name in names.words)
+    for word in line.words:
+        over = [name.text for name in names.words if name.x0 < word.x1 + slack and name.x1 > word.x0 - slack]
+        value = _BOX_MONEY.fullmatch(word.text)
+        if _DAY_WORD.search(word.text) or timed and word.text in ("至", "到", "~", "－", "—", "-"):
+            if not timed:
+                return False
+        elif value and over:
+            sums += value["number"] is not None and any(_NAMES_AMOUNT.search(name) for name in over)
+        # A line of values may have its own name at the left: 支出, 笔数.
+        elif not (any(_BOX_NAME.search(name) or _BOX_TIME.search(name) for name in over)
+                  or not over and (_NAMES_AMOUNT.search(word.text) or _BOX_NAME.search(word.text))):
+            return False
+    return sums > 0
+
+
+def _box(names, lines):
+    """How many of the lines under a line of names make a box of sums with it: every name is a sum's or tells whose or of
+    what time it is, and every value stands under its name. Another date's name makes it a table's heading."""
+    if (len(names.words) < 2 or not any(_NAMES_AMOUNT.search(word.text) for word in names.words)
+            or not all(any(kind.search(word.text) for kind in (_NAMES_AMOUNT, _BOX_NAME, _BOX_TIME)) for word in names.words)
             or any(field(word.text) == "trade_time" for word in names.words)):
-        return False
-    slack = 2 * values.size
-    return all((word.text in ("元", "笔") or _DAY_WORD.fullmatch(word.text) or _NUMBER.fullmatch(re.sub(r"[元笔]$", "", word.text)))
-               and any(name.x0 < word.x1 + slack and name.x1 > word.x0 - slack for name in names.words) for word in values.words)
+        return 0
+    # The unit or the English may stand on a line of its own.
+    start = 1 if lines and all(_BOX_MORE.search(word.text) for word in lines[0].words) else 0
+    end, above = start, lines[0] if start else names
+    # Only the first line of values may hold dates: a dated line further down may be a row.
+    while (end < len(lines) and lines[end].y - above.y <= 3 * above.size and _box_values(names, lines[end])
+           and not (end > start and _dayed(lines[end]))):
+        end, above = end + 1, lines[end]
+    return end if end > start else 0
 
 
 def _boxes(lines):
-    return {id(line) for pair in zip(lines, lines[1:]) if _box(*pair) for line in pair}
+    found = set()
+    for index, names in enumerate(lines):
+        if count := _box(names, lines[index + 1:]):
+            found.update(id(line) for line in lines[index:index + 1 + count])
+    return found
 
 
 def _row_part(line, header):
