@@ -891,7 +891,8 @@ def _decorate_terminals(nodes, source, params, dots=None):
         unsettled[row["own"]].append(str(row["id"]))
     for own, asked in unsettled.items():
         # A move inside the account with no way stated: its line's dot opens the record and why.
-        next(line for line in lines[own] if line["direction"] == "unknown")["trace_anchors"] = asked
+        if line := next((line for line in lines[own] if line["direction"] == "unknown"), None):
+            line["trace_anchors"] = asked
     for node in nodes:
         if node["account"] in lines:
             node["terminal_subtotals"] = sorted(lines[node["account"]],
