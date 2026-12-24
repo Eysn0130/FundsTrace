@@ -650,3 +650,70 @@ def test_a_reversal_printed_out_of_its_order_is_never_turned_without_a_question(
                                                          for day, flag, amount, balance, word in rows])]
     assert found([0, 1, 3, 4, 2, 5])[2][1] == "direction"
     assert found(range(6)) == [("in" if row[1] == "进" else "out", None) for row in posted]
+
+
+# A wage first, then purchases written as plus and one refund written as minus: (type, what moved, as written).
+MIXED = (("工资", 800000, 800000), ("消费", -3000, 3000), ("消费", -1250, 1250), ("消费", -9900, 9900), ("消费", -4500, 4500),
+         ("退货", 1990, -1990), ("消费", -700, 700))
+
+
+def first_rows(book, *, typed=False, newest=False, start=1_000_000, balances=True):
+    """What the reading makes of a book whose signs are no way of its own, oldest row first."""
+    held, rows = start, []
+    for day, (kind, moved, written) in enumerate(book, 1):
+        held += moved
+        rows.append([f"2024-01-{day:02d} 10:00:00", "SYN-OWN", "SYN-PEER", kind if typed else "", f"{written / 100:.2f}",
+                     f"{held / 100:.2f}" if balances else ""])
+    found = read([*PLAIN, "余额"], rows[::-1] if newest else rows)
+    return found[::-1] if newest else found
+
+
+@pytest.mark.parametrize("newest", (False, True))
+@pytest.mark.parametrize("typed", (False, True))
+def test_the_first_row_of_a_book_is_never_read_silently_by_the_signs_of_the_others(typed, newest):
+    first, *rest = first_rows(MIXED, typed=typed, newest=newest)
+    assert first[1:] == ("8000.00", "CNY", "direction")
+    assert [row[0] for row in rest] == ["out", "out", "out", "out", "in", "out"]
+    if typed:
+        assert first[0] == "in"  # Its own class says what it is, whatever a plus means elsewhere.
+
+
+@pytest.mark.parametrize("newest", (False, True))
+def test_a_first_row_asks_where_the_balances_show_its_signs_both_ways(newest):
+    """A refund and one reversal alone bear a minus; the rest are written without a sign."""
+    moved = (5200, -3000, -1250, -9900, 300000, -4500, -880, -6000, -7700, -2600, 12000, -3140, -990)
+    book = [("", way, -abs(way) if place in (0, 6) else abs(way)) for place, way in enumerate(moved)]
+    first, *rest = first_rows(book, newest=newest)
+    assert first[1:] == ("52.00", "CNY", "direction")
+    assert [row[0] for row in rest] == ["out" if way < 0 else "in" for way in moved[1:]]
+
+
+@pytest.mark.parametrize("newest", (False, True))
+def test_a_break_in_the_balances_leaves_its_next_row_to_a_question(newest):
+    rows, held = [], 1_000_000
+    for day, (moved, written) in enumerate([way[1:] for way in MIXED[1:]] + [(800000, 800000)] + [way[1:] for way in MIXED[1:]], 1):
+        held += moved + (55555 if day == 7 else 0)
+        rows.append([f"2024-01-{day:02d} 10:00:00", "SYN-OWN", "SYN-PEER", "", f"{written / 100:.2f}", f"{held / 100:.2f}"])
+    found = read([*PLAIN, "余额"], rows[::-1] if newest else rows)
+    found = found[::-1] if newest else found
+    assert found[6][1:] == ("8000.00", "CNY", "direction") and found[0][-1] == "direction"
+    # The row printed first asks once what the signs of the whole table mean.
+    assert [row[-1] for row in found[7:]] == [None] * 5 + (["direction"] if newest else [None])
+
+
+@pytest.mark.parametrize("newest", (False, True))
+def test_two_balances_that_bear_a_minus_out_let_the_first_row_stand_on_its_sign(newest):
+    book = [("", way, way) for way in (800000, -3000, 1250)]
+    assert [(row[0], row[-1]) for row in first_rows(book, newest=newest)] == [("in", None), ("out", None), ("in", None)]
+    book = [("", way, way) for way in (-800000, -3000, 1250)]
+    assert [(row[0], row[-1]) for row in first_rows(book, newest=newest)] == [("out", None), ("out", None), ("in", None)]
+
+
+def test_each_account_of_a_table_has_a_first_row_of_its_own():
+    rows, held = [], {"SYN-OWN": 1_000_000, "SYN-TWO": 500_000}
+    for own in held:
+        for _, moved, written in MIXED:
+            held[own] += moved
+            rows.append([f"2024-01-{len(rows) + 1:02d} 10:00:00", own, "SYN-PEER", "", f"{written / 100:.2f}", f"{held[own] / 100:.2f}"])
+    found = read([*PLAIN, "余额"], rows)
+    assert [place for place, row in enumerate(found) if row[-1]] == [0, 7]
