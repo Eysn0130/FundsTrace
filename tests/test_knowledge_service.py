@@ -277,6 +277,57 @@ def test_an_uncollected_answer_survives_questions_of_other_cases(kb, monkeypatch
     assert "500.00" in second("status")["text"]
 
 
+def test_a_case_created_again_with_the_same_id_gets_nothing_of_the_old_question(kb, monkeypatch):
+    panel_worker(kb, monkeypatch, f"answer:{SAID}")
+    ask_of(kb, "8", "1")
+    stock("8")
+    old = home_ticket(kb, "2" * 36, case="8")
+    assert ask_of(kb, "8", "2")("start") == {"busy": True}
+    kb.cases["8"] = "2026-12-05T08:00:00"
+    kb.service.case_deleted("8")
+    assert not kb.service.task["busy"] and "8" not in kb.service.held
+    ask = ask_of(kb, "8", "2", connect=False)
+    assert "案件已变更" in ask("status", **old)["text"]
+    assert ask("status", binding=old["binding"]) == {"text": service_module.STALE_QUESTION}
+    assert home_ticket(kb, "2" * 36, case="8")["binding"] != old["binding"]
+    assert library.state(paths.case_root("8"))["sequence"] == 0
+
+
+def test_a_publication_keeps_its_library_while_pages_and_questions_come_and_go(kb, monkeypatch):
+    window, bound = opened(kb, "7")
+    ticket = plan(kb, bound).json()["ticket"]
+    fake_worker(monkeypatch, 'import json,time;print(json.dumps({"event":"loading"}),flush=True);time.sleep(60)')
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+    wait(kb, bound, lambda s: s.get("event") == "loading" and kb.service.task.get("process"))
+    settled, reconcile = [], service_module.staging_files.reconcile
+    monkeypatch.setattr(service_module.staging_files, "reconcile",
+                        lambda root, operation=None: settled.append((root.name, operation)) or reconcile(root, operation))
+    for request, case in enumerate(["8", "7", "8"], 2):
+        kb.post(P + "/bind", json={"window": window, "generation": 0, "request": request, "case": case,
+                                   "scope": "case", "background": True}).raise_for_status()
+        home_ticket(kb, "1" * 36, case="7")
+        assert held("7") and kb.service.task["busy"]
+    assert ("7", None) not in settled
+    process = kb.service.task["process"]
+    kb.cases.pop("7")
+    kb.service.case_deleted("7")
+    assert process.wait(timeout=10) is not None and "7" not in kb.service.held
+
+
+def test_a_library_that_could_not_be_settled_is_not_kept(kb, monkeypatch):
+    opened(kb, "7")
+
+    def unreadable(*_):
+        raise OSError("SYN")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service_module.staging_files, "reconcile", unreadable)
+        assert not kb.service.home({"op": "catalog", "id": "3" * 36, "case": "8", "case_key": f"8-{kb.cases['8']}",
+                                    "scope": "case"})["enabled"]
+    assert "8" not in kb.service.held and not held("8")
+    home_ticket(kb, "3" * 36, case="8")
+
+
 def test_a_question_first_still_tells_the_page_what_was_left_unfinished(kb, monkeypatch):
     opened(kb, "8")
     kb.service.close()

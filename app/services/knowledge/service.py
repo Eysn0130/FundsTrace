@@ -308,8 +308,13 @@ class KnowledgeService:
         """Own a case library. What an interrupted publication left is settled before anything else uses it."""
         if case["id"] in self.held:
             return
-        self.held[case["id"]] = library.own(root)
-        found = staging_files.reconcile(root)
+        owner = library.own(root)
+        try:
+            found = staging_files.reconcile(root)
+        except BaseException:
+            owner.close()
+            raise
+        self.held[case["id"]] = owner
         # Shown when the case's page opens, also when a question held the library first.
         if any(found.values()) or case["id"] not in self.recovered:
             self.recovered[case["id"]] = found
