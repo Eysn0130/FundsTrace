@@ -245,8 +245,9 @@ def _forged(content, change, *, sealed):
             path = Path(directory) / name
             path.write_bytes(members[name + ".parquet"])
             con.execute(f"create table {name} as select * from read_parquet('{path}')")
-        con.execute(f"update flows set {change} where amount=10")
-        found = con.execute("select * from flows where amount=10")
+        [changed] = con.execute("select id from flows where amount=10").fetchone()
+        con.execute(f"update flows set {change} where id=?", [changed])
+        found = con.execute("select * from flows where id=?", [changed])
         flow = {name.strip(): None for name in case_packages.ZONED_FLOW_COLS.split(",")}
         flow.update(zip([column[0] for column in found.description], found.fetchone()))
         for source, row, text in con.execute("""select r.source_id,r.record_no,r.details_json from import_records r
@@ -375,3 +376,49 @@ def test_a_package_of_an_earlier_version_restores_and_only_notes_the_rows(client
     answer = _restore(client, earlier)
     assert answer.status_code == 200, answer.text
     assert answer.json()["party_notes"] > 0 and _facts(client, answer.json()["case_id"]) == before
+
+
+@pytest.mark.parametrize("how", ["file", "folder", "bank"])
+def test_a_forged_payment_is_refused_with_every_digest_worked_out_again(client, database, make_case, how):
+    """A row with a ledger entry says all of its flow; one flow more or one less leaves the journal without it."""
+    case = make_case("SYN forged payment")
+    if how == "bank":
+        accepted(client, case, [("tx.csv", table("transaction", [transaction(交易金额="10.00")]))])
+    else:
+        rows = [f"2026-01-01 10:0{side}:00," + ",".join(FACTS[name][side] for name in OWN_AND_COUNTER) for side in (0, 1)]
+        _imported(client, case, how, "\n".join([",".join(("交易时间", *OWN_AND_COUNTER)), *rows, ""]).encode("utf-8-sig"))
+    content = _package(client, case)
+    [flow] = database.q_raw("select payer_account=self_account paid from flows where case_id=? and amount=10", [case])
+    other = "payee" if flow["paid"] else "payer"
+    turned = "payer_account=payee_account,payee_account=payer_account,payer_name=payee_name,payee_name=payer_name"
+    cases = database.q_raw("select count(*) n from cases")[0]["n"]
+    for change in ("amount=11", "balance=1", "currency='USD'", "trade_time=trade_time+interval 1 day", turned, f"{other}_account='SYN-ELSE'",
+                   f"{other}_name='合成另一人'", "self_account='SYN-ELSE'", "self_account=''"):
+        for sealed in (True, False):
+            answer = _restore(client, _forged(content, change, sealed=sealed))
+            assert answer.status_code == 400, (change, sealed, answer.text)
+    for change in ("delete from entries where amount=10",
+                   "insert into entries by name select * replace (900000001 as id, 77 as amount) from entries where amount=10"):
+        answer = _restore(client, _flows_changed(content, change))
+        assert answer.status_code == 400, (change, answer.text)
+    assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
+
+
+def _flows_changed(content, change):
+    """The package with one flow more or less, its whole-content digest worked out again."""
+    from app import duckdb_engine
+    from package_formats import resealed
+    with zipfile.ZipFile(io.BytesIO(content)) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    with tempfile.TemporaryDirectory() as directory, duckdb_engine.connect() as con:
+        path, out = Path(directory) / "flows", Path(directory) / "new"
+        path.write_bytes(members["flows.parquet"])
+        con.execute(f"create table entries as select * from read_parquet('{path}')")
+        con.execute(change)
+        con.execute(f"copy entries to '{out}' (format parquet)")
+        members["flows.parquet"] = out.read_bytes()
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as target:
+        for name, value in members.items():
+            target.writestr(name, value)
+    return resealed(stream.getvalue())

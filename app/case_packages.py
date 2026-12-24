@@ -1192,15 +1192,15 @@ def _turned(flow, parties):
     return kept[0] != kept[1] and kept == (parties[1] or "", parties[0] or "")
 
 
-def _table_journals(check, paths, unlike):
+def _table_journals(check, paths, unlike, sealed):
     """Validate automatic-table journals independently of bank-feedback rules.
 
     A record's flow is the one its flow_sha256 names. Its parties are not derived from the declared cells
     again: an import may leave a side blank, fill it from another column or a line above the header, or read
     one of two numbers. A record whose declaration names another counterparty goes to ``unlike`` as
-    (source, member, row) and refuses nothing. Two things are no reading of cells and still refuse: a flow that
-    pays the other way from the parties its record states, and one whose own side is not the own account of the
-    ledger entry of the record that wrote it, made after all of that (a duplicate knows only its own table). A record with neither a ledger entry nor an
+    (source, member, row) and refuses nothing; one that pays the other way does refuse. A ledger entry was made
+    after all of that, so its flow must be the same in every field but what it leaves blank, a duplicate's
+    holder, and the own side of a duplicate, which knows only its own table. A record with neither a ledger entry nor an
     identity declaration states no parties to compare. Against a digest worked out again on purpose no rule here
     is proof."""
     tables = check.execute("select source_id,parser_version,imported_at,sha256 from import_sources where row_kind='table_record'").fetchall()
@@ -1397,6 +1397,9 @@ def _table_journals(check, paths, unlike):
                     (r.disposition not in ('imported','duplicate') or r.disposition<>f.disposition))) limit 1""").fetchone():
         _invalid("自动表格流水来源与记录处置不一致")
 
+    # The flows no record in the package says it wrote: the imports that did were withdrawn.
+    unwritten = {flow for flow, in check.execute(
+        "select flow_id from flow_sources group by flow_id having bool_and(disposition='duplicate')").fetchall()}
     flow_fields = tuple(field.strip() for field in ZONED_FLOW_COLS.split(",")
                         if field.strip() not in ("id", "batch_id"))
     batches = _ordered_records(check, """select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,
@@ -1897,17 +1900,23 @@ def _table_journals(check, paths, unlike):
                 kept = dict(zip(flow_fields, facts))
                 stated = ledger_entry["row"]
                 if flow_id is not None and any((stated[field] or "") != (kept[field] or "") for field in _PARTIES):
+                    # The import may fill what its entry leaves blank, not with the own number where the entry has
+                    # it not; a duplicate's table may spell its holder otherwise.
                     own_side = {"out": "payer", "in": "payee"}.get(ledger_entry["direction"])
-                    accounts = [stated["payer_account"], stated["payee_account"]]
-                    if (_turned(kept, accounts) or own_side and (kept[own_side + "_account"] or "") != stated["self_account"]
-                            or not own_side and any((kept[side] or "") == stated["self_account"] != (stated[side] or "")
-                                                    for side in ("payer_account", "payee_account"))):
+                    own_name = f"{own_side}_name" if disposition == "duplicate" else None
+                    if any((stated[field] or "") != (kept[field] or "") and stated[field] and field != own_name for field in _PARTIES) or any(
+                            (kept[f"{side}_account"] or "") != (stated[f"{side}_account"] or "")
+                            and ((kept[f"{side}_account"] or "") == stated["self_account"]) != (side == own_side) for side in ("payer", "payee")):
                         _invalid("来源记账与保留原始分录不一致")
                     unlike.add((source_id, path, source_row))
                     stated = {**stated, **{field: kept[field] for field in _PARTIES}}
                 if disposition == "duplicate" and any((stated[field] or "") != (kept[field] or "") for field in ("self_account", "self_name")):
                     # The flow keeps the own side its first import wrote, which this record does not know: none, its
-                    # holder otherwise, a card, 现金, or (up to v0.1.17) the other end of the payment.
+                    # holder otherwise, a card, 现金, or (up to v0.1.17) the other end of the payment. With no record left
+                    # that wrote it, a package of this program can only hold none or an end: it asks the rest on withdrawal.
+                    if (sealed and kept["self_account"] and kept["self_account"] != stated["self_account"] and flow_id in unwritten
+                            and {kept["self_account"], stated["self_account"]} != {kept["payer_account"], kept["payee_account"]}):
+                        _invalid("来源记账与保留原始分录不一致")
                     unlike.add((source_id, path, source_row))
                     stated = {**stated, **{field: kept[field] for field in ("self_account", "self_name")}}
                 if flow_id is not None and (ledger_entry["kind"] == "context"
@@ -2830,6 +2839,10 @@ def _validate_package(content, directory, unlike=None):
                 if check.execute("""select 1 from flow_sources f join import_source_operations o using(source_id)
                       where not o.active limit 1""").fetchone():
                     _invalid("已撤回的导入操作仍含活动来源链接")
+                if CONTENT_DIGEST in exported and check.execute("""select 1 from flows f
+                      join import_source_operations o on o.batch_id=f.batch_id join import_sources s on s.source_id=o.source_id
+                      where s.row_kind='table_record' and f.id not in (select flow_id from flow_sources) limit 1""").fetchone():
+                    _invalid("导入批次里有流水没有来源记录")
                 if has_resolution and check.execute("""select 1 from evidence_sources e
                       left join import_source_operations o using(source_id)
                       where o.source_id is null or o.active is distinct from e.active
@@ -2847,7 +2860,7 @@ def _validate_package(content, directory, unlike=None):
                         _invalid("记录日志引用了不存在或不支持的来源")
                 unlike = set() if unlike is None else unlike
                 _feedback_journals(check, paths, unlike)
-                _table_journals(check, paths, unlike)
+                _table_journals(check, paths, unlike, CONTENT_DIGEST in exported)
                 _pdf_journals(check, paths)
                 _pdf_text_journals(check, paths)
             from .services import materials
