@@ -467,3 +467,40 @@ for(const size of [56,80])test(`24-account chain reserves four pixels beside amo
   assert.ok(level>=18,'most of the chain reads along straight rows');
   assert.equal(JSON.stringify(graph),before,'layout cannot rewrite account direction or exact monetary strings');
 });
+
+for (const direction of ['LR', 'TB']) test(`${direction}: money that splits and gathers again reads from its payer, only a round trip is a loop`, () => {
+  const axis = direction === 'LR' ? 'x' : 'y';
+  for (const links of ['AB AC BD CD', 'AB BC CF AD DE EF', 'AC AD BC BD']) {
+    const edges = links.split(' ').map(([a, b]) => edge(a, b)), nodes = [...new Set(links.replaceAll(' ', ''))].map(id => node(id));
+    const result = finish({ ...input(nodes, edges), direction }), p = points(result);
+    for (const e of edges) assert.ok(p.get(e.source)[axis] < p.get(e.target)[axis], `${links}: ${e.source} is not ahead of ${e.target}`);
+  }
+  for (const links of ['AB BC CD DA', 'BA CB DC AD']) {
+    const result = finish({ ...input([...'ABCD'].map(id => node(id)), links.split(' ').map(([a, b]) => edge(a, b))), direction });
+    assert.equal(result.layout.regions[0].method, 'closed-loop');
+  }
+});
+
+test('the order relations arrive in never moves an account, also where relations pass a layer', () => {
+  let seed = 7; const random = n => (seed = (seed * 48271) % 2147483647) % n;
+  for (let round = 0; round < 300; round++) {
+    const n = 4 + random(9), ids = Array.from({ length: n }, (_, i) => `N${10 + i}`), keys = new Set();
+    for (let k = 0; k < n * 1.6; k++) { const b = 1 + random(n - 1); keys.add(`${ids[random(b)]}|${ids[b]}`); }
+    const edges = [...keys].map(key => edge(...key.split('|'))), mixed = [...edges]; for (let i = mixed.length - 1; i > 0; i--) { const j = random(i + 1); [mixed[i], mixed[j]] = [mixed[j], mixed[i]]; }
+    const graph = input(ids.map(id => node(id)), edges);
+    assert.deepEqual(canonical(finish({ ...graph, edges: mixed })), canonical(finish(graph)), [...keys].join(' '));
+  }
+});
+
+// Counted in places looked at, not in time: the bound holds on any computer.
+test('tangled centers and long second hops stay within a bounded amount of work', () => {
+  const clique = (centers, count) => { const nodes = Array.from({ length: count }, (_, i) => node(`N${String(i).padStart(5, '0')}`)), edges = [];
+    for (let a = 0; a < centers; a++) for (let b = 0; b < centers; b++) if (a !== b) edges.push(edge(nodes[a].id, nodes[b].id));
+    for (let i = centers; i < count; i++) edges.push(edge(nodes[i % centers].id, nodes[i].id)); return input(nodes, edges); };
+  const steps = graph => { const model = layout.simulation(graph); let count = 0; while (model.step()) count++; return { count, result: model.result() }; };
+  const small = clique(40, 200), { count, result } = steps(small);
+  assertSeparated(small, result); assert.ok(count < 1500, `${count} steps`);
+  // Every side of every center is taken here, so no ring has a free arc.
+  const packed = clique(300, 2000), crowded = finish(packed);
+  assert.equal(crowded.nodes.length, 2000); assert.ok(crowded.nodes.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)));
+});

@@ -580,6 +580,10 @@
     const start = members[0], ahead = graph.out[start].find(i => i !== start) ?? graph.adj[start][0], ring = [start];
     for (let from = start, at = ahead; at !== start; [from, at] = [at, graph.adj[at].find(i => i !== from)]) ring.push(at);
     if (ring.length !== members.length) return null;
+    // Money that splits and gathers again also has a closed outline, yet it
+    // has a first payer. Only a round trip of payments is drawn as a loop.
+    const pays = (from, to) => graph.out[from].includes(to), after = at => ring[(at + 1) % ring.length];
+    if (!ring.every((i, at) => pays(i, after(at))) && !ring.every((i, at) => pays(after(at), i))) return null;
     let width = 0, height = 0, along = 0, across = 0, reachX = 0, reachY = 0;
     for (const i of members) { const d = graph.dim[i]; reachX = Math.max(reachX, d.width / 2 + Math.abs(d.offsetX)); reachY = Math.max(reachY, d.height / 2 + Math.abs(d.offsetY)); width = Math.max(width, d.width); height = Math.max(height, d.height);
       for (const e of graph.edgeOut[i]) { along = Math.max(along, e.labelWidth); across = Math.max(across, e.labelWidth ? e.labelHeight : 0); } }
@@ -606,6 +610,8 @@
       if (!link) { linkOf.set(key, link = { from, to, along: 0, across: 0 }); links.push(link); }
       link.along = Math.max(link.along, edge.labelWidth); link.across = Math.max(link.across, edge.labelWidth ? edge.labelHeight : 0);
     }
+    // Equal layers keep this order, so it may not come from the input.
+    links.sort((a, b) => graph.byId(a.from, b.from) || graph.byId(a.to, b.to));
     const next = new Map(members.map(i => [i, []])), prev = new Map(members.map(i => [i, []])), rank = new Map(members.map(i => [i, 0]));
     for (const link of links) { next.get(link.from).push(link.to); prev.get(link.to).push(link.from); }
     const ordered = [...members].sort((a, b) => sequence.get(a) - sequence.get(b));
@@ -737,7 +743,8 @@
       const length = RING[a + 1] - RING[a]; open.push({ angle, from: total }); total += length;
     }
     const angles = [];
-    if (!open.length) return angles;
+    // Relations all around leave no side free. The ring is then shared.
+    if (!open.length) return blocked.length ? ringAngles(count, [], turn) : angles;
     for (let n = 0, at = 0; n < count; n++) {
       const wanted = ((n + turn) / count) % 1 * total;
       if (at && open[at].from > wanted) at = 0;
@@ -830,7 +837,10 @@
       return Math.hypot(Math.max(0, dx - flat.hw) / (round.hw + mx), Math.max(0, dy - flat.hh) / (round.hh + my)) < 1;
     });
     const frame = graph.mirrored ? { x: Math.sqrt(3 / 5) * CW, y: Math.sqrt(5 / 3) * CW } : { x: Math.sqrt(5 / 3) * CW, y: Math.sqrt(3 / 5) * CW };
-    const crowded = items.length > 400, angles = crowded ? 12 : 24;
+    // Where nearly everything relates to everything no place is out of the way.
+    // Counted, never timed, so one case always takes the same path.
+    const between = items.reduce((sum, item) => sum + item.near.size, 0) / 2, tangled = between > 130;
+    const crowded = items.length > 400 || tangled, angles = crowded ? 12 : 24;
     let sumX = 0, sumY = 0, area = 0;
     const settle = item => { grid.add(boxOf(item, item.x, item.y), item);
       const mass = item.hw * item.hh; sumX += item.x * mass; sumY += item.y * mass; area += mass; };
@@ -842,16 +852,16 @@
       extent.minX = extent.minY = Infinity; extent.maxX = extent.maxY = -Infinity;
       for (const o of placed) if (o !== item) {
         extent.minX = Math.min(extent.minX, o.x - o.hw); extent.maxX = Math.max(extent.maxX, o.x + o.hw); extent.minY = Math.min(extent.minY, o.y - o.hh); extent.maxY = Math.max(extent.maxY, o.y + o.hh);
-        if (items.length <= 80) for (const b of o.near.keys()) if (b !== item && b.at > o.at && b.entry) passing.push([o, b]);
+        if (items.length <= 80 && !tangled) for (const b of o.near.keys()) if (b !== item && b.at > o.at && b.entry) passing.push([o, b]);
       }
       const measure = (x, y, limit = Infinity) => { let score = Math.hypot(x - heart.x, y - heart.y) * .6;
         // Fill the shape of the canvas instead of reaching out of it.
         score += spread * Math.max((Math.max(extent.maxX, x + item.hw) - Math.min(extent.minX, x - item.hw)) * CW / frame.x, (Math.max(extent.maxY, y + item.hh) - Math.min(extent.minY, y - item.hh)) * CH / frame.y);
+        for (let n = 0; n < near.length && n < 12; n++) score += Math.hypot(x - near[n][0].x, y - near[n][0].y) * Math.min(4, 1 + Math.log2(near[n][1].weight));
         if (score >= limit) return score;
         // Keep out from under relations that already run past.
         const own = { minX: x - item.hw * .8, maxX: x + item.hw * .8, minY: y - item.hh * .8, maxY: y + item.hh * .8 };
-        for (const [a, b] of passing) if (segmentHitsBox(a, b, own)) score += (item.size + 1) * THROUGH;
-        for (const [o, l] of near.slice(0, 12)) score += Math.hypot(x - o.x, y - o.y) * Math.min(4, 1 + Math.log2(l.weight));
+        for (const [a, b] of passing) if (segmentHitsBox(a, b, own) && (score += (item.size + 1) * THROUGH) >= limit) return score;
         for (const [o, l] of near.slice(0, crowded ? 2 : 4)) {
           if (score >= limit) return score;
           const scale = item.size + o.size + 1, dx = x - o.x, dy = y - o.y, length = Math.hypot(dx, dy) || 1, flow = Math.sign(-l.flow);
@@ -888,7 +898,7 @@
         yield;
       }
       // Early places were chosen before later relations were known. Look again.
-      for (let round = 0; placed.length > 2 && placed.length <= 400 && round < (placed.length <= 80 ? 4 : placed.length <= 150 ? 2 : 1); round++) {
+      for (let round = 0; placed.length > 2 && placed.length <= 400 && round < (tangled ? 1 : placed.length <= 80 ? 4 : placed.length <= 150 ? 2 : 1); round++) {
         let moved = false;
         for (const item of [...placed].reverse()) { lift(item); const next = search(item); if (next.x !== item.x || next.y !== item.y) { Object.assign(item, next); moved = true; } settle(item); yield; }
         if (!moved) break;
@@ -900,7 +910,7 @@
     // Relations alone would string neighbouring centers out in one line. Lean
     // towards the canvas shape only as far as it visibly enlarges the picture.
     let chosen = null;
-    for (const weight of items.length < 4 ? [1] : items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
+    for (const weight of items.length < 4 ? [1] : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
       const option = yield* arrange(weight);
       if (!chosen || option.extent * 1.08 < chosen.extent) chosen = option;
     }
@@ -923,8 +933,8 @@
       item.rings.forEach((r, ring) => { const capacity = ringCapacity(r, openShare), count = Math.min(capacity, Math.ceil(left * capacity / room)); left -= count; room -= capacity;
         for (const angle of ringAngles(count, blocked, ring % 2 ? 0 : .5)) { const p = ringPoint(angle, r); slots.push({ r, ring, angle, x: Math.round(p.x * 1e6) / 1e6, y: Math.round(p.y * 1e6) / 1e6, free: true }); } });
       const side = i => { const pays = graph.out[i].includes(item.center), gets = graph.inc[i].includes(item.center); return pays === gets ? 0 : pays ? -1 : 1; };
-      const cells = new Map(), occupy = (x, y) => { const key = `${Math.round(x)},${Math.round(y)}`; if (!cells.has(key)) cells.set(key, []); cells.get(key).push({ x, y }); };
-      const free = (x, y) => { for (let a = Math.round(x) - 1; a <= Math.round(x) + 1; a++) for (let b = Math.round(y) - 1; b <= Math.round(y) + 1; b++) for (const p of cells.get(`${a},${b}`) || []) if (Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) < .999) return false; return true; };
+      const cells = new Map(), cellKey = (x, y) => (x + 1048576) * 2097152 + y + 1048576, occupy = (x, y) => { const key = cellKey(Math.round(x), Math.round(y)), list = cells.get(key); if (list) list.push({ x, y }); else cells.set(key, [{ x, y }]); };
+      const free = (x, y) => { for (let a = Math.round(x) - 1; a <= Math.round(x) + 1; a++) for (let b = Math.round(y) - 1; b <= Math.round(y) + 1; b++) { const list = cells.get(cellKey(a, b)); if (list) for (const p of list) if (Math.abs(p.x - x) < .999 && Math.abs(p.y - y) < .999) return false; } return true; };
       const at = new Map([[item.center, { x: 0, y: 0 }]]); occupy(0, 0);
       const take = (i, slot) => { slot.free = false; at.set(i, slot); occupy(slot.x, slot.y); put(i, X + slot.x * item.cw, Y + slot.y * item.ch); };
       const branches = new Set(item.members.filter(i => parent.has(i)).map(i => parent.get(i)));
@@ -943,9 +953,12 @@
         const some = openSlots.slice(from, to).sort((a, b) => b.ring - a.ring || a.angle - b.angle);
         group.forEach((i, n) => take(i, some[n])); from = to;
       }
+      const filled = new Map();
       for (const i of item.members) if (parent.has(i)) {
         const p = at.get(parent.get(i)), angle = Math.atan2(p.y, p.x), base = Math.hypot(p.x, p.y); let found = null;
-        for (let out = 0; !found; out++) { const r = base + 1.2 + out * .5;
+        // Rings already filled on this side stay filled for the next account.
+        const sector = `${Math.round(base * 2)}|${Math.round(angle * base / 4)}`;
+        for (let out = filled.get(sector) || 0; !found; out++) { filled.set(sector, out); const r = base + 1.2 + out * .5;
           for (let n = 0; !found && n < Math.max(5, Math.min(40, r * 4)); n++) { const t = angle + (n % 2 ? 1 : -1) * Math.ceil(n / 2) * .5 / r, x = Math.cos(t) * r, y = Math.sin(t) * r; if (free(x, y)) found = { x, y }; } }
         at.set(i, found); occupy(found.x, found.y); put(i, X + found.x * item.cw, Y + found.y * item.ch); if (++work % 64 === 0) yield;
       }
@@ -1153,8 +1166,10 @@
     } };
   }
   function segmentHitsBox(a, b, box) {
+    if (a.x < box.minX && b.x < box.minX || a.x > box.maxX && b.x > box.maxX || a.y < box.minY && b.y < box.minY || a.y > box.maxY && b.y > box.maxY) return false;
     let lo = 0, hi = 1; const dx = b.x - a.x, dy = b.y - a.y;
-    for (const [p, q] of [[-dx, a.x - box.minX], [dx, box.maxX - a.x], [-dy, a.y - box.minY], [dy, box.maxY - a.y]]) {
+    for (let side = 0; side < 4; side++) {
+      const p = side === 0 ? -dx : side === 1 ? dx : side === 2 ? -dy : dy, q = side === 0 ? a.x - box.minX : side === 1 ? box.maxX - a.x : side === 2 ? a.y - box.minY : box.maxY - a.y;
       if (Math.abs(p) < 1e-12) { if (q < 0) return false; continue; }
       const t = q / p; if (p < 0) lo = Math.max(lo, t); else hi = Math.min(hi, t); if (lo > hi) return false;
     }

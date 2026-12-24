@@ -1303,7 +1303,8 @@ test(`stable expansion: a delayed append read is revoked by ${transition}`,async
   const f=stableExpansionScene(),pending=deferred();
   f.h.network(path=>path.startsWith('/api/graph?')?pending.promise:response({}));
   const read=f.h.run('loadGraph()');
-  f.h.run(transition);
+  let travelling=true;f.env.window.FundsGraphMotion={capture:()=>null,play(){},finish(){travelling=false;},moving:()=>travelling};
+  f.h.run(transition);assert.equal(travelling,false,'the old canvas stops travelling at once');delete f.env.window.FundsGraphMotion;
   f.state.graphLoading=false;
   f.state.lastGraph={nodes:[f.node('SYN-CURRENT')],edges:[],tracked_ids:[90]};
   f.state.positions={'SYN-CURRENT':{x:720,y:830}};f.state.forceFit=false;

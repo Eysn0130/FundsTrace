@@ -998,6 +998,7 @@ function newGraphView(labelMode) {
     drawnNodes: 0, drawnEdges: 0, exportDepth: 0, amountWidths: null, recentNodeIds: new Set(), autoRoutes: {} };
 }
 function resetGraphView() {
+  window.FundsGraphMotion?.finish();
   state.graphView.syncHidden=null;
   state.graphView.gpu?.dispose();
   $('#graphContainer')?.classList?.remove('graph-node-moving');
@@ -1026,6 +1027,7 @@ function activateCanvas(id) {
   exportWorkspace?.revoke();
   resetNodeWorkspace();
   cancelGraphLayout();
+  window.FundsGraphMotion?.finish();
   // Selection cleanup redraws edge labels. Release it while the old graph's
   // paths and view are still live, before clear retires their geometry.
   closeDrawer();
@@ -1861,6 +1863,8 @@ function sizeCenterName(item, zoom) {
 function refreshCenterNames(zoom) {
   const view=state.graphView, centers=graphCenters(view);let changed=false;
   if(view.centerZoom===zoom)return false;
+  // Text is measured on the finished shapes, never on travelling ones.
+  window.FundsGraphMotion?.finish(state.graph);
   view.centerZoom=zoom;
   for(const id of new Set([...centers,...enlargedNames.get(state.graph)||[]])) {
     const item=view.nodeItems.get(id);
@@ -1893,6 +1897,7 @@ function syncGraphNodeLabel(item, zoom) {
 function applyGraphLabels(paint = true, { clipToViewport = true, changed } = {}) {
   const graph = state.graph, view = state.graphView;
   if (!graph || !view.index) return;
+  window.FundsGraphMotion?.finish(graph);
   const autoPaint = graph.get?.('autoPaint') !== false;
   if (paint) graph.setAutoPaint(false);
   try {
@@ -3264,6 +3269,7 @@ function planGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal,measu
 }
 function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels=true,movingEdges,settledArcs}={}) {
   const graph=state.graph;if(!graph)return;
+  window.FundsGraphMotion?.finish(graph);
   const positions={get:id=>graph.findById(id)?.getModel()};
   const simple=graphHasSimpleGeometry(positions);
   if(simple!==state.graphView.routeSimple)items=graph.getEdges?.()||items;
@@ -5187,7 +5193,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     });
     if (overview) {
       for (const { id, x, y } of overview.nodes) Object.assign(byId.get(id), {x, y});
-      view.lastLayout = overview.layout;view.arranged={direction:state.layoutDirection,kind:state.layout,nodes:overview.nodes};
+      view.lastLayout = overview.layout;view.arranged={direction:state.layoutDirection,kind:state.layout,nodes:overview.nodes,layout:overview.layout};
       overview = true;
     }
   }
@@ -5640,6 +5646,7 @@ function applyPendingGraphRecent(view,graph) {
 }
 
 function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
+  window.FundsGraphMotion?.finish(state.graph);
   state.graphCamera?.resize();
   state.graphCamera?.cancelComposition?.();
   const graph=state.graph;
@@ -5837,12 +5844,13 @@ function cancelGraphLayout({notify=true}={}) {
 // by a hair. Compare shapes, not absolute coordinates.
 function graphAlreadyArranged(graph,result) {
   const live=new Map(graph.getNodes().map(item=>{const m=item.getModel();return[m.id,m];})),n=result.nodes.length;
-  if(!n||live.size!==n)return false;
+  // A plain grid, or a canvas where every account is pinned, reads the same both ways.
+  if(!n||live.size!==n||result.layout?.method==='neighborhood-grid'||state.presentation.pinnedAccounts?.length>=n)return false;
   let dx=0,dy=0,minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
   for(const p of result.nodes){const m=live.get(p.id);if(!m||!Number.isFinite(m.x)||!Number.isFinite(m.y))return false;dx+=(m.x-p.x)/n;dy+=(m.y-p.y)/n;
     minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x);minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y);}
   // A shift nobody could see at the fitted scale is not a manual change.
-  const slack=Math.max(4,Math.max(maxX-minX,maxY-minY)*.005);
+  const slack=Math.min(24,Math.max(4,Math.max(maxX-minX,maxY-minY)*.005));
   return result.nodes.every(p=>{const m=live.get(p.id);return Math.abs(m.x-p.x-dx)<=slack&&Math.abs(m.y-p.y-dy)<=slack;});
 }
 async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null, turn = false) {
@@ -5974,7 +5982,8 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     const before={nodes:new Map(graph.getNodes().map(item=>{const m=item.getModel();return[m.id,{x:m.x,y:m.y}];})),
       positions:clone(state.positions),ratios:clone(state.edgeLabelPos),labels:clone(state.edgeSnapshotLabels),
       camera:camera(),lastLayout:view.lastLayout,quality:view.layoutQuality,fitZoom:view.fitZoom,
-      autoRoutes:clone(view.autoRoutes||{}),routeQuality:view.routeQuality,cameraFit:view.cameraFit};
+      autoRoutes:clone(view.autoRoutes||{}),routeQuality:view.routeQuality,cameraFit:view.cameraFit,
+      direction:state.layoutDirection,arranged:view.arranged};
     const autoPaint=graph.get?.('autoPaint')!==false,journey=window.FundsGraphMotion?.capture(graph);
     const ownsCamera=fit&&graph.getZoom?.()===openZoom&&JSON.stringify(camera())===openCamera&&cameraBaseline.intent===state.graphCamera?.getIntent?.();
     try {
@@ -5999,12 +6008,14 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
         fits:ownsCamera?view.cameraFit?.fits??null:null};
       view.layoutQuality={requested:input.kind,effective:candidate.kind,assessment:candidate.quality,rendered,
         attempts:job.attempts.map(attempt=>({...attempt})),routing:job.routing?{...job.routing}:null,geometry:'measured-footprint-estimate'};
-      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes};
-      if(journey)window.FundsGraphMotion.play(graph,journey);
+      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout};
+      // The arrangement is complete without its journey.
+      try{if(journey)window.FundsGraphMotion.play(graph,journey);}catch(_){window.FundsGraphMotion.finish(graph);}
       finish();
     } catch(error) {
       // Rendering is a transaction too. Never save half of a candidate.
       state.positions=before.positions;state.edgeLabelPos=before.ratios;state.edgeSnapshotLabels=before.labels;
+      state.layoutDirection=before.direction;view.arranged=before.arranged;
       view.lastLayout=before.lastLayout;view.layoutQuality=before.quality;view.fitZoom=before.fitZoom;
       view.autoRoutes=before.autoRoutes;view.routeQuality=before.routeQuality;view.cameraFit=before.cameraFit;
       const restoreCamera=()=>{const group=graph.get?.('group');if(typeof group?.getMatrix==='function')group.setMatrix?.(before.camera||[1,0,0,0,1,0,0,0,1]);};
@@ -6073,9 +6084,6 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     if(!current())return;
     const candidate={result,kind,quality};
     if(!job.best||FundsGraphLayoutQuality.prefer(job.best.quality,quality)===quality)job.best=candidate;
-    if(kind===kinds[0]&&kinds.length>1&&result.layout?.method!=='neighborhood-grid'&&(quality.overlaps.count>0||!quality.fit.readable)) {
-      void calculate(kinds[1]);return;
-    }
     const best=job.best;
     const ownsCamera=fit&&graph.getZoom?.()===openZoom&&JSON.stringify(camera())===openCamera&&cameraBaseline.intent===state.graphCamera?.getIntent?.();
     const routeInput=graphBackgroundRoutingWorthwhile(input,best.kind)?graphLayoutRouteInput(input,best,ownsCamera):null;
@@ -10563,6 +10571,7 @@ function bindUI() {
     };
     const cancel = () => done(null);
     cancelGraphImageExport = cancel;
+    window.FundsGraphMotion?.finish(graph);
     view.exportDepth += 1;view.exportFooterHeight=footerHeight;view.exportLabelScale=scale;
     state.graphCamera?.cancelFocus?.('export');
     syncMinimapNavigation();

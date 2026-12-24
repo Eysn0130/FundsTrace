@@ -447,9 +447,11 @@
     restoreCamera(target);
     state.graphSelection?.rebind(selectedIds);
     state.graphSelection?.refresh();
-    if (journey) window.FundsGraphMotion.play(state.graph, journey);
-    state.graph?.paint(); scheduleGraphViewport();
+    // Text is measured on the final shapes, before any of them starts to travel.
+    if (journey && state.graphView.clipIndex) applyGraphViewport(); else scheduleGraphViewport();
     if (!state.graphView.clipIndex) scheduleGraphLabels();
+    if (journey) window.FundsGraphMotion.play(state.graph, journey);
+    state.graph?.paint();
     syncControls();
     // The membership write and authoritative read have already succeeded.
     // A preference-store failure must not revoke the restored graph.

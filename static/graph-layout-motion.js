@@ -30,7 +30,7 @@
     if (!active || graph && active.graph !== graph) return;
     const run = active; active = null;
     root.cancelAnimationFrame?.(run.frame);
-    for (const [type, listener] of run.listeners) root.removeEventListener(type, listener, true);
+    for (const [target, type, listener] of run.listeners) target.removeEventListener(type, listener, true);
     if (run.sketch) { run.sketch.canvas.remove(); run.sketch.surface.style.opacity = run.sketch.opacity; return; }
     if (run.graph.destroyed) return;
     const autoPaint = run.graph.get?.('autoPaint') !== false;
@@ -49,6 +49,11 @@
     }
   }
   const sameMatrix = (a, b) => !!a && a.length === 9 && b.every((value, i) => Math.abs(value - a[i]) < 1e-6);
+  // Whoever writes a shape during the journey owns it from then on.
+  function taken(part) {
+    if (!part.taken && part.drawn) part.taken = part.path ? part.shape.attr('path') !== part.drawn : !sameMatrix(part.shape.getMatrix(), part.drawn);
+    return part.taken;
+  }
   function place(part, matrix) { part.shape.setMatrix(matrix); part.drawn = matrix; }
   function movedPath(path, map) {
     return path.map(command => { const next = [command[0]]; for (let i = 1; i + 1 < command.length; i += 2) { const p = map(command[i], command[i + 1]); next.push(p.x, p.y); } return next; });
@@ -60,7 +65,7 @@
       const { from, to } = node, scale = from.scale + (1 - from.scale) * progress;
       const x = from.x + (to.x - from.x) * progress, y = from.y + (to.y - from.y) * progress;
       run.now.set(node.id, { x, y, scale });
-      if (node.shape.destroyed) continue;
+      if (node.shape.destroyed || taken(node)) continue;
       const m = node.original || IDENTITY; // Keep any scale the node itself owns.
       place(node, [m[0] * scale, m[1] * scale, 0, m[3] * scale, m[4] * scale, 0, x + (m[6] - to.x) * scale, y + (m[7] - to.y) * scale, 1]);
     }
@@ -74,7 +79,7 @@
       const map = (x, y) => ({ x: a.x + u * (x - p.x) - v * (y - p.y), y: a.y + v * (x - p.x) + u * (y - p.y) });
       const middle = map(edge.middle.x, edge.middle.y), scale = edge.scale + (1 - edge.scale) * progress;
       for (const part of edge.parts) {
-        if (part.shape.destroyed) continue;
+        if (part.shape.destroyed || taken(part)) continue;
         if (part.path) { part.drawn = movedPath(part.path, map); part.shape.attr('path', part.drawn); }
         else {
           const m = part.original || IDENTITY, x = edge.middle.x, y = edge.middle.y;
@@ -171,8 +176,10 @@
     }
     // Any press, wheel or key wants the finished canvas, at once.
     for (const type of ['pointerdown', 'wheel', 'keydown']) {
-      const listener = () => finish(graph); run.listeners.push([type, listener]); root.addEventListener?.(type, listener, { capture: true, passive: true });
+      const listener = () => finish(graph); run.listeners.push([root, type, listener]); root.addEventListener?.(type, listener, { capture: true, passive: true });
     }
+    // Frames stop while the page is hidden, so nothing may wait for the next.
+    if (root.document?.addEventListener) { const listener = () => finish(graph); run.listeners.push([root.document, 'visibilitychange', listener]); root.document.addEventListener('visibilitychange', listener, true); }
     active = run;
     if (large) {
       drawSketch(run, 0); run.sketch.surface.after(run.sketch.canvas); run.sketch.surface.style.opacity = '0';

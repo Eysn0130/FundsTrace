@@ -8,7 +8,7 @@ const at = (x, y) => [1, 0, 0, 0, 1, 0, x, y, 1];
 
 function scene({ reduced = false } = {}) {
   const listeners = new Map(); let frames = [], clock = 0;
-  const root = { console, matchMedia: () => ({ matches: reduced }), document: { visibilityState: 'visible' },
+  const root = { console, matchMedia: () => ({ matches: reduced }), document: { visibilityState: 'visible', addEventListener: (type, work) => listeners.set(type, work), removeEventListener: type => listeners.delete(type) },
     requestAnimationFrame: work => { frames.push(work); return frames.length; }, cancelAnimationFrame: () => { frames = []; },
     addEventListener: (type, work) => listeners.set(type, work), removeEventListener: type => listeners.delete(type) };
   root.globalThis = root; vm.runInContext(source, vm.createContext(root));
@@ -42,7 +42,7 @@ test('accounts travel from their old place while the model stays final, and ever
   assert.equal(JSON.stringify(e.path.attr('path')), path); assert.equal(e.text.attr('text'), '¥0.10'); assert.equal(s.autoPaint, true);
 });
 
-for (const type of ['pointerdown', 'wheel', 'keydown']) test(`${type} shows the finished canvas at once`, () => {
+for (const type of ['pointerdown', 'wheel', 'keydown', 'visibilitychange']) test(`${type} shows the finished canvas at once`, () => {
   const s = scene(), a = s.add('A', 0, 0); s.add('B', 100, 0); const start = s.motion.capture(s.graph);
   a.move(500, 0); s.motion.play(s.graph, start); s.step(16); s.step(100);
   s.listeners.get(type)();
@@ -67,7 +67,8 @@ test('new accounts grow out of the account they came from', () => {
 test('an edit made during the journey is not overwritten when it ends', () => {
   const s = scene(), a = s.add('A', 0, 0); s.add('B', 100, 0); const start = s.motion.capture(s.graph);
   a.move(300, 0); s.motion.play(s.graph, start); s.step(16); s.step(40);
-  a.move(777, 5); s.motion.finish(s.graph); assert.deepEqual(a.container.getMatrix(), at(777, 5));
+  a.move(777, 5); s.step(40); assert.deepEqual(a.container.getMatrix(), at(777, 5), 'the next frame leaves the edit alone');
+  s.motion.finish(s.graph); assert.deepEqual(a.container.getMatrix(), at(777, 5));
 });
 
 test('reduced motion and unmoved canvases never animate', () => {
