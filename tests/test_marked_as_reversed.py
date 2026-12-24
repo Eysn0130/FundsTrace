@@ -170,3 +170,41 @@ def test_two_marked_rows_that_did_not_move_one_after_the_other():
     rows = [_row(1, C, "3.00", "出", "97.00"), _row(1, C, "2.00", "出", "95.00"), _row(2, C, "1.00", "出", "94.00"),
             _row(2, B, "30.00", "出", "94.00", "已冲正"), _row(2, B, "20.00", "出", "94.00", "已冲正"), _row(3, C, "5.00", "出", "89.00")]
     assert [read[1:] for read in _read(rows)][3:] == [(None, False), (None, False), ("out", False)]
+
+
+W, P0 = _row(1, C, "7.00", "出", "93.00"), _row(2, B, "30.00", "出", "63.00")
+
+
+def _back(day, balance=""):
+    return _row(day, B, "30.00", "进", balance, text="冲正")
+
+
+@pytest.mark.parametrize("heading,why,rows,ways,dots", [
+    ("冲正标志", "the marked payment that moved has its own reversal", [
+        W, _row(2, B, "30.00", "出", "63.00", "已冲正"), _back(3, "93.00"), _row(4, B, "30.00", "出", "63.00"),
+        _row(5, B, "30.00", "出", "63.00", "已冲正"), _back(6)], ["out", None, None, "out", None, None], 0),
+    ("冲正标志", "two that did not move and two reversals", [
+        W, P0, _row(3, B, "30.00", "出", "63.00", "已冲正"), _row(4, B, "30.00", "出", "63.00", "已冲正"), _back(5), _back(6),
+        _row(7, C, "5.00", "出", "58.00")], ["out", "out", None, None, None, None, "out"], 0),
+    ("是否成功", "a row that did not succeed after it moved nothing", [
+        W, P0, _row(3, B, "30.00", "出", "63.00", "2"), _back(4), _row(5, B, "30.00", "出", "63.00", "2")], ["out", "out", None, None, None], 0),
+    ("是否成功", "two reversals and the money of one: which is asked", [
+        W, P0, _row(3, B, "30.00", "出", "63.00", "2"), _row(4, B, "30.00", "出", "63.00", "2"), _back(5), _back(6),
+        _row(7, C, "5.00", "出", "88.00")], ["out", "out", None, None, "in", "in", "out"], 2),
+    ("是否成功", "it came back, and a receipt after it did not succeed", [
+        W, P0, _row(3, B, "30.00", "出", "63.00", "2"), _back(4), _row(5, B, "30.00", "进", "", "2"), _row(6, C, "5.00", "出", "88.00")],
+     ["out", None, None, None, None, "out"], 0),
+    ("是否成功", "the money came in though its only original moved nothing", [
+        W, _row(2, B, "30.00", "出", "93.00", "2"), _back(3), _row(4, C, "5.00", "出", "118.00")], ["out", None, "in", "out"], 1),
+])
+def test_what_did_not_move_is_no_part_of_the_balance_around_a_reversal(client, make_case, heading, why, rows, ways, dots):
+    if heading == "是否成功":
+        rows = [[*row[:-1], row[-1] or "1"] for row in rows]
+    read = _read(rows, heading)
+    assert [way for _, way, _ in read] == ways and sum(dot for *_, dot in read) == dots, why
+    first = next(n for n, row in enumerate(rows) if row[8] == "冲正" and not row[5])
+    head, cid = [*HEADERS, heading], make_case(f"{heading} {why}")
+    _import(client, cid, "a.csv", _csv(head, rows[:first]))
+    _import(client, cid, "b.csv", _csv(head, rows[first:] + [_row(9, C, "8.00", "出", "", "1" if heading == "是否成功" else "")]))
+    assert sorted(flow[2] for flow in _money_flows(client, cid)) == sorted(["8.00", *(row[3] for row, way in zip(rows, ways) if way)]), why
+    assert source_ledger.question_counts(int(cid))["possible_reversal"] == dots, why
