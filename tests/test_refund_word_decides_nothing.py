@@ -166,6 +166,15 @@ def test_a_row_left_out_leaves_the_payments_of_many_as_they_are(word, missing, e
     assert len(plan["rows"]) == 121 and sum(row["payer_account"] == A for row in plan["rows"]) == 120
 
 
+@pytest.mark.parametrize("word", ["转账", "退款"])
+def test_balances_that_stand_before_each_posting_say_nothing_of_a_minus(client, make_case, word):
+    """100.00, then each balance is the one its own posting starts from: the last, -9.00 out of 86.00, was paid."""
+    rows = [(C, "50.00", "进", "50.00", "", "转账"), (B, "20.00", "出", "100.00", "", "转账"), (C, "10.00", "进", "80.00", "", "转账"),
+            (B, "4.00", "出", "90.00", "", "转账"), (B, "-9.00", "出", "86.00", "", word), (C, "3.00", "进", "77.00", "", "转账")]
+    _, flows, _ = _read(client, make_case, _table(*rows), HEADERS)
+    assert (A, B, "9.00") in flows
+
+
 def test_the_rows_between_two_balances_are_weighed_once(monkeypatch):
     from app import table_amount_sign, table_import
     from test_amount_direction_rules import _csv
