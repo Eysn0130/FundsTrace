@@ -29,7 +29,6 @@ from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
 from decimal import Decimal
 from itertools import combinations, islice, product
-import hashlib
 import json
 from operator import ge
 import os
@@ -1311,47 +1310,74 @@ def _serial_conflict(left, right, issued):
     return any(a[leg] != b[leg] for leg in a.keys() & b.keys())
 
 
-def _taken_back(case_id, raws=None):
-    """``[(source, member, own number as written, leg)]``: the payments and the 冲正 that one file pairs off. No flow
-    states them, but the balances of that export do: another export that ends at the payment, or leaves the 冲正
-    out, still writes the payment as a flow. ``raws``: only those of these own numbers."""
+def _pairs_off():
+    """``{case}``'s records of the payments and the 冲正 that one file pairs off, each with what its row writes."""
     from . import table_amount_sign as sign
     from .table_cancellation_links import active_support_sql
-    rows = _query(f"""select r.source_id,r.member_path,r.source_row,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
+    return f"""select r.source_id,r.member_path,r.source_row,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.reason_code in ('{sign.PAIRED}','matched_cancellation') and r.disposition<>'removed'
-          and contains(r.details_json,'"{sign.POSTING_FIELD}"') and {active_support_sql('p')}
-        order by r.source_id,r.member_path,r.source_row""", [case_id])
+          and contains(r.details_json,'"{sign.POSTING_FIELD}"') and {active_support_sql('p')}"""
+
+
+def _taken_back(case_id):
+    """``{key: Counter of legs}``: the payments and the 冲正 that one file pairs off, by the ledger they stand in.
+
+    No flow states them, though the export prints them: another export that ends at the payment, or leaves the 冲正
+    out, still states the payment. They are no evidence that two exports are one ledger (one batch paid and taken
+    back stands alike on every payee's), only that such a payment is no row the first one lacks (``_unless_printed``)."""
+    from . import table_amount_sign as sign
+    rows = _query(_pairs_off(), [case_id])
     # A 冲正 of a payment that failed has no other half here: its balance may show nothing of it.
-    stated = {(row["source_id"], row["member_path"], str(row["source_row"])) for row in rows}
-    found = []
+    halves = {(row["source_id"], row["member_path"], str(row["source_row"])) for row in rows}
+    printed = {}
     for row in rows:
         posting = sign.read_posting(row["posting"] or "")
-        if (posting is None or (row["source_id"], row["member_path"], str(row["partner"])) not in stated
-                or not posting["time"] or not posting["amount"] or raws is not None and posting["own"] not in raws):
+        if (posting is None or (row["source_id"], row["member_path"], str(row["partner"])) not in halves
+                or not posting["own"] or not posting["time"] or not posting["amount"]):
             continue
-        stamp = datetime.fromisoformat(posting["time"])
-        found.append((row["source_id"], row["member_path"], posting["own"], Leg(
-            posting["number"].strip() or None, balance_chain.clock(stamp), 1 if sign._read({**posting, "column": None}, {}) == "in" else -1,
-            Decimal(posting["amount"]), None if posting["balance"] is None else Decimal(posting["balance"]),
-            posting["currency"] or "CNY", posting["counter"] if counterparty.given(posting["counter"]) else "", bool(stamp.second))))
+        # Without a flag the way a sign reads is the table's, which the row does not say.
+        way = 0 if posting["flag"] is None else 1 if sign._read({**posting, "column": None}, {}) == "in" else -1
+        leg = Leg(posting["number"].strip() or None, balance_chain.clock(datetime.fromisoformat(posting["time"])), way,
+                  Decimal(posting["amount"]), None if posting["balance"] is None else Decimal(posting["balance"]),
+                  posting["currency"] or "CNY", posting["counter"] if counterparty.given(posting["counter"]) else "")
+        printed.setdefault(posting["own"], {}).setdefault((row["source_id"], row["member_path"]), Counter())[leg] += 1
+    found = {}
+    # One writing (a masked number) may be of two ledgers, and a file that states no flow under it does not say whose it is.
+    for row in printed and _query(f"""select o.raw_k,list(distinct o.k) ks,list(distinct fs.source_id) sources from ({_OWN}) o
+            join flow_sources fs on fs.case_id=? and fs.flow_id=o.id
+            where o.raw_k in (select unnest(?::varchar[])) group by o.raw_k""", [case_id, case_id, sorted(printed)]):
+        if len(row["ks"]) == 1:
+            for (source, _), legs in printed[row["raw_k"]].items():
+                if source in row["sources"]:
+                    # A row that several files print is one.
+                    found[row["ks"][0]] = found.get(row["ks"][0], Counter()) | legs
     return found
 
 
-def _with_taken_back(legs, flows, taken):
-    """Put the rows a file pairs off among the legs of their ledger, with no record. A row that several files print
-    is one, and so is one that another file of the same number states as a flow."""
-    for key, printed in taken.items():
-        if key not in legs or any(leg.clock[0] == "utc" for leg in legs[key]):
-            continue  # The kept row does not say which instant its clock names.
-        rows, stated = Counter(), Counter(leg.posting() for leg in legs[key])
-        for counted in printed.values():
-            rows |= counted
-        for leg, count in rows.items():
-            for _ in range(count - stated[leg.posting()]):
-                legs[key].append(leg)
-                flows[key].setdefault(leg.posting(), [])
+def _unless_printed(ours, theirs, printed):
+    """``ours`` without the legs ``theirs`` lacks only because its export pairs them off (``printed``): the same
+    moment, amount and balance, and nothing else written differently. One without a balance has to bear the number."""
+    if not printed:
+        return ours
+    lacking = Counter(leg.posting() for leg in ours) - Counter(leg.posting() for leg in theirs)
+    slots = {}
+    for leg in printed.elements():
+        slots.setdefault((leg.clock, leg.amount, leg.balance, leg.currency), []).append(leg)
+    kept = []
+    for leg in ours:
+        posting, slot = leg.posting(), slots.get((leg.clock, leg.amount, leg.balance, leg.currency), ())
+        same = next((row for row in slot if row.direction in (0, leg.direction)
+                     and (_serial(row) == _serial(leg) or not (_serial(row) and _serial(leg)))
+                     and (row.counter.strip() == leg.counter.strip() or not (row.counter.strip() and leg.counter.strip()))
+                     and (leg.balance is not None or _serial(leg) and _serial(row))), None) if lacking[posting] > 0 else None
+        if same is None:
+            kept.append(leg)
+        else:
+            slot.remove(same)
+            lacking[posting] -= 1
+    return kept
 
 
 def _joined(case_id, withheld):
@@ -1475,7 +1501,9 @@ def _joined(case_id, withheld):
             # A short overlap is inconclusive, not a waiver of contrary evidence.
             reason, verdict = apart(left, right), None
             if reason in (None, "number_differs"):
-                verdict = copies(legs.get(left, ()), legs.get(right, ()), sourced=True)
+                ours, theirs = legs.get(left, ()), legs.get(right, ())
+                verdict = copies(_unless_printed(ours, theirs, taken.get(right)),
+                                 _unless_printed(theirs, ours, taken.get(left)), sourced=True)
                 if verdict.renumbered:
                     reason = apart(left, right, renumbered=True)
             if reason:
@@ -1568,12 +1596,9 @@ def _joined(case_id, withheld):
                     for side, leg in enumerate(both):
                         posting = leg.posting()
                         stated = flows[pair[side]][posting]
-                        if not stated:
-                            break  # A file pairs it off: no record repeats it.
                         link.append(stated[turn[side, posting] % len(stated)])
                         turn[side, posting] += 1
-                    if len(link) == 2:
-                        links.append((*link, None if aside is None else link[aside], renumbered))
+                    links.append((*link, None if aside is None else link[aside], renumbered))
             for member in members - {ledger}:
                 found[member] = (ledger, f"与 {ledger} 的明细是同一本账的两份导出：共同时段内 {records} 笔的时刻、方向、"
                                          "金额、余额、对方逐笔相同（写了流水号的流水号也相同），其余各行不与它矛盾（规则）")
@@ -1595,14 +1620,7 @@ def _joined(case_id, withheld):
         and dir is not null""", [case_id, keys])}
     minutes = time_precision.whole_minutes(case_id, whole)
     del whole
-    taken = {}
-    if reversed_rows := _taken_back(case_id):
-        ledgers = {}
-        for row in _query(f"select distinct raw_k,k from ({_OWN}) where k in (select unnest(?::varchar[]))", [case_id, keys]):
-            ledgers.setdefault(row["raw_k"], set()).add(row["k"])
-        for source, member, own, leg in reversed_rows:
-            if len(ledger := ledgers.get(own, ())) == 1:
-                taken.setdefault(next(iter(ledger)), {}).setdefault((source, member), Counter())[leg] += 1
+    taken = _taken_back(case_id)
     # One pass reads the records of every coinciding key, a component at a time.
     with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
             join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
@@ -1612,7 +1630,6 @@ def _joined(case_id, withheld):
         for row in rows:
             if row["part"] != part:
                 if legs:
-                    _with_taken_back(legs, flows, taken)
                     settle(legs, names, unread, compared[part], flows)
                 part, legs, names, unread, flows = row["part"], {}, {}, {}, {}
             if row["own_name"]:
@@ -1629,7 +1646,6 @@ def _joined(case_id, withheld):
                     row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None,
                     row["amount"], row["balance"]))
         if legs:
-            _with_taken_back(legs, flows, taken)
             settle(legs, names, unread, compared[part], flows)
     return found, held, links
 
@@ -2252,12 +2268,13 @@ def _print(case_id):
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
         [case_id, case_id, case_id, case_id, sorted(_covered_balances(case_id)), case_id])
-    # The rows a file pairs off are read among the legs too (``_with_taken_back``).
-    if taken := _taken_back(case_id, {row["raw"] for row in db.q_raw("""select distinct raw_self_account raw from ledger_book_flows
-            where case_id=? and self_account in (select member from ledger_identities where case_id=?
-                union select ledger from ledger_identities where case_id=?)""", [case_id] * 3)}):
-        return f"{rows[0]['records']}:{rows[0]['digest']}:{hashlib.sha256(repr(sorted(map(repr, taken))).encode()).hexdigest()[:16]}"
-    return f"{rows[0]['records']}:{rows[0]['digest']}"
+    # What a file pairs off speaks for a joined pair too (``_taken_back``).
+    [taken] = db.q_raw(f"""with taken as ({_pairs_off()})
+        select count(*) records,sum(hash(source_id,member_path,source_row,posting,partner)::hugeint) digest from taken
+        where json_extract_string(posting,'$.own') in (select raw_self_account from ledger_book_flows where case_id=?
+            and self_account in (select member from ledger_identities where case_id=?
+                union select ledger from ledger_identities where case_id=?))""", [case_id] * 4)
+    return f"{rows[0]['records']}:{rows[0]['digest']}" + (f":{taken['records']}:{taken['digest']}" if taken["records"] else "")
 
 
 # A case is read after each write that changes its records, in a transaction of its own: the
