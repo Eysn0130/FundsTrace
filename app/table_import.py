@@ -8447,8 +8447,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("currency_unit_conflict")
     # Keep the conflict and unit checks above on their established inputs.
     # The retained source row has no currency when a conflicting extension
-    # prevents admission and no valid currency was supplied.
-    if has_reference_extension and not currencies and any(
+    # prevents admission and no valid currency was supplied. Where it prevents
+    # none (F85) the row counts, and a blank currency is yuan there as anywhere.
+    if has_reference_extension and not table_structure_reading.fixed_headings() and not currencies and any(
             item.get("preserve_currency_on_extension_conflict") for item in candidates.get("currency", [])):
         currency = ""
     if not currencies and has_reported_currency:
