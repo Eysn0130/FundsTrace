@@ -61,41 +61,53 @@ _NOT_DONE = re.compile(f"{_OWN}(?:交易|订单|业务|款项|资金)*(?:尚未|
                        f"(?:支付|付款|收款|扣款|转账|汇款|划款|划转|入账|记账|到账|过账|上账|成交|执行|发生)(?:成功)?{_END}")
 # A failure and what the cell adds to it (交易失败:余额不足, E001:交易失败); 代付失败退回 names a movement of its own.
 _FAILURE = re.compile(f"(?:[0-9a-z]{{1,12}}[-:：])?{_OWN}(?:{_DEED}|处理|款项|资金)*(?:失败|未成功|不成功)(?P<rest>.*)", re.S)
-# The answer that nothing failed (失败：无, 失败标志:否, 失败0笔). 失败(0) is a failure and its code.
-_NONE_FAILED = re.compile("(?:失败|未成功|不成功)(?:(?:原因|信息|标志|标识|笔数|次数|金额)?[-:：=/]?[(（\\[]?(?:无|否|没有|空|null|none|n/?a)[)）\\]]?|(?:标志|标识)[:：=]n|"
-                          "(?:原因|信息|标志|标识|笔数|次数|金额)?[:：=]0+(?:[.]0+)?(?:笔|次|元)?|(?:笔数|次数|金额)0+(?:[.]0+)?|0+[笔次])" + _END)
-# What stands behind the word: nothing or a code (失败(0), 失败[E01]); a sign and no word; a movement after it
-# (付款失败，款项退回; 交易失败，次日已入账; 付款失败冲正), unless denied or asked for; a reason why nothing moved.
-_CODE_ONLY = re.compile("[^0-9a-z一-鿿]*[0-9a-z]{0,12}[^0-9a-z一-鿿]*")
-_NO_WORD = re.compile("[:=](?:[-—/]+|无|否|没有|空|0+|null|none|n/?a)?" + _END)
-_NOT_AFTER = re.compile(f"(?:尚未|并未|暂未|仍未|没有|未能|未予|不予|不能|不允许|无法|未|不)(?:实际|被)?(?:{_DEED}|退[款回]?|冲正|成功)|"
-                        f"重复{_POSTED}|(?:{_POSTED}|[转汇划][入出])(?=账?户|账号|行|方)|请(?:重新|再次|改用|联系)[^,;。]*|退出")
-_AFTER_ALL = re.compile(f"退|返还|返款|返回[原本付账]|路返|冲|[转划拨汇打扣]回|回款|挂账|[转汇划付支][入出讫]|{_POSTED}|补(?!充)|改(?:用|由|为|走|日)|重(?!复|试)|再次|又|另|次日|随后|"
-                        f"更正|更换|第[二2]次|转柜|成功|已(?:经)?(?:{_DEED}|处理|付|汇|收|划|转|扣|核销|完成|解冻)")
-_REASON = re.compile("不足|不符|不存在|不一致|不正确|不匹配|不支持|不允许|不能|无此|无效|有误|错误|异常|故障|超时|超过|超限|超出|限额|限制|受限|"
-                     "冻结|挂失|止付|销户|注销|过期|失效|锁定|拒绝|风控|风险|未开通|未开户|未授权|未签约|重复|通讯|网络|密码|验证|黑名单|维护|关闭|取消|撤销")
+# The answer that nothing failed, to its end (失败：无, 失败标志:否, 失败0笔). 失败(0) and 失败0015 are failures and their
+# codes, 失败-无此账户 is one and its reason.
+_NONE_FAILED = re.compile(
+    "(?:失败|未成功|不成功)(?:(?:原因|信息|标志|标识|笔数|次数|金额)?(?:[-:：=/](?:无|否|没有|空|null|none|n/?a)|[(（\\[](?:无|否|没有|n/?a)[)）\\]])|"
+    "(?:标志|标识)[:：=]n|(?:原因|信息|标志|标识|笔数|次数|金额)?[:：=]0+(?:[.]0+)?(?:笔|次|元)?|(?:笔数|次数|金额)0+(?:[.]0+)?|0+[笔次]|"
+    "(?:原因|信息)[:：=]?[-—/]*(?=$))(?:(?=[,，;；。、)）\\]】])|[.!！]?$)", re.I)
+# Behind a failure stands what else its cell says, part by part: a code (失败(0), 失败[E01]), a reason why nothing moved
+# (余额不足, 对方账户已销户, 未入账) or a prompt (请重新提交). Any other words may tell of money that moved.
+_PARTS = re.compile("[^0-9a-z_一-鿿]+")
+_CODED = re.compile("(?:错误|返回|响应|应答|银行|失败|原因|代?码|编号|为|是)*(?:(?=[a-z_]*[0-9])[0-9a-z_]{1,16}|[a-z]{1,3})|(?:失败|错误)?(?:原因|信息|代?码)")
+_PROMPT = re.compile("请?(?:重新|再次|稍后|稍候|核[对实]后)*(?:提交|发起|操作|再试|重试|办理|核[对实])|"
+                     "请(?:与|您)?联系(?:人工)?(?:客服|银行|开户行|发卡行|柜台|管理员)(?:人员|处理)?|请改用网银|(?:待|需)?(?:人工)?核[对实]|(?:用户|客户)?退出")
+_REASON = re.compile("不足|不符|不存在|不一致|不正[确常]|非正常|不匹配|不支持|不允许|不能|不可|不明|不详|不全|不成功|未成功|失败|无[此该]|查无|没有[该此足]|空号|"
+                     "无效|有误|错误|异常|故障|超时|超过|超限|超出|限额|限制|受限|冻结|挂失|止付|只收不付|久悬|不动户|控制|销户|注销|过期|失效|锁定|拒|否决|风控|风险|"
+                     "可疑|涉案|名单|未(?:开通|开户|授权|签约|绑定|注册|认证|实名|激活|启用|预留|登记|通过|找到|知|响应|应答)|无(?:响应|应答)|重复|通讯|网络|密码|"
+                     "验证|维护|关闭|取消|[中终]止|中断|断开|非法|不合法|格式|为空|缺[失少]")
+# In a reason these name no movement: one denied (未扣款, 不允许支付), whose account or limit it is, a second request.
+_STILL = re.compile(f"(?:尚未|并未|暂未|仍未|没有|未能|未予|不予|不能|不允许|不支持|无法|未|不)(?:实际|被)?(?:{_DEED})+(?:成功)?|重复(?:{_DEED}|提交)*|"
+                    f"(?:{_DEED}|[转汇划][入出]|[收付])(?=账?户|账号|卡|行(?!内)|方|人|单位|金额|限额|额度|渠道|通道|功能|权限|密码|系统|平台|指令|业务|交易)|只收不付|回[单执]|返回(?:代?码|信息)|[不未]成功")
+_MOVED = re.compile("付(?!宝)|汇(?![率总])|转|划|支(?![行局持])|收|退(?![出休])|冲(?!突)|扣|返|补(?!充)|重(?:新|付|汇|发|转|划|做|提|出|办)|改(?:用|由|为|走|日|从|付|汇|转)|"
+                    "[存计记]入|入[账户]|到[账款]|记账|过账|上账|挂账|抹账|提现|充值|拨回|打回|回[款原到]|成功|放行|更正|更换|在途|暂挂|滞留|待处理|过渡|垫|次日|随后|又|另|第[二2]次|已(?:处理|完成|核销|解冻)")
 _ANOTHER = re.compile("[上前下]一?[笔行条次]|首[笔次]|原交易|第[0-9一二三]+[笔行条次]|部分")
 # A cell that stands for an empty one.
 _NOTHING = re.compile("[-—–_/.*]+|无|無|空|null|none|n/a|nan")
 _HAN = re.compile("[一-鿿]")
+_NO_WORD = re.compile("[:=](?:[-—/]+|无|否|没有|空|null|none|n/?a)?" + _END)
 _CODE = re.compile("(?=.*[0-9])[0-9a-z]{1,12}|[a-z]{1,2}", re.I)
 # What a column of reasons says where nothing failed.
 _NO_ERROR = re.compile("0+|否|暂无|(?:无|没有|未发生)(?:错误|失败|异常|原因)+[。.!！]?")
 _WITHDRAWN = re.compile(f"{_OWN}(?:交易|订单|支付|付款|转账|汇款|业务|款项)?(?:已经|已|被|已被)?"
                         f"(?:撤销|撤消|取消|作废|关闭|驳回){_END}")
 # What else a cell writes against its transaction, whatever stands around it, and the words that deny it.
-_AGAINST = ("(?:失败|不成功|未成功|拒付|拒绝|作废|无效|驳回|退票|异常|超时|不予(?:受理|处理|办理)?|未完成|未处理|[未不]通过|[终中]止|"
+_AGAINST = ("(?:失败|不成功|未成功|拒付|拒绝|被拒|作废|无效|驳回|退票|异常|超时|不予(?:受理|处理|办理)?|未完成|未处理|[未不]通过|[终中]止|"
             f"(?:余额|额度|资金)不足|(?:无法|不能|至今未|还未|不){_POSTED})")
 _ADVERSE = re.compile(_AGAINST)
-_ENGLISH = re.compile(r"(?<![a-z])(?:fail(?:ed|ure)?|unsuccessful|declined|rejected|refused|denied|aborted|cancell?ed|closed|void(?:ed)?|error|timeout)(?![a-z])", re.I)
+_ENGLISH = re.compile("(?<![a-z])(?:fail(?:ed|ure)?|(?:unsuccess|not[ _]success)(?:ful)?|declined?|reject(?:ed)?|refused?|den(?:y|ied)|abort(?:ed)?|"
+                      "cancel(?:l?ed|lation)?|closed|void(?:ed)?|error|time[ -]?out)(?![a-z])", re.I)
+_CAMEL = re.compile("(?<=[a-z])(?=[A-Z])")
 _DENIED = re.compile("(?:没有|并未|未|无|没|非|不)(?:被|曾|有)?(?:撤销|撤消|取消|作废|关闭|驳回|退票|拒付|拒绝|异常|超时)|"
-                     "(?:失败|拒付|拒绝|退票)(?:退回|退款|退汇|返还)")
-# The type of a transaction names its business (支票退票, 信用卡拒付, 退票费): only a whole cell says how it went.
+                     "(?:失败|拒付|拒绝|退票)(?:退回|退款|退汇|返还)" + _END + "$")
+# The type of a transaction names its business (支票退票, 信用卡拒付, 退票费): only what ends in a failure says how it went.
 _TYPE_HEADING = re.compile("(?:交易|业务)?(?:类型|种类|类别|方式)|(?:交易)?渠道|摘要代码")
-_WHOLE = re.compile(f"{_OWN}(?:{_DEED}|处理|款项|资金|银行)*(?:已经|已|被|已被)?{_AGAINST}{_END}")
+_TYPE_FAILED = re.compile(f"(?:失败|[不未]成功|[不未]通过|拒绝|被拒|作废|无效|驳回|超时|异常|不足|不予受理|[中终]止|(?:尚未|没有|无法|不能|未)(?:{_DEED})+|"
+                          f"(?:已|被|交易)(?:拒付|退票)|^拒付){_END}$|拒绝{_DEED}")
 _FAILED = re.compile("失败|不成功|未成功|拒付|拒绝")
 _NOT_FAILED = re.compile("(?:没有|并未|未|无|没|非|不)(?:被|曾|有|发生)?(?:失败|拒付|拒绝)")
-_MADE_GOOD = re.compile("(?<![未不])(?<!退款)(?<!退回)(?<!冲正)(?<!撤销)(?<!通知)(?<!发送)成功")
+_MADE_GOOD = re.compile("(?:重[新发付汇试提做]|补[发付汇]|再次|二次|第[二2]次|次日|随后|本次)[^,，;；。]{0,8}(?<![未不])成功")
 _CANCEL_FAILED = re.compile("(?:撤销|撤消|冲正|冲销|抹账|取消)(?:交易|操作)?(?:失败|未成功|不成功)")
 ACCEPTED_ONLY = frozenset(("受理成功", "银行受理成功", "已受理", "已提交"))
 YES = frozenset(("是", "y", "yes"))
@@ -121,12 +133,15 @@ _REPLY_HEADING = re.compile(
     f"(?:{_DEED}|银行|系统|平台)*(?:返回|响应|应答|回复)(?:代?码)?(?:结果|信息|消息|说明|描述|内容)?|"
     f"(?:处理|受理|执行|扣款|银行|系统|{_POSTED})+(?:说明|描述|情况|意见)|{_DEED}+(?:处理|受理)?(?:情况|意见)")
 _POSTED_FLAG = re.compile(f"{_DEED}*{_POSTED}{_FLAG}")  # It may hold 借 or 贷.
-_OTHER_SUBJECT = re.compile("账户|账号|卡|户|冲正|撤销|退款|退货|查询|核对|对账|审核|审批|短信|通知|登录|验证|打印")
-# The values a heading's bracket lists, with their codes, and its remarks on form (必填, 中文, 是/否).
-_VALUE = re.compile(f"(?:已|未|待|被|不)?(?:{_DEED}|处理|审核|受理)*(?:成功|失败|完成|处理中|进行中|撤销|取消|作废|关闭|冲正|退款|退回|退票|拒绝|拒付|正常|异常|"
-                    "有效|无效|未知|超时|是|否)|(?:已|未|待)(?:入账|到账|支付|处理|审核|受理)|处理|审核")
-_VALUE_CODES = re.compile(r"(?:[0-9a-z/、,，;；|:：=.。\-]|为|或|和|表示|代表)*")
-_FORM = re.compile("是否|y/?n|[0-9]*|代?码|代号|名称|说明|中文|英文|必填|选填|可选|status|state|result|(?:transaction|trans|trade)?status")
+_OTHER_SUBJECT = re.compile("账户|账号|卡|户|冲正|撤销|退款|退货|查询|核对|对账|审核|审批|短信|通知|提醒|推送|登录|验证|打印")
+# What a bracket adds to a heading: its form (必填, 中文, 见附注), its answers (是/否, 1是0否, T/F), its values.
+_BRACKET = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】|<[^<>]*>|〔[^〔〕]*〕|\{[^{}]*\}")
+_FORM = re.compile("[*]?(?:必[填输]|选填|可选)项?|(?:代?码|代号|名称|说明|描述|中文|英文|中英文|文字|status|state|result)+|(?:transaction|trans|trade)?status|"
+                   "(?:交易|订单|处理)(?:结果|状态)|(?:参?见|详见|含)?(?:附注|说明|备注|注释?|附表|码表|代码表)[0-9]*|是否|[0-9]*|"
+                   "[0-9a-z](?:[,;/、|][0-9a-z])+|(?:[0-9a-z]{1,2}(?:[-:=]|为|表示)?)?[是否](?:[,;/、|]?(?:[0-9a-z]{1,2}(?:[-:=]|为|表示)?)?[是否])+")
+_VALUE = re.compile("成功|失败|正常|完成|处理中|有效|无效|关闭|取消")
+_LISTED = re.compile("[0-9a-z,;/、|]")
+_OTHER_VALUE = re.compile("(?:冲正|抹账|退款|退货|撤销|审核|审批|查询|核对|对账|短信|通知|发送|推送|打印|登录|验证)(?:是否)?(?:成功|失败|通过|完成|正常)")
 _SIMPLIFIED = str.maketrans("狀態結賬帳帐處銀業訂單轉應響敗錯誤標誌識匯劃執過與說記關閉廢銷筆發無滿復覆貨驗審號戶", "状态结账账账处银业订单转应响败错误标志识汇划执过与说记关闭废销笔发无满复复货验审号户")
 _REFUNDED = re.compile(r"^已(?:全额)?退款(?:[（(].*[)）])?$")
 _RECEIPT = re.compile(r"回执|不作为.{0,12}到账依据")
@@ -153,21 +168,31 @@ def _plain(text):
     return re.sub(r"\s", "", unicodedata.normalize("NFKC", text or "")).lower().translate(_SIMPLIFIED)
 
 
-def _values(bracket):
-    """Whether a heading's bracket lists its values (成功/失败/已撤销, 0成功1失败) or is a remark on its form (必填)."""
-    text = bracket[1:-1]
-    if _FORM.fullmatch(text):
-        return True
-    values, codes = _VALUE.findall(text), _VALUE.sub("", text)
-    return bool(not re.match("是否.", text) and re.search("成功|失败|正常|完成|是", text)
-                and _VALUE_CODES.fullmatch(codes) and (len(values) > 1 or re.search("[0-9a-z]", codes)))
+def _bare(name, plain=lambda bracket: True):
+    return re.sub(r"[_\-?？:：]", "", _BRACKET.sub(lambda match: "" if plain(match[0][1:-1]) else match[0], _plain(name)))
+
+
+def _listed(bracket):
+    """Whether a heading's bracket only gives its form, its answers or its values (必填, 是/否, 0成功1失败)."""
+    return bool(_FORM.fullmatch(bracket) or not _OTHER_VALUE.search(bracket) and (
+        len(_VALUE.findall(bracket)) > 1 or _VALUE.search(bracket) and _LISTED.search(bracket)))
 
 
 @functools.lru_cache(4096)
 def _heading(name):
     """A heading without the brackets that list its values. Any other says what it is about: 状态(账户), 是否到账(实时)."""
-    return re.sub(r"[_\-?？:：]", "", re.sub(r"\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】", lambda match: (
-        "" if _values(match[0]) else match[0]), _plain(name)))
+    return _bare(name, _listed)
+
+
+@functools.lru_cache(4096)
+def _unsure(name):
+    """The heading without its brackets where one of them leaves open whether it tells of the transaction: 是否到账(实时),
+    处理结果(投诉), 状态(冲正成功/冲正失败). None where none does, or where one names something else (状态(账户))."""
+    brackets = [bracket[1:-1] for bracket in _BRACKET.findall(_plain(name)) if not _listed(bracket[1:-1])]
+    if not brackets or any(_OTHER_SUBJECT.search(bracket) and not _VALUE.search(bracket) for bracket in brackets):
+        return None
+    bare = _bare(name)
+    return bare if outcome_heading(bare) == "state" else None
 
 
 @functools.lru_cache(4096)
@@ -185,8 +210,15 @@ def outcome_heading(name):
 def told_failure(heading, text):
     """Whether a cell of any other column of the source's own says that its transaction failed, was withdrawn or
     was not posted: the row counts and is asked about. Under a heading of something else (冲正标志, 短信状态) only a
-    cell that names the transaction does."""
-    return bool(len(text) <= 5 or _HAN.search(text) or _ENGLISH.search(text)) and _told(_heading(heading), text)
+    cell that names the transaction does. Under one that may be of the transaction (是否到账(实时)) all that does not
+    say it went through is asked about."""
+    if _unsure(heading):
+        return status([(_unsure(heading), text, "state")]) != "counted"
+    return bool(len(text) <= 5 or _HAN.search(text) or _english(text)) and _told(_heading(heading), text)
+
+
+def _english(text):
+    return _ENGLISH.search(_CAMEL.sub(" ", unicodedata.normalize("NFKC", text)))
 
 
 @functools.lru_cache(8192)
@@ -202,17 +234,19 @@ def _told(name, text):
     if not said or _OTHER_SUBJECT.search(name) and not re.match(
             f"(?:[0-9a-z]{{1,12}}[-:：])?{_OWN}{_DEED}|本笔|该笔|此笔|本次", said):
         return False
+    against, failed = _ADVERSE.search(said), _english(text)
     if _TYPE_HEADING.fullmatch(name) and not said.startswith(("本笔", "该笔", "此笔", "本次")):
-        against = _WHOLE.fullmatch(said) and said != "退票" or _stated_failure(said) not in {None, "returned"}
-    else:
-        against = _ADVERSE.search(said) or _ENGLISH.search(text)
-    return bool(value in NOT_HAPPENED or against or _NOT_DONE.fullmatch(said)
+        against = _TYPE_FAILED.search(said) or _stated_failure(said) not in {None, "returned"}
+        failed = failed and not re.search("[a-z]", failed.string[failed.end():], re.I)
+    return bool(value in NOT_HAPPENED or against or failed or _NOT_DONE.fullmatch(said)
                 or _WITHDRAWN.fullmatch(said) and said not in {"撤销", "撤消"})
 
 
 def code(heading, text):
     """Whether a status cell holds a code, which says nothing without its codebook. Under a heading that asks
-    (是否失败) it is an answer."""
+    (是否失败) it is an answer. Under one that may be of something else every answer is one."""
+    if _unsure(heading):
+        return True
     heading = _heading(heading)
     return bool(_CODE.fullmatch((text or "").strip())) and not (
         _ASKS_FAILURE.fullmatch(heading) or _ASKS_SUCCESS.fullmatch(heading))
@@ -247,10 +281,10 @@ def status(values, *, receipt=False):
             stated = _stated_failure(value)
             readings.add("not_happened" if value in NOT_HAPPENED or _NOT_DONE.fullmatch(value) or stated == "failed"
                          or kind == "reply" and value in NO and _POSTED_FLAG.fullmatch(heading)
-                         else "unknown" if stated in {"open", "blank", "unexplained"} or kind == "reason" and stated is None and not (
+                         else "unknown" if stated in {"open", "blank"} or kind == "reason" and stated is None and not (
                              _DONE.fullmatch(value) or value in COUNTED or _NOT_FAILED.fullmatch(value) or _NONE_FAILED.fullmatch(value)
                              or _NO_ERROR.fullmatch(value))
-                         or kind == "reply" and told_failure(heading, value) else "counted")
+                         or kind == "reply" and told_failure(heading, text) else "counted")
         elif kind == "other":
             readings.add("unknown")
         elif value in COUNTED or _REFUNDED.match(value) or kind in {"code", "unknown_code", "literal"} and value in {"1", "01"}:
@@ -287,25 +321,28 @@ def _failed(value):
 
 
 def _stated_failure(value):
-    """What a cell that opens with a failure of its transaction records: "failed", alone, with a code or a known reason
-    (交易失败:余额不足); "open" where money moved after it; "returned" for a movement named so (代付失败退回); "blank" where
-    a reason was to follow (交易失败：-); "unexplained" for any other words; None for any other cell."""
+    """What a cell that opens with a failure of its transaction records: "failed" where all it adds is why (交易失败:余额不足)
+    or a code; "returned" for a movement named so (代付失败退回); "blank" where a reason was to follow (交易失败：-); "open"
+    where any other words follow (付款失败，款项退回; 付款失败冲正); None for any other cell."""
     match = _FAILURE.fullmatch(value)
     if match is None or not _failed(value):
         return None
     rest = match["rest"]
-    if rest.startswith("退"):
+    if re.fullmatch("退[回款汇票]{0,3}|返还", rest):
         return "returned"
     if _NO_WORD.fullmatch(rest):
         return "blank"
-    if _moved_after(rest):
-        return "open"
-    return "failed" if _CODE_ONLY.fullmatch(_NOT_AFTER.sub("", rest)) or _REASON.search(rest) else "unexplained"
+    return "failed" if all(map(_says_why, filter(None, _PARTS.split(rest)))) else "open"
+
+
+def _says_why(part):
+    return bool(_CODED.fullmatch(part) or _PROMPT.fullmatch(part)
+                or (_REASON.search(part) or _STILL.search(part)) and not _MOVED.search(_STILL.sub("", part)))
 
 
 def _moved_after(rest):
     """Whether the words behind a failure tell of a movement after it."""
-    return bool(_AFTER_ALL.search(_NOT_AFTER.sub("", rest)))
+    return any(_MOVED.search(_STILL.sub("", part)) for part in _PARTS.split(rest) if part and not _PROMPT.fullmatch(part))
 
 
 def limit_label(text):
