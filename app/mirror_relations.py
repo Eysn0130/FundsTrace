@@ -53,12 +53,16 @@ def ledger_claims(case_id):
               and card_state='missing' limit 1""", [case_id]):
         return {}, {}
 
+    # The ends as the account keys read them: a move inside one account (own_transfers)
+    # still writes that account's number, though it counts there without a counterparty.
     rows = db.q_raw("""with lines as (
         select f.id,f.payer_account,f.payee_account,f.self_account,
                f.raw_payer_account p,f.raw_payee_account q,f.raw_self_account own_number,
                f.payer_name,f.payee_name,f.self_name,f.payer_bank,f.payee_bank,
-               f.resolution_policy is not null typed
-        from effective_flows f where f.case_id=?
+               t.flow_id is not null typed
+        from ledger_key_flows f left join (select distinct flow_id from resolved_endpoints
+            where case_id=? and role in ('payer','payee') and entity_id is not null) t on t.flow_id=f.id
+        where f.case_id=?
     ), candidates as (
         select p,q from lines where p<>q and own_number in (p,q)
         group by p,q having count(distinct own_number)=2 and bool_or(typed)
@@ -90,7 +94,7 @@ def ledger_claims(case_id):
     )
     select b.*,list(c.q) filter(where c.q is not null) peers
     from books b left join candidates c on c.p=b.raw group by all""",
-        [case_id, case_id, plain_sources, case_id])
+        [case_id, case_id, case_id, plain_sources, case_id])
     if not rows:
         return {}, {}
 

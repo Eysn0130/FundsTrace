@@ -570,3 +570,151 @@ def test_a_named_own_number_counts_once_in_a_workbook_inside_an_archive(client, 
     _import(client, case_id, "book.zip", packed([("syn/流水.xlsx", stream.getvalue())]))
     entry = next(item for item in _get(client, "/api/account-registry", case_id=case_id, with_activity=True)["items"] if item["cnt"] == 3)
     assert (entry["in_totals"][0]["amount"], entry["out_totals"][0]["amount"]) == ("1050.00", "300.00")
+
+
+HEAD_31 = ("交易卡号 交易账号 交易方户名 交易方证件号码 交易时间 交易金额 交易余额 收付标志 交易对手账卡号 现金标志 对手户名 对手身份证号 对手开户银行 "
+           "摘要说明 交易币种 交易网点名称 交易发生地 交易是否成功 传票号 IP地址 MAC地址 对手交易余额 交易流水号 日志号 凭证种类 凭证号 交易柜员号 "
+           "备注 商户名称 交易类型 查询反馈结果原因").split()
+HEAD_37 = [*("姓名(查询条件) 证件号码(查询条件) 查询账号 查询卡号 交易类型 借贷标志 币种 交易金额 交易余额 交易时间 交易流水号 交易对方名称 交易对方账号 "
+             "交易对方卡号 交易对方证件号码 交易对手余额 交易对方账号开户行 交易摘要 交易网点名称 交易网点代码 日志号 传票号 凭证种类 凭证号 终端号 "
+             "交易是否成功 交易发生地 商户名称 商户号 IP地址 MAC地址 交易柜员号 备注 本方账号 本方卡号").split(), "Unnamed: 35", "Unnamed: 36"]
+
+
+def _feedback(columns, rows, own=A, card=CARD, holder="甲"):
+    """A bank feedback table of ``own``: (time, counterparty, its name, flag, amount, balance, serial) a row."""
+    names = ({"交易卡号": card, "交易账号": own, "交易方户名": holder} if columns == 31 else
+             {"查询账号": own, "查询卡号": card, "本方账号": own, "本方卡号": card, "姓名(查询条件)": holder})
+    cells = (("交易时间", "交易对手账卡号", "对手户名", "收付标志", "交易金额", "交易余额", "交易流水号") if columns == 31 else
+             ("交易时间", "交易对方账号", "交易对方名称", "借贷标志", "交易金额", "交易余额", "交易流水号"))
+    more = {"交易币种": "CNY", "币种": "CNY", "交易是否成功": "成功", "对手开户银行": BANK, "交易对方账号开户行": BANK}
+    head = HEAD_31 if columns == 31 else HEAD_37
+    return _csv(head, [[{**more, **names, **dict(zip(cells, row))}.get(name, "") for name in head] for row in rows])
+
+
+@pytest.mark.parametrize("columns", [31, 37])
+def test_a_bank_table_that_keeps_its_own_number_counts_each_move_once(client, database, make_case, columns):
+    """990 = 1,000 + 20 + 50 + 10 - 90. The table is read by its own rules and keeps its number at both ends."""
+    from test_folder_evidence import accepted
+    from test_mirror_pending_groups import export_import
+    case_id = make_case("SYN inside, bank feedback")
+    rows = [("2026-01-05 10:00:00", SHOP, "丁", "进", "1000.00", "1000.00", "S1"),
+            ("2026-01-06 10:00:00", A, "甲", "出", "90.00", "910.00", "S2"),
+            ("2026-01-07 10:00:00", CARD, "甲", "进", "20.00", "930.00", "S3"),
+            ("2026-01-08 10:00:00", A, "甲", "进", "50.00", "980.00", "S4"),
+            ("2026-01-09 10:00:00", SHOP, "丁", "进", "10.00", "990.00", "S5")]
+    accepted(client, case_id, [("syn/流水.csv", _feedback(columns, rows)), _holders((BANK, CARD, "甲"))])
+    assert _found(database, case_id) == [("out", True), ("in", True), ("in", True)]
+
+    def books(case):
+        items = _get(client, "/api/account-registry", case_id=case, with_activity=True)["items"]
+        return sorted((item["cnt"], [total["amount"] for total in item["in_totals"]], [total["amount"] for total in item["out_totals"]])
+                      for item in items if item["cnt"])
+    assert books(case_id) == [(2, [], ["1010.00"]), (5, ["1080.00"], ["90.00"])]
+    ids = [row["id"] for row in database.q("select id from flows where case_id=?", [case_id])]
+    assert client.post("/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": ids}).status_code == 200
+    graph = _get(client, "/api/graph", case_id=case_id, canvas_id=0)
+    assert (len(graph["nodes"]), [(edge["cnt"], edge["total"]) for edge in graph["edges"]]) == (2, [(2, "1010.00")])
+    _, restored = export_import(client, case_id)
+    assert (_found(database, restored), books(restored)) == (_found(database, case_id), books(case_id))
+
+
+def _folds(database, case_id):
+    """Which records are one payment, by the serial of each."""
+    kept = {}
+    for row in database.q("""select m.kept_id,f.trade_no from fact_fold_members m join flows f on f.case_id=m.case_id and f.id=m.flow_id
+            where m.case_id=?""", [case_id]):
+        kept.setdefault(row["kept_id"], set()).add(row["trade_no"])
+    return sorted(sorted(members) for members in kept.values())
+
+
+REFERENCED = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "交易币种", "摘要", "交易流水号",
+              "参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"]
+
+
+@pytest.mark.parametrize("inside", [[], [A], [CARD], [A, CARD]], ids=["none", "account", "card", "both"])
+def test_a_move_inside_an_account_leaves_a_referenced_transfer_counted_once(client, database, make_case, inside):
+    """Both ledgers state one transfer; the payer's also holds a move inside itself (found by the canvas checks)."""
+    from test_cross_source_support import register
+    case_id = make_case("SYN inside, reference pair")
+    proof, first, second = ["SYN-BANK", "CLR", "PAY", "R1"], (A, "甲"), ("6222000022220002", "乙")
+    paid = [["2026-01-05 10:00:00", *first, *second, "借", "100.00", "CNY", "货款", "S1", *proof]]
+    paid += [[f"2026-01-0{8 + n} 10:00:00", *first, number, "甲", "借", "30.00", "CNY", "活期转定期", f"I{n}", "", "", "", ""]
+             for n, number in enumerate(inside)]
+    register(client, case_id, ("a.csv", _csv(REFERENCED, paid)))
+    register(client, case_id, ("b.csv", _csv(REFERENCED, [
+        ["2026-01-05 10:00:05", *second, *first, "贷", "100.00", "CNY", "收款", "S3", *proof]])))
+    assert _folds(database, case_id) == [["S1", "S3"]]
+    assert _get(client, "/api/stats", case_id=case_id)["flows"] == 1 + len(inside)
+
+
+def _two_ledgers(seed, layout, inside):
+    """The tables of A and B over the same payments, with or without the moves inside A, balances added up by hand."""
+    import random
+    pick, books = random.Random(seed), {A: [], B: []}
+    held, clock = {A: Decimal(5000), B: Decimal(5000)}, pd.Timestamp("2026-01-05 09:00:00")
+    number = 0
+
+    def book(own, other, name, way, amount, at, inner=False, reference=""):
+        nonlocal number
+        number += 1
+        if inner and not inside:
+            return
+        held[own] += amount if way == "进" else -amount
+        books[own].append((str(at), other, name, way, f"{amount:.2f}", f"{held[own]:.2f}", f"SYN{number:04d}", reference))
+
+    # Both books open and close with a payment of another party, so every record between has its neighbours either way.
+    def bookends():
+        nonlocal clock
+        clock += pd.Timedelta(hours=9)
+        for own in (A, B):
+            book(own, SHOP, "丁", "进", Decimal(7), clock)
+
+    bookends()
+    for _ in range(14):
+        clock += pd.Timedelta(minutes=pick.choice([1, 7, 45, 600]))
+        amount, kind = Decimal(pick.choice([100, 100, 250, 30])), pick.random()
+        if kind < .45:
+            payer, payee = pick.choice([(A, B), (B, A)])
+            names = {A: "甲", B: "乙"}
+            book(payer, payee, names[payee], "出", amount, clock, reference=f"R{number}")
+            book(payee, payer, names[payer], "进", amount, clock + pd.Timedelta(seconds=pick.choice([0, 2, 40])), reference=f"R{number - 1}")
+        elif kind < .8:
+            way = pick.choice("进出")
+            book(A, A, "甲", way, amount, clock + pd.Timedelta(seconds=pick.choice([0, 1])), inner=True)
+        else:
+            book(pick.choice([A, B]), SHOP, "丁", pick.choice("进出"), amount, clock)
+    bookends()
+    if layout == "referenced":
+        return [(f"{name}.csv", _csv([*REFERENCED, "余额"], [
+            [row[0], own, name, *row[1:3], {"出": "借", "进": "贷"}[row[3]], row[4], "CNY", "转账", row[6],
+             *(["SYN-BANK", "CLR", "PAY", row[7]] if row[7] else [""] * 4), row[5]] for row in books[own]])) for own, name in ((A, "甲"), (B, "乙"))]
+    if layout == "fixed":
+        return [(f"syn/{own}.csv", table("transaction", [transaction(**{
+            "交易账号": own, "交易卡号": card, "交易时间": row[0], "交易对手账卡号": row[1], "对手户名": row[2], "收付标志": row[3],
+            "交易金额": row[4], "交易余额": row[5], "交易流水号": row[6]}) for row in books[own]])) for own, card in ((A, CARD), (B, OTHER_CARD))]
+    head = ["本方账号", "本方户名", "交易时间", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "交易流水号", "币种"]
+    return [(f"{name}.csv", _csv(head, [[own, name, *row[:7], "CNY"] for row in books[own]])) for own, name in ((A, "甲"), (B, "乙"))]
+
+
+def _other_folds(client, database, make_case, seed, layout, inside):
+    from test_cross_source_support import register
+    from test_folder_evidence import accepted
+    case_id = make_case(f"SYN inside, two ledgers, {inside}")
+    files = _two_ledgers(seed, layout, inside)
+    for name, raw in files:
+        if layout == "referenced":
+            register(client, case_id, (name, raw))
+        elif layout == "fixed":
+            accepted(client, case_id, [(name, raw)])
+        else:
+            _import(client, case_id, name, raw)
+    rows = {row["trade_no"] for row in database.q("select trade_no from flows where case_id=?", [case_id])}
+    return _folds(database, case_id), _get(client, "/api/stats", case_id=case_id)["flows"], rows
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("layout", ["plain", "referenced", "fixed"])
+def test_moves_inside_an_account_change_no_other_fold(client, database, make_case, seed, layout):
+    bare, counted, kept = _other_folds(client, database, make_case, seed, layout, False)
+    folds, flows, rows = _other_folds(client, database, make_case, seed, layout, True)
+    assert folds == bare != [] and flows - counted == len(rows - kept) > 0

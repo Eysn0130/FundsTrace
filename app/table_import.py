@@ -7387,8 +7387,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             fields["counter_account"] = ""
             notes["counterparty_basis"] = OWN_ACCOUNT_COUNTERPARTY_BASIS
         elif direction:
-            # Both ends stay the account (a member read by its own rules): only
-            # this note keeps the way the row was read (own_transfers).
+            # Both ends stay the account (a bank feedback table read by its own
+            # rules): this note keeps the way the row was read (own_transfers).
             notes[OWN_ACCOUNT_DIRECTION_FIELD] = direction
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)

@@ -2432,7 +2432,10 @@ def _chain_by_time(rows):
     for row in rows:
         groups[row["trade_time"]].append(row)
     ordered = [groups[key] for key in sorted(groups)]
-    signed = lambda row: row["amount"] if row["self_account"] == row["payee_account"] else -row["amount"]  # noqa: E731
+    def moves(row):
+        if not row["payer_account"] and not row["payee_account"]:  # a move inside the account that states no way
+            return row["amount"], -row["amount"]
+        return (row["amount"] if row["self_account"] == row["payee_account"] else -row["amount"],)
     residual, reordered = Decimal(0), False
 
     def chains(previous, group):
@@ -2440,7 +2443,7 @@ def _chain_by_time(rows):
         for order in permutations(group) if len(group) <= 6 else [tuple(group)]:
             balance, ok = previous, True
             for row in order:
-                if balance is not None and row["balance"] - balance != signed(row):
+                if balance is not None and row["balance"] - balance not in moves(row):
                     ok = False
                     break
                 balance = row["balance"]
@@ -2455,7 +2458,7 @@ def _chain_by_time(rows):
             balance = previous
             for row in group:
                 if balance is not None:
-                    gap = abs(row["balance"] - balance - signed(row))
+                    gap = min(abs(row["balance"] - balance - moved) for moved in moves(row))
                     residual = gap if not residual or gap < residual else residual
                 balance = row["balance"]
             return False, reordered, residual

@@ -58,6 +58,9 @@ def refresh(connection, case_id=None):
               using(case_id,source_id)
         ), told as (
             from said
+            -- A bank table read by its own rules, whose record says so itself; its numbers may be read with their banks.
+            union select f.case_id,f.source_id,f.record_no from import_records f
+              where contains(f.details_json,'"own_account_direction"')""" + where + """
             union select r.case_id,r.source_id,r.record_no from bare join import_records r using(case_id,source_id)
               where contains(r.details_json,?)
             union select s.case_id,s.source_id,s.source_row from bare join flow_sources s using(case_id,source_id)
@@ -66,13 +69,14 @@ def refresh(connection, case_id=None):
               where c.own_card=case when f.payer_account=f.self_account then f.payee_account else f.payer_account end
         )
         select distinct f.case_id,f.id,coalesce(nullif(f.self_account,''),nullif(f.payer_account,''),f.payee_account),
-            case when coalesce(f.payer_account,'')='' then 'in' when coalesce(f.payee_account,'')='' then 'out'
+            case when f.raw_payer_account=f.raw_payee_account then null
+                when coalesce(f.payer_account,'')='' then 'in' when coalesce(f.payee_account,'')='' then 'out'
                 when f.raw_self_account=f.raw_payer_account then 'out' else 'in' end
         from told c join flow_sources s on s.case_id=c.case_id and s.source_id=c.source_id and s.source_row=c.record_no
         join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id
         where (coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>'')
           and (coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='' or f.raw_self_account in (f.raw_payer_account,f.raw_payee_account))
-          and not exists(select 1 from _own_moves m where m.case_id=f.case_id and m.flow_id=f.id)""" + where, [_LEFT_OUT, *scope])
+          and not exists(select 1 from _own_moves m where m.case_id=f.case_id and m.flow_id=f.id)""" + where, [*scope, _LEFT_OUT, *scope])
     connection.execute(f"""create or replace temp table _own_ways as
         select m.case_id,m.flow_id,s.source_id,r.member_path,m.account,{_STATED} direction,
             coalesce(json_extract_string(r.details_json,'$.source_book_kind'),'')='liability' owed
@@ -180,6 +184,6 @@ def sql_projection(inner):
     return f"""select k.* exclude(_moved,_own) replace(
             case when k._moved in ('in','unknown') then '' else k.payer_account end as payer_account,
             case when k._moved in ('out','unknown') then '' else k.payee_account end as payee_account,
-            case when k._moved='unknown' then k.payer_account else k.self_account end as self_account),
+            case when k._moved='unknown' and k.payer_account=k.payee_account then k.payer_account else k.self_account end as self_account),
             case when k._own then k._moved end own_transfer
         from ({inner}) k"""
