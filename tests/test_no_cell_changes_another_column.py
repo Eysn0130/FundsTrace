@@ -11,6 +11,7 @@ column turns it red. Every table is synthetic.
 import pytest
 
 from app import table_import
+from reader_words import reader_words
 from test_table_structure_reading import lines
 
 VALUES = ("", "-", "/", "无", "NULL", "N/A", "0", "0000", "00000000", "****8882", "6222****1111", "合成文字", "SYN-OTHER-9",
@@ -78,6 +79,43 @@ def test_what_one_column_writes_changes_nothing_another_heading_says(layout, bes
                 elif (found[:2] != usual[:2] or name not in OWN and found[2] != usual[2]
                       or name not in OTHER and found[3] != usual[3]):
                     wrong.append((label, name, cell, found))
+    assert not wrong
+
+
+@pytest.mark.parametrize("number,layout", enumerate(LAYOUTS))
+def test_no_word_the_reader_knows_changes_a_row_from_a_text_column(number, layout):
+    """Every trigger word of the program in a text column, one row for each word.
+
+    The columns take turns: each is swept in one layout, 备注 and the holder's
+    names in all, by one half of the words in every other layout.
+    """
+    words = reader_words()
+    assert len(words) > 4000
+    core = LAYOUTS[layout]
+    names = [*(name for name in core if name.endswith("户名")), "备注", *BESIDE[number::len(LAYOUTS)]]
+    wrong = []
+    for name in dict.fromkeys(names):
+        head = ["交易时间", *core, *(() if name in core else (name,))]
+        plain = [FACTS.get(column, "") for column in head]
+        [usual] = read(head, [plain])
+        index, chosen = head.index(name), words[number % 2::2]
+        rows = [[f"2024-01-05 {n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}", *plain[1:index], word, *plain[index + 1:]]
+                for n, word in enumerate(chosen)]
+        wrong.extend((name, word, found) for word, found in zip(chosen, read(head, rows), strict=True) if found != usual)
+    assert not wrong, (len(wrong), wrong[:20])
+
+
+@pytest.mark.parametrize("column", ["备注", "摘要", "交易类型", "对方户名"])
+def test_no_word_changes_a_short_table_from_one_cell(column):
+    """A rule that needs most rows of a table to agree is met in a table of three rows."""
+    head = ["交易时间", *LAYOUTS["account and card"], *(("备注", "摘要", "交易类型"))]
+    plain = [FACTS.get(name, "") for name in head]
+    [usual] = read(head, [plain])
+    index, wrong = head.index(column), []
+    for word in reader_words()[("备注", "摘要", "交易类型", "对方户名").index(column)::16]:
+        rows = [plain, [*plain[:index], word, *plain[index + 1:]], plain]
+        if (found := read(head, rows)) != [usual] * 3:
+            wrong.append((word, found))
     assert not wrong
 
 
