@@ -790,7 +790,7 @@ def _reversal_pairs(facts, ledgers, taken=()):
                 if (original is back or (original["path"], original["row"]) in taken
                         # Two rows that both say so and moved one way are two reversals.
                         or not other_way and (went or original.get("reversal"))
-                        or not _one_party(original, back) or ledgers.refuted(original, back)
+                        or not _one_party(original, back) or ledgers.refuted(original, back) or ledgers.kept(original, back)
                         or unlikely(original, back)):
                     continue
                 rank = (moment[:10], ledgers.place(original) < ledgers.place(back), ledgers.returned(original, back),
@@ -957,20 +957,43 @@ class _Ledgers:
 
     def unmoved(self, original, back):
         """Whether the reversal leaves the balance the row above it left: what it took back is a row left out, not
-        an original with rows between. No evidence where the reversal repeats the flag and balance of a payment or
-        receipt that is no refund, nor where payments leave theirs as well, one from the original on and another up
-        to the reversal, as where a bank writes 0 on every row."""
+        an original with rows between. No evidence where the reversal repeats the flag and balance of its original,
+        nor where payments leave theirs as well, one from the original on and another up to the reversal, as where a
+        bank writes 0 on every row."""
         def still(fact):
             return self.balance(fact) is not None and self.balance(fact) == self.above(fact)
         rows, first, last = self.rows[_book(back)], self.place(original), self.place(back)
-        copied = original["sign"] == "+" and not original["refund"] and all(
-            original[key] == back[key] for key in ("flag", "sign", "balance"))
-        if last - first < 2 or copied or not still(back):
+        if last - first < 2 or not still(back) or self.repeats(original, back):
             return False
-        # An inquiry of 0 and another reversal whose original is left out leave the balance in any book.
-        after, before = ([place for place in places if rows[place]["sign"] in {"+", "-"} and not rows[place].get("reversal")
-                          and still(rows[place])] for places in (range(first, min(first + 8, last)), range(max(first, last - 8), last)))
+        # An inquiry of 0, a hold and another reversal whose original is left out leave the balance in any book.
+        after, before = ([place for place in places if self.ordinary(rows[place]) and still(rows[place])]
+                         for places in (range(first, min(first + 8, last)), range(max(first, last - 8), last)))
         return not (after and before and after[0] != before[-1])
+
+    @staticmethod
+    def ordinary(fact):
+        """Whether a row is a payment or a receipt that went through and takes nothing back."""
+        return (fact["sign"] in {"+", "-"} and not fact.get("reversal") and fact["status"] != "other"
+                and not fact.get("status_unknown"))
+
+    def repeats(self, original, back):
+        """Whether the reversal is written with the flag and balance of a payment or receipt that is no refund."""
+        return original["sign"] == "+" and not original["refund"] and self.balance(original) is not None and all(
+            original[key] == back[key] for key in ("flag", "sign", "balance"))
+
+    def kept(self, original, back):
+        """Whether the row after a reversal that repeats its original goes on from that balance, though the original
+        moved it and the rows between do not make up for it: nothing came back."""
+        before = self.above(original)
+        if (not self.repeats(original, back) or before is None
+                or before + self.change(original, self.way(original)) != self.balance(original)):
+            return False
+        rows, first, last = self.rows[_book(back)], self.place(original), self.place(back)
+        later = next((fact for fact in islice(rows, last + 1, None) if self.ordinary(fact) and self.balance(fact) is not None), None)
+        if later is None or self.balance(later) - self.change(later, self.way(later)) != self.balance(back):
+            return False
+        between = [fact for fact in rows[first + 1:last] if self.ordinary(fact)]
+        return before + sum(self.change(fact, self.way(fact)) for fact in between) != self.balance(back)
 
     def went(self, fact):
         """The way a row went by its balance, or None."""

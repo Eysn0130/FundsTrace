@@ -144,6 +144,17 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
     ("what it took back is not in the table, after a refund written as it is", [
         PAID, ("09:00:10", B, "-20.00", "出", "105.00", "", "退款"), ("09:10:00", C, "3.00", "出", "102.00", "SYN-8", "转账"),
         ("09:11:00", C, "3.00", "进", "105.00", "SYN-10", "转账"), ("09:40:00", B, "-20.00", "出", "105.00", "", "冲正")], "104.00"),
+    ("rows held and set free between, what it took back is not in the table", [
+        ("09:00:00", B, "20.00", "进", "125.00", "SYN-LONG-7", "转账"), ("11:00:00", C, "50.00", "出", "75.00", "SYN-8", "转账"),
+        ("11:00:10", C, "30.00", "出", "75.00", "", "冻结"), ("11:00:20", C, "30.00", "进", "75.00", "", "解冻"),
+        ("11:00:40", B, "20.00", "出", "75.00", "", "冲正")], "74.00"),
+    # The row after goes on from the balance the reversal repeats: 85.00 -> 84.00.
+    ("the original's flag and balance copied, and nothing came back", [PAID, ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], "84.00"),
+    ("the original's flag and balance copied past a row between, and nothing came back", [
+        PAID, ("09:00:10", C, "7.00", "出", "85.00", "SYN-8", "冲销"), ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], "84.00"),
+    ("the flag and balance of a receipt rows before, and nothing came back", [
+        ("09:00:00", B, "20.00", "进", "125.00", "", "转账"), ("09:00:10", C, "5.00", "进", "130.00", "", "转账"),
+        ("09:00:20", C, "5.00", "出", "125.00", "", "转账"), ("09:00:40", B, "20.00", "进", "125.00", "", "冲正")], "124.00"),
     ("the time of day on the reversal alone, whose balance follows the row above it", [
         ("15:00:00", B, "20.00", "进", "125.00", "", "冲正"), ("2030-06-01", B, "20.00", "出", "105.00", "", "转账")], "104.00"),
     ("days after payments of that amount to two parties, one of them its own", [
@@ -402,3 +413,19 @@ def test_a_row_of_one_moment_without_an_amount_stops_no_other(client, make_case,
         [day, A, B, "500.00", "进", "500.00", "CNY", "", "转账"], [day, A, B, cell, "出", "400.00", "CNY", "", "转账"],
         [day, A, B, "30.00", "出", "370.00", "CNY", "", "转账"]])
     assert not paired and sorted(amount for *_, amount in flows) == ["30.00", "500.00"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_reversal_of_one_moment_pairs_in_a_feedback_table_of_a_folder(client, make_case, reverse):
+    # The strict pairing of these columns proves nothing of one moment; the row that says so is paired as anywhere.
+    from test_feedback_cancellations import round_trip
+    from test_feedback_time_precision import complete, flows, upload
+    rows = round_trip()
+    for row, value in zip(rows, [".099999", ".1", ".100000"]):
+        row["交易时间"] = "2026-01-01 10:00:00" + value
+    case_id = make_case("One moment")
+    view, _ = upload(client, case_id, "table-directory", rows[::-1] if reverse else rows)
+    assert complete(client, case_id, view)["stage"] == "done"
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert sum(record["reason_code"] == "reversal_pair" for record in records) == 2
+    assert [item["amount"] for item in flows(client, case_id)["items"]] == ["1.00"]
