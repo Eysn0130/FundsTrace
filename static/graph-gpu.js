@@ -33,7 +33,7 @@
         vec2 normal = vec2(-axis.y, axis.x) / max(span, 0.0001);
         // Same directed compact quadratic as compactControlPoint(). Work in
         // device pixels relative to the camera to retain subpixel precision.
-        vec2 control = 0.5*(hub + fixedPoint) + normal * sign(endpoint.z) * min(28.*zoom,span*.08);
+        vec2 control = 0.5*(hub + fixedPoint) + normal * sign(endpoint.z) * span*.16;
         vec2 a = hub + normalize(control-hub)*abs(endpoint.z);
         vec2 b = fixedPoint + normalize(control-fixedPoint)*endpoint.w;
         float t = float(gl_VertexID/2)/steps;

@@ -382,15 +382,17 @@ def _reading_kind(source, suffix):
     return table_markup.kind(head) or "biff"
 
 
-def read_workbook(raw):
+def read_workbook(raw, *, pdf=False):
     """Return XLSX-compatible sheet dictionaries from unencrypted BIFF8 bytes.
 
     A file named as BIFF whose bytes are an HTML table, Excel 2003 XML or an
-    OOXML package is read by that format's reader instead.
+    OOXML package is read by that format's reader instead. ``pdf`` also reads
+    a PDF's tables; an archive member never sets it, as registered archives
+    keep such a member unread.
     """
     import olefile
     import xlrd
-    from . import table_markup
+    from . import pdf_tables, table_markup
     from .table_import import MAX_BYTES, TableImportError, _collect_rows, _excel
 
     book = None
@@ -398,6 +400,8 @@ def read_workbook(raw):
         if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
             raise TableImportError("XLS文件大小超出安全处理范围")
         if not raw.startswith(OLE_MAGIC):
+            if pdf and pdf_tables.is_pdf(raw):
+                return pdf_tables.sheets(raw)
             markup = table_markup.kind(raw)
             if markup == "html":
                 return table_markup.read_html(raw)

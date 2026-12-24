@@ -21,6 +21,7 @@ from collections import OrderedDict, defaultdict
 from contextlib import closing
 import csv
 from decimal import ROUND_HALF_UP, Decimal
+from functools import lru_cache
 import json
 import re
 from time import monotonic
@@ -28,7 +29,7 @@ from typing import NamedTuple
 import unicodedata
 import zipfile
 
-from ... import db, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
+from ... import db, identity_complement, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
 from .. import imports, trace_review
 from ..cases import ServiceError
 
@@ -121,10 +122,20 @@ def _numbers(texts):
     return frozenset(value for number in numbers if number.adjusted() < 24 for value in (number, number.quantize(_CENT)))
 
 
+@lru_cache(maxsize=512)
+def _mapped(names, profile, reading, complement):
+    """What a row of headings maps to: worked out once, for every row beneath it. Not to be changed."""
+    return table_import._candidates(names, profile)
+
+
+def _columns(names, profile):
+    return _mapped(tuple(names), profile, table_structure_reading.active(), identity_complement.version())
+
+
 def _another_kind(heading, profile):
     """Whether these headings, all written, are of a list of another kind: no time, amount or balance of a posting."""
     names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
-    columns = table_import._candidates(names, profile)
+    columns = _columns(names, profile)
     return (len(names) > 1 and all(names) and any(map(_OTHER_KIND.search, names))
             and not any(_MOVED.search(_FROZEN.sub("", name)) for name in names) and not any(
         columns.get(role) for role in ("trade_time", "amount", "income_amt", "expense_amt", "balance")))
@@ -149,7 +160,7 @@ def _own(cells, heading, profile, issues):
     names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
     if not all(names) or max(cells, default=0) > len(names) or "column_count_mismatch" in issues:
         return ()
-    columns = table_import._candidates(names, profile)
+    columns = _columns(names, profile)
     return tuple(text for role in ("self_account", "self_card") for item in columns.get(role, ())
                  if (text := _plain(cells.get(item["index"] + 1, ("", ""))[1])))
 
@@ -177,7 +188,7 @@ def _read(cells, heading, profile, issues, *, note=False, listed=False):
         return _line(written, searched) if texts[0] and (_WORDS.search(texts[0]) or "," in texts[0]) else unread
     if "column_count_mismatch" in issues:
         return _line(written, searched) if width > len(names) else unread
-    columns = table_import._candidates(names, profile)
+    columns = _columns(names, profile)
     mapped = [item for role in ("amount", "income_amt", "expense_amt") for item in columns.get(role, ())]
     if not mapped or any(item["index"] >= width for item in mapped):
         return unread
@@ -315,9 +326,8 @@ def _reread(case_id, source_id, member, rows):
     return [reading._replace(scaled=True) for reading in result] if declared else result
 
 
-def open_rows(case_id, amount, low, high):
-    """The unread rows, as (own numbers, all it writes), that could be a posting of `amount` dated in
-    [low, high]. Raises Unread.
+def readings(case_id):
+    """The `Reading` of every unread row of the case. Raises Unread.
 
     A first call for a case reads the originals: make it outside db._lock."""
     members = _members(case_id)
@@ -328,8 +338,13 @@ def open_rows(case_id, amount, low, high):
         where m.case_id=?""", [[source for source, _ in members], [path for _, path in members], case_id])
     if len(members) > MAX_MEMBERS or size["n"] > MAX_BYTES or sum(map(len, members.values())) > MAX_ROWS:
         raise Unread
-    return [(reading.own, reading.line) for member, rows in members.items()
-            for reading in _member(case_id, *member, rows) if _possible(reading, amount, low, high)]
+    return [reading for member, rows in members.items() for reading in _member(case_id, *member, rows)]
+
+
+def open_rows(read, amount, low, high):
+    """Of these `readings`, those that could be a posting of `amount` dated in [low, high], as (own numbers, all it
+    writes)."""
+    return [(reading.own, reading.line) for reading in read if _possible(reading, amount, low, high)]
 
 
 # What a heading says of its figures: days, a balance, money moved, or nothing of money.
@@ -341,8 +356,11 @@ _NO_MONEY = re.compile("(?:号|码|端口|次数|笔数|页数|年龄|电话|手
                        "|网点|柜员|设备|(?<![A-Za-z])IP)$")
 # The label beside a count, or a number, in a line that is no row of a table.
 _COUNT_LABEL = re.compile("(?:总|查询|共)?(?:笔数|页数|条数|次数|序号|页码)")
+# One of a line of labels, each with its value on the right.
+_PAIR_LABEL = re.compile("(?:电话|手机号|邮编|邮政编码|联系方式|编号|账号|卡号|号码|客户号|文书号|单号)$")
 # What opens a line of a note, and the bank's telephone in one.
-_NOTE_NUMBERS = re.compile(r"^\(?\d{1,2}(?:[、)]|\.(?!\d))|(?:电话|致电|热线|客服|拨打)\D{0,4}\d[\d-]{4,12}")
+_NOTE_NUMBERS = re.compile(r"(?:^|[\n;])\s*\(?\d{1,2}(?:[、)]|\.(?!\d))"
+                           r"|(?:电话|致电|热线|客服|拨打)[:为是号码\s]{0,4}\d[\d-]{4,12}(?![\d.,-]|\s*[元万])")
 # Days a list of accounts writes beside a balance: no payment was made on them.
 _ACCOUNT_DAYS = re.compile("开户|销户|开立|最后|末次|最近|有效|到期|启用|出生|登记|变更|查询|反馈|截至|截止")
 # Figures that are no money whatever the heading: an address of the network, a count of pages or records, a long number.
@@ -393,10 +411,11 @@ def _lists_postings(case_id, source_id, member):
                     for column, (_kind, text) in written.items():
                         headings.setdefault(column, set()).add(text)
                     continue
-                label = ""
+                label, order = "", sorted(written)
+                paired = len(order) % 2 == 0 and not any(re.search(r"\d", written[column][1]) for column in order[::2])
                 for column, (kind, text) in sorted(written.items()):
                     called = headings.get(column, set())
-                    if _MONEY.search(label) or _COUNT_LABEL.fullmatch(label):
+                    if _MONEY.search(label) or _COUNT_LABEL.fullmatch(label) or paired and (_PAIR_LABEL.search(label) or _DAYS.search(label)):
                         called = {label}
                     label = "" if re.search(r"\d", text) else text.rstrip(":")
                     day, figure = _reads(kind, _NOTE_NUMBERS.sub(" ", text) if len(written) == 1 else text, called)
