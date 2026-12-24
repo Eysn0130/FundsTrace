@@ -920,6 +920,14 @@ def _reversed_ids(case_id, ids):
         where case_id=? and paired and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(map(int, ids))])} if ids else set()
 
 
+def paired_outside(case_id, ids):
+    """Those of these flows a pair of two files takes out that no source evidence draws either."""
+    return {row["flow_id"] for row in db.q_raw("""select distinct x.flow_id from case_reversals x
+        where x.case_id=? and x.paired and x.flow_id in (select unnest(?::bigint[]))
+          and not exists(select 1 from source_ledger_index l where l.case_id=x.case_id and l.flow_id=x.flow_id)""",
+        [case_id, sorted(set(map(int, ids)))])} if ids else set()
+
+
 def _current_pair(case_id, record, records):
     original = _pair_original(record, records)
     return bool(original and original["flow_id"] not in _effective_ids(case_id, [original["flow_id"]]))

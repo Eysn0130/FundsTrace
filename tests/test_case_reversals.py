@@ -247,6 +247,7 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
 
 def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
     from app import analysis_snapshot, same_side_pairs
+    from app.services import case_database
     cid, again = make_case("撤回认定"), [*PAID]
     again[10] = ""
     _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
@@ -258,6 +259,11 @@ def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
         same_side_pairs.decide(int(cid), group["group_key"], ids, verdict, analysis_snapshot.revision(int(cid)))
         paired = db.q_raw("select count(*) n from case_reversals where case_id=? and paired", [int(cid)])[0]["n"]
         assert paired == (3 if verdict == "same" else 0)
+        snap = case_database.build(int(cid))
+        try:
+            assert snap.rows["pairs_known"] == 0
+        finally:
+            snap.close()
     assert (_money_flows(client, cid), _dots(client, cid)) == before
 
 
@@ -357,7 +363,8 @@ def test_a_pair_leaves_the_totals_but_not_the_list_of_records(client, make_case,
         back = [f"{time:%Y-%m-%d} 23:59:00", own, "测试甲", other, "", "出", f"{change / 100:.2f}", f"{(balance - change) / 100:.2f}",
                 "CNY", "冲正", "R1"]
     else:
-        blob, back = _csv(HEAD, [*BEFORE, PAID]), BACK
+        # The other party appears in the pair alone.
+        blob, back = _csv(HEAD, [BEFORE[0], [*PAID[:3], "0000SYNZ", *PAID[4:]]]), [*BACK[:3], "0000SYNZ", *BACK[4:]]
     _import(client, cid, name, blob)
     counted = len(_money_flows(client, cid))
     _import(client, cid, "b.csv", _csv(HEAD, [back]))
@@ -365,3 +372,32 @@ def test_a_pair_leaves_the_totals_but_not_the_list_of_records(client, make_case,
     assert len(pair) == 2 and len(_money_flows(client, cid)) == counted - 1
     listed = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "limit": 100}).json()["items"]
     assert pair <= {item["id"] for item in listed}
+    shown = {item["id"]: item["source_ledger"] for item in listed}
+    assert all(shown[item]["economic_effect"] == "paired_cancellation" for item in pair)
+    # Nothing that counts money, draws or traces takes them for money again.
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["flows"] == counted - 1
+    from app.services import accounts
+    assert stats["accounts"] == accounts.list_registry(cid)["total"]
+    chosen = {"case_id": int(cid), "flow_ids": sorted(map(int, pair))}
+    assert client.post("/api/track", json=chosen).json() == {"ok": True, "added": 0, "offset": {"count": 2}}
+    assert client.post("/api/track/bulk", json={**chosen, "direction": "target", "x": 5}).status_code == 422
+    assert not client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+
+
+def test_a_pair_drawn_before_it_was_known_leaves_the_workbook_with_the_canvas(client, make_case):
+    import io
+    import openpyxl
+    cid = make_case("先上图后冲正")
+    _import(client, cid, "a.csv", _csv(HEAD, [*BEFORE, PAID]))
+    ids = [row["id"] for row in db.q_raw("select id from flows where case_id=?", [int(cid)])]
+    assert client.post("/api/track", json={"case_id": int(cid), "flow_ids": ids}).json()["added"] == 3
+
+    def listed(sheet):
+        book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content))
+        head, *rows = book[sheet].values
+        return sorted(float(row[head.index("交易金额")]) for row in rows if row[head.index("交易金额")] is not None)
+
+    assert listed("追踪流水") == [300.0, 500.0, 9000.0]
+    _import(client, cid, "b.csv", _csv(HEAD, [BACK]))
+    assert listed("追踪流水") == [500.0, 9000.0]
