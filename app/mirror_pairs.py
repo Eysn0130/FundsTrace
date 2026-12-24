@@ -3039,18 +3039,19 @@ def _shifted(case_id, pairs, by_key, key, folded, dated, classes):
 def _regular(pairs, dated):
     """Whether every receipt of these may be the one of the payment before: the payments then stand as far apart as
     transfers take. Those paid ahead of a daily or hourly booking stand whole hours apart, others at one interval or at
-    multiples of the shortest (a weekend left out); two, within an hour as well. Each of two clocks may be off by
-    TOLERANCE's reach, and so may the shortest interval each time it is counted. A receipt certainly before its own
+    multiples of the shortest (a weekend left out); two, within an hour as well. An interval may be off by TOLERANCE, or
+    a minute more where a record writes no seconds, and so may the shortest each time it is counted. A receipt certainly before its own
     payment is likelier the one of the payment before."""
     if any(_reach(payee, dated)[1] < _reach(payer, dated)[0] for payer, payee in pairs):
         return True
     clocks = sorted(_clock(payer) for payer, _ in pairs)
     gaps = [after - before for before, after in zip(clocks, clocks[1:])]
     least, hour = min(gaps), timedelta(hours=1)
-    if least <= TOLERANCE or len(gaps) == 1 and least <= hour or all(
-            abs(gap - round(gap / hour) * hour) <= TOLERANCE for gap in gaps):
+    off = TOLERANCE + timedelta(minutes=any(row["id"] in dated.minute for pair in pairs for row in pair))
+    if least <= off or len(gaps) == 1 and least <= hour or all(
+            abs(gap - round(gap / hour) * hour) <= off for gap in gaps):
         return True
-    return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * TOLERANCE for gap in gaps)
+    return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
 def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=None):
