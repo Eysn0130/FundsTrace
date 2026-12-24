@@ -90,6 +90,9 @@ def refresh(connection, case_id=None):
     if connection.execute("select 1 from _own_ways where direction is null and not owed limit 1").fetchone():
         _by_balance(connection)
     if connection.execute("select 1 from _own_moves limit 1").fetchone():
+        named_ends = " union ".join(f"""select f.case_id,f.{end}_account account,trim(f.{end}_name) as name from ledger_key_flows f
+                where f.{end}_account in (select account from moves) and coalesce(trim(f.{end}_name),'')<>''
+                  and f.payer_account is distinct from f.payee_account{where}""" for end in ("payer", "payee", "self"))
         connection.execute(f"""insert into own_transfers(case_id,flow_id,direction,own)
             with ways as (
                 select case_id,flow_id,case when count(distinct direction)=1 then min(direction) end direction
@@ -118,10 +121,8 @@ def refresh(connection, case_id=None):
                 where said->>'$.role'='account' and coalesce(trim(said->>'$.name'),'')<>''
             ), holders as materialized (
                 -- The names the case's records and the main accounts give the account.
-                select distinct f.case_id,n.account,trim(n.name) as name from ledger_key_flows f,
-                    lateral (values (f.payer_account,f.payer_name),(f.payee_account,f.payee_name),(f.self_account,f.self_name)) n(account,name)
-                where n.account in (select account from moves) and coalesce(trim(n.name),'')<>''
-                  and f.payer_account is distinct from f.payee_account{where}
+                -- One end at a time: only the names of the asked accounts are held, not three of every record.
+                {named_ends}
                 union select f.case_id,f.account,trim(f.name) from effective_main_accounts f where coalesce(trim(f.name),'')<>''{where}
                 -- The account table of the case (账户资料表), where the fixed bank format names the holder: the entry
                 -- of the account's own bank, or the one name every entry of the number that states no other bank gives.
@@ -144,7 +145,7 @@ def refresh(connection, case_id=None):
                     left join (select distinct case_id,account from holders) k on k.case_id=m.case_id and k.account=m.account
                     left join holders h on h.case_id=m.case_id and h.account=m.account and h.name=m.other_name
                 ) m
-            ) select case_id,flow_id,direction,coalesce(own,false) from named""", scope * 3)
+            ) select case_id,flow_id,direction,coalesce(own,false) from named""", scope * 5)
     changed = connection.execute(f"""select 1 from (from _own_before except from own_transfers{of_case})
         union all select 1 from (from own_transfers{of_case} except from _own_before) limit 1""", scope * 2).fetchone() is not None
     for name in ("_own_before", "_own_ways", "_own_open", "_own_moves"):
@@ -162,7 +163,7 @@ def refresh(connection, case_id=None):
 #
 # A table may hold hundreds of accounts, and an account is asked about only where it is a party of every record:
 # those are found by counting, one pass over the table, before any row is laid out for an account. At most the two
-# parties of one row are left per table, and the tables are read some rows at a time.
+# parties of one row are left per table, and the tables are read some rows at a time (one table is read whole).
 _ROWS_AT_A_TIME = 200_000
 
 
@@ -188,7 +189,7 @@ def _by_balance(connection):
     if connection.execute("select 1 from _own_whole limit 1").fetchone():
         connection.execute("""create or replace temp table _own_book as
             select w.tab,w.account,r.record_no,f.id flow_id,f.trade_time,f.amount,f.balance,f.currency,
-                coalesce(f.payer_account=w.account,false) paid_by,coalesce(f.payee_account=w.account,false) paid_to
+                f.payer_account=f.payee_account inside,coalesce(f.payee_account=w.account,false) paid_to
             from import_records r join _own_whole w on w.case_id=r.case_id and w.source_id=r.source_id and w.member_path=r.member_path
             left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
             left join (select case_id,id,trade_time,amount,balance,currency,payer_account,payee_account from ledger_key_flows) f
@@ -213,7 +214,7 @@ _BY_BALANCE = """
         select tab,account,case when bool_or(trade_time<above) then -1 else 1 end way from book group by all
         having coalesce(bool_or(trade_time>above),false)<>coalesce(bool_or(trade_time<above),false)
     ), moved as (
-        select b.*,b.record_no*s.way seq,b.paid_by and b.paid_to inside,
+        select b.*,b.record_no*s.way seq,
             lead(b.record_no) over before is null or coalesce(lead(b.clock_from) over before>b.clock_to,false) alone,
             case when lag(b.currency) over before=b.currency and lag(b.clock_to) over before<b.clock_from and b.amount>0
                 then b.balance-lag(b.balance) over before end delta,
