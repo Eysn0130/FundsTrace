@@ -201,7 +201,7 @@ def test_rows_that_nothing_proves_one_count_and_are_asked(client, make_case, kin
 
 def lines(rows, *, seconds=True):
     """``[(cells, balance, change)]`` as consecutive sheet rows below one header."""
-    return [Line(number, number + 1, cells, cells, cells[0], seconds, balance, change)
+    return [Line(number, number + 1, cells, cells[0], seconds, balance, change)
             for number, (cells, balance, change) in enumerate(rows, 1)]
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
+import datetime as dt
 import json
 
 from app import balance_chain, db, import_validation, importer, posting_prints, same_ledger_repeat, source_ledger, table_import as table
@@ -53,7 +54,8 @@ def _own_side(row):
 
 
 def original_cells(original, aside=frozenset()):
-    """Every cell of an original row under its header, its place in the list aside; None where it cannot be read.
+    """What every cell of an original row writes (``posting_prints.written``) under its header, its place in the
+    list aside; None where it cannot be read.
 
     ``aside``: columns left out as well.
     """
@@ -62,7 +64,7 @@ def original_cells(original, aside=frozenset()):
     region, found = read
     headings = original[2][0]
     return region, tuple(None if index in aside or index < len(headings) and table._norm(headings[index]) in overlap._ROW_ORDINAL
-                         else cell for index, cell in enumerate(found))
+                         else posting_prints.written(cell) for index, cell in enumerate(found))
 
 
 def _described(original, columns, named):
@@ -104,10 +106,10 @@ def _blocks(plan, groups, by_position, actual, records):
         for pos in positions:
             if before is not None and order[pos] != order[before] + 1:
                 # Rows stated once lie between: no stretch reaches across them.
-                lines.append(posting_prints.Line(0, -pos, None, None, None, False, None, None))
+                lines.append(posting_prints.Line(0, -pos, None, None, False, None, None))
             before, row, original = pos, by_position[pos], actual.get((member, records[pos].number))
             clock = second(row, plan["records"][pos - 1]["details"])
-            lines.append(posting_prints.Line(pos, records[pos].number, cells := original_cells(original), cells, clock, clock is not None,
+            lines.append(posting_prints.Line(pos, records[pos].number, original_cells(original), clock, clock is not None,
                                              same_ledger_repeat.decimal(row.get("balance")), same_ledger_repeat.movement(row)))
         found.update(posting_prints.blocks(lines))
     return found
@@ -412,16 +414,17 @@ def _written(row, still=frozenset()):
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
 
-_SURE = {"number": 0, "balance": 1, "blank": 2}
+_SURE = {"number": 0, "balance": 1, "blank": 2, "text": 3}
 # Rows of one account, second, amount and side compared with one another; beyond it nothing is matched.
 PAIR_LIMIT = 10_000
 
 
 def _told(reason, numbers, others):
     """Whether the numbers no field reads leave two rows that agree one posting."""
-    relations = {overlap._shared_relation(numbers, other) if reason != "blank" else
+    alone = reason in ("blank", "text")
+    relations = {overlap._shared_relation(numbers, other) if not alone else
                  "distinct" if None in (numbers, other) else overlap.vector_relation(numbers, other) for other in others}
-    return relations <= {"same"} if reason == "blank" else "distinct" not in relations
+    return relations <= {"same"} if alone else "distinct" not in relations
 
 
 def candidates(case, incoming, history):
@@ -471,6 +474,7 @@ def _registered(case, flows, excluded):
 _NOTES = {"balance": overlap.BALANCE_COPY_NOTE,
           "number": "与已登记来源同账户、同一时间、同金额、同方向且交易流水号相同，是同一笔的另一份导出，不新增资金。",
           "blank": "与已登记来源同账户、同一时间、同金额、同方向，两行都写了的各栏全部相同，只是一方有的栏没有写，是同一笔的另一份导出，不新增资金。",
+          "text": "与已登记来源同账户、同一秒、同金额、同方向、同一对方，只有摘要或备注写法不同，是同一笔的另一份导出，不新增资金。",
           "cells": "本行原格与已登记来源的一行逐格相同，只是当时有的列没有认出，是同一行，不新增资金。"}
 
 
@@ -508,7 +512,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                     continue
                 others = [stored[place][1] if place in stored else None for place in rows[flow]]
                 timed = clock is not None and flow not in minutes
-                if (timed or reason == "number" or mine["account"] == texts[flow]["account"]) and _told(reason, told, others):
+                if (timed or reason == "number" or reason != "text" and mine["account"] == texts[flow]["account"]) and _told(reason, told, others):
                     reasons[pos, flow] = reason
             edges[pos] = sorted((flow for flow in found[pos] if (pos, flow) in reasons), key=lambda flow: (_SURE[reasons[pos, flow]], flow))
         booked.update({pos: (flow, priors[flow], _NOTES[reasons[pos, flow]]) for pos, flow in posting_prints.paired(
@@ -558,7 +562,7 @@ def _between(plan, groups, settled, by_position, numbers, order):
                 for peer in free:
                     ours, theirs = _written(by_position[pos], still), _written(by_position[peer], still)
                     reason = posting_prints.agree(ours, theirs)
-                    if reason and (reason == "number" or ours["account"] == theirs["account"] or None not in (
+                    if reason and (reason == "number" or reason != "text" and ours["account"] == theirs["account"] or None not in (
                             clock(pos), clock(peer))) and _told(reason, numbers(pos), [numbers(peer)]):
                         reasons[pos, peer] = reason
                 edges[pos] = sorted((peer for peer in free if (pos, peer) in reasons), key=lambda peer: (_SURE[reasons[pos, peer]], peer))
@@ -591,16 +595,15 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints):
 
     ``prints``: rows told to print another row's posting already.
     """
-    alike, whole = {}, {}
+    alike = {}
     for group in incoming.values():
         found = defaultdict(list)
         for row in group if len(group) > 1 else ():
             pos = row["_source_row"]
             original = actual.get((records[pos].member, records[pos].number))
-            if row.get("self_account") and (cells := original_cells(original)):
+            if row.get("self_account") and original_cells(original):
                 aside = _described(original, roles.get((records[pos].member, original[0]), {}),
                                    row.get("payer_account") and row.get("payee_account"))
-                whole[pos] = cells
                 found[records[pos].member, original_cells(original, aside), row["self_account"], _own_side(row)].append(pos)
         for positions in found.values():
             if len(positions) > 1:
@@ -616,20 +619,23 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints):
         row = by_position[pos]
         return plan["records"][pos - 1]["member_path"], row.get("self_account") or "", row.get("currency") or ""
 
-    wanted = {key for key in map(ledger, alike) if headings[key[0]] and all(map(balance_chain.eligible_heading, headings[key[0]]))}
+    members = {plan["records"][pos - 1]["member_path"] for pos in alike}
+    members = {member for member in members if headings[member] and all(map(balance_chain.eligible_heading, headings[member]))}
     sheets = defaultdict(lambda: defaultdict(list))
-    for pos in sorted(by_position) if wanted else ():
-        if pos in prints or (key := ledger(pos)) not in wanted:
+    for pos in sorted(by_position) if members else ():
+        if pos in prints or (key := ledger(pos))[0] not in members or not key[1]:
             continue
         row, details = by_position[pos], plan["records"][pos - 1]["details"]
         if (when := same_ledger_repeat.moment(row)) is None:
             continue
+        basis, stamp = when[0]
+        last = stamp.replace(hour=23, minute=59, second=59, microsecond=999_999) if when[1] else same_ledger_repeat.latest(stamp, details)
         change = same_ledger_repeat.movement(row)
         if change is not None and details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK:
             change = -change    # The balance states what is owed.
         sheets[key[0]][key[1:]].append(posting_prints.Line(
-            pos, plan["records"][pos - 1]["source_row"], alike.get(pos, -pos), whole.get(pos), when[0], pos in alike and second(row, details) is not None,
-            same_ledger_repeat.decimal(row.get("balance")), change))
+            pos, plan["records"][pos - 1]["source_row"], alike.get(pos, -pos), when[0],
+            last - stamp < dt.timedelta(seconds=1), same_ledger_repeat.decimal(row.get("balance")), change, (basis, last)))
     found = {}
     for ledgers in sheets.values():
         found.update(posting_prints.relisted(ledgers.values()))

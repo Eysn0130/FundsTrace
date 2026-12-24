@@ -22,9 +22,10 @@ This module is pure: ``services.import_posting_overlap.held_rows`` reads the row
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
-from itertools import product
+from itertools import accumulate, product
 from math import prod
 from typing import NamedTuple
 import re
@@ -48,31 +49,63 @@ class Line(NamedTuple):
     pos: int
     row: int            # physical row
     cells: object       # equal for rows the same in every original cell that tells postings apart; None where unread
-    whole: object       # equal for rows the same in every original cell
     moment: object      # sortable; the written clock
     exact: bool         # the original writes the second
     balance: Decimal | None
     change: Decimal | None
+    last: object = None     # the last instant the written clock can mean, the moment itself when None
 
 
 def relisted(ledgers):
     """``{position: position}``: each row an original lists again, and the row it repeats.
 
     ``ledgers``: the lists of ``Line`` of one sheet, one for each own account and currency, each with all its rows.
+    An account and a card may share one balance: a row that another own number moved back from at the same moment
+    is not judged.
     """
-    found, closing = defaultdict(dict), 0
-    for lines in ledgers:
-        for repeats, neighbours in _seconds(lines):
-            found[neighbours].update(repeats)
-            closing += neighbours is None
+    read = [_moments(lines) if len({line.cells for line in lines}) < len(lines) else [] for lines in ledgers]
+    spans = sorted((start, end) for moments in read for start, end, rows in moments if any(len(listed) > 1 for listed in rows))
+    starts, reach = [start for start, _ in spans], list(accumulate((end for _, end in spans), max))
+    beside = defaultdict(set)
+    for number, lines in enumerate(ledgers if spans and len(ledgers) > 1 else ()):
+        for line in lines:
+            if line.change and line.balance is not None:
+                for start, end in spans[bisect_left(reach, line.moment):bisect_right(starts, line.last or line.moment)]:
+                    beside[start, end].add((number, line.balance - line.change, line.balance))
+    found, signs = defaultdict(dict), Counter()
+    for number, moments in enumerate(read):
+
+        def shared(line, start, end, number=number):
+            opened = line.balance - line.change
+            return any(other != number and (to < at) == (line.change > 0) and (at == line.balance or to == opened)
+                       for other, at, to in beside.get((start, end), ()))
+
+        for repeats, told in _judged(moments, shared):
+            found[told].update(repeats)
+            signs[told] += 1
     proved = found["before"]
     # Without the balance before it a second that prints its closing balance beside each of several equal
     # postings reads like one posting listed again.
-    if closing * CLOSING <= len(proved) + len(found["after"]):
+    if signs["closing"] * CLOSING <= len(proved) + len(found["after"]) + signs["running"]:
         proved |= found["after"]
-        if len(proved) >= SHOWN:
+        if len(proved) + signs["running"] >= SHOWN:
             proved |= found["none"]
     return proved
+
+
+def _moments(lines):
+    """``[(start, end, [[line]])]``: the rows of a ledger in the order of the clock, those the same in every cell
+    together. Rows written to the minute or the day stand with all they may have come between."""
+    if len({line.balance for line in lines if line.balance is not None}) < 2:
+        return []
+    moments = []
+    for line in sorted(lines, key=lambda line: line.moment):
+        last = line.last or line.moment
+        if not moments or line.moment > moments[-1][1]:
+            moments.append([line.moment, last, defaultdict(list)])
+        moments[-1][1] = max(moments[-1][1], last)
+        moments[-1][2][line.cells].append(line)
+    return [(start, end, list(rows.values())) for start, end, rows in moments]
 
 
 def _closing(rows):
@@ -89,34 +122,39 @@ def _moved(rows):
     return sum(line.change * times for line, times in rows)
 
 
-def _seconds(lines):
-    """``({position: position}, neighbours)`` of each second in which a ledger lists a row again.
+def _judged(moments, shared):
+    """``({position: position}, told)`` of each moment at which a ledger lists a row again.
 
-    Each count of the rows, from once each to as often as they are listed, is one reading of the second. The one
+    Each count of the rows, from once each to as often as they are listed, is one reading of the moment. The one
     whose opening balance was left nearest before it and whose closing balance is taken up nearest after it holds;
-    a second that more than one reading fits is not named. ``neighbours``: "before" where the balance before the
-    second told, "after" where only the one after it is there, "none" where neither is, and None, with nothing
-    repeated, for a second that prints its closing balance beside more than one row.
+    a moment that more than one reading fits is not named. ``told``: "before" where the balance before the
+    moment told, "after" where only the one after it is there, "none" where neither is. A row written without its
+    second needs both, and nothing beside it that moves its amount back.
+
+    "closing" and "running" come with nothing repeated: several rows of one second print its closing balance, or
+    each its own.
     """
-    if len({line.balance for line in lines if line.balance is not None}) < 2:
-        return
-    groups = defaultdict(lambda: defaultdict(list))
-    for line in lines:
-        groups[line.moment][line.cells].append(line)
     seconds, readings = [], {}
-    for index, moment in enumerate(sorted(groups)):
-        rows = [listed for listed in groups[moment].values() if None not in (listed[0].balance, listed[0].change)]
+    for index, (start, end, groups) in enumerate(moments):
+        rows = [listed for listed in groups if None not in (listed[0].balance, listed[0].change)]
         seconds.append([(listed[0], 1) for listed in rows])
         moving = [listed[0].balance for listed in rows if listed[0].change]
-        if len(moving) != len(set(moving)):
-            yield {}, None
-        again = [len(listed) > 1 and listed[0].exact and bool(listed[0].change) for listed in rows]
-        if any(again) and len(rows) == len(groups[moment]):
-            times = [range(1, len(listed) + 1) if more else (len(listed),) for listed, more in zip(rows, again)]
-            every = prod(map(len, times)) <= READINGS
-            readings[index] = rows, [[(listed[0], count) for listed, count in zip(rows, counts)] for counts in (
-                product(*times) if every else (tuple(min(count[-1], max(count[0], most)) for count in times)
-                                               for most in range(1, 1 + max(map(len, times)))))], every
+        at_once = len({listed[0].moment for listed in groups}) == 1
+        if at_once and len(moving) > 1:
+            yield {}, "running" if len(moving) == len(set(moving)) else "closing"
+        again = [len(listed) > 1 and bool(listed[0].change) for listed in rows]
+        if not any(again) or len(rows) < len(groups):
+            continue
+        exact = at_once and all(line.exact for listed in rows for line in listed)
+        moves = {listed[0].change for listed in rows}
+        if any(more and (shared(listed[0], start, end) or not exact and -listed[0].change in moves)
+               for listed, more in zip(rows, again)):
+            continue
+        times = [range(1, len(listed) + 1) if more else (len(listed),) for listed, more in zip(rows, again)]
+        every = prod(map(len, times)) <= READINGS
+        readings[index] = rows, [[(listed[0], count) for listed, count in zip(rows, counts)] for counts in (
+            product(*times) if every else (tuple(min(count[-1], max(count[0], most)) for count in times)
+                                           for most in range(1, 1 + max(map(len, times)))))], every, exact
     left, before = {}, {}
     for index, rows in enumerate(seconds):
         for number, reading in enumerate(readings[index][1] if index in readings else ()):
@@ -134,23 +172,21 @@ def _seconds(lines):
         for reading in tried if seconds[index] else ():
             moved = _moved(reading)
             taken.update(dict.fromkeys((balance - moved for balance in _closing(reading)), index))
-    for index, (rows, tried, every) in sorted(readings.items()):
+    for index, (rows, tried, every, exact) in sorted(readings.items()):
         fits = found[index]
         best = [number for number, fit in enumerate(fits) if fit == max(fits)]
         links, _, opened = max(fits)
-        if len(best) == 1 and (every or opened):
+        forth = len({line.change > 0 for line, _ in tried[0] if line.change}) == 1
+        if len(best) == 1 and (every or opened) and (exact or links == 2):
             chosen, told = best[0], "before"
-        elif every and len(best) == len(tried) and not opened and len({line.change > 0 for line, _ in tried[0] if line.change}) == 1:
+        elif exact and every and len(best) == len(tried) and not opened and forth:
             # Nothing states the balance before the second, and nothing in it moves the account back.
             chosen, told = 0, "after" if links else "none"
         else:
             continue
-        if len({line.change > 0 for line, _ in tried[0] if line.change}) == 1 and any(
-                count > 1 for listed, (line, count) in zip(rows, tried[chosen]) if line.change):
-            yield {}, None
-        # Another text may be another posting of a second that prints its closing balance: the balance before has to tell.
-        yield {line.pos: listed[0].pos for listed, (_, count) in zip(rows, tried[chosen]) for line in listed[count:]
-               if told == "before" or line.whole == listed[0].whole}, told
+        if forth and any(count > 1 and line.change for line, count in tried[chosen]):
+            yield {}, "closing"
+        yield {line.pos: listed[0].pos for listed, (_, count) in zip(rows, tried[chosen]) for line in listed[count:]}, told
 
 
 def blocks(lines):
@@ -302,9 +338,11 @@ def paired(edges):
 def agree(one, other):
     """Whether nothing that both rows write differs: "number" or "balance" when they share a transaction number
     or the balance after the posting, "blank" when only cells that one of them leaves blank tell them apart,
-    None when they differ. Both dicts hold ``number``, ``balance``, ``account``, ``name`` and ``texts``.
+    "text" when a remark or a summary does as well, None when they differ. Both dicts hold ``number``, ``balance``,
+    ``account``, ``name`` and ``texts``.
 
-    Names and texts are written in many ways: beside a shared number or balance they tell nothing.
+    A text tells no postings apart, and beside a shared number or balance a name does not either: both are written
+    in many ways. Rows that share neither have to be one second's to be told by a "text".
     """
     def apart(left, right):
         return bool(left and right and left != right)
@@ -322,4 +360,6 @@ def agree(one, other):
     if None not in balances and one["moves"]:
         return "balance"
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
-    return None if one["number"] or other["number"] or named or any(map(apart, one["texts"], other["texts"])) else "blank"
+    if one["number"] or other["number"] or named:
+        return None
+    return "text" if any(map(apart, one["texts"], other["texts"])) else "blank"

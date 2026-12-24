@@ -189,7 +189,7 @@ def test_a_cell_that_tells_postings_apart_keeps_both(client, make_case, change):
 
 def lines(rows, **other):
     """``[(moment, change, balance)]`` in the order of the original; equal rows are the same in every cell."""
-    return [Line(number, number, row, row, row[0], True, None if row[2] is None else Decimal(row[2]), Decimal(row[1]))._replace(**other)
+    return [Line(number, number, row, row[0], True, None if row[2] is None else Decimal(row[2]), Decimal(row[1]))._replace(**other)
             for number, row in enumerate(rows)]
 
 
@@ -227,8 +227,27 @@ def test_what_the_balances_leave_open_counts(rows):
     assert not posting_prints.relisted([lines(rows)])
 
 
-def test_a_minute_or_a_date_tells_nothing():
-    assert not posting_prints.relisted([lines([OPENING, (2, -100, 900), (2, -100, 900)], exact=False)])
+@pytest.mark.parametrize("rows,found", [
+    ([OPENING, (2, -100, 900), (2, -100, 900), (3, 50, 950)], {2: 1}),
+    ([OPENING, (2, -100, 900), (2, 30, 930), (2, -100, 900), (3, 50, 980)], {3: 1}),
+    # The balance on one side is missing.
+    ([OPENING, (2, -100, 900), (2, -100, 900)], {}),
+    ([(2, -100, 900), (2, -100, 900), (3, 50, 950)], {}),
+    # As much came in on the day.
+    ([OPENING, (2, -100, 900), (2, 100, 1000), (2, -100, 900), (3, 50, 950)], {}),
+    ([OPENING, (2, -100, 900), (2, 100, 1100), (2, -100, 900), (3, 50, 950)], {}),
+])
+def test_a_minute_or_a_date_needs_the_balances_of_both_sides_and_nothing_that_moves_back(rows, found):
+    assert posting_prints.relisted([lines(rows, exact=False)]) == found
+
+
+def test_seconds_that_print_each_balance_vouch_for_a_row_without_neighbours():
+    alone = [(1, 5, 5), (90, -100, 900), (90, -100, 900), (99, 7, 7000)]
+    running = [(second, 10, 10000 + 20 * second + 10 * turn) for second in range(10, 15) for turn in (0, 1)]
+    assert posting_prints.relisted([lines([alone[0], *running, *alone[1:]])]) == {12: 11}
+    assert not posting_prints.relisted([lines([alone[0], *running[2:], *alone[1:]])])
+    closing = [(20, 10, 20010), (20, 20, 20010)]
+    assert not posting_prints.relisted([lines([alone[0], *running, *closing, *alone[1:]])])
 
 
 def test_rows_without_neighbours_follow_a_table_that_lists_its_rows_again():
@@ -296,3 +315,36 @@ def test_a_large_table_is_read_at_once():
     start = time.perf_counter()
     found = posting_prints.relisted([listed])
     assert len(found) == len(listed) - 100_000 and time.perf_counter() - start < 20
+
+
+def test_a_card_that_shares_the_balance_can_move_it_back():
+    """The account receives 100, its card pays 100 out and the account receives 100 again, all within one second."""
+    account = lines([OPENING, (2, 100, 1100), (2, 100, 1100), (3, -50, 1050)])
+    card = [line._replace(pos=100 + line.pos) for line in lines([(2, -100, 1000), (4, -5, 1045)])]
+    assert not posting_prints.relisted([account, card])
+    # A card with a balance of its own tells nothing about the account.
+    card = [line._replace(pos=100 + line.pos) for line in lines([(2, -100, 77), (4, -5, 72)])]
+    assert posting_prints.relisted([account, card]) == {2: 1}
+
+
+def test_a_row_written_to_the_minute_may_fall_within_the_second():
+    """Which of them came first is unknown: they are weighed as one, between the balances around both."""
+    before, *rows, after = lines([OPENING, (2, 100, 1100), (2, 100, 1100), (3, -50, 1050), (4, 5, 1055)])
+    assert posting_prints.relisted([[before, *rows, after]]) == {2: 1}
+    assert not posting_prints.relisted([[before._replace(last=2), *rows, after]])
+    minute = [*(row._replace(last=3, exact=False) for row in rows[:2]), rows[2]]
+    assert posting_prints.relisted([[before, *minute, after]]) == {2: 1}
+    assert not posting_prints.relisted([[before, *minute]])
+    assert not posting_prints.relisted([[before, *minute[:2], rows[2]._replace(change=Decimal(-100), balance=Decimal(1000)), after]])
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注"])
+@pytest.mark.parametrize("rows", [CHANGES, CHANGES[:4]], ids=["within", "last row"])
+def test_another_text_is_no_other_posting(client, make_case, heading, rows):
+    """A remark or a summary tells no postings apart: the balance leaves room for one (rulings of 2026-12-24)."""
+    case = make_case()
+    listed = [[*row[:-1], "SYN-A"] for row in ledger(rows)]
+    again = [*listed[3][:-1], "SYN-B"]
+    _, result = load(client, case, ("a.csv", table([*listed, again], [*HEAD[:-1], heading])))
+    assert (result["ok"], result["rows_dup"]) == (len(rows), 1)
+    assert counted(client, case) == total(rows)

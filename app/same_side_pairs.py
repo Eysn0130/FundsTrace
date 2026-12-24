@@ -73,10 +73,10 @@ VERDICTS = ("same", "separate", "open")
 # the number cells, a placeholder as a blank: flows apart only by it group, a
 # blank or placeholder beside a stated number is "possible", two stated
 # numbers that differ are "distinct".
-# v10: one unused optional description cannot hide a B1 number question.
 # v11 (coordinator ruling 2026-12-24): two rows of one table alike in every fact, to the second and with one
 # balance, and two rows alike but for the own card or holder name, count and are asked ("unproved") where they
-# state no number. The holder name written beside one own account keeps no two rows apart.
+# state no number. The holder name written beside one own account keeps no two rows apart, nor does a summary:
+# rows alike but for it are asked wherever rows with one summary would be.
 RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
@@ -88,54 +88,15 @@ _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_
                 "trade_time_original", "trade_time_offset", "self_account", "self_name")
 
 
-def _optional_summary_groups(case_id, rows, special, scope):
-    """Only compare across an optional summary and an unassigned column.
-
-    Use the active source mappings, including after a package restore. A
-    source that already participates by its originals keeps its own rule.
-    No text is supplied to a flow, no number assumed, no decision made.
-    """
-    if not any(row["summary"] for row in rows) or all(row["summary"] for row in rows):
-        return []
-    grouped = defaultdict(dict)
-    for row in rows:
-        if row["id"] not in special:
-            key = (importer._posting_key({**row, "summary": ""}, default_currency="CNY")[1:],
-                   row["self_account"] or "", row["self_name"] or "")
-            grouped[key][row["id"]] = row["summary"] or ""
-    mixed = [g for g in grouped.values() if any(g.values()) and not all(g.values())]
-    if not mixed:
-        return []
-    selected, unassigned = defaultdict(set), defaultdict(set)
-    for row in db.q_raw("""
-            select distinct f.flow_id,f.source_id,json_extract_string(s.mapping_json,'$.summary') heading
-            from flow_sources f join import_source_operations o using(case_id,source_id)
-            join import_sources s using(case_id,source_id)
-            where f.case_id=? and o.active and f.flow_id in (select unnest(?::bigint[]))""",
-            [case_id, [fid for group in mixed for fid in group]]):
-        label = row["heading"]
-        if not label:
-            unassigned[row["flow_id"]].add(row["source_id"])
-        elif import_posting_overlap.optional_summary_heading(label):
-            selected[row["flow_id"]].add(row["source_id"])
-    extra = []
-    for group in mixed:
-        if (any(text and fid in selected for fid, text in group.items())
-                and any(not text and fid in unassigned for fid, text in group.items())):
-            extra.append([fid for fid, text in group.items() if fid in (selected if text else unassigned)])
-            for fid, text in group.items():
-                scope[fid] = text, frozenset((selected if text else unassigned).get(fid, ()))
-    return extra
-
-
-def _candidates(case_id, summary_scope=None, balanced=None, holders=None):
+def _candidates(case_id, balanced=None, holders=None, texts=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one.
 
     ``balanced`` receives ``{flow: balance}`` of those that move money at a written clock, state the balance after it
     and meet no movement of their own account the other way at that clock: one of two such flows with one balance
-    is not a posting of its own. ``holders`` receives ``{flow: holder}`` as written beside the own account.
+    is not a posting of its own. ``holders`` receives ``{flow: holder}`` as written beside the own account,
+    ``texts`` ``{flow: (group, summary)}``.
     """
-    holders = {} if holders is None else holders
+    holders, texts = {} if holders is None else holders, {} if texts is None else texts
     fields = ",".join("f." + name for name in _FACT_FIELDS)
     rows = db.q_raw(f"""with dup as materialized (
             select id from flows where case_id=?
@@ -151,14 +112,16 @@ def _candidates(case_id, summary_scope=None, balanced=None, holders=None):
                 row["trade_time_utc"] is not None or row["trade_time"].time() != time.min):
             balanced[row["id"]] = row["balance"]
         # The transaction number aside: it is read with the number cells (``_rows``). One account is one ledger
-        # whatever holder name a row writes for it (v11).
+        # whatever holder name a row writes for it, and a summary tells no two payments apart (v11).
         own = row["self_account"] or ""
         if own:
             sides = [side for side in ("payer", "payee") if row[side + "_account"] == own]
             if row["self_name"]:
                 holders[row["id"]] = row["self_name"]
             row = {**row, "self_name": "", **{side + "_name": "" for side in sides}}
-        groups[(importer._posting_key(row, default_currency="CNY")[1:], own, row["self_name"] or "")].append(row["id"])
+        alike = importer._posting_key({**row, "summary": ""}, default_currency="CNY")[1:], own, row["self_name"] or ""
+        groups[alike].append(row["id"])
+        texts[row["id"]] = groups[alike][0], row["summary"] or ""
     found = [ids for ids in groups.values() if len(ids) > 1]
     for row in db.q_raw("""
             select distinct f.id from flows f join flows o on o.case_id=f.case_id and o.self_account=f.self_account
@@ -186,8 +149,6 @@ def _candidates(case_id, summary_scope=None, balanced=None, holders=None):
     for row in special:
         coarse[row["utc"], row["moment"], row["amount"], row["currency"], row["payer"], row["payee"]].append(row)
     extra = [[row["id"] for row in members] for members in coarse.values() if any(row["special"] for row in members)]
-    if summary_scope is not None:
-        extra.extend(_optional_summary_groups(case_id, rows, {fid for ids in extra for fid in ids}, summary_scope))
     if not extra:
         return found
     joined = _Classes()
@@ -466,16 +427,20 @@ def _row_relation(left, right):
             # that may hold one number. A number of their own decides (M-b).
             # Unknown text (None, H1 of df74368) beside known text may be any
             # text: possible, never the same.
-            if left["member_sha256"] == right["member_sha256"]:
+            if left["member_sha256"] != right["member_sha256"]:
+                relation = "possible"
+            elif left["balanced"] is None or left["balanced"] != right["balanced"]:
                 return None
-            relation = "possible"
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
         return None
     if relation == "possible":
         return "possible"
     if left["member_sha256"] != right["member_sha256"]:
-        return "unproved" if "special" in (left["kind"], right["kind"]) else None
+        # Files align the rows they write alike; another summary hides that two of them may be one.
+        return "unproved" if "special" in (left["kind"], right["kind"]) or (
+            not import_posting_overlap.own_readings(left_numbers) and left["text"] and right["text"]
+            and left["text"][0] == right["text"][0] and left["text"] != right["text"]) else None
     # Two rows of one table with no number of their own: one balance after both, or two cards or two holder
     # names of one account, is more likely one posting listed again than two (v11).
     if not import_posting_overlap.own_readings(left_numbers) and (
@@ -509,8 +474,8 @@ def _bucket(row):
     return ("cells", row["region"], tuple(sorted(_vector(row).items())), row["kind"],
             row["verified"], row["scope"],
             row["member_sha256"] if (row["kind"] == "special" or row["unnamed"] or row["own_card"] or row["holder"]
-                                     or row["balanced"] is not None) else None,
-            row["unnamed"], row["balanced"], row["own_card"] or "", row["holder"])
+                                     or row["text"] or row["balanced"] is not None) else None,
+            row["unnamed"], row["balanced"], row["own_card"] or "", row["holder"], row["text"])
 
 
 def _number_key(reading):
@@ -605,16 +570,15 @@ def _groups(case_id):
     side: a partial match is a pending pair (``links``), a full one a rule
     that counts the two as one payment (``rule``, applied by ``_resolve``).
     """
-    summary_scope = {}
-    balanced, holders = {}, {}
-    candidates = _candidates(case_id, summary_scope, balanced, holders)
+    balanced, holders, texts = {}, {}, {}
+    candidates = _candidates(case_id, balanced, holders, texts)
     full, partial, link_rows = _links(case_id)
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in link_rows.items():
         rows.setdefault(flow_id, found)
     for flow_id, found in rows.items():
         for row in found:
-            row["balanced"], row["holder"] = balanced.get(flow_id), holders.get(flow_id, "")
+            row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
     groups = []
     for ids in candidates:
         # Flows whose rows read alike relate alike: compare one flow per
@@ -623,7 +587,7 @@ def _groups(case_id):
         for flow_id in ids:
             if rows.get(flow_id):
                 readings = tuple(sorted({_bucket(row) for row in rows[flow_id]}, key=repr))
-                signature[flow_id] = summary_scope.get(flow_id), readings
+                signature[flow_id] = readings
                 by_signature[signature[flow_id]].append(flow_id)
         keys = list(by_signature)
         entries = [(index, _vector(row)) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
@@ -640,17 +604,6 @@ def _groups(case_id):
             if left == right and len(by_signature[keys[left]]) < 2:
                 continue
             first, second = rows[by_signature[keys[left]][0]], rows[by_signature[keys[right]][0]]
-            a, b = keys[left][0], keys[right][0]
-            if a and b and a[0] != b[0]:
-                # Never widen an ordinary comparison of different texts.
-                # The exception only exposes a question about stated numbers.
-                if (bool(a[0]) == bool(b[0]) or not any(
-                        x["source_id"] in a[1] and y["source_id"] in b[1]
-                        and x["issued"] is not None and y["issued"] is not None
-                        and vector_relation(_vector(x), _vector(y)) == "possible"
-                        and _row_relation(x, y) == "possible"
-                        for x in first for y in second)):
-                    continue
             found = _flow_relation(first, second)
             if found in (None, "distinct"):
                 continue
