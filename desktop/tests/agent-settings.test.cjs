@@ -145,3 +145,35 @@ test('a failed migration cannot mark an old profile as a new installation', asyn
   assert.equal(fs.readFileSync(path.join(settingsHome,patch),'utf8'),'permission: workspace-write\n');
   assert.ok(fs.existsSync(path.join(settingsHome,'fundstrace-defaults-v2')));
 });
+
+test('a stored working folder is the case folder whatever separator or letter case Windows gave it', async () => {
+  const { samePath } = await import('../harness/session-history.mjs');
+  const win = path.win32, posix = path.posix, folder = 'D:\\Data\\fundstrace-workspaces\\' + 'a'.repeat(64);
+  for (const stored of [folder, folder.replaceAll('\\', '/'), 'd' + folder.slice(1), folder.toLowerCase(), folder + '\\', folder + '\\x\\..'])
+    assert.equal(samePath(stored, folder, win), true, stored);
+  for (const stored of [folder + '\\sub', win.dirname(folder), 'E' + folder.slice(1), folder.replace('aaaa', 'aaab'), '\\\\server\\share' + folder.slice(2),
+    '', undefined, null, 'fundstrace-workspaces\\' + 'a'.repeat(64)]) assert.equal(samePath(stored, folder, win), false, String(stored));
+  assert.equal(samePath('/data/w/abc', '/data/w/abc', posix), true); assert.equal(samePath('/data/w/abc/', '/data/w/abc', posix), true);
+  for (const stored of ['/data/w/ABC', '/data/w/abc/x', '/data/w', 'data/w/abc', '']) assert.equal(samePath(stored, '/data/w/abc', posix), false, stored);
+});
+
+test('a conversation whose stored folder is the case folder written another way is still that case\'s, and no other\'s', async t => {
+  const {createSessionHistory} = await import('../harness/session-history.mjs');
+  const fsp = require('node:fs/promises'), crypto = require('node:crypto');
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'ft-session-folder-'));
+  t.after(() => fsp.rm(root, {recursive:true, force:true}));
+  const scopes = [{id:'1', created:'first'}, {id:'2', created:'other'}];
+  const owner = scope => crypto.createHash('sha256').update(scope.id + '\n' + scope.created).digest('hex');
+  const folder = path.join(root, 'fundstrace-workspaces', owner(scopes[0]));
+  const id = 'ft-view-' + crypto.randomUUID(), archived = [];
+  const history = cwd => createSessionHistory({ sessions: { get: () => undefined },
+    workspaceRegistry: { list: () => [], archivedSessionIds: [], archiveSession: async session => { archived.push(session); } },
+    sessionPersistence: { stat: async () => ({ header: { id, cwd } }) } }, root);
+  const archive = (cwd, caseId) => history(cwd)({ action: { op: 'archive', caseId, sessionId: id, archived: true }, scopes });
+  // The same folder with a trailing separator, as a stored path can differ from the one FundsTrace builds.
+  for (const cwd of [folder, folder + path.sep, path.join(folder, 'x', '..')]) { archived.length = 0; await archive(cwd, '1'); assert.deepEqual(archived, [id], cwd); }
+  archived.length = 0;
+  for (const [cwd, caseId] of [[folder + path.sep, '2'], [path.join(folder, 'sub'), '1'], [path.dirname(folder), '1'],
+    [path.join(root, 'fundstrace-workspaces', owner(scopes[1])), '1']]) await assert.rejects(archive(cwd, caseId), {code:'DSH_CONFLICT'}, cwd + ' as case ' + caseId);
+  assert.deepEqual(archived, []);
+});

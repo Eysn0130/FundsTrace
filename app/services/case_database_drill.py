@@ -11,7 +11,8 @@ from .decisions import evidence, import_identity
 
 # Always keep currencies apart. SQL identifiers below come only from this list.
 GROUPS = ("currency", "currency,way", "currency,amount", "currency,way,amount",
-          "currency,own_account,way", "currency,own_account,way,amount")
+          "currency,own_account,way", "currency,own_account,way,amount",
+          "currency,way,peer_account", "currency,way,peer_account,peer_name")
 _FIELDS = frozenset({"trade_time", "trade_date", "time_part", "currency", *table_financial.MONEY_FIELDS,
                      *(field + "_unit" for field in table_financial.MONEY_FIELDS)})
 
@@ -34,16 +35,18 @@ class Place:
 
 
 def _selection(checked):
-    """Only an unmodified key projected from the base ledger. No joins, aggregates or partial pages."""
+    """Only stored columns of the base ledger, its key among them. No joins, aggregates or partial pages.
+
+    Columns beside the key change nothing: the selection is used by `flow_no` alone."""
     node = json.loads(checked.tree)["statements"][0]["node"]
     table = node.get("from_table") or {}
     columns = node.get("select_list") or []
     if (node["type"] != "SELECT_NODE" or table.get("type") != "BASE_TABLE"
             or table["table_name"].lower() != "ledger_rows" or table.get("column_name_alias")
             or node["cte_map"]["map"] or node["modifiers"] or node["group_sets"]
-            or node["having"] or node["qualify"] or len(columns) != 1
-            or columns[0]["class"] != "COLUMN_REF" or columns[0]["alias"]
-            or columns[0]["column_names"][-1].lower() != "flow_no"
+            or node["having"] or node["qualify"]
+            or any(c["class"] != "COLUMN_REF" or c["alias"] for c in columns)
+            or [c["column_names"][-1].lower() for c in columns].count("flow_no") != 1
             or _has_subquery(node["where_clause"])):
         raise database.QueryError("selection", "汇总请输入 SELECT flow_no FROM ledger_rows WHERE 条件，"
                                    "不含关联、计算列、子查询、分组、排序或分页。复杂查询请用 case_db_query 找线索。")
@@ -56,7 +59,7 @@ def _has_subquery(expr):
 
 
 def _read(snap, page, limit):
-    if page.by not in GROUPS:
+    if page.by not in GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
     # never parsed from the short display or retyped by the model.
@@ -68,6 +71,8 @@ def _read(snap, page, limit):
             from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
         ) """
         if page.group is None:
+            # Counterparties are listed largest first within a currency and way, so the first page answers "who most".
+            order = page.by.replace("peer_account", "total desc nulls last,observed desc nulls last,peer_account", 1)
             sql = selection + f""", ranked as (
                 select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
                 from chosen
@@ -84,10 +89,10 @@ def _read(snap, page, limit):
                     then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
                 sum(n) supports,count(*) filter (where pending) pending,
                 count(*) filter (where fact_key is null) excluded
-            from ranked join supports using(flow_no) group by {page.by} order by {page.by}"""
+            from ranked join supports using(flow_no) group by {page.by} order by {order}"""
             params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
         else:
-            predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(","))
+            predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(",") if key) or "true"
             sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,
                 l.payer_account,l.payee_account,l.trade_no,l.pending,s.disposition,s.source_time,s.time_precision,
                 s.file,s.header_row,
@@ -154,8 +159,8 @@ def _original(snap, place, limit):
 class Drill:
     """Short-lived handles live with one tool registration, never with the shared case snapshot."""
 
-    def __init__(self, permitted, rows, chars, *, log=False):
-        self.log = log
+    def __init__(self, permitted, rows, chars, *, log=False, by_number=False):
+        self.log, self.by_number = log, by_number
         self.permitted = permitted
         self.rows, self.chars = rows, chars
         self.links = OrderedDict()
@@ -168,7 +173,12 @@ class Drill:
         return handle
 
     def read(self, snap, target):
-        if "handle" in target:
+        if target.get("handle", "").isdecimal():
+            # The person's own question may name one record of the ledger directly. Never lent to the background review.
+            if not self.by_number:
+                raise database.QueryError("handle", "请传回汇总给出的 G、P 或 D 编号。")
+            page = Page(f"SELECT flow_no FROM ledger_rows WHERE flow_no={int(target['handle'])}", "", ())
+        elif "handle" in target:
             page = self.links.get(target["handle"])
             if page is None:
                 raise database.QueryError("handle", "本次授权没有此下钻位置或已过期，请重新汇总。")
@@ -200,6 +210,8 @@ class Drill:
         if more and not listed:
             raise database.QueryError("wide", "行太宽，请缩小查询范围。")
         note = "按组内 fact_key 折计，组间不能累加。" if grouping else "每份支持一行，同 flow_no 勿重复计。"
+        if self.log and not grouping:
+            note += "原件由循迹保管，不在工作目录，用 D 编号回读原格。"
         note += f"从第{page.offset + 1}项列{listed}项。"
         if more:
             note += "未查完，下一页 " + self._save("P", replace(page, offset=page.offset + listed))
@@ -209,4 +221,4 @@ class Drill:
         if self.log:
             database.record(snap.case_id, digest_text=database.digest(page.sql),
                             tables=("ledger_rows", "source_records", "pending_members"), rows=listed, outcome="ok")
-        return evidence.Finding("\n".join(lines), {"listed": listed, "more": int(more)}, (), clipped or more)
+        return evidence.Finding("\n".join(lines), {"listed": listed, "more": int(more), **({"nothing": int(not rows and not page.offset)} if self.log else {})}, (), clipped or more)

@@ -1241,6 +1241,20 @@ test('extra review hiding a competitor also hides the complete-book expanded ran
   assert.doesNotMatch(detail.textContent,/20.00–70.00/);
 });
 
+test('money kept until the next payment is stated beside the clues and assigns none of them', async () => {
+  for (const clues of [true, false]) {
+    const h = harness(), data = result();
+    if (!clues) data.suggestions.targets = [];
+    data.review.trace_steps = [{ direction: 'target', status: 'none', rule: 'retained_until', basis: 'retained_until',
+      until: '2026-10-19 11:00:00' }];
+    await opened(h, data);
+    const text = h.element('ctxSuggest').textContent;
+    assert.match(text, /全额留存在账上，直到 2026-10-19 11:00:00 的下一笔转出。之后的去向待核/);
+    assert.doesNotMatch(text, /既没有转出|没有相应流水/);
+    assert.equal(h.trackCalls.length, 0);
+  }
+});
+
 test('one refuted original does not erase an independent contribution to another recipient', async () => {
   const h = harness(), data = result();
   data.suggestions.targets = [
