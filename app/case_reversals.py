@@ -21,7 +21,7 @@ import json
 from collections import defaultdict
 from decimal import Decimal
 
-from . import balance_chain, db, table_amount_sign as sign
+from . import balance_chain, counterparty, db, table_amount_sign as sign
 from .table_cancellation_links import active_support_sql
 
 
@@ -60,7 +60,7 @@ def _failed(row):
 def rebuild(case_id):
     """Find the pairs of the case; True when flows leave the totals for one. ``same_side_folds`` is current."""
     marked = _marked(case_id)
-    told = [{**row, **posting, "reversed": row["role"] == "possibly_reversed"} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
+    told = [{**row, **posting} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
     kept = [row for row in told if row["kept"]]
     numbers = {_position(row): row["record_no"] for row in kept}
     for row in kept:
@@ -239,6 +239,8 @@ def _of_flow(flow, link, keys):
         account, name, reason, status = party.get("account") or "", party.get("name") or "", link["reason_code"], "undecided"
     else:
         return None
+    # A placeholder (-, 0, 无) names nobody, as in one file.
+    account, name = account if counterparty.given(account) else "", name if counterparty.given(name, name=True) else ""
     return _fact(currency=flow["currency"] or "CNY", amount=format(abs(amount), ".2f"), sign=mark, flag=flag, status=status,
                  reason=reason, held=mark == "-" and flag is not None, time=stamp.isoformat(sep=" "),
                  midnight=stamp.time().isoformat() == "00:00:00" and not flow["trade_time_utc"],
@@ -282,12 +284,12 @@ def _pairs(facts):
         sign._by_subaccount(printed)
         owing, answered = {("", fact["row"]) for fact in printed if fact["owed"]}, {("", fact["row"]) for fact in facts if fact["kept"]}
         ledgers = sign._Ledgers(facts, {}, owing)
-        never, unclear = sign._never_moved(facts, idle, answered) if idle else ({}, set())
+        never, unclear = sign._never_moved(facts, idle, answered, owing) if idle else ({}, set())
         doubts = {}
-        paired = {**sign._told_pairs(facts, ledgers, {*answered, *never, *unclear}, doubts), **never}
+        paired = {**sign._told_pairs(facts, ledgers, {*answered, *never, *unclear}, doubts, idle), **never}
         if idle:
             left = [fact for fact in idle if ("", fact["row"]) not in never]
-            paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear))
+            paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear, owing))
         for mark, value in sign._roles(printed, paired).items():
             fact, other = printed[mark[1]], printed[paired[mark]]
             # Two rows of one file were answered where that file was read.
