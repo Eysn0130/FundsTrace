@@ -1,3 +1,4 @@
+import type { ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest } from '../../../contracts/api-v1';
 import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, CommitRequest, RepreviewRequest, ImportSessionList, FlowSourceList, CleanupResult, WithdrawnImport, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
@@ -173,6 +174,13 @@ export const api = {
     download(`${casePath(id)}/sources/${encodeURIComponent(sourceId)}/report`, filename, signal),
   downloadFundsReport: (id: string, source: FundsReportDownloadV1, signal?: AbortSignal): Promise<void> =>
     download(`${reportPath(id, source.sourceId)}/document?${reportQuery(source, 20)}`, source.filename, signal),
+  selections: (id: string, signal?: AbortSignal) => request<ImportIntakeList>(`${casePath(id)}/imports/selections`, { signal }),
+  recordSelection: (id: string, body: ImportIntakeRequest, signal?: AbortSignal) =>
+    request<ImportIntakeList>(`${casePath(id)}/imports/selections`, { ...json(body), signal }),
+  bindSelection: (id: string, entryId: string, body: ImportIntakeBinding, signal?: AbortSignal) =>
+    request<ImportIntakeList>(`${casePath(id)}/imports/selections/${encodeURIComponent(entryId)}/sessions`, { ...json(body), signal }),
+  removeSelection: (id: string, entryId: string, signal?: AbortSignal) =>
+    request<ImportIntakeList>(`${casePath(id)}/imports/selections/${encodeURIComponent(entryId)}`, { method: 'DELETE', signal }),
   cleanup: (id: string, dryRun = true, signal?: AbortSignal) => request<CleanupResult>(`${casePath(id)}/imports/cleanup`, { ...json({ dry_run: dryRun }), signal }),
   reread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread`, { signal }),
   revertReread: (id: string, expectedRevision: string, signal?: AbortSignal) =>
@@ -185,5 +193,5 @@ export const api = {
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'caseCounts' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'caseCounts' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

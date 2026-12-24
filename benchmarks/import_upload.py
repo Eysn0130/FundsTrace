@@ -255,11 +255,11 @@ def serve(fd, runtime):
 
 def verify_persisted(run_dir, rows, seed, case_id, source_id, result):
     """After service exit: independent, read-only DB and retained byte checks."""
-    import duckdb
+    from app import duckdb_engine
     started = time.perf_counter()
     expected = expected_summary(rows, seed)
     manifest = json.loads((run_dir / "input-manifest.json").read_text())
-    with duckdb.connect(str(run_dir / "runtime/data/fund.duckdb"), read_only=True,
+    with duckdb_engine.connect(str(run_dir / "runtime/data/fund.duckdb"), read_only=True,
                         config={"threads": 2}) as connection:
         receipt = connection.execute("select stage,result_json from import_sessions where case_id=? and import_id=?",
                                      [case_id, source_id]).fetchone()

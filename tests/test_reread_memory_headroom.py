@@ -222,8 +222,8 @@ def test_the_headroom_reads_the_engine_default_as_printed(monkeypatch, engine, c
 
 
 def test_the_first_connection_records_the_engine_default(database, monkeypatch):
-    import duckdb
-    default = db.memory_bytes(duckdb.connect().execute("select current_setting('memory_limit')").fetchone()[0])
+    from app import duckdb_engine
+    default = db.memory_bytes(duckdb_engine.connect().execute("select current_setting('memory_limit')").fetchone()[0])
     with db._lock:
         db._con.close()
         db._con = None
