@@ -1391,7 +1391,8 @@ NARROW = True
 
 
 def changed_records(case_id, where, params):
-    """The accounts and times of records an import added or a withdrawal is about to remove."""
+    """The accounts and times of records an import added or a withdrawal is about to remove. ``where`` is asked of the
+    stored records (``flows``), which know no account by another name."""
     from app import transaction_time
     rows = db.q(f"""select id,self_account,payer_account,payee_account,amount,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows_among(?,(select list(id) from flows where case_id=? and {where}))""", [case_id, case_id, *params])
