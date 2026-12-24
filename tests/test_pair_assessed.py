@@ -238,7 +238,7 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     cid, anchor, _ = _books(client, make_case, wide=wide, after=[back])
     _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH if wide else pair_assessed.NEAR_PATH)
     review(client, cid, anchor)
-    near = back[0] < "2041-03-13"
+    near = back[0] < "2041-03-06"
     assert _settled(client, cid, "pair")["reason"] == ("pair_return_open" if near else "pair_ledger_open")
     assert not _decisions(cid)
 
@@ -262,6 +262,90 @@ def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
     _runtime(local, monkeypatch)
     review(client, cid, int(ours["rows"][3]["flow_id"]))
     assert _settled(client, cid, "pair")["reason"] == outcome and bool(_decisions(cid)) is (outcome is None)
+
+
+@pytest.mark.parametrize("onward,reason", [
+    (row("10:01:40", B, C, "借", 43, 500, "SN-R011"), None),
+    # The same holder's other number, and a number beside no name, may still be the payer.
+    ([*row("10:01:40", B, C, "借", 43, 500, "SN-R011")[:4], "合成甲", *row("10:01:40", B, C, "借", 43, 500, "SN-R011")[5:]],
+     "pair_return_open"),
+    ([*row("10:01:40", B, C, "借", 43, 500, "SN-R011")[:4], "", *row("10:01:40", B, C, "借", 43, 500, "SN-R011")[5:]],
+     "pair_return_open"),
+])
+def test_what_the_payee_pays_on_to_somebody_else_is_no_return(client, make_case, local, monkeypatch, onward, reason):
+    """The payer's ledger does not write its own holder: the payee's names it beside its number."""
+    cid = make_case("Synthetic paid on")
+    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+            row("11:00:00", A, Z, "贷", 1, 958)]
+    for item in left:
+        item[2] = ""
+    ours = register(client, cid, book("debit.csv", left))
+    register(client, cid, book("credit.csv", [row("10:00:05", B, A, "贷", 43, 543, "SN-R009"), onward]))
+    _runtime(local, monkeypatch)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+
+
+@pytest.mark.parametrize("payer,onward", [
+    ("HECHENGJIA", "合成甲"), ("合成乙", "合成甲"), ("待清算", "合成甲"), ("合成甲", "待清算"),
+    ("合成甲科技有限公司", "合成甲科技"), ("合成甲科技有限公司", "合成甲科技有限公"),
+    ("合成甲科技有限公司", "合成甲公司"), ("HE CHENGJIA", "CHENGJIA HE"),
+    ("合成甲", "合成*甲某"), ("合成甲", "无"),
+])
+def test_a_name_that_may_be_the_payers_leaves_the_return_open(client, make_case, local, monkeypatch, payer, onward):
+    """The payer's ledger does not write its holder, and the payee's writes it two ways."""
+    cid = make_case("Synthetic holder written two ways")
+    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+            row("11:00:00", A, Z, "贷", 1, 958)]
+    right = [row("10:00:05", B, A, "贷", 43, 543, "SN-R009"), row("10:01:40", B, C, "借", 43, 500, "SN-R011")]
+    for item in left:
+        item[2] = ""
+    right[0][4], right[1][4] = payer, onward
+    ours = register(client, cid, book("debit.csv", left))
+    register(client, cid, book("credit.csv", right))
+    _runtime(local, monkeypatch)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == "pair_return_open" and not _decisions(cid)
+
+
+@pytest.mark.parametrize("lag", [3, 4, 9])
+def test_two_transfers_each_sent_back_within_ten_days_are_no_pair(client, make_case, local, monkeypatch, lag):
+    """Each ledger lacks what the other books the other way: the two rows are the two returns."""
+    cid = make_case("Synthetic both sent back")
+
+    def day(number, clock="12:00:00"):
+        return f"2041-03-{number:02} {clock}"
+    ours = register(client, cid, book("debit.csv", [
+        row(day(9), A, Z, "借", 1, 1000), row(day(10, "10:00:00"), A, B, "借", 43, 957, "SN-P008"),
+        row(day(10, "10:30:00"), A, Z, "借", 1, 956), row(day(10 + lag), A, B, "贷", 43, 999, "SN-P010"),
+        row(day(25), A, Z, "借", 1, 998)]))
+    register(client, cid, book("credit.csv", [
+        row(day(10 - lag), B, A, "借", 43, 457, "SN-R001"), row(day(10, "10:00:05"), B, A, "贷", 43, 700, "SN-R009")]))
+    _runtime(local, monkeypatch)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == "pair_return_open" and not _decisions(cid)
+
+
+@pytest.mark.parametrize("theirs,received,reason", [
+    # Each ledger pays and is paid back. Neither row says so, and all four lie within two minutes.
+    ("10:00:40", "10:01:30", "pair_return_open"),
+    # A second transfer, back, after the first: the same order in both ledgers.
+    ("10:01:12", "10:00:05", None),
+])
+def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, local, monkeypatch, theirs, received, reason):
+    cid = make_case("Synthetic crossing")
+    ours = register(client, cid, book("debit.csv", [
+        row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+        row("10:01:15", A, B, "贷", 43, 1000, "SN-P010"), row("2041-03-20 11:00:00", A, Z, "贷", 1, 1001)]))
+    first, second = sorted([(theirs, "借", "SN-R001"), (received, "贷", "SN-R009")])
+    left = 500 + (43 if first[1] == "贷" else -43)
+    register(client, cid, book("credit.csv", [
+        row("2041-02-20 09:00:00", B, Z, "借", 1, 500), row(first[0], B, A, first[1], 43, left, first[2]),
+        # Its ledger does not close, or the rule would settle the pair first.
+        row(second[0], B, A, second[1], 43, 500, second[2]), row("2041-03-20 11:00:00", B, Z, "贷", 1, 601)]))
+    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
 
 
 def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):
@@ -468,6 +552,30 @@ def test_a_note_is_a_posting_when_it_writes_the_amount_or_lost_its_own(texts, po
     cells = {n: ("text", text) for n, text in enumerate(texts, 1)}
     reading = unread_postings._read(cells, {}, table_import.IDENTITY_PROFILE, {"footer_note"}, note=True)
     assert unread_postings._possible(reading, Decimal(43), date(2041, 2, 26), date(2041, 3, 6)) is possible
+
+
+def test_a_log_of_queries_is_a_list_of_another_kind():
+    """Its rows run one empty cell past the headings and write long numbers and times, never an amount."""
+    from datetime import date
+    from decimal import Decimal
+    from app import table_import
+    from app.services.decisions import unread_postings
+
+    names = ["任务流水号", "银行名称", "账卡号", "反馈时间", "反馈结果", "请求单号", "查询结果"]
+    log = ["204103020000000000000000001", "合成银行", "6222020000000001234", "2041-03-02 10:00:02", "成功", "", "成功", ""]
+
+    def possible(row, heads=names, listed=True):
+        cells, heading = ({n: ("text", text) for n, text in enumerate(texts, 1)} for texts in (row, heads))
+        reading = unread_postings._read(cells, heading, table_import.IDENTITY_PROFILE, {"column_count_mismatch"}, listed=listed)
+        return unread_postings._possible(reading, Decimal(43), date(2041, 2, 26), date(2041, 3, 6))
+
+    assert not possible(log) and not possible(["失败:[2041030200000000001]|!无返回", ""])
+    assert possible([*log[:-1], "43.00"]) and possible([*log[:-1], "####"])
+    # An amount frozen has not moved. One under a heading that may be of money moved has, and it may be lost.
+    assert not possible(log, [*names[:5], "冻结金额", names[6]])
+    assert all(possible(log, [*names[:5], head, names[6]]) for head in ("发生额", "冻结扣划金额", "借方", "扣划金额", "收款金额"))
+    # With an amount among its headings, or in a file the import took for a ledger, it is a row like any other.
+    assert possible(log, [*names[:-1], "交易金额"]) and possible(log, listed=False)
 
 
 @pytest.mark.parametrize("texts,possible", [
