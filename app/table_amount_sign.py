@@ -512,6 +512,19 @@ def _standing(facts, unlocated, proven):
         if None in (before, after) or two["amount"] is None or abs(after - before) != Decimal(two["amount"]) or after == before:
             return 0
         return 2 if two.get("direction") not in {"in", "out"} else 1 if (after > before) == (two["direction"] == "in") else -1
+
+    def evens(rows):
+        """Whether some of the rows, one without a balance among them, moved and came out even: a payment of 300
+        whose balance is left out and 300 back leave the balance that no movement leaves."""
+        sums = {(Decimal(0), False)}
+        for fact in rows:
+            amount, open_ = Decimal(fact["amount"]), balance(fact) is None
+            ways = {"in": (amount,), "out": (-amount,)}.get(fact.get("direction"), (amount, -amount))
+            sums |= {(total + way, open_ or seen) for total, seen in sums for way in ways}
+            if len(sums) > 4096:
+                return True
+        return (Decimal(0), True) in sums
+
     def read(members, days, falls):
         """The rows of one ledger found so, its moments read down the page, or up where ``falls``."""
         def moment(fact):
@@ -553,9 +566,18 @@ def _standing(facts, unlocated, proven):
             # where no other may have moved in its stead, unless the bank's own type of it is a hold.
             blank = [fact for fact in rows if balance(fact) is None and not fact.get("limit_type")]
             beside = {item["amount"] for item in rest[max(place - 1, 0):place + 1]}
-            found.update((fact["path"], fact["row"]) for fact in rows if fact["row"] in still and (
-                balance(fact) is not None or place < len(rest) and (
-                    fact.get("limit_type") or len(blank) == 1 and fact["amount"] not in beside)))
+            # The rows up to each balance that stood: one that may have moved leaves the others open too.
+            stretches = [[]]
+            for fact in rows:
+                stretches[-1].append(fact)
+                if balance(fact) is not None and len({*map(moment, rows)}) == len(rows):
+                    stretches.append([])
+            for stretch in stretches:
+                empty = [fact for fact in stretch if balance(fact) is None]
+                if (all(fact["row"] in still for fact in stretch) and not (empty and evens(stretch)) and all(
+                        (place < len(rest) or len(empty) < len(stretch))
+                        and (fact.get("limit_type") or len(blank) == 1 and fact["amount"] not in beside) for fact in empty)):
+                    found.update((fact["path"], fact["row"]) for fact in stretch)
         return found
 
     found = set()
@@ -1010,8 +1032,8 @@ class _Ledgers:
         return day if (_book(fact), day) in self.days else fact["time"]
 
     def follows(self, rows):
-        """How many of the rows move the balance of the one before to their own."""
-        return sum(None not in (self.balance(one), self.balance(two)) and self.balance(one) + self.change(
+        """How many of the rows move the balance of the one before to their own; one without an amount moves none."""
+        return sum(None not in (self.balance(one), self.balance(two), two["amount"]) and self.balance(one) + self.change(
             two, _read(two, self.majorities)) == self.balance(two) for one, two in zip(rows, rows[1:]))
 
     def place(self, fact):
@@ -1522,7 +1544,7 @@ def flag_outcomes(books, proven, paired):
     """
     outcomes = {}
     for ledger, moved, verdict, against in books:
-        proofs, signs, proved = defaultdict(Counter), Counter(), {}
+        proofs, signs, proved, contrary = defaultdict(Counter), Counter(), {}, set()
         asked = _asked([fact for fact in ledger if _plain_flag(fact)], against,
                        any(moved.get(fact["row"]) == {fact["flag"]} for fact in ledger if _plain_flag(fact)))
         agreed = Counter(chain_direction(fact, proven)[0] == fact["flag"] for fact in ledger if _plain_flag(fact)
@@ -1561,9 +1583,11 @@ def flag_outcomes(books, proven, paired):
                     # One date or second leaves the order open. The written order settles a worded row where it
                     # reads every plain row as its flag does: in a debt it would read them all the other way.
                     direction = chain
-                if (worded and verdict in {"stand", "rows"} and agreed[False] and not agreed[True]
+                if (verdict in {"stand", "rows"} and agreed[False] >= (1 if fact.get("reversal") else 2) and not agreed[True]
                         and not fact.get("witness")):
-                    direction = None  # The plain rows all move the other way: this may be a debt.
+                    # The plain rows all move the other way: this may be a debt, whose minus is money back.
+                    direction = None
+                    contrary.add(key)
                 if verdict == "owing" and direction:
                     direction = _turned(direction)
                 elif verdict == "unshown":
@@ -1600,14 +1624,16 @@ def flag_outcomes(books, proven, paired):
                 direction = proved[key], WITNESS_BASIS if fact.get("witness") else RUNNING_BASIS
             elif len(peers) == 1 and (set(peers) == {"out"} or fact["held"] or peers["in"] >= 2):
                 direction = next(iter(peers)), PEER_BASIS
-            elif (not peers and not fact["held"] and fact["status"] == DECIDED
+            elif (not peers and not fact["held"] and fact["status"] == DECIDED and key not in contrary
                   and (notation or stated_out and fact["flag"] == "out"
                        and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
                 # No balance reads the minus: it agrees with 出 (2026-12-04), unless a like row was money
                 # back, or the ledger writes balances and paid the same amount, which this row may take back.
                 direction = "out", "explicit_direction"
             elif fact.get("reversal") and verdict != "question":
-                direction = _turned(fact["flag"]), "explicit_direction"  # It takes back what its flag names.
+                # It takes back what its flag names, unless every payment of the ledger is written 出 with a minus.
+                usual = fact["flag"] == "out" and signs["out", "-"] and not signs["out", "+"]
+                direction = "out" if usual else _turned(fact["flag"]), "explicit_direction"
             else:
                 direction = None
             outcomes[key] = (("direction", *direction) if direction else
@@ -1756,7 +1782,7 @@ def decide(facts, unlocated):
     standing = _standing(facts, unlocated, proven)
     for region, members in regions.items():
         card = _card_region(members)
-        # One status code on every row tells none from another: it asks nothing.
+        # One status code on every row tells none from another: the first asks what it means.
         same_code = len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
         for fact in members:
             if fact.get("doubt"):
@@ -1765,7 +1791,7 @@ def decide(facts, unlocated):
                     status_final[fact["path"], fact["row"]] = "counted"
                 elif (fact["path"], fact["row"]) in standing:
                     status_final[fact["path"], fact["row"]] = "void" if fact["doubt"] == "hold" else "pending"
-                elif same_code:
+                elif same_code and fact is not members[0]:
                     status_final[fact["path"], fact["row"]] = "counted"
         chain = {fact["row"]: chain_direction(fact, proven, liability=card) for fact in members
                  if fact["status"] != "other"}

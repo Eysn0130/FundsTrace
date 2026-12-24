@@ -34,8 +34,11 @@ def amounts(content, **options):
 @pytest.mark.parametrize("note", ["字段说明:amount为万元", "单位万元", "本表以分计"])
 def test_unit_statement_without_proof_never_writes_the_raw_amount(monkeypatch, profile, layout, note):
     options = {"profile": profile} if profile else {}
-    with pytest.raises(table_import.TableImportError, match="计量说明"):
-        table_import.parse(raw(note, layout), suffix=".csv", **options)
+    if layout == "before" or note.startswith("字段说明"):
+        with pytest.raises(table_import.TableImportError, match="计量说明"):
+            table_import.parse(raw(note, layout), suffix=".csv", **options)
+    else:
+        assert not {"1.50", "2.50"} & set(amounts(raw(note, layout), **options))
     monkeypatch.setattr(table_import, "_payment_table_requirement", lambda rows: (False, False))
     if note.startswith("字段说明"):
         # The reading without the gate books the raw figure as yuan.

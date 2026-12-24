@@ -239,7 +239,7 @@ def test_each_named_header_row_bounds_the_notes_of_its_region():
                  model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
     # A remark in a posting speaks for no region; a line of its own does, for its own region only.
     assert [amount for amount, _day in _rows(plan, "table.csv")[1]] == ["5.00", "6.00", "7.00"]
-    content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), ("", "", "", "", "", "", "金额单位：万元"))
+    content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), ("金额单位：万元", "", "", "", "", "", ""))
     plan = _read(content, header_rows={"table.csv": [1, 3]},
                  model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
     assert "6.00" not in [amount for amount, _day in _rows(plan, "table.csv")[1]]
@@ -478,11 +478,12 @@ def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
 @pytest.mark.parametrize("note", ["本表金额单位为万元", "金额单位：万元", "漏万，金额单位见附页"])
 @pytest.mark.parametrize("word,amount", [("元", "1250.00"), ("分", "12.50"), ("万元", "12500000.00")])
 def test_the_answer_settles_the_line_it_was_asked_about(note, word, amount):
-    """A broken line holds the table for a unit question; whatever the answer is, its words do not weigh against it."""
+    """The remark of a broken line asks nothing (user ruling of 2026-12-24); whatever unit is answered, its words do
+    not weigh against it."""
     broken = (ACCOUNT, "", "", "", "", "", note)
     content = _table(NOTED, _record("1250", "N1", ""), broken, _record("1250", "N2", ""))
     held, booked = _rows(_read(content), "table.csv")
-    assert booked == [] and "unknown_unit" in held
+    assert booked == [("1250.00", "2026-03-01")] * 2 and "unknown_unit" not in held
     assert _rows(_read(content, units={("table.csv", 1): {3: word}}), "table.csv")[1] == [(amount, "2026-03-01")] * 2
 
 

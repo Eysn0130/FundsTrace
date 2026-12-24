@@ -7,12 +7,13 @@ themselves (摘要, 备注, 户名, 开户行). So
 - a cell of a transaction gives its own row's value in its own column; it
   states nothing of another row, another column or the table;
 - what holds for the table (unit, currency, sign, kind of material, whether its
-  rows were posted) is read above the heading, in it, in a line of the source's
-  own among the rows (合计, 制表人, 注：) and in the sheet's name;
-- a row that cannot be told from a transaction is taken for one, also a note
-  alone on its row below a transaction, which may go on from it. Right below
-  the heading, a blank row or a line of the source's own it has nothing to go
-  on from, and is the source's;
+  rows were posted) is read above the heading, in it and in a line of the
+  source's own among the rows (合计, 制表人, 注：);
+- a row that cannot be told from a transaction is taken for one. Text alone in
+  the parties' columns may go on from a remark above, over a page, a total or
+  a blank row too, unless it opens as a footnote (注：). Other text right below
+  the heading, a blank row or a line of the source's own has nothing to go on
+  from, and is the source's;
 - a blank cell is no record: nothing else is inferred from it.
 
 Every reader that looks through a whole sheet for such statements asks here.
@@ -40,8 +41,8 @@ _PARTIES_HEADING = re.compile(
     r"memo|remark|purpose|narrative|comment", re.I)
 # A column in which the source itself reports whether a transaction went through.
 _OUTCOME_HEADING = re.compile(
-    r"状态|结果|效力|有效|是否|成败|成功|失败|标志|标识|标记|拒|退回|退汇|退票|错误|异常|响应|应答|返回|反馈|回执|"
-    r"与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|到账)(?:情况|意见)|"
+    r"状[态態]|[结結]果|效力|有效|是否|成[败敗]|成功|失[败敗]|标志|標誌|标识|標識|标记|標記|拒|退回|退汇|退票|错误|錯誤|异常|响应|"
+    r"应答|返回|回复|反馈|回执|与否|(?:交易|处理|受理|执行|入账|记账|扣款|支付|付款|收款|转账|到账)(?:情况|意见)|"
     r"(?:处理|受理|执行|入账|记账|到账|扣款|退款|银行|系统)(?:说明|描述)|"
     r"status|result|error|response", re.I)
 # What opens a cell of a line the source itself adds to its table: a total, a
@@ -94,12 +95,17 @@ def _prose(text):
     return sum(map(len, _HAN.findall(_NO_TIME_WORDS.sub("", text))))
 
 
+def reports_outcome(name):
+    """Whether a column of this heading (normalised) is the source's own report on its transactions."""
+    return bool(_OUTCOME_HEADING.search(name)) and not _PARTIES_HEADING.search(name)
+
+
 class Section:
     """The columns below one heading, by who writes them.
 
     ``outcomes``: in these the source reports whether a transaction went
     through (交易状态, 失败原因). ``others``: neither those nor a place where the
-    parties write their words (摘要, 用途, any 说明).
+    parties write their words (摘要, 用途, any 说明), which are ``parties``.
     """
     def __init__(self, headings, number=0):
         self.above = number, SOURCE  # the row read last, first the heading itself (``number``)
@@ -108,14 +114,12 @@ class Section:
         self.statuses = tuple(i for i, name in enumerate(names) if name in table._ALIASES["status"])
         outcomes, others = set(), set()
         for i, name in enumerate(names):
-            if i in self.statuses or name == EFFECT_STATEMENT:
+            if i in self.statuses or name == EFFECT_STATEMENT or i not in self.notes and reports_outcome(name):
                 outcomes.add(i)
-            elif i not in self.notes and not _PARTIES_HEADING.search(name):
-                if _OUTCOME_HEADING.search(name):
-                    outcomes.add(i)
-                elif not _DESCRIPTION_HEADING.search(name):
-                    others.add(i)
+            elif i not in self.notes and not _PARTIES_HEADING.search(name) and not _DESCRIPTION_HEADING.search(name):
+                others.add(i)
         self.outcomes, self.others = frozenset(outcomes), frozenset(others)
+        self.parties = frozenset(range(len(names))) - self.outcomes - self.others
 
     def read(self, number, row, shown, typed, *, booked=False):
         """``kind`` of the next row of the section, in the order of the page; ``booked``: it was accepted."""
@@ -129,7 +133,8 @@ class Section:
         ``begins``: no transaction stands right above it."""
         if not any(map(table._cell_present, row)):
             return SOURCE  # It says nothing, and nothing goes on past it.
-        if begins and not shown - {"footer"} and not any(i < len(row) and table._cell_present(row[i]) for i in typed):
+        said = [i for i, cell in enumerate(row) if table._cell_present(cell)]
+        if begins and not shown - {"footer"} and not any(i in typed for i in said) and not self.parties.issuperset(said):
             return SOURCE
         if self._source_line(row, shown, typed):
             return SOURCE
@@ -190,12 +195,11 @@ class Section:
                 {"time": _DAY, "sum": _COUNT}.get(typed.get(i), _NOTHING).fullmatch(table._text(cell))
                 for i, cell in enumerate(row) if i in typed or i in others):
             return True  # A day and a bare count, and nothing of a transaction beside them (2026-08-01, 4).
-        first = min(said, default=None)
-        if first and all(i < len(names) and i not in others for i in said):
-            # Text in the parties' columns alone goes on from the row above,
-            # unless it opens like a footnote itself (注：).
+        if said and all(i < len(names) and i not in others for i in said):
+            # Text in the parties' columns alone goes on from a remark above, also over a page or a blank line and
+            # where the remark is the first column, unless it opens like a footnote itself (注：).
             return any(map(_SOURCE_LINE.match, said.values()))
-        if first == 0 and "footer" in shown and _prose(said[0]):
+        if 0 in said and "footer" in shown and _prose(said[0]):
             return not (names and _NAME_HEADING.search(names[0]))
         # A number or a time gives way to words only in such a line (盖章, 以下无正文).
         return count < 2 and "account" not in shown and any(
