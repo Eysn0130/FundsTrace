@@ -1,7 +1,7 @@
 // 本案文件 lists only the files in the case's private working folder and acts on
 // them for Main. Identifiers are workspace-relative paths; absolute paths stay
 // in Main. Hidden, temporary and linked entries are never listed or acted on.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, open, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -44,6 +44,20 @@ export async function listOutputs(work) {
   return files.sort((a, b) => b.mtime - a.mtime);
 }
 
+/** Whether `file` lies below `root`, as the platform compares paths (separators, and on Windows letter case). */
+export function below(root, file, p = path) {
+  const relative = p.relative(root, file);
+  return !!relative && relative !== '..' && !relative.startsWith('..' + p.sep) && !p.isAbsolute(relative);
+}
+
+/** A file named as the Host names it (absolute, with either separator) becomes its listed identifier inside the
+ *  working folder, and '' when it lies outside; a relative name is already one and is checked where it is used. */
+export function caseRelative(work, id, p = path) {
+  if (typeof id !== 'string' || !p.isAbsolute(id)) return id;
+  const file = p.resolve(id);
+  return below(work, file, p) ? p.relative(work, file).split(p.sep).join('/') : '';
+}
+
 /** Resolve a listed identifier back to a regular file inside the working folder, refusing links and traversal. */
 export async function resolveOutput(work, id) {
   if (!await realFolder(work)) return null;
@@ -60,7 +74,7 @@ export async function resolveOutput(work, id) {
   if (!info.isFile()) return null;
   // Re-check the resolved location so a folder swapped for a link meanwhile cannot lead outside the working folder.
   const [root, real] = await Promise.all([realpath(work), realpath(current).catch(() => '')]);
-  return real.startsWith(root + path.sep) ? real : null;
+  return below(root, real) ? real : null;
 }
 
 /** Rename a listed file in place (same folder); the new name must be a plain, visible file name that is not taken.
@@ -108,10 +122,27 @@ const CANVAS_LIMIT = 8 * 1024 * 1024;
 const canvasName = name => typeof name === 'string' && /\.canvas$/i.test(name);
 // Each save replaces the whole file through a sibling temporary name (a reader never sees half a board).
 async function writeWhole(file, text) {
-  const temp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + process.pid + '-' + Date.now() + '.tmp');
+  const temp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + randomUUID() + '.tmp');
   const handle = await open(temp, 'wx', 0o644);
   try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
-  try { await rename(temp, file); } catch (error) { await unlink(temp).catch(() => {}); throw error; }
+  // On Windows a file someone is reading at that instant cannot be replaced: the reader is gone a moment later.
+  for (let tries = 0; ; tries++) {
+    try { await rename(temp, file); return; }
+    catch (error) {
+      if (tries < 5 && ['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) { await new Promise(done => setTimeout(done, 20 * (tries + 1))); continue; }
+      await unlink(temp).catch(() => {}); throw error;
+    }
+  }
+}
+// Saves of one file take turns: the check against the base and the write that follows are one step, so of two saves
+// from the same base the second finds the first one's content and is a conflict, never a second writer.
+const turns = new Map();
+function inTurn(file, work) {
+  const run = (turns.get(file) || Promise.resolve()).then(work, work);
+  const settled = run.catch(() => {});
+  turns.set(file, settled);
+  settled.then(() => { if (turns.get(file) === settled) turns.delete(file); });
+  return run;
 }
 /** Save a board the user edited: an existing .canvas file in the case folder, with JSON Canvas content. */
 const digest = text => createHash('sha256').update(text).digest('hex');
@@ -127,9 +158,11 @@ export async function saveCanvas(work, id, text, base) {
   const file = await resolveOutput(work, id);
   if (!file) return {saved: false};
   // A base is required: a write that has not read the file first could overwrite a change it never saw.
-  if (typeof base !== 'string' || digest(await readFile(file)) !== base) return {saved: false, conflict: true};
-  await writeWhole(file, text);
-  return {saved: true, hash: digest(Buffer.from(text))};
+  return inTurn(file, async () => {
+    if (typeof base !== 'string' || digest(await readFile(file)) !== base) return {saved: false, conflict: true};
+    await writeWhole(file, text);
+    return {saved: true, hash: digest(Buffer.from(text))};
+  });
 }
 /** A board's current text and its hash (see saveCanvas). */
 export async function readCanvas(work, id) {

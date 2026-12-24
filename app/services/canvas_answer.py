@@ -1,0 +1,146 @@
+"""The answer as the person is shown it.
+
+A question about the books is answered by what the program read (`canvas_flows`, `canvas_library`), whole and in its
+own words. The model chooses what to read. Its sentences are not shown beside the results: one that names the wrong
+month, side or "largest" reads as well as a right one, and checking free text for that has no end.
+"""
+from decimal import Decimal
+import re
+
+from . import canvas_flows, canvas_library
+from .canvas_flows import CURRENCIES
+
+ANSWER_TOOL = "case_db_answer"
+_SIGNS = "|".join(sorted(map(re.escape, {*CURRENCIES, *CURRENCIES.values()}), key=len, reverse=True))
+_MONEY = re.compile(rf"(?P<before>{_SIGNS})?\s*(?<![\w.])(?P<number>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+                    rf"\s*(?P<unit>万|亿|千)?\s*(?P<after>{_SIGNS})?", re.I)
+_DATES = re.compile(r"(?:(\d{4})\s*[-年/.]\s*)?(\d{1,2})\s*[-月/]\s*(\d{1,2})\s*日?(?!\d)")
+_NOISE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月(?:份)?)?|\d{1,2}\s*月份?|\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}\s*[点时分](?:钟)?|第\s*\d+\s*[行列页项笔条]"
+                    r"|\d{9,}|[A-Za-z_]+[-_]?\d[\w-]*|\d+\s*(?:天|个月|周|年|行|列|页|项|小时|号)|(?:流水号|编号|序号)\D{0,3}\d+|^\s*\d+[.、)）]\s")
+# A greeting or thanks from the person asks for no reading.
+_CHAT = re.compile(r"(?:你好|您好|嗨|hi|hello|早上好|下午好|晚上好|谢谢|多谢|感谢|辛苦|好的?|嗯+|行|知道了|明白|再见|没事|没有了|不用|不必|可以|对|我|的|ok|你|您|了|啊|呀|哈|吧|[\s，,。.！!～~])+", re.I)
+SHOWN, LARGEST = 3, 100_000
+NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
+_CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
+
+
+def _amounts(text):
+    """(value, currency or None) of every number the sentence means as money."""
+    found = []
+    for match in _MONEY.finditer(text):
+        number, before, after = match["number"], match["before"], match["after"]
+        plain = Decimal(number.replace(",", ""))
+        rest = text[match.end():].lstrip()
+        if not (before or after or match["unit"]):
+            if re.match(r"笔|条|次|对|个|家|方|%|％", rest) or "." not in number and "," not in number and plain < 100:
+                continue
+        elif match["unit"] and not (before or after) and re.match(r"笔|条|次|个", rest):
+            continue
+        value = plain * {"千": 1000, "万": 10_000, "亿": 100_000_000, None: 1}[match["unit"]]
+        names = {CURRENCIES.get(mark.upper(), CURRENCIES.get(mark, mark.upper())) for mark in (before, after) if mark}
+        if len(names) > 1:
+            # 700.00 元 USD: the plain word gives way to the code.
+            names.discard("CNY")
+        found.append((value, names.pop() if len(names) == 1 else None))
+    return found
+
+
+def amounts_of(clause):
+    return _amounts(_NOISE.sub(" ", _DATES.sub(" ", clause)))
+
+
+_PAID = re.compile(r"实付|(?:转|付|打|汇|收)(?:给|了|到|过|款)|多少钱|流水")
+_ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位家]|是指|您想|需要我")
+
+
+def _of_documents(facts):
+    return bool(set(canvas_library.contracts(facts.question)) - facts.trades or canvas_library.ABOUT.search(facts.question))
+
+
+def again(facts, text, described=False):
+    """What to tell the model when it should read on before the person is answered, else None."""
+    text = _CITED.sub("", text).strip()
+    if _of_documents(facts) and not facts.documents and (facts.used or described):
+        return "用户还问到合同等资料。用 case_library_search 查原文。"
+    if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
+        return "用户还问了实际转了多少钱。" + ("用户点名了对方，就用 case_db_summary 按这个对方查流水。编号像流水号，就填 trade_no 查。都不是就直接结束，不要拿全案流水去凑。"
+                                         if facts.absent - facts.trades else "用 case_db_summary 查流水。")
+    if not facts.used:
+        if described or not text or facts.earlier and not _CHAT.fullmatch(facts.question):
+            return "先别回答，也别问用户。用 case_db_summary 查，没说哪个账户就按本案全部本方账户。"
+        return None
+    if facts.nothing and not facts.found() and not facts.flows:
+        return "这个条件没有查到。换成 case_db_summary 填条件再核对一次。" + _reminder(facts)
+    if facts.unshown or not facts.blocks and not facts.flows:
+        return "刚才查到的数不会显示给用户。用 case_db_summary 填条件再查，或者在 case_db_query 里带上 flow_no。" + _reminder(facts)
+    if _ASKS.search(text) and facts.empties and not facts.found():
+        return "先别问用户。改条件再查一次，条件写全人名，不确定的条件不填。" + _reminder(facts)
+    return None
+
+
+def _reminder(facts):
+    return f"本案出现过的对方有：{'、'.join(facts.parties)}。" if facts.parties else ""
+
+
+def _whole(blocks):
+    """Without the ones another carries whole, such as the same passages found by fewer words."""
+    return [one for one in blocks if not any(
+        one != other and (one in other or set(one.splitlines()) < set(other.splitlines())) for other in blocks)]
+
+
+def answer(facts, text, other=False):
+    """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
+    cited, text = {int(number) for number in _CITED.findall(text)}, _CITED.sub("", text).strip()
+    if facts.used:
+        return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
+    if not text:
+        return NOTHING
+    if _CHAT.fullmatch(facts.question):
+        return text
+    if facts.earlier and not other:
+        return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
+    return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
+
+
+def _condition(block):
+    """What a result was asked for, from its first line."""
+    line = block.splitlines()[0].removeprefix(canvas_flows.NONE + "符合条件的流水**：")
+    return re.sub(r"（本案本方账户.*", "", line).strip("*")[:120]
+
+
+def _results(facts, cited):
+    """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
+    asked what came in and what went out, it may well name one of the two. What is left out is named."""
+    every = _whole(list(dict.fromkeys(facts.blocks)))
+    cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
+    found = [one for one in every if one in facts.found()]
+    empty = [one for one in every if one not in found and one not in facts.documents]
+    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(() if found else empty[-SHOWN:])}
+    shown = [one for one in every if one in kept]
+    if listed := canvas_flows.listing(facts):
+        shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
+            one for one in shown if one in facts.documents]
+    room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
+    for one in shown:
+        room -= len(one.encode())
+        if room < 0:
+            left.append(one)
+        else:
+            blocks.append(one)
+    said = []
+    if left:
+        said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
+    if missing := [one for one in empty if one not in shown]:
+        said.append("另外按以下条件没有查到流水：" + "；".join(dict.fromkeys(map(_condition, missing))) + "。")
+        said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
+    if (absent := facts.absent - facts.trades) and _PAID.search(facts.question):
+        said.append(f"没有找到写有 {'、'.join(sorted(absent))} 的合同，" + (
+            "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
+    if _of_documents(facts) and not facts.documents:
+        said.append("合同等资料这次没有查。")
+    if facts.nothing:
+        said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
+                    "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
+    if facts.unshown:
+        said.append("最后一次查询只得到汇总数字，没有对应的流水，没有列出。")
+    return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), *said])) or NOTHING

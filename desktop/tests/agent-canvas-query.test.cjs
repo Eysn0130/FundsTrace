@@ -4,7 +4,9 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const {EventEmitter, once} = require('node:events');
 const http = require('node:http');
-const names = ['schema', 'query', 'summary', 'drill'].map(s => 'case_db_' + s);
+const fs = require('node:fs');
+const vm = require('node:vm');
+const names = ['db_summary', 'db_drill', 'library_search', 'db_query', 'db_schema'].map(s => 'case_' + s);
 const address = 'http://127.0.0.1:42001/v1';
 const local = {provider:'fundstrace-local', model:'qwen35-9b'};
 
@@ -54,7 +56,7 @@ async function setup(t) {
     assert.equal(req.headers['x-ft-canvas-generation'], undefined);
     forwarded.push(body);
     const {sessionId,requestId} = body.payload.args.request;
-    const message = {id:randomUUID(), source:{kind:'user',rpcId:requestId}};
+    const message = {id:randomUUID(), source:{kind:'user',rpcId:requestId}, content:[{type:'text',text:'synthetic'}]};
     messages.set(requestId,message);
     const host = hosts.find(h => h.agents.has(sessionId));
     if (host) host.ctx.emit('agent/inbox/inserted',{agent:host.agents.get(sessionId),message});
@@ -74,7 +76,7 @@ async function setup(t) {
       };
     }
     mountQueries(ctx, channel, {
-      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{register(definition) {
+      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{getAll:() => [],register(definition) {
         const owned = tools.get(agent) || new Map();
         tools.set(agent, owned);
         owned.set(definition.rawName, definition);
@@ -130,6 +132,51 @@ function session(host,id) {
   return {agent,claim,route,call};
 }
 
+test('expiration after a database read reports an unfinished turn without reissuing the question', async t => {
+  const {open,hosts,calls,registrations} = await setup(t);
+  const win = await open(1,'s1'), host = hosts[0];
+  host.canvas.enable(address);
+  const {claim,route,call,agent} = session(host,'s1');
+  const stopped = [];
+  agent.cancel = (cause,options) => stopped.push({cause,options});
+  const timer = t.mock.method(global,'setTimeout');
+  const tool = claim(await win.prompt());
+  route();
+  await call(tool);
+  const timers = ms => timer.mock.calls.filter(c=>c.arguments[1]===ms);
+  assert.equal(timers(1_710_000).length,1);
+  clearTimeout(timers(1_710_000)[0].result);
+  timers(1_710_000)[0].arguments[0]();
+  assert.equal(timers(90_000).length,1);
+  assert.equal(stopped.length,0);
+  timers(90_000)[0].arguments[0]();
+  assert.equal(stopped.length,1);
+  assert.deepEqual(stopped[0].options,{keepInbox:true});
+  await assert.rejects(call(tool),/失效/);
+  assert.equal(registrations.length,1);
+  assert.equal(calls.length,1);
+
+  // Mount the embedded client's contribution up to the first DOM effect.
+  const client = fs.readFileSync(require.resolve('../harness/client/embed/client.js'),'utf8');
+  let plugin, render;
+  const mounted = Error('slots mounted');
+  vm.runInNewContext(client,{location:{hash:''},window:{__ModuleLoader__:{load(p){plugin=p;}}},
+    document:{documentElement:{dataset:{}}}});
+  const slots = {inject(name,register){register();},register({name},view){
+    if(name==='conversation.chat.turnTail')render=view;
+  }};
+  const react = {createElement:(tag,props,text)=>({tag,props,text})};
+  assert.throws(()=>plugin.factory(()=>react).apply({slots,effect(){throw mounted;}}),e=>e===mounted);
+  assert.equal(typeof render,'function');
+  const tail = reason => render({turn:{end:{data:{reason}}}});
+  const notice = tail({kind:'aborted',reason:stopped[0].cause});
+  assert.equal(notice.props.role,'status');
+  assert.match(notice.text,/超时.*未查完/);
+  for(const reason of [{kind:'user'},{kind:'hook',reason:'other'}])
+    assert.equal(tail({kind:'aborted',reason}),null);
+  assert.equal(tail({kind:'completed'}),null);
+});
+
 test('a shared case follows the originating window through canvas and case ABA, without reusing old work', async t => {
   const {open, hosts, calls, registrations, gateway, block} = await setup(t);
   await gateway.prewarm('1');
@@ -141,7 +188,7 @@ test('a shared case follows the originating window through canvas and case ABA, 
   assert.equal((await first.post('/__desktop/canvas-query',{})).status,403);
   assert.equal((await second.post(first.path+'api/session/prompt',{})).status,410);
   const old = one.claim(await first.prompt());
-  assert.equal(host.tools.get(one.agent).size,4);
+  assert.equal(host.tools.get(one.agent).size,names.length);
   await assert.rejects(one.call(old),/失效/);
   one.route();
   const other = two.claim(await second.prompt());
@@ -204,9 +251,39 @@ test('only a local current prompt can use its registration, including queued and
   await assert.rejects(call(current,agent,signal),/失效/);
   win.bind({revision:'b'.repeat(32)});
   await assert.rejects(call(current),/失效/);
-  const guarded = host.ctx.listeners('llm/stream')[0];
+  const guarded = host.ctx.listeners('llm/stream').at(-1);
   const messages = [{content:[{type:'tool-call', name:'mcp__fundstrace__case_db_schema'}]}];
   assert.throws(()=>guarded({...remote,messages},()=>assert.fail()), /失效/);
   assert.equal(guarded({...remote,messages:[]},()=>true),true);
   assert.equal(calls.length,0);
+});
+
+test('an oversized or broken-off reply fails at once and a long one arrives whole', {timeout:20000}, async t => {
+  const {canvasBridge} = await import('../harness/workbench/canvas-query.mjs');
+  for (const [size, cut, arrives] of [[90_000,false,true],[300_000,false,false],[90_000,true,false]]) {
+    const port = await serve(t, async (req,res,body) => {
+      const raw = JSON.stringify({grant:body.grant, tools:[], pad:'x'.repeat(size)});
+      res.writeHead(200, {'content-length':raw.length});
+      for (let at=0; at<raw.length; at+=20_000) {
+        if (cut && at) return res.destroy();
+        res.write(raw.slice(at, at+20_000));
+        await new Promise(setImmediate);
+      }
+      res.end();
+    });
+    const child = Object.assign(new EventEmitter(), {connected:true, send(message) { this.last = message; }});
+    const bridge = canvasBridge(port, 'token', '1-x', new AbortController().signal).attach(child);
+    bridge.enable(address);
+    const owner = {sessionId:'s1', canvasId:'0', generation:1, revision:'a'.repeat(32), signal:new AbortController().signal};
+    const started = Date.now();
+    const lent = bridge.prepare(owner, {sessionId:'s1', requestId:'r1', content:[{}]});
+    if (arrives) {
+      while (child.last?.type !== 'ftdb.offer') await new Promise(resolve => setTimeout(resolve, 5));
+      child.emit('message', {type:'ftdb.ready', id:child.last.id});
+      (await lent).close();
+    } else {
+      assert.equal(await lent, undefined);
+      assert.ok(Date.now() - started < 3500, 'failed at once, not by the time limit');
+    }
+  }
 });

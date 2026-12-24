@@ -2847,6 +2847,38 @@ def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
 _TOTAL_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structure_reading.TOTAL_PENDING_REASON))
 
 
+_HAN = re.compile(r"[一-鿿]")
+_WRITTEN_DATE = re.compile(r"[12][0-9]{3}\D?[01]?[0-9]\D?[0-3]?[0-9]")
+_ACCOUNT_FIELDS = ("self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")
+_SUM_FIELDS = ("amount", "income_amt", "expense_amt", "balance")
+
+
+def _row_evidence(row, candidates, reason):
+    """What a row not booked shows of a transaction, and its typed columns by what they hold.
+
+    A transaction lacks one of its cells or writes it unreadably; the others
+    still show it: "time", "account" ("accounts" for two), "direction", "sum".
+    共6笔 under the amount is none of these. "total" and "footer" say how the
+    parser read the row; a last transaction's wrapped name, clock or note is
+    read as a footer too. source_posting_scope.PostingEvidence._source_line judges.
+    """
+    def cells(*fields):
+        return {item["index"]: text for field in fields for item in candidates.get(field, ())
+                if item.get("index") is not None and (text := _text(_value(row, item)))}
+    typed = {item["index"]: kind for kind, fields in (
+        ("sum", _SUM_FIELDS), ("currency", ("currency",)), ("account", _ACCOUNT_FIELDS), ("time", ("trade_time", "time_part")))
+             for field in fields for item in candidates.get(field, ()) if item.get("index") is not None}
+    accounts = {text for text in cells(*_ACCOUNT_FIELDS).values() if re.search(r"[0-9]", text) and not _HAN.search(text)}
+    shown = {name for name, told in (
+        ("total", reason in (table_structure_reading.TOTAL_REASON, table_structure_reading.SUMMARY_ROW_REASON)),
+        ("footer", reason == table_structure_reading.FOOTER_REASON),
+        ("time", any(_time(text) is not None or _WRITTEN_DATE.search(text) for text in cells("trade_time").values())),
+        ("account", accounts), ("accounts", len(accounts) > 1),
+        ("direction", any(_enum(text) in _IN | _OUT for text in cells("direction").values())),
+        ("sum", any(re.search(r"[0-9]", text) and not _HAN.search(text) for text in cells(*_SUM_FIELDS).values()))) if told}
+    return frozenset(shown), typed
+
+
 def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):
     """The text of a cell outside the time and money columns that says only 合计, 小计 or 本页合计, else None.
 
@@ -3531,7 +3563,7 @@ def _unmapped_texts(texts, candidates):
     return [text for index, text in enumerate(texts) if index not in mapped]
 
 
-def _reprint_continues(since, candidates, profile, headers, own_account):
+def _reprint_continues(since, candidates, profile, headers, own_account, foreign_above=(None, None)):
     """(continues, statements): whether the lines between two equal headers prove one statement (F75).
 
     Every line other than a counted transaction is checked, footer notes and
@@ -3546,8 +3578,12 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
     evidence keeps the statement: a total, a footer note, a blank line, a
     line whose every written cell is wholly a page mark, remark or service
     line, or such a pending transaction.
+
+    ``foreign_above``: _preamble_foreign_currency of the lines above the first
+    header. A foreign currency written since, and none there, is another book
+    of the account (账号：6222…, then 账号：6222…/USD).
     """
-    statements = []
+    statements, lines = [], []
     quiet = {table_structure_reading.TOTAL_REASON, table_structure_reading.FOOTER_REASON,
              table_structure_reading.TOTAL_PENDING_REASON, table_structure_reading.UPPER_HEADER_REASON, "blank_record"}
     own_name = (own_account["candidates"].get("self_name") or [{}])[0].get("source_component")
@@ -3555,6 +3591,7 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
     for record, texts, _interpreted in since:
         entry = record["reason_code"] not in quiet and _writes_entry(texts, candidates)
         checked = _unmapped_texts(texts, candidates) if entry else texts
+        lines.append(checked)
         if any(_LEDGER_LABEL.search(unicodedata.normalize("NFKC", text)) for text in checked):
             stated, pending = _own_account_above([checked], candidates, profile, headers)
             name = ((stated or {}).get("candidates", {}).get("self_name") or [{}])[0].get("source_component")
@@ -3574,6 +3611,9 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
         written = [text for text in texts if text]
         if record["reason_code"] not in quiet and not (written and all(map(_neutral_cell, written))):
             return False, []
+    if table_structure_reading.whole_own_number() and any(
+            now is not None and above is None for now, above in zip(_preamble_foreign_currency(lines), foreign_above)):
+        return False, []
     return True, statements
 
 
@@ -4306,7 +4346,7 @@ def _direct_original_scope(sheet, profile):
     # Use the same statement parser that will constrain the actual job. The
     # original physical rows are all inspected, including short records. An
     # unplaced unit, endpoint or clock instruction cannot qualify this area.
-    posting = source_posting_scope.PostingEvidence()
+    posting = source_posting_scope.PostingEvidence(notes=True)
     for n, row in enumerate(rows[1:], 2):
         posting.observe(sheet["path"], 1, headers, row, n)
     claims = {}
@@ -7641,7 +7681,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
         # F69: the one reversal recognition and the original its text names.
-        "reversal": bool(mark) or table_amount_sign.reversal(text),
+        "reversal": bool(mark) or table_amount_sign.reversal(text), "marked": bool(mark),
         "strong_reversal": bool(mark) or table_amount_sign.strong_reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
@@ -7659,8 +7699,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0",
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,
-        "own": fields.get("self_account") or "", "card": _field(row, candidates, "self_card", []),
-        "counter": fields.get("counter_account") or "",
+        "own": fields.get("self_account") or "", "card": (card_number := _field(row, candidates, "self_card", [])),
+        "sub": table_amount_sign.subaccount(card_number),
+        "counter": fields.get("counter_account") or "", "counter_name": _text(fields.get("counter_name")).strip(),
         "currency": currency or "", "number": fields.get("trade_no") or "",
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
         "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),
@@ -12003,7 +12044,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # stated since, continues the statement: it keeps the own
                 # account stated above the first header (F75).
                 reference = own_account or statement_own
-                continues, statements = ((_reprint_continues(since_header, candidates, profile, headers, reference))
+                continues, statements = ((_reprint_continues(since_header, candidates, profile, headers, reference,
+                                                                (preamble_foreign_row, preamble_blank_row)))
                                          if reference and structure and region_header is not None
                                          and [_text(cell) for cell in row] == region_header else (False, []))
                 # After a page that did not continue, only a page reprinting
@@ -12109,7 +12151,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 if sign_reading and (sign_book is None or sign_book["header"] != document["header_rows"][-1:]):
                     # Another header, or the same one under a new title, starts another table.
-                    named, kind = table_amount_sign.titles(sign_notes), table_amount_sign.balance_kind([*sign_notes, *region_header])
+                    named, kind = table_amount_sign.titles(
+                        sign_notes, whole=table_structure_reading.whole_own_number()), table_amount_sign.balance_kind([*sign_notes, *region_header])
                     same = sign_book is not None and region_header == sign_book["columns"] and named <= sign_titles
                     sign_book = {"header": document["header_rows"][-1:], "columns": region_header, "names": str(region_header),
                                  "table": sign_book["table"] if same else index,
@@ -12563,7 +12606,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                if profile in CSV_DIRECT_ORIGINAL_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES
                                and len(row) == len(headers) else ())
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
-                                        bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())))
+                                        bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
+                                        booked=(booked := disposition == "accepted"),
+                                        **({} if booked else {"evidence": _row_evidence(row, candidates, reason)}))
             plan["records"].append(record)
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in row or () if _cell_present(cell))]
