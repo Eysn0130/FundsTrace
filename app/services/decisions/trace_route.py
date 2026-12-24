@@ -807,7 +807,9 @@ def direct_result(case_id, canvas_id, anchor, decision):
     result = rule_result(case_id, window)
     if not result or result["result"] != "destination" and not settled_range(result):
         return
-    if tracing._fold_mates(case_id, [row["id"] for row in window.rows]) & tracing._removed(case_id, canvas_id):
+    # A range draws nothing, so what the user took off the canvas does not bear on it.
+    if (result["result"] == "destination"
+            and tracing._fold_mates(case_id, [row["id"] for row in window.rows]) & tracing._removed(case_id, canvas_id)):
         return
     return {**result, "policy": POLICY, "analysis_revision": revision, "actor": "rule",
             "pending_reason": decision["rule"], "source_sha256": window.digest}

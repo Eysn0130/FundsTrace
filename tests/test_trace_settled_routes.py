@@ -376,3 +376,63 @@ def test_a_possible_other_side_puts_the_dot_back_on_a_bounded_step(client, make_
     assert graph(client, cid)["trace_pending"] and "另一账本" in _step(client, cid, anchor)["proof"]["sentence"]
     _withdraw(client, cid, other)
     assert not graph(client, cid)["trace_pending"] and _step(client, cid, anchor)["route_result"] == "range"
+
+
+def _unnamed_like_receipt(client, cid):
+    raw = statement(E, ("2026-05-03 10:00:00", "PAYER", "进", "20.01"), ("2026-05-03 11:00:00", B, "进", "7.00"))
+    return imported(client, cid, raw.replace(b",PAYER,,", b",,,"), "other.csv")["result"]
+
+
+@pytest.mark.parametrize("back", ["track", "undo"])
+def test_a_bounded_step_opened_while_off_the_canvas_comes_back_with_its_dot(client, make_case, back):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+
+    def put(before, after):
+        client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": before, "desired_ids": after}).raise_for_status()
+
+    put([int(anchor)], [])
+    other = _unnamed_like_receipt(client, cid)
+    if back == "undo":
+        put([], [int(anchor)])
+    else:
+        client.post("/api/track", json={"case_id": cid, "flow_ids": [anchor]}).raise_for_status()
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        assert "另一账本" in _step(client, cid, anchor)["proof"]["sentence"] and graph(client, cid)["trace_pending"]
+    _withdraw(client, cid, other)
+    assert not graph(client, cid)["trace_pending"] and _step(client, cid, anchor)["route_result"] == "range"
+
+
+def test_two_records_judged_apart_again_put_the_dot_back(client, make_case):
+    raw = ledger(900, ("2026-05-01 09:00:00", B, "进", "100.03"), (OUT[0], C, "出", "20.01"), (OUT[1], D, "出", "30.02"),
+                 ("2026-05-02 09:00:00", B, "进", "5.00"), ("2026-05-02 10:00:00", E, "出", "20.01"))
+    cid, ids, _ = _case(client, make_case, raw.replace(b"," + C.encode() + b",", b",,"))
+    imported(client, cid, statement(E, ("2026-05-02 10:00:01", A, "进", "20.01")), "other.csv")
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    pair = [row["id"] for row in db.q_raw(
+        "select id from effective_flows where case_id=? and payer_account=? and payee_account=?", [cid, A, E])]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": pair}).raise_for_status()
+    [group] = graph(client, cid)["mirror_pending"]
+    for verdict, open_ in (("same", False), ("separate", True)):
+        value = graph(client, cid)
+        client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+            "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": verdict,
+            "analysis_revision": value["analysis_revision"]}).raise_for_status()
+        if verdict == "same":
+            trace(client, cid, anchor)
+        dots = [dot for dot in graph(client, cid)["trace_pending"] if dot["anchor_id"] == str(anchor)]
+        assert bool(dots) == open_ == ("另一账本" in _step(client, cid, anchor)["proof"]["sentence"])
+
+
+def test_a_debit_taken_off_the_canvas_does_not_bear_on_the_bounds(client, make_case):
+    cid, ids, _ = _case(client, make_case, _unnamed(opening=900))
+    anchor, paid = ids[B, A, "100.03"], ids[A, D, "30.02"]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [paid]}).raise_for_status()
+    client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": [int(paid)], "desired_ids": []}).raise_for_status()
+    detail = trace(client, cid, anchor)
+    assert (detail["reason"], detail["picked_ids"], "dot" in detail) == ("range", [], False)
+    assert not graph(client, cid)["trace_pending"] and _drawn(client, cid) == {int(anchor)}

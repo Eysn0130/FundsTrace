@@ -113,14 +113,26 @@ def pending_on_canvas(case_id, canvas_id):
 
 
 def _bounded(case_id, canvas_id):
-    """The steps of a canvas a committed range settles. Imports and withdrawals decide it again with the step."""
+    """The steps with their anchor on the canvas which a committed range settles.
+
+    What changed in the case since may have opened such a step without deciding it again (its anchor was off
+    the canvas, or two records were judged one transfer or two): the range is read again from the original,
+    once for each revision, as the card reads it (``route_receipt``)."""
+    from .. import analysis_snapshot, balance_chain
     from .decisions import trace_route
-    found = set()
-    for row in db.q_raw("""select anchor_id,direction,route_receipt_json from trace_requests
-            where case_id=? and canvas_id=? and route_receipt_json is not null""", [case_id, canvas_id]):
-        receipt = json.loads(row["route_receipt_json"])
-        if receipt["policy"] == trace_route.POLICY and trace_route.settled_range(receipt):
-            found.add((row["anchor_id"], row["direction"]))
+    found, revision = set(), None
+    for row in db.q_raw("""select r.anchor_id,r.direction,r.route_receipt_json from trace_requests r
+            join tracked_flows t on t.case_id=r.case_id and t.canvas_id=r.canvas_id and t.flow_id=r.anchor_id
+            where r.case_id=? and r.canvas_id=? and r.route_receipt_json is not null""", [case_id, canvas_id]):
+        receipt, anchor = json.loads(row["route_receipt_json"]), row["anchor_id"]
+        if receipt["policy"] != trace_route.POLICY or not trace_route.settled_range(receipt):
+            continue
+        revision = revision or analysis_snapshot.revision(case_id)
+        if receipt["analysis_revision"] != revision:
+            receipt = balance_chain._cached(case_id, revision, ("range", canvas_id, anchor, row["route_receipt_json"]),
+                                            lambda: trace_route.revalidate(case_id, anchor, revision, receipt))
+        if trace_route.settled_range(receipt):
+            found.add((anchor, row["direction"]))
     return found
 
 
