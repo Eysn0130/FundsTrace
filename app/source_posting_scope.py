@@ -6,9 +6,16 @@ import json
 import re
 import unicodedata
 
-from . import posting_proposal, retained_directions as original
+from . import posting_proposal, retained_directions as original, sheet_statements
 from . import table_import as table
+from . import table_status
 
+# The reading of posting statements, pinned with the reread generation
+# (services.upgrade_reread.readings_digest). 2: the parties write a
+# transaction's summary and remark, so neither states whether it, another row
+# or the table was posted (user ruling of 2026-12-24). 3: nor does any other
+# column but those in which the source reports the outcome.
+READING = "posting-statement-reading-v3"
 
 _SUBJECT = re.compile(
     r"(?P<scope>本表区|当前表区|本表|全表|整表|本笔|本行|该笔|此笔|本次|当前|"
@@ -32,7 +39,6 @@ _UNCERTAIN = re.compile(
     r"(?:(?:资金收付|实际入账|实际扣款|入账状态)(?:尚未确认|未能核实|待核|待确认)|"
     r"(?:仅为|只是|仅是)(?:交易)?申请|(?:所列)?(?:交易)?金额为申请金额)"
 )
-_ADDITIONAL_NOTES = {"附注", "资金说明", "金额说明", "交易效力说明"}
 # A whole note cell that is only a failure literal is the row's outcome, as in
 # a status column (交易失败, 支付失败, 不成功). A longer description such as
 # 代付失败退回 names the reason of a real movement and is not read this way.
@@ -47,6 +53,8 @@ _SUBJECT_OUTCOME = re.compile(
 _CONTINUATIONS = (",", "，", "、")
 _CLAUSE_BOUNDARIES = original._STOPS | set(_CONTINUATIONS)
 _STRONG_STATUS = {"成功", "交易成功", "success", "succeeded"}
+# Further headings under which ordinary_posting_review looks for what is said of a posting.
+_ADDITIONAL_NOTES = frozenset(("附注", "资金说明", "金额说明", "交易效力说明"))
 
 
 def _subject(token, current_row):
@@ -172,7 +180,7 @@ def complete_event_statement(value):
     return len(events) == 1 and _assertion(text, events[0]) is not None
 
 
-def _claims(value, row, *, statement_field=True, mention=True, failure_word=True):
+def _claims(value, row, *, statement_field=True, mention=True, failure_word=True, identifiers=True):
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n")
     inherited = None
     previous_end = 0
@@ -187,9 +195,10 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
         events = list(_SUBJECT.finditer(sentence))
         compound = next((m for m in _ID.finditer(sentence) if _ROW_LIKE.search(m[0])
                          and not _ROW_LIKE.fullmatch(m[0]) and not _SUBJECT.fullmatch(m[0])), None)
-        if statement_field and compound and sentence != compound[0] and not events:
+        if identifiers and statement_field and compound and sentence != compound[0] and not events:
             # An identifier doesn't designate a source row. Its remaining
             # free text still needs independent evidence for its own use.
+            # Only a trial review of notes asks for it (``identifiers``).
             yield "row", row, "pending"
             inherited = None
             continue
@@ -281,27 +290,47 @@ def _prior_witnesses(ledger, claims, records):
 
 
 class PostingEvidence:
-    """Read original cells as the member reader consumes them, before staging."""
-    def __init__(self, selection=None):
+    """Read original cells as the member reader consumes them, before staging.
+
+    A statement about postings counts where the source makes it: above the
+    header, in a header, in a line of its own among the rows, or in a
+    transaction's outcome column. A transaction's summary, remark and purpose
+    describe the payment in its parties' words and state nothing about it.
+    ``notes`` reads those cells too, for the owner's trial review of notes and
+    for recognising the direct payer/payee layout.
+    """
+    def __init__(self, selection=None, *, notes=False):
         self.selection=selection
+        self.notes = bool(selection) or notes
         self.sections = {}
         self.claims = defaultdict(list)
         self.success = set()
 
-    def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=()):
+    def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
+                line=None, typed=()):
+        """``line``: what the row below the header is (sheet_statements.Section.read), whose typed columns are
+        ``typed`` (table_import._row_evidence)."""
         key = (path, header_row)
-        fields = self.sections.get(key)
-        if fields is None:
-            names = [table._norm(table._text(h)) for h in headings]
-            fields = (frozenset(i for i,n in enumerate(names) if n in original._NOTE_HEADINGS | _ADDITIONAL_NOTES),
-                      tuple(i for i,n in enumerate(names) if n in table._ALIASES["status"])) if header_row else (frozenset(), ())
-            self.sections[key] = fields
-        notes,statuses = fields
+        section = self.sections.get(key)
+        if section is None:
+            section = self.sections[key] = sheet_statements.Section(headings if header_row else ())
+        notes, statuses = section.notes, section.statuses
         aligned = len(row)==len(headings)
         choice = posting_proposal.selected_choice(self.selection, number) if self.selection else ""
         if aligned and not is_header and any(table._enum(row[c]) in _STRONG_STATUS for c in statuses):
             self.success.add((path,number))
+        # Below the header only a line of the source's own is read whole
+        # (sheet_statements). In any other row the outcome columns report on
+        # the transaction, and no other cell states anything of its posting.
+        entry = not self.notes and header_row is not None and not is_header
+        # One column that writes a success and one a failure hold nothing by themselves: the balances tell (table_status.status).
+        reported = [i for i in section.outcomes if i < len(row) and section.names[i] != sheet_statements.EFFECT_STATEMENT]
+        told_twice = entry and aligned and line == sheet_statements.PAYMENT and len(reported) > 1 and table_status.status(
+            [(headings[i], raw, table_status.outcome_heading(headings[i])) for i in reported
+             if isinstance(raw := table._raw(row[i]), str)]) == "conflicting"
         for i,cell in enumerate(row):
+            if entry and i not in section.outcomes and not section.speaks(i, line, typed, cell):
+                continue
             if i + 1 in bound_columns:
                 # A complete scale or endpoint declaration already has an
                 # independent consumer and does not state a posting outcome.
@@ -325,8 +354,26 @@ class PostingEvidence:
             # A summary or remark is read for a stated effect such as 拒付 or
             # 未入账. It is not the row's status field, and a cell that only
             # names a bank, this row or this table withholds nothing.
-            for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None,
-                                             mention=False,failure_word=i not in notes or i in statuses):
+            # 未失败 and 撤销失败 in an outcome cell record no failure of the transaction.
+            own = entry and i in section.outcomes
+            if told_twice and i in reported and not section.speaks(i, line, typed, cell):
+                continue
+            if (own and line == sheet_statements.PAYMENT and table_status.moved_after_failure(raw)
+                    and section.names[i] not in {sheet_statements.EFFECT_STATEMENT, *table._ALIASES["feedback_reason"]}):
+                # A payment that says 付款失败，款项退回, or 成功 in one column and 失败 in another, counts and is asked
+                # about (table_status.status). The same words in a line of the source's own hold what they name.
+                continue
+            said = table_status.without_denials(raw) if own else raw
+            for scope,target,kind in _claims(said,number,statement_field=nominated or header_row is None,
+                                             mention=False,failure_word=i not in notes or i in statuses,
+                                             identifiers=self.notes):
+                if (entry and i in section.outcomes and not section.speaks(i, line, typed, cell)
+                        and section.names[i] != sheet_statements.EFFECT_STATEMENT and (scope, target) != ("row", number)):
+                    # An outcome cell reports its own transaction: R14 there is
+                    # a response code, no row number.
+                    if kind == "positive":
+                        continue
+                    scope, target, kind = "row", number, "pending"
                 if (choice.startswith("BOOK_C") and kind=="pending" and scope=="row" and target==number
                         and aligned and not is_header and i in notes):
                     col=int(choice.removeprefix("BOOK_C"))
@@ -454,5 +501,6 @@ class PostingEvidence:
         if held:
             removed={n for n,_ in held}
             plan["rows"][:]=[r for r in plan["rows"] if r["_source_row"] not in removed]
-            # Policy 3 bounds a note row written at 00:00:00 to its whole day; a preview held under 2 is read again.
-            plan[table.SOURCE_POSTING_HOLDS_KEY]={"policy":3,"held":held}
+            # Policy 3 bounds a note row written at 00:00:00 to its whole day. 4 reads no transaction's
+            # summary or remark. A preview held under an earlier policy is read again.
+            plan[table.SOURCE_POSTING_HOLDS_KEY]={"policy":4,"held":held}

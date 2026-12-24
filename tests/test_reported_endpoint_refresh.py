@@ -6,8 +6,14 @@ one account that never appears in the original, and their money is added
 together. The typed endpoint reader keeps the literal as source evidence and
 leaves the endpoint unknown. A ready session still holding the earlier reading
 is therefore refused at commit until the same original is previewed again.
+
+A table is now read by its headings alone. A masked cell no longer selects the
+typed endpoint reader, and each masked payer stays its own account.
 """
+import pytest
+
 from app import feedback_import, table_import
+from earlier_program import earlier_program
 from test_api_v1 import poll
 from test_feedback31_reference import payload
 from test_folder_evidence import transaction
@@ -43,6 +49,15 @@ def complete_current(client, cid, view):
     refused = client.post(job + "/commit", json=body)
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "preview_changed", refused.text
     started = client.post(job + "/commit", json={**body, "ready_revision": current_revision(view)})
+    assert started.status_code == 200, started.text
+    return poll(client, cid, view["import_id"])
+
+
+def complete_ready(client, cid, view):
+    """Commit a trial preview read by its headings; nothing in it needs a refresh."""
+    assert view["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
+    started = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json={
+        "mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []})
     assert started.status_code == 200, started.text
     return poll(client, cid, view["import_id"])
 
@@ -96,6 +111,7 @@ def test_earlier_reader_books_two_masked_payers_as_one_account():
 
 def test_trial_ready_reading_is_refused_until_the_same_original_is_previewed_again(client, make_case, monkeypatch):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    earlier_program(monkeypatch)
     cid = make_case("Synthetic masked payers")
     base = f"/api/v1/cases/{cid}"
     raw = masked_payers()
@@ -121,6 +137,21 @@ def test_trial_ready_reading_is_refused_until_the_same_original_is_previewed_aga
     assert sorted((row["payer_account"], row["payee_account"], row["amount"]) for row in flows) == [
         ("", OWN, "17.46"), ("", OWN, "30.00")]
     assert client.get(f"{base}/sources/{view['import_id']}/file").content == raw
+
+
+@pytest.mark.parametrize("trial", [False, True])
+def test_masked_payers_are_read_by_the_headings_and_stay_two_accounts(client, make_case, monkeypatch, trial):
+    if trial:
+        monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid = make_case("Synthetic masked payers")
+    base = f"/api/v1/cases/{cid}"
+    view = client.post(base + "/imports/preview",
+                       files={"file": ("masked.csv", masked_payers())}).raise_for_status().json()
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    assert complete_ready(client, cid, view)["result"]["ok"] == 2
+    flows = client.get(base + "/flows", params={"granularity": "observations"}).raise_for_status().json()["items"]
+    assert sorted((*row["payer_account"].split("·")[:2], row["payee_account"], row["amount"]) for row in flows) == [
+        (MASKED, "Synthetic payer one", OWN, "17.46"), (MASKED, "Synthetic payer two", OWN, "30.00")]
 
 
 def test_typed_table_does_not_move_an_endpoint_to_another_column(client, make_case):

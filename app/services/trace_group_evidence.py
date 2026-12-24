@@ -86,8 +86,8 @@ def _other_ledger_balances(case_id, rows):
             where a.case_id=? and a.status='confirmed' and a.flow_id in (select unnest(?::bigint[]))
               and b.flow_id<>a.flow_id
         ), book as materialized (
-            select case_id,id,self_account,payer_account,payee_account,balance from effective_flows
-            where case_id=? and id in (select anchor_id from pairs union all select peer_id from pairs)
+            select case_id,id,self_account,payer_account,payee_account,balance
+            from effective_flows_among(?,(select list(anchor_id)||list(peer_id) from pairs))
         )
         select a.anchor_id::varchar anchor_id, p.id::varchar id, p.self_account, p.balance
         from pairs a join book f on f.case_id=a.case_id and f.id=a.anchor_id

@@ -43,6 +43,8 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
       await options.acquire(importId, surface);
       if (signal?.aborted || (options.canWrite && !options.canWrite())) {
         await options.release(importId, undefined, true);
+        // Released unsent: a case screen that only went read-only meanwhile lets the workflow ask again.
+        if (!signal?.aborted) throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' });
         throw new DOMException('导入窗口已变化。', 'AbortError');
       }
       try { return await source.commit(caseId, importId, body, signal); }

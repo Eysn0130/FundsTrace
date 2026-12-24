@@ -677,7 +677,7 @@ def summaries(source_sql, params=None, *, unique=False):
 
 def grouped_summary(source_sql, params=None, group_by=()):
     """One SQL read returns bounded funds per direction/pair, without ID lists."""
-    with db._lock:
+    with db.read_lock():
         rows = db.q_raw(summary_query(source_sql, group_by), params)
         groups = {}
         for row in rows:
@@ -859,7 +859,7 @@ def profile_summaries(source_sql, params, account, *, observations=False, select
     columns = ("payer_account", "payee_account", "_own_payer", "_own_payee")
     groupings = ((), ("_own_payer",), ("_own_payee",),
                  ("payer_account", "_own_payee"), ("payee_account", "_own_payer"))
-    with db._lock:
+    with db.read_lock():
         query = (source_summary_query(source, columns, rollup_groups=groupings, canonical=selected)
                  if observations or selected else summary_query(source, columns, rollup_groups=groupings))
         rows = db.q_raw(query, [account, account, *params])
@@ -902,7 +902,12 @@ def _row_summary(rows):
 
 def summarize_rows(rows):
     """Pure summary of already canonical selected_facts, including wire money."""
-    facts, cases, seen = [], set(), set()
+    return _row_summary(_canonical_facts(rows))
+
+
+def _canonical_facts(rows):
+    """Each fact's own summary fields, checked one by one: a large case is never copied to be added up."""
+    cases, seen = set(), set()
     for row in rows:
         status, event_id, count = row.get("fact_status"), row.get("fact_event_id"), row.get("observation_count")
         if (status not in {"confirmed", "unresolved"} or type(count) is not int or count < 1
@@ -922,10 +927,9 @@ def summarize_rows(rows):
             amount = None
         if status == "confirmed" and (amount is None or amount <= 0 or row.get("currency") not in _ISO_CURRENCIES):
             raise ValueError("invalid confirmed funds amount")
-        facts.append({**row, "amount": amount})
-    if len(cases) > 1:
-        raise ValueError("funds projection requires one case scope")
-    return _row_summary(facts)
+        yield {"fact_status": status, "observation_count": count, "amount": amount, "currency": row["currency"]}
+        if len(cases) > 1:
+            raise ValueError("funds projection requires one case scope")
 
 
 def _selected_id(value):
@@ -1134,9 +1138,10 @@ def own_account_source(accounts=None):
     chosen = " and account in (select unnest(?::varchar[]))" if accounts is not None else ""
     return f"""select f.*,own.account _own_account,
             trim(f.payer_account)=own.account _own_payer,trim(f.payee_account)=own.account _own_payee
-        from (select case_id,id,amount,currency,balance,trade_time,trade_time_utc,payer_account,payee_account,payer_bank,payee_bank
+        from (select case_id,id,amount,currency,balance,trade_time,trade_time_utc,payer_account,payee_account,payer_bank,payee_bank,
+                     case when own_transfer='unknown' then self_account end inside_account
               from effective_flows where case_id=?) f,
-            lateral (select distinct account from (select unnest([trim(f.payer_account),trim(f.payee_account)]) account)
+            lateral (select distinct account from (select unnest([trim(f.payer_account),trim(f.payee_account),trim(f.inside_account)]) account)
                      where account<>''{chosen}) own"""
 
 

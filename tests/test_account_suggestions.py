@@ -1,5 +1,6 @@
 """Public account candidates use bounded, literal, case-bound synthetic queries."""
 
+import threading
 import pytest
 
 from test_account_registry import identity, listing
@@ -136,13 +137,16 @@ def test_empty_query_requires_the_case_but_never_scans_or_counts_candidates(clie
     calls = []
 
     def observed(sql, params=None):
-        calls.append(sql)
+        # The application, once started, looks in the background for traces to refresh: not this request's reading.
+        if not threading.current_thread().name.startswith("trace-refresh"):
+            calls.append(sql)
         return original(sql, params)
 
     monkeypatch.setattr(database, "q_raw", observed)
     assert suggestions(client, cid, query) == {"case_id": str(cid), "source": "flows", "query": "",
                                               "items": [], "has_more": False, "next_offset": None}
-    assert len(calls) == 1 and "from cases" in calls[0].lower()
+    # The case itself and whether it has a revision; no account table is read.
+    assert calls and all("from cases" in sql.lower() and "account" not in sql.lower() for sql in calls)
     response = client.get("/api/account-suggestions", params={"case_id": 999999, "q": query})
     assert response.status_code == 404 and response.json()["detail"] == "案件不存在，请重新选择案件"
 

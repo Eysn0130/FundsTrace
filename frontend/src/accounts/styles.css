@@ -63,7 +63,7 @@
 .account-workspace .aw-search-submit { align-self: stretch; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; border: 0; background: none; border-radius: var(--control-radius); }
 .account-workspace .aw-search input { width: 100%; min-height: 0; height: 100%; padding: 4px 9px; background: none; border: 0; outline: none; }
 .account-workspace .aw-search-field:focus-within { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
-.account-workspace .aw-table-scroll { flex: 1; min-height: 0; overflow: auto; scroll-padding-top: var(--workbench-table-head); }
+.account-workspace .aw-table-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; scroll-padding-top: var(--workbench-table-head); }
 .account-workspace .aw-table-scroll:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
 .account-workspace .aw-account-table { min-width: 0; white-space: nowrap; }
 .account-workspace .aw-account-table th:first-child { padding-left: 14px; }
@@ -176,6 +176,12 @@
 .account-workspace .aw-crop input[type=range] { width: 100%; accent-color: var(--accent); }
 
 
+/* Beside the Agent panel on a 1440 window: from name to both totals without scrolling, nine-digit amounts included. */
+@container accounts (820px <= width < 1080px) {
+  .account-workspace .aw-columns:not([data-empty="true"]) { grid-template-columns: minmax(0, 1fr) 320px; }
+  .account-workspace .aw-account-table :is(th,td):not(:first-child) { padding-inline: 5px; }
+  .account-workspace .aw-account-table td:first-child { max-width: 116px; }
+}
 @container accounts (width < 820px) {
   .account-workspace .aw-columns { grid-template-columns: minmax(0,1fr); }
   .account-workspace .aw-columns[data-details="true"][data-empty="false"] .aw-list,

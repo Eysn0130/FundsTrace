@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 from zipfile import BadZipFile
 
-from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, pdf_tables, same_ledger_repeat, table_archive, table_import as table
+from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, pdf_tables, same_ledger_repeat, table_archive, table_import as table, time_precision
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -22,6 +22,7 @@ HOLD = "_description_overlap_holds"
 BASIS = "同案可比原行的来源范围仍待核"
 SUPPORT_NOTE = ("同案已有同一账面观察。本行原格与已登记来源逐栏一致，原号在本表区唯一且未被其他原格引用，"
                 "作为该观察的另一独立来源，不新增资金。")
+BALANCE_COPY_NOTE = "与已登记来源同账户、同一秒、同金额、同方向且交易后余额相同，是同一笔的另一份导出，不新增资金。"
 # A member byte-identical to a registered source, or to another member of the
 # same upload, under another path: the same original uploaded again (Codex
 # recheck of 99d0198, item 3). Its rows replay their physical rows and say so.
@@ -397,6 +398,23 @@ def _registered_readings(session):
     return readings
 
 
+def _region_header(document, rows, first):
+    """A region's header as the import read it: under a row naming the parties, both rows together (F82)."""
+    structure, head = table.table_structure_reading, rows[first - 1]
+    text = lambda row: [table._text(cell) for cell in row or ()]
+    upper = rows[first - 2] if first > 1 else None
+    if not structure.stated_totals_and_parties() or not structure.party_upper_row(upper, head, table._text):
+        return head
+    own = document.get("upper_header_row")
+    if own and own < len(rows) and (text(rows[own - 1]), text(rows[own])) == (text(upper), text(head)):
+        labels = [str(label).removesuffix(f" [列{place}]") for place, label in enumerate(document.get("columns") or (), 1)]
+        if len(labels) >= len(head):
+            return labels
+    elif own == first:
+        return head
+    return structure.party_header(upper, head, 0, (), table._text) or head
+
+
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
                    readings=None, unreadable=None, joined=None, merged=None):
     """Only decode originals of rows that already have posting competitors.
@@ -446,7 +464,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         if index < 0 or not headers[index] < number <= len(rows):
                             continue
                         first = headers[index]
-                        head, values = rows[first - 1], rows[number - 1]
+                        head, values = _region_header(document, rows, first), rows[number - 1]
                         if len(values) > len(head) and not any(table._cell_present(cell) for cell in values[len(head):]):
                             # Blank cells past the header (trailing commas)
                             # are ignored, as the import ignored them.
@@ -556,6 +574,17 @@ def _distinct(row, original, prior, other):
                 and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
 
 
+def _states_another(row, prior):
+    """Whether two rows of one key state two postings: both write a transaction number, or a balance after
+    the posting, and they differ (v12). A blank or a placeholder on either side is no record and tells nothing.
+    One physical row read under two mappings is one posting, whatever column each took its number from."""
+    here, there = stated_trade_no(row), stated_trade_no(prior)
+    if here and there and here != there:
+        return True
+    balances = row.get("balance"), prior.get("balance")
+    return None not in balances and Decimal(balances[0]) != Decimal(balances[1])
+
+
 def _alternate(left, right):
     return bool(left and left[1] or right and right[1])
 
@@ -593,7 +622,10 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # export may repeat the new observation after its older support is gone.
 # v9: Check optional summary readings and the issuer’s 交易唯一编码.
 # v10: a cell that is "nan" alone (any case, outer spaces) is a placeholder.
-POSTING_IDENTITY_VERSION = 10
+# v11: number cells nobody can compare leave the balance after the posting to tell (_same_balance_posting).
+# v12 (user ruling of 2026-12-24): two rows that both write a transaction number, or a balance after the
+# posting, and write them differently are two postings, whatever text of theirs reads otherwise (_states_another).
+POSTING_IDENTITY_VERSION = 12
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -1594,6 +1626,30 @@ def support_decision(item, original, competitors, old, group, witnesses, *, by_n
 
 
 SHORT_REFERENCE_NOTE = "本行原号不足四位，无法排除被其他原格引用，来源待核。"
+
+
+def _same_balance_posting(item, competitors, group, *, seconds):
+    """The one registered flow this row prints again, by its balance: one own account, one written second,
+    amount, direction and balance after the posting. Two postings can only share all of them with the same
+    amount moved back between them within that second, so either side holding two such rows decides nothing;
+    nor does a balance missing, a clock without seconds, or a transaction number written otherwise on both."""
+    own = item.get("self_account") or ""
+    if not seconds or item.get("balance") is None or not own or own not in (item.get("payer_account"), item.get("payee_account")):
+        return None
+
+    def alike(row):
+        return (row.get("balance") is not None and Decimal(row["balance"]) == Decimal(item["balance"])
+                and (row.get("self_account") or "") == own)
+
+    same = {}
+    for fid, prior, *_ in competitors:
+        if alike(prior):
+            same[fid] = prior
+    if len(same) != 1 or sum(alike(row) for row in group) != 1:
+        return None
+    [(fid, prior)] = same.items()
+    here, there = stated_trade_no(item), stated_trade_no(prior)
+    return None if here and there and here != there else fid
 
 
 def _support(plan, held, pos, fid):
@@ -3547,7 +3603,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                if _distinct(item,original,prior,other):
+                if _distinct(item,original,prior,other) or (
+                        (sha, old_number) != (members.get(member), number) and _states_another(item, prior)):
                     continue
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)
@@ -3760,6 +3817,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
+    # Beside a registered row whose numbers are unknown, the balance tells: it is that posting's own.
+    for pos in [pos for pos, reason in hold_reasons.items() if reason == NUMBER_UNKNOWN_REASON and pos in held]:
+        item = by_position[pos]
+        key = _key(item)
+        details = plan["records"][pos - 1]["details"]
+        seconds = time_precision.writes_seconds({"time_evidence": details.get("source_time_evidence")}, stamp=item["trade_time"])
+        fid = _same_balance_posting(item, history.get(key, ()), [*incoming[key], *read_only[key]], seconds=seconds)
+        # Both have to write the second: a minute may hold the amount moved back and moved again.
+        if fid is not None and not time_precision.whole_minutes(case, {fid: item["trade_time"]}):
+            del hold_reasons[pos]
+            held.discard(pos)
+            plan.setdefault("_card_existing_postings", {})[pos] = fid
+            details["reason"] = (details.get("reason", "") + " " + BALANCE_COPY_NOTE).strip()
     for pos in terminal_repeats - held:
         held.add(pos)
         plan.setdefault("_card_conflict_notes", {})[pos] = (

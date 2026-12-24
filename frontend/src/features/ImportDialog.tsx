@@ -9,7 +9,7 @@ import { captureDroppedFiles } from '../lib/directory-files';
 import { feedbackReason, unresolvedCount, ResolutionSummary, TableSummary, FeedbackSummary, ImportRecordEvidence, memberFigures } from './ImportDetails';
 import { createImportWorkflow, hasFixedPdfLayout, type ImportState, type ImportWorkflow, type ImportItem } from './import-workflow.mjs';
 import { buildImportTree, firstImportFile, importIcon, type ImportTreeNode } from './import-tree';
-import { ImportIcon, ImportTree, importState, type ImportTreeDestination } from './ImportTree';
+import { ImportIcon, ImportTree, filesBookedNothing, filesUnread, importState, type ImportTreeDestination } from './ImportTree';
 import { ImportDataPreview } from './ImportDataPreview';
 import { ImportStepper } from './ImportStepper';
 import { ImportReview } from './ImportReview';
@@ -241,9 +241,12 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const fileCounts = (phase: string) => roots.reduce((total, node, index) => total + (state.items[index].phase === phase ? node.fileCount || 1 : 0), 0);
   const processedFiles = fileCounts('done') + fileCounts('failed') + fileCounts('skipped');
   const anyUnknown = state.items.some(row => row.phase === 'unknown' || row.queryingOnly);
+  const unbooked = roots.reduce((total, node, index) => total + (state.items[index].phase === 'done' && !state.items[index].job?.withdrawn ? filesBookedNothing(node) : 0), 0);
+  const unread = roots.reduce((total, node, index) => total + (state.items[index].phase === 'done' && !state.items[index].job?.withdrawn ? filesUnread(node) : 0), 0);
   const fileSummary = [
-    { tone:'success', label:'完成', count:fileCounts('done'), icon:'import-circle-check' },
-    { tone:'danger', label:'失败', count:fileCounts('failed'), icon:'import-circle-x' },
+    { tone:'success', label:'完成', count:fileCounts('done') - unbooked - unread, icon:'import-circle-check' },
+    { tone:'warning', label:'未计入', count:unbooked, icon:'import-circle-minus' },
+    { tone:'danger', label:'失败', count:fileCounts('failed') + unread, icon:'import-circle-x' },
     { tone:'warning', label:'跳过', count:fileCounts('skipped'), icon:'import-circle-minus' },
     { tone:anyUnknown ? 'warning' : 'muted', label:anyUnknown ? '待核对' : '待处理', count:!queuePending ? 0 : allKnown ? totalFiles - processedFiles : undefined, icon:'import-clock' },
   ].filter(entry => entry.count !== 0);
