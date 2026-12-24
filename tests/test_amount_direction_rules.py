@@ -122,13 +122,28 @@ def test_ruling1_an_all_positive_table_without_flags_follows_the_chain_or_the_ch
 def test_ruling5_a_non_closed_perspective_note_turns_sign_reading_off(client, make_case):
     case_id = make_case("Ruling 5 perspective note")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "交易币种", "备注"]
-    view, job = _import(client, case_id, "note.csv", _csv(headers, [
+    rows = [["2030-02-01 09:00:00", A, B, "-20.00", "CNY", ""], ["2030-02-01 10:00:00", A, C, "-30.00", "CNY", ""]]
+    note = "正负号按对方视角"
+    # A line of the source's own below its rows, or a column kept for such notes.
+    kept = [*headers[:-1], "金额符号约定"]
+    for name, content in (("line.csv", _csv(headers, [*rows, ["注：", "", "", "", "", note]])),
+                          ("column.csv", _csv(kept, [[*rows[0][:-1], note], rows[1]]))):
+        view, job = _import(client, case_id, name, content)
+        assert job["result"]["ok"] == 0
+        records = {number: item for number, item in _records(client, case_id, view).items() if number < 4}
+        assert all(item["reason_code"] == "negative_amount" and "amount_sign_question" in item["details"]
+                   for item in records.values())
+
+
+def test_a_perspective_a_transaction_notes_changes_no_direction(client, make_case):
+    """Its remark is the parties' own (user ruling of 2026-12-24): both rows count as without it."""
+    case_id = make_case("Perspective in a remark")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "交易币种", "备注"]
+    _, job = _import(client, case_id, "note.csv", _csv(headers, [
         ["2030-02-01 09:00:00", A, B, "-20.00", "CNY", "正负号按对方视角"],
         ["2030-02-01 10:00:00", A, C, "-30.00", "CNY", ""]]))
-    assert job["result"]["ok"] == 0
-    records = _records(client, case_id, view)
-    assert all(item["reason_code"] == "negative_amount" and "amount_sign_question" in item["details"]
-               for item in records.values())
+    assert job["result"]["ok"] == 2
+    assert _money_flows(client, case_id) == [(A, B, "20.00"), (A, C, "30.00")]
 
 
 def test_ruling8_a_conflict_without_a_deciding_rule_is_a_question_and_a_no_money_observation(client, make_case):
@@ -162,8 +177,9 @@ def test_d6_a_marked_reversal_pairs_with_its_original(client, make_case):
         ["2030-02-01 11:00:00", A, D, "5.00", "CNY", "SYN-M3", "是"]]))
     records = _records(client, case_id, view)
     assert [records[row]["reason_code"] for row in (2, 3)] == ["reversal_pair", "reversal_pair"]
-    assert records[5]["disposition"] == "unresolved" and "amount_sign_question" in records[5]["details"]
-    assert _money_flows(client, case_id) == [(A, C, "30.00")]
+    # A marked row without its original counts by its sign, and shows that its original is unknown (2026-12-24).
+    assert records[5]["disposition"] == "imported" and records[5]["details"]["reversal_note"]
+    assert sorted(_money_flows(client, case_id)) == sorted([(A, C, "30.00"), (D, A, "5.00")])
 
 
 # M4: a ready prepared before the reading is read both ways; a new preview is
@@ -292,15 +308,16 @@ def test_ruling8_graph_exports_state_the_rows_whose_direction_is_undecided(clien
     _import(client, case_id, "export.csv", _csv(headers, [
         ["2030-02-01 09:00:00", A, B, "-100.00", "收", "CNY"],
         ["2030-02-01 10:00:00", A, C, "-20.00", "出", "CNY"]]))
-    # L2: a two-ended orientation and a status question are counted apart.
+    # L2: a two-ended orientation is counted apart.
     _import(client, case_id, "two-ended.csv", _csv(["交易时间", "付款人账号", "收款人账号", "交易金额", "交易币种", "交易状态"], [
         ["2030-02-01 11:00:00", A, D, "-5.00", "CNY", "成功"],
         ["2030-02-01 12:00:00", A, D, "6.00", "CNY", "处理中"]]))
+    # 处理中 is no record of a failure: the row counts, and its question is no undecided row.
     _graph_edges(client, case_id)
     ids = [row["id"] for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                            params={"granularity": "observations"}).json()["items"]]
     png, pdf = descriptions(client, case_id, ids)
-    note = ("另有 1 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，本案 1 条记录是否动账未能认定，"
+    note = ("另有 1 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，"
             "均待判定，未计入资金统计")
     assert note in png and note in pdf
 
@@ -332,9 +349,9 @@ def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_chain_o
         flows = {row["amount"]: row for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                                           params={"granularity": "observations"}).json()["items"]
                  if row.get("source_ledger") is None}
-        assert sorted(flows) == booked
-        if "1.25" in flows:
-            assert flows["1.25"]["payee_account"] == "000SYN-ACCOUNT"
+        assert sorted(flows) == ["1.25", "25.13", "4.25"]
+        assert flows["1.25"]["payee_account"] == "000SYN-ACCOUNT"
+        assert records[4]["details"]["possible_reversal_reason"]
 
 
 def test_ruling6_a_direct_read_two_ended_negative_is_registered_for_the_decision_channel(client, make_case):

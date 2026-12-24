@@ -17,7 +17,7 @@ gives the same rows. Table macros do that:
 ``of`` and ``of_written`` write the reading of whole accounts with them, for whoever puts it in a query.
 
 An account's records are found by its number, a card that may be its own, a spelling or a partial number read
-as either, or a typed endpoint. That may find too many (a card stated beside two accounts belongs to neither),
+as either, a typed endpoint, a number proved one ledger with it, or the ends of the leg it repeats. That may find too many (a card stated beside two accounts belongs to neither),
 which the condition on the computed names then drops, but never too few. A new way for a record to be read on
 an account must be added to ``_ACCOUNT_IDS`` with the view: tests/test_scoped_flows.py compares the two for
 every account of its cases.
@@ -127,7 +127,11 @@ def _scoped(projection_sql, reader):
 
 # The numbers a record may state for the account, then the records that state one. Card relations are taken
 # before their competition: a card that turns out to name nobody only brings records the condition drops.
-_ACCOUNT_IDS = """asked as materialized (select distinct unnest(accounts::varchar[]) account
+_ACCOUNT_IDS = """asked as materialized (
+          -- With every number proved one ledger with an account asked for (account_identity).
+          select distinct unnest(accounts::varchar[]) account
+          union select l.member from standing_ledger_identities l
+            where l.case_id=cid and l.ledger in (select unnest(accounts::varchar[]))
         ), asked_spelled as materialized (
           select account from asked
           union select s.raw from account_spellings s where s.case_id=cid and s.account in (select account from asked)
@@ -147,6 +151,9 @@ _ACCOUNT_IDS = """asked as materialized (select distinct unnest(accounts::varcha
             or f.payee_account in (select account from asked_written) or f.self_account in (select account from asked_written))
           union select p.flow_id from account_partials p where p.case_id=cid and p.account in (select account from asked_named)
           union select e.flow_id from resolved_endpoints e where e.case_id=cid and e.entity_id in (select account from asked)
+          -- A record counted with another as one leg has the ends that one states.
+          union select l.flow_id from standing_ledger_leg_folds l where l.case_id=cid
+            and (l.payer in (select account from asked) or l.payee in (select account from asked))
           -- An end is blank for many reasons, so a blank "account" is looked for in every record.
           union select f.id from flows f where f.case_id=cid and '' in (select account from asked))"""
 

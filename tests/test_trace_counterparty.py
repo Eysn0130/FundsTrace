@@ -240,6 +240,8 @@ def test_shadow_and_disputed_cards_never_prove_an_identity(client, make_case):
     before = role.prepare(cid, anchor, revision)
     assert before.digest
     [own] = evidence_pair.load(cid, [anchor], neighbours=False).records
+    # An identity no reader takes up (the case waits to be read again) is no binding, only a doubt.
+    db.x("delete from ledger_identity_state where case_id=?", [cid])
     db.x("insert into ledger_identities values (?,?,?,?)", [cid, C, A, "syn"])
     assert C not in numbers.own_numbers(cid, own)
     assert role.verify(cid, anchor, revision, before.digest, "YES").reason == "number_ambiguous"
