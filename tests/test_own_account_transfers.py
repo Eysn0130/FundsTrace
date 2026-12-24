@@ -176,7 +176,7 @@ def test_a_book_an_earlier_version_registered_with_both_ends_alike_needs_no_new_
     # Opening the library states the same ways again.
     kept = "select * from own_transfers order by flow_id"
     before = database.q(kept)
-    own_transfers.refresh(database.con())
+    own_transfers._find(database.con())
     assert database.q(kept) == before and [row["direction"] for row in before] == ["out", "in"]
     # The original's own words stay as they were written.
     assert {row["raw_payee_account"] for row in database.q("select raw_payee_account from effective_flows where case_id=? and own_transfer is not null", [case_id])} == {A}
@@ -381,7 +381,7 @@ def test_a_withdrawal_that_moves_the_card_moves_the_reading(client, database, ma
     if not stated_twice:
         assert kept == (5, "1050.01", "320.00", {SHOP: ("1000.01", "20.00")})
     from app import own_transfers
-    assert own_transfers.refresh(database.con(), case_id) is False
+    assert own_transfers._find(database.con(), case_id) is False
 
 
 def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, make_case, monkeypatch, tmp_path):
@@ -909,6 +909,43 @@ def test_an_opening_finds_again_only_what_changed(client, database, make_case, m
     assert None in opened() and opened() == []
     monkeypatch.setattr(own_transfers, "_program", lambda: None)
     assert None in opened() and None in opened()
+
+
+def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, make_case):
+    """Each reading of the view holds the case's endpoints: three at once did not fit the budget of an opening."""
+    from app import own_transfers
+    case_id = make_case("SYN inside, one reading")
+    _import(client, case_id, "book.zip", _fixed(A))
+    statements = []
+
+    class Recorded:
+        def execute(self, sql, *parameters):
+            statements.append(sql)
+            return database.con().execute(sql, *parameters)
+    own_transfers._find(Recorded(), int(case_id))
+    assert _found(database, case_id)
+    assert max(sql.count("ledger_key_flows") for sql in statements) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "update flow_source_cards set own_card='6222000099990000'", "update import_identity_cells set card_value='6222000099990000' where side='counter'",
+    "update flows set payee_name='合成王五',payer_name='合成王五'", "update flows set balance=balance+1", "update flows set trade_time=trade_time+interval 1 day",
+    "update evidence_sources set active=false", "insert into main_accounts(case_id,account,name) select case_id,min(self_account),'合成王五' from flows group by case_id",
+    "insert into same_side_folds(case_id,flow_id,kept_id) select case_id,max(id),min(id) from flows group by case_id",
+    "update import_records set disposition='auxiliary'", "delete from flow_sources"])
+def test_a_change_of_anything_the_finding_reads_is_seen(client, database, make_case, change):
+    """Whatever ``_find`` reads is among ``_INPUTS``: the refresh leaves nothing for a finding from nothing."""
+    from app import own_transfers
+    case_id = make_case("SYN inside, read")
+    _import(client, case_id, "a.csv", _csv(FLAGGED, BOOK))
+    _card_stated(client, case_id)
+    marks = "select inputs from own_transfer_marks"
+    own_transfers.refresh(database.con())
+    before = database.q(marks)
+    database.x(change)
+    own_transfers.refresh(database.con(), int(case_id))
+    assert database.q(marks) != before
+    assert not own_transfers._find(database.con(), int(case_id))
 
 
 def test_every_change_of_a_case_finds_its_own_moves_again_at_once(client, database, make_case, monkeypatch):
