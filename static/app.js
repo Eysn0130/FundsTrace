@@ -692,6 +692,9 @@ async function applyPendingFocusEdge() {
   const endpoints = [state.graph.findById(edge.source), state.graph.findById(edge.target)].filter(Boolean);
   if (!endpoints.length) return false;
   revokePendingGraphTarget();
+  // A first layout has just set the accounts travelling. The amount is placed on the line as it is drawn: draw it where
+  // it comes to rest first.
+  window.FundsGraphMotion?.finish(state.graph);
   closeDrawer(false); selectItem(item); refreshSelectedEdgeAppearance();
   const result = await focusGraphItems(endpoints, { allowHistoryBusy: true, readingEnvelope:true, surround: state.graph.getNodes(),
     preferredZoom:Math.max(.85, state.graph.getZoom?.() || 1) });
