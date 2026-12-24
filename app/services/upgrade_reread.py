@@ -178,7 +178,8 @@ from .cases import ServiceError
 #  44  table-structure-reading-v12 (F86): 业务日期时间, 账面数额, 存入数额 / 取出数额 ...
 #      are read as time and amounts where nothing else in the row names the item; a
 #      ledger whose time or amount is headed in words no rule knows is shown with that
-#      column open instead of not at all, and counts nothing until it is decided
+#      column open instead of not at all, and counts nothing until it is decided; an
+#      original the reading before could read is read alike
 #      (36 to 43 belong to changes under way beside this one).
 REREAD_GENERATION = 44
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of

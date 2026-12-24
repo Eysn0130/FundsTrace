@@ -224,3 +224,18 @@ def test_an_upgrade_re_read_leaves_a_rule_import_for_review(client, make_case):
     # A rule decision stands on its proof: a newer program never replays it, as for a model's proof.
     assert import_column_decision.needs_proof(request)
     assert not imports._fresh_upload_reproduces({"surface": "v1", "filename": "synthetic.csv"}, request)
+
+
+@pytest.mark.parametrize("currency, amounts, proved", [
+    ("", "钱数", True), ("币种", "钱数", True), ("币种", "折人民币", False)])
+def test_a_chain_names_the_amount_of_a_table_opened_without_one_unless_the_currency_may_be_another_sums(
+        client, make_case, currency, amounts, proved):
+    """F86 opens a ledger whose amount is headed in words no rule knows; what closes the balance is that amount. Beside
+    原币金额 a currency column may be the original sum's, so 折人民币 is never booked in it."""
+    original = amounts == "折人民币"
+    heading = f"交易时间,{amounts},收付标志,账号,对方,余额" + (",原币金额" if original else "") + (f",{currency}" if currency else "")
+    view = preview(client, make_case(f"opened {amounts} {currency}"), ledger(heading, extra=lambda n, amount, side, balance: [
+        *([str(amount / 5)] if original else []), *(["USD"] if currency else [])]))
+    assert view["table_summary"]["documents"][0]["header_row"] == 1
+    assert evidence(view, "amount") == ([(2, "rule_verified")] if proved else [])
+    assert view["table_summary"]["accepted"] == (24 if proved else 0)

@@ -1204,6 +1204,10 @@ def balance_rule(region, fields, profile):
                                    and "expense_amt" in open_fields))
     if proof is None:
         return {}, None
+    moved = {column for column in proof.combination[:3] if column is not None}
+    if "currency" in by_field and not import_assessed.one_sum(region, moved):
+        # The chain is in the account's money; the currency column may name the other sum's.
+        return {}, None
     # A direction column is decided with them where it is the one flag
     # column whose reading closes the chain (advisor ruling 6).
     chosen = {field: column for field, column in (("amount", proof.combination.amount),

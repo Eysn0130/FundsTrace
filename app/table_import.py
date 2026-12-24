@@ -2352,27 +2352,47 @@ _LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔�
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name")}
+_SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate")
+_NOT_THE_SUM = re.compile(r"币别|币种|货币|currency|ccy|余额|balance|手续费|工本费|fee")
+
+
+def other_sum(heading):
+    """Whether a column beside the posted amount states another sum, or a conversion of one: which of them the
+    posting and its currency mean is then not told."""
+    name = _norm(_text(heading))
+    return bool(_SUM_WORD.search(name)) and not _NOT_THE_SUM.search(name)
 
 
 def _late_headings(headers, profile, found):
-    """The headings read only where nothing else of the region names their item (F83).
+    """The headings read only where nothing else of the region names their item (F83, F86).
 
     记账日 beside 交易日期 stays what it was, a column of its own; two such
     headings of one item choose neither. 实付金额 is the amount only where no
-    other heading speaks of money (应付金额, 订单金额). An income or expense
-    heading of this kind needs its other side (F86)."""
-    fields = _LATE_FIELDS | _NEAR_FIELDS if table_structure_reading.near_headings() else _LATE_FIELDS
+    other heading speaks of money (应付金额, 订单金额). The headings of F86 are
+    looked at last, for what is still not named, beside those of F83 that chose
+    nothing; an income or expense heading of theirs needs its other side, and
+    none states an amount beside another sum."""
+    _late_fields(headers, profile, found, _LATE_FIELDS)
+    if table_structure_reading.near_headings():
+        _late_fields(headers, profile, found, _LATE_FIELDS | _NEAR_FIELDS, near=True)
+
+
+def _late_fields(headers, profile, found, fields, near=False):
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
     late = {}
     for index, header in enumerate(headers):
         base, factor, unit = _header_parts(header, profile)
         if index not in placed and (field := fields.get(base)):
             late.setdefault(field, []).append((index, base, factor, unit))
-    sides = {field: len(late.get(field, ())) + len(found.get(field, ())) for field in ("income_amt", "expense_amt")}
-    if set(sides.values()) != {1} or "amount" in late:
-        # One side alone is not guessed, nor which of two such readings states the posting.
-        late = {field: columns for field, columns in late.items()
-                if field not in sides and not (field == "amount" and any(sides.values()))}
+    if near:
+        sides = {field: len(late.get(field, ())) + len(found.get(field, ())) for field in ("income_amt", "expense_amt")}
+        own = {column[0] for field in _LATE_TAKEN["amount"] for column in late.get(field, ())}
+        own.update(item["index"] for field in sides for item in found.get(field, ()))
+        paired = set(sides.values()) == {1} and "amount" not in late
+        if (any(sides.values()) and not paired
+                or any(place not in own and other_sum(header) for place, header in enumerate(headers))):
+            # One side alone is not guessed, nor which of two such readings or sums states the posting.
+            late = {field: columns for field, columns in late.items() if field not in _LATE_TAKEN["amount"]}
     for field, columns in late.items():
         if len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field]):
             continue
@@ -2705,13 +2725,21 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
 _OPEN_HEADER_ROWS, _OPEN_REGION_ROWS = 100, 200
 _POSTED_MONEY = ("amount", "income_amt", "expense_amt")
 _ACCOUNT_USES = ("self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")
-# Headings that name another event than the posting, or a number that is no sum of money.
+# What a heading of the item says in some word of its own: a day or a clock, a sum of money.
+_ITEM_WORD = {"trade_time": re.compile(r"日|时|date|time|when|day"),
+              "amount": re.compile(r"钱|款|金|额|元|数|值|收支|收付|进出|出入|发生|money|sum|amt|amount|val|paid")}
+# Headings that name another event than the posting, or a number that is no sum the posting moved.
 _OTHER_ITEM = {"trade_time": re.compile(
     r"开户|开卡|销户|销卡|登录|登陆|注册|生日|出生|到期|起息|有效|失效|查询|打印|申请|审批|审核|下单|创建|更新|修改|起始|开始|截止|结束|反馈|"
-    r"发证|签发|birth|expir|login|open|creat|updat|print|query"),
+    r"发证|签发|签订|签约|合同|订单|开票|发票|发放|首次|首笔|末次|末笔|最近|最早|最晚|最后|统计|汇总|冻结|解冻|"
+    r"计划|预计|期望|约定|应付|应收|应还|还款|"
+    r"birth|expir|login|open|creat|updat|print|query|first|last|order|contract|invoice"),
     "amount": re.compile(
     r"余额|结余|手续费|工本费|费用|费$|税|[利费汇]率|限额|额度|积分|分数|数量|单价|笔数|次数|份额|序号|行号|网点|机构|柜员|终端|编号|编码|号码|"
-    r"代码|[账帐]号|卡号|[^型]号$|年龄|年份|月份|天数|期数|电话|手机|证件|balance|fee|tax|rate|limit|count|qty|quantity|number|code|no$|id$")}
+    r"代码|[账帐]号|卡号|[^型]号$|年龄|年份|月份|天数|期数|电话|手机|证件|冻结|可用|授信|保证金|日均|市值|净值|透支|积数|本金|"
+    r"累计|合计|总额|总计|应付|应收|应还|合同|订单|发票|注册资|balance|fee|tax|rate|limit|count|qty|quantity|number|code|no$|id$|total")}
+# A row with one of these lists contracts, orders, approvals or counts, not the postings of an account.
+_OTHER_LIST = re.compile(r"合同|协议编号|订单(?!号)|发票|笔数|次数|审批|报销|采购|供应商|单价|数量|持仓|授信|日均")
 
 
 def unfamiliar_use(heading, decided, profile):
@@ -2724,7 +2752,7 @@ def unfamiliar_use(heading, decided, profile):
         return None
     field, base = "amount" if timed else "trade_time", _header_parts(heading, profile)[0]
     if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(base)
-            or _header_parts(heading, profile)[2] != "元/默认基础单位"):
+            or not _ITEM_WORD[field].search(base) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
         return None
     return field
 
@@ -2735,14 +2763,15 @@ def _open_header(rows, profile):
     if not table_structure_reading.near_headings() or profile not in READING_PROFILES:
         return None
     for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
-        if sum(isinstance(cell, str) and bool(cell.strip()) for cell in row or ()) < 3:
+        written = [_norm(cell) for cell in row or () if isinstance(cell, str) and cell.strip()]
+        if len(written) < 3 or any(_OTHER_LIST.search(cell) for cell in written):
             continue
         candidates = _candidates(row, profile)
         paid = [item for field in _POSTED_MONEY for item in candidates.get(field, ())]
         timed = candidates.get("trade_time", ())
         if bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):
             continue
-        postings = [line for line in rows[index + 1:index + 1 + _OPEN_REGION_ROWS] if line and (
+        postings = [line for line in rows[index + 1:index + 1 + _OPEN_REGION_ROWS] if line and not _closing_note(line) and (
             any(_time(_value(line, item)) is not None for item in timed)
             or any(_money_cell(_value(line, item)) for item in paid))]
         taken = {item["index"] for items in candidates.values() for item in items}
@@ -2754,7 +2783,7 @@ def _open_header(rows, profile):
 
 def _can_state(heading, column, postings, candidates, profile):
     """Whether this column can state the item the region lacks, in every one of its postings."""
-    heading = _text(heading)
+    heading = _text(_literal_tier_cell(heading))
     hints = _model_confirm_headings(heading, profile, READING_PROFILES)
     lacking = _POSTED_MONEY if candidates.get("trade_time") else ("trade_time",)
     if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile) is None:
@@ -7939,6 +7968,10 @@ def _booked_amount(row, headers, candidates, declared=None):
     currencies = [index for index, name in enumerate(names) if name in BOOKED_CURRENCY_HEADINGS]
     if len(amounts) != 1 or len(currencies) > 1 or amounts[0] >= len(row):
         return None
+    if (table_structure_reading.near_headings() and not currencies
+            and any(item["index"] == amounts[0] for item in candidates["amount"])):
+        # The only amount of the row, taken for its transaction amount: the row's own currency is its currency.
+        return None
     amount, issue = _money(row[amounts[0]], {"factor": Decimal(1)})
     if issue or amount is None or amount == 0:
         return None
@@ -12069,11 +12102,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     _text(cell) for cell in lower] == first_tiers[1]:
                 return first_tiers[2]
             return table_structure_reading.party_header(upper, lower, 0, (), lambda cell: _text(_literal_tier_cell(cell)))
-        stated_headers = _stated_header_rows(sheet["path"], header_no, raw_rows)
+        stated_headers, opened = _stated_header_rows(sheet["path"], header_no, raw_rows), False
         if stated_headers:
             header_no = stated_headers[0] - 1
         elif header_no is None and structure and not sections:
             header_no = _open_header(raw_rows, profile)
+            opened = header_no is not None
         if structure and header_no is not None:
             # Read before the loop: container profiles release rows as they go.
             last_entry["row"] = _last_entry_row(raw_rows, header_no)
@@ -12198,9 +12232,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         direction_error_cells = sheet.get("direction_error_cells", ())
         declarations = _direction_declarations(headers, None if header_no is None else header_no + 1,
                                                direction_error_cells, recheck_enabled)
-        if not selected and header_no is not None:
+        if header_no is not None and (not selected or selected == "opened" and not opened):
+            # A table opened on what its headings leave out (F86) speaks for the original only where no other does.
             plan.update(mode=actual_mode or "B", mapping=current_mapping, columns=labels)
-            selected = True
+            selected = "opened" if opened else True
         plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], header_no + 1 if header_no is not None else None))
         asked_columns = {}
         document = {"member_path": sheet["path"], "sheet": sheet["name"], "header_row": header_no + 1 if header_no is not None else None, "header_rows": [], "columns": labels, "mapping": current_mapping, "mode": actual_mode or "", "source_rows": len(raw_rows), "row_count": len(raw_rows) - (1 if header_no is not None else 0)}

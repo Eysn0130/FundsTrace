@@ -34,10 +34,11 @@ decision and is never shown as a pending layout.
 - F86 (v12, 2026-12-24): common ways to write a transaction time or amount
   (importer.NEAR_SYNONYMS: 业务日期时间, 账面数额, a pair 存入数额 / 取出数额 ...)
   are read where nothing else in the row names that item. A table without a
-  heading row by every rule before, whose first full row names at least two of
-  time, money and account, one of them in words no rule knows (办理日期, 钱数),
-  is shown with that column open: the user or the questions decide it, and no
-  row is counted on the content of a column alone.
+  heading row by every rule before, with a row that names an account and either
+  a time or an amount beside a column that may be the other in words no rule
+  knows (办理日期, 钱数), is shown with that column open: the user, the
+  questions or a closing balance chain decide it, and no row is counted on the
+  look of a column alone.
 - F82 (v10, 2026-12-23): counting a total as a payment counts the whole
   table's money twice. A row whose text says it is a total (收入合计, 本月累计,
   本页合计 ...), naming no counterparty or number, is never counted while its

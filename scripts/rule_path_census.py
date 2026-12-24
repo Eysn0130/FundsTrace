@@ -9,6 +9,8 @@
 
 反例：取规则已按表头认定用途的表区，把某个用途的真列拿掉，给另一列换上这个用途认得的表头，再交核证。
 真列也这样换一次表头，看核证认不认得出。同一表头族每条路径最多取 5 个表区；``capped`` 按每族最多计 5 道。
+换上去的列多数内容就装不下这个用途（户名、柜员号当金额），拦下它们说明不了什么；``near_columns``、``near_capped`` 只计
+整列内容都装得下的反例，还差几道（``missing``）按它算。
 ``same_values`` 是那一列与真列逐行相同，认了也不改变读数，另计。
 
 ``missed`` 是真列没认出的原因：核证的原因码，或与它并列、排除不掉的列（按表头认得的用途计，认不得的记 unfamiliar）。
@@ -28,9 +30,10 @@
 
 ``models`` 分四档报题数，给了真值再报对几题、错几题：``firsts_sure`` 两份首判同选且把握都不低于 0.75；``review_sure``
 复核正反两种次序同选、领先都不低于 1.0（没有倒序那份时，单序领先不低于 2.0）；``three_agree_sure`` 两者都成立且同选；
-``settled`` 是成品的办法，首判过线的不复核，其余听复核。
+``estimate`` 是离线估算：首判过线的听首判，其余听复核。成品另要求过该单元登记的门槛，复核还要带查证重答并有引证，
+所以这个数不等于成品能写回的数，只用来看值不值得标定。
 真值为 {题号: 标准字段 | "NEW" | "NONE"}，或 {题号: {"truth": 同前, "proved": [核证通过的字段]}}；后一种另报模型选定且核证通过、
-也就是真正能写回的有几题。
+也就是有可能写回的有几题。
 """
 import argparse
 from collections import Counter, defaultdict
@@ -119,14 +122,14 @@ def _why(check, region, open_uses):
 class Census:
     def __init__(self):
         self.paths = {field: Counter() for field in HEADINGS}
-        self.families = defaultdict(Counter)
+        self.families, self.near = defaultdict(Counter), defaultdict(Counter)
         self.regions = Counter()
         self.natural, self.reasons, self.files, self.unread = Counter(), Counter(), Counter(), Counter()
         self.missed = {field: Counter() for field in HEADINGS}
         self.renamed, self.renamed_families = {field: Counter() for field in UNFAMILIAR}, Counter()
         self.passed, self.remaining, self.unfamiliar, self.truth = [], [], [], {}
 
-    def region(self, family, region, verify, covers, open_uses, place):
+    def region(self, family, region, verify, covers, open_uses, place, holds):
         if self.regions[family] >= FAMILY_REGIONS:
             return
         self.regions[family] += 1
@@ -148,14 +151,17 @@ class Census:
                 found["wrong_columns"] += 1
                 found["wrong_" + status] += 1
                 self.families[field][family] += 1
+                if holds(changed, field, column):
+                    found["near_columns"] += 1
+                    self.near[field][family] += 1
                 if status == "supported":
                     self.passed.append({**place, "field": field, "column": column})
 
     def report(self):
         rows = {}
         for field, found in self.paths.items():
-            capped = sum(min(FAMILY_COUNTED, count) for count in self.families[field].values())
-            rows[field] = {**found, "capped": capped, "missing": max(0, NEEDED - capped),
+            capped, near = (sum(min(FAMILY_COUNTED, count) for count in fed[field].values()) for fed in (self.families, self.near))
+            rows[field] = {**found, "near_columns": found["near_columns"], "capped": capped, "near_capped": near, "missing": max(0, NEEDED - near),
                            "families": len(self.families[field]), "wrong_supported": found["wrong_supported"]}
         return {"files": dict(self.files), "unread": dict(self.unread), "header_families": len(self.regions), "paths": rows,
                 "missed": {field: dict(found) for field, found in self.missed.items() if found},
@@ -306,7 +312,8 @@ def look(census, client, number, path, rename=False):
                        "region_last_row": last, "preview_revision": revision})
         if region:
             census.region(guess, region, verify, table_import._MODEL_COVERS, open_uses,
-                          {"file": number, "member": members.index(member) + 1, "header_row": header})
+                          {"file": number, "member": members.index(member) + 1, "header_row": header},
+                          lambda changed, field, column: import_assessed._carries(field, column, changed, profile))
         if region and rename and len(ends) == 1:
             rename_headings(census, client, path, data, columns, region)
     asks, skipped = import_queue.plan(case, view["import_id"], view, layout=layout)
@@ -380,8 +387,7 @@ def judged(questions, answers, truth=None):
                 and min(one["lead"] for one in verdicts) >= (BOTH_ORDERS if turned else LEAD))
         levels = {"firsts_sure": firsts and votes[0]["choice"], "review_sure": sure and choice,
                   "three_agree_sure": firsts and sure and votes[0]["choice"] == choice and choice,
-                  # 成品的办法：两首一致且有把握的不复核，其余听复核。
-                  "settled": votes[0]["choice"] if firsts else sure and choice}
+                  "estimate": votes[0]["choice"] if firsts else sure and choice}
         for name, chosen in levels.items():
             if not chosen:
                 continue

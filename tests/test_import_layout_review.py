@@ -864,7 +864,9 @@ def test_trial_requires_scoped_use_code_and_definition_for_each_competing_accoun
 
 def test_unknown_headers_get_original_coordinates_and_only_a_read_only_trial(client, database, make_case):
     case, other = make_case("导入试算"), make_case("另一案件")
-    view, url, revision = setup_review(client, case)
+    # Neither its time nor its amount is named: with one of them, the row would be shown as the heading row (F86).
+    raw = UNKNOWN.replace("交易金额".encode(), "成交数目".encode())
+    view, url, revision = setup_review(client, case, raw)
     assert view["table_summary"]["accepted"] == 0 and view["ready_evidence"] is None
     [member] = view["layout_review"]["members"]
     assert member == {"member_path": "table.csv", "sheet": "", "source_rows": 3, "header_rows": []}
@@ -873,7 +875,7 @@ def test_unknown_headers_get_original_coordinates_and_only_a_read_only_trial(cli
     response = client.post(url, json={**revision, "member_path": "table.csv"})
     assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store", response.text
     layout = response.json()
-    assert layout["sha256"] == hashlib.sha256(UNKNOWN).hexdigest()
+    assert layout["sha256"] == hashlib.sha256(raw).hexdigest()
     assert [c["value"] for c in layout["rows"][0]["cells"][:3]] == ["发生时点", "已调单账户", "对方账号"]
     assert [r["source_row"] for r in layout["rows"]] == [1, 2, 3]
     assert client.post(url, json={**revision, "member_path": "table.csv", "row_start": 4}).status_code == 422

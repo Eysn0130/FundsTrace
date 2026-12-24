@@ -39,7 +39,9 @@ def test_every_wrong_column_of_a_real_layout_is_fed_and_the_open_ones_are_told(c
     for field in ("amount", "trade_time", "balance"):
         row = report["paths"][field]
         assert (row["true_columns"], row["true_supported"], row["wrong_supported"]) == (1, 1, 0)
-        assert row["wrong_columns"] >= 6 and row["capped"] == 5 and row["missing"] == 295
+        assert row["wrong_columns"] >= 6 and row["capped"] == 5
+        # 装得下的才算近似反例，还差几道按它算。
+        assert row["near_columns"] < row["wrong_columns"] and row["missing"] == 300 - row["near_capped"]
     # 表里自己待认的两列都由核证认出，没有剩给模型的题。
     assert report["asked"] == {"columns": 2, "verified:time_part": 1, "verified:currency": 1}
     assert found.remaining == [] and all("合成" not in json.dumps(row) for row in found.passed)
@@ -79,7 +81,7 @@ def test_a_real_table_with_an_unknown_heading_is_opened_and_asked_with_its_truth
     # 金额由余额逐行接上的规则认出，不必问；日期没有别的依据，照题作答。压缩包不改写。日期与时刻分成两列的，日期列仍是唯一的一列。
     assert renamed["amount"] == {"tables": 2, "not_reworded": 1, "opened": 2, "read_by_rule": 2}
     assert (renamed["trade_time"]["read_by_rule"], renamed["trade_time"]["true_proved"]) == (0, 2)
-    assert {row["truth"] for row in found.truth.values()} == {"trade_time", "NONE"}
+    assert {row["truth"] for row in found.truth.values()} == {"trade_time"}
     assert {row["id"] for row in found.unfamiliar} == found.truth.keys()
     votes = {row["id"]: {"choice": found.truth[row["id"]]["truth"], "confidence": .9} for row in found.unfamiliar}
     review = {key: {"verdict": vote, "lead": 3.0} for key, vote in votes.items()}
@@ -116,12 +118,12 @@ def test_the_models_part_counts_agreement_and_the_measured_lead():
     assert (counted["three_agree_sure"], counted["three_agree_sure:right"], counted["three_agree_sure:wrong"]) == (2, 1, 1)
     assert counted["three_agree_sure:none"] == 1 and counted["review_sure"] == 3
     # d 的两首把握不足，听复核；b 的两首过线，不复核，答错但核证不认，写不回去。
-    assert (counted["settled"], counted["settled:right"], counted["settled:wrong"], counted["settled:written_right"]) == (4, 2, 2, 2)
-    assert "settled:written_wrong" not in counted
+    assert (counted["estimate"], counted["estimate:right"], counted["estimate:wrong"], counted["estimate:written_right"]) == (4, 2, 2, 2)
+    assert "estimate:written_wrong" not in counted
     # 选项倒过来再问一遍：换了选项的不算；两序都领先 1.0 就算，不必单序 2.0。
     turned = review | {"b": {"verdict": {"choice": "currency"}, "lead": 1.1}, "d": {"verdict": {"choice": "channel"}, "lead": 4.0}}
     counted = census.judged(questions, [first, first, review, turned], truth)
-    assert (counted["review_sure"], counted["settled"]) == (3, 3)
+    assert (counted["review_sure"], counted["estimate"]) == (3, 3)
 
 
 def _step(token, logprob, *others):

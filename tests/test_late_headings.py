@@ -5,6 +5,7 @@ import io
 import pytest
 
 from app import table_import
+from app.services import imports
 
 HEAD = ["交易日期", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "发生额", "结余", "摘要", "凭证号"]
 
@@ -82,7 +83,7 @@ def test_the_earlier_reading_leaves_them_alone():
 
 @pytest.mark.parametrize("old, new", [
     *(("交易日期", name) for name in ("业务日期时间", "本笔交易日期", "动账日期", "交易时点")),
-    *(("发生额", name) for name in ("账面数额", "交易数额", "本次金额", "记账金额", "账面数额(元)"))])
+    *(("发生额", name) for name in ("账面数额", "交易数额", "本次金额", "账面数额(元)"))])
 def test_more_words_for_this_postings_date_and_amount_book_it_too(old, new):
     known, near = _read(HEAD), _read(_head(**{old: new}))
     assert [(str(row["trade_time"]), row["amount"], row["balance"]) for row in near["rows"]] == [
@@ -146,3 +147,82 @@ def test_a_column_that_cannot_hold_the_item_opens_nothing():
     csv.writer(text).writerows(lines)
     plan = table_import.parse(io.BytesIO(text.getvalue().encode()), _structure_reading=True, suffix=".csv", _amount_sign=True)
     assert _held(plan) == ([], {"unknown_table": 41})
+
+
+def _plan(lines, version=True):
+    text = io.StringIO()
+    csv.writer(text).writerows(lines)
+    return table_import.parse(io.BytesIO(text.getvalue().encode()), _structure_reading=version, _source_name="syn.csv",
+                              suffix=".csv", _amount_sign=True)
+
+
+def _booked(plan):
+    return [(str(row["trade_time"]), row["amount"], row["currency"], row["payer_account"]) for row in plan["rows"]]
+
+
+@pytest.mark.parametrize("head, beside", [
+    (_head("转入额", 发生额="本次发生额"), "9.00"), (_head("转入额", 发生额="变动金额"), "9.00"),
+    (_head("记账金额", 发生额="变动金额"), "9.00"), (_head("动账时间", 交易日期="记账日"), "2026-09-09 10:00:00"),
+    (_head("动账日期", 交易日期="记账日"), "2026-09-09")])
+def test_what_the_earlier_reading_booked_is_booked_alike(head, beside):
+    earlier, now = _read(head, lambda i: (beside,), version=11), _read(head, lambda i: (beside,))
+    assert len(earlier["rows"]) == 40 and _booked(now) == _booked(earlier) and now["mapping"] == earlier["mapping"]
+
+
+@pytest.mark.parametrize("head, more", [
+    # The sum booked on the account, which reads beside a transaction amount as its own currency's.
+    (_head("币种", 发生额="记账金额"), ("USD",)),
+    # Which of two sums the currency names is not told.
+    (_head("外币金额", "币种", 发生额="本次金额"), ("50.00", "USD")), (_head("折人民币", "币种", 发生额="账面数额"), ("50.00", "USD"))])
+def test_an_amount_whose_currency_is_not_told_waits(head, more):
+    plan = _read(head, lambda i: more)
+    assert not plan["rows"] and _held(plan) == ([1], {"missing_amount": 40})
+
+
+def test_a_booked_amount_taken_for_the_only_amount_keeps_the_currency_of_its_row():
+    text = io.StringIO()
+    csv.writer(text).writerows(_rows(_head("币种", 发生额="记账金额"), lambda i: ("USD",)))
+    parsed = imports._parse(io.BytesIO(text.getvalue().encode()), suffix=".csv", table_profile=imports.TABLE_PROFILE,
+                            model_columns={("table.csv", 1): {"amount": (7, table_import.ADMITTED_COLUMN)}})
+    rows = parsed[0].attrs["table_plan"]["rows"]
+    assert {row["currency"] for row in rows} == {"USD"} and len(rows) == 40
+
+
+@pytest.mark.parametrize("day, money, more", [
+    ("签订日期", "交易金额", "合同名称"), ("合同日期", "交易金额", "备注"), ("订单时间", "交易金额", "商品"), ("开票日期", "交易金额", "备注"),
+    ("发放日期", "交易金额", "姓名"), ("计划付款日期", "交易金额", "备注"), ("最近交易日期", "交易金额", "交易笔数"), ("经办日", "交易金额", "交易笔数"),
+    ("交易日期", "冻结金额", "备注"), ("交易日期", "可用金额", "备注"), ("交易日期", "授信金额", "备注"), ("交易日期", "保证金", "备注"),
+    ("交易日期", "日均存款", "备注"), ("交易日期", "持仓市值", "备注"), ("交易日期", "办理结果", "备注")])
+def test_a_list_that_names_an_account_beside_another_date_or_sum_is_no_ledger(day, money, more):
+    lines = [["对方账号", "对方户名", day, money, more]] + [
+        [f"SYN-B{i:03d}", f"合成乙{i}", f"2026-03-{i + 1:02d}", f"{100 + i}.00", str(i + 1)] for i in range(20)]
+    assert _held(_plan(lines)) == ([], {"unknown_table": 21})
+
+
+def test_the_total_below_does_not_hide_the_column_that_is_open():
+    lines = _rows(_head(交易日期="办理日期"))
+    lines.append(["合计", *[""] * 5, "9999.00", *[""] * 3])
+    assert _held(_plan(lines))[0] == [1]
+
+
+def test_an_opened_list_does_not_speak_for_a_ledger_beside_it():
+    from openpyxl import Workbook
+    book = Workbook()
+    names = book.active
+    names.append(["对方账号", "对方户名", "交易金额", "经办日"])
+    for i in range(12):
+        names.append([f"SYN-B{i}", f"合成乙{i}", "5.00", "2026-03-01"])
+    ledger = book.create_sheet("明细")
+    ledger.append(["交易日期", "付款账号", "收款账号", "交易金额"])
+    for i in range(12):
+        ledger.append([f"2026-03-{i + 1:02d}", "SYN-A1", f"SYN-B{i}", f"{10 + i}.00"])
+    raw = io.BytesIO()
+    book.save(raw)
+
+    def read(version):
+        return table_import.parse(io.BytesIO(raw.getvalue()), _structure_reading=version, _source_name="syn.xlsx",
+                                  suffix=".xlsx", _amount_sign=True)
+    now, earlier = read(True), read(11)
+    assert [document["header_row"] for document in now["documents"]] == [1, 1]
+    assert (now["mode"], now["mapping"], now["columns"]) == (earlier["mode"], earlier["mapping"], earlier["columns"])
+    assert _booked(now) == _booked(earlier) and len(now["rows"]) == 12

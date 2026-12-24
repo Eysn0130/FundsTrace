@@ -133,7 +133,11 @@ def apply(case_id, import_id, preview):
     labels = _headings(preview, ends)
     narrowed = _alike({key: fields for key, (_scope, _region, fields) in read.items()}, labels, settled)
     receipts = []
-    base = import_assessed.standing(session)
+    try:
+        base = import_assessed.standing(session)
+    except (ServiceError, table_import.TableImportError):
+        # The kept original does not read as the preview did: its columns stay open.
+        return preview
     for key, (scope, region, fields) in read.items():
         if narrowed[key] != tuple(fields):
             settled[key] = settle(region, narrowed[key], profile)

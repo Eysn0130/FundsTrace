@@ -241,7 +241,8 @@ def test_one_split_heading_without_its_other_side_is_not_guessed(client, make_ca
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "入账金额"]
     rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "收", "100.00"]]
     summary = preview(client, case, lines(head, *rows))["table_summary"]
-    assert summary["accepted"] == 0 and summary["reason_counts"] == {"unknown_table": 2}
+    # Shown with its amount column open since F86, and still not counted.
+    assert summary["accepted"] == 0 and summary["reason_counts"] == {"missing_amount": 1}
 
 
 def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(client, make_case):

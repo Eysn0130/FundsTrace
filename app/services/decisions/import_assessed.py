@@ -52,9 +52,6 @@ OPENING = CHAINED | {"trade_time", "currency"}
 # Nor is a serial number told by its column: account numbers, codes and times differ from row to row as well.
 FIELDS = CHAINED | _TEXT | {"trade_time", "time_part", "currency"}
 _POSTED = ("amount", "income_amt", "expense_amt")
-# A column that states another sum or a conversion: which sum the currency names is then not told.
-_SUM = re.compile(r"金额|数额|发生额|本币|原币|外币|折合|折算|折人民币|汇率|amount|amt|rate", re.IGNORECASE)
-_NO_SUM = re.compile(r"币别|币种|货币|currency|ccy|余额|balance|手续费|工本费|fee", re.IGNORECASE)
 _ORIGINAL = re.compile(r"原币|外币")
 # Headings that state a subject other than this posting's text. Anything not
 # listed here or recognised as another standard use stays a competitor.
@@ -99,12 +96,18 @@ def _carries(field, column, region, profile):
                                                                          "direction", "currency"))
 
 
+def one_sum(region, posted):
+    """Whether the `posted` columns are the only sums the region writes: beside another one (原币金额, 折人民币) a
+    currency column may mean either."""
+    return not any(n not in posted and table_import.other_sum(heading) and _written(region.cells.get(n, ()))
+                   for n, heading in region.headings.items())
+
+
 def _one_sum(region, column):
     """Whether the currency column can only name the sum the rows are posted in."""
     posted = [n for n, use in region.decided.items() if use in _POSTED]
     names = {n: table_import._norm(heading) for n, heading in region.headings.items()}
-    if any(_SUM.search(name) and not _NO_SUM.search(name) and n not in posted and _written(region.cells.get(n, ()))
-           for n, name in names.items()):
+    if not one_sum(region, posted):
         return False
     return bool(posted) and (not _ORIGINAL.search(names.get(column, ""))
                              or all(_ORIGINAL.search(names.get(n, "")) for n in posted))
@@ -206,8 +209,7 @@ def competition(region, field, column, profile):
             kind = "rival_other_use"
         elif not _carries(field, n, region, profile):
             kind = "rival_misfit"
-        elif (uses := import_queue._column_roles(
-                heading, profile, region.decided.values())) and field not in uses:
+        elif (uses := import_queue._column_roles(heading, profile)) and field not in uses:
             kind = "rival_other_use"
         elif field in _TEXT and (import_queue._OTHER_NOTE.fullmatch(name) or _OTHER_SUBJECT.fullmatch(name)
                                  or import_proofs._NUMBERED_ROLE.fullmatch(name)):
@@ -240,7 +242,9 @@ def verify(region, field, column, profile):
             or field == "balance" and import_queue._NOT_BOOK_BALANCE.search(region.headings.get(column, ""))
             # A posting has a time and an amount on every row; an empty one is not this column's use.
             or field in {"amount", "trade_time", "direction"} and len(_written(cells)) != len(cells)
-            or _one_code(field, cells) or field == "currency" and not _one_sum(region, column)):
+            or _one_code(field, cells) or field == "currency" and not _one_sum(region, column)
+            or field in _POSTED and "currency" in region.decided.values() and not one_sum(
+                region, {column, *(n for n, use in region.decided.items() if use in _POSTED)})):
         return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]
