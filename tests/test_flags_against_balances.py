@@ -814,8 +814,9 @@ def test_a_flag_that_never_changes_leaves_the_direction_to_the_balances(client, 
     unproved = {0, *missing, *(place + 1 for place in missing)}
     read = [(flag if place in unproved else way, amount, text) for place, (way, amount, text) in enumerate(ONE_FLAG)]
     assert _money_flows(client, case_id) == _flows(A, read)
-    asked = set(_asked(records))
-    assert {place + 2 for place in unproved} < asked and len(asked) == len(unproved) + 1
+    # Nothing tells a deposit from a debt here, whose rows would all be the other way: each row turned asks.
+    turned = {place for place, (way, _, _) in enumerate(ONE_FLAG) if way != flag and place not in unproved}
+    assert set(_asked(records)) == {place + 2 for place in unproved | turned}
 
 
 def test_one_flag_in_an_export_of_one_side_stands(client, make_case):
@@ -880,3 +881,27 @@ def test_a_reversal_under_a_constant_flag_still_takes_back_its_original(client, 
     left = [row for row, item in records.items() if item["disposition"] != "imported"]
     assert left == [len(moves) + 2, len(moves) + 3] and _undecided(records) == []
     assert len(_money_flows(client, case_id)) == len(moves) + 1 and _asked(records)
+
+
+@pytest.mark.parametrize("flag", ["in", "out"])
+@pytest.mark.parametrize("title,words,read", [
+    ("信用卡账单明细", ("", ""), "owed"), ("贷记卡交易明细", ("", ""), "owed"), ("信用卡账单明细", ("还款", "消费"), "owed"),
+    # Words of a summary name no debt: the flags stand, and every row against them is asked about.
+    ("", ("还款", "消费"), "flag"), ("", ("", ""), "held")])
+def test_a_constant_flag_in_a_debt_is_never_quietly_read_as_a_deposit(client, make_case, flag, title, words, read):
+    moves = [(way, amount, words[way == "out"]) for way, amount, _ in ONE_FLAG]
+    rows = [[*row[:4], FLAG[flag], *row[5:]] for row in _book(A, moves, start="5000.00", owed=True)]
+    case_id, records = _read(client, make_case, rows, body=_csv([title], [HEADERS, *rows]) if title else None)
+    first = 3 if title else 2
+    # The first row has no balance before it.
+    ways = [flag, *({"owed": way, "flag": flag, "held": OTHER[way]}[read] for way, _, _ in moves[1:])]
+    assert _undecided(records) == []
+    assert _money_flows(client, case_id) == _flows(A, [(way, amount, text) for way, (_, amount, text) in zip(ways, moves)])
+    asked = set(_asked(records))
+    if read == "owed":
+        turned = next(place for place, way in enumerate(ways) if way != flag)
+        assert asked == {first, first + turned}
+    else:
+        # The last row closes the page: read upwards it proves nothing, and only a turned row is asked there.
+        wrong = {place for place, (way, _, _) in enumerate(moves) if 0 < place < len(moves) - (read == "flag") and OTHER[way] != flag}
+        assert wrong <= {row - first for row in asked}
