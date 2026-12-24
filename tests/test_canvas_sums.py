@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 import canvas_money_reference as reference
-from app import analysis_snapshot, db
+from app import analysis_snapshot, canvas_totals, db
 from app.services import canvas_answer, canvas_flows, canvas_sums, case_database, case_database_review as review
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_money_reference import effective, generate, track
@@ -277,6 +277,10 @@ def test_every_sum_equals_the_canvas_relation_by_relation(client, make_case, see
                     got[one.payer, one.payee][1][one.currency] = cents
             assert {ends: (count, dict(sorted(money.items()))) for ends, (count, money) in got.items()} == shown
             assert (total[0], dict(sorted(total[1].items()))) == want["total"]
+            # And one pair at a time, as anyone else would ask it.
+            for (payer, payee), (count, money) in list(got.items())[:12]:
+                one = canvas_totals.relation_totals(cid, payer, payee, "out", flow_ids=chosen)
+                assert (one["cnt"], reference.money(one["amount_totals"])) == (count, dict(sorted(money.items())))
             db.x("delete from tracked_flows where case_id=?", [cid])
         # And what is shown of the whole case adds up to it, however it is divided.
         rows = reference.rows(db, cid, whole_case=True)
@@ -364,3 +368,27 @@ def test_the_pair_is_read_by_the_program_where_the_model_did_not(client, two, de
 def test_only_the_whole_sum_is_read_unasked(two, question, whole):
     from app.services import canvas_pairs
     assert canvas_pairs.plain(case_database.snapshot(two).connection, question) == (("林合成", "周测试") if whole else ())
+
+
+def test_odd_and_missing_currencies_and_amounts_are_the_canvass_too(client, two):
+    rows = db.q_raw("select id from flows where case_id=? order by id", [two])
+    for row, currency in zip(rows, ("XBT", "cny", "", None)):
+        db.x("update flows set currency=? where case_id=? and id=?", [currency, two, row["id"]])
+    case_database.release(two)
+    snap = case_database.build(two)
+    try:
+        track(db, two, effective(db, two))
+        graph = client.get("/api/graph", params={"case_id": two}).json()
+        want, got = {}, {}
+        for edge in graph["edges"]:
+            for item in edge["amount_totals"]:
+                want[edge["source"], edge["target"], item["currency"]] = item["amount"]
+        edges = canvas_sums.edges(snap)
+        for one in edges:
+            got[one.payer, one.payee, one.currency] = None if one.amount is None else f"{one.amount:.2f}"
+        assert got == want and sum(one.count for one in edges) == sum(edge["cnt"] for edge in graph["edges"])
+        labelled = canvas_sums.edges(snap, [row["id"] for row in rows], ["x"] * len(rows))
+        assert {(one.payer, one.payee, one.currency, one.count, one.amount) for one in labelled} == {
+            (one.payer, one.payee, one.currency, one.count, one.amount) for one in edges}
+    finally:
+        snap.close()

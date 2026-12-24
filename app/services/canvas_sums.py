@@ -1,4 +1,4 @@
-"""The sums of an answer about the books: the canvas's own (`funds_projection`), over the records an answer is about.
+"""The sums of an answer about the books: the canvas's own (`canvas_totals`), over the records an answer is about.
 
 The snapshot only says which records those are and who stands on either side. How a payment both ledgers state is
 counted, which relation it is counted on and how many groups are undecided is asked of the functions the canvas
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import re
 
-from .. import counterparty, db, funds_projection
+from .. import canvas_totals, counterparty, db, funds_projection
 
 FULL = "[0-9]{10,}"  # A whole number, as account_keys reads one. 8888 may be anyone's.
 _SOURCE = "select f.* from effective_flows f where f.case_id=?"
@@ -132,20 +132,28 @@ def _at(snap):
 def edges(snap, flows=None, labels=None):
     """What the canvas counts for these records (None: all of the case), by relation and currency.
 
-    With `labels`, one for each record, a payment stands under the label of the record the canvas shows for it."""
+    With `labels`, one for each record, a payment stands under the label of the record the canvas shows for it.
+    Those, and only those, come from the query under the canvas's sums: it is not divided any further there."""
     from .. import analysis_snapshot
-    source, params, keys = _SOURCE, [snap.case_id], ("payer_account", "payee_account")
-    if flows is not None:
-        source, params = source + " and f.id in (select unnest(?::bigint[]))", [*params, flows]
-    source = counterparty.leaf_source(source)
-    if labels is not None:
-        source = f"""select f.*,l.canvas_label from ({source}) f join (select unnest(?::bigint[]) canvas_flow,
-            unnest(?::varchar[]) canvas_label) l on l.canvas_flow=f.id"""
-        params, keys = [*params, flows, labels], ("canvas_label", *keys)
     with analysis_snapshot.case_read_snapshot(snap.case_id):
         _at(snap)
-        rows = db.q_raw(funds_projection.source_summary_query(source, keys, canonical=True), params)
-    return [Edge(row.get("canvas_label"), row["payer_account"] or None, row["payee_account"] or None, row["source_currency"],
+        if labels is not None:
+            return _labelled(snap.case_id, flows, labels)
+        whole = canvas_totals.all_relation_totals(snap.case_id, flow_ids=flows)
+        currencies = sorted({item["currency"] for row in whole for item in row["amount_totals"]})
+        # One count is given for each relation. Of several currencies each is asked for by itself.
+        parts = [(currency, canvas_totals.all_relation_totals(snap.case_id, flow_ids=flows, currency=currency))
+                 for currency in currencies] if len(currencies) > 1 else [(currency, whole) for currency in currencies]
+        return [Edge(None, row["payer"], row["payee"], currency, row["cnt"], None if item["amount"] is None else Decimal(item["amount"]))
+                for currency, rows in parts for row in rows for item in row["amount_totals"]]
+
+
+def _labelled(case_id, flows, labels):
+    source = f"""select f.*,l.canvas_label from ({counterparty.leaf_source(_SOURCE)}) f join (select unnest(?::bigint[]) canvas_flow,
+        unnest(?::varchar[]) canvas_label) l on l.canvas_flow=f.id"""
+    rows = db.q_raw(funds_projection.source_summary_query(source, ("canvas_label", "payer_account", "payee_account"), canonical=True),
+                    [case_id, flows, labels])
+    return [Edge(row["canvas_label"], row["payer_account"] or None, row["payee_account"] or None, row["source_currency"],
                  int(row["source_count"]), row["source_amount"] if row["known_amounts"] == row["source_count"] else None)
             for row in rows if not row["is_total"]]
 
