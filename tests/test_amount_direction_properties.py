@@ -92,7 +92,9 @@ def _oracle(layout, combo):
         # A written direction stands (step 2, item 6): a row left out explains the one balance against it.
         return flag, "flag"
     if sign == "-" and not held and flag is None:
-        return "out", "sign"                      # The sign alone.
+        # The balances of this table deny as many signs as they bear out, so
+        # none is notation: a row's own balance comes first (2026-12-24).
+        return (chain, "chain") if chain else ("out", "sign")
     if sign == "-" and not held and flag == "in" and chain == "in":
         return "question", None  # 进 with a minus that adds money: nothing but one balance says so.
     if sign == "-" and not held and flag == "out":

@@ -5548,7 +5548,9 @@ def _closest_value(name, values):
     """The first value written under the closest heading; of numbers, one written out in full before a masked one."""
     if name in ACCOUNT_CARD_FIELDS:
         stated = [value for value in values if not _identity_placeholder(value)]
-        values = [value for value in stated if _literal_identity(value)] or stated or values
+        full = [value for value in stated if _literal_identity(value)]
+        # A name written under a number's heading is none, where another column writes one.
+        values = [value for value in full if re.search(r"\d", value)] or full or stated or values
     return next((value for value in values if not _no_entry(value)), values[0] if values else "")
 
 
@@ -5738,7 +5740,8 @@ def _rival_marks(row, candidates, taken):
         for items, value in zip(_identity_columns(candidates, field), taken.get(field, ("", ""))):
             for item in items if value and len(items) > 1 else ():
                 text = _field(row, {field: [item]}, field, [])
-                if text and _literal_identity(text) and not _same_identity(value, text):
+                if (text and not _identity_placeholder(text) and _literal_identity(text) and not _same_identity(value, text)
+                        and (re.search(r"\d", text) or not re.search(r"\d", value))):
                     marks.append(_identity_cite(item, kind="differs"))
     return marks
 
@@ -5769,6 +5772,8 @@ def _ranked_identity(row, candidates, issues, trace):
         read = []
         for item in items:
             text = _field(row, {"self_account": [item]}, "self_account", issues)
+            if text and _no_entry(text):
+                text = ""
             if text and not _literal_identity(text):
                 # An all-zero, masked or scientific-notation number is no
                 # value: it is not taken, holds no lower tier back, and marks
@@ -6137,7 +6142,9 @@ def _pending_row_facts(row, candidates, headers, candidate):
         owners = [item for items in _identity_columns(candidates, "self_account") for item in items
                   if item.get("identity_fill") != "dot"]
     account = next((text for item in owners if (text := _text(_value(row, item)))
-                    and (not _ranked(candidates) or _literal_identity(text))), None)
+                    and (not _ranked(candidates) or _literal_identity(text))
+                    # A cell that states no number places the row in no account's stream: it breaks them all.
+                    and not (table_structure_reading.fixed_headings() and (_no_entry(text) or _identity_placeholder(text)))), None)
     currency_cells = [_text(_value(row, item)) for item in candidates.get("currency", ())]
     written = [cell for cell in currency_cells if cell]
     currency = ("CNY" if not written else (code if len({_source_currency(cell) for cell in written}) == 1
@@ -7990,6 +7997,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"counted", "not_counted"}, _question_cells(row, candidates, status_columns), table_status.STANDING_REASON, field="status")
         notes["reason"] = table_status.STANDING_REASON + "。" + table_amount_sign.STATUS_NOTE
+        notes.update(_asked_currency(row, candidates))
         return
     if sign is None or sign["status"] == table_amount_sign.DECIDED or not issues or set(issues) - _SIGN_QUESTION_ISSUES:
         return
@@ -8002,6 +8010,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
               else table_amount_sign.UNDECIDED_REASON)
     notes[table_amount_sign.QUESTION] = table_amount_sign.question(sign["candidates"], _question_cells(row, candidates), reason)
     notes["reason"] = reason + "。" + table_amount_sign.MODEL_NOTE
+    notes.update(_asked_currency(row, candidates))
 
 
 def _question_cells(row, candidates, status_columns=None, currency=False):
