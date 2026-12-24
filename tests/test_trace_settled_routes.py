@@ -232,7 +232,8 @@ def test_a_number_written_in_any_column_is_the_party(written):
 
 @pytest.mark.parametrize("heading", [
     "对方户名/备注", "对方户名 备注", "对方户名-备注", "对方户名\n备注", "对方户名_备注", "对方户名+备注", "备注【对方账号】", "备注[对方账号]",
-    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方姓名备注", "对方信息备注", "对方账号\\摘要"])
+    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方姓名备注", "对方信息备注", "收款人全称备注",
+    "大额对方账号", "交易流水对方户名", "汇款凭证收款人", "收款卡流水", "对方账号\\摘要"])
 def test_each_part_of_a_joint_heading_is_read(heading):
     assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
 

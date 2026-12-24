@@ -44,14 +44,14 @@ _OPEN_PEER = {UNVERIFIED: "仍须核对原单上的对方身份。", UNREAD: "�
 # counts as writing the party: only what these say outright to be something else does not.
 _HEADING_PARTS = re.compile(r"[\W_及和或与]+")
 _PARTY_HEADING = re.compile("对方|对手|对端|收款|付款|收方|付方|交易方|交易对象|往来|商户|受益|汇款|转入|转出|他行")
-_ACCOUNT_HEADING = re.compile("[账帐][号户]|卡号")
+_ACCOUNT_HEADING = re.compile("[账帐][号户]|卡号|[方款]卡")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言")
-_FIGURE_HEADING = re.compile("额(?!外)|手续费|币种|时间|日期|日$")
+_FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|币种|时间|日期|日$")
 _KIND_HEADING = re.compile("方式|方向|标志|标识|类型|类别|状态")
 # What numbers a paper, whoever it is addressed to, and what numbers anything else but an account.
-_PAPER_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号")
-_SERIAL_HEADING = re.compile("序号|编号|行号|代码|参考号|业务号|交易号|票据号|支票号|合同号|协议号|客户号|柜员|终端|网点|机构"
-                             "|证件|身份证|电话|手机")
+_PAPER_HEADING = re.compile("(?:流水|凭证|传票|日志|批次|订单|单)(?:号码?|编号)?$")
+_SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|行号|代码|参考号|业务号|交易号|票据号|支票号"
+                             "|合同号|协议号|客户号|柜员|终端|网点|机构|证件|身份证|电话|手机")
 # "收款/付款方式": the first word shares what follows the second.
 _BARE_WAY = re.compile("收款?|付款?|转入|转出|汇款")
 # Signs that stand for digits left out, and words that say only the last ones are written.
@@ -349,10 +349,10 @@ def _party_digits(heading, *, memo=False):
     for part in parts:
         party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
         if (_FIGURE_HEADING.search(part) or _PAPER_HEADING.search(part) and not account
-                or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|姓名|信息", part))):
+                or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|全称|姓名|信息", part))):
             continue
         coded = _KIND_HEADING.search(part) or _MEMO_HEADING.search(part)
-        numbered = _PAPER_HEADING.search(part) or _SERIAL_HEADING.search(part)
+        numbered = _SERIAL_HEADING.search(part)
         if party and not coded:
             found.append(0)
         elif party or account and not (coded or numbered) or re.search("[账帐]号|卡号", part) and coded:
