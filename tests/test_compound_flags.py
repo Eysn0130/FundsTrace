@@ -190,11 +190,30 @@ def test_a_page_may_print_the_lower_row_of_a_header_alone(flag, pages):
     assert "CNY" not in {row["currency"] for row in plan["rows"]}
 
 
-@pytest.mark.parametrize("word", ["日币", "加币", "葡币", "瑞郎", "韩圜", "CNH", "NTD", "日币现汇", "外汇户", "其他币种", "离岸人民币", "非人民币"])
+@pytest.mark.parametrize("word", ["日币", "加币", "葡币", "瑞郎", "韩圜", "CNH", "NTD", "日币现汇", "外汇户", "其他币种", "离岸人民币", "非人民币", "美钞"])
 @pytest.mark.parametrize("beside", ["借-", "借", ""])
 def test_a_common_name_of_a_foreign_currency_is_never_yuan(word, beside):
     rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", beside + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
     assert not _parse(rows)["rows"]
+
+
+@pytest.mark.parametrize("flag", ["日币支出", "日币借", "港纸支出", "外汇支出", "借方840", "840借", "D840"])
+def test_a_direction_written_against_a_foreign_currency_hides_it_not(flag):
+    assert not _parse([_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", flag, "6.00"), _row(3, "2.00", "贷", "8.00")])["rows"]
+
+
+@pytest.mark.parametrize("flag", ["贷-非冲正", "非冲正-贷", "非冲正交易", "贷-非撤销"])
+@pytest.mark.parametrize("balances", [("70.00", "100.00", "105.00"), ("", "", "")])
+@pytest.mark.parametrize("currency", ["", "人民币"])
+def test_no_reversal_is_neither_a_reversal_nor_a_currency(flag, balances, currency):
+    stated = table_amount_sign.compound_flag(flag)
+    assert stated is None or stated["mark"] is None and not stated["currencies"]
+    rows = [_row(day, amount, way, balance, currency) for day, amount, way, balance in zip(
+        (1, 2, 3), ("30.00", "30.00", "5.00"), ("借-正常", flag, "贷-正常"), balances)]
+    plan = table_import.parse(_csv(HEADERS, rows), suffix=".csv", _amount_sign=True, _structure_reading=True) if currency else _parse(rows)
+    counted = [(str(row["amount"]), row["currency"]) for row in plan["rows"]]
+    assert ("5.00", "CNY") in counted and (not balances[0] or ("30.00", "CNY") in counted[1:])
+    assert not any(record["details"].get("reversal_role") for record in plan["records"])
 
 
 def test_a_currency_number_beside_a_direction_is_a_currency():
@@ -236,7 +255,7 @@ def test_a_table_under_merged_headings_reads_its_own_flags(second):
 
 
 @pytest.mark.parametrize("word", ["元", "本币", "人民币", "人民币元", "数币", "本位货币"])
-@pytest.mark.parametrize("beside", ["借-", "借"])
+@pytest.mark.parametrize("beside", ["借-", "借", "借方", "支出"])
 def test_a_flag_of_the_own_currency_is_not_foreign(word, beside):
     rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", beside + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
     assert [(str(row["amount"]), row["currency"]) for row in _parse(rows)["rows"]] == [
