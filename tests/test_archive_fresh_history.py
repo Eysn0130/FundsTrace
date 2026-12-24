@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import csv
 from decimal import Decimal
 import io
+import weakref
 import zipfile
 
 import pytest
@@ -25,16 +26,34 @@ def source(count=17):
     return package([("rows.csv", stream.getvalue().encode("utf-8-sig"))])
 
 
+class DecodedRow(dict):
+    """A decoded row that can be counted for as long as anything holds it."""
+    __slots__ = ("__weakref__",)
+
+
 def observe_writer(database, monkeypatch):
     original_commit, original_key, original_transaction = importer.commit_rows, importer._row_key, database.transaction
-    original_metadata, original_iter = importer._provenance_metadata, staging.StagedSequence.__iter__
+    original_metadata, original_read = importer._provenance_metadata, staging.PlanStore._read
     original_insert = database.insert_dataframe
     original_manifest, original_record_key = import_validation.table_manifest, table_import.record_key
     observed = {"active": False, "metadata_active": False, "store": None, "requested": [],
                 "row_key_calls": 0, "live_rows": [], "probes": 0, "service_probes": 0,
                 "csv_keys": [], "row_refs": [], "metadata_peak_rows": [], "insert_live_rows": [],
                 "manifest_record_paths": []}
-    paths = None
+    paths, decoded = None, weakref.WeakValueDictionary()
+
+    def read(store, kind, *args):
+        value, *rest = original_read(store, kind, *args)
+        if kind == "rows":
+            value = DecodedRow(value)
+            decoded[id(value)] = value
+            if observed["metadata_active"]:
+                observed["metadata_peak_rows"][-1] = max(observed["metadata_peak_rows"][-1], rows_alive())
+        return value, *rest
+
+    def rows_alive():
+        """Rows held anywhere: copies, and the tracked rows of the plan."""
+        return len(decoded) + sum(kind == "rows" for kind, _ in observed["store"]._live)
 
     def manifest(*args, **options):
         nonlocal paths
@@ -78,16 +97,9 @@ def observe_writer(database, monkeypatch):
         finally:
             observed["metadata_active"] = False
 
-    def iterate(sequence):
-        for item in original_iter(sequence):
-            if observed["metadata_active"] and sequence.kind == "rows":
-                live = sum(kind == "rows" for kind, _ in sequence.store._live)
-                observed["metadata_peak_rows"][-1] = max(observed["metadata_peak_rows"][-1], live)
-            yield item
-
     def insert(table, frame, columns):
         if observed["active"] and table == "flows":
-            observed["insert_live_rows"].append(sum(kind == "rows" for kind, _ in observed["store"]._live))
+            observed["insert_live_rows"].append(rows_alive())
         return original_insert(table, frame, columns)
 
     class Connection:
@@ -104,7 +116,7 @@ def observe_writer(database, monkeypatch):
                     keys = [value for value in params if type(value) is list]
                     assert len(keys) == 1
                     observed["requested"].append(len(keys[0]))
-                    observed["live_rows"].append(sum(kind == "rows" for kind, _ in observed["store"]._live))
+                    observed["live_rows"].append(rows_alive())
             return self.connection.execute(sql, params or [])
 
         def __getattr__(self, name):
@@ -120,7 +132,7 @@ def observe_writer(database, monkeypatch):
     monkeypatch.setattr(importer, "_provenance_metadata", metadata)
     monkeypatch.setattr(import_validation, "table_manifest", manifest)
     monkeypatch.setattr(table_import, "record_key", record_key)
-    monkeypatch.setattr(staging.StagedSequence, "__iter__", iterate)
+    monkeypatch.setattr(staging.PlanStore, "_read", read)
     monkeypatch.setattr(database, "insert_dataframe", insert)
     monkeypatch.setattr(database, "transaction", transaction)
     return observed
@@ -173,11 +185,11 @@ def test_fresh_public_archive_drops_csv_keys_before_writer_and_keeps_rows_bounde
     assert observed["csv_keys"] == [None], {name: observed[name] for name in ("row_refs", "metadata_peak_rows")}
     assert observed["manifest_record_paths"] == [["rows.csv"] * 17]
     assert observed["row_refs"] == [False]
-    assert observed["metadata_peak_rows"] and max(observed["metadata_peak_rows"]) <= staging.PLAN_CHUNK + 2
+    assert 1 <= max(observed["metadata_peak_rows"]) <= staging.PLAN_CHUNK + 2
     assert observed["requested"] == [0], {name: observed[name] for name in ("requested", "row_key_calls", "live_rows")}
     assert observed["row_key_calls"] == 0
-    assert observed["live_rows"] and max(observed["live_rows"]) <= staging.PLAN_CHUNK + 2
-    assert observed["insert_live_rows"] and max(observed["insert_live_rows"]) <= staging.PLAN_CHUNK + 2
+    assert 1 <= max(observed["live_rows"]) <= staging.PLAN_CHUNK + 2
+    assert 1 <= max(observed["insert_live_rows"]) <= staging.PLAN_CHUNK + 2
     assert observed["probes"] == 1
     assert observed["service_probes"] == 1
 
