@@ -5,10 +5,16 @@ import threading
 import pytest
 
 from app import analysis_snapshot
-from app.services import upgrade_reread
+from app.services import accounts, cases, upgrade_reread
 from test_case_database import ROWS, _import
 
 FIRST = ROWS + "2026-01-04 09:00:00,SYN-A,SYN-B,5.00,,补货,SYN-A\n"
+
+
+def uncached(patch):
+    """Read as a process that has kept no sum of the case."""
+    patch.setattr(accounts, "_RANKING", None)
+    patch.setattr(cases, "_COUNTS", {})
 
 
 def recorded(headroom, reasons):
@@ -30,7 +36,7 @@ def shown(client, make_case, database):
         "sources": (f"{case}/flows/{flow}/sources", {}), "resolution": (case + "/resolution", {}),
         "imports": (case + "/imports", {}), "records": (f"{case}/imports/{source}/records", {}),
         "registry": ("/api/account-registry", {**legacy, "with_activity": True}),
-        "ranked": ("/api/account-registry", {**legacy, "sort": "out_amount"}),
+        "ranked": ("/api/account-registry", {**legacy, "sort": "out_amount", "with_activity": True}),
         "suggestions": ("/api/account-suggestions", {**legacy, "q": "SYN"}),
         "registry profile": ("/api/account-registry/profile", {**legacy, "account": "SYN-A"}),
         "profile": ("/api/accounts/SYN-A/profile", legacy), "batches": ("/api/batches", legacy),
@@ -52,7 +58,7 @@ def shown(client, make_case, database):
     return cid, {**{name: lambda name=name: read(name) for name in reads}, "selected": selected}
 
 
-def test_pages_open_while_a_write_is_running_and_show_what_was_committed(shown, database):
+def test_pages_open_while_a_write_is_running_and_show_what_was_committed(shown, database, monkeypatch):
     cid, reads = shown
     before = {name: read() for name, read in reads.items()}
     writing, written = threading.Event(), threading.Event()
@@ -82,6 +88,9 @@ def test_pages_open_while_a_write_is_running_and_show_what_was_committed(shown, 
     after = {name: read() for name, read in reads.items()}
     for name in ("stats", "flows", "registry", "registry profile", "profile", "selected"):
         assert after[name] != before[name], name  # The committed write is seen at once.
+    with monkeypatch.context() as patch:  # What the readers kept of the state before the commit is not shown again.
+        uncached(patch)
+        assert {name: reads[name]() for name in ("ranked", "cases")} == {name: after[name] for name in ("ranked", "cases")}
     assert after["stats"]["analysis_revision"] == after["flows"]["analysis_revision"] == analysis_snapshot.revision(cid)
     assert after["stats"]["amount_totals"] == after["flows"]["amount_totals"] != before["stats"]["amount_totals"]
 
@@ -92,6 +101,8 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
     cid = make_case("syn-operations")
     paths = [(f"/api/v1/cases/{cid}/stats", {}), (f"/api/v1/cases/{cid}/flows", {}), (f"/api/v1/cases/{cid}/imports", {}),
              ("/api/account-registry", {"case_id": cid, "with_activity": True}), ("/api/batches", {"case_id": cid}),
+             *(("/api/account-registry", {"case_id": cid, "sort": sort, "order": order, "with_activity": True})
+               for sort in ("count", "in_amount", "out_amount") for order in ("asc", "desc")),
              ("/api/v1/cases", {"with_counts": True})]
 
     @contextmanager
@@ -112,6 +123,7 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
         now = shown()
         with monkeypatch.context() as patch:
             patch.setattr(database, "read_snapshot", locked)
+            uncached(patch)
             assert now == shown()
         stats, page, listed = now[0], now[1], now[-1]["items"]
         assert stats["amount_totals"] == page["amount_totals"]

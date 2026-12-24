@@ -183,6 +183,9 @@ async function checkWikiInput(published=false){
     assert.ok(root.querySelector('.rich-note [contenteditable=true]')===dom&&dom.firstChild===anchor)
     assert.equal(dom.closest('[inert]'),null)
     assert.equal(dom.textContent,'整理说明合成指引')
+    // The write fails (service down, disk full): closing the window must ask, not silently do nothing.
+    assert.equal(await handlers.saveDraft(),'held')
+    assert.equal(dom.textContent,'整理说明合成指引')
     console.log('Wiki picker, immediate save lock and draft recovery passed')
 
     // Another window saved to the same page at the same published edition.
