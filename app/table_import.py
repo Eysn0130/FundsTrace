@@ -2926,20 +2926,20 @@ def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):
 
 
 def _total_candidate(row, candidates, says=table_structure_reading.total_cell):
-    """Whether a row states a total in a text column and names no counterparty or number.
-
-    The total word itself, written in a name column, names nobody (F87).
-    """
+    """Whether a row states a total in a text column and names no counterparty or number."""
     return (_total_word_cell(row, candidates, says) is not None
-            and not any((text := _text(_value(row, item))) and not (field == "counter_name" and _names_a_total(text))
+            and not any(_names_one(field, _text(_value(row, item)))
                         for field in ("counter_account", "counter_card", "counter_name", "trade_no")
                         for item in candidates.get(field, ()))
             and not (table_structure_reading.stated_totals_and_parties() and _names_two_ends(row, candidates)))
 
 
-def _names_a_total(text):
-    return table_structure_reading.dated_totals() and (
-        table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text))
+def _names_one(field, text):
+    """Whether a cell names a party or a posting: since F87 a mark for no entry (-, 无) or, as a name, the total word does not."""
+    if not text or not table_structure_reading.dated_totals():
+        return bool(text)
+    return not (_no_entry(text) or _identity_placeholder(text) or field.endswith("_name") and (
+        table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text)))
 
 
 def _names_two_ends(row, candidates):
@@ -2947,7 +2947,7 @@ def _names_two_ends(row, candidates):
     own = {_text(_value(row, item)) for field in ("self_account", "self_card", "self_name")
            for item in candidates.get(field, ())} - {""}
     ends = [{text for field in fields for item in candidates.get(field, ())
-             if (text := _text(_value(row, item))) and not (field.endswith("_name") and _names_a_total(text))}
+             if _names_one(field, text := _text(_value(row, item)))}
             for fields in (("payer_account", "payer_card", "payer_name"), ("payee_account", "payee_card", "payee_name"))]
     return all(ends) or bool(own) and any(end and not end & own for end in ends)
 
@@ -3901,24 +3901,56 @@ def _without_own(candidates):
     return {field: items for field, items in candidates.items() if field not in ("self_account", "self_card")}
 
 
-def _blank_own_holders(rows, header_no, candidates):
-    """The holders named beside own account and card columns that write no number in any transaction row, else None (F88).
+def _party_name_key(text):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
 
-    无, - and NULL are blank. One written number leaves the columns to their rows. A registered
-    layout that says whose account each row is (contract_owner, coded_bank_csv) keeps its own rule.
+
+def _blank_own_holders(rows, header_no, candidates):
+    """The holders named beside own account and card columns that write no number below the header, else None (F88).
+
+    无, - and NULL are blank. One written number, on whatever row, leaves the columns to their rows;
+    a reprinted heading and a total word are none. A registered layout that says whose account
+    each row is (contract_owner, coded_bank_csv) keeps its own rule.
     """
     own = [item for field in ("self_account", "self_card") for item in candidates.get(field, ())]
     if not own or any(item.get("contract_owner") or item.get("coded_bank_csv") or item.get("index") is None for item in own):
         return None
-    holders = set()
+    headings, holders = [_text(cell) for cell in rows[header_no]], set()
     for row in rows[header_no + 1:]:
-        if not row or not any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ())):
+        if not row:
             continue
-        if any(not _identity_placeholder(value) for item in own if _text(value := _value(row, item))):
-            return None
-        holders.update(text for item in candidates.get("self_name", ())
-                       if (text := _text(_value(row, item))) and not _no_entry(text))
+        entry = any(_text(_value(row, item)) not in ("", headings[item["index"]]) for item in candidates.get("trade_time", ())
+                    if item.get("index") is not None)
+        for item in own:
+            text = _text(_value(row, item))
+            if (text and not _identity_placeholder(text) and text != headings[item["index"]] and (entry or re.search(r"\d", text))
+                    and not table_structure_reading.total_cell(text)):
+                return None
+        if entry:
+            holders.update(_party_name_key(text) for item in candidates.get("self_name", ())
+                           if (text := _text(_value(row, item))) and not _no_entry(text))
     return holders
+
+
+def _own_account_goes_on(rows, header_no, candidates, stated, profile, headers):
+    """Whether no entry before the next heading stands below a line stating another own account than ``stated``.
+
+    Such a line (账号：…) right above a reprinted heading begins that table (_reprint_continues).
+    """
+    heading, bare, another = [_text(cell) for cell in rows[header_no]], _without_own(candidates), False
+    for row in rows[header_no + 1:]:
+        texts = [_text(cell) for cell in row or ()]
+        if texts == heading:
+            break
+        if _writes_entry(texts, candidates):
+            # What an entry says of an account, in a remark too, is its own content.
+            if another:
+                return False
+        elif any(_LEDGER_LABEL.search(unicodedata.normalize("NFKC", text)) for text in texts):
+            other, pending = _own_account_above([row], bare, profile, headers)
+            another = another or bool(pending or other and not table_structure_reading.same_own_number(
+                other["cell"]["value"], stated["cell"]["value"]))
+    return True
 
 
 def _last_entry_row(rows, header_no):
@@ -12091,8 +12123,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if stated is None and held is None:
                 stated, held = _own_account_named(sheet["name"], raw_rows, header_no, bare, profile, headers)
             # Rows of several holders, or of another than the one stated, are not that account's.
-            if stated and len(holders | {_text(item["source_component"]) for item in
-                                         stated["candidates"].get("self_name", ())}) <= 1:
+            if (stated and len(holders | {_party_name_key(item["source_component"]) for item in
+                                          stated["candidates"].get("self_name", ())}) <= 1
+                    and _own_account_goes_on(raw_rows, header_no, candidates, stated, profile, headers)):
                 if holders:
                     stated["candidates"].pop("self_name", None)
                 own_account = stated

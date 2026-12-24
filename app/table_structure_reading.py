@@ -1073,17 +1073,32 @@ _STATED_TOTAL = re.compile(rf"(?:{_TOTAL_SCOPE})*(?:{_TOTAL_SIDE})*(?:合计|小
 
 
 # F87: what a total may write beside its word: the year, month, day, quarter or page it closes, how many
-# rows and how much. Nothing else is left out, so 7月份货款合计 and 张三7月合计 are no totals.
+# rows and how much, and its currency. What is left must name nothing but the kinds of totals above
+# (7月收入合计), so 7月份货款合计 and 张三7月合计 are no totals.
 _ORDINAL = r"(?:\d{1,2}|[一二三四五六七八九十]{1,3})"
+_COUNTED = r"(?:\d{1,9}|[一二两三四五六七八九十百千]{1,7})"
 _TOTAL_PERIOD = re.compile(
     r"(?<!\d)(?:19|20)\d{2}(?:(?P<mark>[-/.]?)(?:1[0-2]|0?[1-9])(?:(?P=mark)(?:3[01]|[12]\d|0?[1-9]))?)?(?![\d年])"
     r"|(?:(?:19|20)?\d{2}|[〇零一二三四五六七八九]{2,4})年度?"
     rf"|{_ORDINAL}(?:[-~至到]{_ORDINAL})?月份?|{_ORDINAL}[日号]"
     rf"|第?{_ORDINAL}周|第?[1-4一二三四]季度?|[上下]半[年月]|[上中下]旬|[承过]?[上去今前次][年月季期页]|[本每上]?周|每[月季年页]"
-    r"|[全整][月季期页]|[月季]度|期[初末间内]|本?对?账单"
-    r"|第?(?:\d{1,5}|[一二三四五六七八九十百]{1,5})页"
-    r"|\d{1,2}:\d{2}(?::\d{2})?|共?\d{1,9}笔|¥?\d[\d,]{0,20}(?:\.\d{1,2}元?|元)|(?<=[合小总累共]计)[数额]"
-    r"|截[至止]|[自从至到止底末前]|[-~()\[\]【】:,;]")
+    r"|[全整][月季期页]|[月季]度|期[初末间内]|目前|本?对?账单"
+    rf"|[第共]?{_COUNTED}(?:/\d{{1,5}})?页|\d{{1,2}}:\d{{2}}(?::\d{{2}})?|共?{_COUNTED}笔|(?<=笔数):?\d{{1,9}}"
+    r"|¥?\d[\d,]{0,20}(?:\.\d{1,2}元?|元)|\((?:元|人民币元)\)|(?i:cny|rmb)|(?<=[合小总累共]计)[数额]"
+    r"|截[至止]|[自从至到止底末前初今]|[-~\u2013\u2014\u2500*=()\[\]【】:,;]")
+_TOTAL_WORD = re.compile("合计|小计|总计|累计|共计")
+_TOTAL_KINDS = re.compile(f"(?:{_TOTAL_SCOPE}|{_TOTAL_SIDE})*")
+_TRADITIONAL = str.maketrans("計總頁貸轉帳", "计总页贷转账")
+
+
+def _total_text(text):
+    text = plain(text)
+    return text.translate(_TRADITIONAL) if dated_totals() else text
+
+
+def _states_dated_total(text):
+    kinds, words = _TOTAL_WORD.subn("", _TOTAL_PERIOD.sub("", text))
+    return words > 0 and bool(_TOTAL_KINDS.fullmatch(kinds))
 
 
 def total_cell(text):
@@ -1093,21 +1108,20 @@ def total_cell(text):
     by the date or page it closes (7月份合计, 2026年7月累计, 第1页小计); a plain timed
     总计 or 累计 stays apart (running_total_cell).
     """
-    if "计" not in text:
+    if "计" not in text and "計" not in text:
         return False
-    text = plain(text)
+    text = _total_text(text)
     if _TOTAL_CELL.fullmatch(text):
         return True
-    if not stated_totals_and_parties() or len(text) > 60 or _RUNNING_TOTAL_CELL.fullmatch(text):
+    if not stated_totals_and_parties() or _RUNNING_TOTAL_CELL.fullmatch(text):
         return False
-    if dated_totals():
-        text = _TOTAL_PERIOD.sub("", text).replace("共计", "合计")
-    return len(text) <= 40 and bool(_STATED_TOTAL.fullmatch(text))
+    return (len(text) <= 40 and bool(_STATED_TOTAL.fullmatch(text))
+            or dated_totals() and len(text) <= 60 and _states_dated_total(text))
 
 
 def plain_total_cell(text):
     """Whether a cell says only 合计, 小计 or 本页合计, as before F82."""
-    return bool(_TOTAL_CELL.fullmatch(plain(text)))
+    return bool(_TOTAL_CELL.fullmatch(_total_text(text)))
 
 
 _RUNNING_TOTAL_CELL = re.compile(r"(?:总计|累计)(?:金额)?:?")
@@ -1118,4 +1132,4 @@ def running_total_cell(text):
 
     With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
     """
-    return bool(_RUNNING_TOTAL_CELL.fullmatch(plain(text)))
+    return bool(_RUNNING_TOTAL_CELL.fullmatch(_total_text(text)))

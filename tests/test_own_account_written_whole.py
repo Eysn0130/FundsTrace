@@ -400,6 +400,34 @@ def test_a_blank_own_column_takes_no_account_the_source_does_not_settle():
     assert accepted(["账号：" + CARD], SPLIT_HEAD, *rows, version=11) == 0
 
 
+@pytest.mark.parametrize("days", [("13/07/2024", "14/07/2024", "15/07/2024"), ("07/13/2024", "07/14/2024", "07/15/2024")])
+def test_a_number_the_rows_write_is_never_covered_by_the_one_above(days):
+    # Whatever way the days are written, the rows' own numbers stand.
+    rows = [[day, own, *row[2:]] for day, own, row in zip(days, (OTHER, OTHER, OTHER), split_rows())]
+    for plan in (parsed(["账号：" + CARD], SPLIT_HEAD, *rows), parsed(SPLIT_HEAD, *rows, name=CARD + "流水.csv")):
+        assert [row["self_account"] for row in plan["rows"]] == [OTHER] * 3
+    rows[2][1] = ""
+    assert [row["self_account"] for row in parsed(["账号：" + CARD], SPLIT_HEAD, *rows)["rows"]] == [OTHER] * 2
+
+
+def test_an_account_on_another_line_of_the_table_leaves_the_blank_column_open():
+    rows, head = split_rows("—"), ["账号：" + CARD]
+    # In the own column of a line without a time.
+    for line in (["", OTHER, "", "", "", "", "", ""], ["期初余额", OTHER, "", "", "", "1000.00", "", ""]):
+        assert parsed(head, SPLIT_HEAD, line, *rows)["stats"]["ok"] == 0
+    # Stated halfway down, with no heading of its own.
+    assert parsed(head, SPLIT_HEAD, *rows, ["账号：" + OTHER], *split_rows("—", day=5))["stats"]["ok"] == 0
+    assert parsed(head, SPLIT_HEAD, *rows, head, *split_rows("—", day=5))["stats"]["ok"] == 6
+    # A remark that names an account says nothing of the table.
+    remarked = [[*row, "转入账号：" + OTHER if row is rows[1] else ""] for row in rows]
+    assert parsed(head, [*SPLIT_HEAD, "备注"], *remarked)["stats"]["ok"] == 3
+
+
+def test_a_holder_spaced_otherwise_is_one_holder():
+    rows = split_rows("—", ("张三", "张 三", "张三"))
+    assert parsed(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *rows)["stats"]["ok"] == 3
+
+
 def test_a_blank_own_column_goes_on_over_a_reprinted_header_and_never_to_another_account():
     first, second = split_rows("—"), split_rows("—", day=5)
     head = ["账号：" + CARD]

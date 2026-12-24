@@ -6,6 +6,7 @@ table's money twice; an account under 对方信息 is never the own account.
 import csv
 from decimal import Decimal
 import io
+import itertools
 import json
 
 from openpyxl import Workbook
@@ -515,7 +516,9 @@ def test_a_total_above_every_posting_is_held(turned):
 
 DATED = ["1月份合计", "1月合计", "一月份合计", "2025年1月合计", "2025年1月份收入合计", "25年1月小计", "2025-01合计", "2025.01.01-2025.01.31合计",
          "202501合计", "1月1日至1月31日合计", "截至1月31日累计", "1-3月合计", "第一季度合计", "上半年合计", "2025年度总计", "第1页合计", "第一页小计",
-         "合计(1月)", "【1月份合计】", "1月份合计:", "1月份合计16笔", "合计(16笔)", "合计:5000.00", "1 月 份 合 计", "1月份共计", "共计", "1月份合计数"]
+         "合计(1月)", "【1月份合计】", "1月份合计:", "1月份合计16笔", "合计(16笔)", "合计:5000.00", "1 月 份 合 计", "1月份共计", "共计", "1月份合计数",
+         "合计(元)", "合计（人民币元）", "1月份合计（元）", "以上年度合计", "合计人民币5000.00元", "合计(CNY)", "合计笔数:16", "第1页共3页小计", "第1/3页小计",
+         "年初至今累计", "收入合计5000.00元，支出合计30.00元", "——合计——", "*合计*", "合計", "1月份總計"]
 
 
 @pytest.mark.parametrize("word", DATED)
@@ -545,6 +548,26 @@ def test_a_total_word_in_the_name_column_names_nobody():
             named = [*row]
             named[place] = "SYN-X9"
             assert len(read([HEAD, *ROWS, named], suffix=".csv")["rows"]) == 25
+
+
+def test_every_total_the_version_before_knew_is_still_one():
+    scopes = ["", "本页", "本月", "本年", "年度", "全部", "以上", "以上年度", "账户", "人民币", "月"]
+    sides = ["", "收入", "支出", "借方", "贷方发生额", "转入", "交易金额", "收付"]
+    tails = ["", "金额", "收入", "(元)", "(人民币)", "(人民币元)", "(收入)", "16笔", "共16笔", ":", "(元):"]
+    for scope, side, word, tail in itertools.product(scopes, sides, ("合计", "小计", "总计", "累计"), tails):
+        text = scope + side + word + tail
+        with table_structure_reading.reading(11):
+            before = table_structure_reading.total_cell(text), table_structure_reading.running_total_cell(text)
+        with table_structure_reading.reading(True):
+            assert (table_structure_reading.total_cell(text), table_structure_reading.running_total_cell(text)) == before, text
+
+
+@pytest.mark.parametrize("mark", ["-", "—", "无", "/", "NULL"])
+def test_a_mark_for_no_entry_names_no_counterparty_and_no_number(mark):
+    for word in ("合计", "1月份合计"):
+        row = total(word, INCOME)
+        row[6] = row[7] = row[8] = mark
+        assert (len((plan := read([HEAD, *ROWS, row], suffix=".csv"))["rows"]), last(plan)) == (24, ("non_transaction", "total_line"))
 
 
 def test_dated_totals_of_several_months_each_close_their_own():
