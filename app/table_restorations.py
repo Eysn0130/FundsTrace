@@ -505,8 +505,8 @@ def _settle(book, found, prints):
         if back.get("reversal") and book.tied(first, back) and not rivals and prints[keys[0]] == prints[keys[1]]:
             for key, other, role in zip(keys, (back, first), ("reversed", "reversal")):
                 found.pairs[key], found.roles[key] = other["row"], role
-        elif back["column"] and back["flag"]:
-            continue    # a column with an agreeing flag stands (D4, item 6)
+        elif back["column"]:
+            continue    # the heading of an income or expense column says how the money moved
         else:
             if not book.told(first, back):
                 if whole is None:

@@ -192,6 +192,12 @@ def test_a_run_of_rows_printed_again_reads_as_its_first():
     assert [int(read[row][2]["reversal_pair_row"]) - row for row in (42, 43, 42 + size, 43 + size)] == [1, -1, 1, -1]
 
 
+def test_a_reversal_in_an_expense_column_takes_back_its_payment():
+    headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "余额", "交易币种", "交易流水号", "摘要"]
+    read = _parse([[*row[:3], "", row[3], *row[5:]] for row in _ledger(100, PAID, _back(), after=100)], headers)
+    assert [row for row, (reason, *_) in read.items() if reason == "reversal_pair"] == [42, 43]
+
+
 def test_two_payments_out_and_in_again_within_a_minute_are_no_print():
     rows = [_row("09:00:00", B, "20.00", flag, balance, "SYN-BATCH-1") for flag, balance in (("出", "80.00"), ("进", "100.00")) * 2]
     pairs, flows, _ = _read(100, *rows, after=100)
