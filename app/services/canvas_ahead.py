@@ -96,7 +96,9 @@ def _of(found, facts, whole, others, ask):
         if not amounts:
             return
         # The same amount paid by someone else is no sign of this payment.
-        facts.blocks.append("资料里写到的人或单位，在本案流水的对方里没有认出，没有按资料里的金额去查。")
+        near = _parties(text, others, facts)
+        facts.blocks.append(f"资料里有“{'、'.join(near)}”的字样，但认不准是不是流水里的这个对方，没有按它去查。可以点名这个对方再问。" if near else
+                            "资料里写到的人或单位，在本案流水的对方里没有认出，没有按资料里的金额去查。")
         facts.documents.append(facts.blocks[-1])
         return
     if not facts.agreed or facts.agreed.open:  # Else the whole of what was paid is set against the price.

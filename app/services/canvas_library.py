@@ -94,6 +94,12 @@ def _names(text, name):
     return bool(re.search(re.escape(name) + r"(?:(?!\w)|(?=[与和及向给应的为是在将需须按于付支]))", text))
 
 
+# What follows a name: words no name of a firm begins with, then signs of a firm, then words some firms do begin with.
+_OWES = re.compile("人民币|应(?![急用])|未(?!来)|已|尚|须|需|将|仍|共欠|同意|承诺|归还|本人|欠|所(?=[欠借付收退还])|向(?![阳上日导])|[与及]|和(?![平谐美顺信])")
+_FIRM = re.compile("公司|集团|中心|[店厂社院行部所](?:$|[尚应同承归本共仍未欠借退还收付在为与向])")
+_DOES = re.compile("[给的为是在按于付支退还借收偿曾因从]")
+
+
 def named(text, name, known):
     """Whether the text speaks of this party: 合成丁尚欠, not 合成丁香 or 合成丁未来科技公司."""
     for match in re.finditer(re.escape(name), text):
@@ -101,9 +107,7 @@ def named(text, name, known):
         for other in known:
             if len(other) > 1 and other in rest:
                 rest = rest[:rest.index(other)]
-        if re.search("公司|集团|中心|[店厂社院行部所](?:$|[尚应同承归本共仍未欠借退还收付在为与向])", rest):
-            continue
-        if not re.match(r"\w", text[match.end():]) or re.match("人民币|[与和及向给应的为是在将需须按于付支退还欠借收偿已未曾因从尚同承归共本仍]", rest):
+        if not re.match(r"\w", text[match.end():]) or _OWES.match(rest) or not _FIRM.search(rest) and _DOES.match(rest):
             return True
     return False
 
@@ -189,6 +193,9 @@ def titled(known, question):
     return best, [one for one, title in zip(known.all, said) if best and len(title) == len(best)]
 
 
+_NOBODY = re.compile("流水|实际|对方|账上|账面|银行|合同|上面|上述|前面|这|那|他|她|本案|案里|知识库|资料|我们|签订|签的")
+
+
 def _someone_else(question, text, others, own):
     """付给乙的合同款 is not in the contract with 丙. Whoever the question names, in full, by the end of the name or by one
     the books do not have, the document has to name too."""
@@ -198,7 +205,8 @@ def _someone_else(question, text, others, own):
             rest = rest.replace(name, " ")
             if name not in own and not named(text, name, known):
                 return True
-    if any(one not in text for one in re.findall(r"(?:[付转打汇退还]给|欠|[和与跟])([^\s，。？的]{2,20})的", rest)):
+    said = re.findall(r"(?:[付转打汇退还]给|欠|[和与跟])([^\s，。？的]{2,20})的", rest) + re.findall(r"([一-鿿]{2,12})的 ", rest)
+    if any(one not in text and not _NOBODY.search(one) for one in said):
         return True
     tails = {name: next((len(name) - at for at in range(1, len(name) - 1) if name[at:] in rest), 0) for name in others}
     best = max(tails.values(), default=0)
