@@ -26,6 +26,9 @@ from app import account_keys, db, feedback_limits, table_structure_reading as st
 STEP, LEAST = 1000, 2000
 # Of the times that change from row to row, how many may run against the order of the list.
 _AGAINST = 0.01
+# How many journal rows of a case are numbered in one query, a larger source apart: enough for many small files at
+# once, and few enough for the memory of a small machine.
+_BATCH = 500_000
 # Rows that are no posting of a ledger: headings, notes, totals.
 _NOT_LEDGER = ("blank_record", "repeated_header", "preamble", "auxiliary_table", "feedback_only",
                table_tiered_headers.PARENT_REASON, structure.UPPER_HEADER_REASON, structure.ROW_GROUP_REASON,
@@ -75,15 +78,27 @@ def _full(case_id, sources):
     """([(source, member, account or None for the whole member, rows)] numbering what an export may stop at,
     {account as spelled: its members})."""
     # No account has more rows than its member, and those are counted from the journal alone: most imports end here.
-    if not db.q_raw("""select 1 as n from import_records r where r.case_id=?
+    members = db.q_raw("""select source_id, count(*) as n from import_records r where r.case_id=?
             and r.source_id in (select unnest(?::varchar[])) and r.disposition not in ('auxiliary','attachment')
             and r.reason_code not in (select unnest(?::varchar[]))
-        group by source_id, member_path having count(*) >= ? limit 1""",
-        [int(case_id), list(sources), list(_NOT_LEDGER), LEAST]):
+        group by source_id, member_path order by source_id""", [int(case_id), list(sources), list(_NOT_LEDGER)])
+    if not any(row["n"] >= LEAST for row in members):
         return [], {}
-    rows, bound = _rows(case_id, sources)
-    counted = db.q_raw(f"""with {rows} select source_id, member_path, account, count(*) as n from ledger_rows
-            group by source_id, member_path, account order by source_id, member_path, account""", bound)
+    sizes = {}
+    for row in members:
+        sizes[row["source_id"]] = sizes.get(row["source_id"], 0) + row["n"]
+    batches, held = [], _BATCH
+    for source, n in sizes.items():
+        if held + n > _BATCH:
+            batches.append([])
+            held = 0
+        batches[-1].append(source)
+        held += n
+    counted = []
+    for batch in batches:
+        rows, bound = _rows(case_id, batch)
+        counted += db.q_raw(f"""with {rows} select source_id, member_path, account, count(*) as n from ledger_rows
+                group by source_id, member_path, account order by source_id, member_path, account""", bound)
     total, full, holders = {}, [], {}
     for row in counted:
         key = row["source_id"], row["member_path"]
@@ -98,21 +113,26 @@ def _full(case_id, sources):
                    if n >= LEAST and n % STEP == 0 and (*key, n) not in named], holders
 
 
-def _listing(case_id, source_id, member):
-    """{account, or None for all its rows: first and last row, times and order} of a member's rows."""
+def _listing(case_id, source_id, member, accounts):
+    """{account, or None for all its rows: first and last row, times and order} of a member's rows,
+    for those accounts and the one its last row belongs to."""
     rows, bound = _rows(case_id, [source_id], member)
-    found = {}
-    for whole in (False, True):
-        order = "order by source_row" if whole else "partition by account order by source_row"
-        for row in db.q_raw(f"""with {rows}, steps as (
-                select *, lag(stamp) over ({order}) as previous from ledger_rows {"" if whole else "where account is not null"})
-            select {"null" if whole else "account"} as account, min(source_row) as first_row, max(source_row) as last_row,
+
+    def read(account, among, order, group, values):
+        return db.q_raw(f"""with {rows}, steps as (
+                select *, lag(stamp) over ({order}) as previous from ledger_rows {among})
+            select {account} as account, min(source_row) as first_row, max(source_row) as last_row,
                    arg_min_null(stamp, source_row) as first_time, arg_max_null(stamp, source_row) as last_time,
                    arg_max_null(flow_id, source_row) as last_flow, arg_max_null(account, source_row) as last_account,
-                   count(*) filter (where stamp > previous) as later, count(*) filter (where stamp < previous) as earlier
-            from steps {"" if whole else "group by account"}""", bound):
-            found[row["account"]] = row
-    return found
+                   count(*) filter (where stamp > previous) as later, count(*) filter (where stamp < previous) as earlier,
+                   max(abs(epoch(stamp) - epoch(previous))) as widest
+            from steps {group}""", [*bound, *values])
+
+    [whole] = read("null", "", "order by source_row", "", [])
+    named = sorted({account for account in (*accounts, whole["last_account"]) if account is not None})
+    return {None: whole, **{row["account"]: row for row in read(
+        "account", "where account in (select unnest(?::varchar[]))", "partition by account order by source_row",
+        "group by account", [named])}}
 
 
 def _listed(row):
@@ -135,11 +155,12 @@ def _found(case_id, sources, documents):
     full, holders = _full(case_id, sources)
     for source_id, member, account, n in full:
         if (source_id, member) not in listings:
-            listings[source_id, member] = _listing(case_id, source_id, member)
+            listings[source_id, member] = _listing(
+                case_id, source_id, member, [other for *at, other, _n in full if at == [source_id, member]])
         listing = listings[source_id, member]
         row = listing[account]
         # Of a member of several accounts, the one its last row belongs to is the one it stops in.
-        own = listing[row["last_account"]]
+        own = listing.get(row["last_account"], row)
         headers = [at for at in documents.get((source_id, member), ()) if at < row["first_row"]]
         found.append(({
             "source_id": source_id, "scope": "member" if account is None else "account", "member_path": member,
@@ -148,7 +169,7 @@ def _found(case_id, sources, documents):
             "first_time": _text_time(row["first_time"]), "last_time": _text_time(row["last_time"]),
             "listed": _listed(row)},
             {"source_id": source_id, "member_path": member, "self_account": row["last_account"], "listed": _listed(own),
-             "flow": row["last_flow"],
+             "flow": row["last_flow"], "widest": own["widest"],
              "elsewhere": len(holders.get(_spelling(row["last_account"] or ""), ())) > 1}))
     return found
 
@@ -262,19 +283,27 @@ _ELSEWHERE = f"""own as (
 def _meets(case_id, end, last, sources):
     """Whether the nearest posting elsewhere has a balance that meets the last row's.
 
-    It shows that whatever is missing between them nets to zero, not that nothing is. Where no balance is stated,
-    a member of the same source that takes the account up where this one stops, and holds none of it before, meets it."""
+    It shows that whatever is missing between them nets to zero, not that nothing is. Where either states no balance,
+    time decides: a member of the same source that takes the account up where this one stops, and holds none of it
+    before, meets it; so does another original whose next posting is no further off than two postings of this list are."""
     after = end["listed"] == "forward"
     side, nearest = (">", "min") if after else ("<", "max")
     bound = [int(case_id), end["source_id"], end["member_path"], int(case_id), sources, end["self_account"], last["currency"]]
     beside = [row for row in db.q_raw(f"""with {_ELSEWHERE}
-            select source_id, member_path, balance, moved, self_account from other where trade_time {side}= ? and (trade_time=?
+            select source_id, member_path, trade_time, balance, moved, self_account
+            from other where trade_time {side}= ? and (trade_time=?
                 or trade_time=(select {nearest}(trade_time) from other where trade_time {side} ?))""",
             [*bound, *[last["trade_time"]] * 3]) if _one_account(row["self_account"], end["self_account"])]
-    if any(_closes(row, last, after) for row in beside):
+    closes = [_closes(row, last, after) for row in beside]
+    if any(closes):
         return True
-    members = {(row["source_id"], row["member_path"]) for row in beside
-               if row["source_id"] == end["source_id"] and _closes(row, last, after) is None}
+    unstated = [row for row, met in zip(beside, closes) if met is None]
+    # A posting at the last row's own time may be a copy of it.
+    if end["widest"] and any(row["source_id"] != end["source_id"]
+                             and 0 < abs((row["trade_time"] - last["trade_time"]).total_seconds()) <= end["widest"]
+                             for row in unstated):
+        return True
+    members = {(row["source_id"], row["member_path"]) for row in unstated if row["source_id"] == end["source_id"]}
     if not members:
         return False
     before = {(row["source_id"], row["member_path"]) for row in db.q_raw(f"""with {_ELSEWHERE}
@@ -329,8 +358,8 @@ def open_ends(case_id):
     "before" the last row's time, or "either". Only a member that lists the
     last row and the posting next to it closes an account's cut. A table
     beginning after the last row leaves it open, with ``meets`` true where the
-    two balances meet, or, neither being stated, the same source takes the
-    account up from there: rows may still be missing between them. A member's
+    two balances meet, or, one not being stated, the postings go on in time
+    (`_meets`): rows may still be missing between them. A member's
     own cut says nothing about which of its accounts lost rows, so it is never
     taken as closed; ``meets`` is then of its last account.
     """
@@ -374,18 +403,22 @@ def incomplete_ledgers(case_id):
     limits = stated(case_id)
     cuts = [entry for entry in open_ends(case_id) if not entry["meets"] and entry["last_account"]]
     named = [entry for entry in limits if entry["self_account"] or entry["self_card"]]
-    keys = _canvas_keys(case_id, sorted({number for entry in named for number in (entry["self_account"], entry["self_card"])
-                                         if number} | {entry["last_account"] for entry in cuts}))
+    numbers = ({number for entry in named for number in (entry["self_account"], entry["self_card"]) if number}
+               | {entry["last_account"] for entry in cuts})
+    # As written, or in one piece where the feedback splits a number into groups.
+    keys = _canvas_keys(case_id, sorted(numbers | {_spelling(number) for number in numbers}))
     notes = {}
 
-    def add(number, note):
-        for account in keys.get(number) or {number}:
+    def add(note, *stated_as):
+        """Of the first of those numbers the case knows, or of the first."""
+        known = (keys[written] for number in stated_as for written in (number, _spelling(number)))
+        for account in next(filter(None, known), {stated_as[0]}):
             if note not in notes.setdefault(account, []):
                 notes[account].append(note)
 
     for entry in named:
         # The account where the row states one: a card may since have been moved to another.
-        add(entry["self_account"] or entry["self_card"], said(entry))
+        add(said(entry), *filter(None, (entry["self_account"], entry["self_card"])))
     for entry in cuts:
-        add(entry["last_account"], f"本人流水疑似截断：一份原件恰为 {entry['rows']} 行，{_when(entry)}可能有缺")
+        add(f"本人流水疑似截断：一份原件恰为 {entry['rows']} 行，{_when(entry)}可能有缺", entry["last_account"])
     return notes, [entry for entry in limits if entry not in named]

@@ -210,7 +210,8 @@ def test_a_limit_the_bank_states_is_kept_apart_and_asks_for_the_account_again(cl
 
 @pytest.mark.parametrize("reason", [
     "成功", "无交易记录", "查询未超限", "未发现超限", "查询超限：否", "是否超限：否", "查询范围内没有超过一笔", "账号位数超出范围",
-    "单日累计超限", "查询成功，单笔金额超过5万元"])
+    "单日累计超限", "查询成功，单笔金额超过5万元", "查询成功 交易超限", "查询结果：非柜面交易超限", "账户查询冻结次数超限",
+    "日交易笔数超限", "明细查询成功：日累计限额超过上限"])
 def test_any_other_feedback_states_no_limit(client, make_case, reason):
     case = make_case()
     view = preview(client, case, _answered(reason).encode(), filename="反馈.csv")
@@ -235,6 +236,8 @@ SPAN = "成功,查询超限，只查询20230101至20231231的数据"
     (SPAN, SPAN, ("2023-01-01", "2023-12-31")),
     (SPAN.replace("20230101", "20231301"), None, ("", "")),
     ("返回结果超过2000条", None, ("", "")),
+    ("查询交易笔数超限", None, ("", "")),
+    ("返回结果超过上限" + "9" * 100 + "条", "返回结果超过上限" + "9" * 72, ("", "")),
     ("说明" * 60 + "，" + SPAN, "查询超限，只查询20230101至20231231的数据", ("2023-01-01", "2023-12-31")),
 ])
 def test_what_is_kept_of_a_stated_limit_reads_back(reason, words, days):
@@ -263,6 +266,29 @@ def test_a_limit_stated_of_a_card_or_of_an_account_without_a_ledger_reaches_the_
     assert pending["SYN-A1"].startswith("银行反馈：查询时间范围超限") and pending["SYN-B2"].startswith("银行反馈：查询条数超过上限")
 
 
+def test_a_limit_reaches_the_ledger_kept_by_card_alone(client, make_case):
+    case = make_case("合成账本只用卡号")
+    rows = [("6222000000000009", "", *_PAID[2:]), ("6222 0000 0000 0009", "SYN-A9", *[""] * 8, "查询时间范围超限")]
+    complete(client, case, preview(client, case, _feedback(*rows).encode(), filename="反馈.csv"), ready=True)
+    pending = _pending(client, case)
+    assert set(pending) == {"6222000000000009", "SYN-B2"}
+    assert pending["6222000000000009"].startswith("银行反馈：查询时间范围超限")
+
+
+def test_a_limit_of_another_member_names_the_original_the_canvas_uses(client, make_case):
+    case = make_case("合成另一成员")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("甲.csv", _feedback(_PAID))
+        bundle.writestr("乙.csv", _feedback(("", "", *[""] * 8, "查询时间范围超限")))
+    complete(client, case, preview(client, case, buffer.getvalue(), filename="合成.zip"), ready=True)
+    assert "（原件未写明账号）" in _pending(client, case)
+
+
+def test_a_long_number_in_the_reason_is_no_failure():
+    assert feedback_limits.detail(["返回超过" + "9" * 100 + "条"], "SYN-A1", "") is None
+
+
 def _no_balance(rows):
     return [",".join([*row.split(",")[:5], "", "合成"]) for row in rows]
 
@@ -271,12 +297,35 @@ def test_without_balances_the_same_package_goes_on_by_time(client, make_case):
     case = make_case("合成无余额")
     view = preview(client, case, _archive(first=_no_balance(_ledger(20)), second=_no_balance(_ledger(5, start=20))), filename="合成.zip")
     assert "export_limit_suspects" not in complete(client, case, view, ready=True)["result"]["table_summary"]
-    # Another original that begins later shows no more than that; one that lists the last row and goes on does.
+    # Another original that begins later only meets it; one that lists the last row and goes on closes it.
     case = make_case("合成无余额两份")
     _book(client, case, *_no_balance(_ledger(20)))
     _book(client, case, *_no_balance(_ledger(5, start=20)), name="后一段.csv")
-    assert [found["meets"] for found in export_limits.open_ends(case)] == [False]
+    assert [found["meets"] for found in export_limits.open_ends(case)] == [True]
+    assert set(_pending(client, case)) == {"SYN-B2"}
     _book(client, case, *_no_balance(_ledger(7, start=18)), name="续表.csv")
+    assert export_limits.open_ends(case) == []
+
+
+@pytest.mark.parametrize("n, start, meets", [(7, 18, True), (5, 20, True), (5, 22, False), (10, 10, False)])
+def test_another_original_without_balances_goes_on_within_the_usual_step(client, make_case, n, start, meets):
+    """Rows of the last time again, or ones that begin after a gap no two postings of the list have, do not."""
+    case = make_case("合成一份无余额")
+    first = _book(client, case, *_ledger(20))["source_id"]
+    _book(client, case, *_no_balance(_ledger(n, start=start)), name="后一段.csv")
+    [found] = [found for found in export_limits.open_ends(case) if found["source_id"] == first]
+    assert found["meets"] is meets
+
+
+def test_sources_are_numbered_in_batches_alike(client, make_case, monkeypatch):
+    case = make_case("合成分批")
+    _book(client, case, *_ledger(20))
+    _book(client, case, *_ledger(7, start=30), name="后一段.csv")
+    whole = export_limits.open_ends(case)
+    assert len(whole) == 1
+    monkeypatch.setattr(export_limits, "_BATCH", 1)
+    assert export_limits.open_ends(case) == whole
+    _book(client, case, *_ledger(7, start=18), name="续表.csv")
     assert export_limits.open_ends(case) == []
 
 
