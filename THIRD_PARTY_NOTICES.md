@@ -85,6 +85,88 @@ BIFF8 XLS reading uses [xlrd 2.0.2](https://github.com/python-excel/xlrd) and [o
 
 RAR metadata uses [rarfile 4.5](https://github.com/markokr/rarfile/tree/v4.5), copyright 2005–2026 Marko Kreen, under ISC. Its original copyright and license remain in the Python distribution. RAR decoding runs the separate, unmodified [7-Zip 26.05](https://github.com/ip7z/7zip/releases/tag/26.05) executable, copyright Igor Pavlov and the other authors named in its notice. Official binaries and their SHA-256 manifests are retained in `resources/rar-decoder/`; `LICENSE.txt` preserves the upstream LGPL, BSD and unRAR restrictions and `LGPL-2.1.txt` retains the LGPL text. Corresponding upstream source is available at the linked release. The decoder remains a separate executable and is not relicensed under the FundsTrace community license. Binary redistribution must retain these notices and source/license access. The private RAR fixture creator is not a runtime component or distributed with FundsTrace.
 
+## Rust module (app/_native)
+
+The desktop backend carries one module compiled from `native/`, FundsTrace's own code. `native/Cargo.lock` fixes the version and checksum of every crate; `scripts/build_native.py` compiles it with the toolchain `native/rust-toolchain.toml` names. The binary contains, unmodified:
+
+| Component | Licence used | Copyright |
+| --- | --- | --- |
+| [PyO3](https://github.com/PyO3/pyo3) 0.30.1 (`pyo3`, `pyo3-ffi`, and code written by `pyo3-macros` at build time) | MIT | 2017-present and 2023-present PyO3 Project and Contributors |
+| [flate2](https://github.com/rust-lang/flate2-rs) 1.1.11 | MIT | 2014-2026 Alex Crichton |
+| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) 0.6.10 | Zlib | 2024 Trifecta Tech Foundation |
+| [once_cell](https://github.com/matklad/once_cell) 1.21.4 | MIT | the once_cell authors |
+| [libc](https://github.com/rust-lang/libc) 0.2.192 | MIT | The Rust Project Developers |
+| [Rust standard library](https://github.com/rust-lang/rust/tree/1.97.0/library) 1.97.0 | MIT, its Unicode tables Unicode-3.0 | The Rust Project Developers; 2014 Alex Crichton (backtrace); 2019 The Crossbeam Project Developers; 1991-2024 Unicode, Inc. |
+| Crates inside the standard library: hashbrown 0.17.1, cfg-if 1.0.4, rustc-demangle 0.1.27, libc 0.2.185; outside Windows also addr2line 0.25.1, gimli 0.32.3, object 0.37.3, miniz_oxide 0.8.9, adler2 2.0.1 and memchr 2.7.6 | MIT | 2016 Amanieu d'Antras; 2014 Alex Crichton; The Rust Project Developers; 2016-2018 The gimli Developers; 2015 The Rust Project Developers; 2015 The Gimli Developers; 2017 and 2020 Frommi, 2017-2024 oyvindln, 2010-2014 Rich Geldreich and Tenacious Software LLC; Jonas Schievink; 2015 Andrew Gallant |
+
+The MIT terms are those reproduced above under React and React DOM, with these copyright lines in place of its own. The Zlib terms of zlib-rs:
+
+```text
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+```
+
+The Unicode-3.0 terms of the standard library's Unicode tables:
+
+```text
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+```
+
 ## Analytix Windows installer flow
 
 `desktop/installer.nsh` adapts installation-root process scoping and installer lifecycle hooks from Analytix `build/standard-win-installer.nsh` at commit `c7d2a370855a8d371c61c32cc2422515b9404ef2` (https://github.com/Eysn0130/analytix). Copyright 2026 Guoqin He (GitHub: Eysn0130); Apache License 2.0, reproduced in `desktop/licenses/Apache-2.0.txt` and distributed as `resources/licenses/Analytix-Apache-2.0.txt`. FundsTrace modifications dated 2026-10-15 retain its per-user installation identity and default data retention, display the installed version, and request normal window closing rather than forcing process termination. FundsTrace does not use Analytix registry keys, update feeds or signing identity.

@@ -992,7 +992,7 @@ function newGraphView(labelMode) {
     revision: 0, labelTimer: null, fitZoom: 1, viewportFrame: null,
     clipIndex: null, clipped: new Set(), nodeItems: new Map(), edgeItems: new Map(),
     hitIndex: typeof FundsGraphViewport === 'undefined' ? null : FundsGraphViewport.createHitIndex(),
-    edgeLabelGeometry: new Map(), autoLabelRatios: new Map(),
+    edgeLabelGeometry: new Map(),
     labeledNodes: new Set(), labeledEdges: new Set(), mutedEdges: new Set(), edgeDensityMode: false,
     drawnNodes: 0, drawnEdges: 0, exportDepth: 0, amountWidths: null, recentNodeIds: new Set(), autoRoutes: {} };
 }
@@ -2114,7 +2114,6 @@ function scheduleGraphLabels() {
   view.labelTimer = setTimeout(() => {
     if (view !== state.graphView || graph !== state.graph || revision !== view.revision || !isCurrentCase(context)) return;
     applyGraphLabels();
-    if(!state.graphSelection?.status?.().dragging&&!state.graphView.edgeGesture)refreshAutoLabelAnchors();
   }, 0);
 }
 function neighborhoodBlocker(ignoreHistory = false) {
@@ -2659,7 +2658,7 @@ function initGraphSelection(graph = state.graph, c = $('#graphContainer')) {
             try {
               if(result.committed&&!result.cancelled) {
                 const eligibleKeys=new Set([...edges].map(edge => edgeKey(edge.getModel())));
-                if(eligibleKeys.size)improveGraphRoutes({fit:false,eligibleKeys,settled:true});
+                if(eligibleKeys.size)improveGraphRoutes({fit:false,eligibleKeys});
               }
             } catch(_) {
               state.graphView.routeQuality={accepted:false,reason:'route-error'};
@@ -2697,7 +2696,7 @@ function moveHeldOverview(graph,edges) {
     const m=item.getModel(),key=edgeKey(m);
     if (!move.groups.includes(item.getContainer()) || m.curvePolicy!=='compact-arc'
       || m.labelPlacement!=='inline' || view.mirrorDotEdges.has(key) || state.presentation.edgeLabels[key]
-      || Number.isFinite(state.edgeLabelPos[key]) || view.autoLabelRatios.has(key) || state.edgeBendPos[key]?.length || state.edgeTypes[key]) return false;
+      || Number.isFinite(state.edgeLabelPos[key]) || state.edgeBendPos[key]?.length || state.edgeTypes[key]) return false;
     const c=FundsGraphLabelGeometry.compactControlPoint(item.getSource().getModel(),item.getTarget().getModel());
     if (!c) return false;
     m.controlPoints=[c];
@@ -2754,8 +2753,6 @@ function edgeDragStarted(active, event) {
 // Saving a single relation must not redraw or snapshot unrelated labels.
 function finishGraphEdgeGesture(active, cancelled, removed = false) {
   state.graphView.edgeGesture=null;
-  // A bend or an amount has been put down, put back or removed.
-  refreshAutoLabelAnchors();
   if (active.moved) clearGraphHover();
   const committed = !cancelled && (removed || !!active.moved);
   if (committed) {
@@ -3010,8 +3007,7 @@ function graphRouteScene(eligibleKeys,{planner=true,quality:measureQuality=true}
     const shape=item?.getKeyShape?.(),path=shape?.attr?.('path');
     const sampled=Array.isArray(path)&&typeof FundsGraphRouteQuality!=='undefined'?FundsGraphRouteQuality.sample(path,{steps:24}):null;
     const size=graphTextSize(m.fundsLabel??edgeLabel(data),effectiveGraphLabelStyle('edge',id));
-    const placed=state.edgeLabelPos[id],ratio=Number.isFinite(placed)?placed:view.autoLabelRatios.get(id);
-    const manual=Object.prototype.hasOwnProperty.call(state.edgeTypes,id)||!!state.edgeBendPos[id]?.length;
+    const ratio=state.edgeLabelPos[id],manual=Object.prototype.hasOwnProperty.call(state.edgeTypes,id)||!!state.edgeBendPos[id]?.length;
     const labelPath=item&&Number.isFinite(ratio)?edgePts(item):null;
     const anchor=labelPath?ptAtRatio(labelPath,ratio):shape?.getPoint?.(.5);
     const edge={id,source:data.source,target:data.target,type:m.type||graphEdgeType(data),controlPoints:m.controlPoints||[],
@@ -3069,32 +3065,7 @@ function improveOpeningLabelRoutes() {
   try { improveGraphRoutes({ eligibleKeys }); }
   catch (_) { view.routeQuality = { accepted: false, reason: 'route-error' }; }
 }
-// The planner and its quality gate read each automatic label at the middle of
-// its path. Return the labels in question to the middle, plan, then let every
-// label settle on a clear stretch of whatever path it now has.
-function improveGraphRoutes(options={}) {
-  // Beyond the planner's budget nothing is planned and nothing is measured.
-  const view=state.graphView;
-  if(state.lastGraph.edges.length>1500||state.lastGraph.nodes.length>3000) {
-    // A neighbourhood or filtered part of a large case is small and still settles.
-    try{return planGraphRoutes(options);}
-    finally{if(!options.settled&&(view.visibleIds||graphViewIsFiltered()))refreshAutoLabelAnchors();}
-  }
-  const keys=options.eligibleKeys?[...options.eligibleKeys].filter(key=>view.autoLabelRatios.has(key)):[...view.autoLabelRatios.keys()];
-  if(keys.length>100&&typeof FundsGraphRouteQuality!=='undefined') {
-    // A picture too busy for the planner to judge keeps its routes. Find that
-    // out as drawn, before hundreds of amounts go to the middle and back.
-    const scene=graphRouteScene(options.eligibleKeys,{planner:!options.proposal}),before=graphActualRouteQuality(scene);
-    if(!before.valid||!before.coverage.complete) {
-      try{return planGraphRoutes({...options,measured:{scene,before}});}
-      finally{if(!options.settled)refreshAutoLabelAnchors();}
-    }
-  }
-  resetAutoLabelAnchors(keys);
-  try{return planGraphRoutes(options);}
-  finally{refreshAutoLabelAnchors();}
-}
-function planGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal,measured}={}) {
+function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={}) {
   if(typeof FundsGraphRouting==='undefined'||typeof FundsGraphRouteQuality==='undefined')return;
   const graph=state.graph,view=state.graphView;
   const work=preparedProposal?null:{planningMs:0};
@@ -3102,7 +3073,7 @@ function planGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal,measu
   if(state.lastGraph.edges.length>1500||state.lastGraph.nodes.length>3000) {
     view.routeQuality={accepted:false,reason:'obstacle-budget',evaluated:false,coverage:{complete:false},totalEdges:state.lastGraph.edges.length};return;
   }
-  const scene=measured?.scene||graphRouteScene(eligibleKeys,{planner:!preparedProposal}),before=measured?.before||graphActualRouteQuality(scene);
+  const scene=graphRouteScene(eligibleKeys,{planner:!preparedProposal}),before=graphActualRouteQuality(scene);
   if(!before.valid||!before.coverage.complete){
     (view.routeWork||(view.routeWork=Object.create(null)))[state.layout]={planningMs:0};
     view.routeQuality={before,after:before,accepted:false,reason:'quality-budget'};return;}
@@ -3247,7 +3218,7 @@ function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels
       if (manyArcs && route.curvePolicy==='compact-arc' && model.labelPlacement==='inline') {
         const key=edgeKey(model);
         if (view.mutedEdges.has(key) && !view.mirrorDotEdges?.has(key)
-          && !Number.isFinite(state.edgeLabelPos[key]) && !view.autoLabelRatios.has(key) && !state.presentation.edgeLabels[key]?.underline
+          && !Number.isFinite(state.edgeLabelPos[key]) && !state.presentation.edgeLabels[key]?.underline
           && (item.passive ? item.moveInline(view.edgeLabelGeometry.get(key))
             : FundsGraphLabelGeometry.moveInlineArc?.(item,model,view.edgeLabelGeometry.get(key)))) {
           const group=item.getContainer(), style=group.getChildren()[0].attr();
@@ -3275,9 +3246,6 @@ function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels
     rememberGraphAutomaticRoute(model,positions,simple);
     if(labels)syncGraphEdgeLabel(item, undefined, undefined, !!movingEdges);
   }
-  // Settled geometry decides where the automatic labels rest. A label follows
-  // its moving path at the place it had, and settles again on release.
-  if(labels&&!(movingEdges&&state.graphSelection?.status?.().dragging))refreshAutoLabelAnchors();
   refreshSelectedEdgeAppearance();
   return items;
 }
@@ -3342,62 +3310,6 @@ function rememberGraphAutomaticRoute(model,positions,simple) {
   state.graphView.autoRoutes[key]={source:{x:source.x,y:source.y},target:{x:target.x,y:target.y},
     controlPoints:model.controlPoints.map(p=>({x:p.x,y:p.y})),curvePolicy:'compact-arc'};
 }
-// The amount of one relation must not sit under an account, on an account's
-// name or on another relation's amount while its own path has a clear stretch.
-// Display geometry only: nothing is saved, and a label the user placed is kept.
-// A saved canvas records the middle of the path for an amount nobody placed.
-// Where it rests on screen is worked out again from the opened geometry.
-function graphEdgeStoredAnchor(key, item) {
-  const view = state.graphView;
-  if (view.autoLabelRatios.has(key)) {
-    const middle = item?.getKeyShape?.()?.getPoint?.(.5);
-    if (Number.isFinite(middle?.x) && Number.isFinite(middle?.y)) return { x: middle.x, y: middle.y };
-  }
-  return view.edgeLabelGeometry.get(key)?.anchor;
-}
-function resetAutoLabelAnchors(keys = [...state.graphView.autoLabelRatios.keys()]) {
-  const view = state.graphView;
-  for (const key of keys) {
-    if (!view.autoLabelRatios.delete(key)) continue;
-    const item = view.edgeItems.get(key);
-    if (item && !item.destroyed) syncGraphEdgeLabel(item);
-  }
-}
-function refreshAutoLabelAnchors() {
-  const graph = state.graph, view = state.graphView;
-  if (!graph || !view.index || typeof FundsGraphLabelGeometry?.chooseEdgeAnchors !== 'function') return 0;
-  const previous = view.autoLabelRatios;
-  let next = new Map();
-  if (view.edgeItems.size && view.edgeItems.size <= 1000 && view.nodeItems.size < 8000) {
-    const nodes = [], edges = [];
-    const moved = (box, x, y) => box && { minX: box.minX + x, minY: box.minY + y, maxX: box.maxX + x, maxY: box.maxY + y };
-    for (const item of view.nodeItems.values()) {
-      if (item.destroyed) continue;
-      const model = item.getModel(), text = model.label !== undefined
-        && labelShapes(item).find(shape => shape.get('name') === 'text-shape' && shape.get('visible') !== false);
-      nodes.push({ body: moved(item.getKeyShape?.()?.getBBox?.(), model.x, model.y), label: moved(text?.getBBox?.(), model.x, model.y) });
-    }
-    for (const [key, item] of view.edgeItems) {
-      const geometry = view.edgeLabelGeometry.get(key), bounds = geometry?.bounds, anchor = geometry?.anchor;
-      if (item.destroyed || !bounds || !anchor) continue;
-      const path = edgePts(item);
-      if (!path) continue;
-      edges.push({ id: key, points: path.pts, width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY,
-        offsetX: (bounds.minX + bounds.maxX) / 2 - anchor.x, offsetY: (bounds.minY + bounds.maxY) / 2 - anchor.y,
-        fixedRatio: state.edgeLabelPos[key] });
-    }
-    next = FundsGraphLabelGeometry.chooseEdgeAnchors({ nodes, edges });
-  }
-  view.autoLabelRatios = next;
-  let changed = 0;
-  for (const key of new Set([...previous.keys(), ...next.keys()])) {
-    const item = view.edgeItems.get(key);
-    if (previous.get(key) === next.get(key) || !item || item.destroyed) continue;
-    syncGraphEdgeLabel(item);
-    changed++;
-  }
-  return changed;
-}
 function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
   if (typeof FundsGraphLabelGeometry === 'undefined' || !item) return;
   if (!item.getKeyShape) { FundsGraphLabelGeometry.plain(item); return; }
@@ -3405,10 +3317,8 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
   const saved = state.edgeSnapshotLabels[key];
   let ratio = state.edgeLabelPos[key];
   const legacy = ratio == null && saved?.manual !== false && Number.isFinite(saved?.lx) && Number.isFinite(saved?.ly);
-  // Where the middle of the path is taken, an automatic label rests on a clear stretch of the same path.
-  const auto = !anchorOverride && !legacy && !Number.isFinite(ratio) ? view.autoLabelRatios.get(key) : undefined;
   if (item.passive) {
-    if (!outline && !anchorOverride && !legacy && !Number.isFinite(ratio) && auto === undefined && !view.exportDepth
+    if (!outline && !anchorOverride && !legacy && !Number.isFinite(ratio) && !view.exportDepth
       && !view.mirrorDotEdges?.has(key) && view.mutedEdges.has(key)) {
       const text=item.getContainer().getChildren()[1],bounds=text.getBBox();
       view.edgeLabelGeometry.set(key,new window.FundsGraphScene.InlineLabel(text));
@@ -3417,12 +3327,12 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
     }
     window.FundsGraphScene.promote(item);
   }
-  const path = !anchorOverride && (Number.isFinite(ratio) || legacy || auto !== undefined) ? edgePts(item) : null;
+  const path = !anchorOverride && (Number.isFinite(ratio) || legacy) ? edgePts(item) : null;
   if (path && legacy) {
     ratio = nearestRatio(path, saved.lx, saved.ly);
     state.edgeLabelPos[key] = ratio;
   }
-  const shape = item.getKeyShape(), anchor = anchorOverride || (path ? ptAtRatio(path, auto ?? ratio) : shape?.getPoint?.(.5));
+  const shape = item.getKeyShape(), anchor = anchorOverride || (path ? ptAtRatio(path, ratio) : shape?.getPoint?.(.5));
   const style = graphInteractionEdgeStyle(model, view.mutedEdges.has(key));
   const children = item.getContainer?.()?.get?.('children') || [];
   const a = !Number.isFinite(ratio) && view.routeSimple && shape?.getPoint?.(.48), b = a && shape.getPoint(.52);
@@ -3676,7 +3586,6 @@ function initEdgeLabelDrag(graph) {
       if(active.snapshot===undefined)delete state.edgeSnapshotLabels[active.key];else state.edgeSnapshotLabels[active.key]=active.snapshot;
       syncGraphEdgeLabel(active.edge);
     }
-    // The other automatic labels keep clear of wherever this one was put, or returned to.
     finishGraphEdgeGesture(active, cancelled);
   };
   const dispose=bindGraphEdgeGesture(move,finish);
@@ -4978,7 +4887,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     directionQuestionDotHits(g.edges));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -5319,7 +5228,6 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   syncNodeIdentityRings();
   if (!state.graphSelection) initGraphSelection(graph);
   state.graphSelection?.rebind(selectedIds);
-  if (restoringCanvas && hasSavedPositions) resetAutoLabelAnchors();
   applyGraphLabels(false, {changed});
   if (overview) {
     savePositions();
@@ -5327,7 +5235,6 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   }
   rebuildGraphViewport({ labelsReady: true, retained, changed });
   if (restoringCanvas && hasSavedPositions) improveOpeningLabelRoutes();
-  refreshAutoLabelAnchors();
   if (selectedEdgeKey && !selectedIds.size) {
     const item = view.edgeItems.get(selectedEdgeKey);
     if (item && !item.destroyed) selectItem(item);
@@ -6023,9 +5930,9 @@ function cacheEdgeLabel(item) {
     const text = children.find(shape => shape.get('name') === 'text-shape');
     const background = children.find(shape => shape.get('name') === 'text-bg-shape');
     const key=edgeKey(item.getModel()),previous=state.edgeSnapshotLabels[key];
-    const anchor = graphEdgeStoredAnchor(key, item);
-    if (text && (anchor || previous?.manual === false || previous?.lx == null)) state.edgeSnapshotLabels[key] = {
-      lx:anchor?.x ?? text.attr('x'), ly:anchor?.y ?? text.attr('y'),
+    const geometry = state.graphView.edgeLabelGeometry.get(key);
+    if (text && (geometry?.anchor || previous?.manual === false || previous?.lx == null)) state.edgeSnapshotLabels[key] = {
+      lx:geometry?.anchor?.x ?? text.attr('x'), ly:geometry?.anchor?.y ?? text.attr('y'),
       bw:background?.attr('width'), bh:background?.attr('height'),
       manual:state.edgeLabelPos[key]!=null || !!(previous?.manual!==false&&previous?.lx!=null),
     };
@@ -6403,6 +6310,8 @@ function browseNodeFlows(workspace, counter = '') {
   const counterDisplay = counterAccount ? String(party?.display_account || counterNode?.display_account
     || party?.account_number || counterNode?.account_number || counterAccount).trim() : '';
   closeDrawer(false, { keepSelection: true });
+  // A counterparty known by name only has no number: its key selects its records, its name stands in the field.
+  if (node.name_leaf) return showAccountFlows(account, String(node.name || '').trim());
   return showAccountFlows(account, display, counterAccount, counterDisplay);
 }
 function openNodeMenu(workspace, element, trigger) {
@@ -6875,6 +6784,18 @@ async function removeEdgeFlow() {
   }
 }
 
+// A relation to review, as the view draws it: its records both ways, and those among them whose payment
+// the drawing counts on another relation.
+function drawnRelation(view, source, target) {
+  const drawn = view.index?.edgeByKey, there = drawn?.get(edgeKey({ source, target }));
+  if (!there) return null;
+  const reversed = source !== target ? drawn.get(edgeKey({ source: target, target: source })) : null;
+  const back = reversed?.kind !== 'source_ledger' ? reversed : null;
+  return { view, revision: view.revision, source, target, forward_ids: (there.ids || []).map(String), reverse_ids: (back?.ids || []).map(String),
+    elsewhere_ids: [there, back].flatMap(edge => edge?.elsewhere_ids || []).map(String),
+    analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest };
+}
+
 function bindEdgeWorkspaceUI() {
   $('#edgeRemove').onclick = () => { void removeEdgeFlow(); };
   $('#drawerBody').addEventListener('click', event => {
@@ -6885,17 +6806,14 @@ function bindEdgeWorkspaceUI() {
     if (button.id === 'edgeRemove') { void removeEdgeFlow(); return; }
     if (workspace.phase !== 'ready') return;
     if (button.id === 'edgeReview') {
-      const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
-      const reverseIds = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed?.ids || [] : [];
-      if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
+      const edge = drawnRelation(workspace.view, workspace.source, workspace.target);
+      if (!edge) return;
+      if (edge.forward_ids.length > 1024 || edge.reverse_ids.length > 1024) {
         toast('该关系超过单次核对上限，请先缩小画布筛选范围。', 'warn');
         return;
       }
       closeEdgeMenu(false);
-      void openContext(null, { view: workspace.view, revision: workspace.revision,
-        source: workspace.source, target: workspace.target, forward_ids: workspace.ids.map(String),
-        reverse_ids: reverseIds.map(String), analysis_revision: state.lastGraph.analysis_revision,
-        membership_digest: state.lastGraph.membership_digest });
+      void openContext(null, edge);
       return;
     }
     if (button.classList.contains('edge-more')) openEdgeMenu(button);
@@ -7428,6 +7346,19 @@ async function loadSameSidePairPage(selection, key, offset) {
   }
 }
 
+// A decision can move a payment to another relation: the review reads its relation again as it is now
+// drawn, inside the window and filter it was opened in.
+async function redrawnContextEdge(selection, operation) {
+  try { await window.FundsInvestigation?.waitForOpeningProjection?.(); } catch (_) { /* the view is not drawn: no relation */ }
+  if (!operation.current()) return false;
+  const edge = window.FundsInvestigation?.projectionReady?.() === false ? null
+    : drawnRelation(state.graphView, selection.edge.source, selection.edge.target);
+  if (edge) { Object.assign(selection.edge, edge); return true; }
+  closeContext();
+  toast('认定已保存，请在画布上重新打开这条连线。', 'warn');
+  return false;
+}
+
 /* One answer about two flows of a same-side group (or, with scope "group",
  * every open pair of it); the counts change, so the graph and this modal
  * reload as after a same-pair answer, on the page the user was reading. */
@@ -7445,8 +7376,7 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
     if (operation.reloaded()) {
@@ -7577,8 +7507,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     selection.keepPicks = picks;
     await loadContext();
     if (operation.reloaded()) {
@@ -7744,9 +7673,9 @@ async function loadContext() {
   try {
     if (request.edge) {
       if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
-      const { source, target, forward_ids, reverse_ids, analysis_revision, membership_digest } = request.edge;
+      const { source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest } = request.edge;
       value = await api('/api/context/edge', { method: 'POST', ...jsonOpts({
-        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, analysis_revision, membership_digest,
+        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest,
       }) });
     } else {
       value = await api(`/api/context/${encodeURIComponent(request.flowId)}?review=true&x=${request.x}&${contextQuery(context)}`);
@@ -7819,9 +7748,7 @@ function contextFundsMarkup(directions, options = {}, aggregate = true) {
   const line = (direction, description) => {
     const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
     const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
-    const amountLabel = booked?.amount_totals.map(total => total.amount != null && total.currency
-      ? moneyLabel(total.amount, total.currency) : '—').join(' / ')
-      || booked?.total || '—';
+    const amountLabel = booked ? totalLabel(booked.amount_totals, booked.total).replaceAll('\n', ' / ') : '—';
     const time = options.time ? `<small>${esc(contextLineTime(meta?.times, options.format))}</small>` : '';
     const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';
     const summary = options.summary ? `<small>摘要 ${esc(meta?.summaries?.join(' / ') || '—')}</small>` : '';
@@ -7883,11 +7810,12 @@ function renderContextLines(selection) {
   if (!links) return;
   const funds = selection.lineFunds;
   links.innerHTML = contextFundsMarkup(funds, selection.lineOptions, selection.data.review.kind === 'edge');
-  const totals = $('#ctxLineTotals'), amount = funds?.totals;
+  const totals = $('#ctxLineTotals');
   if (totals) {
-    const direction = {forward:'左 → 右', reverse:'右 → 左', balanced:'持平'}[amount?.direction];
-    totals.innerHTML = `<div><dt>总额</dt><dd>${amount ? moneyHtml(amount.total, amount.currency) : '待核'}</dd></div>
-      <div><dt>净值</dt><dd>${amount ? esc(direction) + ' ' + moneyHtml(amount.net, amount.currency) : '待核'}</dd></div>`;
+    const direction = {forward:'左 → 右 ', reverse:'右 → 左 ', balanced:'持平 '};
+    const each = write => funds?.totals?.length ? funds.totals.map(write).join('<br>') : '—';
+    totals.innerHTML = `<div><dt>总额</dt><dd>${each(item => moneyHtml(item.total, item.currency))}</dd></div>
+      <div><dt>净值</dt><dd>${each(item => (direction[item.direction] || '') + moneyHtml(item.net, item.currency))}</dd></div>`;
   }
 }
 
@@ -9075,7 +9003,7 @@ function renderCtxRows(rows, picked) {
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
-      <td>${text(direction)}${directionBasis}</td><td class="amt">${row.amount == null ? '—' : moneyHtml(row.amount, row.currency)}</td>
+      <td>${text(direction)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
@@ -9936,7 +9864,7 @@ async function refreshAccountIdentity(context, authoritativeRows = null) {
     nodeWorkspace.draft.idBase = nodeWorkspace.draft.idValue = saved;
     if ($('#ndIdInput')) $('#ndIdInput').value = saved;
   }
-  rebuildGraphViewport(); applyGraphLabels(); refreshAutoLabelAnchors(); state.graphSelection?.refresh();
+  rebuildGraphViewport(); applyGraphLabels(); state.graphSelection?.refresh();
   syncNodeWorkspaceControls();
   // Identity is part of the applied entity/counterparty query. Retire its page
   // window before later scroll reads can mix old and newly matched rows.
@@ -9998,7 +9926,7 @@ async function refreshMainAccountRoles(context, rows) {
     view.fullIndex = FundsGraphView.createIndex(state.lastGraph);
     view.index = FundsGraphView.createIndex({ nodes: (graph?.getNodes?.() || []).map(item => item.getModel().data),
       edges: (graph?.getEdges?.() || []).map(item => item.getModel().data).filter(Boolean) });
-    rebuildGraphViewport(); applyGraphLabels(); refreshAutoLabelAnchors(); state.graphSelection?.refresh();
+    rebuildGraphViewport(); applyGraphLabels(); state.graphSelection?.refresh();
   } finally { graph?.setAutoPaint?.(autoPaint); if (autoPaint) graph?.paint?.(); }
   if (nodeDetail) {
     nodeDetail.revision = view.revision; nodeDetail.readSequence += 1;
@@ -10573,7 +10501,8 @@ function bindUI() {
       const key=edgeKey(m),savedLabel = state.edgeSnapshotLabels[key] || {};
       const ratio=state.edgeLabelPos[key], hasRatio=Number.isFinite(ratio)&&ratio>=0&&ratio<=1;
       const manual=hasRatio || savedLabel.manual!==false&&savedLabel.lx!=null;
-      const point=graphEdgeStoredAnchor(key,item) || (text && !manual ? {x:text.attr('x'),y:text.attr('y')} : null);
+      const geometry=view.edgeLabelGeometry.get(key);
+      const point=geometry?.anchor || (text && !manual ? {x:text.attr('x'),y:text.attr('y')} : null);
       const offset=text?._fundsLabelOffset;
       const label=scope==='all'?edgeLabel(source):m.fundsLabel ?? m.label ?? edgeLabel(m.data || source);
       return {

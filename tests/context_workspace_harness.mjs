@@ -269,6 +269,11 @@ test('context rows display proved directions and maintain original order, exact 
   assert.equal(h.box(12), null); assert.match(rows[1].textContent, /已上图/); assert.equal(h.element('ctxTrackedCount').textContent, '已上图 1 条记录');
 });
 
+test('a record whose amount cannot be read says so beside its currency', async () => {
+  const h = harness(), data = result(); Object.assign(data.rows[2], { amount: null, currency: 'USD' }); await opened(h, data);
+  assert.equal(cells(h.rows()[2])[6].textContent, 'USD 金额待定');
+});
+
 test('score click only highlights rows and shows evidence; checking manually controls the CTA', async () => {
   const h = harness(); await opened(h);
   assert.equal(h.element('ctxTrack').disabled, true); assert.equal(h.element('ctxSelected').textContent, '已选 0 条');
@@ -534,6 +539,27 @@ test('relationship summary shows only count and money and keeps actual date prec
   assert.doesNotMatch(line, /待核|记录|未核|–/);
   assert.doesNotMatch(cells(h.rows()[0])[4].textContent, /00:00:00/);
   assert.match(cells(h.rows()[1])[4].textContent, /00:00:00/);
+});
+
+test('a reviewed relation states each currency of its lines, their sum and their difference', async () => {
+  const h = harness(), data = result(), line = (cnt, ...totals) => ({ cnt, total: null, amount_totals: totals.map(([currency, amount]) => ({ currency, amount })) });
+  data.anchor = { ...data.anchor, id: null }; data.review.kind = 'edge';
+  // The evidence behind them may still be undecided: what the canvas counts is stated all the same.
+  const bounded = { status: 'bounded', count: { lower: 1, upper: 3 }, totals: [{ currency: 'CNY', amount: null, lower: '0.00', upper: '100.00' }] };
+  data.review.directional_funds = { forward: bounded, reverse: bounded,
+    booked: { forward: line(3, ['CNY', '100.00'], ['USD', '5.00'], ['', '7.00']), reverse: line(2, ['CNY', '30.00'], ['HKD', null]) },
+    totals: [{ currency: '', total: '7.00', net: '7.00', direction: 'forward' }, { currency: 'CNY', total: '130.00', net: '70.00', direction: 'forward' },
+      { currency: 'HKD', total: null, net: null, direction: null }, { currency: 'USD', total: '5.00', net: '5.00', direction: 'forward' }] };
+  h.network(async () => data);
+  await h.run("openContext(null, {view: state.graphView, revision: 0, source: 'SYN-A', target: 'SYN-B', forward_ids: ['12'], reverse_ids: ['13'], elsewhere_ids: ['13'], analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest})");
+  assert.deepEqual(JSON.parse(h.requests[0].options.body).elsewhere_ids, ['13']);
+  const captions = h.element('ctxAnchor').querySelectorAll('.context-line-caption').map(item => item.textContent.replace(/\s+/g, ' '));
+  assert.match(captions[0], /3 笔 ¥100\.00 \/ USD 5\.00 \/ 未标注币种 7\.00/);
+  assert.match(captions[1], /2 笔 ¥30\.00 \/ HKD 金额待定/);
+  const totals = h.element('ctxLineTotals').textContent.replace(/\s+/g, ' ');
+  assert.match(totals, /总额未标注币种 7\.00¥130\.00HKD 金额待定USD 5\.00/);
+  assert.match(totals, /净值左 → 右 未标注币种 7\.00左 → 右 ¥70\.00HKD 金额待定左 → 右 USD 5\.00/);
+  assert.doesNotMatch(totals + captions.join(), /待核|–/);
 });
 
 test('source and target cards show only the scoped Qwen explanation, with one request per card', async () => {
