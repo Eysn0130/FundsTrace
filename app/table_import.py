@@ -12720,6 +12720,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             fallback, held_marks, rescue = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
                 if overrides else None for name in ("fallback", "held_marks", "rescue"))
+            for name in ("direction", "marks") if overrides and adapted else ():
+                # Nor does such a member state a reason its adapter did not follow.
+                overrides[name] = {key: value for key, value in overrides[name].items() if key[0] not in adapted}
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).
