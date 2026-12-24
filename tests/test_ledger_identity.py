@@ -23,11 +23,16 @@ def _busy(count=60):
     """A ledger in daily use: ``(time, counterparty, side, amount, balance, serial)``."""
     rows, balance = [], Decimal(20000)
     for number in range(count):
-        movement = Decimal((-1) ** number * (37 + 13 * (number % 11)) + (5 if number % 4 == 0 else 0))
+        movement = Decimal((-1) ** number * (37 + 13 * (number % 53)) + (5 if number % 4 == 0 else 0))
         balance += movement
         rows.append((START + number * timedelta(hours=5, seconds=7), COUNTERS[number % len(COUNTERS)],
                      "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{number:03d}"))
     return rows
+
+
+def _total(rows, times=1):
+    """The money of ``times`` copies of ``rows``, as the totals state it."""
+    return f"{times * sum(row[3] for row in rows):.2f}"
 
 
 def _book(name, column, own, rows, *, holder="李四", serial=True):
@@ -131,7 +136,7 @@ def _savings():
     rows, balance, day = [], Decimal(50000), datetime(2026, 1, 5)
     for number in range(160):
         day += timedelta(days=1)
-        movement = Decimal((-1) ** number * (211 + 17 * (number % 13)))
+        movement = Decimal((-1) ** number * (211 + 17 * (number % 61)))
         balance += movement
         stamp = day if number % 2 else day + timedelta(hours=9 + number % 8, minutes=number % 50, seconds=3 + number % 50)
         rows.append((stamp, COUNTERS[number % len(COUNTERS)], "贷" if movement > 0 else "借", abs(movement), balance,
@@ -180,11 +185,12 @@ def test_postings_the_two_exports_do_not_write_alike_count_once(client, make_cas
         sources.append(register(client, cid, (name, data.replace("交易流水号".encode(), heading.encode()))))
     joined, held, legs = _read(cid)
     [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
-    assert row["shared"] == 234
+    # A number one export leaves out differs from nothing: those four are alike as the case first compares them.
+    assert row["shared"] == (238 if heading == "交易流水号" else 234), row["detail"]
     if heading == "交易流水号":
         assert joined == {} and held == {(CARD, ACCOUNT): "number_differs"}
         assert legs == {"records": 0, "legs": 0, "held": 0}
-        canvas = _check(client, cid, 480, 480, "49326.00")
+        canvas = _check(client, cid, 480, 480, _total(rows, 2))
         assert {ACCOUNT, CARD} <= canvas["marks"].keys()
         review = client.get("/api/graph/possible-repeats", params={
             "case_id": cid, "account": ACCOUNT, "other": CARD, "limit": 240}).raise_for_status().json()
@@ -194,7 +200,7 @@ def test_postings_the_two_exports_do_not_write_alike_count_once(client, make_cas
     else:
         assert len(joined) == 1 and held == {} and "twins=2 two_ways=4" in row["detail"]
         assert legs == {"records": 480, "legs": 240, "held": 0}
-        _check(client, cid, 240, 480, "24663.00")
+        _check(client, cid, 240, 480, _total(rows))
 
 
 def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_once(client, make_case):
@@ -211,8 +217,8 @@ def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_
 def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_through_it_once(client, make_case):
     """Each number's rows state one posting twice, the counterparty by two of its numbers. The
     balance before it and the row after it show one posting. At the end of the ledger nothing follows to
-    show it: held."""
-    for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 140, "held": 4})):
+    show it: the two rows count as written, and the other number's two are the same two, not two more."""
+    for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 141, "held": 0})):
         cid = make_case(f"identity printed twice {position}")
         rows = _busy(140)
         stamp, _, *rest = rows[position]
@@ -222,14 +228,12 @@ def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_throu
         register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
         joined, held, found = _read(cid)
         assert len(joined) == 1 and held == {} and found == legs
-        assert {row["held"] for row in db.q_raw("select held from ledger_leg_folds where case_id=? and held is not null",
-                                                [cid])} == ({"leg_repeats_in_source"} if legs["held"] else set())
 
 
 def test_two_postings_of_one_instant_that_print_the_balance_after_both_stay_two(client, make_case):
     """One table states two payments of one amount at one instant, each row printing the balance after
-    both. The balance before them is not the one a single posting starts from: held, though the next
-    row starts from the balance they print."""
+    both. The balance before them is not the one a single posting starts from, though the next row starts
+    from the balance they print: two postings, which the rows under the other number state again."""
     cid = make_case("identity instant total")
     rows = _busy(140)
     stamp, _, side, amount, balance, number = rows[70]
@@ -240,9 +244,7 @@ def test_two_postings_of_one_instant_that_print_the_balance_after_both_stay_two(
     _, card = _book("card.csv", "本方账号", CARD, rows)
     register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
     joined, held, found = _read(cid)
-    assert len(joined) == 1 and held == {} and found == {"records": 282, "legs": 140, "held": 4}
-    assert {row["held"] for row in db.q_raw(
-        "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == {"leg_repeats_in_source"}
+    assert len(joined) == 1 and held == {} and found == {"records": 282, "legs": 141, "held": 0}
 
 
 @pytest.mark.parametrize("column,second,held", [("本方卡号", CARD, 0), ("本方账号", "6230-0000-0000-0101", 2)])
@@ -499,29 +501,39 @@ def test_a_stop_ends_the_statement_the_worker_runs(client, make_case, monkeypatc
     assert account_identity.unread(cid) == "pending"
 
 
-def test_closing_ends_a_long_statement_of_another_writer(database):
-    """The process is ending: a background write inside a long statement (an upgrade re-read, say)
-    is ended and rolls back, as a kill would, rather than keep the close waiting for the lock."""
-    import time
-    started, ended = threading.Event(), []
+def test_closing_waits_for_another_writer_and_never_ends_its_statement(database):
+    """An import whose statement is ended reports a failure, and only one that left no report is redone at
+    the next start (test_import_auto_resume): closing waits for the write, whatever the wait for the worker."""
+    started, wrote = threading.Event(), []
 
     def write():
-        try:
-            with db.transaction():
-                started.set()
-                db.q_raw(SLOW)
-        except Exception as error:  # noqa: BLE001 - the interrupted statement
-            ended.append(type(error).__name__)
+        with db.transaction():
+            started.set()
+            db.q_raw("select sum(i%7) n from range(1500000000) t(i)")
+            wrote.append(db._closed)
     writer = threading.Thread(target=write)
     writer.start()
     assert started.wait(10)
-    time.sleep(0.2)
-    begun = time.monotonic()
     db.close(0.05)
-    assert time.monotonic() - begun < 3
-    writer.join(10)
-    assert not writer.is_alive() and ended and db._con is None
+    writer.join(30)
+    assert wrote == [False] and db._con is None
     db._closed = False
+
+
+def test_a_stop_ends_no_statement_of_a_writer_that_took_the_lock(database):
+    """The lock may pass from the worker to an import between a look at its holder and the interrupt."""
+    ended = []
+    connection = type("Connection", (), {"interrupt": lambda self: ended.append(True)})()
+    with db._lock:
+        held, db._con = db._con, connection
+        try:
+            db.interrupt(threading.get_ident() + 1)
+            assert ended == []
+            db.interrupt(threading.get_ident())
+            assert ended == [True]
+        finally:
+            db._con = held
+
 
 def test_the_worker_is_not_awaited_within_a_transaction():
     with db.transaction(), pytest.raises(RuntimeError):
@@ -541,20 +553,18 @@ def test_a_case_written_before_the_policy_is_read_after_start(client, make_case)
     assert _read(cid) == before and len(before[0]) == 1
 
 
-def test_the_same_rows_with_issued_debit_serials_are_one_ledger_without_the_bar(client, make_case):
-    """Advisor ruling of 2026-12-16: twelve rows alike, balances included, and the debits carry the
-    serials the bank issued, once each and alike in both exports."""
+def test_equal_debit_serials_lower_no_bar(client, make_case):
+    """Review of 2026-12-24: twelve rows alike under equal serials were joined, and with them two accounts one
+    batch pays and sweeps. A batch number stands on each account it moves, so twelve rows stay open."""
     cid = make_case("identity issued")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy(12)))
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12)))
     joined, held, legs = _read(cid)
-    assert len(joined) == 1 and held == {} and legs == {"records": 24, "legs": 12, "held": 0}
-    [row] = db.q_raw("select detail from ledger_identity_pairs where case_id=?", [cid])
-    assert row["detail"].endswith(" bar=issued")
+    assert joined == {} and set(held.values()) == {"copy_short_rows"} and legs["records"] == 0
 
 
 @pytest.mark.parametrize("how", ["debits_differ", "no_serials", "row_numbers", "row_numbers_with_gaps"])
-def test_two_ledgers_paid_alike_are_not_joined_without_issued_debit_serials(client, make_case, how):
+def test_two_ledgers_paid_alike_are_not_joined(client, make_case, how):
     """Counterexamples of the ruling: one payer credits two accounts alike, row for row. Their
     debits carry serials of their own; or the tables have no serial column; or the serial column
     counts the rows."""

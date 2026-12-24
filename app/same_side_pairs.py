@@ -975,13 +975,14 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
-def ledger_conflicts(case_id, legs):
+def ledger_conflicts(case_id, legs, renumbered=frozenset()):
     """Which proposed ledger legs must not replace endpoints or decide the count.
 
     Same-side groups already have an owner for their decisions, including unanswered
     pairs. Never shortcut that reader by joining two of its members through a third
     record. Independently check registered numbers even for different endpoints,
-    which are not candidates for a same-side group.
+    which are not candidates for a same-side group: not of the legs ``renumbered``, whose two
+    exports were proved one book under two numberings.
     """
     if not legs:
         return set()
@@ -1000,7 +1001,8 @@ def ledger_conflicts(case_id, legs):
     ids = sorted(legs)
     for start in range(0, len(ids), 4096):
         for flow, records in _rows(case_id, ids[start:start + 4096]).items():
-            leg = legs[flow]
+            if (leg := legs[flow]) in renumbered:
+                continue
             for record in records:
                 for key, reading in (record["issued"] or {}).items():
                     if numbers.setdefault((leg, key), reading) != reading:

@@ -5,7 +5,7 @@ import pytest
 
 from app import account_identity, db, same_side_pairs
 from test_cross_source_support import cold_reopen, register, withdraw
-from test_ledger_identity import ACCOUNT, CARD, COUNTERS, START, THIRD, _book, _busy
+from test_ledger_identity import ACCOUNT, CARD, COUNTERS, START, THIRD, _book, _busy, _total
 from test_ledger_identity_readers import _canvas
 
 
@@ -138,12 +138,14 @@ def test_a_return_inside_the_written_time_can_separate_two_debits(client, databa
     assert _check(client, cid, 5, 5, "1420.00") == before
 
 
-@pytest.mark.parametrize("column,numbers,joined", [
-    ("凭证号", None, False), ("交易流水号", [f"{i:08d}" for i in range(1, 7)], False),
-    ("交易流水号", ["78169265", "57293819", "83467510", "57293819", "45093915", "78103451"], False),
-    ("交易流水号", ["78169265", "57293819", "83467510", "91782530", "45093915", "78103451"], True),
+@pytest.mark.parametrize("column,numbers", [
+    ("凭证号", None), ("交易流水号", [f"{i:08d}" for i in range(1, 7)]),
+    ("交易流水号", ["78169265", "57293819", "83467510", "57293819", "45093915", "78103451"]),
+    ("交易流水号", ["78169265", "57293819", "83467510", "91782530", "45093915", "78103451"]),
 ])
-def test_three_debits_need_original_unique_transaction_serials(client, make_case, column, numbers, joined):
+def test_equal_transaction_serials_join_no_short_books(client, make_case, column, numbers):
+    """Three debits under equal serials joined two accounts that one batch pays and sweeps (review of
+    2026-12-24). Whatever the numbers, six rows alike are shown as a possible repeat and counted as written."""
     cid = make_case()
     rows = _busy(6)
     if numbers:
@@ -151,9 +153,10 @@ def test_three_debits_need_original_unique_transaction_serials(client, make_case
     for key in (ACCOUNT, THIRD):
         name, data = _book(key + ".csv", "本方账号", key, rows)
         last = register(client, cid, (name, data.replace("交易流水号".encode(), column.encode())))
-    _check(client, cid, 6 if joined else 12, 12, "427.00" if joined else "854.00")
-    [pair] = db.q_raw("select verdict,detail from standing_ledger_identity_pairs where case_id=?", [cid])
-    assert (pair["verdict"] == "same") == pair["detail"].endswith(" bar=issued") == joined
+    canvas = _check(client, cid, 12, 12, "854.00")
+    assert {ACCOUNT, THIRD} <= canvas["marks"].keys()
+    [pair] = db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid])
+    assert pair["verdict"] == "copy_short_rows"
     assert withdraw(client, cid, last) == 200
     _check(client, cid, 6, 6, "427.00")
 
@@ -163,52 +166,54 @@ def test_a_separately_mapped_voucher_can_contradict_the_shared_transaction_seria
     from test_folder_evidence import accepted, account, table, transaction
 
     cid = make_case()
-    bank = "Synthetic bank"
+    bank, book = "Synthetic bank", _busy(60)
     for side in ("A", "B"):
         own, request = "SYN-BOOK-" + side, "SYN-REQUEST-" + side
         rows = [transaction(交易账号=own, 交易卡号="", 交易时间=str(stamp), 交易金额=f"{amount:.2f}",
                             交易余额=f"{balance:.2f}", 收付标志="进" if direction == "贷" else "出",
                             交易对手账卡号=counter, 交易流水号=serial,
                             凭证号=f"SYN-V-{side if conflict and i == 1 else 'shared'}-{i}")
-                for i, (stamp, counter, direction, amount, balance, serial) in enumerate(_busy(6))]
+                for i, (stamp, counter, direction, amount, balance, serial) in enumerate(book)]
         accepted(client, cid, [
             (f"root/{request}/{bank}交易明细信息.csv", table("transaction", rows)),
             ("manifest.csv", table("task", [{"请求单号": request, "银行名称": bank}])),
             (f"root/{request}/{bank}账户信息.csv", table("account", [account(number=own, card="", bank=bank)])),
         ], zipped=True)
-    _check(client, cid, 12 if conflict else 6, 12, "854.00" if conflict else "427.00")
+    _check(client, cid, 120 if conflict else 60, 120, _total(book, 2 if conflict else 1))
 
 
-def test_withdrawing_the_serial_column_leaves_only_the_voucher_support(client, make_case, monkeypatch):
+def test_withdrawing_the_long_export_leaves_too_few_rows_to_join(client, make_case, monkeypatch):
     cid = make_case()
-    left = _book("left.csv", "本方账号", ACCOUNT, _busy(6))
-    numbered = register(client, cid, left)
-    register(client, cid, _book("right.csv", "本方账号", THIRD, _busy(6)))
-    register(client, cid, ("voucher.csv", left[1].replace("交易流水号".encode(), "凭证号".encode())))
-    _check(client, cid, 6, 12, "427.00")
+    book = _busy(60)
+    long = register(client, cid, _book("left.csv", "本方账号", ACCOUNT, book))
+    register(client, cid, _book("right.csv", "本方账号", THIRD, book))
+    register(client, cid, _book("short.csv", "本方账号", ACCOUNT, book[:12]))
+    _check(client, cid, 60, 120, _total(book))
+    apart = f"{sum(row[3] for row in book + book[:12]):.2f}"
     # Keep the background reader waiting: the old conclusion must already be hidden.
     with monkeypatch.context() as patch:
         patch.setattr(account_identity, "_read", lambda case_id: None)
-        assert withdraw(client, cid, numbered) == 200 and account_identity.wait_idle(30)
+        assert withdraw(client, cid, long) == 200 and account_identity.wait_idle(30)
         assert account_identity.unread(cid) == "pending"
         stats = client.get(f"/api/v1/cases/{cid}/stats").json()
-        assert (stats["flows"], stats["amount_totals"]) == (12, [{"currency": "CNY", "amount": "854.00"}])
+        assert (stats["flows"], stats["amount_totals"]) == (72, [{"currency": "CNY", "amount": apart}])
     account_identity.ensure_all()
-    _check(client, cid, 12, 12, "854.00")
+    _check(client, cid, 72, 72, apart)
 
 
 @pytest.mark.parametrize("conflict,reverse", [(True, False), (True, True), (False, True)])
 def test_a_masked_middle_export_cannot_join_incompatible_holders(client, make_case, conflict, reverse):
     cid = make_case()
-    rows = [(START + timedelta(days=0 if i < 6 else 1 if i == 6 else 2, minutes=i), *row[1:])
-            for i, row in enumerate(_busy(13))]
-    books = [(ACCOUNT, rows[:7], "合成甲"), (THIRD, rows[6:], "合成乙" if conflict else "合成甲"),
+    rows = [(START + timedelta(days=0 if i < 60 else 1 if i == 60 else 2, minutes=i), *row[1:])
+            for i, row in enumerate(_busy(121))]
+    books = [(ACCOUNT, rows[:61], "合成甲"), (THIRD, rows[60:], "合成乙" if conflict else "合成甲"),
              (CARD, rows, "合成*")]
     for key, entries, holder in books[::-1] if reverse else books:
         source = register(client, cid, _book(key + ".csv", "本方账号", key, entries, holder=holder))
         if key == CARD:
             middle = source
-    canvas = _check(client, cid, 27 if conflict else 13, 27, "2573.00" if conflict else "1229.00")
+    halves = rows + rows[60:61]
+    canvas = _check(client, cid, 243 if conflict else 121, 243, _total(rows + halves if conflict else rows))
     assert len({ACCOUNT, CARD, THIRD} & set(canvas["nodes"])) == (3 if conflict else 1)
     assert withdraw(client, cid, middle) == 200
-    assert {ACCOUNT, THIRD} <= set(_check(client, cid, 14, 14, "1344.00")["nodes"])
+    assert {ACCOUNT, THIRD} <= set(_check(client, cid, 122, 122, _total(halves))["nodes"])

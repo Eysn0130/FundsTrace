@@ -158,8 +158,9 @@ def test_exports_that_coincide_without_being_joined_are_marked_on_both_nodes(cli
 
 
 def test_a_repeated_leg_that_is_held_is_marked_on_its_node_and_counts_as_written(client, make_case):
-    """The last row of the ledger is printed twice under each number, with two counterparties, and
-    nothing follows to show one posting: the four records each count, and the node says so."""
+    """The last row of the ledger is printed twice under each number, with two counterparties, and nothing
+    follows to show one posting: the two rows count as in one export alone, the other number's two are the
+    same two, and the node says so and lists all four records."""
     from test_ledger_identity import THIRD
     cid = make_case("readers held")
     rows = _busy(140)
@@ -171,7 +172,9 @@ def test_a_repeated_leg_that_is_held_is_marked_on_its_node_and_counts_as_written
     canvas = _canvas(client, cid)
     # One table writes both numbers in its account column: the ledger is named by the lower.
     assert ACCOUNT not in canvas["nodes"] and canvas["marks"] == {CARD: {"accounts": [], "legs": 1}}
-    assert _totals(client, cid)[0]["upper"] == 139 + 4
+    assert _totals(client, cid)[0]["upper"] == 139 + 2
+    review = client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": CARD}).json()
+    assert review["total"] == 1 and [len(group["ids"]) for group in review["groups"]] == [4]
 
 
 def test_a_posting_that_names_another_number_of_its_ledger_names_no_counterparty(client, make_case):
@@ -411,7 +414,7 @@ def test_identities_read_anew_after_an_untouched_write_stand_with_what_is_derive
     from test_ledger_identity import THIRD
     other_card = "6222000099990002"
     rows = [(stamp, f"62179999000{number:05d}", side, amount, balance, f"SYN-T-{number:03d}")
-            for number, (stamp, _, side, amount, balance, _) in enumerate(_busy(12))]
+            for number, (stamp, _, side, amount, balance, _) in enumerate(_busy())]
     off, cid = make_case("readers anew off"), make_case("readers anew")
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("FUND_LEDGER_IDENTITY", "off")
@@ -519,7 +522,7 @@ def test_two_exports_each_with_a_typed_entity_are_one_node(client, make_case):
         rows = [transaction(**own, 交易时间=f"{stamp:%Y-%m-%d %H:%M:%S}", 交易金额=f"{amount:.2f}",
                             交易余额=f"{balance:.2f}", 收付标志="进" if side == "贷" else "出",
                             交易对手账卡号=counter, 交易流水号=serial)
-                for stamp, counter, side, amount, balance, serial in _busy(12)]
+                for stamp, counter, side, amount, balance, serial in _busy()]
         return [(f"root/{request}/{bank}交易明细信息.csv", table("transaction", rows)),
                 ("manifest.csv", table("task", [{"请求单号": request, "银行名称": bank}])),
                 (f"root/{request}/{bank}账户信息.csv", table("account", [declared]))]
@@ -532,8 +535,8 @@ def test_two_exports_each_with_a_typed_entity_are_one_node(client, make_case):
     own = {row["self_account"] for row in db.q_raw("select self_account from ledger_key_flows where case_id=?", [cid])}
     assert len(own) == 2 and all(key.startswith("fte_") for key in own)
     canvas = _canvas(client, cid)
-    assert len(own & set(canvas["nodes"])) == 1 and sum(edge[2] for edge in canvas["edges"]) == 12
-    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 12}]
+    assert len(own & set(canvas["nodes"])) == 1 and sum(edge[2] for edge in canvas["edges"]) == 60
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 60}]
 
 
 def test_taking_up_by_sources_derives_what_a_whole_case_rebuild_derives(client, make_case):

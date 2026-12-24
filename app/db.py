@@ -53,6 +53,7 @@ class _WritersLock:
 
     def __init__(self):
         self._inner = threading.RLock()
+        self._parting = threading.Lock()  # taken by the holder to let go, and to look at who holds it
         self.owner = None  # the ident of the thread holding it, None while free
         self._depth = 0
 
@@ -76,8 +77,15 @@ class _WritersLock:
         if self.owner == threading.get_ident():
             self._depth -= 1
             if not self._depth:
-                self.owner = None
+                with self._parting:
+                    self.owner = None
         self._inner.release()
+
+    @contextmanager
+    def held_by(self, owner):
+        """Whether the thread ``owner`` holds the lock; it does not let go of it within the block."""
+        with self._parting:
+            yield self.owner == owner
 
     def __enter__(self):
         return self.acquire()
@@ -943,7 +951,10 @@ create table if not exists ledger_identity_pairs (
 -- counts once, else the reason the ledger does not show it to be one posting
 -- (the canvas marks such a group as possibly counted twice). ledger is the
 -- ledger key. payer and payee, on a record counted with another, are the ends
--- its leg's record states, by the keys before ledgers are joined. Derived.
+-- its leg's record states (or, where that one leaves the counterparty blank,
+-- the fullest that names it), by the keys before ledgers are joined. beside is
+-- the group of legs one export states alike more than once: each counts, and
+-- the canvas marks them as possibly one. Derived.
 create table if not exists ledger_leg_folds (
     case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar, ledger varchar,
     payer varchar, payee varchar, primary key (case_id, flow_id)
@@ -951,6 +962,7 @@ create table if not exists ledger_leg_folds (
 alter table ledger_leg_folds add column if not exists ledger varchar;
 alter table ledger_leg_folds add column if not exists payer varchar;
 alter table ledger_leg_folds add column if not exists payee varchar;
+alter table ledger_leg_folds add column if not exists beside bigint;
 -- The identity policy each case was last read under (account_identity.ensure_all).
 -- A write that changes records naming a joined number removes its row with the
 -- write, and the identities stand for no reader until the case is read again
@@ -1307,31 +1319,28 @@ def _interactive_gib(engine_bytes):
 def close(timeout=10):
     """End the process's database: the background reading of ledger identities first, then the
     connection under the writers' lock. A worker still running past ``timeout`` touches the database
-    no more (``account_identity.stop``)."""
+    no more (``account_identity.stop``).
+
+    Another write under way is waited for, never ended: an import whose statement is ended reports a
+    failure, and only one the process left without a report is redone at the next start. A host that
+    does not wait ends the process, which leaves it so."""
     from . import account_identity
     account_identity.stop(timeout)
     global _con, _closed
-    # Another background write (an upgrade re-read, say) may be inside a long statement: the
-    # process is ending, so the statement is ended and its transaction rolls back, as a kill would.
-    while not _lock.acquire(timeout=0.5):
-        interrupt()
-    try:
+    with _lock:
         _closed = True
         if _con is not None:
             _con.close()
             _con = None
-    finally:
-        _lock.release()
 
 
-def interrupt():
-    """End the statement running on the shared connection, if any (DuckDB raises it in that thread).
-
-    Only for a process that is ending (``close``, ``account_identity.stop``): between a look at who
-    holds the writers' lock and this call, the statement may have become another writer's."""
-    connection = _con
-    if connection is not None:
-        connection.interrupt()
+def interrupt(owner):
+    """End the statement the thread ``owner`` runs on the shared connection, if it holds the writers'
+    lock (DuckDB raises it in that thread): never one of another writer (``_WritersLock.held_by``)."""
+    with _lock.held_by(owner) as held:
+        connection = _con
+        if held and connection is not None:
+            connection.interrupt()
 
 
 def con():

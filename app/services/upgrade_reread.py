@@ -1863,6 +1863,18 @@ def _blocked(case_id, row):
     return None
 
 
+@contextlib.contextmanager
+def same_write(case_id):
+    """In the caller's transaction: the revision moves inside for what is derived from the case as its last
+    write left it (which numbers are one ledger, ``account_identity``). Where that write was the re-read, the
+    case still stands as re-read and can be reverted."""
+    row = _row(case_id) or {}
+    stands = row.get("state") == "current" and row.get("write_revision") == analysis_snapshot.revision(case_id)
+    yield
+    if stands:
+        db.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(case_id), case_id])
+
+
 def _message(summary):
     return _summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "") + "。"
 
@@ -1884,6 +1896,7 @@ def _summary_text(summary):
 
 def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
+    from .. import account_identity
     from . import imports
     with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
@@ -1928,6 +1941,9 @@ def revert(case_id, *, expected_revision):
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
             request = {**json.loads(session["request_json"]), imports.UPGRADE_REVERTED_KEY: True}
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
+        # The restored tables hold what was read of the case's ledgers when the snapshot was taken, or
+        # nothing where that reading still waited: read them again under this program.
+        account_identity.read_later(case_id)
         analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,

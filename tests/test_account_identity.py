@@ -103,7 +103,7 @@ def _busy(count=60, opening=20000):
     """A ledger in daily use: credits and debits of many amounts on a running balance."""
     rows, balance = [], Decimal(opening)
     for number in range(count):
-        movement = Decimal((-1) ** number * (37 + 13 * (number % 11)) + (5 if number % 4 == 0 else 0))
+        movement = Decimal((-1) ** number * (37 + 13 * (number % 53)) + (5 if number % 4 == 0 else 0))
         balance += movement
         rows.append((str(movement), str(balance)))
     return rows
@@ -147,10 +147,12 @@ def test_a_break_both_exports_share_does_not_keep_them_apart():
     assert _twice(broken) == ("same", None, 69, 0, 0)
 
 
-def test_shared_rows_do_not_add_up_across_a_break():
-    """Thirty rows that close, a break both exports share, twenty-nine more: no stretch holds fifty."""
+def test_rows_alike_across_a_break_are_one_book_where_they_are_many_and_varied():
+    """Thirty rows that close, a break both exports share, twenty-nine more: no stretch holds fifty, and the
+    exports state one book row for row (coordinator ruling of 2026-12-24). Forty rows so broken stay open."""
     broken = [row if number != 30 else None for number, row in enumerate(_busy())]
-    assert _twice(broken, serial=None) == ("open", "copy_short_rows", 59, 0, 0)
+    assert _twice(broken, serial=None) == ("same", None, 59, 0, 0)
+    assert _twice(broken[:40], serial=None) == ("open", "copy_short_rows", 39, 0, 0)
 
 
 def test_one_closed_stretch_is_enough_beside_stretches_of_shared_breaks():
@@ -158,21 +160,28 @@ def test_one_closed_stretch_is_enough_beside_stretches_of_shared_breaks():
     assert _twice(_busy() + [("5000", "5000")] * 4) == ("same", None, 64, 0, 0)
 
 
-def test_a_row_that_fits_no_chain_keeps_two_exports_apart():
-    """A card statement that also holds a posting of another account: that row has no place in the ledger."""
+def test_a_book_that_also_holds_rows_of_another_is_joined_by_the_rows_alone():
+    """One number of a real case held a book and 120 rows of another balance in one stretch; the shorter
+    book lay whole in it. The rows alike are one ledger, the others stay postings of their own. Where the
+    rows alike are too few for that, a row that fits no chain keeps the two apart."""
     rows = _busy()
-    mixed = rows[:40] + [("-500", "90000")] + rows[40:]
-    spared = rows[:40] + [None] + rows[40:]
-    assert _copies(_export(spared), _export(mixed)) == ("open", "copy_union_open", 60, 0, 1)
+    strange = [("-500", str(90000 - 500 * number)) for number in range(1, 21)]
+    mixed, spared = rows[:40] + strange + rows[40:], rows[:40] + [None] * 20 + rows[40:]
+    verdict = account_identity.copies(_export(spared), _export(mixed))
+    assert verdict[:5] == ("same", None, 60, 0, 20) and verdict.detail.endswith(" bar=whole")
+    dated = [leg._replace(to_second=False, serial=None) for leg in _export(_busy(120))]
+    odd = dated[60]._replace(balance=Decimal(90000), amount=Decimal(500), direction=-1)
+    assert _copies(dated, [*dated[:61], odd, *dated[61:]]) == ("open", "copy_union_open", 120, 0, 1)
 
 
-def test_equal_rows_that_no_link_joins_are_two_ledgers():
+def test_accounts_paid_and_emptied_alike_are_two_ledgers():
     """Advisor's counter-example: two accounts paid and emptied every period under one batch, exported
-    with the credits only. The rows are many and varied, and none continues from the one before."""
+    with the credits only. The rows are many and varied, but each balance is the amount just received: it
+    says nothing of the rows before. Balances that do carry something are never alike sixty times over."""
     credits = [(str(1000 + 37 * period), str(1000 + 37 * period)) for period in range(60)]
     assert _twice(credits, serial="SYN-BATCH-{:03d}") == ("open", "copy_short_each_way", 60, 0, 0)
     loose = [(movement, str(1000 * number + 7)) for number, (movement, _) in enumerate(_busy())]
-    assert _twice(loose, serial=None) == ("open", "copy_short_rows", 60, 0, 0)
+    assert _twice(loose, serial=None) == ("same", None, 60, 0, 0)
 
 
 def test_two_accounts_that_only_collect_from_one_payer_are_two_ledgers():
@@ -224,7 +233,10 @@ def test_equal_dealings_on_balances_a_fixed_sum_apart_share_no_leg():
 def test_the_bar_counts_each_direction_days_and_amounts():
     credits = [("50", str(20000 + 50 * number)) for number in range(1, 61)]
     assert _twice(credits, serial=None)[1] == "copy_short_each_way"
-    assert _twice(_busy(), step=timedelta(seconds=61), serial=None)[1] == "copy_short_days"
+    # The rows alone need no days, only as many times.
+    hour = _export(_busy(), step=timedelta(seconds=61), serial=None)
+    assert account_identity.copies(hour, hour).detail.endswith(" bar=whole")
+    assert _twice(_busy(49), step=timedelta(seconds=61), serial=None)[1] == "copy_short_rows"
     swing, balance = [], Decimal(20000)
     for number in range(60):
         balance += (movement := Decimal(-50 if number % 3 == 2 else 50))
@@ -267,9 +279,35 @@ def test_many_legs_under_two_numbers_refuse_the_pair():
     assert _copies(*_renumbered(60, {7})) == ("open", "copy_twin_serials", 59, 0, 0)
 
 
-def test_two_numberings_throughout_are_left_open():
-    """Every leg equal and numbered otherwise: nothing refuses the pair and no rule joins it."""
-    assert _copies(_export(_busy()), _export(_busy(), serial="SYN-R-{:03d}")) == ("open", "copy_two_numberings", 0, 0, 0)
+def _numbered_otherwise(legs):
+    return [leg._replace(serial=f"SYN-R-{number:04d}") for number, leg in enumerate(legs)]
+
+
+def test_two_numberings_of_one_long_and_varied_book_are_one_ledger():
+    """Coordinator ruling of 2026-12-24: two exports that number the same rows otherwise are one book where
+    the rows are long and varied enough that no batch makes two accounts alike. Fewer, or more than a
+    stray row that one of them holds alone, stay open."""
+    legs = _export(_busy())
+    verdict = account_identity.copies(legs, _numbered_otherwise(legs))
+    assert verdict[:5] == ("same", None, 0, 0, 0) and verdict.renumbered and len(verdict.paired) == 60
+    assert verdict.detail.endswith(" bar=renumbered")
+    assert _copies(legs, _numbered_otherwise(legs)[:-1])[:2] == ("same", None)
+    for theirs in (legs[:29], legs[:20] + legs[23:]):
+        found = account_identity.copies(legs[:29] if len(theirs) == 29 else legs, _numbered_otherwise(theirs))
+        assert found[:2] == ("open", "copy_two_numberings") and not found.paired and not found.renumbered
+    # The balances have to tell the rows apart: an account emptied after every receipt does not.
+    emptied = _export([(movement, str(max(Decimal(movement), 0))) for movement, _ in _busy(240)])
+    assert account_identity.copies(emptied, _numbered_otherwise(emptied))[:2] == ("open", "copy_two_numberings")
+
+
+def test_two_numberings_of_two_employees_paid_alike_stay_two_ledgers():
+    """Years of one wage, its deductions and its interest show twenty balances, twenty times, both
+    directions and three parties. The amounts tell: those a batch takes and pays return every month."""
+    for years in (2, 6, 12):
+        legs = _employee(years)
+        assert (len({leg.balance for leg in legs}) >= 20 and len({leg.clock for leg in legs}) >= 20
+                and len({leg.counter for leg in legs}) >= 3 and {leg.direction for leg in legs} == {1, -1})
+        assert account_identity.copies(legs, _numbered_otherwise(legs))[:2] == ("open", "copy_two_numberings")
 
 
 def test_only_the_days_both_exports_cover_are_compared():
@@ -300,6 +338,8 @@ def test_an_order_not_found_within_the_budget_is_left_unsettled(monkeypatch):
     The two rows only the fuller export holds fit after the first credit alone; the rows both hold
     close without them, so the first order tried strands them."""
     day, timed = _with_a_dated_day()
+    # Where the rows alone do not settle it (WHOLE).
+    monkeypatch.setattr(account_identity, "WHOLE", account_identity.WHOLE._replace(rows=100))
     monkeypatch.setattr(account_identity, "ORDER_BUDGET", 0)
     assert _copies(day + timed, day[:1] + day[3:] + timed) == ("open", "copy_order_unsettled", 66, 2, 0)
 
@@ -309,11 +349,12 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     minutes = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(second=0)), to_second=False, serial=None)
                for leg in _export(_busy(), start=START + timedelta(seconds=7))]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), minutes)
-    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail == "numbered=0 twins=0 two_ways=60 shifted=0"
+    assert verdict[:2] == ("open", "copy_no_overlap") and verdict.detail.startswith("numbered=0 twins=0 two_ways=60 shifted=0 book rows=0 ")
     half = minutes[:30] + _export(_busy(), start=START + timedelta(seconds=7), serial=None)[30:]
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
     assert verdict.reason == "copy_short_rows" and verdict.detail == (
-        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=28 counters=6 each_way=15 days=30 amounts=18 coarse=0 placed=0")
+        "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=30 counters=6 each_way=15 days=30 amounts=30 "
+        "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 carried=16")
 
 
 def _rewritten(change, rows=range(10, 14)):
@@ -432,58 +473,194 @@ def test_legs_that_can_stand_as_two_postings_are_not_taken_as_one():
     assert verdict[:5] == ("same", None, 62, 0, 0) and "shifted=1" in verdict.detail
 
 
-def test_the_same_rows_with_issued_serials_on_their_debits_are_one_ledger_without_the_bar():
-    """Advisor ruling of 2026-12-16: both exports state the same rows, balances included, and at least
-    three debits carry a serial each export writes once and both alike."""
-    joined = account_identity.copies(_export(_busy(12)), _export(_busy(12)))
-    assert joined[:5] == ("same", None, 12, 0, 0) and joined.detail.endswith(" bar=issued")
+def _legs(rows):
+    """Legs ``(stamp, counterparty, movement, serial)`` on one running balance from zero."""
+    balance, legs = Decimal(0), []
+    for stamp, counter, movement, serial in rows:
+        balance += (movement := Decimal(movement))
+        legs.append(Leg(serial, balance_chain.clock(stamp), 1 if movement > 0 else -1, abs(movement), balance, "CNY",
+                        counter))
+    return legs
+
+
+def test_two_accounts_swept_by_one_batch_are_two_ledgers():
+    """Review of 2026-12-24: two accounts of one company, credited by one payer and swept to one account at
+    the same seconds every day, a batch number on each row. Three debits under equal serials joined them
+    and halved the money. Neither three days nor three hundred do, whether the time is written or not,
+    nor different sums on each day."""
+    def days(count, amount):
+        rows = []
+        for day in range(count):
+            at = START + timedelta(days=day)
+            rows += [(at.replace(hour=9, second=5), COUNTERS[0], amount(day), f"SYN-IN-{day:04d}"),
+                     (at.replace(hour=17, second=9), COUNTERS[1], -amount(day), f"SYN-OUT-{day:04d}")]
+        return _legs(rows)
+
+    for legs in (days(3, lambda day: 5000), days(300, lambda day: 5000), days(300, lambda day: 5000 + 17 * day)):
+        assert account_identity.copies(legs, legs).status == "open"
+        dated = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(hour=0, minute=0, second=0)), to_second=False)
+                 for leg in legs]
+        assert account_identity.copies(dated, dated).status == "open"
+
+
+def _employee(years, *, named=True):
+    """An account that is only paid and debited by batches: a wage raised every year, twelve fixed
+    deductions, a yearly bonus and the interest of each quarter."""
+    rows = []
+    for month in range(12 * years):
+        at = datetime(2016 + month // 12, month % 12 + 1, 5, 2)
+        rows.append((at.replace(minute=30, second=11), "SYN-EMPLOYER", 6000 + 350 * (month // 12), f"SYN-W-{month}"))
+        rows += [(at.replace(day=6 + place, minute=place, second=3 * place), f"SYN-BILLER-{place}", -amount, f"SYN-D-{month}-{place}")
+                 for place, amount in enumerate((199, 58, 30, 300, 120, 15, 1200, 77, 41, 260, 9, 88))]
+        if month % 12 == 11:
+            rows.append((at.replace(day=20, second=40), "SYN-EMPLOYER", 9000 + 500 * (month // 12), f"SYN-B-{month}"))
+        if month % 3 == 2:
+            rows.append((at.replace(day=21, second=59), "SYN-INTEREST" if named else "", f"{4 + month}.{37 * month % 100:02d}",
+                         f"SYN-I-{month}"))
+    return _legs(rows)
+
+
+def test_two_employees_paid_and_debited_by_the_same_batches_are_two_ledgers():
+    """Equal wages, equal deductions and so equal interest, row for row over years, under equal batch numbers:
+    many rows, times, balances and several parties, but a few amounts of each. They stay two ledgers."""
+    for years in (1, 3, 6, 12):
+        for named in (True, False):
+            legs = _employee(years, named=named)
+            found = account_identity.copies(legs, legs)
+            assert found.status == "open" and found.shared == len(legs) >= 100, found
+            bare = [leg._replace(serial=None) for leg in legs]
+            assert account_identity.copies(bare, bare).status == "open"
+
+
+def test_a_shorter_book_needs_more_parties_and_hardly_an_amount_twice():
+    """Twenty rows of ten counterparties, each amount its own, lying whole in the longer book, are one
+    ledger; with five counterparties, or where each states a row the other lacks, they stay open. So do nineteen."""
+    def short(count, parties=10):
+        rows = _export(_busy(count), counter=lambda number: f"SYN-PARTY-{number % parties}")
+        return rows
+
+    longer = short(40)
+    found = account_identity.copies(longer[8:28], longer)
+    assert found[:5] == ("same", None, 20, 0, 0) and found.detail.endswith(" bar=short")
+    assert account_identity.copies(longer[8:27], longer)[:2] == ("open", "copy_short_rows")
+    few = short(40, parties=5)
+    assert account_identity.copies(few[8:28], few)[:2] == ("open", "copy_short_rows")
+    own = longer[7:15] + longer[16:28] + [longer[27]._replace(clock=balance_chain.clock(longer[27].clock[1] + timedelta(seconds=5)), serial="SYN-OWN")]
+    assert account_identity.copies(own, longer).status == "open"
+
+
+def _flat(count, parties=8):
+    """A busy ledger whose balance column never moves and whose rows have no serial."""
+    return [leg._replace(balance=Decimal(0), serial=None, amount=Decimal(20 + 3 * number))
+            for number, leg in enumerate(_export(_busy(count), counter=lambda number: f"SYN-PARTY-{number % parties}",
+                                                 step=timedelta(hours=7, seconds=11)))]
+
+
+def test_a_balance_that_never_moves_needs_a_longer_book():
+    """Two numbers of a real case print one balance on every row and no serial: the rows are all there is."""
+    found = account_identity.copies(_flat(220), _flat(220))
+    assert found[:5] == ("same", None, 220, 0, 0) and found.detail.endswith(" bar=flat")
+    assert account_identity.copies(_flat(199), _flat(199))[:2] == ("open", "copy_short_balances")
+    assert account_identity.copies(_flat(220, parties=4), _flat(220, parties=4)).status == "open"
+
+
+def test_what_one_export_leaves_blank_contradicts_nothing():
+    """No serial in one export, no counterparty on some of its rows, no balance on others: one ledger, and
+    each such posting is taken with its fuller writing. The same cells written otherwise refuse it."""
+    full = _export(_busy(80))
+    bare = [leg._replace(serial=None, counter="" if number % 9 == 4 else leg.counter,
+                         balance=None if number % 20 == 7 else leg.balance) for number, leg in enumerate(full)]
+    for left, right in ((full, bare), (bare, full)):
+        found = account_identity.copies(left, right)
+        assert found[:5] == ("same", None, 0, 0, 0) and len(found.paired) == 80
+        assert {one.posting().clock == other.posting().clock for one, other, _ in found.paired} == {True}
+    for change in ({"counter": "SYN-OTHER"}, {"balance": Decimal(7)}, {"serial": "SYN-OTHER"}):
+        other = [leg._replace(**change) if number == 33 else leg for number, leg in enumerate(full)]
+        found = account_identity.copies([leg._replace(serial=None) for leg in full] if "serial" not in change else full,
+                                        [leg._replace(serial=None) for leg in other] if "serial" not in change else other)
+        assert found.status == "open", change
+
+
+def test_an_export_without_balances_needs_a_longer_book():
+    """One export has no balance column: nothing contradicts, but only the rows speak."""
+    def bare(count):
+        return [leg._replace(balance=None) for leg in _flat(count)]
+    found = account_identity.copies(_flat(220), bare(220))
+    assert found[:5] == ("same", None, 0, 0, 0) and len(found.paired) == 220 and found.detail.endswith(" bar=flat")
+    assert account_identity.copies(_flat(199), bare(199)).status == "open"
+    varied = _export(_busy(60))
+    assert account_identity.copies(varied, [leg._replace(balance=None) for leg in varied]).status == "open"
+
+
+def test_a_few_rows_of_one_export_alone_stay_their_own():
+    """One row in a hundred only one of the two states, on either side: one ledger, and those rows stand
+    as postings of one export. One in twenty is no stray row."""
+    def lacking(rows, phase, every):
+        return [leg for number, leg in enumerate(rows) if number % every != phase]
+
+    legs = [leg._replace(serial=None) for leg in _export(_busy(200))]
+    # Balances printed by the batch rather than the row: no chain takes the rows together.
+    legs = [leg._replace(balance=leg.balance + number % 7) for number, leg in enumerate(legs)]
+    assert _copies(lacking(legs, 3, 100), lacking(legs, 60, 100)) == ("same", None, 196, 2, 2)
+    assert account_identity.copies(lacking(legs, 3, 20), lacking(legs, 11, 20)).status == "open"
+
+
+def test_the_rows_of_a_batch_the_exports_do_not_hold_alike_count_for_nothing():
+    """A number on several rows is one batch: held in part by one export, none of its rows supports the pair."""
+    legs = [leg._replace(serial=f"SYN-BATCH-{number // 10}") for number, leg in enumerate(_export(_busy(60)))]
+    assert account_identity.copies(legs, legs).status == "same"
+    torn = [leg for number, leg in enumerate(legs) if number % 10 != 5 or number >= 20]
+    found = account_identity.copies(legs, torn)
+    assert " rows=40 " in found.detail.split(" book")[1] and found.shared == 58
+
+
+def test_an_export_of_a_shorter_period_is_one_ledger_with_the_longer():
+    """One export covers a part of the other's days, the rows of those days alike."""
+    legs = _export(_busy(120))
+    assert account_identity.copies(legs[10:70], legs)[:5] == ("same", None, 60, 0, 0)
+
+
+def test_equal_serials_alone_join_no_short_books():
+    """Twelve rows alike, each under a number of its own, however long the numbers: a batch number stands
+    on each account the batch pays or debits, so the numbers lower no bar (review of 2026-12-24)."""
+    rows = _busy(12)
+    for serial in (None, "{}", "{:08d}", "SYN-L-{:03d}"):
+        assert _twice(rows, serial=serial)[:2] == ("open", "copy_short_rows")
 
 
 def test_two_ledgers_paid_alike_whose_debits_differ_are_not_joined():
     """One payer credits two accounts alike, row for row; each pays out under its own serials."""
-    rows = _busy(12)
-    theirs = [leg._replace(serial="SYN-M-" + leg.serial) if leg.direction < 0 else leg for leg in _export(rows)]
-    assert account_identity.copies(_export(rows), theirs)[0] == "open"
+    for count in (12, 60, 240):
+        rows = _busy(count)
+        theirs = [leg._replace(serial="SYN-M-" + leg.serial) if leg.direction < 0 else leg for leg in _export(rows)]
+        assert account_identity.copies(_export(rows), theirs)[0] == "open"
 
 
-def test_the_same_rows_without_serials_or_with_short_integers_are_not_joined_without_the_bar():
-    rows = _busy(12)
-    assert _twice(rows, serial=None)[:2] == ("open", "copy_short_rows")
-    assert _twice(rows, serial="{}")[:2] == ("open", "copy_short_rows")
-    assert _twice(rows, serial="{:05d}")[:2] == ("open", "copy_short_rows")
-    # A filtered table numbers its rows with gaps: short integers are no issued serials either.
-    gaps = [leg._replace(serial=str(3 * number + 1)) for number, leg in enumerate(_export(rows))]
-    assert account_identity.copies(gaps, gaps)[:2] == ("open", "copy_short_rows")
-    # Folder evidence rule 9c excludes consecutive ordinals regardless of their width.
-    assert _twice(rows, serial="{:08d}")[:2] == ("open", "copy_short_rows")
-    descending = [leg._replace(serial=str(10000012 - i)) for i, leg in enumerate(_export(rows))]
-    assert account_identity.copies(descending, descending)[:2] == ("open", "copy_short_rows")
-    issued = [leg._replace(serial=str(73412501 + i * 117)) for i, leg in enumerate(_export(rows))]
-    assert account_identity.copies(issued, issued).detail.endswith(" bar=issued")
+def test_a_transfer_the_other_export_shows_no_trace_of_is_no_transfer_between_two():
+    """A real pair of numbers with 18,724 rows alike: one export alone holds money received and passed on in
+    the same second to the other number, and the other export's balance runs past that second without it.
+    Had the money reached that ledger, its balance would have moved. A receipt there, a balance that does
+    not run past, or an instant that export does not cover leaves the transfer standing."""
+    legs = _export(_busy(20))
+    slots = {(leg.clock, leg.amount, leg.balance, leg.direction) for leg in legs}
+    at, amount = START + timedelta(days=9, hours=3), Decimal("700.00")
+    balance = legs[9].balance
+    alone = {(balance_chain.clock(at), amount, balance + amount, 1), (balance_chain.clock(at), amount, balance, -1)}
+    record = [(X, at, False, amount, balance, -1)]
 
+    def moved(theirs, records=record, ours=frozenset(slots | alone)):
+        return account_identity.transfers_apart(records, {X: ours, Y: theirs}, {}, X, Y,
+                                                lambda key: account_identity._Running(theirs if key == Y else ours))
 
-def test_two_issued_debits_or_a_row_apart_do_not_join_without_the_bar():
-    rows = _busy(12)
-    legs = _export(rows)
-    few = [leg if leg.direction > 0 or int(leg.serial[-3:]) < 4 else leg._replace(serial=None) for leg in legs]
-    assert account_identity.copies(few, few)[:2] == ("open", "copy_short_rows")
-    assert account_identity.copies(legs, legs[:-1] + [legs[-1]._replace(balance=None)])[0] == "open"
-    assert account_identity.copies(legs, legs[1:])[:2] == ("same", None)
-    extra = legs + [legs[-1]._replace(serial="SYN-X", clock=balance_chain.clock(START + timedelta(days=11, hours=1)),
-                                      balance=legs[-1].balance - legs[-1].direction * legs[-1].amount)]
-    assert account_identity.copies(legs, extra)[0] == "open"
-
-
-def test_an_export_of_a_shorter_period_is_one_ledger_with_the_longer():
-    """Advisor ruling: one export covers a part of the other's days, the rows of those days alike."""
-    legs = _export(_busy(40))
-    joined = account_identity.copies(legs[10:22], legs)
-    assert joined[:2] == ("same", None) and joined.detail.endswith(" bar=issued")
-
-
-def test_exports_cut_at_a_time_of_their_common_day_do_not_join_without_the_bar():
-    """Two exports overlap on one day, each cut at a time of it: one holds rows of that day the other
-    lacks, so the rows of the common days are not alike."""
-    legs = _export(_busy(40), step=timedelta(hours=6))
-    cut = account_identity.copies(legs[:22], legs[21:])
-    assert cut[0] == "open" and not cut.detail.endswith(" bar=issued")
+    assert moved(slots) == 0
+    # The other ledger received it: on its own balance, or the day after.
+    receipt = (balance_chain.clock(at + timedelta(seconds=2)), amount, Decimal(900), 1)
+    assert moved(slots | {receipt}) == 1
+    assert moved(slots | {(balance_chain.clock(at + timedelta(hours=20)), *receipt[1:])}) == 1
+    # Its balance has a gap there: a receipt may be what it leaves out.
+    assert moved({slot for slot in slots if slot[0] != legs[10].clock}) == 1
+    # Nothing is known of it before its first row and after its last.
+    late = START + timedelta(days=90)
+    assert moved(slots, [(X, late, False, amount, balance, -1)]) == 1
+    # A balance column that never moves shows nothing.
+    assert moved({(clock, sum_, Decimal(0), way) for clock, sum_, _, way in slots}) == 1

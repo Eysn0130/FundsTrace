@@ -4,7 +4,7 @@ import pytest
 from app import account_identity, db
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_ledger_fold_evidence import _check
-from test_ledger_identity import ACCOUNT, COUNTERS, THIRD, _book, _busy
+from test_ledger_identity import ACCOUNT, COUNTERS, THIRD, _book, _busy, _total
 from test_trace_balance_statement import _register, _withdraw
 
 
@@ -43,7 +43,7 @@ def test_a_statement_withdraws_the_balance_proof_between_exports(client, make_ca
     cid = make_case()
     for own in (ACCOUNT, THIRD):
         register(client, cid, _book(own + ".csv", "本方账号", own, _busy(52), serial=False))
-    _check(client, cid, 52, 104, "5213.00")
+    _check(client, cid, 52, 104, _total(_busy(52)))
     with monkeypatch.context() as patch:
         patch.setattr(account_identity, "_read", lambda case_id: None)
         # An unrelated description must not suspend a standing CNY proof.
@@ -55,15 +55,15 @@ def test_a_statement_withdraws_the_balance_proof_between_exports(client, make_ca
         # Even before the worker runs, no reader can count under the old proof.
         assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 104
     account_identity.ensure_all()
-    _check(client, cid, 104, 104, "10426.00")
+    _check(client, cid, 104, 104, _total(_busy(52), 2))
     _withdraw(client, cid, note)
-    _check(client, cid, 52, 104, "5213.00")
+    _check(client, cid, 52, 104, _total(_busy(52)))
 
 
 @pytest.mark.parametrize("minutes", [(), (ACCOUNT,), (THIRD,), (ACCOUNT, THIRD)])
 def test_same_debit_at_the_start_of_a_minute_counts_once(client, database, make_case, minutes):
     cid = make_case()
-    rows = _busy(6)
+    rows = _busy(60)
     rows[1] = (rows[1][0].replace(second=0), *rows[1][1:])
     for own in (ACCOUNT, THIRD):
         name, data = _book(own + ".csv", "本方账号", own, rows)
@@ -74,14 +74,14 @@ def test_same_debit_at_the_start_of_a_minute_counts_once(client, database, make_
         if reopen:
             cold_reopen(database)
             account_identity.ensure_all()
-        _check(client, cid, 6, 12, "427.00")
+        _check(client, cid, 60, 120, _total(rows))
         if len(minutes) == 1:
             [kept] = db.q_raw("""select f.self_account from flows f join same_side_folds s
                 on s.case_id=f.case_id and s.kept_id=f.id and s.flow_id<>s.kept_id
                 where f.case_id=? and f.trade_no='SYN-L-001'""", [cid])
             assert kept["self_account"] not in minutes
     assert withdraw(client, cid, last) == 200
-    _check(client, cid, 6, 6, "427.00")
+    _check(client, cid, 60, 60, _total(rows))
 
 
 @pytest.mark.parametrize("names,once", [(("李**", "李*四"), True), (("赵**", "钱**"), False)])
@@ -98,7 +98,7 @@ def test_balance_does_not_erase_visible_counterparty_names(client, make_case, na
 
 def test_the_rest_of_the_minute_can_still_contain_a_return(client, make_case):
     cid = make_case()
-    rows = _busy(8)
+    rows = _busy(60)
     stamp, peer, side, amount, balance, serial = rows[1]
     rows[1] = (stamp.replace(second=0), peer, side, amount, balance, serial)
     # Both reports show a 50 return. The next balance still starts 50 below
@@ -109,4 +109,4 @@ def test_the_rest_of_the_minute_can_still_contain_a_return(client, make_case):
         if own == ACCOUNT:
             data = data.replace(b"15:00:00", b"15:00")
         register(client, cid, (name, data))
-    _check(client, cid, 10, 18, "770.00")
+    _check(client, cid, 62, 122, _total([*rows, rows[1]]))

@@ -121,6 +121,40 @@ def test_a_commit_killed_mid_write_completes_on_the_next_start_exactly_once(tmp_
     assert json.loads(again.stdout)["counts"] == {"flows": 3, "batches": 1, "flow_sources": 3, "import_sources": 1}
 
 
+# The program closes while a long statement of the import runs; the host ends the process that does not
+# finish closing in its time.
+CLOSED = IMPORT.split("if os.environ['CRASH']=='1':")[0] + r"""
+import threading
+writing=threading.Event()
+real_insert=db.insert_dataframe
+def slow_insert(*args):
+    real_insert(*args)
+    writing.set()
+    db.q_raw('select count(*) n from range(100000000000) t(i) where i%7=3')
+db.insert_dataframe=slow_insert
+imports.commit(str(cid),preview['import_id'],CommitRequest(mode=preview['mode'],mapping=preview['mapping'],mark_accounts=[]))
+assert writing.wait(30)
+closing=threading.Thread(target=db.close,args=(0.05,),daemon=True)
+closing.start()
+closing.join(2)
+os._exit(79)
+"""
+
+
+def test_an_import_the_program_closed_over_is_redone_on_the_next_start(tmp_path):
+    """Closing never ends the statement of an import: ended, it reported a failure, which no start redoes
+    (review of 2026-12-24)."""
+    runtime = tmp_path / "关闭 重启"
+    closed = run(CLOSED, runtime, tmp_path, crash=False)
+    assert closed.returncode == 79, closed.stdout + closed.stderr
+    restarted = run(RESTART, runtime, tmp_path, crash=False)
+    assert restarted.returncode == 0, restarted.stdout + restarted.stderr
+    left = json.loads(restarted.stdout)
+    assert (left["stage"], left["attempt"], left["resumed"]) == ("done", 2, True)
+    assert left["counts"] == {"flows": 3, "batches": 1, "flow_sources": 3, "import_sources": 1}
+    assert left["amounts"] == ["0.67", "123.45", "88.00"]
+
+
 # A start after an update, stopped inside the redo: right after its preview of
 # the original (probe), inside the takeover transaction, or after the takeover
 # committed but before the preview's copy of the original was deleted.

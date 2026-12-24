@@ -3810,7 +3810,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         seconds = time_precision.writes_seconds({"time_evidence": details.get("source_time_evidence")}, stamp=item["trade_time"])
         fid = _same_balance_posting(item, history.get(key, ()), [*incoming[key], *read_only[key]], seconds=seconds)
-        if fid is not None:
+        # Both have to write the second: a minute may hold the amount moved back and moved again.
+        if fid is not None and not time_precision.whole_minutes(case, {fid: item["trade_time"]}):
             del hold_reasons[pos]
             held.discard(pos)
             plan.setdefault("_card_existing_postings", {})[pos] = fid

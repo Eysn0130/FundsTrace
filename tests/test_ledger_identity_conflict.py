@@ -6,7 +6,7 @@ import pytest
 from app import account_identity, db
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_ledger_fold_evidence import _check
-from test_ledger_identity import ACCOUNT, THIRD, _book, _busy
+from test_ledger_identity import ACCOUNT, THIRD, _book, _busy, _total
 from test_ledger_identity_readers import _exported
 
 
@@ -30,7 +30,7 @@ def test_one_number_in_a_hundred(client, database, make_case, first, second, ind
             data = data.replace(original.encode(), replacement.encode())
         last = register(client, cid, (name, data))
         disputed.append([str(last["rows"][index + 2]["flow_id"])])
-    count, amount = (100, "10260.00") if joined else (200, "20520.00")
+    count, amount = (100, _total(_busy(100))) if joined else (200, _total(_busy(100), 2))
     before = _check(client, cid, count, 200, amount)
     [pair] = db.q_raw("select verdict,shared,detail from standing_ledger_identity_pairs where case_id=?", [cid])
     assert (pair["verdict"], pair["shared"]) == ("same" if joined else "number_differs", 99)
@@ -49,7 +49,7 @@ def test_one_number_in_a_hundred(client, database, make_case, first, second, ind
     if not joined:
         assert {row[1] for row in exported} >= {original, replacement}
     assert withdraw(client, cid, last) == 200
-    _check(client, cid, 100, 100, "10260.00")
+    _check(client, cid, 100, 100, _total(_busy(100)))
 
 
 def test_independent_account_spelling_does_not_fold_disputed_debit(client, database, make_case):
@@ -66,13 +66,13 @@ def test_independent_account_spelling_does_not_fold_disputed_debit(client, datab
             cold_reopen(database)
             account_identity.ensure_all()
         # One known account, 99 proven duplicates and two disputed 50.00 debits.
-        canvas = _check(client, cid, 101, 200, "10310.00")
+        canvas = _check(client, cid, 101, 200, _total(_busy(100) + _busy(100)[1:2]))
         assert ACCOUNT in canvas["nodes"] and "6230-0000-0000-0101" not in canvas["nodes"]
         review = client.get("/api/graph/possible-repeats", params={
             "case_id": cid, "account": ACCOUNT}).raise_for_status().json()
         assert any(set(group["ids"]) == ids for group in review["groups"])
     assert withdraw(client, cid, last) == 200
-    _check(client, cid, 100, 100, "10260.00")
+    _check(client, cid, 100, 100, _total(_busy(100)))
 
 
 def test_a_voucher_difference_needs_independent_balance_links(client, make_case):
@@ -87,7 +87,7 @@ def test_a_voucher_difference_needs_independent_balance_links(client, make_case)
         if key == THIRD:
             data = data.replace(b"SYN-L-001", b"VOUCHER-999")
         register(client, cid, (name, data))
-    _check(client, cid, 200, 200, "20520.00")
+    _check(client, cid, 200, 200, _total(rows, 2))
 
 
 def test_a_repeated_bank_number_in_two_spellings_is_not_two_unique_debits(client, make_case):
@@ -134,18 +134,19 @@ def test_a_spelling_alias_must_not_fold_conflicting_holders(client, database, ma
 def test_one_compatible_name_does_not_cancel_a_holder_conflict(
         client, database, make_case, first, other, last_name, joined):
     cid = make_case()
-    register(client, cid, _book("a.csv", "本方账号", ACCOUNT, _busy(6), holder=first))
-    name, data = _book("b.csv", "本方账号", THIRD, _busy(6), holder=last_name)
+    rows = _busy(60)
+    register(client, cid, _book("a.csv", "本方账号", ACCOUNT, rows, holder=first))
+    name, data = _book("b.csv", "本方账号", THIRD, rows, holder=last_name)
     last = register(client, cid, (name, data.replace(last_name.encode(), other.encode(), 5)))
-    count, amount = (6, "427.00") if joined else (12, "854.00")
-    before = _check(client, cid, count, 12, amount)
+    count, amount = (60, _total(rows)) if joined else (120, _total(rows, 2))
+    before = _check(client, cid, count, 120, amount)
     assert db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid]) == [
         {"verdict": "same" if joined else "names_differ"}]
     cold_reopen(database)
     account_identity.ensure_all()
-    assert _check(client, cid, count, 12, amount) == before
+    assert _check(client, cid, count, 120, amount) == before
     assert withdraw(client, cid, last) == 200
-    _check(client, cid, 6, 6, "427.00")
+    _check(client, cid, 60, 60, _total(rows))
 
 
 def test_a_late_holder_conflict_retracts_only_the_unsupported_spelling(client, database, make_case):
