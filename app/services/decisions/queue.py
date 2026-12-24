@@ -772,6 +772,22 @@ class DecisionQueue:
         settled = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
         return settled is None or settled["outcome"] not in registry.SETTLED
 
+    def _as_asked(self, item, runtime):
+        """Whether `item` is still the question it was submitted as, under the models as they are now, and their
+        revision. A background item of a domain that lists its own is listed anew under other models, which may
+        leave nothing worth asking."""
+        revision, unchecked = runtime_revisions(runtime)
+        if revision != item.runtime_revision:
+            if not item.asked_by_user and item.domain in _feeds:
+                self.feed(item.case_id)
+                return False, revision
+            if item.rebind is not None and unchecked == item.unchecked_revision and not self._rebound(item, revision):
+                return False, revision
+        if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:
+            self._record(item, "stale", "evidence_changed", revision=revision)
+            return False, revision
+        return True, revision
+
     def _run(self, item):
         if item.review_owner is not None:
             # The earlier card may have finished before revocation reached
@@ -782,16 +798,13 @@ class DecisionQueue:
         if (cut := self._wait_for_models(item)) is not None:
             return self._ended_by(item, cut)
         runtime = self._runtime()
-        revision, unchecked = runtime_revisions(runtime)
         status = runtime.status()
         if status.get("state") != "ready":
-            return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
-        if (revision != item.runtime_revision and item.rebind is not None
-                and unchecked == item.unchecked_revision and not self._rebound(item, revision)):
-            return
+            return self._record(item, "not_enabled", "model_not_enabled", revision=runtime_revision(runtime))
         # A question that changed while queued does not take the models.
-        if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:
-            return self._record(item, "stale", "evidence_changed", revision=revision)
+        same, revision = self._as_asked(item, runtime)
+        if not same:
+            return
         if item.before is not None:
             settled = item.before(lambda: self._cancelled_now(item) or self._made_way(item))
             with self._cond:
@@ -802,11 +815,13 @@ class DecisionQueue:
                 return self._ended_by(item, cut, revision)
             if settled is not None:
                 return self._record(item, *_outcome(settled), revision=revision)
-            # Minutes may have passed: the conversation, a large write and the question itself are looked at anew.
+            # Minutes may have passed: the conversation, a large write, the models and the question itself are looked
+            # at anew.
             if (cut := self._wait_for_models(item)) is not None:
                 return self._ended_by(item, cut, revision)
-            if item.evidence() != item.snapshot:
-                return self._record(item, "stale", "evidence_changed", revision=revision)
+            same, revision = self._as_asked(item, runtime)
+            if not same:
+                return
         # One lease per item: the provider's time limit starts when its models are ready.
         provider = None
         try:

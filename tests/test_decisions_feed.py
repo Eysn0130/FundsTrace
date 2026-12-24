@@ -1,4 +1,5 @@
 """Undecided positions reach the 2+1 queue without a card. Synthetic only, no model process."""
+from contextlib import contextmanager
 import time
 
 import pytest
@@ -6,7 +7,7 @@ import pytest
 from app import db
 from app.services.decisions import calibration, gates, queue as decision_queue, registry, review
 from app.services.decisions.queue import Decision, Evidence, Pending
-from app.services.desktop_model_trial import Choice
+from app.services.desktop_model_trial import Choice, ProviderError
 
 from test_decisions_queue import Runtime, make_queue  # noqa: F401
 
@@ -518,3 +519,78 @@ def test_a_canvas_that_changes_while_it_is_listed_is_listed_again(monkeypatch, m
     decision_queue.register_feed("pair", overtaken, domain.ask, lambda: ("q1",))
     queue.opened(case_id, 0, ("revision", "before"))
     assert queue.wait_idle(20) and domain.lists == 2 and domain.answered == ["group:0", "group:traced"]
+
+
+class Checking(Runtime):
+    """A runtime whose first lease is taken by the built-in check of the first answers."""
+
+    def __init__(self, differs):
+        super().__init__()
+        self.differs, self.found = differs, None
+        self.during = lambda: None
+
+    def facts(self):
+        if self.found is None:
+            return super().facts()
+        return {**super().facts(), "answers_differ": self.found, "unchecked": super().facts()}
+
+    @contextmanager
+    def lease(self, roles):
+        with super().lease(roles) as provider:
+            if len(self.leases) == 1:
+                self.during()
+                self.found = ["d1-2b"] if self.differs else None
+                raise ProviderError("model lease ended")
+            yield provider
+
+    def take_preempted(self):
+        return len(self.leases) == 1
+
+
+@pytest.mark.parametrize("differs", [False, True])
+def test_what_the_built_in_check_found_decides_whether_the_case_is_asked(monkeypatch, make_queue, make_case, differs):  # noqa: F811
+    domain, case_id, runtime = Pairs(monkeypatch, names(5)), make_case(), Checking(differs)
+    domain.queue = queue = make_queue(runtime)
+    queue.feed(case_id)
+    assert queue.wait_idle(20)
+    # Nothing can be written back under a difference: not one more question takes the models.
+    assert domain.answered == ([] if differs else names(5)) and len(runtime.leases) == (1 if differs else 6)
+    assert len(registry.ended(case_id, ("pair",))) == len(domain.answered)
+    assert queue.state(case_id)["pending"] == [] and queue.state(case_id)["listing"] is False
+
+
+def test_the_users_question_alone_is_asked_when_the_built_in_check_found_a_difference(monkeypatch, make_queue, make_case):  # noqa: F811
+    domain, case_id, runtime = Pairs(monkeypatch, names(4)), make_case(), Checking(True)
+    domain.queue = queue = make_queue(runtime)
+
+    def opened():
+        item = domain.item(case_id, "group:3")
+        item.rebind = lambda: None
+        queue.submit(item, front=True)
+    runtime.during = opened
+    queue.feed(case_id)
+    assert queue.wait_idle(20)
+    assert domain.answered == ["group:3"] and len(runtime.leases) == 2
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_models_that_change_while_the_originals_are_read_lose_no_question(monkeypatch, make_queue, make_case, asked):  # noqa: F811
+    domain, case_id, runtime = Pairs(monkeypatch, names(3)), make_case(), Runtime()
+    plain, facts, read = domain.item, runtime.facts, []
+
+    def before(stop):
+        read.append(1)
+        runtime.facts = lambda: {**facts(), "backend": "cpu"}  # The graphics card gave out.
+
+    def item(case, position):
+        made = plain(case, position)
+        made.before = before
+        return made
+    domain.item = item
+    domain.queue = queue = make_queue(runtime)
+    if asked:
+        queue.submit(domain.item(case_id, "group:0"), front=True)
+    queue.feed(case_id)
+    assert queue.wait_idle(20)
+    # A card is told that its question no longer stands, and is asked again by the case's own list.
+    assert sorted(domain.answered) == names(3) and len(runtime.leases) == 3
