@@ -85,9 +85,11 @@ def rows(sheet, value, number):
                 yield row
             return
         except _native.Declined:
-            # A sheet damaged further on fails before its first row, as it does when it is opened.
-            ReadOnlyWorksheet._get_size(sheet)
-            sheet.reset_dimensions()
+            pass
+        # A sheet damaged further on fails before its first row, as it does when it is opened. Not within the
+        # handler: an error raised there names Declined as its context, and is not taken for a damaged file.
+        ReadOnlyWorksheet._get_size(sheet)
+        sheet.reset_dimensions()
     for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
         if row_no > given:
             yield [value(row_no, index, cell) for index, cell in enumerate(cells)]

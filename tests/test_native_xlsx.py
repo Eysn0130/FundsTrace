@@ -16,7 +16,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 import pytest
 
-from app import native, table_import, xlsx_cells
+from app import import_staging, native, table_import, xlsx_cells
+import xls_fixtures
 
 try:
     from app import _native as rust
@@ -448,3 +449,52 @@ def test_the_comparison_reports_a_difference_and_a_file_it_cannot_open(tmp_path,
     (tmp_path / "one.xlsx").write_bytes(workbook(sheet(ROW)))
     counts, notes = comparison.compare((tmp_path / "one.xlsx", ()))
     assert notes == ["sheet 1 row 1 column 1: _WorkbookValue(int) and str"]
+
+
+LEDGER = [["交易时间", "交易户名", "交易账号", "交易对手户名", "交易对手账号", "收付标志", "交易金额", "交易余额", "币种"],
+          ["2026-01-01 08:00:00", "合成甲", "6222000000000001", "合成乙", "6222000000000002", "出", 1.25, 98.75, "人民币"],
+          ["2026-01-02 09:30:00", "合成甲", "6222000000000001", "合成丙", "6222000000000003", "进", 2.5, 101.25, "人民币"]]
+
+
+def _cut_sheet(raw):
+    """The workbook with its sheet broken off within a row."""
+    packed = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as old, zipfile.ZipFile(packed, "w") as new:
+        for name in old.namelist():
+            part = old.read(name)
+            new.writestr(name, part[:part.rindex(b"<c ")] if "worksheets/" in name else part)
+    return packed.getvalue()
+
+
+def _files():
+    book = Workbook()
+    for row in LEDGER:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    xlsx, xls = stream.getvalue(), xls_fixtures.workbook([("流水", LEDGER)])
+    wrong = bytearray(xlsx)
+    # A byte within the packed sheet: the archive opens, the part does not unpack or fails its checksum.
+    with zipfile.ZipFile(io.BytesIO(xlsx)) as archive:
+        sheet_at = archive.getinfo("xl/worksheets/sheet1.xml")
+    wrong[sheet_at.header_offset + 30 + len(sheet_at.filename) + sheet_at.compress_size // 2] ^= 0xFF
+    return {"whole.xlsx": xlsx, "whole.xls": xls, "cut.xlsx": xlsx[:len(xlsx) // 2], "half a sheet.xlsx": _cut_sheet(xlsx),
+            "wrong byte.xlsx": bytes(wrong), "empty.xlsx": b"", "text.xlsx": "不是工作簿".encode(), "cut.xls": xls[:len(xls) // 2],
+            "xls named.xlsx": xls, "xlsx named.xls": xlsx}
+
+
+@pytest.mark.parametrize("name", _files())
+def test_an_upload_is_read_or_refused_alike(client, database, make_case, monkeypatch, name):
+    """Old and damaged workbooks through the public preview, with the module and with Python alone."""
+    raw, answers = _files()[name], []
+    for module in (None, rust):
+        for user in (import_staging, xlsx_cells):
+            monkeypatch.setattr(user, "_native", module)
+        case_id = make_case(f"SYN read by {module and 'Rust'}")
+        response = client.post("/api/import/preview", params={"case_id": case_id}, files={"file": (name, raw)})
+        body = response.json()
+        answers.append((response.status_code, response.headers.get("x-fundstrace-import-failure-kind"),
+                        {key: value for key, value in body.items() if key != "import_id"}))
+        assert database.q_raw("select id from flows where case_id=?", [case_id]) == []
+    assert answers[0] == answers[1]
+    assert (answers[0][0] == 200) == (name in {"whole.xlsx", "whole.xls"} or "named" in name), answers[0]

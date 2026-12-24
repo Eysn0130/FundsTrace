@@ -11,8 +11,8 @@ run scripts/build_native.py) leaves everything to Python.
 import os
 
 SETTING = "FUNDS_TRACE_NATIVE"
-# Off until the packaged module is verified on the Windows acceptance machine.
-ENABLED = False
+# On since 2026-12-24: imports of the packaged program gave the same records either way on the Windows acceptance machine.
+ENABLED = True
 
 
 def _load(setting):
