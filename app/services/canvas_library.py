@@ -194,7 +194,8 @@ def titled(known, question):
 
 
 _NOBODY = re.compile("流水|实际|对方|账上|账面|银行|合同|上面|上述|前面|这|那|他|她|本案|案里|知识库|资料|我们|签订|签的|双方|去年|今年|上传|要查")
-_FIRMS = re.compile("(?:有限|责任|股份|集团|公司)+")  # The end of many a name, and no one's.
+_FIRMS = re.compile("[有限责任股份集团公司]+")  # The end of many a name, and no one's.
+_LEAD = re.compile("^(?:请|帮我|麻烦|我想|想|查|看|问|核对|一下|下|[付转打汇退还欠]?给|欠|[和与跟])+")  # 看一下丙物流的合同 names 丙物流.
 
 
 def _someone_else(question, text, others, own):
@@ -207,9 +208,8 @@ def _someone_else(question, text, others, own):
             rest = rest.replace(name, " ")
             if name not in own and not named(text, name, known):
                 return True
-    said = re.findall(r"(?:[付转打汇退还]给|欠|[和与跟])([^\s，。？的]{2,20})的", rest) + re.findall(r"([一-鿿]{2,12})的《? 《 ", rest)
-    if any(one not in text and not _NOBODY.search(one) and not any(one.endswith(end) for own_ends in ends.values() for end in own_ends)
-           for one in said):
+    said = re.findall(r"(?:[付转打汇退还]给|欠|[和与跟])([^\s，。？的]{2,20})的", rest) + re.findall(r"([一-鿿]{2,12})的(?:[这那]?[份个])?[《“\"「]? 《 ", rest)
+    if any(_LEAD.sub("", one) not in text and not _NOBODY.search(one) for one in said):
         return True
     tails = {name: next((len(end) for end in parts if end in rest), 0) for name, parts in ends.items()}
     best = max(tails.values(), default=0)
@@ -272,7 +272,7 @@ def ahead(case, known, facts, whole, short, loose, others):
         (title, found), missing = titled(known, rest), []
         if len(found) != 1 or _someone_else(facts.question.replace(title, " 《 "), "\n".join(found[0][1]), others, facts.own):
             return [], whole  # Which one is meant is not clear.
-        if len(title) == 2 and re.search(rf"[一-鿿](?<![的份个这那本该和与跟在从看付签按照据]){title}", rest):
+        if len(title) == 2 and re.search(rf"[一-鿿](?<![的份个这那本该和与跟在从看付签按照据问下查案]){title}", rest):
             return [], whole  # 采购合同 is not the only contract there is.
     if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")

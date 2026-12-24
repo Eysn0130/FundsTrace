@@ -1,7 +1,7 @@
 """What the program reads by itself when a question names one of the case's documents. Synthetic."""
 import pytest
 
-from app.services import canvas_ahead, canvas_answer, canvas_library as library_of, case_database_review as review
+from app.services import canvas_ahead, canvas_answer, canvas_flows, canvas_library as library_of, case_database_review as review
 from app.services.knowledge import library, lookup
 from tests.test_canvas_flows import ask  # noqa: F401  the synthetic books
 from tests.test_canvas_library import ASKED, HEAD, PRICE, filed  # noqa: F401
@@ -59,7 +59,8 @@ def test_every_number_that_is_missing_is_named(ask, filed):  # noqa: F811
     "2026年3月退款有几笔？", "合成甲收到的退款有哪些？", "知识库里有什么资料？", "合同里写的价款是多少？", "付给合成丁的秘书工资多少？", "转账记录有哪些？",
     "他一共转出去多少钱？", "流水号 SYN-0009 付了多少？", "第 123 号流水是什么？", "302 号房的租金付了吗？", "你好", "谢谢",
     "本案2026年3月一共收了多少？", "本案8000元是谁付的？", "涉案 800 万元去哪了？", "备案2026年的钱有多少？", "编号 12345 的那笔钱是谁付的？",
-    "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "付给乙商贸的运输合同款有多少？", "付给乙商贸的合同款有多少？", "付给某某建材的运输合同款有多少？", "乙公司的运输合同签了多少钱？", "合成乙的合同签了多少钱？", "乙公司的《运输合同》签了多少钱？", "采购合同签了多少钱？", "6210000000000012 这个账户收了多少？"])
+    "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "付给乙商贸的运输合同款有多少？", "付给乙商贸的合同款有多少？", "付给某某建材的运输合同款有多少？", "乙公司的运输合同签了多少钱？", "合成乙的合同签了多少钱？", "乙公司的《运输合同》签了多少钱？", "采购合同签了多少钱？", "6210000000000012 这个账户收了多少？",
+    "付给某某物流的运输合同款有多少？", "某某物流的运输合同签了多少钱？", "乙公司的那份运输合同签了多少钱？", "乙公司的“运输合同”签了多少钱？"])
 def test_where_no_one_document_is_meant_nothing_is_said_and_the_model_goes_on(ask, filed, question):  # noqa: F811
     filed(FORM, MEETING, TALK, [HEAD.replace("甲方", "运输合同\n甲方"), PRICE], ["咨询合同\n合同编号：QH-HT-22"])
     asked = looked(ask, question)
@@ -171,7 +172,8 @@ def test_common_wordings_of_a_debt_are_read(ask, filed, line):  # noqa: F811
 
 
 @pytest.mark.parametrize("question", ["运输合同和流水的金额一致吗？", "付给对方的运输合同款有多少？", "这份运输合同签了多少钱？", "双方的运输合同签了多少钱？",
-    "看一下丙物流的运输合同签了多少钱", "运输合同里约定的合成丙物流的运费付了吗？"])
+    "看一下丙物流的运输合同签了多少钱", "运输合同里约定的合成丙物流的运费付了吗？",
+    "请问合同签了多少钱？", "查一下合同签了多少钱？", "帮我查合同签了多少钱？", "本案合同签了多少钱？"])
 def test_words_for_no_one_are_no_other_party(ask, filed, question):  # noqa: F811
     filed([HEAD.replace("甲方", "运输合同\n甲方"), PRICE])
     assert "50,000.00" in looked(ask, question).answer("")
@@ -191,3 +193,23 @@ def test_a_document_and_a_party_both_named_are_read(ask, filed):  # noqa: F811
     filed(DEMAND)
     for question in ("催告函里说的合成乙商贸欠的钱付了吗？", "催告函里提到的合成乙商贸付钱了吗？"):
         assert "| 合成乙商贸 | 合成甲 | CNY |" in looked(ask, question).answer("")
+
+
+def test_the_end_of_a_companys_name_is_no_ones():
+    others, text = {"合成乙商贸有限公司", "合成丙物流有限公司"}, "托运方：合成甲\n承运方：合成丙物流有限公司"
+    for question, other in (("付给某某建材有限公司的运输合同款有多少？", True), ("付给合成丙物流有限公司的运输合同款有多少？", False),
+                            ("付给丙物流有限公司的运输合同款有多少？", False), ("付给合成乙商贸有限公司的运输合同款有多少？", True)):
+        assert library_of._someone_else(question.replace("运输合同", " 《 "), text, others, {"合成甲"}) is other, question
+
+
+def test_one_name_within_another_is_still_named_beside_it():
+    facts = canvas_flows.Facts(own={"合成甲"})
+    others = ["合成丁", "合成丁香公司"]
+    assert canvas_ahead._parties("合成丁应退还 8,000 元，由合成丁香公司担保", others, facts) == others
+    assert canvas_ahead._parties("合成丁香公司应退还 8,000 元", others, facts) == ["合成丁香公司"]
+
+
+def test_a_party_that_is_not_made_out_is_named_without_an_amount_and_a_long_list_is_cut(ask, filed):  # noqa: F811
+    filed(["退款说明\n合成丁拖欠合成甲货款未退。"])
+    assert "资料里有“合成丁”的字样" in looked(ask, "退款说明里的钱退了吗？").answer("")
+    assert canvas_ahead._few([str(at) for at in range(7)]) == "“0、1、2、3、4”等 7 个对方"
