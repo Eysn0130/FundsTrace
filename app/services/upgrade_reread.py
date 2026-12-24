@@ -148,20 +148,78 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
-REREAD_GENERATION = 30
+#  31  taken by a change that enters main before this one.
+#  32  amount-sign-reading-v6: money that came back in a row writing the payment's
+#      own flag counts as it moved, where the balances of its ledger prove it.
+#  33  posting-identity-v11: a row whose number cells cannot be compared is one more
+#      print of a registered posting when own account, written second, amount,
+#      direction and balance after it are the same and either side has one such row
+#      (31 and 32 belong to changes under way beside this one).
+#  34  amount-sign-reading-v7, posting-statement-reading-v3: a cell of a transaction
+#      gives its own row's value in its own column and states nothing of the table
+#      (currency, unit, sign, receipt, posting); only a status or outcome column
+#      withholds its row, and only by a failure it records that no other one of its row
+#      contradicts with a success (the balances settle those); a refund counts, a
+#      reversal without its original counts, a hold is told by the balances.
+#  35  table-structure-reading-v12 (F84,
+#      user ruling of 2026-12-24): a heading says what its column holds and no
+#      cell changes that. Two columns of one name, bank or posting number that
+#      differ no longer withhold the row: the closest heading is read and both
+#      cells stay. 无, NULL, N/A, - and / are blank cells in status, flag,
+#      currency and amount columns; - is a flag only where the column writes +
+#      too. A two-ended row with one side blank counts with that side blank.
+#      amount-sign-reading-v9: a written flag the balances contradict counts as
+#      written, with a question, unless they prove money held; an income or
+#      expense column says its own direction; 存款 in a direction column is money
+#      received. F85: how an account is written (blank, a name, masked, all
+#      zeros, two own or two other columns that differ) never withholds a row
+#      whose amount, direction and own account or card are read, and no cell
+#      chooses the reading of a table; registered bank layouts included. A query
+#      account or card is the own one whatever merchant or terminal number its row
+#      writes, and a payer or payee cell left blank or written otherwise beside the
+#      ledger's own heading withholds nothing.
+#      posting-identity-v12: two rows that both write a transaction number, or a
+#      balance after the posting, and write them differently are two postings.
+#      A row whose status columns write both a success and a failure is told by its balances,
+#      and counts with a question where they cannot tell.
+#  36  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
+#      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
+#      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
+#      table-structure-reading-v11: freeze, feedback and rights material whose lines have another number
+#      of cells than their header is auxiliary, up to the first line that may be another table's.
+#      The other party's account under a heading of no known meaning (往来单位代码) is told by the heading
+#      and the values together; one query-account column with no other account is the own one. A row of amount 0
+#      whose balance is proved not to move is settled without its direction or status.
+#      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
+#      A blank unit cell is yuan where its column writes nothing or yuan, and waits where it writes another unit.
+#      In a column that asks 是否成功 and writes 1 or 01 for a success, 2 or 02 records none
+#      (amount-sign-reading-v10): the row is not counted unless the balances show that it
+#      moved money. Where no such code stands, only a balance that repeats the one before
+#      it leaves the row out.
+#      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
+#  46  amount-sign-reading-v11: 冲账 is paired with the payment its balance or its
+#      number proves; of one day a reversal pairs with the one payment its balance
+#      returns past though the two name the party differently. (37 to 45 are taken by
+#      changes that enter main beside this one.)
+#  47  pdf-v1 in archives and directories: a text PDF member is read as its
+#      tables and held to its pages like the same file alone; it was only kept.
+#  48  pdf-v2: where a PDF's balances break and close again, the stretches on
+#      either side count; the whole original waited before.
+REREAD_GENERATION = 48
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "d6379b8dfc5063fc52f49dc2e8b708a4"}
+READINGS_PINNED = {48: "ed527570d49304b79f204a1ccb04ee4b"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
     from app import source_posting_scope
-    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
+    from app import pdf_tables, table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
+    from .decisions import import_readings
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
     readings = {"profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
@@ -169,7 +227,8 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING, source_posting_scope.READING],
+                             table_cancellations.REFERENCE_READING, source_posting_scope.READING, import_readings.VERSION,
+                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION, pdf_tables.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
@@ -1122,6 +1181,18 @@ def _new_mapped_column(preview, old):
     return bool(current and current - positions(json.loads(old["result_json"] or "{}").get("table_summary")))
 
 
+def _headings(case_id, preview, surface):
+    """The preview with the heading rows a new upload is given by rule (generation 36)."""
+    from .decisions import import_queue
+
+    if surface != "v1" or not preview.get("table_summary"):
+        return preview
+    try:
+        return import_queue.settle_headers(case_id, preview["import_id"], preview)
+    except ServiceError:
+        return preview  # as for an upload: the preview stands as it was read
+
+
 def _prepare(case_id, old, replacing, budget):
     """A new session reading this original as a new upload would, committed but not yet written.
 
@@ -1149,9 +1220,14 @@ def _prepare(case_id, old, replacing, budget):
         held = set()
         preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
                                        redo_probe_of=old["import_id"], replacing=replacing, held_out=held)
+        preview = _headings(case_id, preview, surface)
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
+        kept = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [new_id])[0]["request_json"] or "{}")
+        if imports.pdf_cut_short(kept):
+            # A PDF was not read to its end this time: never settled as this generation's reading.
+            raise ServiceError(409, imports.PDF_INTERRUPTED, imports._errors[imports.PDF_INTERRUPTED])
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
                 or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
@@ -1247,6 +1323,15 @@ class _NeedsReview(Exception):
     """The write found rows to hold that its preview did not: nothing is written."""
 
 
+# What a write may refuse in one original alone: it holds a file another registration holds under
+# another scope, or a PDF in it was not read to its end this time.
+_REFUSALS = frozenset(("evidence_context_overlap", "historical_evidence_overlap", "pdf_read_interrupted"))
+
+
+class _Refused(Exception):
+    """The write refused one original (source, reason) that its preview accepted: nothing is written yet."""
+
+
 def _record_count(case_id):
     return db.q_raw("select count(*) n from import_records where case_id=?", [case_id])[0]["n"]
 
@@ -1323,7 +1408,17 @@ def _withdraw_originals(case_id, batches, *, serial=False):
 
 
 def reread_case(case_id):
-    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
+    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``."""
+    left = {}
+    while isinstance(outcome := _reread_pass(case_id, left), _Refused):
+        left[outcome.args[0]] = outcome.args[1]
+    return outcome
+
+
+def _reread_pass(case_id, left):
+    """One read and write of a case, as ``reread_case``, or the ``_Refused`` original it met.
+
+    ``left``: {source: reason} the write of an earlier pass refused; they are listed and the rest is read.
 
     A case this generation already read is read again only for originals that were unreadable
     then and are back (``_due``): that is the same upgrade. It keeps the case's state, its
@@ -1366,8 +1461,20 @@ def reread_case(case_id):
     budget = [0 if low_memory else _PARSED_RECORDS]
     try:
         for done, old in enumerate(sources, 1):
+            if reason := left.get(old["import_id"]):
+                skipped.append(_review_item(old, reason))
+                continue
+            itself = frozenset({old["import_id"]})
+            copies = frozenset(source["import_id"] for source in sources if source["import_id"] not in left
+                               and (source["sha256"], source["size_bytes"]) == (old["sha256"], old["size_bytes"]))
             try:
-                prepared.append((old, *_prepare(case_id, old, frozenset({old["import_id"]}), budget)))
+                try:
+                    prepared.append((old, *_prepare(case_id, old, itself, budget)))
+                except ServiceError as error:
+                    if error.code not in _REFUSALS or copies == itself:
+                        raise
+                    # Registrations of one original refuse each other's former reading: they are replaced together.
+                    prepared.append((old, *_prepare(case_id, old, copies, budget)))
             except ServiceError as error:
                 skipped.append(_review_item(old, error.code))
             with db.transaction():
@@ -1409,11 +1516,18 @@ def reread_case(case_id):
                 held = []
                 for index, (old, new_id, parsed, expected) in enumerate(prepared):
                     prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
-                    if defer_events:
-                        imports._run(new_id, parsed, defer_events=True)
-                    else:
-                        imports._run(new_id, parsed)
+                    try:
+                        if defer_events:
+                            imports._run(new_id, parsed, defer_events=True)
+                        else:
+                            imports._run(new_id, parsed)
+                    except ServiceError as error:
+                        if error.code not in _REFUSALS:
+                            raise
+                        raise _Refused(old["import_id"], error.code) from None
                     stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
+                    if stage["stage"] != "done" and stage["error_code"] in _REFUSALS:
+                        raise _Refused(old["import_id"], stage["error_code"])
                     if stage["stage"] != "done":
                         raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
                     # By original row, not by number: a row held now that its preview accepted
@@ -1446,10 +1560,11 @@ def reread_case(case_id):
             if appending:
                 summary = _combined(json.loads(previous["summary_json"]), summary)
             analysis_snapshot.invalidate(case_id)
+            issued = analysis_snapshot.revision(case_id)
             if previous.get("snapshot_dir") and not appending:
                 _queue_folder(previous["snapshot_dir"])
             _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(directory), staging_dir=None,
-                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
+                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=issued, issued_revision=issued,
                  progress_done=len(sources), attempts=0, forced=False, restore_due=False, mapping_file=mapping,
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
                  **({} if appending else {"code_identity": imports.code_identity()}))
@@ -1490,6 +1605,14 @@ def reread_case(case_id):
                      **_unreachable(previous, "review"))
         _drain_folders()
         return "review"
+    except _Refused as refused:
+        # Only this original meets another one's new rows: it is listed, and the rest is read without it.
+        _discard(prepared, staging)
+        with db.transaction():
+            if not restoring:
+                _set(case_id, staging_dir=None, state=previous.get("state") or "pending", attempts=previous.get("attempts") or 0)
+        _drain_folders()
+        return _Refused(*refused.args)  # Without its traceback, which holds what this pass parsed.
     except _Moved:
         _discard(prepared, staging)
         with db.transaction():
@@ -1835,8 +1958,9 @@ def review_preview_sync(cancelled, case_id, source_id):
         raise ServiceError(404, "reread_review_not_found", "这份原件不在需要核对的列表中")
     old = rows[0]
     with imports._source(old, snapshot=True) as stream:
-        return imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
-                                    replacing=frozenset({source_id}), review_of=source_id)
+        return _headings(str(case_id), imports._upload_sync(
+            cancelled, str(case_id), stream, old["filename"], old["surface"],
+            replacing=frozenset({source_id}), review_of=source_id), old["surface"])
 
 
 DEFERRED = "案件较大，待案件包分片功能上线后再重读"
@@ -1882,6 +2006,18 @@ def redrawing(case_id):
         _set(case_id, tracked_digest=_tracked_digest(case_id))
 
 
+@contextlib.contextmanager
+def same_write(case_id):
+    """In the caller's transaction: the revision moves inside for what is derived from the case as its last
+    write left it (which numbers are one ledger, ``account_identity``). Where that write was the re-read, the
+    case still stands as re-read and can be reverted."""
+    row = _row(case_id) or {}
+    stands = row.get("state") == "current" and row.get("write_revision") == analysis_snapshot.revision(case_id)
+    yield
+    if stands:
+        db.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(case_id), case_id])
+
+
 def _message(summary):
     return _summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "") + "。"
 
@@ -1903,6 +2039,7 @@ def _summary_text(summary):
 
 def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
+    from .. import account_identity
     from . import imports
     with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
@@ -1911,7 +2048,9 @@ def revert(case_id, *, expected_revision):
             raise ServiceError(409, "reread_revert_unavailable", NOTHING_TO_REVERT)
         # Reapplying the same generation and appending a restored original
         # both issue a fresh write revision, even with the same snapshot.
-        if not expected_revision or expected_revision != row.get("write_revision"):
+        # What the case's ledgers were read to be since (same_write) is no new revision to the user, and
+        # this very request may have waited for that read: the one the re-read issued still names it.
+        if not expected_revision or expected_revision not in (row.get("write_revision"), row.get("issued_revision")):
             raise ServiceError(409, "reread_revision_changed", "重读修订已变化，请刷新导入记录并重新确认。")
         if reason := _blocked(case_id, row):
             raise ServiceError(409, "reread_revert_blocked", reason)
@@ -1947,6 +2086,9 @@ def revert(case_id, *, expected_revision):
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
             request = {**json.loads(session["request_json"]), imports.UPGRADE_REVERTED_KEY: True}
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
+        # The restored tables hold what was read of the case's ledgers when the snapshot was taken, or
+        # nothing where that reading still waited: read them again under this program.
+        account_identity.read_later(case_id)
         analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,

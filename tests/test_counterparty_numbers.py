@@ -77,7 +77,7 @@ def test_a_row_without_numbers_lists_none():
 
 def test_one_number_under_two_ledgers_is_refused(monkeypatch):
     from app import db
-    answers = iter([[{"self_account": "3333-0000444"}, {"self_account": "33330000444"}], []])
+    answers = iter([[{"self_account": "3333-0000444"}, {"self_account": "33330000444"}], [], []])
     monkeypatch.setattr(db, "q_raw", lambda *_args, **_kw: next(answers))
     try:
         numbers.ledger_key(1, "33330000444")
@@ -106,7 +106,7 @@ def test_only_other_end_free_text_and_unmapped_columns_are_read():
 
 
 def test_the_other_ledger_names_us_blank_or_another(monkeypatch):
-    monkeypatch.setattr(numbers, "own_numbers", lambda _case, _record: frozenset({"6222020200112233"}))
+    monkeypatch.setattr(numbers, "own_numbers", lambda _case, _record, **_how: frozenset({"6222020200112233"}))
     record = SimpleNamespace(id="1")
     side = lambda written: numbers.names_us(1, record, SimpleNamespace(counterpart=written))
     assert side("6222-0202-0011-2233") == "us"

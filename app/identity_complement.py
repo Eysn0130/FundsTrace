@@ -26,16 +26,21 @@ Row reading (table_import._ranked_identity, advisor review of the I1 design):
 
 - the highest tier present in the header is read as before; a lower tier only
   fills a row whose higher tiers are all blank (H1);
-- two different values in one tier hold the row (``conflicting_field``); a
-  lower tier differing from the value taken only marks the row
-  (``identity_conflict``); values compare by their letters-and-digits key, or
+- two different values in one tier, or in tiers 2 and 3 of a row without a
+  tier 1 value, are read under the closest heading and mark the row
+  (``identity_conflict``) since table-structure-reading-v12 (F85, user ruling
+  of 2026-12-24); before, they held it (``conflicting_field``). A lower tier
+  differing from the value taken only marks the row; values compare by their letters-and-digits key, or
   by their text where either has none (B3);
 - an all-zero, masked or scientific-notation number is no value: it is not
   taken, holds no lower tier back and marks the row (review of 95d5c5bb, B-1);
 - a payment-institution layout keeps its own reading (B2): a 支付账号 column
   always, merchant fields (商户名称, 商户号 ...) only where the table has no
   counterparty account column; there a header naming a merchant or
-  terminal (商户, 终端) lets tier 2 and 3 mark a row, never fill it; a header
+  terminal (商户, 终端) lets tier 2 and 3 mark a row, never fill it. Since
+  table-structure-reading-v12 this holds for a bare column only: 查询账号 and
+  查询卡号 are the own ones by their heading, whatever merchant or terminal
+  number a row writes, unless the table has a wallet account column. A header
   with a counterparty name but no counterparty account lets a bare column mark
   a row, never fill it (M2); a two-ended table (payer and payee columns)
   keeps its reading (M6);
