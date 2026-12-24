@@ -348,7 +348,11 @@ class PostingEvidence:
             # 未入账. It is not the row's status field, and a cell that only
             # names a bank, this row or this table withholds nothing.
             # 未失败 and 撤销失败 in an outcome cell record no failure of the transaction.
-            said = table_status.without_denials(raw) if entry and i in section.outcomes else raw
+            own = entry and i in section.outcomes
+            if own and section.names[i] != sheet_statements.EFFECT_STATEMENT and table_status.moved_after_failure(raw):
+                # 付款失败，款项退回: the row counts and is asked about (table_status.status).
+                continue
+            said = table_status.without_denials(raw) if own else raw
             for scope,target,kind in _claims(said,number,statement_field=nominated or header_row is None,
                                              mention=False,failure_word=i not in notes or i in statuses,
                                              identifiers=self.notes):

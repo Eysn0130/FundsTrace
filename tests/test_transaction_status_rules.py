@@ -306,8 +306,9 @@ def test_a_failure_in_any_column_that_names_the_outcome_is_one(heading):
     for value in ("处理中", "待核实", "余额不足", "9"):
         assert _read(heading, value) == ASKED, value
     # A failure and a movement after it: neither left out as failed nor counted unmarked.
-    for value in ("付款失败，款项退回", "交易失败，次日已入账", "上一笔已拒付"):
-        assert _read(heading, value) in {ASKED, WAITS}, value
+    for value in ("付款失败，款项退回", "交易失败，次日已入账", "付款失败，款项已到账户", "失败重发成功"):
+        assert _read(heading, value) == ASKED, value
+    assert _read(heading, "上一笔已拒付") in {ASKED, WAITS}
 
 
 def test_yes_and_no_answer_the_heading():
@@ -331,8 +332,8 @@ def test_a_reason_for_failure_and_a_reply_count_only_by_the_failure_they_write()
         assert [_read(heading, value, beside=("",)) for value in (
             "交易失败", "未入账", "交易失败:余额不足", "交易失败:账户已冻结", "E001:交易失败", "失败(0)", "交易失败，次日已入账", "失败，已改用柜面办理",
             "付款失败，款项退回", "转账失败，已全额退回", "代付失败-退款", "付款失败，次日重新入账", "交易失败：-", "交易已撤销", "已撤销",
-            "交易失败，重发成功", "失败：无", "不成功:否", "代付失败退回", "柜面办理", "E07")] == [
-                *[FAILED] * 6, *[ASKED] * 9, *[COUNTED] * 6], heading
+            "交易失败，重发成功", "付款失败，次日退款成功", "失败：无", "不成功:否", "代付失败退回", "柜面办理", "E07")] == [
+                *[FAILED] * 6, *[ASKED] * 11, *[COUNTED] * 5], heading
         assert _read(heading, "银行已拒绝", beside=("",)) == WAITS, heading
 
 
@@ -367,6 +368,16 @@ def test_a_failure_and_what_is_written_behind_it_however_joined(heading):
             assert not wrong, wrong
 
 
+@pytest.mark.parametrize("heading", ["返回信息", "交易状态", "处理进度"])
+def test_a_failure_beside_money_said_to_have_moved_is_always_asked_about(heading):
+    """付款失败，款项已到账户 is no reason why nothing moved, whatever noun stands behind the movement."""
+    wrong = [cell for joint in ("，", "", "，网络超时，") for subject in ("", "款项", "资金", "实际", "对方")
+             for moved in ("已到账", "已入账", "已扣款", "已付款", "已转入", "已汇出", "已退款", "已冲正", "已还款", "已清算", "已出账", "次日入账", "随后退回", "又支付")
+             for tail in ("", "账户", "人民币100元", "金额100", "单位账户", "成功")
+             if _status(heading, cell := "付款失败" + joint + subject + moved + tail) != "unknown"]
+    assert not wrong, wrong
+
+
 def test_only_a_failure_alone_or_with_a_known_reason_leaves_its_row_out():
     """Whatever else follows the word may tell of money that moved: the row counts and asks."""
     for heading in ("处理说明", "返回信息", "失败原因"):
@@ -380,8 +391,8 @@ def test_only_a_failure_alone_or_with_a_known_reason_leaves_its_row_out():
     # The state of the transaction is a failure whatever its reason, unless money moved after it.
     for value in ("交易失败，户名不符", "交易失败，请联系客服", "交易失败，未入账", "失败，原因详见回单"):
         assert _read("交易状态", value) == FAILED, value
-    for value in ("付款失败，款项已返还", "付款失败冲正", "ATM取款失败冲正", "付款失败，退款成功", "上次付款失败，本次正常"):
-        assert _read("交易状态", value) in {ASKED, WAITS}, value
+    for value in ("付款失败，款项已返还", "付款失败冲正", "ATM取款失败冲正", "付款失败，退款成功"):
+        assert _read("交易状态", value) == ASKED, value
 
 
 def test_a_column_that_names_something_else_reports_no_outcome():
@@ -431,7 +442,7 @@ def test_whatever_is_written_against_the_transaction_there_is_asked_about(headin
                   "本笔已作废", "本笔无效", "本笔已撤销", "本次交易已撤销", "本行未入账", "交易被拒绝", "已退票", "仅为申请", "交易异常", "余额不足", "Failed",
                   "付款被拒", "REJECT", "DECLINE", "TradeClosed", "交易失败无此账户", "失败笔数05"):
         assert _read(heading, value) == ASKED, value
-    for value in ("失败：无", "未失败", "未拒付", "无异常", "失败重发成功", "撤销失败", "代付失败退回", "退款", "柜面办理", "9001", "成功"):
+    for value in ("失败：无", "未失败", "未拒付", "无异常", "撤销失败", "代付失败退回", "退款", "柜面办理", "9001", "成功"):
         assert _read(heading, value) == COUNTED, value
 
 

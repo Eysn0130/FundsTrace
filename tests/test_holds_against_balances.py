@@ -95,6 +95,7 @@ def test_a_balance_that_repeats_beside_a_gap_proves_nothing():
 
 @pytest.mark.parametrize("status,counts", [
     ("未拒付", True), ("未失败", True), ("没有失败", True), ("无拒付", True), ("撤销失败", True), ("冲正失败", True), ("失败后重发成功", True),
+    ("付款失败，款项已到账户", True), ("付款失败冲正", True),
     ("", True), ("处理中", True), ("77", True), ("交易已撤销", False), ("交易作废", False), ("订单已取消", False), ("已关闭", False),
     ("交易失败", False), ("未成功", False), ("已拒付", False), ("重发成功后失败", False), ("Declined", False), ("voided", False)])
 def test_only_a_recorded_failure_or_withdrawal_leaves_a_row_out(status, counts):

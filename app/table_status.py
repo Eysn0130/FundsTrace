@@ -13,9 +13,10 @@ balance chain, then the decision channel (2+1), then the yellow dot.
 - Not happened (not counted, not pending, the row stays retrievable):
   失败, 未成功, 拒付, 关闭, 撤销, 取消, 作废, 驳回, 未支付, 未到账, with or
   without 交易, 订单 or 已 before it. A failure one status cell records
-  stands, whatever another cell says. A word denied (未拒付, 无失败), a
-  failure made good (失败重发成功) and a cancellation that failed (撤销失败)
-  record none.
+  stands, whatever another cell says. A word denied (未拒付, 无失败) and a
+  cancellation that failed (撤销失败) record none. A cell that writes both a
+  failure and money that moved after it (付款失败，款项退回; 失败重发成功)
+  settles neither: the row counts and is asked about.
 - The heading says what the column holds (outcome_heading): any column named
   for the state or outcome of a transaction (状态, 入账状态, 业务状态, 支付结果,
   是否成功, 成功标志) is read as 交易状态 is. In a reason for failure (失败原因) a
@@ -77,11 +78,15 @@ _REASON = re.compile("不足|不符|不存在|不一致|不正[确常]|非正常
                      "无效|有误|错误|异常|故障|超时|超过|超限|超出|限额|限制|受限|冻结|挂失|止付|只收不付|久悬|不动户|控制|销户|注销|过期|失效|锁定|拒|否决|风控|风险|"
                      "可疑|涉案|名单|未(?:开通|开户|授权|签约|绑定|注册|认证|实名|激活|启用|预留|登记|通过|找到|知|响应|应答)|无(?:响应|应答)|重复|通讯|网络|密码|"
                      "验证|维护|关闭|取消|[中终]止|中断|断开|非法|不合法|格式|为空|缺[失少]")
-# In a reason these name no movement: one denied (未扣款, 不允许支付), whose account or limit it is, a second request.
+# These name no movement: one denied (未扣款, 不允许支付) or asked for twice; in a reason also whose account or limit
+# it is (转入账号有误, 超过支付限额), but not 款项已到账户.
 _STILL = re.compile(f"(?:尚未|并未|暂未|仍未|没有|未能|未予|不予|不能|不允许|不支持|无法|未|不)(?:实际|被)?(?:{_DEED})+(?:成功)?|重复(?:{_DEED}|提交)*|"
-                    f"(?:{_DEED}|[转汇划][入出]|[收付])(?=账?户|账号|卡|行(?!内)|方|人|单位|金额|限额|额度|渠道|通道|功能|权限|密码|系统|平台|指令|业务|交易)|只收不付|回[单执]|返回(?:代?码|信息)|[不未]成功")
+                    "只收不付|回[单执]|返回(?:代?码|信息)|[不未]成功")
+_WHOSE = re.compile(f"(?<![已经际项金])(?:{_DEED}|[转汇划][入出]|[收付])(?=账?户|账号|卡|行(?!内)|方|人(?!民)|单位|金额|限额|额度|渠道|通道|功能|权限|密码|系统|平台|指令|业务|交易)")
 _MOVED = re.compile("付(?!宝)|汇(?![率总])|转|划|支(?![行局持])|收|退(?![出休])|冲(?!突)|扣|返|补(?!充)|重(?:新|付|汇|发|转|划|做|提|出|办)|改(?:用|由|为|走|日|从|付|汇|转)|"
-                    "[存计记]入|入[账户]|到[账款]|记账|过账|上账|挂账|抹账|提现|充值|拨回|打回|回[款原到]|成功|放行|更正|更换|在途|暂挂|滞留|待处理|过渡|垫|次日|随后|又|另|第[二2]次|已(?:处理|完成|核销|解冻)")
+                    "[存计记]入|入[账户]|到[账款]|[记过上出]账|挂账|抹账|提现|充值|还款|缴费|清算|结算|代发|拨回|打回|回[款原到]|成功|放行|更正|更换|在途|暂挂|滞留|待处理|过渡|垫|"
+                    "次日|随后|又|另|第[二2]次|"
+                    "已(?!经|被|冻|销|挂失|注|过期|失效|关|锁|停|止付|取消|撤|作废|拒|达|超|退出|终止|通知|告知|联系|知|列入|受限)")
 _ANOTHER = re.compile("[上前下]一?[笔行条次]|首[笔次]|原交易|第[0-9一二三]+[笔行条次]|部分")
 # A cell that stands for an empty one.
 _NOTHING = re.compile("[-—–_/.*]+|无|無|空|null|none|n/a|nan")
@@ -93,21 +98,20 @@ _NO_ERROR = re.compile("0+|否|暂无|(?:无|没有|未发生)(?:错误|失败|�
 _WITHDRAWN = re.compile(f"{_OWN}(?:交易|订单|支付|付款|转账|汇款|业务|款项)?(?:已经|已|被|已被)?"
                         f"(?:撤销|撤消|取消|作废|关闭|驳回){_END}")
 # What else a cell writes against its transaction, whatever stands around it, and the words that deny it.
-_AGAINST = ("(?:失败|不成功|未成功|拒付|拒绝|被拒|作废|无效|驳回|退票|异常|超时|不予(?:受理|处理|办理)?|未完成|未处理|[未不]通过|[终中]止|"
+_AGAINST = (f"(?:失败|不成功|(?:未|未能|没有|未获)(?:{_DEED})*成功|拒付|拒绝|被拒|作废|无效|驳回|退票|异常|超时|不予(?:受理|处理|办理)?|未完成|未处理|[未不]通过|[终中]止|"
             f"(?:余额|额度|资金)不足|(?:无法|不能|至今未|还未|不){_POSTED})")
 _ADVERSE = re.compile(_AGAINST)
-_ENGLISH = re.compile("(?<![a-z])(?:fail(?:ed|ure)?|(?:unsuccess|not[ _]success)(?:ful)?|declined?|reject(?:ed)?|refused?|den(?:y|ied)|abort(?:ed)?|"
-                      "cancel(?:l?ed|lation)?|closed|void(?:ed)?|error|time[ -]?out)(?![a-z])", re.I)
+_ENGLISH = re.compile("(?<![a-z])(?:[a-z]*fail(?:ed|ure)|fail|not[ _]?paid|(?:unsuccess|not[ _]success)(?:ful)?|declined?|reject(?:ed)?|refused?|den(?:y|ied)|abort(?:ed)?|"
+                      "cancel(?:l?ed|lation)?|(?:trade|order|pay)?closed|void(?:ed)?|error|time[ -]?out)(?![a-z])", re.I)
 _CAMEL = re.compile("(?<=[a-z])(?=[A-Z])")
 _DENIED = re.compile("(?:没有|并未|未|无|没|非|不)(?:被|曾|有)?(?:撤销|撤消|取消|作废|关闭|驳回|退票|拒付|拒绝|异常|超时)|"
                      "(?:失败|拒付|拒绝|退票)(?:退回|退款|退汇|返还)" + _END + "$")
 # The type of a transaction names its business (支票退票, 信用卡拒付, 退票费): only what ends in a failure says how it went.
 _TYPE_HEADING = re.compile("(?:交易|业务)?(?:类型|种类|类别|方式)|(?:交易)?渠道|摘要代码")
 _TYPE_FAILED = re.compile(f"(?:失败|[不未]成功|[不未]通过|拒绝|被拒|作废|无效|驳回|超时|异常|不足|不予受理|[中终]止|(?:尚未|没有|无法|不能|未)(?:{_DEED})+|"
-                          f"(?:已|被|交易)(?:拒付|退票)|^拒付){_END}$|拒绝{_DEED}")
+                          f"(?:已|被|交易)(?:拒付|退票)|^拒付)(?:[^一-鿿]*|[(\\[【:,;-].*)$|拒绝{_DEED}")
 _FAILED = re.compile("失败|不成功|未成功|拒付|拒绝")
 _NOT_FAILED = re.compile("(?:没有|并未|未|无|没|非|不)(?:被|曾|有|发生)?(?:失败|拒付|拒绝)")
-_MADE_GOOD = re.compile("(?:重[新发付汇试提做]|补[发付汇]|再次|二次|第[二2]次|次日|随后|本次)[^,，;；。]{0,8}(?<![未不])成功")
 _CANCEL_FAILED = re.compile("(?:撤销|撤消|冲正|冲销|抹账|取消)(?:交易|操作)?(?:失败|未成功|不成功)")
 ACCEPTED_ONLY = frozenset(("受理成功", "银行受理成功", "已受理", "已提交"))
 YES = frozenset(("是", "y", "yes"))
@@ -141,7 +145,7 @@ _FORM = re.compile("[*]?(?:必[填输]|选填|可选)项?|(?:代?码|代号|名�
                    "[0-9a-z](?:[,;/、|][0-9a-z])+|(?:[0-9a-z]{1,2}(?:[-:=]|为|表示)?)?[是否](?:[,;/、|]?(?:[0-9a-z]{1,2}(?:[-:=]|为|表示)?)?[是否])+")
 _VALUE = re.compile("成功|失败|正常|完成|处理中|有效|无效|关闭|取消")
 _LISTED = re.compile("[0-9a-z,;/、|]")
-_OTHER_VALUE = re.compile("(?:冲正|抹账|退款|退货|撤销|审核|审批|查询|核对|对账|短信|通知|发送|推送|打印|登录|验证)(?:是否)?(?:成功|失败|通过|完成|正常)")
+_OTHER_VALUE = re.compile("(?:账户|账号|卡|凭证|票据|存单|工单|冲正|抹账|退款|退货|撤销|审核|审批|查询|核对|对账|短信|通知|发送|推送|打印|登录|验证)(?:是否)?(?:状态)?(?:成功|失败|通过|完成|正常|有效|:)|冻结|销户|挂失")
 _SIMPLIFIED = str.maketrans("狀態結賬帳帐處銀業訂單轉應響敗錯誤標誌識匯劃執過與說記關閉廢銷筆發無滿復覆貨驗審號戶", "状态结账账账处银业订单转应响败错误标志识汇划执过与说记关闭废销笔发无满复复货验审号户")
 _REFUNDED = re.compile(r"^已(?:全额)?退款(?:[（(].*[)）])?$")
 _RECEIPT = re.compile(r"回执|不作为.{0,12}到账依据")
@@ -291,7 +295,7 @@ def status(values, *, receipt=False):
             readings.add("counted")
         elif _NOT_FAILED.fullmatch(value) or _NONE_FAILED.fullmatch(value):
             readings.add("counted")
-        elif _failed(value) and (_ANOTHER.search(value) or _moved_after(value[_FAILED.search(value).end():])):
+        elif _failed(value) and (_ANOTHER.search(value) or moved_after_failure(value)):
             readings.add("unknown")
         elif value in NOT_HAPPENED or _NOT_DONE.fullmatch(value) or _WITHDRAWN.fullmatch(value) or _failed(value):
             readings.add("not_happened")
@@ -309,15 +313,20 @@ def status(values, *, receipt=False):
 
 
 def without_denials(text):
-    """An outcome cell without its words that deny a failure (未失败, 失败：无), name a failed cancellation or are made good."""
-    text = _CANCEL_FAILED.sub("", _NOT_FAILED.sub("", _NONE_FAILED.sub("", text)))
-    good = [match.end() for match in _FAILED.finditer(text) if _MADE_GOOD.search(text, match.end())]
-    return text[max(good, default=0):]
+    """An outcome cell without its words that deny a failure (未失败, 失败：无) or name a failed cancellation (撤销失败)."""
+    return _CANCEL_FAILED.sub("", _NOT_FAILED.sub("", _NONE_FAILED.sub("", text)))
 
 
 def _failed(value):
-    """Whether a status cell records a failure of its own transaction that nothing after it made good."""
+    """Whether a status cell writes a failure of its own transaction."""
     return bool(_FAILED.search(without_denials(value)))
+
+
+def moved_after_failure(text):
+    """Whether an outcome cell writes a failure and money that moved after it (付款失败，款项退回): it withholds nothing by
+    itself, status() has the row counted and asked about."""
+    value = _plain(text)
+    return _failed(value) and _moved_after(value[_FAILED.search(value).end():])
 
 
 def _stated_failure(value):
@@ -337,12 +346,17 @@ def _stated_failure(value):
 
 def _says_why(part):
     return bool(_CODED.fullmatch(part) or _PROMPT.fullmatch(part)
-                or (_REASON.search(part) or _STILL.search(part)) and not _MOVED.search(_STILL.sub("", part)))
+                or (_REASON.search(part) or _STILL.search(part)) and not _MOVED.search(_unmoved(part)))
 
 
 def _moved_after(rest):
     """Whether the words behind a failure tell of a movement after it."""
-    return any(_MOVED.search(_STILL.sub("", part)) for part in _PARTS.split(rest) if part and not _PROMPT.fullmatch(part))
+    return any(_MOVED.search(_unmoved(part)) for part in _PARTS.split(rest) if part and not _PROMPT.fullmatch(part))
+
+
+def _unmoved(part):
+    left = _STILL.sub("", part)
+    return _WHOSE.sub("", left) if _REASON.search(part) else left
 
 
 def limit_label(text):
