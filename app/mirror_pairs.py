@@ -3046,13 +3046,14 @@ def _regular(pairs, dated):
     multiples of the shortest (a weekend left out); two, within an hour as well. An interval may be off by TOLERANCE, or
     a minute more where a record writes no seconds, and so may the shortest each time it is counted. A receipt certainly
     before its own payment is likelier the one of the payment before. Where the payment or the next one's receipt states
-    only its day, any interval may be what the transfer took."""
+    only its day, any interval may be what the transfer took; and one interval left of several tells nothing alone."""
     if any(_reach(payee, dated)[1] < _reach(payer, dated)[0] for payer, payee in pairs):
         return True
     pairs = sorted(pairs, key=lambda pair: _clock(pair[0]))
-    gaps = [_clock(after) - _clock(before) for (before, _), (after, receipt) in zip(pairs, pairs[1:])
+    gaps = [_clock(receipt if after["id"] in dated else after) - _clock(before)
+            for (before, _), (after, receipt) in zip(pairs, pairs[1:])
             if before["id"] not in dated and receipt["id"] not in dated]
-    if not gaps:
+    if len(gaps) < min(2, len(pairs) - 1):
         return True
     least, hour = min(gaps), timedelta(hours=1)
     off = TOLERANCE + timedelta(minutes=any(row["id"] in dated.minute for pair in pairs for row in pair))

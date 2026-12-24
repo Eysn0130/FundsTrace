@@ -160,11 +160,12 @@ def test_books_cut_at_either_end_of_a_chain_do_not_lose_a_transfer(client, make_
 DAY = 86400
 
 
-def _spaced(client, make_case, clocks, shifted, early=0, booked=None, minute=False, more=()):
+def _spaced(client, make_case, clocks, shifted, early=0, booked=None, minute=False, more=(), bare=()):
     """A paid 43 at each of ``clocks`` (hours). Shifted: B booked each at the time of the next; A's book begins after the
     first and B's ends before the last. Else B booked each at once, and each book covers only the hour before the first and
     after the last, so that neither is known to be whole. ``early``: seconds B's clock is ahead.
-    ``booked``: the hours B writes instead; ``minute``: B writes no seconds; ``more``: moves of A's book and of B's."""
+    ``booked``: the hours B writes instead; ``minute``: B writes no seconds; ``more``: moves of A's book and of B's;
+    ``bare``: the book and the place in it of the one of these that states only its day."""
     from datetime import datetime, timedelta
 
     at = lambda hours, seconds=0: str(datetime(2041, 3, 15, 10) + timedelta(hours=hours, seconds=seconds))  # noqa: E731
@@ -174,10 +175,14 @@ def _spaced(client, make_case, clocks, shifted, early=0, booked=None, minute=Fal
         (at(clock, 0 if booked else 5 - early), A, 43) for clock in booked or shown]
     for moves, others in zip((ours, theirs), more):
         moves += others
-    ends = {A: {"first": at(shown[0], -1200)}, B: {"last": at(shown[-1], 1200)}} if shifted else dict.fromkeys(
+    near = 22 if bare else 1 / 3  # a record that states only its day needs rows of the days beside it
+    ends = {A: {"first": at(shown[0] - near)}, B: {"last": at(shown[-1] + near)}} if shifted else dict.fromkeys(
         (A, B), {"first": at(shown[0] - 1), "last": at(shown[-1] + 1)})
     for own, moves in ((A, ours), (B, theirs)):
         rows = _ledger(own, moves, True, **ends[own])
+        if bare and own == bare[0]:
+            row = [row for row in rows if row[6] == "43.00"][bare[1]]
+            row[0] = row[0][:10]
         if minute and own == B:
             rows = [[row[0][:-3], *row[1:]] for row in rows]
         register(client, cid, book(f"{own}.csv", rows, head=HEAD))
@@ -225,6 +230,13 @@ def test_a_booking_time_written_to_the_minute_leaves_a_minute_more(client, make_
     late = [day * 24 + (50 if number % 2 == 0 else -115) / 3600 for number, day in enumerate(days)]
     cid = _spaced(client, make_case, late, True, booked=[day * 24 + 50 / 3600 for day in days[1:]], minute=True)
     assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("clocks,own,place", [
+    ([.3, 24.3, 48.3, 72.3], A, 1), ([0, 26.4, 52.8, 79.2], B, 2), ([0, 26.4, 52.8, 79.2], A, 0)])
+def test_one_record_without_a_time_does_not_make_the_payments_irregular(client, make_case, clocks, own, place):
+    """Each booked at the time of the next payment, a day or 26.4 hours later; one record states only its day."""
+    assert _rules(_spaced(client, make_case, clocks, True, bare=(own, place))) == []
 
 
 def test_a_receipt_written_to_the_minute_is_not_earlier_than_its_payment(client, make_case):
