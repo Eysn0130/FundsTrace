@@ -370,12 +370,12 @@ export function createImportWorkflow(options) {
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
     if (item.entry && item.binding && !item.binding.done) {
-      if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: UNLISTED_MESSAGE }); return; }
+      if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: item.stoppedByUser ? '' : UNLISTED_MESSAGE }); return; }
       if (!current(item, token)) return;
     }
     const value = item.preview;
     const fixedPdf = hasFixedPdfLayout(value);
-    update(item, { phase: 'committing', error: '', job: null }); task(item);
+    update(item, { phase: 'committing', error: '', job: null });
     try {
       const result = await whenEditable(item, token, () => options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
         mapping: value.feedback || fixedPdf ? value.mapping : item.mapping, mark_accounts: fixedPdf ? [] : item.marked,
@@ -384,12 +384,14 @@ export function createImportWorkflow(options) {
         ...(item.materialGroupId ? { material_group_id: item.materialGroupId } : {}) }, lifetime.signal));
       if (!current(item, token)) return;
       if (result.case_id !== options.target.caseId || result.import_id !== item.importId) throw new Error('导入确认与当前案件不一致。');
+      // Reported as a task only once it was sent: a commit held back by a stop is no task to follow.
+      task(item);
       await poll(item, token, false, pollSignal);
     } catch (failure) {
       if (!current(item, token)) return;
       // Stopped before it was sent: still a preview to confirm, with nothing to look up.
-      if (failure?.unsentStop) update(item, { phase: 'ready', error: '' });
-      else if (obsolete(failure)) retirePreview(item, failure);
+      if (failure?.unsentStop) { update(item, { phase: 'ready', error: '' }); return; }
+      if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: 'unknown', error: failure.message });
       task(item);
     }
@@ -494,7 +496,7 @@ export function createImportWorkflow(options) {
             // Every batch made from this file answers for the same line of the list.
             const binding = { ids: [value.import_id, ...(value.next_batches ?? []).map(batch => batch.import_id)], automatic: value.automatic === true, done: false };
             for (const row of items) if (row === item || row.entry === item.entry) row.binding = binding;
-            if (!await bound(item, token)) { if (current(item, token)) update(item, { error: UNLISTED_MESSAGE }); continue; }
+            if (!await bound(item, token)) { if (current(item, token)) update(item, { error: item.stoppedByUser ? '' : UNLISTED_MESSAGE }); continue; }
             if (!current(item, token)) return;
           }
           // Only a fresh upload can authorize automatic submission. Repreview,
@@ -1009,7 +1011,8 @@ export function createImportWorkflow(options) {
       if (!item || !alive() || running || withdrawing || item.phase !== 'ready' || item.dirty || item.checkedColumns?.length || !item.preview
         || !item.preview.feedback && !item.preview.table_summary && item.preview.stats.ok === 0
         || items.some(row => active(row) || row.phase === 'unknown')) return;
-      item.autoHeld = item.autoSubmit = false;
+      // Asked for by the user now: an earlier stop no longer holds it back.
+      item.autoHeld = item.autoSubmit = item.stoppedByUser = false;
       await followImport(item, ++item.request, true);
       await drain();
     },

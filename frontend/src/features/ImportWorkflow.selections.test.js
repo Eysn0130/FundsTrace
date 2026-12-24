@@ -559,7 +559,9 @@ test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the cas
   const commit = client.commit;
   // The screen reloads once the first file is in: the second file's step lands there.
   client.commit = async (...args) => { const value = await commit(...args); if (value?.import_id === 'a.csv-1') closed = true; return value; };
-  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 5 });
+  const tasks = new Map();
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, intakeWaitMs: 5,
+    onTask: task => tasks.set(task.id, task.state ?? task.status ?? task.phase) });
   try {
     await flow.start();
     const done = flow.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
@@ -574,5 +576,8 @@ test.each(['preview', 'bind', 'commit'])('stopped while its %s waits for the cas
     expect(calls.filter(call => call[0] === 'commit').map(call => call[1])).toEqual(['a.csv-1']);
     expect(lines(flow).map(line => line[1])).not.toContain('unknown');
     expect(lines(flow)[0]).toEqual(['a.csv', 'done']);
+    // What was never sent is not left as a task under way.
+    expect([...tasks].filter(([id]) => id !== 'import:a.csv-1')).toEqual([]);
+    expect(tasks.get('import:a.csv-1')).not.toBe('running');
   } finally { flow.dispose(); }
 });
