@@ -913,9 +913,14 @@ def _project(evidence, collect_endpoints, staging):
                     if carrier in account_numbers and _whole_number(carrier):
                         # A full number that keeps a ledger is that account, also where a register gives a card of
                         # the same number to another one. Written as an account only opposite others, it is the
-                        # card of the one account registered with it.
-                        holder = None if carrier in own_ledgers else card_account(carrier)
-                        direct, linked = (set(), {holder}) if holder else ({carrier}, set())
+                        # card of the one account registered with it; registered with several, it stays open.
+                        registered = card_ledgers.get(carrier, {carrier})
+                        if carrier in own_ledgers or registered == {carrier}:
+                            direct, linked = {carrier}, set()
+                        elif card_account(carrier):
+                            direct, linked = set(), {card_account(carrier)}
+                        elif linked and len(registered) == 1:
+                            direct = set()
                     elif not linked and carrier in account_numbers and card_ledgers.get(carrier, {carrier}) == {carrier}:
                         direct = {carrier}
                     elif not linked and not direct and carrier not in account_numbers and card_account(carrier):

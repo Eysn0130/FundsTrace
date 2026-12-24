@@ -299,6 +299,30 @@ def test_a_card_written_as_another_books_counterparty_account_stays_with_its_acc
     assert pending == before[1] == 1 and nodes == sorted([OWN, LEFT, RIGHT, card])
 
 
+@pytest.mark.parametrize("holder", ["child", "short", "parent", "several"])
+def test_a_card_written_as_another_books_counterparty_account_changes_nothing(client, make_case, holder):
+    """The register gives the card to a subaccount, a short number, a main account or two accounts: whatever that
+    leaves a column of accounts and cards at, another file's column of counterparties does not change it."""
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card = make_case("SYN card of " + holder), "6222000000000099"
+    ledger = "SYN-A" if holder == "short" else OWN
+    main, child = (OWN, LEFT + "1") if holder == "parent" else (RIGHT + "1", OWN)
+    accounts = [account(number=ledger, card=card)] + [account(number=RIGHT + "2", card=card)] * (holder == "several")
+    accepted(client, cid, [("tx.csv", table("transaction", [
+        transaction(**{"交易卡号": card, "交易账号": ledger, "交易对手账卡号": LEFT, "收付标志": "进", "交易流水号": "SYN-T1"}),
+        transaction(**{"交易卡号": "", "交易账号": LEFT, "交易对手账卡号": card, "对手开户银行": "Synthetic bank", "交易流水号": "SYN-T2",
+                       "交易时间": "2026-01-01 10:00:20"})])), ("accounts.csv", table("account", accounts))]
+        + [("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": main, "子账户账号": child}]))] * (holder in ("child", "parent")))
+    before = _facts(client, cid)
+    if holder in ("child", "short"):
+        assert [edge[2:] for edge in before[3] if edge[0] == LEFT] == [(2, "20.50")]
+    _folder(client, cid, _book("other.csv", card, 9, own=RIGHT))
+    after = _facts(client, cid)
+    assert [edge for edge in after[3] if edge[0] == LEFT] == [edge for edge in before[3] if edge[0] == LEFT]
+    assert after[1] == before[1]
+
+
 def test_a_mark_on_a_mixed_column_goes_to_the_ledger_of_that_number(client, database, make_case, monkeypatch):
     """A restored case: the register gives a card of the same number to another account, which takes no mark."""
     from app import evidence_resolution
