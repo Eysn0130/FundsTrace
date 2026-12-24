@@ -513,5 +513,10 @@ function syncCase(){
     return false
   })
 }
+// A reload or a closed window lets the next page of the same or another case take the library over.
+window.addEventListener('pagehide',()=>{
+  void fetch('/api/knowledge/leave',{method:'POST',credentials:'same-origin',keepalive:true,
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({window:epoch})}).catch(()=>{})
+})
 window.addEventListener('funds-trace:workbench',syncCase)
 if(window.fundsWorkbenchReady)syncCase()

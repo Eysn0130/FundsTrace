@@ -1,26 +1,46 @@
-"""The sums of an answer about the books: the canvas's own (`canvas_totals`), over the records an answer is about.
+"""The sums of an answer about the books, as the canvas counts them, over the records an answer is about.
 
-The snapshot only says which records those are and who stands on either side. How a payment both ledgers state is
-counted, which relation it is counted on and how many groups are undecided is asked of the functions the canvas
-draws from, in a read of the case at the snapshot's own revision.
+The snapshot says which records those are, who stands on either side and which of them something decides about.
+How a payment both ledgers state is counted, which relation it is counted on and how many groups are undecided is
+asked of the functions the canvas draws from, in a read of the case at the snapshot's own revision.
 """
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
+import hashlib
 import re
 
-from .. import canvas_totals, counterparty, db, funds_projection
+from .. import counterparty, db, funds_projection
 
 FULL = "[0-9]{10,}"  # A whole number, as account_keys reads one. 8888 may be anyone's.
-_SOURCE = "select f.* from effective_flows f where f.case_id=?"
 TABLES = {
     # The two ends the canvas draws each record between.
-    "flow_sides": "create table flow_sides (flow_no bigint not null primary key, payer_key varchar, payee_key varchar)",
+    "flow_sides": "create table flow_sides (flow_no bigint not null primary key, payer_key varchar, payee_key varchar, decided boolean not null)",
     # An end as a person knows it: `party` holds together the ends that are one account written alike.
     "parties": """create table parties (key varchar not null primary key, party varchar not null, label varchar not null,
         name varchar, account varchar, own boolean not null)""",
     "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
 }
+
+# Both sides of each record as the canvas draws them, whichever account's ledger it was written in. Who a side is
+# goes by the case's own reading of the accounts (TABLES), what it is called by the record itself. Written out once:
+# every question reads it several times over.
+ROWS = """create table sided_rows as with named as (
+    select l.*, coalesce(nullif(trim(own_name),''),nullif(trim(own_account),''),'本方') own_label,
+        coalesce(nullif(trim(peer_name),''),nullif(trim(peer_account),''),'未写对方') peer_label,
+        s.payer_key, s.payee_key, s.decided, a.party payer_party, b.party payee_party,
+        coalesce(a.own,false) payer_own, coalesce(b.own,false) payee_own,
+        case when s.payer_key is null then '未写对方' when a.own then a.label else coalesce(nullif(trim(l.payer_name),''),a.label) end one_payer,
+        case when s.payee_key is null then '未写对方' when b.own then b.label else coalesce(nullif(trim(l.payee_name),''),b.label) end one_payee
+    from ledger_rows l left join flow_sides s on s.flow_no=l.flow_no
+        left join parties a on a.key=s.payer_key left join parties b on b.key=s.payee_key)
+    select n.*, strftime(n."time",'%Y-%m') "month",
+    case when payer_own and payee_own then '内' when payer_own then '出' when payee_own then '入'
+        when payer_key is not null or payee_key is not null then '外' end kind,
+    case when payer_key is not null or payee_key is not null then one_payer end payer_label,
+    case when payer_key is not null or payee_key is not null then one_payee end payee_label,
+    exists(select 1 from pending_members p where p.flow_no=n.flow_no) pending
+from named n order by flow_no"""
 
 
 @dataclass(frozen=True)
@@ -33,35 +53,25 @@ class Edge:
     amount: Decimal | None  # None where a record's own amount could not be read.
 
 
-def load(connection, case_id, insert):
-    """Fill the snapshot's tables of sides, within the same committed read as its records."""
+def load(connection, insert):
+    """Fill the tables of who the ends are from the snapshot's own rows."""
     import pandas as pd
-    for table in TABLES.values():
-        connection.execute(table)
-    drawn = counterparty.leaf_source(_SOURCE)
-
-    def fill(table, columns, rows):
-        if rows:
-            insert(connection, table, pd.DataFrame(rows, columns=columns, dtype=object))
-
-    with db.raw_rows(f"""select f.id::varchar flow_no,nullif(f.payer_account,'') payer_key,nullif(f.payee_account,'') payee_key
-                         from ({drawn}) f""", [case_id]) as rows:
-        batch = []
-        for row in rows:
-            batch.append(tuple(row.values()))
-            if len(batch) == 8192:
-                fill("flow_sides", list(row), batch)
-                batch = []
-        fill("flow_sides", ["flow_no", "payer_key", "payee_key"], batch)
-    sides = " union all ".join(f"""select f.{side}_account key,trim(coalesce(f.raw_{side}_account,'')) number,
-            trim(coalesce(case when f.self_account=f.{side}_account then nullif(trim(f.self_name),'') end,f.{side}_name,'')) name,
-            coalesce(f.self_account=f.{side}_account,false) own from drawn f where coalesce(f.{side}_account,'')<>''"""
-                              for side in ("payer", "payee"))
-    seen = [(row["key"], row["number"], row["name"] if counterparty.given(row["name"], name=True) else "", row["own"])
-            for row in db.q_raw(f"with drawn as ({drawn}) select distinct * from ({sides}) order by all", [case_id])]
+    sides = " union all ".join(f"""select s.{side}_key key,trim(coalesce(l.{side}_account,'')) number,l.{side}_name written,l.own_name,
+            not starts_with(s.{side}_key,'{counterparty.LEAF_PREFIX}') and (l.way='{way}' or s.payer_key=s.payee_key and l.way is not null) own
+            from flow_sides s join ledger_rows l using(flow_no) where s.{side}_key is not null"""
+                              for side, way in (("payer", "出"), ("payee", "入")))
+    seen = [(key, number, name if counterparty.given(name, name=True) else "", own) for key, number, name, own in connection.execute(
+        f"""select distinct key,number,trim(coalesce(case when own then nullif(trim(own_name),'') end,written,'')) name,coalesce(own,false) own
+            from ({sides}) order by all""").fetchall()]
     parties, numbers = _parties(seen)
-    fill("parties", ["key", "party", "label", "name", "account", "own"], parties)
-    fill("party_numbers", ["party", "number"], numbers)
+    for table, columns, rows in (("parties", ["key", "party", "label", "name", "account", "own"], parties),
+                                 ("party_numbers", ["party", "number"], numbers)):
+        for start in range(0, len(rows), 8192):
+            insert(connection, table, pd.DataFrame(rows[start:start + 8192], columns=columns, dtype=object))
+    connection.execute(ROWS)
+    # Every way a side is written, once.
+    for side in ("payer", "payee"):
+        connection.execute(f"create table {side}_names as select distinct {side}_name,{side}_party,way,own_name,own_card from sided_rows order by all")
 
 
 def _parties(seen):
@@ -129,33 +139,34 @@ def _at(snap):
         raise Moved
 
 
-def edges(snap, flows=None, labels=None):
-    """What the canvas counts for these records (None: all of the case), by relation and currency.
+def edges(snap, where="true", params=(), label=None):
+    """What the canvas counts for the records `where` chooses, by relation and currency, and by the column `label` too.
 
-    With `labels`, one for each record, a payment stands under the label of the record the canvas shows for it.
-    Those, and only those, come from the query under the canvas's sums: it is not divided any further there."""
+    A record nothing decides about is a payment of its own, as written, whatever is chosen with it (`totals` of
+    funds_projection.cte, which also says which those are). A large case holds little else, and they are added up
+    where they lie. The rest are folded by the canvas's own query, with the ends the snapshot of this very revision
+    has for them; a payment then stands under the label of the record the canvas shows for it."""
     from .. import analysis_snapshot
+    by = f'"{label}"' if label else "null::varchar"
     with analysis_snapshot.case_read_snapshot(snap.case_id):
         _at(snap)
-        if labels is not None:
-            return _labelled(snap.case_id, flows, labels)
-        whole = canvas_totals.all_relation_totals(snap.case_id, flow_ids=flows)
-        currencies = sorted({item["currency"] for row in whole for item in row["amount_totals"]})
-        # One count is given for each relation. Of several currencies each is asked for by itself.
-        parts = [(currency, canvas_totals.all_relation_totals(snap.case_id, flow_ids=flows, currency=currency))
-                 for currency in currencies] if len(currencies) > 1 else [(currency, whole) for currency in currencies]
-        return [Edge(None, row["payer"], row["payee"], currency, row["cnt"], None if item["amount"] is None else Decimal(item["amount"]))
-                for currency, rows in parts for row in rows for item in row["amount_totals"]]
-
-
-def _labelled(case_id, flows, labels):
-    source = f"""select f.*,l.canvas_label from ({counterparty.leaf_source(_SOURCE)}) f join (select unnest(?::bigint[]) canvas_flow,
-        unnest(?::varchar[]) canvas_label) l on l.canvas_flow=f.id"""
-    rows = db.q_raw(funds_projection.source_summary_query(source, ("canvas_label", "payer_account", "payee_account"), canonical=True),
-                    [case_id, flows, labels])
-    return [Edge(row["canvas_label"], row["payer_account"] or None, row["payee_account"] or None, row["source_currency"],
-                 int(row["source_count"]), row["source_amount"] if row["known_amounts"] == row["source_count"] else None)
-            for row in rows if not row["is_total"]]
+        rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount)
+            from sided_rows base where ({where}) and not decided group by all order by all""", params).fetchall()
+        shared = snap.connection.execute(f"""select flow_no,payer_key,payee_key,amount::varchar,currency,{by}
+            from sided_rows base where ({where}) and decided order by flow_no""", params).fetchall()
+        if shared:
+            flows, payers, payees, amounts, currencies, labels = map(list, zip(*shared))
+            source = """select ?::bigint case_id,unnest(?::bigint[]) id,unnest(?::varchar[]) payer_account,unnest(?::varchar[]) payee_account,
+                unnest(?::varchar[])::decimal(18,2) amount,unnest(?::varchar[]) currency,null::decimal(18,2) balance"""
+            rows += [tuple(row.values()) for row in db.q_raw(funds_projection.totals_cte(source) + """
+                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) cnt,count(amount) known,sum(amount) amount
+                from ordinary_facts f join (select unnest(?::bigint[]) flow,unnest(?::varchar[]) label) l on l.flow=f.id
+                group by all order by all""", [snap.case_id, flows, payers, payees, amounts, currencies, flows, labels])]
+    sums = {}
+    for *key, count, known, amount in rows:
+        before = sums.get(tuple(key), (0, Decimal(0)))
+        sums[tuple(key)] = before[0] + count, None if before[1] is None or known < count else before[1] + amount
+    return [Edge(*key, count, amount) for key, (count, amount) in sums.items()]
 
 
 def drawn(snap, canvas_id):
@@ -169,4 +180,7 @@ def undecided(snap, payments):
     from .. import analysis_snapshot
     with analysis_snapshot.case_read_snapshot(snap.case_id):
         _at(snap)
-        return funds_projection.undecided_among(snap.case_id, [payments])[0]
+        key = hashlib.sha256(repr(payments).encode()).digest()
+        if key not in snap.kept:
+            snap.kept[key] = funds_projection.undecided_among(snap.case_id, [payments])[0]
+        return snap.kept[key]
