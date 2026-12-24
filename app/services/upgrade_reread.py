@@ -151,13 +151,15 @@ from .cases import ServiceError
 #  45  amount-sign-reading-v7: 冲账 is paired with the payment its balance or its
 #      number proves; of one day a reversal pairs with the one payment its balance
 #      returns past though the two name the party differently.
-REREAD_GENERATION = 45
+#  46  amount-sign-reading-v8: a 冲正 whose original the table says failed counts
+#      nowhere; a table that writes payer and payee pairs its 冲正 as well.
+REREAD_GENERATION = 46
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {45: "9b5fd616df455b90c1fc155eccc02c42"}
+READINGS_PINNED = {46: "f477a560457ee47fa82935449bb90893"}
 
 
 def readings_digest():

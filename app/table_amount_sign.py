@@ -64,16 +64,18 @@ SESSION_KEY = "_amount_sign_interpretation"
 # nowhere else (_reversal_pairs). Version 7: 冲账 pairs with an original its
 # balance or number proves, and of one day so does a reversal that names the
 # party another way. (6 is a change that enters main before this one.)
-VERSION = 7
+# Version 8: a 冲正 whose original the table says failed counts nowhere, and a
+# table that writes both ends of a row pairs its 冲正 as well (two_ended).
+VERSION = 8
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v7"
+READING = "amount-sign-reading-v8"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5", "amount-sign-reading-v7"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v7", "amount-sign-reading-v8"))
 
 
 def session_read(request):
