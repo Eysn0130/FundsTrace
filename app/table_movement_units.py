@@ -319,6 +319,26 @@ def currency_headings(candidates):
 _UNIT_HEADINGS = frozenset(("单位", "單位", "计量单位", "計量單位", "数额单位", "计价单位"))
 
 
+# 金额单位：万元, 金额单位(人民币), 单位/元: a unit's heading with the unit or the currency written after it.
+_UNIT_HEADING = re.compile(r"(.*?[单單]位)\s*(?:[(\[【:/\-_]\s*(.*?)\s*[)\]】]?|(.*[元圆圓角分币幣]))?")
+
+
+def _unit_heading(cell, profile):
+    """(the money fields a heading gives a unit to, or () for one that names no field; the word after it, or "")
+    of a unit's heading, or None."""
+    match = _UNIT_HEADING.fullmatch(unicodedata.normalize("NFKC", source._text(cell)).strip())
+    if match is None:
+        return None
+    stem, word = source._norm(match[1]), match[2] or match[3] or ""
+    fields = tuple(field for field in _MONEY if stem in source._FINANCIAL_ALIASES.get(field + "_unit", ()))
+    if not fields and stem not in _UNIT_HEADINGS:
+        return None
+    if word and not (source._unit_token(word) in source._UNIT or source._names_currency(word)
+                     or re.fullmatch("[十百千万萬亿億]+元?|.{0,4}元", word)):
+        return None  # 单位(收款): whose it is, not which
+    return fields, "" if source._source_currency(word) == "CNY" else source._unit_token(word)
+
+
 def blank_units(candidates, headers, rows, profile, seen):
     """``candidates`` whose unit columns say, as ``blank_yuan``, whether a blank unit cell leaves its row in yuan (v3).
 
@@ -331,9 +351,8 @@ def blank_units(candidates, headers, rows, profile, seen):
     one table, once for all in ``seen``."""
     columns = {field: [item["index"] for item in items if "index" in item]
                for field, items in candidates.items() if field.endswith("_unit") and field[:-5] in _MONEY}
-    parts = {index: source._header_parts(cell, profile) for index, cell in enumerate(headers) if source._text(cell)}
-    general = {index: unit for index, (base, _factor, unit) in parts.items() if base in _UNIT_HEADINGS
-               and not any(item.get("index") == index for items in candidates.values() for item in items)}
+    given = {item.get("index") for items in candidates.values() for item in items}
+    general = {index: named for index, cell in enumerate(headers) if index not in given and (named := _unit_heading(cell, profile))}
     if unit_statement_reading.version() < 3 or not any(columns.values()) and not general:
         return candidates
     heading = tuple(source._text(cell) for cell in headers)
@@ -364,13 +383,16 @@ def blank_units(candidates, headers, rows, profile, seen):
                     spoken.setdefault(index, set()).add(word)
         seen[heading] = spoken
     spoken, found = seen[heading], dict(candidates)
-    for index, unit in general.items():
-        words = spoken.get(index, set()) | ({unit} - {"元/默认基础单位"})
-        if any(word in MINOR_UNITS or source._UNIT.get(word, 1) != 1 for word in words):
-            for field in _MONEY:
+    for index, (fields, unit) in general.items():
+        words = spoken.get(index, set()) | ({unit} if unit else set())
+        # Under a heading that is a unit's by name, a word not read is an unread unit; under 单位 it may be a name.
+        if any(word in MINOR_UNITS or source._UNIT.get(word, 0 if fields or word == unit else 1) != 1 for word in words):
+            for field in fields or _MONEY:
                 if candidates.get(field) and not columns.get(field + "_unit"):
-                    found[field + "_unit"] = [*found.get(field + "_unit", ()), {"index": index, "factor": Decimal(1), "unit": unit,
-                                                                                "basis": "unit_column_content"}]
+                    found[field + "_unit"] = [*found.get(field + "_unit", ()), {
+                        "index": index, "factor": Decimal(1), "unit": unit or "元/默认基础单位", "basis": "unit_column_content",
+                        # 金额单位(美元), 金额单位(百万元): no word in a cell makes that yuan.
+                        **({"unit_unread": True} if unit and unit not in source._UNIT else {})}]
                     columns.setdefault(field + "_unit", [])
     columns = {field: [item["index"] for item in found.get(field, ()) if "index" in item] for field in columns}
     for field, places in columns.items():

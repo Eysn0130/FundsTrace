@@ -449,3 +449,14 @@ def test_a_plain_unit_column_covers_the_split_amounts_and_leaves_a_column_its_ow
 def test_a_plain_unit_heading_that_writes_the_unit(heading, held):
     plan = parse(["date", "payer_account", "payee_account", "amount", heading], [["2026-01-01", "SYN-A", "SYN-B", "5", ""]])
     assert [str(row["amount"]) for row in plan["rows"]] == ([] if held else ["5.00"])
+
+
+@pytest.mark.parametrize("heading,cells,amounts", [
+    ("金额单位：万元", ("万元", "万元"), ["10000.00", "20000.00"]), ("金额单位/万元", ("", ""), []), ("金额单位万元", ("万元", ""), ["10000.00"]),
+    ("金额单位(人民币)", ("万元", "元"), ["10000.00", "2.00"]), ("金额单位(人民币)", ("", ""), ["1.00", "2.00"]),
+    ("金额单位(百万元)", ("万元", ""), []), ("金额单位(千)", ("", ""), []), ("金额单位(美元)", ("万元", "元"), []),
+    ("单位(收款)", ("合成百货", "合成贸易"), ["1.00", "2.00"]), ("付款单位", ("合成百货", "合成贸易"), ["1.00", "2.00"]), ("单位名称", ("合成", "个人"), ["1.00", "2.00"])])
+def test_a_unit_heading_with_the_unit_or_currency_written_after_it(heading, cells, amounts):
+    plan = parse(["date", "payer_account", "payee_account", "amount", heading], [
+        [f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), cell] for day, cell in enumerate(cells, 1)])
+    assert [str(row["amount"]) for row in plan["rows"]] == amounts
