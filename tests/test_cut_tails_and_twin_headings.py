@@ -141,9 +141,6 @@ def test_a_cut_table_is_read_as_the_table_it_was_cut_from(case):
         return ([(record["source_row"], record["reason_code"]) for record in read["records"]],
                 [{field: row.get(field) for field in table_import.FLOW_FIELDS} for row in read["rows"]])
     (reasons, flows), (expected, booked_rows) = plan(rows), plan(whole)
-    if case == "nonblank_suffix":
-        # The last cell it lost is written in a record above: it may have held one.
-        assert (reasons.pop(), expected.pop()) == ((5, "row_width"), (5, "transaction_valid")) and booked_rows.pop()
     if case == "misaligned_tail":
         # A cell is missing in its middle: neither table books that record.
         assert (reasons.pop(), expected.pop()) == ((5, "row_width"), (5, "invalid_direction"))
@@ -186,6 +183,48 @@ def test_a_cell_missing_in_the_middle_of_the_last_record_books_no_wrong_money(cl
     assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
 
 
+@pytest.mark.parametrize("above", [["第1页"], ["本页合计", "", "", "1500.50"], [OWN, "2024-01-04", "出", "10.00", "", "手续费"]])
+@pytest.mark.parametrize("closing", [[], [["合计：3笔"]]])
+def test_a_balance_is_not_booked_as_the_amount_that_is_missing(client, make_case, above, closing):
+    head = ["本方账号", "交易日期", "收付标志", "交易金额", "账户余额", "摘要", "备注"]
+    rows = [[OWN, "2024-01-03", "进", "1200.00", "1200.00", "转存", ""], [OWN, "2024-01-04", "出", "300.50", "899.50", "消费", ""],
+            [*above, *[""] * (len(head) - len(above))]]
+    kept = 2 + (above[0] == OWN)
+    summary, *_ = read(client, make_case, tsv(head, *rows, [OWN, "2024-01-05", "出", "854.50", "", "费用"], *closing))
+    assert summary["accepted"] == kept and (5, "row_width") in held(summary)
+    summary, *_ = read(client, make_case, tsv(head, *rows, [OWN, "2024-01-05", "出", "45.00", "854.50", "费用"], *closing))
+    assert summary["accepted"] == kept + 1
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_a_balance_that_goes_on_shows_that_only_the_end_was_lost(client, make_case, newest_first, end):
+    # The lost cells are written in other rows; the counterparty is simply not stated in this one.
+    head = ["本方账号", "交易日期", "收付标志", "交易金额", "账户余额", "摘要", "对方账号", "对方户名"]
+    party = ["20010000000000000026", "合成甲"]
+    rows = [["2024-01-03", "进", "1200.00", "1200.00", "转存", *party], ["2024-01-04", "出", "300.50", "899.50", "消费", *party],
+            ["2024-01-05", "出", "45.00", "854.50", "费用"]]
+    if newest_first:
+        rows = [[*row, *[""] * (7 - len(row))] for row in rows[::-1]]
+        rows[-1] = rows[-1][:5]
+    rows = [[OWN, *row] for row in rows]
+    summary, case, view = read(client, make_case, tsv(head, *rows, end=end))
+    assert summary["accepted"] == 3
+    assert set(booked(client, case, view)) == {("in", "1200.00"), ("out", "300.50"), ("out", "45.00")}
+    rows[-1][4] = "77.00"
+    assert held(read(client, make_case, tsv(head, *rows, end=end))[0]) == {(4, "row_width")}
+    del rows[-1][3]
+    assert held(read(client, make_case, tsv(head, *rows, end=end))[0]) == {(4, "row_width")}
+
+
+def test_a_fee_is_not_booked_as_the_amount_that_is_missing(client, make_case):
+    head = ["本方账号", "交易日期", "收付标志", "交易金额", "手续费", "摘要", "备注"]
+    rows = [[OWN, "2024-01-03", "进", "1200.00", "0.50", "转存", ""], [OWN, "2024-01-04", "出", "300.50", "0.50", "消费", ""]]
+    summary, *_ = read(client, make_case, tsv(head, *rows, [OWN, "2024-01-05", "出", "0.50", "费用"]))
+    assert summary["accepted"] == 2 and held(summary) == {(4, "row_width")}
+    assert read(client, make_case, tsv(head, *rows, [OWN, "2024-01-05", "出", "45.00", "0.50", "费用"]))[0]["accepted"] == 3
+
+
 def test_a_blank_side_missing_beside_a_note_no_row_wrote_books_no_wrong_side(client, make_case):
     head = ["本方账号", "交易日期", "借方发生额", "贷方发生额", "对方账号", "对方户名", "摘要", "备注"]
     rows = [[OWN, "2024-01-03", "", "1200.00", "20010000000000000026", "合成甲", "转存", ""],
@@ -193,8 +232,8 @@ def test_a_blank_side_missing_beside_a_note_no_row_wrote_books_no_wrong_side(cli
     shifted = tsv(head, *rows, [OWN, "2024-01-06", "45.00", "", "", "利息", "季度"])
     summary, *_ = read(client, make_case, shifted)
     assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
-    for side in (["45.00", ""], ["", "45.00"]):
-        assert read(client, make_case, tsv(head, *rows, [OWN, "2024-01-06", *side, "", "", "利息"]))[0]["accepted"] == 4
+    for side in (["45.00", "", "", "", "利息"], ["", "45.00", "", "", "利息"], ["", "45.00", "", "合成乙", "利息"]):
+        assert read(client, make_case, tsv(head, *rows, [OWN, "2024-01-06", *side]))[0]["accepted"] == 4
 
 
 @pytest.mark.parametrize("closing", [["合计", "", "300.50", "1300.50"], ["合计：4笔"], ["打印时间：2024-02-01"], ["*** 以上为全部交易 ***"],
