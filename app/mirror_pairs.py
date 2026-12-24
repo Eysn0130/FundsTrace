@@ -2268,10 +2268,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         return payer["id"] in vouched or _shares(references, payer["id"], payee["id"])
 
     timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
-    from . import mirror_doubts
     asked, gone = [pair for pair in timed if not independent(*pair)], set()
-    sole = mirror_doubts.numbered(case_id, asked)
-    asked = [pair for pair in asked if pair[0]["id"] not in sole]
+    from . import mirror_doubts
     doubted = mirror_doubts.doubted(case_id, asked, classes)
     broken = {payer["id"] for (payer, _), lacking in
               zip(asked, _broken(case_id, asked, dated, classes.unposted, account_claims=classes.ledger_claims[1])) if all(lacking)}

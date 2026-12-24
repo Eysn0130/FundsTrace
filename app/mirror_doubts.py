@@ -5,23 +5,18 @@ look like one. The rows around them tell: a third book writes a movement with on
 not have; the two books put what went to and fro between them in different orders; an earlier transfer back stands
 in one book only, so either row may be its return; the payment came back at once and was made again, or was made
 again to another number of the payee's; or the payer's book begins and the payee's ends right beside the pair, where
-neither can show the other half. Such a pair waits for judgment, unless both rows write one serial that nothing else
-in the case writes (``numbered``, asked by the caller). Read-only; no remark is read.
+neither can show the other half. Such a pair waits for judgment. Read-only; no remark is read.
 """
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
-import re
 
 from . import account_identity, account_keys, counterparty, db, mirror_pairs, mirror_relations
 
 # An earlier transfer back that one book lacks is looked for this far before the pair.
 BACK_REACH = timedelta(days=31)
-# A serial long enough that two books never write it by chance: so many characters, so many of them no date and time.
-SOLE_LENGTH, SOLE_REST = 12, 10
-_DATED = re.compile(r"^(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)?0*")
 
 
 def doubted(case_id, pairs, classes):
@@ -37,34 +32,6 @@ def doubted(case_id, pairs, classes):
                 or around.other_card() or around.beside_ends(extents)):
             found.add(payer["id"])
     return found
-
-_WRITTEN = re.compile(r'[^"\\]{12,}')  # A value of a stored record's JSON, nested JSON included.
-
-
-def numbered(case_id, pairs):
-    """The payer record IDs of the pairs whose two rows write one long serial, and no other row of the case does,
-    a row left out of the ledger included."""
-    named = {}
-    for payer, payee in pairs:
-        serial = mirror_pairs._plain_serial(payer)
-        if (serial and serial == mirror_pairs._plain_serial(payee) and len(serial) >= SOLE_LENGTH
-                and len(_DATED.sub("", serial)) >= SOLE_REST and not account_keys.unusable_identifier(serial)):
-            named[payer["id"]] = serial
-    if not named:
-        return set()
-    counts = {row["serial"]: row["n"] for row in db.q_raw(
-        f"""select trim(trade_no) serial,count(*) n from {db.case_flows(case_id)}
-            where case_id=? and trim(trade_no) in (select unnest(?::varchar[])) group by 1""",
-        [case_id, sorted(set(named.values()))])}
-    named = {payer: serial for payer, serial in named.items() if counts.get(serial) == 2}
-    unposted = set()
-    with db.raw_rows("""select r.details_json details from import_records r left join import_source_operations o
-            on o.case_id=r.case_id and o.source_id=r.source_id
-            where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
-                     [case_id]) as records:
-        for record in records:
-            unposted.update(text.strip() for text in _WRITTEN.findall(record["details"] or ""))
-    return {payer for payer, serial in named.items() if serial not in unposted}
 
 
 def _extents(case_id, accounts):

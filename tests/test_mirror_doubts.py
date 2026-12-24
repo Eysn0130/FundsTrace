@@ -198,24 +198,6 @@ def test_what_a_third_book_shows_missing_counts_as_far_as_the_balances_reach(cli
     assert _rules(_three(client, make_case, ours, [R], [(sent, A, -43)], ONE)) == []
 
 
-SERIAL = {"serial": "SYNX7Q0P4418820931"}
-
-
-@pytest.mark.parametrize("serial,elsewhere,folded", [
-    (SERIAL, {}, True), (SERIAL, SERIAL, False),
-    # Too short once its date is gone: each book's own count of the day.
-    ({"serial": "20410315000123"}, {}, False), ({"serial": "SYNX7Q0P"}, {}, False),
-])
-@pytest.mark.parametrize("theirs,whole", [
-    ([("2041-03-09 10:00:00", A, -43)], BOTH),  # B paid A earlier and A's book lacks it.
-    ([("10:00:07", OTHER, 43)], ()),  # No balance shows either book whole.
-])
-def test_one_long_serial_only_the_two_rows_write_settles_the_pair(client, make_case, serial, elsewhere, folded, theirs, whole):
-    ours = [("10:00:00", B, -43, serial), ("2041-03-01 10:00:00", OTHER, -7, elsewhere)]
-    rules = _rules(_case(client, make_case, ours, sorted([*theirs, ("10:00:05", A, 43, serial)], key=lambda row: _stamp(row[0])), whole=whole))
-    assert bool(rules) is folded
-
-
 @pytest.mark.parametrize("begins,ends,folded", [
     ("09:52:00", "10:08:00", False), ("09:40:00", "10:08:00", True), ("09:52:00", "10:40:00", True)])
 def test_two_files_cut_right_beside_the_pair_do_not_prove_it(client, make_case, begins, ends, folded):
@@ -223,15 +205,3 @@ def test_two_files_cut_right_beside_the_pair_do_not_prove_it(client, make_case, 
     register(client, cid, book("a.csv", _ledger(A, [P], True, first=_stamp(begins)), head=HEAD))
     register(client, cid, book("b.csv", _ledger(B, [R], True, last=_stamp(ends)), head=HEAD))
     assert _rules(cid) == ["120s"] * folded
-
-
-@pytest.mark.parametrize("written,rules", [("SYNX7Q0P4418820932", ["mutual"]), (SERIAL["serial"], [])])
-def test_a_serial_that_an_unposted_row_also_writes_settles_nothing(client, make_case, written, rules):
-    """The third row's amount cannot be read, so only the file's own record keeps its serial."""
-    pay, take = ("10:00:00", B, -43, SERIAL), ("10:00:05", A, 43, SERIAL)
-    cid = _case(client, make_case, [pay], [take, ("10:00:07", OTHER, 43)], whole=())
-    rows = _ledger(C, [("10:30:00", OTHER, 5, {"serial": written})])
-    rows[1][6] = "不详"
-    register(client, cid, book("c.csv", rows, head=HEAD))
-    assert db.q_raw("select 1 from import_records where case_id=? and disposition in ('unresolved','review')", [cid])
-    assert _rules(cid) == rules
