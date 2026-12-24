@@ -1,0 +1,146 @@
+"""One table that lists one book under several own numbers counts it once; two books in it stay two.
+
+Rulings of 2026-12-24 (08:13, 08:24, 08:40), measured on 43 groups of 16 real tables: rows are one where the time,
+direction, amount, balance and transaction number are, whatever place, device, shop, text or counterparty is written
+otherwise. The amounts are counted by hand. Synthetic rows only, through preview, commit, the totals and the canvas.
+"""
+from datetime import timedelta
+from decimal import Decimal
+from itertools import permutations
+
+import pytest
+
+from test_cross_source_support import register
+from test_ledger_fold_evidence import _check
+from test_ledger_identity import ACCOUNT, COUNTERS, START, THIRD, _busy, _total
+from test_ledger_identity_copies import OTHER_CARD, _verdicts
+
+HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "币种", "交易流水号", "摘要", "IP地址", "商户名称"]
+NUMBERS = [ACCOUNT, THIRD, OTHER_CARD, "6000100020099"]
+
+
+def _rows(rows, *, still=False, form="%Y-%m-%d %H:%M:%S", currency="CNY"):
+    """The cells of ``_busy`` rows but the own number; ``still``: the balance column holds one value."""
+    return [[f"{stamp:{form}}", None, "李四", counter, "张三", side, f"{amount:.2f}", "0.00" if still else f"{balance:.2f}",
+             currency, serial, "转账", f"10.0.0.{number % 9}", "合成商店"] for number, (stamp, counter, side, amount, balance, serial) in enumerate(rows)]
+
+
+def _change(rows, places, **cells):
+    return [[cells.get(name, cell) if number in places else cell for name, cell in zip(HEAD, row)] for number, row in enumerate(rows)]
+
+
+def _table(name, books, *, turned=False):
+    """One table of ``(own number, rows)``: a book below the other, or their rows ``turned`` about."""
+    listed = [[[own if name == "本方账号" else cell for name, cell in zip(HEAD, row)] for row in rows] for own, rows in books]
+    lines = sorted((row for rows in listed for row in rows), key=lambda row: row[0]) if turned else [row for rows in listed for row in rows]
+    return name, ("\n".join(",".join(row) for row in [HEAD, *lines]) + "\n").encode()
+
+
+def _once(client, cid, books, rows, *, turned=False):
+    """The table counts ``rows`` and no more, on one node."""
+    register(client, cid, _table("listed.csv", books, turned=turned))
+    observed = sum(len(book) for _, book in books)
+    canvas = _check(client, cid, len(rows), observed, _total(rows))
+    assert len({own for own, _ in books} & set(canvas["nodes"])) == 1
+    assert "same" in _verdicts(cid).values()
+
+
+def _apart(client, cid, books, rows, times=2):
+    register(client, cid, _table("listed.csv", books))
+    canvas = _check(client, cid, len(rows), len(rows), _total(rows))
+    assert {own for own, _ in books} <= set(canvas["nodes"]) and "same" not in _verdicts(cid).values()
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["one below the other", "row by row"])
+@pytest.mark.parametrize("change", [
+    {}, {"IP地址": "", "商户名称": ""}, {"摘要": "往来"}, {"对方账号": "SYN-OTHER-PARTY"}, {"对方账号": ""}], ids=str)
+def test_what_a_listing_writes_otherwise_tells_no_two_books(client, make_case, change, turned):
+    rows = _busy(60)
+    _once(client, make_case(), [(ACCOUNT, _rows(rows)), (THIRD, _change(_rows(rows), range(0, 60, 7), **change))], rows, turned=turned)
+
+
+@pytest.mark.parametrize("count", [11, 25, 38])
+def test_a_short_listing_that_lies_in_the_other_is_the_same_book(client, make_case, count):
+    """Neither the number of rows nor of amounts is asked for where the balances run alike."""
+    rows = _busy(60)
+    _once(client, make_case(), [(ACCOUNT, _rows(rows)), (THIRD, _rows(rows)[5:5 + count])], rows)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2, 3), (3, 1, 0, 2), (2, 3, 1, 0)])
+def test_four_numbers_are_one_book_together(client, make_case, order):
+    """Two of them hold hardly a row in common; the fuller ones hold both."""
+    rows = _busy(80)
+    parts = [_rows(rows), _change(_rows(rows), (3, 9, 20, 41), 对方账号="SYN-OTHER-PARTY", 摘要="代付"), _rows(rows)[:50], _rows(rows)[45:]]
+    _once(client, make_case(), [(NUMBERS[turn], parts[turn]) for turn in order], rows)
+
+
+@pytest.mark.parametrize("numbers", [2, 3])
+@pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
+def test_a_book_whose_balance_never_moves_is_one_only_row_for_row(client, make_case, numbers, still):
+    rows = _busy(40)
+    cells = _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
+    _once(client, make_case("alike"), [(own, cells) for own in NUMBERS[:numbers]], rows)
+    # One row written otherwise, or left out, and nothing shows it.
+    for number, other in enumerate((_change(cells, (7,), 摘要="往来"), cells[:-1])):
+        assert len(cells) + len(other) == 80 - number
+        _apart(client, make_case(f"other {number}"), [(ACCOUNT, cells), (THIRD, other)], rows + rows[:len(other)])
+
+
+@pytest.mark.parametrize("form", ["%Y-%m-%d", "%Y-%m-%d %H:%M"])
+def test_a_clock_without_seconds_is_no_reason_to_hold_a_listing(client, make_case, form):
+    rows = _busy(60)
+    _once(client, make_case(), [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows)
+
+
+def test_several_currencies_are_compared_in_one(client, make_case):
+    """The dollars never move, and three rows of them show nothing by themselves."""
+    cid, rows = make_case(), _busy(50)
+    cells = _rows(rows)
+    cells = [*cells[:-3], *_change(cells[-3:], range(3), 币种="USD", 余额="0.00")]
+    register(client, cid, _table("listed.csv", [(own, cells) for own in NUMBERS[:3]]))
+    from app import account_identity
+    assert account_identity.wait_idle(30)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["flows"] == 50 and {total["currency"]: total["amount"] for total in stats["amount_totals"]} == {
+        "CNY": _total(rows[:-3]), "USD": _total(rows[-3:])}
+
+
+def test_rows_of_its_own_in_a_listing_count(client, make_case):
+    """Each lacks rows the other states, and one book holds them all."""
+    rows = _busy(100)
+    mine, theirs = _rows(rows), _rows(rows)[20:70]
+    _once(client, make_case(), [(ACCOUNT, mine[:30] + mine[33:]), (THIRD, theirs)], rows)
+
+
+@pytest.mark.parametrize("alike", [1, 2, 6])
+def test_books_that_meet_in_a_few_rows_stay_two(client, make_case, alike):
+    """A batch leaves two accounts one balance six times at most, and dozens of rows are each its own."""
+    rows, others = _busy(60), [(stamp + timedelta(minutes=11), counter, side, amount + 3, balance + 7000, serial.replace("L", "M"))
+                               for stamp, counter, side, amount, balance, serial in _busy(40)]
+    _apart(client, make_case(), [(ACCOUNT, _rows(rows)), (THIRD, _rows(rows[:alike] + others[alike:]))],
+           rows + rows[:alike] + others[alike:])
+
+
+def test_two_holders_of_rows_all_alike_stay_two(client, make_case):
+    rows = _busy(60)
+    _apart(client, make_case(), [(ACCOUNT, _rows(rows)), (THIRD, _change(_rows(rows), range(60), 本方户名="王五"))], rows + rows)
+
+
+def test_two_books_that_each_have_guests_of_their_own_stay_two(client, make_case):
+    """What came in and went out again between two common rows breaks neither book's balances."""
+    rows = _busy(100)
+    def guests(book, at, amount, mark):
+        stamp, balance = book[at][0], book[at][4]
+        return [*book[:at + 1], (stamp + timedelta(minutes=1), COUNTERS[0], "贷", Decimal(amount), balance + amount, mark + "1"),
+                (stamp + timedelta(minutes=2), COUNTERS[1], "借", Decimal(amount), balance, mark + "2"), *book[at + 1:]]
+    mine, theirs = guests(rows, 30, 700, "SYN-G"), guests(rows, 60, 900, "SYN-H")
+    _apart(client, make_case(), [(ACCOUNT, _rows(mine)), (THIRD, _rows(theirs))], mine + theirs)
+
+
+def test_wages_alike_row_for_row_are_one_card_of_one_holder(client, make_case):
+    """The original writes no difference between two cards nobody uses and one card listed twice: one holder's are
+    one (ruling of 2026-12-24, 08:24); fewer rows than a year and an amount that never varies tell nothing."""
+    wages = [(START + timedelta(days=30 * month), COUNTERS[0], "贷", Decimal(5000), Decimal(5000 * (month + 1)), f"BATCH{month:02d}")
+             for month in range(24)]
+    _once(client, make_case("two years"), [(own, _rows(wages)) for own in NUMBERS[:2]], wages)
+    _apart(client, make_case("ten months"), [(own, _rows(wages[:10])) for own in NUMBERS[:2]], wages[:10] * 2)

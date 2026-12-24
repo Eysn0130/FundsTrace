@@ -132,6 +132,14 @@ CONTAINED_BALANCES = 11
 # Hours of the day at which the holder pays amounts that do not return, and days with two of them. A batch debits a
 # fee, a loan or an insurance once a day, and what is swept leaves the balance it left before.
 OWN_HOURS, OWN_DAYS = 5, 3
+# One table that lists a book under several own numbers (coordinator rulings of 2026-12-24, 08:13, 08:24 and 08:40,
+# measured on 43 such groups of 16 tables). The shorter listing holds this share of its rows alike with the other,
+# the transaction number and the balance included, and they leave ``CONTAINED_BALANCES`` balances. Seven pairs of two
+# books in one table hold one to six rows alike and dozens that are not.
+LISTED_SHARE = Decimal("0.88")
+# Where fewer balances speak, every row has to be alike in all but the number, and so many of them numbered: beside
+# this many balances one listing may hold more rows than the other, below it they are the same row for row.
+LISTED_ROWS, LISTED_BALANCES = 11, 3
 # One number that is the other with a few digits more, as an account and its sequence.
 NUMBER_STEM, NUMBER_TAIL = 12, 4
 # Of rows that two keys state alike but for the number, or but for a balance one leaves out, how many amounts
@@ -650,6 +658,51 @@ def _identical(left, right, related):
     return shown if all(map(ge, shown, WHOLE_FLAT)) or related and all(map(ge, shown[:2], WHOLE_FLAT)) else None
 
 
+def _listed(left, right, texts=None):
+    """Whether one table lists one book under two own numbers: the verdict, or None where this does not show it.
+
+    Two rows are one where the time, direction, amount, balance and transaction number are the same as written; a
+    counterparty, a text or a place written otherwise, or on one of them only, tells nothing apart. Where the balances
+    move, one listing has to hold ``LISTED_SHARE`` of the shorter one's rows; what either holds alone counts, and the
+    two are two books where each holds money alone that came and went, or that no one book holds. Where they do not
+    move, or so few are left, nothing but the own number may differ in any row (``texts``: whether what the rows
+    write beside the legs is the same in the shorter as in the other).
+    """
+    def slot(leg):
+        return leg.currency, leg.clock, leg.direction, leg.amount, leg.balance, _serial(leg)
+
+    only = [list(left), list(right)]
+    pairs = _pair_up(only, lambda leg: (slot(leg), leg.counter), lambda one, other: True)
+    pairs += _pair_up(only, slot, lambda one, other: True)
+    shorter = min(len(left), len(right))
+    if len(pairs) < LISTED_SHARE * shorter:
+        return None
+    numbered = [one for one, _ in pairs if _serial(one) and one.amount]
+    balances = len({one.balance for one in numbered} - {None, 0})
+    rows = len({(one.clock, _serial(one)) for one in numbered})
+    matched, bar = [_fuller(*pair) for pair in pairs], None
+    if balances >= CONTAINED_BALANCES:
+        # One posting read with either direction is written alike and speaks for no second book.
+        apart = [list(side) for side in only]
+        _pair_up(apart, lambda leg: slot(leg)[:2] + slot(leg)[3:], lambda one, other: bool(_serial(one)))
+        if not all(apart) or not (_passed_through(matched, apart) or _parted(
+                [leg for leg in matched if leg.balance is not None], apart)):
+            bar = "listed"
+    elif (rows >= LISTED_ROWS and len(pairs) == shorter and (balances >= LISTED_BALANCES or len(left) == len(right))
+          and all(one.counter == other.counter for one, other in pairs) and (texts is None or texts())):
+        bar = "row_for_row"
+    if bar is None:
+        return None
+    written = [Counter(map(_serial, side)) for side in (left, right)]
+    alone = [{leg for leg in side if _serial(leg) and count[_serial(leg)] == 1} for side, count in zip((left, right), written)]
+    shifted = _pair_up(only, _undated, lambda one, other: one.balance is not None and _one_dating(one, other))
+    found = (*((one, other, None) for one, other in pairs if one != other or one.balance is None or not one.amount),
+             *(_one_date(matched, shifted, alone) if shifted else ()))
+    return Copies("same", None, len(pairs), len(left) - len(pairs), len(right) - len(pairs),
+                  f"rows={len(pairs)} numbered={rows} balances={balances} shifted={len(shifted)} bar={bar}", found,
+                  alike=len(pairs))
+
+
 def copies(left, right, *, bar=BAR, sourced=False, related=False):
     """Whether two exports, under two ledger keys, are one ledger seen twice.
 
@@ -969,7 +1022,9 @@ _OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no
              when payer_account=self_account and payee_account<>self_account then -1 end dir,
         coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
         case when payee_account=self_account then payer_name else payee_name end counter_name,
-        trim(coalesce(self_name,'')) own_name
+        trim(coalesce(self_name,'')) own_name,
+        hash(trim(coalesce(summary,'')),trim(coalesce(channel,'')),trim(coalesce(
+            case when payee_account=self_account then payer_name else payee_name end,''))) texts
     from ledger_key_flows where case_id=? and coalesce(self_account,'')<>''"""
 # What makes two records one leg, and a compact key of it for the first pass over a case.
 _SLOT = "trade_time,trade_time_utc,amount,currency,balance,dir"
@@ -1339,6 +1394,18 @@ def _references(case_id, keys):
     return issued, references, issuers
 
 
+def _tables(case_id, keys):
+    """``{key: {(source, table): rows}}``: the tables that state the records of these keys."""
+    found = {}
+    for row in _query(f"""select o.k,fs.source_id,r.member_path,count(*) n from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join (select id,k from ({_OWN}) where k in (select unnest(?::varchar[]))) o on o.id=fs.flow_id
+            where fs.case_id=? and r.disposition in ('imported','duplicate') group by all""", [case_id, keys, case_id]):
+        found.setdefault(row["k"], {})[row["source_id"], row["member_path"]] = row["n"]
+    return found
+
+
 def _number_conflict(references, records, renumbered=False):
     """Why the numbers of ``records`` exclude that they are one posting. Of two exports that number their
     rows otherwise (``renumbered``) only a voucher speaks, which no bank numbers anew."""
@@ -1433,6 +1500,21 @@ def _joined(case_id, withheld):
             named.setdefault(other, []).append(tuple(leg))
         posted.setdefault((row["currency"], row["serial"]), []).append(named)
     found, held, links = {}, {}, []
+    tables, texts = _tables(case_id, keys), {}
+
+    def one_table(left, right):
+        """Whether a table that states one of two keys states the other as well, for all but a few of its rows."""
+        ours, theirs = tables.get(left, {}), tables.get(right, {})
+        return any(rows and sum(rows.get(table, 0) for table in ours.keys() & theirs.keys()) >= LISTED_SHARE * sum(rows.values())
+                   for rows in (ours, theirs))
+
+    compared_texts = {key for pair in pairs if one_table(*pair) for key in pair}
+
+    def same_texts(flows, left, right):
+        """Whether each row of the shorter of two keys stands in the other with the same names and texts."""
+        ours, theirs = (Counter((posting, texts[flow]) for posting, records in flows.get(key, {}).items() for flow in records)
+                        for key in sorted((left, right), key=lambda key: sum(map(len, flows.get(key, {}).values()))))
+        return not ours - theirs
 
     def settle(legs, names, unread, compared, flows):
         """One component of coinciding keys: its classes into ``found``, each of its pairs into ``held``."""
@@ -1488,13 +1570,23 @@ def _joined(case_id, withheld):
                 return "counter_posts_twice"
             return None
 
-        verdicts, paired, parted = {}, {}, set()
+        verdicts, paired, parted, listed = {}, {}, set(), {}
+
+        def root(key):
+            while listed.setdefault(key, key) != key:
+                key = listed[key]
+            return key
+
         for left, right in compared:
             _step()
             # A short overlap is inconclusive, not a waiver of contrary evidence.
             reason, verdict = apart(left, right), None
             if reason in (None, "number_differs"):
-                verdict = copies(legs.get(left, ()), legs.get(right, ()), sourced=True, related=_related(left, right))
+                ours, theirs = legs.get(left, ()), legs.get(right, ())
+                if one_table(left, right) and (verdict := _listed(ours, theirs, lambda: same_texts(flows, left, right))):
+                    listed[root(left)] = root(right)
+                else:
+                    verdict = copies(ours, theirs, sourced=True, related=_related(left, right))
                 if verdict.renumbered:
                     reason = apart(left, right, renumbered=True)
             if reason:
@@ -1539,6 +1631,9 @@ def _joined(case_id, withheld):
             pair = (left, right)
             reason = verdicts[pair][0] if pair in verdicts else apart(left, right)
             if pair in verdicts and reason is None:
+                return None
+            if (reason or "copy_").startswith("copy_") and root(left) == root(right):
+                # One table lists one book under them and a third: what the two do not hold alike the third holds.
                 return None
             if reason in CLASHES - {"copy_union_open"} or (reason or "").startswith(_SET_APART):
                 return reason
@@ -1629,6 +1724,8 @@ def _joined(case_id, withheld):
             if row["dir"]:
                 legs.setdefault(row["k"], []).append(leg := _leg(row, minutes))
                 flows.setdefault(row["k"], {}).setdefault(leg.posting(), []).append(row["id"])
+                if row["k"] in compared_texts:
+                    texts[row["id"]] = row["texts"]
             else:
                 # Both ends under the own key: the direction is not written, and the row is left out
                 # of the comparison as a row the export lacks.

@@ -19,9 +19,9 @@ from test_ledger_identity_readers import _canvas
 OTHER_CARD = "6222000011110019"
 
 
-def _sheet(name, books, *, serial=True):
-    """One table that lists each ``(own number, rows)`` below the other."""
-    parts = [_book(name, "本方账号", own, rows, serial=serial)[1] for own, rows in books]
+def _sheet(name, books, *, serial=True, holders={}):
+    """One table that lists each ``(own number, rows)`` below the other. ``holders``: names other than the common one."""
+    parts = [_book(name, "本方账号", own, rows, serial=serial, holder=holders.get(own, "李四"))[1] for own, rows in books]
     return name, parts[0] + b"".join(part.split(b"\n", 1)[1] for part in parts[1:])
 
 
@@ -81,9 +81,10 @@ def _without(book, column):
     (_borrower(3), "batch"), (_borrower(3), "own"), (_collects(20, 8), "batch")],
     ids=["wages", "wages_own", "wages_none", "swept", "swept_own", "borrower", "borrower_own", "collects"])
 def test_accounts_one_batch_pays_and_debits_stay_two(client, make_case, legs, serials):
-    """Two accounts of one holder that only batches move (wages, deductions and interest, a daily sweep,
-    receipts), alike for years to the second and to the cent, whether the sums return or differ every
-    time: every posting counts, and the pair is shown as a possible repeat."""
+    """Two accounts that only batches move (wages, deductions and interest, a daily sweep, receipts), alike for
+    years to the second and to the cent, whether the sums return or differ every time: every posting counts, and
+    the pair is shown as a possible repeat. Under the numbers of the batch, in one table, only the holders tell
+    them from one book listed twice (ruling of 2026-12-24, 08:24): of two holders they stay two."""
     cid = make_case("copies batches")
     books = []
     for own in (ACCOUNT, THIRD):
@@ -91,7 +92,8 @@ def test_accounts_one_batch_pays_and_debits_stay_two(client, make_case, legs, se
                  leg.serial if serials == "batch" else f"SYN-{own[-3:]}-{number:04d}")
                 for number, leg in enumerate(legs)]
         books.append((own, rows))
-    register(client, cid, _sheet("batches.csv", books, serial=serials != "none"))
+    register(client, cid, _sheet("batches.csv", books, serial=serials != "none",
+                                 holders={THIRD: "王五"} if serials == "batch" else {}))
     count = len(rows)
     canvas = _check(client, cid, 2 * count, 2 * count, _total(rows, 2))
     assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and {ACCOUNT, THIRD} <= canvas["marks"].keys()
