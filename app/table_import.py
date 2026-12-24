@@ -6147,6 +6147,19 @@ def _merged_units(raw, position, rows, header_row, candidates, suffix):
     Read only where a blank unit cell would hold its row (table_movement_units.blank_units)."""
     columns = {item["index"] for field, items in candidates.items() if field.endswith("_unit")
                for item in items if item.get("blank_yuan") is False}
+    return _merged_over(raw, position, rows, header_row, columns, suffix)
+
+
+def _merged_own(raw, position, rows, header_row, candidates, suffix):
+    """{row: {column: what the merged cell writes}} of the own account, card and name cells it covers: every row of
+    the merge is that account's (user ruling of 2026-12-24)."""
+    return _merged_over(raw, position, rows, header_row, {
+        item["index"] for field in ("self_account", "self_card", "self_name") for item in candidates.get(field, ())
+        if item.get("index") is not None}, suffix)
+
+
+def _merged_over(raw, position, rows, header_row, columns, suffix):
+    """{row: {column: the word}} of the blank cells of ``columns`` that a cell merged down the workbook covers."""
     if suffix != ".xlsx" or not columns:
         return {}
     blank = {number for number, row in enumerate(rows, 1) if number > header_row and any(_cell_present(cell) for cell in row or ())
@@ -12211,10 +12224,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
             model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
             region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
-        unit_words, merged_units = {}, {}
+        unit_words, merged_units, merged_own = {}, {}, {}
         if header_no is not None:
             candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows, profile, unit_words)
             merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
+            merged_own = _merged_own(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix) if structure else {}
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback = None
@@ -12543,6 +12557,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
+                    merged_own = _merged_own(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix) if structure else {}
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -12695,7 +12710,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 if sign_reading else None)
 
                 def read_row(reading, chain_direction=None):
-                    for column, word in merged_units.get(index, {}).items():
+                    for column, word in (*merged_units.get(index, {}).items(), *merged_own.get(index, {}).items()):
                         reading = _with_cell(reading, column, word)
                     return _interpret_table_row(
                         reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
