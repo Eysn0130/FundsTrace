@@ -211,6 +211,8 @@ from .cases import ServiceError
 #      code 001 is CNY cell by cell, proved by an equal yuan amount and asked about
 #      where it cannot be; a status I or A nowhere explained counts as blank;
 #      a flag I or O is in or out, or what the balances prove.
+#      A counterparty number named twice in one heading, or as the payee or payer
+#      beside an own account, is the counterparty's.
 REREAD_GENERATION = 43
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

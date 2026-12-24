@@ -2515,6 +2515,25 @@ def _follow_counter_account(candidates):
         candidates["counter_name"] = kept
 
 
+def _fill_counter_from_side(fields, direction, identities):
+    """Read the other party of an own ledger from its payer or payee columns (F87).
+
+    An own ledger (账号, 借贷标志) may name only the payee (收款人账号, 收款人名称).
+    On a payment that is the other party; on a receipt it is the owner, and who
+    paid is not said. The own number under that heading names nobody else, and
+    another number on the owner's side leaves the row as it was."""
+    far, near = {"out": ("payee", "payer"), "in": ("payer", "payee")}.get(direction, (None, None))
+    if far is None or not fields["self_account"]:
+        return
+    own = (fields["self_account"], *(identities.get("self_account") or ()))
+    known = {side: "" if _identity_placeholder(fields[side + "_account"]) else fields[side + "_account"] for side in (far, near)}
+    if known[near] and not _same_account(known[near], own) or known[far] and _same_account(known[far], own):
+        return
+    fields.update({"counter_" + part: _pair_name(fields[f"{far}_{part}"]) if part != "account" else known[far]
+                   for part in ("account", "name", "bank")})
+    identities["counter_account"] = identities.get(far + "_account") or ()
+
+
 def _pair_name(value):
     """A name one of the two columns writes; a placeholder or a number there names nobody."""
     text = _text(value)
@@ -2593,7 +2612,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     blocking = ({"query", "history", "possible"} if table_structure_reading.own_identity_headings()
                 else {"card", "mixed", "query", "history", "possible"})
     if not (found.get("self_account") or found.get("self_card")) and any(
-            counter_instrument_role(name) in blocking and name not in _ORDINARY_ROLES for name in names):
+            _instrument_role(name) in blocking and name not in _ORDINARY_ROLES for name in names):
         return
     rows, first = region_rows
     seen = set()
@@ -6647,8 +6666,9 @@ def _value(row, candidate):
         # F86: a row that writes only the booked of the two accounts is read by it, and by its name.
         booked, names = _reads_booked(row, yields), candidate.get("pair_names")
         if names:
-            index = names[booked]
-            return _pair_name(row[index]) if index is not None and index < len(row) else ""
+            written = [_pair_name(row[index]) if index is not None and index < len(row) else "" for index in names]
+            # The booked account's own name, or, where that is blank, the only name the row writes.
+            return written[booked] or (written[0] if booked else "")
         index = yields[booked]
     return row[index] if index < len(row) else ""
 
@@ -9078,6 +9098,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # Both ends stay the account (a bank feedback table read by its own
             # rules): this note keeps the way the row was read (own_transfers).
             notes[OWN_ACCOUNT_DIRECTION_FIELD] = direction
+    if mode == "B" and table_structure_reading.exported_codes() and not any(
+            candidates.get(field) for field in ("counter_account", "counter_card", "counter_name")):
+        _fill_counter_from_side(fields, direction, identities)
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)
         counter = (fields["counter_name"], fields["counter_account"], fields["counter_bank"])
@@ -11796,6 +11819,19 @@ def _endpoint_groups(candidates, side):
     return {"银行账号": bank, "账卡号": mixed, "卡号": cards}
 
 
+def _instrument_role(name):
+    """counter_instrument_role, where a heading that names the counterparty's number twice names it once.
+
+    交易对方账卡号(对手方账号): both halves say whose number the column holds and
+    nothing else, so together they leave nothing open (F87)."""
+    role = counter_instrument_role(name)
+    if role == "possible" and table_structure_reading.exported_codes() and (twice := re.fullmatch(r"([^()]+)\(([^()]+)\)", name)):
+        kinds = set(map(counter_instrument_role, twice.groups()))
+        if kinds <= {"account", "card", "mixed"}:
+            return kinds.pop() if len(kinds) == 1 else "mixed"
+    return role
+
+
 def _account_name_heading(name):
     return ("账户" in name or "帐户" in name) and "名" in name and not any(
         word in name for word in ("账号", "帐号", "卡号"))
@@ -11814,7 +11850,7 @@ def _counter_scope(candidates, headers):
     pair = _counter_pair([_norm(_text(header)) for header in headers])
     for index, header in enumerate(headers):
         title = _text(header)
-        role = counter_instrument_role(_norm(title))
+        role = _instrument_role(_norm(title))
         if pair and (index in pair or _norm(title) in _COUNTER_PAIR_NAMES):
             role = "other"
         elif role == "possible" and table_structure_reading.active():
@@ -12187,13 +12223,15 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
                 # A populated possible account is not a proof, but it still
                 # competes. Keep only independently verified facts for this row.
                 selected = []
-                evidence.append("未核原列可能影响本笔对手，资金对侧留空")
+                if not table_structure_reading.exported_codes():
+                    evidence.append("未核原列可能影响本笔对手，资金对侧留空")
             elif card_key:
                 gaps = [index + 1 for index, kind in enumerate(scope) if kind in {"possible", "unclassified"}]
                 if not scope or gaps:
                     selected = []
                     cited = "、".join(f"C{i}" for i in gaps[:4])
-                    evidence.append(f"{cited}职责未覆盖，无法核准仅报交易卡号")
+                    if not table_structure_reading.exported_codes():
+                        evidence.append(f"{cited}职责未覆盖，无法核准仅报交易卡号")
         financial[side + "_account"] = selected if not card_key else []
         # When the bank-account or mixed field was requested but is absent,
         # a separately reported card is source material only. Also keep the

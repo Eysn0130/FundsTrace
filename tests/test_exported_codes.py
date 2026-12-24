@@ -39,6 +39,48 @@ def _held(plan):
     return [(record["source_row"], record["reason_code"]) for record in plan["records"] if record["disposition"] == "unresolved"]
 
 
+PARTIES = {
+    "sub-account placeholder": (["交易对手账号", "交易对手子账号", "交易对手名称"], [OTHER, "-", "甲"], (OTHER, "甲")),
+    "sub-account written": (["交易对手账号", "交易对手子账号", "交易对手名称"], [OTHER, "00001", "甲"], (OTHER, "甲")),
+    "kind of number": (["交易对方账卡号", "交易对方帐卡号类型", "交易对方名称"], [OTHER, "1", "甲"], (OTHER, "甲")),
+    "card beside papers": (["交易对方卡号", "客户证件号码", "交易对方证件号码", "交易对方余额"],
+                           [OTHER, "SYN-ID-1", "SYN-ID-2", "5.00"], (OTHER, "")),
+    "named twice": (["交易对方账卡号（对手方账号）", "交易对方名称（对手方户名）"], [OTHER, "甲"], (OTHER, "甲")),
+    "named twice alike": (["对方账号（对手账号）", "对方户名"], [OTHER, "甲"], (OTHER, "甲")),
+    "named twice, blank": (["交易对方账卡号（对手方账号）", "交易对方名称（对手方户名）"], ["", "甲"], ("", "甲")),
+    "a query condition is no counterparty": (["对方账号（查询账号）", "对方户名"], [OTHER, "甲"], ("", "甲")),
+    "booked account, name beside the traded one": (["对方交易账号", "对方交易账号名", "对方记账账号", "对方记账账号名"],
+                                                   ["", "甲", OTHER, ""], (OTHER, "甲")),
+    "booked account and name": (["对方交易账号", "对方交易账号名", "对方记账账号", "对方记账账号名"], ["", "甲", OTHER, "乙"], (OTHER, "乙")),
+    "traded account without a name": (["对方交易账号", "对方交易账号名", "对方记账账号", "对方记账账号名"], [OTHER, "", "20010000000000000034", "乙"],
+                                      (OTHER, "")),
+}
+
+
+@pytest.mark.parametrize("head,cells,party", PARTIES.values(), ids=PARTIES)
+def test_a_written_counterparty_is_kept_beside_what_is_no_number(head, cells, party):
+    [row] = _read(["交易时间", "本方账号", "收付标志", "交易金额", "币种", *head], ["2024-01-03 10:00:00", OWN, "出", "10.00", "人民币", *cells])["rows"]
+    assert (row["payer_account"], row["payee_account"], row["payee_name"]) == (OWN, *party)
+
+
+@pytest.mark.parametrize("flag,side,cells,expected", [
+    ("借", "收款人", [OTHER, "甲"], (OWN, "本人", OTHER, "甲")), ("贷", "收款人", [OWN, "本人"], ("", "", OWN, "本人")),
+    # Who paid is not said, whoever the payee column names.
+    ("贷", "收款人", [OTHER, "甲"], ("", "", OWN, "本人")),
+    ("借", "收款人", ["-", "甲"], (OWN, "本人", "", "甲")), ("借", "收款人", ["", ""], (OWN, "本人", "", "")),
+    ("贷", "付款人", [OTHER, "甲"], (OTHER, "甲", OWN, "本人")), ("借", "付款人", [OTHER, "甲"], (OWN, "本人", "", "")),
+])
+def test_an_own_ledger_names_the_other_party_by_its_side(flag, side, cells, expected):
+    head = ["电子银行客户号", "账号", "账户名称", "流水号", "交易时间", "借贷标志", "交易名称", "交易金额", f"{side}账号", f"{side}名称", "IP", "MAC"]
+    [row] = _read(head, ["E1", OWN, "本人", "S1", "2024-01-03 10:00:00", flag, "转账", "10.00", *cells, "192.0.2.2", ""])["rows"]
+    assert tuple(row[field] for field in ("payer_account", "payer_name", "payee_account", "payee_name")) == expected
+
+
+def test_a_payment_out_whose_payee_is_the_owner_is_still_held():
+    head = ["账号", "账户名称", "交易时间", "借贷标志", "交易金额", "收款人账号", "收款人名称"]
+    assert _held(_read(head, [OWN, "本人", "2024-01-03 10:00:00", "借", "10.00", OWN, "本人"])) == [(2, "conflicting_direction")]
+
+
 ORIGINAL = ["账号", "交易日期", "借贷标志", "币种", "原币金额", "余额", "对方账号", "摘要"]
 
 
