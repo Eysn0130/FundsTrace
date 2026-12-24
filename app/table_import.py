@@ -1532,7 +1532,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row", "zero_basis", "unit_basis",
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row", "zero_basis",
                             table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # The proof of a row written as a same-ledger repeat (I7).
@@ -6538,14 +6538,14 @@ def _financial_candidates(row, candidates):
             continue
         tokens = [_unit_token(_value(row, item)) for item in unit_columns
                   if _text(_value(row, item))]
-        # What the column's other rows say of a blank cell (table_movement_units.blank_units).
-        blank = next((item["blank"] for item in unit_columns if "blank" in item), None) if not tokens else None
+        # Whether a blank cell is known to mean yuan, or None where the column was not asked (blank_units).
+        blank = next((item["blank_yuan"] for item in unit_columns if "blank_yuan" in item), None) if not tokens else None
         from .table_movement_units import MINOR_UNITS
         factors = {MINOR_UNITS[token][1] if token in MINOR_UNITS else _UNIT.get(token) for token in tokens}
         named_units = {MINOR_UNITS[token][0] if token in MINOR_UNITS else "CNY"
                        for token in tokens if token in MINOR_UNITS or token in {"人民币元", "cny"}}
         items = candidates.get(field, [])
-        if (field == "amount" and not items and (tokens or blank is not None and _UNIT.get(blank) != 1) and any(candidates.get(key) for key in ("income_amt", "expense_amt"))):
+        if (field == "amount" and not items and (tokens or blank is False) and any(candidates.get(key) for key in ("income_amt", "expense_amt"))):
             # A generic amount unit does not declare which split column it
             # describes. Income, expense and balance have their own scopes.
             issues.append("unknown_unit")
@@ -6561,12 +6561,7 @@ def _financial_candidates(row, candidates):
                 elif not factors:
                     if explicit:
                         pass
-                    elif blank:
-                        currency, factor = MINOR_UNITS.get(blank) or (current.get("unit_currency", ""), _UNIT[blank])
-                        if current.get("unit_currency") and current["unit_currency"] != currency:
-                            issues.append("currency_unit_conflict")
-                        current.update(factor=factor, unit=blank, unit_currency=currency, unit_filled=True)
-                    elif blank is not None or not item.get("currency_only"):
+                    elif blank is False or blank is None and not item.get("currency_only"):
                         issues.append("unknown_unit")
                 else:
                     factor = next(iter(factors))
@@ -6937,11 +6932,6 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if financial:
         candidates, financial_issues = _financial_candidates(row, candidates)
         issues.extend(financial_issues)
-        # A scaled amount whose own unit cell is blank says where its unit came from.
-        filled = sorted({item["unit"] for field in table_financial.MONEY_FIELDS for item in candidates.get(field, ())
-                         if item.get("unit_filled") and item["factor"] != 1 and _text(_value(row, item))})
-        if filled:
-            notes["unit_basis"] = f"单位列本行为空，按本列其余各行写的「{'、'.join(filled)}」计"
     critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
     if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and value.stored is None
            for field in critical_fields for item in candidates[field]):
@@ -9345,6 +9335,8 @@ def _chosen_money_parts(heading, profile, *, currency=False):
             return _norm(parts[1]), None, token
         text, token = parts[1], _unit_token(parts[1])
     scales = _SCALED_YUAN.findall(token)
+    if token.endswith("元") and not re.search("(?:[额額款项項数數金值价價费費入出方收支付贷貸借计計币幣]|[十百千万萬亿億])元$", token):
+        return base, None, token  # 款项澳大利亚元: more likely a currency not listed than yuan
     for word in sorted(_UNIT, key=len, reverse=True):
         if token.endswith(word) and len(token) > len(word):
             # 款项百万元 is no 万元, nor is 万元款项元 one thing.

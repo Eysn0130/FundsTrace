@@ -302,10 +302,10 @@ def test_a_footer_labelled_in_the_serial_column_is_no_posting(line, note):
 
 @pytest.mark.parametrize("word", ["(人民币)", "(CNY)", "/人民币"])
 @pytest.mark.parametrize("cells,booked", [
-    (("万元", "", ""), ["10000.00", "20000.00", "30000.00"]), (("", "", "万元"), ["10000.00", "20000.00", "30000.00"]),
+    (("万元", "", ""), ["10000.00"]), (("", "", "万元"), ["30000.00"]),
     (("万元", "元", ""), ["10000.00", "2.00"]), (("万元", "千元", ""), ["10000.00", "2000.00"]), (("", "", ""), ["1.00", "2.00", "3.00"]), (("元", "", ""), ["1.00", "2.00", "3.00"]),
     (("万元",) * 3, ["10000.00", "20000.00", "30000.00"])])
-def test_a_blank_unit_follows_the_one_unit_of_its_column(word, cells, booked):
+def test_a_blank_unit_beside_another_unit_waits(word, cells, booked):
     header = WITH_BALANCE.replace("交易金额", "交易金额" + word).replace("交易币种", "金额单位")
     rows = [f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,{unit},SYN-N{day},," for day, unit in enumerate(cells, 1)]
     assert amounts("\n".join((header, *rows, "")).encode()) == booked
@@ -314,7 +314,7 @@ def test_a_blank_unit_follows_the_one_unit_of_its_column(word, cells, booked):
 def test_the_pages_of_one_table_share_what_its_unit_column_writes():
     header = WITH_BALANCE.replace("交易金额", "交易金额(人民币)").replace("交易币种", "金额单位")
     row = lambda day, unit: f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{day}.00,,{unit},SYN-N{day},,"
-    assert amounts("\n".join((header, row(1, "万元"), row(2, ""), header, row(3, ""), "")).encode()) == ["10000.00", "20000.00", "30000.00"]
+    assert amounts("\n".join((header, row(1, "万元"), row(2, ""), header, row(3, ""), "")).encode()) == ["10000.00"]
     assert amounts("\n".join((header, row(1, "万元"), row(2, ""), header, row(3, "元"), row(4, ""), "")).encode()) == ["10000.00", "3.00"]
 
 
@@ -344,3 +344,24 @@ def test_a_unit_column_no_posting_fills_is_no_unit_column(word, last):
     assert amounts("\n".join((header, row(1), row(2), header, row(3), last, "")).encode()) == ["1.00", "2.00", "3.00"]
     # What the table says of its unit elsewhere still stands.
     assert "1.00" not in amounts("\n".join(("金额单位：万元", header, row(1), row(2), "")).encode())
+
+
+# Third review (177bb83a): a unit entered only where it is not yuan, in books whose balances prove the blank rows yuan.
+def test_no_blank_row_is_scaled_by_a_neighbour():
+    header = WITH_BALANCE.replace("交易币种", "金额单位")
+    balance, rows = 100000, []
+    for day, (amount, unit) in enumerate((("120.00", ""), ("35.50", ""), ("3.00", "万元"), ("80.00", ""), ("66.00", "")), 1):
+        balance -= float(amount) * (10000 if unit else 1)
+        rows.append(f"2026-07-0{day} 10:00:00,SYN-BOOK,SYN-PEER,合成乙,出,{amount},{balance:.2f},{unit},SYN-N{day},,")
+    assert set(amounts("\n".join((header, *rows, "")).encode())) <= {"120.00", "35.50", "80.00", "66.00", "30000.00"}
+
+
+@pytest.mark.parametrize("first,between,second", [
+    (("", ""), "账号：SYN-OTHER", ("万元", "")), (("万元", ""), "金额单位：元", ("", "")), (("万元", ""), "", ("", ""))])
+def test_books_under_the_same_heading_lend_each_other_no_unit(first, between, second):
+    header = WITH_BALANCE.replace("交易币种", "金额单位")
+    row = lambda day, own, unit: f"2026-07-0{day} 10:00:00,{own},SYN-PEER,合成乙,出,{day}.00,,{unit},SYN-N{day},,"
+    raw = "\n".join((header, *(row(n, "SYN-BOOK", unit) for n, unit in enumerate(first, 1)), between + "," * header.count(","), header,
+                     *(row(n, "SYN-OTHER", unit) for n, unit in enumerate(second, 3)), "")).encode()
+    written = {f"{n}0000.00" for n, unit in enumerate((*first, *second), 1) if unit}
+    assert set(amounts(raw)) <= written
