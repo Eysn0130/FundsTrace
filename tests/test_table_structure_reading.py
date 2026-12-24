@@ -7,6 +7,7 @@ including a two-row header. F19: footer lines are notes, not pending rows.
 All data is synthetic; expected values are computed by hand from the rows.
 """
 from app.case_packages import LATEST_FORMAT
+import csv
 import io
 from pathlib import Path
 import json
@@ -241,7 +242,9 @@ def test_one_split_heading_without_its_other_side_is_not_guessed(client, make_ca
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "入账金额"]
     rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "收", "100.00"]]
     summary = preview(client, case, lines(head, *rows))["table_summary"]
-    assert summary["accepted"] == 0 and summary["reason_counts"] == {"unknown_table": 2}
+    # The heading row is kept with the columns it names; the amount stays open and nothing is booked.
+    assert summary["accepted"] == 0 and summary["reason_counts"] == {"missing_amount": 1}
+    assert not {"amount", "income_amt", "expense_amt"} & {entry["field"] for entry in summary["mapping_evidence"]}
 
 
 def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(client, make_case):
@@ -1002,15 +1005,17 @@ def test_b1_a_footer_is_no_endpoint_evidence_on_any_carrier(client, make_case):
     assert results["alone"][3] == {"CNY": "120.00"}
 
 
-def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case):
-    # A row with the card but no account is genuine endpoint evidence (v158).
-    # First-tier account and card columns alone keep this layout under the
-    # same-class identity reading (I1), which reads the row's own identity.
+@pytest.mark.parametrize("headings,profile", [((), table_import.VOUCHER_REFERENCE_PROFILE),
+                                              (("对方卡号",), table_import.TYPED_ENDPOINT_PROFILE)], ids=["ordinary", "endpoints"])
+def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case, headings, profile):
+    # The headings choose the endpoint layout (v158): a row with the card but
+    # no account does not (F85), and counts by its card in either.
     rows = [CARD_ROWS[0], ["2024-01-06 09:00:00", "SYN-C1", "", "SYN-X2", "付", "20.00", "CNY", "转账"]]
     case = make_case()
-    view = preview(client, case, lines(CARD_HEAD, *rows, ["打印时间：2024-02-01 10:00:00"]))
+    view = preview(client, case, lines([*CARD_HEAD, *headings], *([*row, *[""] * len(headings)] for row in rows),
+                                       ["打印时间：2024-02-01 10:00:00"]))
     summary = view["table_summary"]
-    assert summary["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    assert summary["profile"] == profile and summary["accepted"] == 2
     assert summary["reason_counts"].get(table_structure_reading.FOOTER_REASON) == 1
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     again = client.post(base + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
@@ -1183,11 +1188,12 @@ def test_m7_rows_sharing_an_original_order_number_are_not_joined(client, make_ca
 # L10 totals by direction -------------------------------------------------
 
 def test_l10_a_total_line_must_sum_the_rows_of_its_own_direction(client, make_case):
-    """A 付 line of 120.00 beside a 收 100.00 and a 付 20.00 is no 付 total: it is a payment."""
+    """A 付 line of 120.00 beside a 收 100.00 and a 付 20.00 is no 付 total; its balance left blank beside
+    written ones, it moved nothing either (F82): it is held, never counted."""
     total = ["2024-01-07 10:02:00", "SYN-0001", "张三", "", "", "付", "120.00", "CNY", "", "本页合计"]
     results = carried(client, make_case, "mixed.csv", lines(HEAD, *ROWS, total))
-    assert_same_everywhere(results, 3)
-    assert results["alone"][1:4] == (0, {"transaction_valid": 3}, {"CNY": "240.00"})
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:4] == (1, {"transaction_valid": 2, table_structure_reading.TOTAL_PENDING_REASON: 1}, {"CNY": "120.00"})
     same_side = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
                  ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
                  ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", "50.00", "CNY", "", "本页合计"]]
@@ -1197,14 +1203,17 @@ def test_l10_a_total_line_must_sum_the_rows_of_its_own_direction(client, make_ca
                                       {"CNY": "50.00"})
 
 
-def test_l10_a_debit_or_credit_total_with_a_time_stays_a_transaction(client, make_case):
+def test_l10_a_debit_or_credit_total_with_a_time_is_counted_only_where_it_is_not_the_sum(client, make_case):
+    """借方合计 and 贷方合计 state a total like 合计 (F82): the sum of the rows above is not a payment, another amount
+    under its own clock and with no balance to ask is counted and marked as before (X23)."""
     for word in ("借方合计", "贷方合计"):
-        rows = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
-                ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
-                ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", "50.00", "CNY", "", word]]
-        results = carried(client, make_case, f"{word}.csv", lines(HEAD, *rows))
-        assert_same_everywhere(results, 3)
-        assert results["alone"][3] == {"CNY": "100.00"}, word
+        for amount, accepted, currencies in (("50.00", 2, {"CNY": "50.00"}), ("51.00", 3, {"CNY": "101.00"})):
+            rows = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
+                    ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
+                    ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", amount, "CNY", "", word]]
+            results = carried(client, make_case, f"{word}{accepted}.csv", lines(HEAD, *rows))
+            assert_same_everywhere(results, accepted)
+            assert results["alone"][3] == currencies, word
 
 
 # B4 sessions saved before the structure reading ------------------------
@@ -1268,10 +1277,10 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v4",
+                "amount_sign": "amount-sign-reading-v11",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
-                "unit_statement": "unit-statement-reading-v2"}
+                "unit_statement": "unit-statement-reading-v3"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
@@ -1419,7 +1428,7 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     current = table_structure_reading.reading
 
     @contextmanager
-    def former(enabled, source_name=""):
+    def former(enabled, source_name="", fixed=None):
         with current(False, source_name):
             yield
 
@@ -1614,3 +1623,21 @@ def test_a_counterparty_card_above_the_header_is_never_the_own_card(client, make
     _job, flows, _stats = committed(client, case, view)
     assert {row["self_account"] for row in flows} == {"6230000000000101"}
     assert "6222000011112223" not in {row["self_display_account"] for row in flows}
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_every_carrier_reads_the_units_of_a_later_table_alike(client, make_case, suffix):
+    """A container lets its rows go as they are read, but keeps each header: the 万元 below the second one was
+    booked as yuan in an archive and in a folder."""
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额"]
+    rows = [[*head, ""], ["2026-01-05 10:00:00", "SYN-OWN-1", "SYN-PEER-1", "进", "100.00", "100.00", ""],
+            [*head, "单位"], ["2026-01-06 10:00:00", "SYN-OWN-2", "SYN-PEER-1", "进", "50.00", "50.00", "万元"],
+            ["2026-01-07 10:00:00", "SYN-OWN-2", "SYN-PEER-1", "出", "5.00", "45.00", "万元"]]
+    if suffix == "csv":
+        text = io.StringIO()
+        csv.writer(text).writerows(rows)
+        payload = text.getvalue().encode()
+    else:
+        payload = workbook_bytes([("Synthetic", rows)])
+    for carrier, (*_rest, flows) in carried(client, make_case, "units." + suffix, payload).items():
+        assert sorted(float(flow[2]) for flow in flows) == [100, 50000, 500000], carrier

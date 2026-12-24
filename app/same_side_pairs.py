@@ -976,6 +976,86 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
+def ledger_conflicts(case_id, legs, renumbered=frozenset()):
+    """Which proposed ledger legs must not replace endpoints or decide the count.
+
+    Same-side groups already have an owner for their decisions, including unanswered
+    pairs. Never shortcut that reader by joining two of its members through a third
+    record. Independently check registered numbers even for different endpoints,
+    which are not candidates for a same-side group: not of the legs ``renumbered``, whose two
+    exports were proved one book under two numberings.
+    """
+    if not legs:
+        return set()
+    blocked, seen = set(), set()
+    for row in db.q_raw("select group_key,flow_id from same_side_group_members where case_id=?", [case_id]):
+        if (leg := legs.get(row["flow_id"])) is not None:
+            key = row["group_key"], leg
+            if key in seen:
+                blocked.add(leg)
+            seen.add(key)
+    if not db.q_raw("select 1 from source_number_cells where case_id=? and kind='issued' limit 1", [case_id]):
+        return blocked
+    # The mapped trade_no was compared by the ledger reader. These are the
+    # additional original columns, by heading and role, never row ordinals.
+    numbers = {}
+    ids = sorted(legs)
+    for start in range(0, len(ids), 4096):
+        for flow, records in _rows(case_id, ids[start:start + 4096]).items():
+            if (leg := legs[flow]) in renumbered:
+                continue
+            for record in records:
+                for key, reading in (record["issued"] or {}).items():
+                    if numbers.setdefault((leg, key), reading) != reading:
+                        blocked.add(leg)
+    return blocked
+
+
+def _with_ledger_legs(case_id, folds, apart=None):
+    """``folds`` with the records that state one leg of one ledger more than once (two exports of the
+    ledger, ``account_identity``): one payment for every reader of ``same_side_folds``, kept under the
+    record that states it most fully. A class that holds such a leg and records judged one here is one
+    class, kept under the record kept here (the user's answer or the rule), so that what was judged
+    shows as before."""
+    legs = [(row["flow_id"], row["leg"]) for row in db.q_raw(
+        "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null order by leg,flow_id",
+        [case_id])]
+    if not legs:
+        return folds
+    separated = apart and (apart.pairs or apart.cliques)
+    if not folds and not separated:
+        return legs
+    parent = {}
+
+    def find(flow_id):
+        while parent.setdefault(flow_id, flow_id) != flow_id:
+            parent[flow_id] = flow_id = parent[parent[flow_id]]
+        return flow_id
+
+    for flow_id, kept in (*folds, *legs):
+        parent[find(flow_id)] = find(kept)
+    # Two otherwise legal joins can bridge a pair or group ruled separate.
+    # Reject the conflicting ledger component as a whole, keeping the original
+    # same-side decisions and their chosen representatives intact.
+    blocked = set()
+    if separated:
+        blocked = {find(left) for left, right in apart.pairs
+                   if left in parent and right in parent and find(left) == find(right)}
+        for _, roots in apart.cliques:
+            seen = {}
+            for flow_id, original in roots.items():
+                if flow_id not in parent:
+                    continue
+                root = find(flow_id)
+                if seen.setdefault(root, original) != original:
+                    blocked.add(root)
+    kept = {}
+    for flow_id, leg in (*folds, *legs):
+        kept.setdefault(find(flow_id), leg)
+    return ([(flow, rep) for flow, rep in folds if find(flow) in blocked]
+            + [(flow, kept[find(flow)]) for flow in sorted(parent) if find(flow) not in blocked])
+
+
 def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
     groups, rows = _groups(case_id)
@@ -1006,6 +1086,7 @@ def rebuild(case_id):
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
+    folds = _with_ledger_legs(case_id, folds, apart)
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},
@@ -1036,6 +1117,12 @@ def rebuild(case_id):
             on conflict(case_id) do update set policy=excluded.policy""", [case_id, POLICY])
     after = ({(key, flow_id) for key, flow_id in members}, set(pairs), set(folds),
              {(key, settled) for key, _, settled in stored})
+    changed = sorted({flow_id for flow_id, _ in before[2] ^ after[2]})
+    if changed and db.q_raw("""select 1 from own_transfers where case_id=? and flow_id in (select unnest(?::bigint[]))
+            limit 1""", [case_id, changed]):
+        # Records judged one payment inside an account share the way one of them states.
+        from . import own_transfers
+        own_transfers.refresh(db.con(), case_id)
     return before != after
 
 

@@ -213,7 +213,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         const owner = ownBridge();
         await owner.request('import-acquire', { importId }, signal);
         if (signal?.aborted || !canWrite()) {
-          if (isOwnContext()) await owner.request('import-release', { importId, rejected: true });
+          if (isOwnContext()) {
+            await owner.request('import-release', { importId, rejected: true });
+            // Released unsent on the same canvas: the screen only went read-only, so the workflow may ask again.
+            if (!signal?.aborted && panelAccess({ caseId: context.caseId, generation })?.canvasGeneration === canvasGeneration) throw Object.assign(new Error('当前案件不可编辑，请等待读取完成或重新打开。'), { code: 'case_not_editable' });
+          }
           throw new DOMException('导入窗口已变化。', 'AbortError');
         }
         settledImports.current.delete(JSON.stringify([caseId, generation, importId]));
@@ -527,7 +531,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
             ref={selectedId === item.id ? currentCaseButton : undefined} aria-label={item.name} aria-pressed={selectedId === item.id}
             disabled={operationBusy} onClick={() => void chooseCase(item.id)}>
             <img className="case-glyph ui-icon" src="/static/ui-icons/folder.svg" alt="" />
-            <span className="case-label"><span>{item.name}</span><small>案件 ID {item.id}
+            <span className="case-label"><span title={item.name}>{item.name}</span><small>ID {item.id}
               {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
             </small></span>
             {caseCounts[item.id] != null && <span className="case-count">{caseCounts[item.id].toLocaleString('zh-CN')} 笔</span>}

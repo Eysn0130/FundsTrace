@@ -36,7 +36,11 @@
       function checkOwner() {
         if (!current(context) || signal?.aborted) throw failure('案件或导入窗口已变化，请重新打开');
         const reason = options.hostPending?.(context);
-        if (reason) throw failure(typeof reason === 'string' ? reason : '案件或资料操作正在处理，请稍后再导入。');
+        if (reason) {
+          // Not sent, and the reservation is dropped: a canvas that is only settling lets the caller ask again.
+          throw Object.assign(failure(typeof reason === 'string' ? reason : '案件或资料操作正在处理，请稍后再导入。'),
+            options.hostWaits?.(context) ? { code: 'case_not_editable' } : {});
+        }
         if (blocked(context) || options.accountPending?.(context)) throw failure('本案仍有未确认的写入，请先核对原任务。');
       }
       checkOwner();
@@ -132,5 +136,6 @@
     accountBlocked: context => !!window.FundsAccountActions?.operations(context)?.length,
     accountPending: context => window.FundsAccountActions?.blocked(context),
     hostPending: context => !isCurrentCase(context) ? '画布已切换，请重新打开' : window.FundsAppNavigation?.importBlocker?.(context),
+    hostWaits: context => isCurrentCase(context) && window.FundsAppNavigation?.importWaits?.(context) === true,
     changed: () => { window.FundsAppNavigation?.sync(); window.dispatchEvent(new CustomEvent('funds:import-state')); } });
 })();

@@ -25,7 +25,8 @@ def test_one_account_projection_per_step_and_no_reuse_across_writes(database, ma
     projections = []
 
     def observed(query, params=None):
-        if "from effective_flows" in query:
+        # The account holds most of this case, so it is read from the whole of it (scoped_flows.LARGEST_SHARE).
+        if "from case_effective_flows(" in query or "from effective_flows" in query:
             projections.append(query)
         return read(query, params)
 

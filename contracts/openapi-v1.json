@@ -1789,7 +1789,7 @@
       },
       "DecisionStatus": {
         "additionalProperties": false,
-        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order; `ended` the same-pair\ngroups and trace steps whose attempt ended without an answer. A client\nmatches positions to the groups and steps the graph gives now and ignores\nthe rest (a key changes with its members or canvas). Import cells are in\nthe import's column decisions (`questions`). `waiting` says what the pending\nwork waits for: \"conversation\" (the foreground conversation has the review\nmodel), \"write\" (a large write holds the models' memory), or null when it is\nbeing worked on or nothing is pending.",
+        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order; `ended` the same-pair\ngroups and trace steps whose attempt ended without an answer. A client\nmatches positions to the groups and steps the graph gives now and ignores\nthe rest (a key changes with its members or canvas). Import cells are in\nthe import's column decisions (`questions`). `listing` is true while the\ncase's same-pair and trace questions are being listed: `busy` is then true\nand `pending` may not name them yet, so read again shortly. `waiting` says what the pending\nwork waits for: \"conversation\" (the foreground conversation has the review\nmodel), \"write\" (a large write holds the models' memory), or null when it is\nbeing worked on or nothing is pending.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -1806,6 +1806,10 @@
             },
             "title": "Ended",
             "type": "array"
+          },
+          "listing": {
+            "title": "Listing",
+            "type": "boolean"
           },
           "models": {
             "$ref": "#/components/schemas/DecisionModels"
@@ -1837,6 +1841,7 @@
           "analysis_revision",
           "models",
           "busy",
+          "listing",
           "pending",
           "ended"
         ],
@@ -3771,11 +3776,29 @@
       },
       "ImportColumnReading": {
         "additionalProperties": false,
-        "description": "A money unit or a day/month order this import read a column by where the original leaves it open.",
+        "description": "A money unit or a day/month order this import read a column by, or the heading row it read a table by\n(no column, no value), where the original leaves it open.",
         "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
           "column": {
-            "title": "Column",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
           },
           "decided_by": {
             "const": "rule",
@@ -3801,7 +3824,8 @@
           "reading": {
             "enum": [
               "unit",
-              "day_order"
+              "day_order",
+              "header_row"
             ],
             "title": "Reading",
             "type": "string"
@@ -3811,8 +3835,15 @@
             "type": "string"
           },
           "value": {
-            "title": "Value",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
           }
         },
         "required": [

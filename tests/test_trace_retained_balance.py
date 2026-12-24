@@ -156,9 +156,67 @@ def test_a_transfer_to_the_accounts_own_card_is_still_a_debit(client, make_case,
     anchor = _start(client, cid, sorted(rows))
     trace(client, cid, anchor)
     imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
-    assert db.q_raw("select count(*) n from effective_flows where case_id=? and payer_account=payee_account", [cid]) == [{"n": 1}]
+    # The card is the account's own by now: the ledger booked the move out of it once (own_transfers).
+    assert db.q_raw("""select payer_account,payee_account,own_transfer from effective_flows
+        where case_id=? and own_transfer is not null""", [cid]) == [{"payer_account": A, "payee_account": "", "own_transfer": "out"}]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor)["rule"] == "window_empty"
+    step = _step(client, cid, anchor)
+    if after:  # 199.00, 249.00, then 59.00: all of it was there until the move.
+        assert step == {**_UNTIL, "until": "2026-05-19 10:30:00"}
+    else:  # 190.00 left out of 199.00, as in any debit of another amount: how much of the 100.00 went is not told.
+        assert step["rule"] == "no_exact_amount"
+        assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "no_exact_amount"}]
+
+
+def _no_way(clock, amount="7.00"):
+    """A second table of the account, with no flag and no balance: whether the move took money out is not told."""
+    return ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种\n"
+            f"{clock},{A},{NAMES[A]},{A},{NAMES[A]},{amount},CNY\n").encode()
+
+
+@pytest.mark.parametrize("clock,refused", [("2026-05-19 10:30:00", True), ("2026-05-19 09:00", True), ("2026-05-19", True),
+                                           ("2026-05-18", False), ("2026-05-19 12:30:00", False)])
+def test_a_move_inside_the_account_that_states_no_way_refuses(client, make_case, clock, refused):
+    cid = make_case("SYN own move, no way")
+    anchor = _start(client, cid)
+    imported(client, cid, _no_way(clock), "ends.csv")
+    assert db.q_raw("select own_transfer from effective_flows where case_id=? and own_transfer is not null", [cid]) == [{"own_transfer": "unknown"}]
+    trace(client, cid, anchor)
+    if refused:
+        assert _step(client, cid, anchor)["rule"] == "window_empty"
+        assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "window_empty"}]
+    else:
+        assert _step(client, cid, anchor) == _UNTIL
+
+
+@pytest.mark.parametrize("clock,proven", [("2026-05-19 09:30:00", False), ("2026-05-19", False), ("2026-05-17 09:30:00", True)])
+def test_a_move_that_states_no_way_may_be_where_the_money_went(client, make_case, clock, proven):
+    """100.00 came in and 100.00 was paid to D; a move of 100.00 inside the account may have taken it before."""
+    cid = make_case("SYN own move, no way, equal amount")
+    anchor = _start(client, cid, [_ROWS[0], _ROWS[1], ("10:00:00", D, "出", "100.00", "99.00"), ("12:00:00", E, "出", "1.00", "98.00")])
+    imported(client, cid, _no_way(clock, "100.00"), "ends.csv")
+    trace(client, cid, anchor)
+    step = _step(client, cid, anchor)
+    assert (step["status"], step["rule"]) == (("proven", "exact_amount") if proven else ("pending", "order_unknown"))
+
+
+@pytest.mark.parametrize("amount,drawn", [("100.00", True), ("7.00", False)])
+def test_a_move_that_states_no_way_reaches_the_steps_already_decided(client, make_case, amount, drawn):
+    """Traced first, imported after: the canvas follows without another trace, and again when it is withdrawn."""
+    cid = make_case("SYN own move, no way, later")
+    paid = [_ROWS[0], _ROWS[1], ("10:00:00", D, "出", "100.00", "99.00"), ("12:00:00", E, "出", "1.00", "98.00")]
+    anchor = _start(client, cid, paid if drawn else _ROWS)
+    trace(client, cid, anchor)
+
+    def shown():
+        canvas = graph(client, cid)
+        return len(canvas["tracked_ids"]), [item["reason"] for item in canvas["trace_pending"]]
+    settled = (2, []) if drawn else (1, [])
+    assert shown() == settled
+    batch = imported(client, cid, _no_way("2026-05-19 09:30:00", amount), "ends.csv")
+    assert shown() == (1, ["order_unknown" if drawn else "window_empty"])
+    client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert shown() == settled
 
 
 @pytest.mark.parametrize("card_first", [True, False])
@@ -525,3 +583,21 @@ def test_many_credits_of_one_second_are_read_by_their_balances(client, make_case
                                   ("12:00:00", E, "出", "1.00", f"{balance - 121}.00")])
     trace(client, cid, anchor)
     assert _step(client, cid, anchor)["rule"] == ("window_empty" if missing else "retained_until")
+
+
+@pytest.mark.parametrize("rows,clock", [
+    ([("00:00:10", E, "出", "1.00", "99.00"), ("00:00:30", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "99.00")],
+     "2026-05-18 23:59:30"),
+    ([("23:57:00", B, "进", "100.00", "199.00"), ("23:59:00", D, "出", "100.00", "99.00"), ("23:59:30", C, "进", "1.00", "100.00")],
+     "2026-05-20 00:00:30")], ids=["day_before", "day_after"])
+def test_a_move_that_states_no_way_across_midnight_reaches_the_step(client, make_case, rows, clock):
+    cid = make_case("SYN own move, no way, midnight")
+    anchor = _start(client, cid, rows)
+    trace(client, cid, anchor)
+    assert len(graph(client, cid)["tracked_ids"]) == 2
+    batch = imported(client, cid, _no_way(clock, "100.00"), "ends.csv")
+    canvas = graph(client, cid)
+    assert canvas["tracked_ids"] == [int(anchor)] and [item["reason"] for item in canvas["trace_pending"]] == ["order_unknown"]
+    client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    canvas = graph(client, cid)
+    assert len(canvas["tracked_ids"]) == 2 and canvas["trace_pending"] == []

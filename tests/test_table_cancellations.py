@@ -406,3 +406,12 @@ def test_two_placeholder_numbers_never_pair_a_cancellation(placeholder):
     plan = parse(rows)
     assert plan["cancellations"] == [] and plan["stats"]["cancelled"] == 0
     assert plan["records"][2]["disposition"] == "unresolved"
+
+
+def test_two_subaccounts_of_one_account_are_no_strict_pair():
+    """Each subaccount (…_1, …_2) keeps a balance of its own, so one takes nothing back from the other."""
+    card = "6200000000000000019"
+    for ends, reason in ((("_1", "_1", "_1"), "matched_cancellation"), (("_1", "_1", "_2"), "cancellation_identity_conflict")):
+        rows = [{**row, "交易卡号": card + end} for row, end in zip(round_trip(), ends)]
+        plan = parse(rows)
+        assert plan["records"][2]["reason_code"] == reason, ends

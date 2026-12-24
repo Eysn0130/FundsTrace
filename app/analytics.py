@@ -29,6 +29,10 @@ MONEY_CONTRACT = {
                             "return_ratio"],
 }
 
+# A whole case is read by stretches of this many records: a large case's wide rows, sorted and
+# joined at once, take more memory than the engine's budget.
+_READ_ROWS = 131_072
+
 
 def _pt(s):
     return s if isinstance(s, _dt) else _dt.fromisoformat(s)
@@ -59,6 +63,11 @@ def _load_posting_orders(case_id, flows):
                                         for instant, day, _ in keys(row))]
     if not tied:
         return
+    for start in range(0, len(tied), _READ_ROWS):
+        _read_posting_orders(case_id, tied[start:start + _READ_ROWS])
+
+
+def _read_posting_orders(case_id, tied):
     ids = [row["id"] for row in tied]
     events = list({row["fact_event_id"] for row in tied if row.get("fact_event_id")})
     entries = db.q_raw("""select cast(f.id as varchar) id,f.self_account,m.event_id
@@ -69,19 +78,26 @@ def _load_posting_orders(case_id, flows):
     joined = [entry["id"] for row in tied for entry in row.get("_entries", ())]
     from . import event_resolution
     metadata = event_resolution.ledger_metadata(case_id, list({*(row["id"] for row in entries), *joined}))
+
+    def note(key):
+        """What source_order reads of an entry; one that states no order keeps only its ID."""
+        stated = metadata.get(key, {})
+        return ({"id": key, "order_scopes": stated["order_scopes"], "posting_order": stated["posting_order"]}
+                if stated.get("order_scopes") and stated.get("posting_order") else {"id": key})
+
     by_fact = defaultdict(lambda: defaultdict(list))
     for row in entries:
         if row["self_account"]:
             key = ("event", row["event_id"]) if row["event_id"] else ("flow", row["id"])
-            by_fact[key][row["self_account"]].append({"id": row["id"], **metadata.get(row["id"], {})})
+            by_fact[key][row["self_account"]].append(row["id"])
     for row in tied:
         if "_ledger_entries" in row:
-            row["_ledger_orders"] = {account: {"id": entry["id"], **metadata.get(entry["id"], {})}
+            row["_ledger_orders"] = {account: note(entry["id"])
                                      for account, entry in row["_ledger_entries"].items() if entry is not None}
             continue
         key = ("event", row["fact_event_id"]) if row.get("fact_event_id") else ("flow", str(row["id"]))
-        row["_ledger_orders"] = {account: entries[0] for account, entries in by_fact[key].items()
-                                  if len(entries) == 1}
+        row["_ledger_orders"] = {account: note(found[0]) for account, found in by_fact[key].items()
+                                  if len(found) == 1}
 
 
 def ledger_clocks(case_id, flows, *, orders=True):
@@ -292,22 +308,94 @@ def hop_checks(flows, accounts=None):
     return _sequence_timing(flows, accounts)["hop_checks"]
 
 
+# What the algorithms, their results and the ledger clocks read of a record. An account's other
+# spellings (raw, display) are kept only where they differ from its key.
+_ROW_COLUMNS = ("id", "case_id", "payer_account", "payee_account", "self_account", "payer_name", "payee_name",
+                "raw_payer_account", "raw_payee_account", "payer_display_account", "payee_display_account",
+                "amount", "currency", "trade_no", "trade_time", "trade_time_utc", "trade_time_original", "trade_time_offset",
+                "own_transfer")
+
+
+@db.read_lock()
+def _read_facts(case_id):
+    """The case's selected facts, one per payment, in time order: ``selected_facts`` read piece by piece.
+
+    Most records of a large case are facts of their own. What decides the others (an event, a fold,
+    a pending link) is read first, without texts; the records then come by ID stretches. A field that
+    says nothing (no zone, no event, no alias) is left out of its row: the readers use ``get``.
+    """
+    source, decided = "select * from effective_flows where case_id=?", {}
+    with db.raw_rows(funds_projection.totals_cte(source) + """
+            select id,_funds_rank,fact_status,fact_event_id,observation_count,fact_time_pending,fact_pair_pending,
+                fact_rep_id,fact_amount,fact_currency from _funds_ranked
+            where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending""",
+            [case_id]) as facts:
+        for fact in facts:
+            decided[fact.pop("id")] = fact if fact["_funds_rank"] == 1 else None
+    entities = {row["entity_id"]: row for row in db.q_raw(
+        """select entity_id,account_number,json_extract_string(details_json,'$.cards[*]') cards
+        from resolution_entities where case_id=?""", [case_id])}
+    texts, rows = {}, []
+    for stretch in db.q_raw("""select min(id) first_id,max(id) last_id from (
+            select id,row_number() over (order by id) place from flows where case_id=?)
+            group by (place-1)//? order by first_id""", [case_id, _READ_ROWS]):
+        with db.raw_rows(f"select {','.join(_ROW_COLUMNS)} from ({source}) where id between ? and ?",
+                         [case_id, stretch["first_id"], stretch["last_id"]]) as records:
+            for record in records:
+                fact = decided.get(record["id"], False)
+                if fact is None:
+                    continue
+                rows.append(_fact_row(record, fact, entities, texts))
+    rows.sort(key=lambda row: (row["trade_time"] is None, row["trade_time"] or _dt.min, row["id"]))
+    return rows
+
+
+def _fact_row(record, fact, entities, texts):
+    def shared(value):
+        return texts.setdefault(value, value) if value is not None else None
+
+    row = {"id": record["id"], "case_id": record["case_id"],
+           "payer_account": shared(record["payer_account"]), "payee_account": shared(record["payee_account"]),
+           "payer_name": shared(record["payer_name"]), "payee_name": shared(record["payee_name"]),
+           "self_account": shared(record["self_account"]),
+           "amount": fact["fact_amount"] if fact else record["amount"],
+           "currency": shared(fact["fact_currency"] if fact else record["currency"]),
+           "trade_no": record["trade_no"], "trade_time": record["trade_time"],
+           "fact_status": shared(fact["fact_status"]) if fact else "unresolved",
+           "observation_count": fact["observation_count"] if fact else 1}
+    if fact:
+        row["observation_amount"] = record["amount"]
+        for field in ("fact_event_id", "fact_time_pending", "fact_pair_pending"):
+            if fact[field]:
+                row[field] = fact[field]
+        if fact["observation_count"] >= 2 and fact["fact_rep_id"] is not None:
+            row["fact_rep_id"] = fact["fact_rep_id"]
+    for field in (*transaction_time.FIELDS, "own_transfer"):
+        if record[field] is not None:
+            row[field] = record[field]
+    for side in ("payer", "payee"):
+        account = record[side + "_account"]
+        for field in ("raw_" + side + "_account", side + "_display_account"):
+            if record[field] is not None and record[field] != account:
+                row[field] = shared(record[field])
+        entity = entities.get(account)
+        if entity is not None:
+            row[side + "_aliases"], row[side + "_account_number"] = entity["cards"], entity["account_number"]
+    return row
+
+
 def load_flows(case_id):
-    rows = db_q(funds_projection.cte("select * from effective_flows where case_id = ?") +
-                "select f.*, "
-                "(select json_extract_string(e.details_json,'$.cards[*]') from resolution_entities e where e.case_id=f.case_id and e.entity_id=f.payer_account) payer_aliases, "
-                "(select json_extract_string(e.details_json,'$.cards[*]') from resolution_entities e where e.case_id=f.case_id and e.entity_id=f.payee_account) payee_aliases, "
-                "(select e.account_number from resolution_entities e where e.case_id=f.case_id and e.entity_id=f.payer_account) payer_account_number, "
-                "(select e.account_number from resolution_entities e where e.case_id=f.case_id and e.entity_id=f.payee_account) payee_account_number "
-                "from selected_facts f order by f.trade_time, f.id", [case_id])
+    rows = _read_facts(case_id)
     _load_ledger_clocks(case_id, rows)
     for row in rows:
-        row["trade_time_wall"] = row["trade_time"]
+        _clock(row)
+        wall = row["trade_time"]
+        if wall is None or row.get("trade_time_utc") is not None:
+            # Otherwise ``trade_time`` itself is the wall clock.
+            row["trade_time_wall"] = wall
         if row.get("trade_time_utc") is not None:
             row["trade_time"] = transaction_time.public(row)["trade_time_utc"]
         row["amount"] = money_decimal(row["amount"]) if row["amount"] is not None else None
-        row["balance"] = money_decimal(row["balance"]) if row["balance"] is not None else None
-        row["_parsed_time"] = _pt(row["trade_time"]) if row["trade_time"] is not None else None
         if isinstance(row["trade_time"], _dt):
             row["trade_time"] = row["trade_time"].isoformat(sep=" ")
         elif row["trade_time"] is None:
@@ -426,8 +514,11 @@ def _grouped(flows, algorithm, result_key, **options):
                           and (result_key not in {"cycles", "pairs"} or row.get("trade_time"))]
             group = algorithm(candidates, **options)
             candidate_ids = {row["id"] for row in candidates} - group.pop("_untimed", set())
+            date_only = group.pop("_date_only", set())
             group["unassessed_observations"] = sum(row.get("observation_count", 1) for row in rows
                                                    if row["id"] not in candidate_ids)
+            # The part of them left out only because no time of day is known.
+            group["date_only_observations"] = sum(row.get("observation_count", 1) for row in rows if row["id"] in date_only)
             _project_results(rows, result_key, group)
             for result in group[result_key] + group.get(apart, []):
                 result["currency"] = currency
@@ -440,6 +531,7 @@ def _grouped(flows, algorithm, result_key, **options):
                      by_currency[0] if by_currency else algorithm([], **options)))
     base.pop("currency", None)
     base.pop("_untimed", None)
+    base.pop("_date_only", None)
     if by_currency and "search" in base:
         searches = [group["search"] for group in by_currency]
         base["search"] = {key: all(search[key] for search in searches) if key == "complete"
@@ -450,26 +542,22 @@ def _grouped(flows, algorithm, result_key, **options):
     result = {**base, result_key: combined, "count": len(combined),
               **({apart: combined_apart, "possible_count": len(combined_apart)} if apart else {}),
               "by_currency": by_currency, "money_contract": MONEY_CONTRACT,
-              "unassessed_observations": sum(group.get("unassessed_observations", 0) for group in by_currency)}
+              "unassessed_observations": sum(group.get("unassessed_observations", 0) for group in by_currency),
+              "date_only_observations": sum(group.get("date_only_observations", 0) for group in by_currency)}
     if not flows or all("fact_status" in row for row in flows):
-        result["funds"] = funds_projection.summarize_rows(flows)
-        result["transactions"] = funds_projection.transaction_fields(flows)
+        # One group holds every row: its own summary is the whole one.
+        whole = by_currency[0] if len(by_currency) == 1 and "funds" in by_currency[0] else None
+        result["funds"] = whole["funds"] if whole else funds_projection.summarize_rows(flows)
+        result["transactions"] = whole["transactions"] if whole else funds_projection.transaction_fields(flows)
     result.update(time_ordering="unknown" if len(transaction_time.domains(flows)) > 1 else "within_basis")
     return result
-
-
-# db 由 analysis_routes 注入，避免循环导入
-db_q = None
-
-
-def set_db(q):
-    global db_q
-    db_q = q
 
 
 def _name_leaf(flow):
     """(payer, payee) with a name-only counterparty keyed by its leaf under the own account (F37)."""
     payer, payee = flow["payer_account"], flow["payee_account"]
+    if flow.get("own_transfer"):
+        return None  # A move inside one account (own_transfers).
     if not payer and payee and counterparty.given(flow.get("payer_name"), name=True):
         return counterparty.leaf_key(payee, flow["payer_name"]), payee
     if not payee and payer and counterparty.given(flow.get("payee_name"), name=True):
@@ -909,13 +997,15 @@ def _match_fast_flows(flows, window_minutes, tolerance, min_amount, max_pairs, s
     # examined: its own entry when the fact has one, else the fact's single
     # record, marked by time_source. A fact stays unassessed only when no
     # examined side of it has such a time.
-    untimed, timed = set(), set()
+    untimed, timed, dated = set(), set(), set()
     for acct, d in sorted(by_acct.items(), key=lambda kv: -sum((f["amount"] or ZERO for f in kv[1]["in"]), ZERO)):
         clocks = {}
         for f in (*d["in"], *d["out"]):
             clock = _ledger_clock(f, acct)
             if clock is None or clock[2]:
                 untimed.add(f["id"])
+                if clock is not None:
+                    dated.add(f["id"])
             else:
                 clocks[f["id"]] = clock
                 timed.add(f["id"])
@@ -979,7 +1069,7 @@ def _match_fast_flows(flows, window_minutes, tolerance, min_amount, max_pairs, s
                         used.add(fo["id"])
     pairs.sort(key=lambda p: -p["in_flow"]["amount"])
     return {"count": len(pairs), "window_minutes": window_minutes, "tolerance": float(tolerance),
-            "min_amount": min_amount, "pairs": pairs[:max_pairs], "_untimed": untimed - timed}
+            "min_amount": min_amount, "pairs": pairs[:max_pairs], "_untimed": untimed - timed, "_date_only": dated - timed}
 
 
 # ================= 7. 交易行为画像与离群检测 =================

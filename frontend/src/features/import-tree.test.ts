@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import type { ImportItem } from './import-workflow.mjs';
 import { buildImportTree, type ImportTreeNode } from './import-tree';
-import { ImportTree } from './ImportTree';
+import { ImportTree, filesBookedNothing, filesUnread, importState } from './ImportTree';
 import { TableSummary } from './ImportDetails';
 
 function workbook(archive = false): ImportItem {
@@ -207,4 +207,25 @@ it('names the imported file whose bytes a member repeats', () => {
   expect(names([{ ...repeat('乙.csv', '乙.csv'), archive: '旧包.zip' }])).toMatchObject({ '乙.csv': '「旧包.zip」里的「乙.csv」' });
   // A workbook only one sheet of which repeats is not that file.
   expect(names([repeat('内/甲.xls/worksheets/0001', '单独.xls')])).toMatchObject({ '甲.xls': undefined, 表1: '「单独.xls」', 表2: undefined });
+});
+
+it('never ticks a file, sheet or member of which the receipt holds no row', () => {
+  const item = workbook(true), summary = item.preview!.table_summary!;
+  const member = (name: string, role: 'table' | 'attachment', row_count: number) => ({ member_path: `folder/${name}`, role, sha256: '', size_bytes: 1, encoding: 'utf-8', row_count });
+  summary.members = [member('a.csv', 'table', 3), member('heading.csv', 'table', 0), member('b.xls', 'attachment', 1), member('note.pdf', 'attachment', 1)];
+  summary.documents = []; summary.member_failures = [{ member_path: 'folder/b.xls', reason: '文件损坏' }];
+  item.phase = 'done';
+  const result = { total: 4, ok: 3, skipped: 1, rows_dup: 0, batch_id: '1', bad_examples: [], self_accounts: [], self_accounts_count: 0, main_matched: [], accounts_in_batch: 0, main_detected: [], table_summary: summary };
+  item.job = { case_id: '1', import_id: 'synthetic', stage: 'done', done: 4, total: 4, message: '完成', error: null, result,
+    member_results: [{ member_path: 'folder/a.csv', dispositions: { imported: 3 } }, { member_path: 'folder/b.xls', dispositions: { unresolved: 1 } }, { member_path: 'folder/note.pdf', dispositions: { auxiliary: 1 } }] };
+  const [root] = buildImportTree([item]), files = root.children[0].children;
+  const label = (name: string) => importState(item, files.find(node => node.name === name)!).label;
+  expect([label('a.csv'), label('heading.csv'), label('b.xls'), label('note.pdf')]).toEqual(['已导入 3 条', '未计入', '未导入', '附件已保留']);
+  expect([filesBookedNothing(root), filesUnread(root)]).toEqual([1, 1]);
+  // Until the member results arrive nothing is said of a member.
+  const [waiting] = buildImportTree([{ ...item, job: { ...item.job, member_results: undefined } }]);
+  expect(filesBookedNothing(waiting)).toBe(0);
+  // An older receipt lists no members: its own counts say whether anything was booked.
+  const bare = (ok: number, rows_dup: number) => { const old = { ...item, id: 'old', filename: 'old.csv', directory: false, preview: null, job: { ...item.job!, member_results: undefined, result: { ...result, ok, rows_dup, table_summary: undefined } } } as typeof item; return importState(old, buildImportTree([old])[0]).label; };
+  expect([bare(0, 0), bare(2, 0), bare(0, 2)]).toEqual(['未计入', '处理完成', '处理完成']);
 });

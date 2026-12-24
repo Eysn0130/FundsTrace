@@ -3,6 +3,7 @@
 One rule everywhere (docs/canvas-money.md): counted as currently identified. A payment both ledgers
 state counts once, each currency stands alone, and no summary or note is ever read as money.
 """
+import csv
 import io
 import json
 import random
@@ -22,20 +23,22 @@ from test_canvas_investigation import seed as insert
 from test_cross_source_support import register, withdraw
 from test_graph_view_export import export_data
 from test_mirror_pending_groups import name_pairs
+from test_same_pair_reversal_marks import _whole_books
 from test_same_side_split_edges import KEPT, _build, _judge
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "交易时间,本方账号,本方户名,本方卡号,对方账号,对方户名,借贷标志,交易金额,余额,交易币种,摘要,交易流水号"
 # The reference columns by which two ledgers prove one payment; without them its two records wait for a decision.
 PROOF = ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"
-OWN = [("6222000011110001", "甲"), ("6222000022220002", "乙"), ("6222000033330003", "丙")]
+# Two holders whose names read like a product's terms.
+OWN = [("6222000011110001", "三一"), ("6222000022220002", "天一"), ("6222000033330003", "李四")]
 OTHER = [("6228000011110001", "外一"), ("6228000022220002", "外二")]
 # Notes that speak of money, units and currencies: none of them may change a figure.
 NOTES = ["货款", "", "还款100万元", "冲抵USD 5000", "ATM取现", "手续费", "结息", "退款3.5万"]
 
 
 def generate(seed, *, proof, size):
-    """One synthetic case: transfers both ways, cash, fees, name-only parties, several currencies and cards."""
+    """One synthetic case: transfers both ways and inside one account, cash, fees, name-only parties, currencies, cards."""
     rng = random.Random(seed)
     books = {account: [] for account, _ in OWN}
     head = HEAD + (PROOF if proof else "")
@@ -55,13 +58,16 @@ def generate(seed, *, proof, size):
         currency, note = rng.choice(["CNY", "CNY", "CNY", "USD", "HKD"]), rng.choice(NOTES)
         own, peer = rng.sample(OWN, 2)
         outside = rng.choice(OTHER)
-        kind = ("both", "both", "both", "one", "outside", "outside", "nobody", "nobody", "name", "name")[index % 10]
+        kind = ("both", "both", "both", "one", "outside", "inside", "nobody", "inside", "name", "name")[index % 10]
         way = rng.choice("借贷")
         if kind == "both":
             record(*own, when, peer, way, amount, currency, note, f"R{index:04}" if proof else "")
             record(*peer, later, own, "贷" if way == "借" else "借", amount, currency, note, f"R{index:04}" if proof else "")
         else:
-            other = {"one": peer, "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1])}[kind]
+            # A line that states no holder, or his product in his name's place, parts no payment the two ledgers prove.
+            unsaid = rng.choice(["", "定期一本通"])
+            other = {"one": (peer[0], rng.choice([peer[1], unsaid, f"理财产品（{peer[1]}）"])), "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1]),
+                     "inside": (own[0], rng.choice([own[1], unsaid, "理财产品（李四）"]))}[kind]
             record(*own, when, other, way, amount, currency, note)
     return rng, [(f"{account}.csv", ("\n".join([head, *(",".join(line) for line in sorted(lines))]) + "\n").encode())
                  for account, lines in books.items() if lines]
@@ -215,7 +221,7 @@ def assert_labels(client, case_id, graph, rows):
         else:
             assert (count, written(amounts)) == (f"{cnt:,}笔", money)
     for node, label in zip(graph["nodes"], shown["nodes"], strict=True):
-        subtotals = {way: reference.Sum() for way in ("in", "out")}
+        subtotals = {way: reference.Sum() for way in ("in", "out", "unknown")}
         _, *lines = re.split(r"\n(?=\S+ [0-9,]+笔·)", label)
         for line, stated in zip(lines, node.get("terminal_subtotals") or [], strict=True):
             count, amounts = re.fullmatch(r"\S+ ([0-9,]+)笔·(.*)", line, re.S).groups()
@@ -286,6 +292,91 @@ def assert_relation_totals(case_id, rows, *, one_by_one=1, **selection):
     return stated
 
 
+def test_a_move_inside_an_account_with_no_way_stated_is_in_the_canvas_total_and_on_neither_side(client, database, make_case):
+    case_id = make_case("SYN inside, no way")
+    (own, name), (peer, party) = OWN[:2]
+    register(client, case_id, ("two.csv", ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种\n"
+                                            f"2026-01-05 10:00:00,{peer},{party},{own},{name},1000.00,CNY\n"
+                                            f"2026-01-06 10:00:00,{own},{name},{own},{name},300.00,CNY\n").encode()))
+    track(database, case_id, effective(database, case_id))
+    rows = reference.rows(database, case_id)
+    want = reference.expected(rows)
+    assert (want["total"], want["nodes"][own]) == ((2, {"CNY": 130000}), {
+        "in": (1, {"CNY": 100000}), "out": (0, {}), "alone": {"unknown": (1, {"CNY": 30000})}})
+    graph = client.get("/api/graph", params={"case_id": case_id}).json()
+    assert reference.differences(want, reference.drawn(graph)) == []
+    assert_windows(client, case_id, rows)
+    assert_windows(client, case_id, rows, start="2026-01-06", end="2026-01-06")
+    assert_labels(client, case_id, graph, rows)
+    assert_workbook(client, case_id, rows)
+
+
+def paid(files):
+    """Each payment once, counted off the files: a clearing reference two ledgers share is one, any other line its own."""
+    seen, total, ways, edges = set(), Kept(), defaultdict(Kept), defaultdict(Kept)
+    for _, content in files:
+        for line in csv.DictReader(io.StringIO(content.decode())):
+            number = line["跨账簿事件参考号"]
+            if number and number in seen:
+                continue
+            seen.add(number)
+            own, other, out = line["本方账号"], line["对方账号"].strip("-"), line["借贷标志"] == "借"
+            amount = 1, {line["交易币种"]: reference.cents(line["交易金额"])}
+            total.add(amount)
+            ways[own, "out" if out else "in"].add(amount)
+            if other and other != own:
+                ways[other, "in" if out else "out"].add(amount)
+                edges[(own, other) if out else (other, own)].add(amount)
+    return total.value, {key: kept.value for key, kept in ways.items()}, {key: kept.value for key, kept in edges.items()}
+
+
+class Kept:
+    """A count and its amounts by currency."""
+
+    def __init__(self):
+        self.count, self.amounts = 0, defaultdict(int)
+
+    def add(self, value):
+        self.count += value[0]
+        for currency, amount in value[1].items():
+            self.amounts[currency] += amount
+
+    @property
+    def value(self):
+        return self.count, dict(self.amounts)
+
+
+def stated(client, case_id):
+    """What the canvas and the case state, in the shape of ``paid``: by account number, whichever node stands for it."""
+    graph, stats = (client.get("/api/" + path, params={"case_id": case_id}).json() for path in ("graph", "stats"))
+    assert graph["transaction_count"] == stats["flows"]
+    drawn, ways, edges = reference.drawn(graph), defaultdict(Kept), defaultdict(Kept)
+    number = {node["account"]: node["display_account"] or node["account"] for node in graph["nodes"] if not node.get("name_leaf")}
+    for account, node in drawn["nodes"].items():
+        for way in ("in", "out"):
+            if account in number and node[way][0]:
+                ways[number[account], way].add(node[way])
+    for ends, value in drawn["edges"].items():
+        if number.keys() >= set(ends):
+            edges[tuple(number[end] for end in ends)].add(value)
+    return ((stats["flows"], reference.money(stats["amount_totals"])),
+            {key: kept.value for key, kept in ways.items()}, {key: kept.value for key, kept in edges.items()})
+
+
+@pytest.mark.parametrize("seed", [4, 5])
+def test_a_canvas_states_each_payment_its_files_hold_once(client, database, make_case, seed):
+    """Against the files, so what the import and the folding made of them is checked too, before and after a withdrawal."""
+    rng, files = generate(seed, proof=True, size=40)
+    rng.shuffle(files)
+    case_id = make_case(f"SYN payments {seed}")
+    first, *_ = [register(client, case_id, file) for file in files]
+    track(database, case_id, effective(database, case_id))
+    assert stated(client, case_id) == paid(files)
+    # Without one ledger, the other still states the payments they shared.
+    assert withdraw(client, case_id, first) == 200
+    assert stated(client, case_id) == paid(files[1:])
+
+
 @pytest.mark.parametrize("seed,proof", [(1, True), (2, False), (3, True)])
 def test_every_surface_of_a_mixed_canvas_equals_the_sum_of_its_rows(client, database, make_case, seed, proof):
     rng, files = generate(seed, proof=proof, size=26)
@@ -303,7 +394,7 @@ def test_every_surface_of_a_mixed_canvas_equals_the_sum_of_its_rows(client, data
     # The case exercises what it is meant to: folds or undecided pairs, several currencies, one-sided records.
     assert (want["total"][0] < len(rows)) == proof and bool(graph["mirror_pending"]) != proof
     assert len(want["total"][1]) > 1 and any(node["alone"] for node in want["nodes"].values())
-    assert any(isinstance(end, tuple) for end in want["nodes"])
+    assert any(isinstance(end, tuple) for end in want["nodes"]) and any(row["own_transfer"] for row in rows)
 
     assert_windows(client, case_id, rows)  # a window over everything changes nothing
     cuts = reference.moments(rows)
@@ -323,7 +414,8 @@ def test_every_surface_of_a_mixed_canvas_equals_the_sum_of_its_rows(client, data
                   visible_edges=[{"source": edge["source"], "target": edge["target"]} for edge in kept])
     pairs, shown = {(ends[edge["source"]], ends[edge["target"]]) for edge in kept}, {ends[account] for account in accounts}
     inside = reference.expected([row for row in rows if (row["payer_end"], row["payee_end"]) in pairs
-                                 or None in (row["payer_end"], row["payee_end"]) and shown & {row["payer_end"], row["payee_end"]}])
+                                 or None in (row["payer_end"], row["payee_end"])
+                                 and shown & {row["payer_end"], row["payee_end"], row["inside"]}])
     assert reference.differences(inside, reference.drawn(scoped)) == []
 
     assert_workbook(client, case_id, rows)
@@ -340,6 +432,37 @@ def test_every_surface_of_a_mixed_canvas_equals_the_sum_of_its_rows(client, data
     assert_relation_totals(case_id, chosen, flow_ids=[row["id"] for row in chosen])
     for currency in want["total"][1]:
         assert_relation_totals(case_id, [row for row in rows if row["currency"] == currency], canvas_id=0, currency=currency)
+
+
+@pytest.mark.parametrize("serial,counted,waiting", [("SYN-PA1", (5, "48.00"), 0), ("SYN-RB1", (6, "68.00"), 1)])
+def test_a_payment_marked_as_a_doubtful_reversal_counts_as_its_two_books_prove(
+        client, database, make_case, serial, counted, waiting):
+    """A pays B 20.00 and B's book words the receipt 转账冲正, reversing nothing it holds. A number both books write
+    makes it that payment, once on every surface; without one it stays booked twice and waits. 28.00 lies around it."""
+    books = _whole_books([("08:00:00", "SYN-PA1", "转账", "")], [("08:00:06", serial, "转账冲正", "")])
+    case_id = make_case(f"SYN doubtful {serial}")
+    first, _ = [register(client, case_id, book) for book in books]
+    track(database, case_id, effective(database, case_id))
+    rows = reference.rows(database, case_id)
+    graph = client.get("/api/graph", params={"case_id": case_id}).json()
+    assert reference.differences(reference.expected(rows), reference.drawn(graph)) == []
+    stats = client.get("/api/stats", params={"case_id": case_id}).json()
+    assert (stats["flows"], stats["amount_totals"][0]["amount"], len(graph["mirror_pending"])) == (*counted, waiting)
+    assert graph["transaction_count"] == counted[0]
+    ends = reference.names(graph)
+    relations = {(row["payer_end"], row["payee_end"]) for row in rows if row["cents"] == 2000}
+    # A number written whole is one end in both books: what is counted stands on the one line between them.
+    lines = [edge for edge in graph["edges"] if (ends[edge["source"]], ends[edge["target"]]) in relations]
+    assert sorted((edge["cnt"], edge["total"]) for edge in lines) == [(1 + waiting, f"{20 * (1 + waiting)}.00")]
+    frame = assert_windows(client, case_id, rows)
+    assert_windows(client, case_id, rows, start="2041-03-02 07:00:00", end="2041-03-02 09:00:00")
+    assert_windows(client, case_id, rows, until=frame["timeline"][-1]["time"], include_undated=False)
+    assert_reviews(client, case_id, graph, lines, rows)
+    assert_workbook(client, case_id, rows)
+    # Without A's book the receipt still states the payment, once.
+    assert withdraw(client, case_id, first) == 200
+    stats = client.get("/api/stats", params={"case_id": case_id}).json()
+    assert (stats["flows"], stats["amount_totals"][0]["amount"]) == (3, "34.00")
 
 
 def ledger(name, account, lines, amount="交易金额"):
@@ -450,8 +573,11 @@ def test_a_leaf_opened_on_the_canvas_states_what_the_canvas_draws(client, databa
     assert [(item["acct"], item["in_cnt"], item["out_cnt"]) for item in panel["top_counterparties"]] == [("SYN-A", 2, 1)]
 
 
-def test_a_leafs_listing_holds_its_own_records_and_nobody_elses(client, database, make_case):
-    """Opened from its panel, the listing is the leaf's records: not a like-named party's, not another own account's."""
+@pytest.mark.parametrize("part", (600_000, 2))
+def test_a_leafs_listing_holds_its_own_records_and_nobody_elses(client, database, make_case, monkeypatch, part):
+    """Opened from its panel, the listing is the leaf's records: not a like-named party's, not another own account's.
+    A large case is searched for them part by part."""
+    monkeypatch.setattr("app.scoped_flows.LARGEST_PART", part)
     case_id = make_case("SYN leaf listing")
     ids = insert(database, case_id, [{"payee_account": "", "payee_name": "外一"},
                                      {"payer_account": "", "payer_name": " 外一", "payee_account": "SYN-A"},

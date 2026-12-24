@@ -13,11 +13,11 @@ function deferred() { let resolve; const promise = new Promise(done => { resolve
 function harness() {
   const window = { addEventListener() {} };
   vm.runInNewContext(source, { window, fetch() { throw new Error('Unexpected global fetch'); } });
-  let stage = 'ready', attempt = 0, jobStage = null, owner = '1', blocked = false, active = true, hostPending = false;
+  let stage = 'ready', attempt = 0, jobStage = null, owner = '1', blocked = false, active = true, hostPending = false, hostWaits = false;
   let beforeFetch = async () => {}, legacyRead = async () => true, networkError = false, inRecent = true;
   const requests = [], restore = () => {};
   const workflow = window.FundsImportLease.create({ legacy: { canWrite: (...args) => legacyRead(...args), restore },
-    accountBlocked: () => blocked, isCurrent: () => active, hostPending: () => hostPending,
+    accountBlocked: () => blocked, isCurrent: () => active, hostPending: () => hostPending, hostWaits: () => hostWaits,
     async fetch(path) {
       requests.push(path); await beforeFetch();
       if (networkError) throw new Error('Synthetic disconnected transport');
@@ -27,7 +27,7 @@ function harness() {
     } });
   return { workflow, requests, restore,
     state(next) { ({ stage = stage, attempt = attempt, owner = owner, blocked = blocked, active = active,
-      networkError = networkError, jobStage = jobStage, hostPending = hostPending } = next); },
+      networkError = networkError, jobStage = jobStage, hostPending = hostPending, hostWaits = hostWaits } = next); },
     before(fn) { beforeFetch = fn; }, legacy(fn) { legacyRead = fn; }, leaveRecent() { inRecent = false; } };
 }
 
@@ -172,6 +172,21 @@ test('host activity before acquisition denies submission without leaving a reser
   await assert.rejects(h.workflow.acquireExternal(context, importId));
   assert.equal(h.requests.length, 0); assert.equal(h.workflow.externalStatus(context).length, 0);
   h.state({ hostPending: false }); await h.workflow.acquireExternal(context, importId);
+  assert.equal(h.workflow.externalStatus(context).length, 1);
+});
+
+test('a canvas that is only settling refuses unsent and says the same import may be asked for again', async () => {
+  const h = harness(); h.state({ hostPending: true, hostWaits: true });
+  await assert.rejects(h.workflow.acquireExternal(context, importId), { code: 'case_not_editable' });
+  assert.equal(h.requests.length, 0); assert.equal(h.workflow.externalStatus(context).length, 0);
+  const pending = deferred(); h.state({ hostPending: false }); h.before(() => pending.promise);
+  const acquisition = h.workflow.acquireExternal(context, importId);
+  await flush(); h.state({ hostPending: true }); pending.resolve(true);
+  await assert.rejects(acquisition, { code: 'case_not_editable' });
+  assert.equal(h.workflow.externalStatus(context).length, 0, 'the reservation went with the refusal');
+  h.state({ hostWaits: false });
+  await assert.rejects(h.workflow.acquireExternal(context, importId), { code: 'import-unresolved' });
+  h.state({ hostPending: false }); h.before(async () => {}); await h.workflow.acquireExternal(context, importId);
   assert.equal(h.workflow.externalStatus(context).length, 1);
 });
 
