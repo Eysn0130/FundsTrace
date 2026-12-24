@@ -4372,6 +4372,20 @@ def _by_time(row):
     return row["trade_time"], row.get("_order", ()), row["id"]
 
 
+class _PairRows:
+    """The case's rows a `_GroupPairs` stands on, read once for the groups of one read."""
+
+    def __init__(self, case_id, flow_ids):
+        from . import event_resolution, same_side_pairs
+        self.rows = _member_rows(case_id, flow_ids)
+        # Records of one time or day are ordered by their original rows, as _pending orders them.
+        self.keys = same_side_pairs.stable_keys(case_id, list(self.rows))
+        for key, row in self.rows.items():
+            row["_order"] = self.keys.get(key, ())
+        self.references = event_resolution.declared_references(case_id, list(self.rows))
+        self.standing, _ = _standing_facts(case_id)
+
+
 class _GroupPairs:
     """The adjacent payer/payee pairs of one stored group, produced on demand,
     so a page or one named pair costs work in the group's records, never in
@@ -4381,24 +4395,19 @@ class _GroupPairs:
     groups of at most SUGGEST_LIMIT members; ``judged`` a standing "separate"
     fact about the pair."""
 
-    def __init__(self, case_id, sides, unpaired=False):
+    def __init__(self, case_id, sides, unpaired=False, read=None):
         self.unpaired = unpaired
-        self.rows = rows = _member_rows(case_id, sides)
-        # Records of one time or day are ordered by their original rows, as _pending orders them.
-        from . import same_side_pairs
-        self.keys = same_side_pairs.stable_keys(case_id, list(rows))
-        for key, row in rows.items():
-            row["_order"] = self.keys.get(key, ())
+        read = read or _PairRows(case_id, sides)
+        self.rows = rows = {key: read.rows[key] for key in sides if key in read.rows}
+        self.keys = {key: read.keys[key] for key in rows if key in read.keys}
         self.payers = sorted((rows[key] for key, side in sides.items() if side == "payer" and key in rows), key=_by_time)
         self.payees = sorted((rows[key] for key, side in sides.items() if side == "payee" and key in rows), key=_by_time)
         self.payer_ids, self.payee_ids = {row["id"] for row in self.payers}, {row["id"] for row in self.payees}
         self.dated = _precision(case_id, [*self.payers, *self.payees]) if self.payers and self.payees else set()
         self.ranges, _ = _index(self.payees, self.dated)
-        from . import event_resolution
-        self.references = event_resolution.declared_references(case_id, list(rows))
+        self.references = defaultdict(lambda: defaultdict(set), {key: read.references[key] for key in rows if key in read.references})
         self.orders = _order_numbers(list(rows.values()))
-        standing, _ = _standing_facts(case_id)
-        self.apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
+        self.apart = frozenset(pair for pair, (relation, _) in read.standing.items() if relation == "separate" and pair <= set(rows))
         self._suggested = None
 
     def suggested(self):

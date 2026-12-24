@@ -573,7 +573,9 @@ def _undone(client, cid):
 
 
 _LATER = {"the account's": lambda client, cid: imported(client, cid, statement(A, FAR), "later.csv"), "a card's": _by_card,
-          "not entered": lambda client, cid: imported(client, cid, _waiting((FAR[0], "2.00", "CNY")), "waiting.csv"), "undone": _undone}
+          "not entered": lambda client, cid: imported(client, cid, _waiting((FAR[0], "2.00", "CNY")), "waiting.csv"),
+          "the account's, not entered, of no time": lambda client, cid: imported(client, cid, statement(
+              A, FAR, ("", E, "出", "7.00")), "untimed.csv"), "undone": _undone}
 
 
 @pytest.mark.parametrize("limit", [10, 0], ids=["at once", "past the limit"])

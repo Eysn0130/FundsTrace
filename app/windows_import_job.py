@@ -11,6 +11,7 @@ import time
 
 _CREATE_SUSPENDED = 0x00000004
 _KILL_ON_JOB_CLOSE = 0x00002000
+_PROCESS_MEMORY = 0x00000100
 _BASIC_ACCOUNTING_INFORMATION = 1
 _BASIC_PROCESS_ID_LIST = 3
 _EXTENDED_LIMIT_INFORMATION = 9
@@ -85,6 +86,16 @@ def _check(result):
     if not result:
         raise ctypes.WinError(ctypes.get_last_error())
     return result
+
+
+def limit_current_process(memory):
+    """Cap this process's committed memory for the rest of its life; Windows keeps the Job while it runs."""
+    job = _check(_kernel.CreateJobObjectW(None, None))
+    limits = _ExtendedLimitInformation()
+    limits.BasicLimitInformation.LimitFlags = _PROCESS_MEMORY
+    limits.ProcessMemoryLimit = memory
+    _check(_kernel.SetInformationJobObject(job, _EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)))
+    _check(_kernel.AssignProcessToJobObject(job, _winapi.GetCurrentProcess()))
 
 
 def _active_processes(job):
