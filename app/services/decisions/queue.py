@@ -10,8 +10,14 @@ The queue is runtime state: it is empty after a restart and is never packaged.
 An item whose binding already has a settled receipt is not sent again; a
 failed one is sent again only when the user asks (`front=True`). An item the
 runtime could not serve costs no model call and is asked on its next trigger.
+
+A case's undecided positions reach the queue without the user opening them
+(`feed`): each domain lists its own (`register_feed`), and the worker builds
+the question of the next one only when nothing else is waiting, so a large case
+neither fills memory nor holds up a question the user asks. A background item that
+already holds the models is not cut for the user's; one still at its originals makes way.
 """
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import contextlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -34,14 +40,9 @@ from .knowledge_review import ReviewLibrary
 _log = logging.getLogger(__name__)
 # The busy flag is set by bulk imports; the queue yields to them between items.
 _YIELD_SECONDS = 0.2
-# The most model time background work of one case may take in one run of the application. An item
-# asked by the user is never held back by it. What is left when it is spent ends as
-# "run_budget_exhausted" (unfinished, kept in the denominator) and is asked again on the user's click.
-# Only time inside a model lease counts (the time the item holds the models, waits for the database within
-# its lease included), never time spent waiting for the conversation or a write before it. It accumulates
-# over the whole run: switching away from a case and back does not renew it. Work it left over is asked
-# again, on a later run's budget, when its own trigger comes again in that run (an import's questions when
-# that import preview is opened again); nothing scans for it at start-up.
+# The model time after which one case's background work goes behind every other case's, in one run of the
+# application. Nothing is left unasked for it: with no other case waiting, the work simply goes on. An item
+# asked by the user neither waits for it nor counts. Only time inside a model lease counts.
 RUN_BUDGET_SECONDS = 4 * 3600
 OVER_BUDGET = "input_over_budget"
 SUGGESTION_ONLY = "suggestion_only"
@@ -56,6 +57,76 @@ _NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memo
 _YIELDED = frozenset({"model_error", "model_timeout", "model_interrupted", "review_timeout", "review_interrupted",
                       "review_isolation_unavailable", "review_invalid", "investigation_timeout",
                       "investigation_interrupted", "investigation_unserved", "investigation_tool_failed"})
+
+
+# How often a feed looks again whether the models have become available.
+_HELD_SECONDS = 30
+# How often one item is left for later because the models did not start, in one run of the application.
+_STARTS = 3
+
+
+class Feed(NamedTuple):
+    """How one domain's undecided positions reach the queue without a card. `pending(case_id, canvas_id)` lists
+    them in the order to ask, those on the canvas last read first (None: none was read); it reads the stored
+    state only, never an original. It need not look at receipts and must not drop a position for one: a
+    receipt holds for the question it was given for, and only `submit` can tell whether that is still the question,
+    and that an attempt the models never answered is asked again. `ask(app, case_id, position)` builds one
+    question and submits it before it returns, or records why it cannot be asked. `questions()` names the
+    question versions it asks under now, as its bindings and the calibration table do."""
+    pending: Callable[[int, "int | None"], "list[str]"]
+    ask: Callable[[Any, int, str], Any]
+    questions: Callable[[], "tuple[str, ...]"]
+
+
+@dataclass(eq=False)
+class _Listing:
+    """One request to feed a case. A newer request, or the end of the case, puts another in its place: what was
+    listed or built for this one then no longer counts."""
+    domains: "list[str] | None" = None  # Those whose answers can be written back here; None until looked up.
+    positions: "deque | None" = None    # None until listed.
+
+
+_feeds: dict[str, Feed] = {}
+
+
+def _writes(entry):
+    """Whether an answer under this entry changes anything: a card or a trace step takes no suggestion."""
+    return entry.action == "write" or entry.domain == "import"
+
+
+def _calibrated(domain):
+    """Whether the table holds anything for the domain at all. Reads neither the models nor the database."""
+    from . import calibration
+    return any(entry.domain == domain and _writes(entry) for entry in calibration.ENTRIES)
+
+
+def _measured(domain, runtime):
+    """Whether an answer of the domain can be written back under the models and the questions in use. Where none
+    can, its positions stay as they are shown, and no model is started for them unasked. None while the runtime
+    cannot say what it runs."""
+    from . import calibration
+    from .review import REVIEW_VERSION
+    if not _calibrated(domain):
+        return False
+    model = calibration.model_revision(runtime, REVIEW_VERSION)
+    if model is None:
+        return None
+    return any(_writes(entry) and not calibration.paused(entry) for question in _feeds[domain].questions()
+               for entry in calibration.unit_entries(domain, question, model))
+
+
+def register_feed(domain, pending, ask, questions):
+    """A domain's own feed, registered when its module loads. Domains are listed in `registry.DOMAINS` order."""
+    if domain not in registry.DOMAINS:
+        raise ValueError("unregistered decision domain")
+    _feeds[domain] = Feed(pending, ask, questions)
+
+
+def _load_domains():
+    """The domains register their feeds when loaded. Not loaded while no answer of theirs could be written back:
+    loading them takes a moment, and it is a canvas that is being read."""
+    if _calibrated("pair") or _calibrated("trace"):
+        from . import pair_group, trace_route  # noqa: F401
 
 
 # Every binding names these; an import also its preview revision.
@@ -103,6 +174,11 @@ class Pending:
     suggestion_only: bool = False
     # Checked in the final transaction before calling adopt. A reason withholds permission.
     authorize: Callable[[Decision], "str | None"] | None = None
+    # What the domain settles from the originals before any model is taken: None goes on to the models, a reason
+    # code ends the item. Runs without a lease or a database lock, outside the run budget, possibly for minutes.
+    # It is handed `stop`, to be looked at often: once true, whatever it returns is discarded. It should keep what
+    # it has read, since an item that only made way for one the user asked is run again from here.
+    before: Callable[[Callable[[], bool]], "str | None"] | None = None
     # Names the question again under the models as they are now, when it is submitted and once the built-in check
     # of the first answers ended: that settles only when they are loaded, after questions were queued. Any other
     # change of the models makes a waiting question stale.
@@ -209,6 +285,8 @@ class _Refused(Exception):
         self.reason = reason
 
 
+# What the worker is handed when only a case's listed positions are left to ask.
+_FEED = object()
 _creation = threading.Lock()
 # Every live queue of this process, for writers that have no application at hand (`source_changed`).
 _queues = weakref.WeakSet()
@@ -216,10 +294,24 @@ _queues_lock = threading.Lock()
 
 
 class DecisionQueue:
-    def __init__(self, runtime: Callable[[], Any]):
+    def __init__(self, runtime: Callable[[], Any], app=None):
         with _queues_lock:
             _queues.add(self)
         self._runtime = runtime
+        self._app = app
+        # Per case, the positions still to be asked, the case fed last first.
+        self._feeding: "OrderedDict[int, _Listing]" = OrderedDict()
+        # The position whose question is being built and the request it belongs to, and the cases waiting for the
+        # models to be available.
+        self._asking: tuple[int, str, str] | None = None
+        self._asking_for: _Listing | None = None
+        self._held: set[int] = set()
+        # The domains last found to have nothing to write back.
+        self._idle: set[str] = set()
+        # How often the models could not be started for a background item.
+        self._unstarted: dict[tuple, int] = {}
+        # What each case was last opened with (`opened`).
+        self._opened: dict[int, tuple] = {}
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
         # What a cut of the running item ends: the runtime while it readies the models, then the provider.
@@ -244,12 +336,17 @@ class DecisionQueue:
         or cannot be asked. A reopened card can outlive the original ticket."""
         if item.domain not in registry.DOMAINS:
             raise ValueError("unregistered decision domain")
+        # What a domain's own feed builds is never the user's, whichever way it submits it.
+        feeding = self._asking_for if threading.current_thread() is self._thread else None
+        front = front and feeding is None
         with self._cond:
             if self._closed or item is self._current:
                 return False
-            if item.key in self._items and item.review_owner is None:
+            if (queued := self._items.get(item.key)) is not None and item.review_owner is None:
                 if front:
+                    queued.asked_by_user = True
                     self._items.move_to_end(item.key, last=False)
+                    self._wake()
                 return False
         runtime = self._runtime()
         revision, unchecked = runtime_revisions(runtime)
@@ -266,16 +363,19 @@ class DecisionQueue:
             return False
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
-        # Work left over when a run's budget was spent is taken again by its own trigger in a later run (each
-        # run has its own budget); any other failure waits for the user.
-        resumed = (settled is not None and settled["reason"] == "run_budget_exhausted"
-                   and self.spent(item.case_id) < RUN_BUDGET_SECONDS)
-        if settled is not None and (settled["outcome"] in registry.SETTLED
-                                    or settled["outcome"] == "failed" and not front and not resumed):
+        if settled is not None and (settled["outcome"] in registry.SETTLED or settled["outcome"] == "failed"
+                                    and not front and not self._left_over(item, settled["reason"])):
             return False
         with self._cond:
             provider = None
+            if feeding is not None and self._feeding.get(int(item.case_id)) is not feeding:
+                return False  # The case changed or ended while the question was being built.
             active = self._items.get(item.key)
+            if active is not None and front and item.review_owner is not None and active.review_owner is None:
+                # The user opened what the background had only queued: the card takes its place.
+                del self._items[item.key]
+                self._follow.pop(item.key, None)
+                active = None
             if active is not None and item.review_owner is None:
                 return False
             if self._current is not None and self._current.key == item.key:
@@ -302,6 +402,25 @@ class DecisionQueue:
         self._end(provider)
         return True
 
+    def _left_over(self, item, reason):
+        """Whether a failed receipt says nothing about the question itself, so that the background asks it again."""
+        with self._cond:
+            return reason == "run_budget_exhausted" or (
+                reason == "runtime_failed" and self._unstarted.get(item.key, 0) <= _STARTS)
+
+    def opened(self, case_id, canvas_id, state):
+        """This canvas of the case was read. `state` is its analysis revision and which records are on it: tracing
+        puts more there without a new revision. The first read of a state feeds the case, also while an earlier
+        one is still being listed; a repeated one only puts what is left of it first."""
+        case_id, seen = int(case_id), (int(canvas_id), state)
+        with self._cond:
+            if self._opened.get(case_id) == seen:
+                if case_id in self._feeding:
+                    self._feeding.move_to_end(case_id, last=False)
+                return
+            self._opened[case_id] = seen
+        self.feed(case_id)
+
     def _cut(self, item, reason):
         """Under self._cond: end `item`'s running attempt with `reason`. Returns what to preempt (outside
         the lock), or None when the attempt has not asked for its models yet; it then ends at its next check."""
@@ -325,10 +444,27 @@ class DecisionQueue:
         self._items[item.key] = item
         if front:
             self._items.move_to_end(item.key, last=False)
+        self._wake()
+
+    def _wake(self):
         if self._thread is None or not self._thread.is_alive():
             self._thread = threading.Thread(target=self._work, daemon=True, name="decision-queue")
             self._thread.start()
         self._cond.notify_all()
+
+    def feed(self, case_id):
+        """Have this case's undecided positions asked in the background, before those of a case fed earlier.
+        Listed anew each time, so a repeated call only refreshes the order. Never waits and reads nothing."""
+        case_id = int(case_id)
+        if not any(map(_calibrated, tuple(_feeds))) or self._runtime() is _ABSENT:
+            return
+        with self._cond:
+            if self._closed:
+                return
+            self._held.discard(case_id)
+            self._feeding[case_id] = _Listing()
+            self._feeding.move_to_end(case_id, last=False)
+            self._wake()
 
     def drop_case(self, case_id):
         """Discard a case's queued items and refuse the result of its running one
@@ -342,6 +478,11 @@ class DecisionQueue:
                 del self._follow[key]
             for key in [key for key in self._again if key[0] == case_id]:
                 del self._again[key]
+            self._feeding.pop(case_id, None)
+            self._held.discard(case_id)
+            self._opened.pop(case_id, None)
+            for key in [key for key in self._unstarted if key[0] == case_id]:
+                del self._unstarted[key]
             if self._current is not None and self._current.key[0] == case_id:
                 provider = self._cut(self._current, "case_changed")
         self._end(provider)
@@ -363,6 +504,7 @@ class DecisionQueue:
                 provider = self._cut(current, "source_changed")
                 self._again[current.key] = current
         self._end(provider)
+        self.feed(case_id)
 
     def state(self, case_id):
         """Runtime state for the status route: whether this case has work queued
@@ -374,18 +516,27 @@ class DecisionQueue:
             items = [item for item in self._items.values() if item.key[0] == case_id]
             if self._current is not None and self._current.key[0] == case_id:
                 items.insert(0, self._current)
+            pending = [(item.domain, item.position) for item in items]
+            if self._asking is not None and self._asking[0] == case_id:
+                pending.append(self._asking[1:])
+            fed = self._feeding.get(case_id)
+            pending = list(dict.fromkeys([*pending, *(fed.positions if fed is not None and fed.positions else ())]))
+            listing = fed is not None and fed.positions is None and bool({"pair", "trace"} & {*_feeds} - self._idle)
         waiting = None
-        if items:
+        if pending:
             wait = getattr(self._runtime(), "background_wait", None)
             waiting = wait() if wait is not None else None
             waiting = waiting if waiting in ("conversation", "write") else None
-        return {"busy": bool(items), "waiting": waiting,
-                "pending": [{"domain": item.domain, "position": item.position} for item in items]}
+        # Set before the read that fed the case returns, so a client that has just read the canvas looks again
+        # for the positions.
+        listing = listing and self._runtime().status().get("state") == "ready"
+        return {"busy": bool(pending) or listing, "listing": listing, "waiting": waiting,
+                "pending": [{"domain": domain, "position": position} for domain, position in pending]}
 
     def wait_idle(self, timeout):
         deadline = time.monotonic() + timeout
         with self._cond:
-            while self._items or self._current is not None:
+            while self._items or self._current is not None or self._feeding or self._asking is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
@@ -398,6 +549,8 @@ class DecisionQueue:
             self._items.clear()
             self._follow.clear()
             self._again.clear()
+            self._feeding.clear()
+            self._held.clear()
             provider = None
             if self._current is not None:
                 provider = self._cut(self._current, "case_changed")
@@ -406,18 +559,128 @@ class DecisionQueue:
 
     # -- worker
 
+    def _over_budget(self, case_id):
+        return self._spent.get(case_id, 0.0) >= RUN_BUDGET_SECONDS
+
     def _next(self):
+        """The next item; None once closed; `_FEED` when only positions still to be asked are left."""
         with self._cond:
-            while not self._items and not self._closed:
-                self._cond.wait()
+            while not self._items and not self._feeding and not self._closed:
+                if not self._cond.wait(_HELD_SECONDS if self._held else None):
+                    # The models may have been installed since: list the waiting cases again.
+                    self._feeding.update((case_id, _Listing()) for case_id in self._held)
+                    self._held.clear()
             if self._closed:
                 return None
-            _, item = self._items.popitem(last=False)
+            if not self._items:
+                return _FEED
+            item = next((item for item in self._items.values()
+                         if item.asked_by_user or not self._over_budget(item.key[0])), None)
+            if item is None:
+                # Only cases past their share are queued: a fed case within its own goes first.
+                if any(not self._over_budget(case_id) for case_id in self._feeding):
+                    return _FEED
+                item = next(iter(self._items.values()))
+            del self._items[item.key]
             self._current = item
             return item
 
+    def _feed_next(self):
+        """List the first case's positions, or build the question of its next one. One step, so an item the
+        user asked for in the meantime goes first."""
+        ready = self._runtime().status().get("state") == "ready"
+        with self._cond:
+            if self._closed or not self._feeding:
+                return
+            if not ready:
+                # What is left shows its yellow dot until the models are available.
+                self._held.update(self._feeding)
+                self._feeding.clear()
+                return self._cond.notify_all()
+            case_id = min(self._feeding, key=self._over_budget)
+            fed, canvas_id = self._feeding[case_id], self._opened.get(case_id, (None,))[0]
+        if fed.domains is None:
+            # Looked up whatever the conversation or a write is doing: a case with nothing to ask does not read as busy.
+            return self._look_up(case_id, fed)
+        if db._busy or self._blocked():
+            return time.sleep(_YIELD_SECONDS)
+        if fed.positions is None:
+            listed = deque()
+            for domain in fed.domains:
+                try:
+                    listed.extend((domain, position) for position in _feeds[domain].pending(case_id, canvas_id))
+                except Exception as error:
+                    _log.error("2+1 feed failed: %s", type(error).__name__)
+            with self._cond:
+                fed.positions = listed  # Of no effect where the case was fed again meanwhile: that request lists anew.
+            return
+        with self._cond:
+            if self._feeding.get(case_id) is not fed:
+                return
+            if not fed.positions:
+                del self._feeding[case_id]
+                return self._cond.notify_all()
+            _, domain, position = self._asking = (case_id, *fed.positions.popleft())
+            self._asking_for = fed
+        try:
+            _feeds[domain].ask(self._app, case_id, position)
+        except Exception as error:
+            _log.error("2+1 question failed: %s", type(error).__name__)
+            try:
+                registry.record(case_id, domain, position, outcome="failed", reason="decision_error",
+                                binding_sha256=sha256(f"{domain}:{position}:decision_error".encode()).hexdigest())
+            except Exception as failure:
+                _log.error("2+1 receipt failed: %s", type(failure).__name__)
+        finally:
+            with self._cond:
+                self._asking = self._asking_for = None
+                self._cond.notify_all()
+
+    def _look_up(self, case_id, fed):
+        """Which domains' answers can be written back here, before anything of the case is listed."""
+        found, idle, unknown = [], set(), False
+        for domain in registry.DOMAINS:
+            if domain in _feeds:
+                measured = False
+                try:
+                    measured = _measured(domain, self._runtime())
+                except Exception as error:
+                    _log.error("2+1 feed failed: %s", type(error).__name__)
+                unknown = unknown or measured is None
+                if measured:
+                    found.append(domain)
+                elif measured is not None:
+                    idle.add(domain)
+        with self._cond:
+            self._idle = idle
+            if self._feeding.get(case_id) is fed:
+                fed.domains = found
+                if not found:
+                    del self._feeding[case_id]
+                    if unknown:
+                        self._held.add(case_id)  # Looked at again later.
+                self._cond.notify_all()
+
+    def _not_started(self, item):
+        """Whether an item the models could not be started for is left for later without a word. The user's own is
+        told of, and asked again later all the same; one that fails time after time is ended."""
+        with self._cond:
+            self._unstarted[item.key] = self._unstarted.get(item.key, 0) + 1
+            if self._unstarted[item.key] > _STARTS:
+                return False
+            if any(map(_calibrated, tuple(_feeds))):
+                self._held.add(int(item.case_id))
+            return not item.asked_by_user
+
     def _work(self):
         while (item := self._next()) is not None:
+            if item is _FEED:
+                try:
+                    self._feed_next()
+                except Exception as error:
+                    _log.error("2+1 feed failed: %s", type(error).__name__)
+                    time.sleep(_YIELD_SECONDS)
+                continue
             try:
                 self._run(item)
             except Exception as error:
@@ -485,6 +748,17 @@ class DecisionQueue:
             self._again[item.key] = item
         return True
 
+    def _made_way(self, item):
+        """Whether the user has asked something else while a background item is still at its originals."""
+        with self._cond:
+            return not item.asked_by_user and (any(other.asked_by_user for other in self._items.values())
+                                               or any(front for _, front in self._follow.values()))
+
+    def _wait_for_models(self, item):
+        while (db._busy or self._blocked()) and not self._cancelled_now(item):
+            time.sleep(_YIELD_SECONDS)
+        return self._cut_reason(item)
+
     def _rebound(self, item, revision):
         """Whether `item`, bound before the built-in check ended, is still to be asked under what it found."""
         item.rebind()
@@ -498,6 +772,22 @@ class DecisionQueue:
         settled = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
         return settled is None or settled["outcome"] not in registry.SETTLED
 
+    def _as_asked(self, item, runtime):
+        """Whether `item` is still the question it was submitted as, under the models as they are now, and their
+        revision. A background item of a domain that lists its own is listed anew under other models, which may
+        leave nothing worth asking."""
+        revision, unchecked = runtime_revisions(runtime)
+        if revision != item.runtime_revision:
+            if not item.asked_by_user and item.domain in _feeds:
+                self.feed(item.case_id)
+                return False, revision
+            if item.rebind is not None and unchecked == item.unchecked_revision and not self._rebound(item, revision):
+                return False, revision
+        if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:
+            self._record(item, "stale", "evidence_changed", revision=revision)
+            return False, revision
+        return True, revision
+
     def _run(self, item):
         if item.review_owner is not None:
             # The earlier card may have finished before revocation reached
@@ -505,23 +795,33 @@ class DecisionQueue:
             prior = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
             if prior and prior["outcome"] in registry.SETTLED:
                 return
-        while (db._busy or self._blocked()) and not self._cancelled_now(item):
-            time.sleep(_YIELD_SECONDS)
-        if (cut := self._cut_reason(item)) is not None:
+        if (cut := self._wait_for_models(item)) is not None:
             return self._ended_by(item, cut)
         runtime = self._runtime()
-        revision, unchecked = runtime_revisions(runtime)
         status = runtime.status()
         if status.get("state") != "ready":
-            return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
-        if (revision != item.runtime_revision and item.rebind is not None
-                and unchecked == item.unchecked_revision and not self._rebound(item, revision)):
-            return
+            return self._record(item, "not_enabled", "model_not_enabled", revision=runtime_revision(runtime))
         # A question that changed while queued does not take the models.
-        if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:
-            return self._record(item, "stale", "evidence_changed", revision=revision)
-        if not item.asked_by_user and self.spent(item.case_id) >= RUN_BUDGET_SECONDS:
-            return self._record(item, "failed", "run_budget_exhausted", revision=revision)
+        same, revision = self._as_asked(item, runtime)
+        if not same:
+            return
+        if item.before is not None:
+            settled = item.before(lambda: self._cancelled_now(item) or self._made_way(item))
+            with self._cond:
+                if not self._cancelled_now(item) and self._made_way(item):
+                    self._items[item.key] = item  # Behind the user's, and ahead of nothing else.
+                    return None
+            if (cut := self._cut_reason(item)) is not None:
+                return self._ended_by(item, cut, revision)
+            if settled is not None:
+                return self._record(item, *_outcome(settled), revision=revision)
+            # Minutes may have passed: the conversation, a large write, the models and the question itself are looked
+            # at anew.
+            if (cut := self._wait_for_models(item)) is not None:
+                return self._ended_by(item, cut, revision)
+            same, revision = self._as_asked(item, runtime)
+            if not same:
+                return
         # One lease per item: the provider's time limit starts when its models are ready.
         provider = None
         try:
@@ -564,7 +864,7 @@ class DecisionQueue:
                 reason = "model_interrupted"
             elif error.args == ("model input too large",):
                 reason = OVER_BUDGET
-            if reason in _NOT_ENABLED:
+            if reason in _NOT_ENABLED or reason == "runtime_failed" and self._not_started(item):
                 return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
             reason = reason if reason in _OUTCOMES else "model_error"
             if self._gave_way(runtime, item, reason):
@@ -577,6 +877,8 @@ class DecisionQueue:
         # No answer crosses that boundary under the old calibration.
         actual = runtime_revision(runtime)
         if actual != revision:
+            # The questions still waiting were bound to the old revision too: list the case again under the new one.
+            self.feed(item.case_id)
             return self._record(item, "stale", "evidence_changed", revision=actual)
         if isinstance(decision, str):
             outcome, reason = _outcome(decision)
@@ -625,13 +927,14 @@ class DecisionQueue:
             outcome, reason = _outcome(refusal.reason)
             self._record(item, outcome, reason, decision, revision)
 
+
 def for_app(app):
     """The application's queue, reading its model runtime on each item."""
     with _creation:
         queue = getattr(app.state, "decision_queue", None)
         if queue is None:
             queue = app.state.decision_queue = DecisionQueue(
-                lambda: getattr(app.state, "model_runtime", None) or _ABSENT)
+                lambda: getattr(app.state, "model_runtime", None) or _ABSENT, app)
         return queue
 
 
@@ -648,6 +951,36 @@ def source_changed(case_id):
         queues = list(_queues)
     for queue in queues:
         queue.source_changed(case_id)
+
+
+def opened(app, case_id, canvas_id, state):
+    """A canvas was read. Only lists the case for the worker; whatever goes wrong here, the canvas is shown."""
+    try:
+        _load_domains()
+        for_app(app).opened(case_id, canvas_id, state)
+    except Exception as error:
+        _log.error("2+1 feed failed: %s", type(error).__name__)
+
+
+def traced(app, case_id):
+    """Tracing was confirmed. As `opened`."""
+    try:
+        _load_domains()
+        for_app(app).feed(case_id)
+    except Exception as error:
+        _log.error("2+1 feed failed: %s", type(error).__name__)
+
+
+def feed(case_id):
+    """For a caller without the application at hand, after its transaction has committed: this case was opened,
+    traced or had a decision withdrawn. Its undecided positions are asked in the background
+    (`DecisionQueue.feed`). Inside a transaction this does nothing, as `source_changed`."""
+    if getattr(db._transaction_state, "depth", 0):
+        return
+    with _queues_lock:
+        queues = list(_queues)
+    for queue in queues:
+        queue.feed(case_id)
 
 
 class _Absent:

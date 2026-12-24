@@ -166,12 +166,12 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
     # low 1).
     from app.services import import_posting_overlap
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
-                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v4",
+                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v5",
                 "xlsx_long_numbers": "xlsx-long-number-reading-v1",
                 # The 交易余额 column was read by the balance reading (T3).
                 "balance_reading": "balance-reading-v1",
                 # Every table source read by the unit-statement reading (R1) records it.
-                "unit_statement": "unit-statement-reading-v2",
+                "unit_statement": "unit-statement-reading-v3",
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"

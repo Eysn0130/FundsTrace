@@ -75,6 +75,11 @@ def faults(answer, rows, forbidden=()):
                 heading = pair if re.search(r"[:：]\W*$", line) else None
             pair = pair or (heading if listed else None)
             amounts = list(_amounts(line))
+        if pair and all(pair) and re.match(r"没有查到 .* 的流水。$", line):
+            # Said to be none, under no further condition: a mistake where the books have one.
+            if any(k[:2] == pair for k in known):
+                wrong.append(f"有这个方向却说没有 {pair[0]} → {pair[1]}")
+            continue
         for value, code in amounts:
             fits = [k for k in known if k[3] == value and (code is None or k[2] == code)]
             if not fits:

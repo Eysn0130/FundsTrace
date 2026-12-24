@@ -17,7 +17,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ... import account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
-from ... import event_resolution, source_ledger, table_financial, table_import, table_mapping, table_time_formats, transaction_time
+from ... import event_resolution, ledger_sequences, scoped_flows, source_ledger, table_financial, table_import, table_mapping, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
@@ -87,13 +87,14 @@ def _tickets(case_id, canvas_id, anchor_ids, revision):
     rows = db.q_raw("""select p.anchor_id,p.reason,p.candidate_ids,p.recorded_at,r.requested_at,t.tracked_at,f.batch_id,r.review_nonce
         from trace_pending p join trace_requests r using(case_id,canvas_id,anchor_id,direction)
         join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
-        join effective_flows f on f.case_id=p.case_id and f.id=p.anchor_id
+        join effective_flows_among(?,?) f on f.id=p.anchor_id
         where p.case_id=? and p.canvas_id=? and p.anchor_id in (select unnest(?::bigint[])) and p.direction='target'
           and r.origin='user' and p.reason in (select unnest(?::varchar[]))
           and (p.canvas_id=0 or exists(select 1 from canvases where case_id=p.case_id and id=p.canvas_id))
           and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)
           and not exists(select 1 from trace_judgments where case_id=p.case_id and anchor_id=p.anchor_id
-                           and direction='target')""", [case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
+                           and direction='target')""",
+                    [case_id, list(anchor_ids), case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
     found = {}
     for row in rows:
         key = [_SESSION, POLICY, case_id, canvas_id, revision, *map(str, row.values())]
@@ -388,14 +389,14 @@ def _opposite(case_id, ids):
 
 
 def _recorded_elsewhere(case_id, ids):
-    """Whether another ledger holds a record that may be the other side of one of these rows.
+    """Those of these rows another ledger holds a record for that may be their other side.
 
     Same currency and amount, the opposite way, within ``_PEER_DAYS`` either way, not folded with another
     ledger's record, and not naming someone else at its own other end: another number alone may be this
     account's card, so the holder written with it must be another too (`pair_assessed._naming_others`)."""
     near = _opposite(case_id, ids)
     if not near:
-        return False
+        return set()
     ids = sorted({row["id"] for row in near})
     mates = {}
     for table, key, status in (("fact_fold_members", "kept_id", ""),
@@ -405,7 +406,7 @@ def _recorded_elsewhere(case_id, ids):
                 where k.case_id=? and k.flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
             mates.setdefault(row["flow_id"], []).append(row["mate"])
     found = {row["id"]: row for row in db.q_raw("""select id,self_account,self_name,payer_account,raw_payer_account,payer_name,
-            payee_account,raw_payee_account,payee_name from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+            payee_account,raw_payee_account,payee_name from effective_flows_among(?,?)""",
         [case_id, sorted({*ids, *(row["mine"] for row in near), *(key for keys in mates.values() for key in keys)})])}
     rivals = []
     for pair in near:
@@ -417,17 +418,17 @@ def _recorded_elsewhere(case_id, ids):
         # The other side of what we paid is what it received, and the reverse.
         far, close = ("payee", "payer") if mine["payer_account"] == mine["self_account"] else ("payer", "payee")
         if not row["self_account"] or row["self_account"] == row[far + "_account"]:
-            rivals.append((row, close, mine["self_account"], {mine["self_name"], mine[close + "_name"]}))
+            rivals.append((row, close, mine["self_account"], {mine["self_name"], mine[close + "_name"]}, mine["id"]))
     if not rivals:
-        return False
-    # One book: its rows share the account and its numbers.
-    own = counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=near[0]["mine"]))
+        return set()
+    own = {row_id: counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=row_id)) for row_id in {item[-1] for item in rivals}}
     # Only the rivals' own numbers are looked up: the names of every ledger are not needed for one step.
     names = pair_books.holder_names(case_id, {row[close + "_account"] for row, close, *_ in rivals} - {None, ""})
     read = SimpleNamespace(case=SimpleNamespace(names=names))
-    return not all(named and all(counterparty_numbers.excludes_own(row[key], own)
-                                 for key in (close + "_account", "raw_" + close + "_account"))
-                   for named, (row, close, *_) in zip(pair_assessed._naming_others(read, rivals), rivals))
+    return {row_id for named, (row, close, *_, row_id) in zip(
+                pair_assessed._naming_others(read, [item[:4] for item in rivals]), rivals)
+            if not (named and all(counterparty_numbers.excludes_own(row[key], own[row_id])
+                                  for key in (close + "_account", "raw_" + close + "_account")))}
 
 
 def _book(case_id, revision, rows, locators):
@@ -571,17 +572,21 @@ def _book(case_id, revision, rows, locators):
 
 
 def _read(case_id, anchor_id, revision):
-    anchor = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case_id, anchor_id])
-    if not anchor or not anchor[0]["payee_account"] or anchor[0]["self_account"] != anchor[0]["payee_account"]:
+    anchor = db.q_raw("select * from effective_visible_flows_among(?,[?::bigint])", [case_id, anchor_id])
+    if not anchor or not anchor[0]["payee_account"]:
         return
+    own, _ = ledger_navigation.own_record(case_id, anchor[0]["payee_account"], anchor[0])
+    if own["self_account"] != own["payee_account"]:
+        return
+    if own["id"] != anchor_id:
+        anchor = db.q_raw("select * from effective_visible_flows_among(?,[?::bigint])", [case_id, own["id"]])
     [anchor] = anchor
     decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target")
     if (decision["status"] != "pending" or decision["rule"] not in _PENDING
             or not decision["candidates"] or decision.get("_currency_break")):
         return
     ids = [int(row["id"]) for row in decision["candidates"]]
-    found = {row["id"]: row for row in db.q_raw("""select * from effective_visible_flows
-        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    found = {row["id"]: row for row in db.q_raw("select * from effective_visible_flows_among(?,?)", [case_id, ids])}
     if len(found) != len(ids):
         return
     rows = [anchor, *(found[key] for key in ids)]
@@ -592,15 +597,19 @@ def _read(case_id, anchor_id, revision):
     # books. A competing posting even after the last listed debit could be
     # another destination in this window. Never silently omit such a book.
     account = anchor["self_account"]
-    start = transaction_time.clock(anchor)
-    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=", start, limit=1)
-    end = None
-    if boundary:
-        end = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
-                                             ledger_navigation._minutes(case_id, boundary))[1]
-    if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor_id, *ids]):
+    start, end = transaction_time.clock(anchor), _next_credit(case_id, account, rows)
+    if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor["id"], *ids]):
         return
     return _originals(case_id, revision, rows)
+
+
+def _next_credit(case_id, account, rows):
+    """The last moment of the credit that ends the window of ``rows`` (the inflow, then its debits), or None. It
+    follows the last debit: one of the inflow's own time may have come first."""
+    def ends(rows):
+        dated, minutes = ledger_navigation._dated(case_id, rows), ledger_navigation._minutes(case_id, rows)
+        return max((ledger_navigation._clock_span(row, dated, minutes)[1] for row in rows), default=None)
+    return ends(ledger_navigation._ledger_records(case_id, account, rows[0], "in", ">=", ends(rows), limit=1))
 
 
 def _outside_window(case_id, account, rows):
@@ -616,15 +625,12 @@ def _outside_window(case_id, account, rows):
     low = high = None
     # Keep the exact same prior effective ledger and next-credit semantics
     # as closed_rows and _read. Zero-value display records are not boundaries.
-    [prior] = db.q_raw("""select max(trade_time) stamp from effective_flows
-        where case_id=? and self_account=? and currency=? and trade_time < ?""",
-        [case_id, account, anchor["currency"], anchor["trade_time"]])
-    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=",
-                                                  transaction_time.clock(anchor), limit=1)
+    [prior] = db.q_raw(f"""select max(trade_time) stamp from {scoped_flows.of(case_id, [account])}
+        where self_account=? and currency=? and trade_time < ?""",
+        [account, anchor["currency"], anchor["trade_time"]])
+    boundary = _next_credit(case_id, account, rows)
     if prior["stamp"] and boundary:
-        low = prior["stamp"].date()
-        high = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
-                                               ledger_navigation._minutes(case_id, boundary))[1].date()
+        low, high = prior["stamp"].date(), boundary.date()
     from datetime import timedelta
     from ... import mirror_pairs
     from . import pending_clock
@@ -637,6 +643,27 @@ def _outside_window(case_id, account, rows):
 def _proof(case_id, window, *, share_only=False):
     proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None)
     return proof
+
+
+def _declared_in_order(case_id, ids):
+    """Whether no posting number the sources declare of these records, in this order, speaks against it."""
+    # The ranks of independent balance segments start again at one.
+    # Compare only declared posting numbers within their own source scope.
+    declared = event_resolution._explicit_metadata(case_id, list(ids))
+    previous = {}
+    for row_id in ids:
+        note = declared.get(str(row_id))
+        if not note or note.get("undeclared"):
+            continue
+        if note.get("conflict"):
+            return False
+        if note["posting_order"]:
+            number = int(note["posting_order"])
+            for scope in note["order_scopes"]:
+                if scope in previous and previous[scope] >= number:
+                    return False
+                previous[scope] = number
+    return True
 
 
 def _closed_blocks(case_id, rows):
@@ -656,9 +683,9 @@ def _closed_blocks(case_id, rows):
     span = balance_chain._span_rows(case_id, account, currency, start, end)
     if not span or len(span) != 4:
         return False
-    ordered = db.q_raw("""select * from effective_visible_flows
-        where case_id=? and id in (select unnest(?::bigint[])) order by trade_time""", [case_id, list(span)])
-    if len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]:
+    ordered = db.q_raw("select * from effective_visible_flows_among(?,?) order by trade_time", [case_id, list(span)])
+    if (len(ordered) != 4 or [r["id"] for r in ordered[1:3]] != [credit["id"], debit["id"]]
+            or ledger_navigation.told_by_balances(case_id, account, ordered)):
         return False
     # A credit ending at zero came from a negative balance. Neither an
     # overdraft nor a default currency is evidence for a bookend.
@@ -680,22 +707,8 @@ def _closed_blocks(case_id, rows):
     for pair in (ordered[:2], ordered[2:]):
         if balance_chain._closed({r["id"]: r for r in pair}, evidence) != pair:
             return False
-    # The ranks of independent balance segments start again at one.
-    # Compare only declared posting numbers within their own source scope.
-    declared = event_resolution._explicit_metadata(case_id, list(span))
-    previous = {}
-    for row in ordered:
-        note = declared.get(str(row["id"]))
-        if not note or note.get("undeclared"):
-            continue
-        if note.get("conflict"):
-            return False
-        if note["posting_order"]:
-            number = int(note["posting_order"])
-            for scope in note["order_scopes"]:
-                if scope in previous and previous[scope] >= number:
-                    return False
-                previous[scope] = number
+    if not _declared_in_order(case_id, [row["id"] for row in ordered]):
+        return False
     # All four must be present in each supporting table area. Never splice
     # partially overlapping extracts or two sub-accounts sharing an alias.
     books = {}
@@ -711,6 +724,75 @@ def _closed_blocks(case_id, rows):
     # W5 checks both neighbours, the actual movements, and competing books,
     # including missing times and statements about balance semantics.
     return balance_chain.closed_by_time(case_id, [(account, currency, start, end)])[0]
+
+
+# What the balances of the whole ledger answer themselves: the order of its records though no one file prints them
+# all, and, asked of the waiting rows one by one, whether any could have moved money these do not show.
+_BALANCES_ANSWER = {"source_clock_scope_unproved", "unresolved_source_records"}
+
+
+def _rebuilt(case_id, rows, interval):
+    """The interval as the account's whole ledger, rebuilt from its balances, proves it: these rows in the one
+    order that chains, right after one another and after a record before them, or None.
+
+    A source need not number its postings nor hold them all. Several files are read as writing one clock, so none may
+    state a time zone nobody read. What a closed chain cannot show is money that left and came back: the waiting rows
+    and the reversals that post nothing are asked for it here, the other ledgers in `_read` and
+    `balance_chain.closed_by_time`, up to the record after the last of these."""
+    from . import pending_clock
+    account, currency = key = rows[0]["self_account"], rows[0]["currency"]
+    if (set(interval["reasons"]) - _BALANCES_ANSWER or not interval["rows"] or not interval.get("clocks_read", True)
+            or any(row["trade_time"] is None for row in rows)):
+        return
+    index = ledger_navigation._movements(case_id, key)
+    kept = ledger_navigation._once("rebuilt", dict)
+    timelines, reach = index[0], index[4]
+    records, ids, written = timelines[key][1] if key in timelines else [], [row["id"] for row in rows], [row["trade_time"] for row in rows]
+    clocks = {row["id"]: reach(row) for row in records}
+    # Written times and instants agree only within one offset.
+    if (not clocks.keys() >= set(ids)
+            or len({row["trade_time_utc"] and row["trade_time"] - row["trade_time_utc"] for row in records}) != 1):
+        return
+    # The money may have left until the next record: what stands there counts too, one or several of one time.
+    low, spent = clocks[ids[0]][0], max(clocks[row_id][1] for row_id in ids)
+    following = min((clock for clock in clocks.values() if clock[0] > spent), default=None)
+    if following is None:
+        return
+    high = following[1]
+    # What the waiting rows write stands only while the originals they were read from do.
+    if (ledger_navigation.undone_between(case_id, account, currency, low, high)
+            or ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)
+            or not ledger_navigation._once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))):
+        return
+    if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=kept)[0]:
+        return
+    ledger = balance_chain.rebuilt_ledger(case_id, key, index, kept)
+    if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY for row_id in ids):
+        return
+    after, order = {ledger.proofs[row_id].prior: row_id for row_id in ids[1:]}, ids[:1]
+    while order[-1] in after:
+        order.append(after.pop(order[-1]))
+    span = ledger.span(min(clocks[row_id][0] for row_id in ids), spent)
+    if len(order) != len(ids) or span.state != ledger_sequences.CLOSED:
+        return
+    prior = ledger.proofs[ids[0]].prior
+    keys = {prior, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
+    beside = [row for row in records if row["id"] in keys]
+    if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(
+            row["balance"] is None or min(row["balance"], *(row["balance"] - move for move in balance_chain._moves(row))) < 0 for row in beside):
+        return
+    followers = [row_id for row_id in keys - {prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
+    if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
+            or not _declared_in_order(case_id, [prior, *order, *followers])):
+        return
+    found = {row["id"]: row for row in interval["rows"]}
+    order = [str(row_id) for row_id in order]
+    if not found.keys() >= set(order):
+        return
+    return {**interval, "status": "ready", "reasons": [], "rows": [found[row_id] for row_id in order],
+            "metadata": {row_id: {"balance_kind": "post_book", "posting_order": place, "order_scopes": ["balances"]}
+                         for place, row_id in enumerate(order, 1)},
+            "competition": interval.get("competition") or ledger_navigation.group_competition(case_id, account, rows)}
 
 
 def _assess(case_id, rows, verdicts, peers=None):
@@ -738,28 +820,47 @@ def _assess(case_id, rows, verdicts, peers=None):
     # counterparty column. Without a named party use only those directions.
     directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
                   if share_only else None)
-    group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True,
-                                          proved_directions=directions)
     ids = [str(row["id"]) for row in rows]
-    joint = group["conditional_group_share"]
-    if not joint or not group["checks"]["order"] or group.get("_range_record_ids") != ids:
+
+    def shares(interval):
+        """The evidence of the group, and its rows in posting order when they alone fill a reconciled interval."""
+        group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True,
+                                              proved_directions=directions)
+        order = group.get("_range_record_ids") or [None]
+        return group, order if (group["conditional_group_share"] and group["checks"]["order"]
+                                and order[0] == ids[0] and sorted(order) == sorted(ids)) else None
+
+    group, order = shares(interval)
+    reason = None
+    if not order:
         missing = [label for key, label in (("ledger_roles", "收付方向"), ("currency_amount", "币种和金额"),
                                            ("order", "记账先后"), ("own_balance", "本方余额衔接"),
                                            ("interval_records", "区间内其他收支"))
                    if not group["checks"][key]]
-        return None, "未核实" + ("、".join(missing) or "核算区间与全部候选原行的一一对应")
+        reason = "未核实" + ("、".join(missing) or "核算区间与全部候选原行的一一对应")
     # As for the ordinary proof, include the preceding balance. A chain
     # which starts anew at the credit may conceal a gap just before it.
     times = [row["trade_time"] for row in rows]
     if None in times:
         return None, "部分原行缺少记账时刻"
-    closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
-    if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
-        if share_only or not _closed_blocks(case_id, rows):
-            return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
-    entries = [{"id": str(row["id"]), "direction": "out" if index else "in",
-                "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])}
-               for index, row in enumerate(rows)]
+    if not reason:
+        closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
+        if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order
+                or ledger_navigation.told_by_balances(case_id, account, closed)) and (
+                share_only or not _closed_blocks(case_id, rows)):
+            reason = "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+    if reason:
+        # The source's own numbering does not carry it: ask the balances of the whole ledger.
+        if not (rebuilt := _rebuilt(case_id, rows, interval)):
+            return None, reason
+        group, order = shares(rebuilt)
+        if not order:
+            return None, reason
+    joint = group["conditional_group_share"]
+    by_id = {str(row["id"]): row for row in rows}
+    entries = [{"id": key, "direction": "out" if key != ids[0] else "in",
+                "amount": principal_ledger.units(by_id[key]["amount"]), "post_balance": principal_ledger.units(by_id[key]["balance"])}
+               for key in order]
     result = principal.allocate_ledger(principal_ledger.units(group["opening_balance"]), entries, {ids[0]}, ids[1:])
     if result["status"] != "ok":
         return None, "按账面余额未能核出每笔出账的可行份额"
@@ -770,7 +871,7 @@ def _assess(case_id, rows, verdicts, peers=None):
     settled = forced or cleared
     unnamed = [row["id"] for index, row in enumerate(rows)
                if not row.get("payee_account" if index else "payer_account")
-               or verdicts[row["id"]]["evidence_status"] != "supported"] if settled else []
+               or verdicts[row["id"]]["evidence_status"] != "supported"] if settled or share_only else []
     if settled and share_only != bool(unnamed):
         return None, "逐笔归属所需的交易对端身份与核对范围不符"
     open_peer = next((reason for key in unnamed if (reason := peers.get(key, UNVERIFIED))), None)
@@ -785,7 +886,9 @@ def _assess(case_id, rows, verdicts, peers=None):
                 if cleared
                 else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
-    if open_peer:
+    if open_peer and not settled:
+        sentence += _OPEN_PEER[open_peer]
+    elif open_peer:
         grade = "balance_range"
         sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
     elif unnamed:
@@ -802,57 +905,56 @@ def _assess(case_id, rows, verdicts, peers=None):
 
 def rule_result(case_id, window):
     """A unique destination needs its ends proved, or originals which name no one there. A bound alone draws no row."""
-    return _proof(case_id, window) or _proof(case_id, window, share_only=True)
+    with ledger_navigation.one_reading():
+        return _proof(case_id, window) or _proof(case_id, window, share_only=True)
 
 
-def direct_destination(case_id, canvas_id, anchor, decision):
+def settled_range(receipt):
+    """Whether a range is all there is to know: mixed money whose shares the ledger bounds, every end read from
+    its original or left unwritten there. With an open party the bounds are shown, but who was paid stays a question."""
+    return (receipt is not None and receipt["result"] == "range" and receipt["proof"]["basis"] == "balance_range"
+            and not receipt.get("open_peer"))
+
+
+def direct_result(case_id, canvas_id, anchor, decision):
     """Run the same original-backed proof before committing a user trace, even without models."""
-    if decision["rule"] not in _PENDING or not decision["candidates"] or anchor.get("balance") is None:
+    if decision["rule"] not in _PENDING or not decision["candidates"]:
+        return
+    # A bank row without a balance is spared the reading of the originals.
+    if ledger_navigation.own_record(case_id, anchor["payee_account"], anchor)[0].get("balance") is None:
         return
     revision = analysis_snapshot.revision(case_id)
     window = _read(case_id, int(anchor["id"]), revision)
     if not window:
         return
     result = rule_result(case_id, window)
-    if not result or result["result"] != "destination":
+    if not result or result["result"] != "destination" and not settled_range(result):
         return
-    if tracing._fold_mates(case_id, [row["id"] for row in window.rows]) & tracing._removed(case_id, canvas_id):
+    # A range draws nothing, so what the user took off the canvas does not bear on it.
+    if (result["result"] == "destination"
+            and tracing._fold_mates(case_id, [row["id"] for row in window.rows]) & tracing._removed(case_id, canvas_id)):
         return
     return {**result, "policy": POLICY, "analysis_revision": revision, "actor": "rule",
             "pending_reason": decision["rule"], "source_sha256": window.digest}
 
 
-def unnamed_reached(case_id, changed):
-    """The rows which name no one, of the steps traced here, that a changed record may answer to, in the form of
-    ``tracing.changed_records``: `_recorded_elsewhere` reads every ledger, so a change to another account can
-    decide such a step otherwise. It reads the holder of the number a like record names in that number's own
-    ledger too, whatever the amounts and days changed there; a withdrawal decides every such step again anyway
-    (`tracing._journal_changes`)."""
-    waiting = set()
+def rivalled(case_id):
+    """The rows which name no one, of the steps the user traced, that another ledger may name (`_recorded_elsewhere`).
+
+    It reads every ledger: a change to one that no step stands on can decide a step otherwise, and is seen only
+    by asking before and after it (``tracing.watch``)."""
+    rows = set()
     for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids
             from trace_requests t left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
               and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""", [case_id, sorted(_PENDING)]):
-        waiting.update(map(int, json.loads(row["unnamed"] or "[]")))
+        rows.update(map(int, json.loads(row["unnamed"] or "[]")))
         if row["candidate_ids"]:
-            waiting.update((int(row["anchor_id"]), *map(int, json.loads(row["candidate_ids"]))))
-    # Two records folded with each other may each be as far from a third.
-    reach, moved = 2 * _PEER_DAYS, {}
-    for item in changed if waiting else ():
-        moved.setdefault(item["amount"], []).append(item["clock"])
-    if not moved:
-        return []
-    rows = [row for row in tracing.changed_records(case_id, "id in (select unnest(?::bigint[]))", [sorted(waiting)])
-            if len(row["accounts"]) < 2]
-    near = _opposite(case_id, [row["id"] for row in rows]) if rows else []
-    named = {row["id"] for row in db.q_raw("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
-        and (payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[])))""",
-        [case_id, sorted({row["id"] for row in near}), *[sorted({item["own"] for item in changed} - {None, ""})] * 2])} if near else ()
-    held = {row["mine"] for row in near if row["id"] in named}
-    return [row for row in rows if row["id"] in held or any(
-        clock is None or row["clock"] is None or abs((clock.date() - row["clock"].date()).days) <= reach
-        for clock in moved.get(row["amount"], ()))]
+            rows.update((int(row["anchor_id"]), *map(int, json.loads(row["candidate_ids"]))))
+    blank = [row["id"] for row in db.q_raw("""select id from effective_flows_among(?,?)
+        where coalesce(payer_account,'')='' or coalesce(payee_account,'')=''""", [case_id, sorted(rows)])] if rows else []
+    return _recorded_elsewhere(case_id, blank) if blank else set()
 
 
 def conditional_range(case_id, anchor_id, reason):
@@ -876,7 +978,8 @@ def revalidate(case_id, anchor_id, revision, receipt):
     if window and window.digest == receipt["source_sha256"]:
         # The same reading which first decided it: a model's answer passed the check of the named ends only.
         checked = rule_result(case_id, window) if receipt.get("actor") == "rule" else _proof(case_id, window)
-        if checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]:
+        if (checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]
+                and checked.get("open_peer") == receipt.get("open_peer")):
             return {**receipt, **checked, "analysis_revision": revision}
 
 

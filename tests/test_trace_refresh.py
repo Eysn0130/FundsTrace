@@ -5,6 +5,8 @@ the case; a case decided by another rule version is marked too. The canvas
 reports it, and the next start or opening of the case decides it again and
 clears the mark. A restored case is current: a restore is no re-decision.
 """
+import pytest
+
 from app.services import tracing
 from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
 
@@ -578,3 +580,100 @@ def test_an_asked_for_refresh_waits_for_one_under_way_only_so_long(client, make_
     finally:
         lock.release()
     assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is False
+
+
+@pytest.mark.parametrize("limit", [10, 0])
+@pytest.mark.parametrize("removed", [False, True])
+def test_an_account_an_import_marks_main_again_gets_its_chain_back(client, database, make_case, monkeypatch, limit, removed):
+    """Unmarked, C loses the chain; a later ledger of C that touches none of its records marks it again,
+    and the canvas is what it would be had C been marked by hand, less what the user removed."""
+    from test_proven_destinations import C
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    cid = make_case("SYN marked again by an import")
+    seed_c(client, cid)
+    chain_import(client, cid)
+    assert chain_rows(client, database, cid) == chain
+    if removed:
+        [payment] = database.q_raw("select id from flows where case_id=? and payer_account=? and payee_account=?", [cid, B, C])
+        assert client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [payment["id"]]}).status_code == 200
+        chain = chain_rows(client, database, cid)
+        assert (B, C, "100.00") not in chain
+    assert client.request("DELETE", "/api/main-accounts", json={"case_id": cid, "account": C}).status_code == 200
+    assert (B, C, "100.00") not in chain_rows(client, database, cid)
+    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", limit)
+    imported(client, cid, statement(C, ("2026-07-01 08:00:00", E, "进", "2.00")), "c1.csv", mark_own=True)
+    if not limit:
+        refreshed(client, cid)
+        settled(client, cid)
+    assert chain_rows(client, database, cid) == chain
+
+
+def test_an_account_marked_main_again_in_another_spelling_gets_its_chain_back(client, database, make_case):
+    from test_proven_destinations import C
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    cid = make_case("SYN marked again spelled otherwise")
+    seed_c(client, cid)
+    chain_import(client, cid)
+    assert client.request("DELETE", "/api/main-accounts", json={"case_id": cid, "account": C}).status_code == 200
+    spelled = "-".join(C[at:at + 4] for at in range(0, len(C), 4)).encode()
+    later = statement(C, ("2026-07-01 08:00:00", E, "进", "2.00")).replace(C.encode(), spelled)
+    assert spelled in later
+    imported(client, cid, later, "c1.csv", mark_own=True)
+    assert (graph(client, cid)["trace_stale"], chain_rows(client, database, cid)) == (False, chain)
+
+
+def test_steps_marked_again_keep_what_they_draw_when_a_later_step_goes(client, database, make_case):
+    """B→C is drawn by the step of B; C→D by the step of C, new with this import: only C→D goes with D."""
+    from test_proven_destinations import C
+    from test_trace_follows_ledger import bilateral
+    cid, day = make_case("SYN marked again then another unmarked"), "2026-06-17 "
+
+    def marks(method, *accounts):
+        for account in accounts:
+            assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
+
+    imported(client, cid, bilateral((day + "09:00:00", A, B, "100.00"), (day + "10:00:00", B, C, "100.00"),
+                                    ("2026-05-01 10:00:00", E, D, "7.00")), "t.csv")
+    marks("DELETE", *tracing.main_accounts(cid))
+    marks("POST", B, D, C)
+    marks("DELETE", C)
+    imported(client, cid, bilateral((day + "11:00:00", C, D, "100.00"), ("2026-06-20 10:00:00", E, C, "9.00")), "c1.csv", mark_own=True)
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    assert chain < chain_rows(client, database, cid)
+    marks("DELETE", D)
+    assert chain_rows(client, database, cid) == chain
+
+
+def test_a_payment_two_steps_draw_stays_when_the_one_that_drew_it_first_goes(client, database, make_case):
+    """The step of C draws its inflow B→C and C→D; B, main later, draws B→C too: with D unmarked only C→D goes."""
+    from test_proven_destinations import C
+    from test_trace_follows_ledger import bilateral
+    cid, day = make_case("SYN drawn by two steps"), "2026-06-17 "
+
+    def marks(method, *accounts):
+        for account in accounts:
+            assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
+
+    imported(client, cid, bilateral((day + "09:00:00", A, B, "100.00"), (day + "10:00:00", B, C, "100.00"),
+                                    (day + "11:00:00", C, D, "100.00"), ("2026-05-01 10:00:00", E, D, "7.00")), "t.csv")
+    marks("DELETE", *tracing.main_accounts(cid))
+    marks("POST", D, C, B)
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    assert chain < chain_rows(client, database, cid)
+    marks("DELETE", D)
+    assert (graph(client, cid)["trace_stale"], chain_rows(client, database, cid)) == (False, chain)
+
+
+def test_drawing_that_failed_is_completed_for_an_account_spelled_otherwise(client, database, make_case, monkeypatch):
+    from test_proven_destinations import C
+    cid, day = make_case("SYN failed and spelled otherwise"), "2026-06-17 "
+    imported(client, cid, statement(D, ("2026-05-01 08:00:00", E, "进", "3.00")), "d0.csv", mark_own=True)
+    imported(client, cid, statement(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00")), "c0.csv")
+    assert C not in tracing.main_accounts(cid)
+    spelled = "-".join(C[at:at + 4] for at in range(0, len(C), 4)).encode()
+    with monkeypatch.context() as failing:
+        failing.setattr(tracing, "refresh_later", lambda case_id: None)
+        failing.setattr(tracing, "between_mains", broken)
+        imported(client, cid, statement(C, ("2026-07-01 08:00:00", E, "进", "2.00")).replace(C.encode(), spelled), "c1.csv", mark_own=True)
+    refreshed(client, cid)
+    assert (graph(client, cid)["trace_stale"], chain_rows(client, database, cid)) == (False, {(B, C, "100.00"), (C, D, "100.00")})

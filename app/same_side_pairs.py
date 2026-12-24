@@ -1036,6 +1036,12 @@ def rebuild(case_id):
             on conflict(case_id) do update set policy=excluded.policy""", [case_id, POLICY])
     after = ({(key, flow_id) for key, flow_id in members}, set(pairs), set(folds),
              {(key, settled) for key, _, settled in stored})
+    changed = sorted({flow_id for flow_id, _ in before[2] ^ after[2]})
+    if changed and db.q_raw("""select 1 from own_transfers where case_id=? and flow_id in (select unnest(?::bigint[]))
+            limit 1""", [case_id, changed]):
+        # Records judged one payment inside an account share the way one of them states.
+        from . import own_transfers
+        own_transfers.refresh(db.con(), case_id)
     return before != after
 
 

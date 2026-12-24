@@ -16,7 +16,7 @@ from . import db
 
 # Bump when interpretation changes without a source write. Keep the persisted
 # case generation and existing 32-hex wire format; old exports must be refreshed.
-POLICY = "source-evidence-analysis-v37-mirror-pairs-v33"
+POLICY = "source-evidence-analysis-v38-mirror-pairs-v35"
 
 
 def invalidate(case_id, *, refresh_source_index=True):
@@ -24,8 +24,10 @@ def invalidate(case_id, *, refresh_source_index=True):
     # The index and the revision are one write on the shared connection.
     with db._lock:
         if refresh_source_index:
-            from . import source_ledger
+            from . import own_transfers, source_ledger
             source_ledger.refresh_index(db.con(), case_id)
+            # The cards just indexed decide which numbers are one account.
+            own_transfers.refresh(db.con(), case_id)
         db.x("insert into analysis_state(case_id,revision) values (?,?) "
              "on conflict(case_id) do update set revision=excluded.revision", [case_id, token])
     return token
@@ -86,13 +88,16 @@ def beside_writes(reason, *, whole_case=True):
 
 
 @contextmanager
-def case_read_snapshot(case_id):
+def case_read_snapshot(case_id, *, book=False):
     """Keep the entire case analysis read in one committed view.
 
     A new/old case without a generation must initialize under the writer lock,
     before reading its facts; that first request retains the complete old lock
     path. Unsupported engine syntax also retains that path, never a writable
     private connection. Normal populated cases never acquire the writer lock.
+
+    With ``book``, a small case's flows are resolved once for the whole read (case_book): for a page
+    that reads them many times, and no other case's.
     """
     db._require_snapshot_entry()
     with db.read_snapshot() as active:
@@ -102,6 +107,9 @@ def case_read_snapshot(case_id):
             yield
             return
         if db.q_raw("select 1 from analysis_state where case_id=?", [case_id]):
+            if book:
+                from . import case_book
+                case_book.lay_out(case_id)
             yield
             return
     # Leave private-reader admission before waiting for initialization writes.

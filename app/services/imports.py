@@ -1353,7 +1353,7 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     members = {member["member_path"]: member for member in plan["members"]}
     ordinary = any(_ordinary_csv_member(plan["profile"], source, member) for member in members.values())
     archive = plan["profile"] in table_archive.SUPPORTED_PROFILES
-    if not rows or not (ordinary or archive):
+    if not rows:
         return
     # A standalone CSV can be renamed. Inside an archive both the path
     # and the digest must match before a historical proof can apply.
@@ -1363,8 +1363,8 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
     cursor = db.con().execute(f"""with recursive {table_cancellation_links.ctes(scoped=True)}
             select member_path,sha256,original_row,cancellation_row,original_details from a02_valid"""
             + (" where proof_source_id not in (select unnest(?::varchar[]))" if excluded else ""),
-            [case_id, *([sorted(excluded)] if excluded else [])])
-    while proofs := cursor.fetchmany(1024):
+            [case_id, *([sorted(excluded)] if excluded else [])]) if ordinary or archive else None
+    while proofs := cursor.fetchmany(1024) if cursor else ():
         for path, digest, original_row, cancellation_row, details in proofs:
             identity = (None if ordinary else path, digest)
             if identity not in identities:
@@ -1378,12 +1378,26 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
             values = expected.get(cancelled, set())
             values.add(None)
             expected[cancelled] = values
-    if not expected:
+    # A pair the amount-sign reading keeps out of the totals is as much a stored fact as a strict one: another
+    # reading of the same file never adds one of its rows.
+    kept_out = {(digest, row) for digest, row in db.con().execute(f"""
+        select m.sha256,r.source_row from import_records r
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where r.case_id=? and r.reason_code='reversal_pair' and m.sha256 in (select unnest(?::varchar[]))
+          and {table_cancellation_links.active_support_sql('p')}
+          {"and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""}""",
+        [case_id, sorted({member["sha256"] for member in members.values()}),
+         *([sorted(excluded)] if excluded else [])]).fetchall()}
+    if not expected and not kept_out:
         return
     conflicting = store.mapping() if store is not None else set()
     for row in rows:
         record = plan["records"][row["_source_row"] - 1]
         member = members[record["member_path"]]
+        if (member["sha256"], record["source_row"]) in kept_out:
+            conflicting.add(record["record_no"])
+            continue
         key = (None if ordinary else record["member_path"], member["sha256"], record["source_row"])
         proofs = expected.get(key)
         if not proofs:
@@ -3698,6 +3712,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
         watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
             tracing.importing(session["case_id"]))
+        mains, newly_main = None, set()
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
                   session["case_id"], limit, incoming=processed_total)) as con, canvases):
@@ -3914,6 +3929,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
             if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+                mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 # Provenance/write fidelity and the durable receipt summary are
@@ -3937,6 +3953,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+            if mains is not None:
+                newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
             if previous_reading := request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY):
                 # The new reading of a registered original keeps its batch and number;
@@ -3988,8 +4006,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
                     withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                    withdrawn += tracing.mains_marked(session["case_id"], newly_main)
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
-                                                   [item["account"] for item in receipt.get("main_detected", [])],
+                                                   [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main],
                                                    owe=True, import_id=import_id)
                     withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
@@ -4015,7 +4034,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 try:
                     with db.transaction():
                         tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
-                                           [item["account"] for item in receipt.get("main_detected", [])])
+                                           [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main])
                 except Exception as marking:
                     if (getattr(db._transaction_state, "depth", 0)
                             and getattr(db._transaction_state, "rollback_only", False)):

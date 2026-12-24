@@ -105,16 +105,19 @@ def _wall(row, stamp):
 def _competitors(case_id, own, peer, sample, low, high, names):
     """Records of `own`'s ledger in [low, high] that could be the other booking of a transfer between
     these two accounts: the same movement, with a counterparty that is this peer or that the record
-    does not show to be someone else (blank, partial, a placeholder, or another number under the peer's name)."""
+    does not show to be someone else (blank, partial, a placeholder, or another number under the peer's name).
+    A move inside the own account (own_transfers) writes that account as its counterparty: someone else."""
     paying = sample["self_account"] == sample["payer_account"]
     end = "payee" if paying else "payer"
-    rows = db.q_raw(f"""select id, {end}_account peer_account, raw_{end}_account raw_peer, {end}_name peer_name
+    rows = db.q_raw(f"""select id, {end}_account peer_account, raw_{end}_account raw_peer, {end}_name peer_name,
+            id in (select flow_id from own_transfers where case_id=?) inside
         from effective_flows where case_id=? and self_account=? and currency=? and amount=?
           and {"payer" if paying else "payee"}_account=self_account and trade_time between ? and ?""",
-                    [case_id, own, sample["currency"], sample["amount"], low, high])
+                    [case_id, case_id, own, sample["currency"], sample["amount"], low, high])
     found = set()
     for row in rows:
-        elsewhere = (_written(row["peer_account"]) and _written(row["raw_peer"]) and row["peer_account"] != peer
+        elsewhere = ((row["inside"] or _written(row["peer_account"]) and _written(row["raw_peer"])
+                      and row["peer_account"] != peer)
                      and not (row["peer_name"] and row["peer_name"] in names))
         if not elsewhere:
             found.add(int(row["id"]))

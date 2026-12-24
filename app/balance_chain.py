@@ -513,6 +513,50 @@ def reversal_break(details):
     return role in REVERSAL_ROLES or partner is not None
 
 
+def off_chain(case_id, flow_ids):
+    """Whether a source of these records keeps one of them out of its balance chain: as one of the reversal
+    class, of a liability book, or with balances that are not of the ordinary kind."""
+    from . import db
+    fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in (*REVERSAL_DETAILS, BOOK_KIND_FIELD))
+    return any(row[BOOK_KIND_FIELD] == LIABILITY_BOOK
+               or (heading := _balance_heading(row["mapping_json"])) is not None and not eligible_heading(heading)
+               or reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None})
+               for row in db.q_raw(f"""select distinct s.mapping_json,{fields} from flow_sources fs
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            left join import_source_operations o on o.case_id=fs.case_id and o.source_id=fs.source_id
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and o.active is distinct from false""",
+                                   [case_id, sorted(map(int, flow_ids))]))
+
+
+def reversed_apart(case_id, *, batch_id=None):
+    """The rows of the reversal class that post nothing, as both rows of a proven pair do: [(account key, currency,
+    first moment, last)], None where the row does not say. The clock is the one written, in whatever zone.
+    ``batch_id``: those of this batch alone, withdrawn or not."""
+    from . import db, table_import
+    marked = " or ".join(f"r.details_json like '%{field}%'" for field in REVERSAL_DETAILS)
+    fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in REVERSAL_DETAILS)
+    found = []
+    for row in db.q_raw(f"""select {fields},json_extract_string(r.details_json,'$.{PENDING_FIELD}') pending,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') limited
+            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition not in (select unnest(?::varchar[])) and ({marked})
+              and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}""",
+                         [case_id, sorted(COUNTED_DISPOSITIONS), *([] if batch_id is None else [batch_id])]):
+        if not reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
+            continue
+        facts = json.loads(row["pending"] or "{}")
+        clocks = [item for item in json.loads(row["clocks"] or "{}").get("values", ()) if item["role"] in {"transaction", "unspecified"}]
+        # The date and the time of day may be written in two columns.
+        stamp = (table_import._time(" ".join(item["wall_clock"] or "" for item in clocks))
+                 if clocks and not row["limited"] else None)
+        last = stamp and (datetime.combine(stamp.date(), time.max) if stamp.time() == time.min
+                          else stamp.replace(second=stamp.second or 59, microsecond=999_999))
+        found.append((facts.get("account"), facts.get("currency"), stamp, last))
+    return found
+
+
 def _wall_span(row):
     """The wall-clock span a record covers for a statement's period: the
     source's own written time (a zoned record's local time, not its UTC
@@ -661,22 +705,28 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
     ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
     crowded side is returned as found, up to NEIGHBOUR_TIES + 1 ties, and each span judges its own sides."""
-    from . import db
+    from . import db, scoped_flows
 
-    columns = f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time from {db.case_flows(case_id)}
-        where case_id=? and self_account=? and currency=? and trade_time is not null"""
-    params = [case_id, account, currency]
-    inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
-    sides = [("<", start, "desc")] + ([(">", end, "asc")] if after else [])
-    rows = {int(row["id"]): row for row in inside}
-    for comparison, bound, order in sides:
-        # A nested min/max expands the entire effective projection twice.
-        # Keep one extra row to detect a crowded nearest time, then discard
-        # all farther times. The order within a tie never decides a posting.
-        near = db.q_raw(columns + f" and trade_time {comparison} ? order by trade_time {order} limit ?",
-                        [*params, bound, NEIGHBOUR_TIES + 1])
+    # Keep one extra row on each side to detect a crowded nearest time, then
+    # discard all farther times. The order within a tie never decides a posting.
+    # The account's ledger is read once for the three.
+    sides = [(1, "<", start, "desc")] + ([(2, ">", end, "asc")] if after else [])
+    found = db.q_raw(f"""with ledger as materialized (
+            select id,payer_account,payee_account,self_account,amount,balance,trade_time from {scoped_flows.of(case_id, [account])}
+            where self_account=? and currency=? and trade_time is not null)
+        select *,0 _side from ledger where trade_time between ? and ?""" + "".join(
+        f" union all (select *,{side} from ledger where trade_time {comparison} ? order by trade_time {order} limit ?)"
+        for side, comparison, _, order in sides),
+        [account, currency, start, end, *(value for _, _, bound, _ in sides for value in (bound, NEIGHBOUR_TIES + 1))])
+    split = {side: [] for side in range(3)}
+    for row in found:
+        split[row.pop("_side")].append(row)
+    rows = {int(row["id"]): row for row in split[0]}
+    for side, _, _, order in sides:
+        near = split[side]
         if near:
-            near = [row for row in near if row["trade_time"] == near[0]["trade_time"]]
+            nearest = (max if order == "desc" else min)(row["trade_time"] for row in near)
+            near = [row for row in near if row["trade_time"] == nearest]
         if whole and (not near or len(near) > NEIGHBOUR_TIES):
             return None
         rows.update((int(row["id"]), row) for row in near)
@@ -788,20 +838,12 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     not written in, and once for all its spans."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
-    timelines, intervals, undated, withheld, reach = index or _movement_index(
-        case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    timelines, intervals, undated, withheld, reach = index
     rebuilt = {} if rebuilt is None else rebuilt
 
     def closed(key, start, end):
-        name = case_id, *key
-        if name not in rebuilt:
-            ordered = timelines[key][1]
-            rebuilt.clear()
-            rebuilt[name] = ledger_sequences.rebuild(
-                ledger_sequences.Row(row["id"], *reach(row), (_signed(row),),
-                                     None if row["balance"] is None else Decimal(row["balance"]))
-                for row in ordered) if len(ordered) <= REBUILT_ROWS else None
-        ledger = rebuilt[name]
+        ledger = rebuilt_ledger(case_id, key, index, rebuilt)
         return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
 
     answers = [False] * len(spans)
@@ -826,20 +868,35 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
+def rebuilt_ledger(case_id, key, index, rebuilt):
+    """The ledger of ``key`` (account, currency) in its ``_movement_index`` as its balances rebuild it
+    (``ledger_sequences.Ledger``), or None past REBUILT_ROWS records. ``rebuilt`` keeps the last one asked for."""
+    name = case_id, *key
+    if name not in rebuilt:
+        timelines, reach = index[0], index[4]
+        ordered = timelines[key][1] if key in timelines else []
+        rebuilt.clear()
+        rebuilt[name] = ledger_sequences.rebuild(
+            ledger_sequences.Row(row["id"], *reach(row), _moves(row),
+                                 None if row["balance"] is None else Decimal(row["balance"]))
+            for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+    return rebuilt[name]
+
+
 def movement_rows(case_id, accounts, columns=()):
     """Every record of these ledgers, or of another naming one of them, by its account or a number it is written
     under; then, with no id, what the case states of other balances and of rows without a time."""
-    from . import db
+    from . import db, scoped_flows
     return db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
                    raw_payer_account,raw_payee_account,raw_self_account,resolution_policy{"".join("," + name for name in columns)}
-            from {db.case_flows(case_id)} where case_id=?
+            from {scoped_flows.of_written(case_id, accounts)}
         ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
         select * from ledger where self_account in (select account from wanted)
              or payer_account in (select account from wanted) or payee_account in (select account from wanted)
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name {_OTHER_BALANCES}
-        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id, case_id])
+        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id])
 
 
 def rows_about(rows, accounts):
@@ -882,7 +939,9 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
         # including a third book that writes only one of the accounts under review.
         if account_claims:
             for side in ("payer_account", "payee_account"):
-                row[side] = account_claims.get(row["raw_" + side], row[side])
+                # A blank end is the other side of a move inside the account (own_transfers).
+                if row[side]:
+                    row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
         if row["trade_time"] is None:
             undated.update((account, currency) for account in (own, row["payer_account"], row["payee_account"]))
@@ -1016,8 +1075,36 @@ def _paying(row):
     return row["self_account"] == row["payer_account"]
 
 
-def _signed(row):
-    return -Decimal(row["amount"]) if _paying(row) else Decimal(row["amount"])
+def _moves(row):
+    """What the record may move its ledger's balance by: one signed amount, or either way where a move
+    inside the account states no direction (own_transfers)."""
+    amount = Decimal(row["amount"])
+    if not row["payer_account"] and not row["payee_account"]:
+        return amount, -amount
+    return (-amount,) if _paying(row) else (amount,)
+
+
+def read_from_balances(case_id, flow_ids=None):
+    """The records whose direction, or amount, only the balances of their ledger tell: following those balances they
+    prove no ledger whole. A row the ledger lacks may have turned the record's way, or hidden its amount.
+    Of these ``flow_ids`` only, when they are given: a large case's journal is slow to read through."""
+    from . import db, own_transfers
+    told = """(contains(r.details_json,'"balance_chain_basis"') or regexp_matches(r.details_json,
+            '"direction_basis": ?"(source_running_balance|balance_chain|source_flagged_negative_balance_chain)"'))"""
+    if flow_ids is None:
+        found = db.q_raw(f"""select distinct s.flow_id from import_records r
+            join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            where r.case_id=? and {told}""", [case_id])
+        return {int(row["flow_id"]) for row in found} | own_transfers.unstated(case_id)
+    links, found = defaultdict(lambda: defaultdict(set)), set()
+    for row in db.q_raw("""select source_id,source_row,flow_id from flow_sources
+            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)]):
+        links[row["source_id"]][row["source_row"]].add(int(row["flow_id"]))
+    for source, rows in links.items():
+        for row in db.q_raw(f"""select r.record_no from import_records r where r.case_id=? and r.source_id=? and r.record_no between ? and ?
+                and r.record_no in (select unnest(?::bigint[])) and {told}""", [case_id, source, min(rows), max(rows), list(rows)]):
+            found |= rows[row["record_no"]]
+    return found | own_transfers.unstated(case_id, flow_ids)
 
 
 def _chains_by_time(rows, reach, limit, closed):
@@ -1056,7 +1143,7 @@ def _chains_by_time(rows, reach, limit, closed):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) != _signed(row)):
+                                           and Decimal(row["balance"]) - Decimal(balance) not in _moves(row)):
                         break
                     balance = row["balance"]
                 else:

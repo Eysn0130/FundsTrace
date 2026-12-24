@@ -1224,6 +1224,12 @@ html[data-ft-theme="light"] {
    non-interactive ring gets a legible minimum in a fitted large overview. */
 .graph-selection-halo { position: absolute; transform: translate(-50%, -50%); pointer-events: none; display: grid; grid-template: 100% / 100%; place-items: center; }
 .graph-locate-layer { z-index: 3; }
+/* 2+1 in progress: a ring breathes around the blue dot the canvas draws. Opacity and scale only. */
+.graph-asking-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 2; }
+.graph-asking-pulse { position: absolute; border-radius: 50%; background: #3b9eff; opacity: 0; transform: translate(-50%, -50%); }
+@media (prefers-reduced-motion: no-preference) { .graph-asking-pulse { animation: graph-asking-breathe 1.8s ease-in-out infinite; } }
+@keyframes graph-asking-breathe { 0%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(1); } 50% { opacity: .42; transform: translate(-50%, -50%) scale(1.9); } }
+body:has(.funds-radial) .graph-asking-pulse { animation-play-state: paused; }
 .graph-flow-layer { color: var(--graph-selection); animation: graph-flow-emphasis 650ms ease-out both; }
 .graph-flow-layer > svg { position: absolute; inset: 0; overflow: hidden; }
 .graph-flow-node { border-color: currentColor !important; }

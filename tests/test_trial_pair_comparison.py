@@ -1466,7 +1466,9 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
         failed = row(card_b, account_b, card_a, 19, "进", "20.00", "100.00", "SYN-B3")
         b.insert(2, {**failed, "交易是否成功": "转账失败（原报）"})
     if reversal:
-        b[0].update(row(card_b, account_b, card_a, 5, "出", "20.00", "80.00", "SYN-B0"))
+        # Paid to another party, SYN-B0 is not what the reversal took back: that is not in the table.
+        paid = card_a if competition == "reversal_with_original" else other
+        b[0].update(row(card_b, account_b, paid, 5, "出", "20.00", "80.00", "SYN-B0"))
         b[1]["交易类型"] = "转账冲正"
         b[2]["交易时间"] = ""
     if competition == "reversal_with_original":

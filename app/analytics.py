@@ -312,7 +312,8 @@ def hop_checks(flows, accounts=None):
 # spellings (raw, display) are kept only where they differ from its key.
 _ROW_COLUMNS = ("id", "case_id", "payer_account", "payee_account", "self_account", "payer_name", "payee_name",
                 "raw_payer_account", "raw_payee_account", "payer_display_account", "payee_display_account",
-                "amount", "currency", "trade_no", "trade_time", "trade_time_utc", "trade_time_original", "trade_time_offset")
+                "amount", "currency", "trade_no", "trade_time", "trade_time_utc", "trade_time_original", "trade_time_offset",
+                "own_transfer")
 
 
 @db.read_lock()
@@ -369,7 +370,7 @@ def _fact_row(record, fact, entities, texts):
                 row[field] = fact[field]
         if fact["observation_count"] >= 2 and fact["fact_rep_id"] is not None:
             row["fact_rep_id"] = fact["fact_rep_id"]
-    for field in transaction_time.FIELDS:
+    for field in (*transaction_time.FIELDS, "own_transfer"):
         if record[field] is not None:
             row[field] = record[field]
     for side in ("payer", "payee"):
@@ -513,8 +514,11 @@ def _grouped(flows, algorithm, result_key, **options):
                           and (result_key not in {"cycles", "pairs"} or row.get("trade_time"))]
             group = algorithm(candidates, **options)
             candidate_ids = {row["id"] for row in candidates} - group.pop("_untimed", set())
+            date_only = group.pop("_date_only", set())
             group["unassessed_observations"] = sum(row.get("observation_count", 1) for row in rows
                                                    if row["id"] not in candidate_ids)
+            # The part of them left out only because no time of day is known.
+            group["date_only_observations"] = sum(row.get("observation_count", 1) for row in rows if row["id"] in date_only)
             _project_results(rows, result_key, group)
             for result in group[result_key] + group.get(apart, []):
                 result["currency"] = currency
@@ -527,6 +531,7 @@ def _grouped(flows, algorithm, result_key, **options):
                      by_currency[0] if by_currency else algorithm([], **options)))
     base.pop("currency", None)
     base.pop("_untimed", None)
+    base.pop("_date_only", None)
     if by_currency and "search" in base:
         searches = [group["search"] for group in by_currency]
         base["search"] = {key: all(search[key] for search in searches) if key == "complete"
@@ -537,7 +542,8 @@ def _grouped(flows, algorithm, result_key, **options):
     result = {**base, result_key: combined, "count": len(combined),
               **({apart: combined_apart, "possible_count": len(combined_apart)} if apart else {}),
               "by_currency": by_currency, "money_contract": MONEY_CONTRACT,
-              "unassessed_observations": sum(group.get("unassessed_observations", 0) for group in by_currency)}
+              "unassessed_observations": sum(group.get("unassessed_observations", 0) for group in by_currency),
+              "date_only_observations": sum(group.get("date_only_observations", 0) for group in by_currency)}
     if not flows or all("fact_status" in row for row in flows):
         # One group holds every row: its own summary is the whole one.
         whole = by_currency[0] if len(by_currency) == 1 and "funds" in by_currency[0] else None
@@ -550,6 +556,8 @@ def _grouped(flows, algorithm, result_key, **options):
 def _name_leaf(flow):
     """(payer, payee) with a name-only counterparty keyed by its leaf under the own account (F37)."""
     payer, payee = flow["payer_account"], flow["payee_account"]
+    if flow.get("own_transfer"):
+        return None  # A move inside one account (own_transfers).
     if not payer and payee and counterparty.given(flow.get("payer_name"), name=True):
         return counterparty.leaf_key(payee, flow["payer_name"]), payee
     if not payee and payer and counterparty.given(flow.get("payee_name"), name=True):
@@ -989,13 +997,15 @@ def _match_fast_flows(flows, window_minutes, tolerance, min_amount, max_pairs, s
     # examined: its own entry when the fact has one, else the fact's single
     # record, marked by time_source. A fact stays unassessed only when no
     # examined side of it has such a time.
-    untimed, timed = set(), set()
+    untimed, timed, dated = set(), set(), set()
     for acct, d in sorted(by_acct.items(), key=lambda kv: -sum((f["amount"] or ZERO for f in kv[1]["in"]), ZERO)):
         clocks = {}
         for f in (*d["in"], *d["out"]):
             clock = _ledger_clock(f, acct)
             if clock is None or clock[2]:
                 untimed.add(f["id"])
+                if clock is not None:
+                    dated.add(f["id"])
             else:
                 clocks[f["id"]] = clock
                 timed.add(f["id"])
@@ -1059,7 +1069,7 @@ def _match_fast_flows(flows, window_minutes, tolerance, min_amount, max_pairs, s
                         used.add(fo["id"])
     pairs.sort(key=lambda p: -p["in_flow"]["amount"])
     return {"count": len(pairs), "window_minutes": window_minutes, "tolerance": float(tolerance),
-            "min_amount": min_amount, "pairs": pairs[:max_pairs], "_untimed": untimed - timed}
+            "min_amount": min_amount, "pairs": pairs[:max_pairs], "_untimed": untimed - timed, "_date_only": dated - timed}
 
 
 # ================= 7. 交易行为画像与离群检测 =================

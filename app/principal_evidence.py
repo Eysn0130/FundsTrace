@@ -7,7 +7,7 @@ module performs no allocation policy selection and never writes source facts.
 from types import SimpleNamespace
 from datetime import datetime, timezone
 
-from . import db, event_resolution, principal_ledger, transaction_time
+from . import db, event_resolution, principal_ledger, scoped_flows, transaction_time
 
 
 def assess(case_id, rows, metadata=None):
@@ -95,8 +95,9 @@ def context_result(case_id, account, anchor, visible_rows, *, own_entry=...):
         return {"status": "unknown", "currency": currency, "targets": [], "condition_basis": "source_evidence",
             "assessment": [{"condition": "source", "status": "unknown", "kind": "missing_evidence", "source_ids": [],
                             "message": "当前锚点是出账；匹配评分不能指定其中某笔入账为已确认来源"}]}
-    # An opposite observation can identify the own entry only through a
-    # confirmed event. Similar amount/time or a copied balance is insufficient.
+    # Read here, an opposite observation identifies the own entry only through a
+    # confirmed event. A caller may pass the own record of a payment folded one
+    # to one; similar amount/time or a copied balance is insufficient.
     if own_entry is ...:
         from . import ledger_navigation
         own_entry = ledger_navigation.own_anchor(case_id, account, anchor)
@@ -109,7 +110,7 @@ def context_result(case_id, account, anchor, visible_rows, *, own_entry=...):
         return {"status": "limited", "currency": currency, "targets": [], "condition_basis": "source_evidence",
             "assessment": [{"condition": "target_limit", "status": "limited", "kind": "resource_limit", "source_ids": [],
                             "message": "当前明细超过一次份额计算的目标上限，未将截断结果作为完整结论"}]}
-    span = _span("select * from effective_flows where case_id=? and self_account=? and currency=?", [case_id, account, currency])
+    span = _span(f"select * from {scoped_flows.of(case_id, [account])} where self_account=? and currency=?", [account, currency])
     if span["lo"] is None or span["hi"] is None:
         return {"status": "unknown", "currency": currency, "targets": [], "condition_basis": "source_evidence",
             "assessment": [{"condition": "own_ledger", "status": "unknown", "kind": "missing_evidence", "source_ids": [],
@@ -145,7 +146,7 @@ def tracking_result(case_id, account, anchor, candidates, direction, *, own_entr
         return {**result, "reasons": ["no_proven_earlier_credit_candidates"]}
     if len(sources) > 20:
         return {**result, "status": "limited", "reasons": ["source_candidate_resource_limit"]}
-    span = _span("select * from effective_flows where case_id=? and self_account=? and currency=?", [case_id, account, currency])
+    span = _span(f"select * from {scoped_flows.of(case_id, [account])} where self_account=? and currency=?", [account, currency])
     if span["lo"] is None or span["hi"] is None:
         return {**result, "reasons": ["no_own_ledger_entries"]}
     request = SimpleNamespace(account=account, currency=currency, source_flow_id=next(iter(sources)),

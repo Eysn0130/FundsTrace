@@ -408,7 +408,8 @@ def test_a_pending_rows_stored_facts_are_the_same_in_both_passes(client, make_ca
 def test_a_reversal_without_a_flow_breaks_only_its_own_account(client, make_case):
     """SYN-OTHER's reversal (no balance written) sits between SYN-OWN's 100.00
     and 95.00: it breaks SYN-OTHER's stream only, so SYN-OWN's 5.00 is still
-    settled as out 5.00, with no break at analysis."""
+    settled as out 5.00, with no break at analysis. With no original to be found
+    the reversal itself is booked as written and marked."""
     from app import event_resolution
     from test_table_cancellations import source, transaction
     rows = [transaction(),
@@ -419,7 +420,8 @@ def test_a_reversal_without_a_flow_breaks_only_its_own_account(client, make_case
     cid = make_case("Synthetic reversal of another account")
     view, _ = imported(client, cid, source(rows)[0])
     found = records(client, cid, view)
-    assert found[3]["disposition"] == "unresolved" and found[4]["disposition"] == "imported"
+    assert found[3]["disposition"] == "imported" and found[4]["disposition"] == "imported"
+    assert found[3]["details"]["reversal_note"] == "冲正行，原交易未定" and "possible_reversal_pair" in found[3]["details"]
     flows = {row["trade_no"]: row for row in observations(client, cid)}
     assert flows["SYN-AFTER"]["amount"] == "5.00" and flows["SYN-AFTER"]["payer_account"] == "SYN-OWN"
     metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER"]["id"])])

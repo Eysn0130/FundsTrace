@@ -115,7 +115,7 @@ def account_count(case_id):
             select distinct account from (
                 select unnest([case when l.flow_id is not null then f.payer_account end,
                                case when l.flow_id is not null then f.payee_account end,
-                               case when l.flow_id is not null then f.self_account end,
+                               case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
                                f.source_counter_id]) account
                 from effective_visible_flows f left join source_ledger_index l
                   on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
@@ -229,19 +229,19 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2
         filters, bindings, zoned = _flow_filters(time_from, time_to, min_amount, max_amount, currency)
-        if zoned and not raw_query("select 1 from effective_visible_flows as flows where " + " and ".join(conditions)
-                                   + " and trade_time_utc is not null limit 1", params):
+        from app import funds_projection, source_ledger
+        if zoned and not source_ledger.any_zoned(cid, " and ".join(conditions), params):
             raise ServiceError(422, "time_basis_incomparable", "当前范围没有可与UTC窗口比较的显式时区记录")
         conditions += filters
         params += bindings
         where = " and ".join(conditions)
-        from app import funds_projection, source_ledger
         # effective_visible_flows preserves one row per case/id: its source is flows
         # with existence filters and endpoint/entity joins on unique keys.
+        chosen, chosen_params, financial = source_ledger.visible_selection(cid, where, params)
         listing = funds_projection.ledger_page(
-            source_ledger.visible_selection(where), params, page_size, (page - 1) * page_size,
+            chosen, chosen_params, page_size, (page - 1) * page_size,
             payload=("select * from visible_flow_rows(?,?::bigint[])", [cid]), observations=granularity == "observations", order=FLOW_ORDERS[sort],
-            financial=source_ledger.financial_selection(cid, where))
+            financial=financial)
         if sort.startswith("amount") and not currency and listing.currencies > 1:
             raise ServiceError(422, "currency_required", "所选范围有多个币种，按金额排序须指定币种")
         rows, funds, selected = listing.rows, listing.funds, listing.selected

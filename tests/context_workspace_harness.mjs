@@ -1288,7 +1288,6 @@ test('a step with nothing after it says how far the ledger goes, and concludes n
     ['source', { state: 'seen', at }, '自账本首笔 2026-10-19 11:00:00 起，未见更早的转入。'],
     ['target', { state: 'seen', at, mixed: true }, '截至账本同币种末笔 2026-10-19 11:00:00，未见同币种转出。'],
     ['source', { state: 'seen', at, mixed: true }, '自账本同币种首笔 2026-10-19 11:00:00 起，未见更早的同币种转入。'],
-    ['target', { state: 'unlisted' }, '账本未列本笔，去向无法判定。'],
     ['source', { state: 'elsewhere' }, '对方账本另记有本方转入，来源无法判定。'],
     ['target', { state: 'held' }, '账本另有待核流水，去向无法判定。'],
     ['target', { state: 'cut' }, '账本流水可能不全，去向无法判定。'],

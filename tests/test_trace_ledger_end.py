@@ -10,6 +10,7 @@ from test_automatic_table_import import preview
 from test_export_limits import _feedback
 from test_folder_evidence import complete
 from test_proven_destinations import A, B, C, D, E, HEADER, imported, mixed_statement, rows_by, statement, trace
+from test_trace_group_folds import _fold
 
 
 def _load(client, cid, content, name="a.csv"):
@@ -18,14 +19,20 @@ def _load(client, cid, content, name="a.csv"):
     return job["result"]
 
 
-def _end(client, cid, key, direction="target", account=A):
-    """What the review says of that record's step, traced on a case whose main account is ``account``."""
+def _step(client, cid, key, direction="target", account=A):
+    """That record's step as the review reads it, traced on a case whose main account is ``account``."""
     client.post("/api/main-accounts", json={"case_id": cid, "account": account})
     anchor = rows_by(client, cid)[key]
     trace(client, cid, anchor, direction)
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"})
     assert review.status_code == 200, review.text
     [step] = [step for step in review.json()["review"]["trace_steps"] if step["direction"] == direction]
+    return step
+
+
+def _end(client, cid, key, direction="target", account=A):
+    """What the review says of a step with nothing past its record."""
+    step = _step(client, cid, key, direction, account)
     assert (step["status"], step["basis"]) == ("none", "no_record_after" if direction == "target" else "no_record_before")
     return step["ledger_end"]
 
@@ -49,12 +56,29 @@ def test_the_last_record_of_the_ledger_is_named(client, make_case, rows, key, di
 @pytest.mark.parametrize("days", [("04-01",), ("07-01",), ("04-01", "07-01")])
 @pytest.mark.parametrize("direction", ["target", "source"])
 def test_a_ledger_that_does_not_list_the_anchor_covers_nothing(client, make_case, days, direction):
-    """The payment is of the other party's ledger alone; the account's own ends before it, begins after it, or skips it."""
+    """The payment is of the other party's ledger alone; the account's own ends before it, begins after it, or skips it.
+    Nobody knows its place in the account's ledger (trace-window-v22), so the step waits and no last record is named."""
     target = direction == "target"
     cid = make_case("SYN not listed")
     imported(client, cid, statement(A, *((f"2026-{day} 09:00:00", D, "进" if target else "出", "7.00") for day in days)), "a.csv")
     imported(client, cid, statement(B, ("2026-05-04 09:00:00", A, "出" if target else "进", "100.00")), "b.csv")
-    assert _end(client, cid, IN if target else OUT, direction) == {"state": "unlisted"}
+    step = _step(client, cid, IN if target else OUT, direction)
+    assert (step["status"], step["rule"]) == ("pending", "order_unknown") and not {"basis", "ledger_end"} & step.keys()
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+@pytest.mark.parametrize("at,state", [("09:58:05", "seen"), ("09:59:00", "elsewhere")])
+def test_the_end_is_told_from_the_accounts_own_record_whichever_the_canvas_keeps(client, make_case, first, at, state):
+    """A books the payment ten seconds after B does. A third ledger's clock may be 120 seconds off: its 09:58:05 comes
+    before A's 10:00:10, though perhaps not before B's 10:00:00."""
+    cid = make_case("SYN two clocks")
+    books = {"a": statement(A, ("2026-05-04 10:00:10", B, "进", "100.00")), "b": statement(B, ("2026-05-04 10:00:00", A, "出", "100.00"))}
+    for name in sorted(books, reverse=first == "b"):
+        imported(client, cid, books[name], f"{name}.csv")
+    imported(client, cid, statement(C, (f"2026-05-04 {at}", A, "进", "90.00")), "c.csv")
+    records = {row["self_account"]: row for row in db.q("select * from effective_flows where case_id=?", [cid])}
+    _fold(cid, [records[B]], [records[A]], "three_day")
+    assert _end(client, cid, IN)["state"] == state
 
 
 def test_both_ledgers_of_one_payment_list_it(client, make_case):

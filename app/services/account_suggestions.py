@@ -6,13 +6,14 @@ from app import analysis_snapshot, db, evidence_resolution
 from .cases import ServiceError, require_case
 
 
+# The case's records are projected once: each reading of them holds what a large case can afford once.
 _CANDIDATES = """
-with flow_names as (
-    select payer_account as account, coalesce(payer_name, '') as name
-    from effective_visible_flows where case_id=? and payer_account is not null and trim(payer_account)<>''
-    union all
-    select payee_account, coalesce(payee_name, '')
-    from effective_visible_flows where case_id=? and payee_account is not null and trim(payee_account)<>''
+with flow_names as materialized (
+    select party.account, party.name from (
+        select unnest([{{account: payer_account, name: coalesce(payer_name, '')}},
+                       {{account: payee_account, name: coalesce(payee_name, '')}}]) as party
+        from effective_visible_flows where case_id=?)
+    where trim(party.account)<>'' group by all
 ), flow_accounts as (
     select account, max(name) as name from flow_names group by account
 ), identity_accounts as (
@@ -20,10 +21,11 @@ with flow_names as (
     join account_ids i on i.case_id=s.case_id and i.account=s.raw_account
     where s.case_id=? and s.account is not null and trim(s.account)<>''
 ), source_cards as (
-    select c.account, c.own_card as card
-    from effective_visible_flows f
-    join flow_source_card_aliases c on c.case_id=f.case_id and c.flow_id=f.id
-    where f.case_id=?
+    -- effective_visible_flows leaves out no record of source_visible_flows, which names no account.
+    select distinct c.account, c.own_card as card
+    from flow_source_card_aliases c
+    semi join source_visible_flows f on f.case_id=c.case_id and f.id=c.flow_id
+    where c.case_id=?
 ), eligible_accounts as (
     {source_sql}
 ), metadata as (
@@ -90,7 +92,7 @@ def suggest_accounts(case_id, q="", source="flows", page_size=30, offset=0):
         }[source]
         keyword = query.lower()
         rows = db.q_raw(_CANDIDATES.format(source_sql=source_sql),
-                        [cid] * 9 + [keyword] * 3 + [page_size + 1, offset])
+                        [cid] * 8 + [keyword] * 3 + [page_size + 1, offset])
         evidence_resolution.decorate_accounts(cid, rows)
         result["items"] = rows[:page_size]
         result["has_more"] = len(rows) > page_size
