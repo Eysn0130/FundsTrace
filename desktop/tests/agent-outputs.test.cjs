@@ -101,5 +101,39 @@ test('白板: a new board is an empty JSON Canvas file; saves replace it whole a
   }
   assert.equal(await readCanvas(work, '../x.canvas'), null);
   assert.equal(await readCanvas(work, 'notes.md'), null);
+  // Saves from the same base at the same instant: exactly one writes, every other is a conflict (never a failure
+  // without a reason, never a second writer), and the file holds the winner's text whole.
+  for (let round = 0; round < 20; round++) {
+    const base = (await readCanvas(work, '白板.canvas')).hash;
+    const texts = [0, 1, 2].map(n => JSON.stringify({ nodes: [{ id: `r${round}-${n}`, type: 'text', x: 0, y: 0, width: 10, height: 10, text: 'x'.repeat(2000) }], edges: [] }));
+    const results = await Promise.all(texts.map(text => saveCanvas(work, '白板.canvas', text, base)));
+    assert.equal(results.filter(result => result.saved).length, 1, JSON.stringify(results));
+    assert.ok(results.filter(result => !result.saved).every(result => result.conflict === true), JSON.stringify(results));
+    assert.equal((await readCanvas(work, '白板.canvas')).text, texts[results.findIndex(result => result.saved)]);
+  }
   assert.deepEqual(fs.readdirSync(work).filter(name => name.endsWith('.tmp')), [], 'no temporary file is left');
+});
+
+test('a board named in full is found inside its case folder on either platform, and nothing outside it is', async () => {
+  const { caseRelative, below } = await load();
+  const win = path.win32, posix = path.posix;
+  // 工作区文件 names the file in full with forward slashes; the Windows working folder has backslashes.
+  assert.equal(caseRelative('D:\\a', 'D:/a/b.canvas', win), 'b.canvas');
+  assert.equal(caseRelative('D:\\数据\\案件 1\\workspace', 'D:/数据/案件 1/workspace/图/白板.canvas', win), '图/白板.canvas');
+  assert.equal(caseRelative('D:\\a', 'D:\\a\\b.canvas', win), 'b.canvas');
+  assert.equal(caseRelative('D:\\a', 'd:/A/b.canvas', win), 'b.canvas', 'drive letter and folder case do not matter on Windows');
+  assert.equal(caseRelative('D:\\a\\', 'D:/a/x/../b.canvas', win), 'b.canvas');
+  for (const outside of ['D:/b.canvas', 'D:/a/../b.canvas', 'D:/ab/b.canvas', 'D:/a', 'E:/a/b.canvas', '//server/share/a/b.canvas',
+    '\\\\server\\share\\b.canvas', '/a/b.canvas', 'D:/a/../../b.canvas']) assert.equal(caseRelative('D:\\a', outside, win), '', outside);
+  assert.equal(caseRelative('\\\\server\\share\\a', '//server/share/a/b.canvas', win), 'b.canvas');
+  for (const outside of ['\\\\?\\D:\\a\\b.canvas', '//?/D:/a/b.canvas', '\\\\.\\D:\\a\\b.canvas', 'D:/a/']) assert.equal(caseRelative('D:\\a', outside, win), '', outside);
+  assert.equal(caseRelative('D:\\a', 'D:/a/图/b.canvas/', win), '图/b.canvas');
+  // Drive-relative names are not absolute: they stay as written and resolveOutput refuses them.
+  for (const relative of ['D:', 'D:b.canvas']) assert.equal(caseRelative('D:\\a', relative, win), relative);
+  assert.equal(caseRelative('/work/a', '/work/a/图/b.canvas', posix), '图/b.canvas');
+  for (const outside of ['/work/b.canvas', '/work/a/../b.canvas', '/work/ab/b.canvas', '/work/a', '/work/A/b.canvas'])
+    assert.equal(caseRelative('/work/a', outside, posix), '', outside);
+  // A name relative to the folder is left for resolveOutput, which refuses traversal and backslashes itself.
+  for (const relative of ['b.canvas', '图/b.canvas', '../b.canvas']) assert.equal(caseRelative('D:\\a', relative, win), relative);
+  assert.equal(below('D:\\a', 'D:\\a\\..b', win), true); assert.equal(below('D:\\a', 'D:\\a', win), false);
 });

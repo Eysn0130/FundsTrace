@@ -95,12 +95,12 @@ export function createSessionHistory(host,root){
     }
     const caseRoot=path.join(root,'fundstrace-workspaces');
     function directoryOwner(cwd){
-      if(!cwd||path.dirname(cwd)!==caseRoot)return undefined;
+      if(!cwd||path.relative(caseRoot,path.dirname(cwd)))return undefined;
       const name=path.basename(cwd);
       return /^[a-f0-9]{64}$/.test(name)?name:undefined;
     }
     const workspaces=await Promise.all(registry.list().map(async w=>{
-      const native=w.path===caseRoot||w.path.startsWith(caseRoot+path.sep);
+      const inside=path.relative(caseRoot,w.path),native=!inside||inside!=='..'&&!inside.startsWith('..'+path.sep)&&!path.isAbsolute(inside);
       return {w,native,key:native?directoryOwner(w.path):await readLink(w.id)};
     }));
     if(action.op==='workspaces'||action.op==='link'||action.op==='unlink'){
