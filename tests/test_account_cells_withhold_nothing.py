@@ -12,7 +12,8 @@ from zipfile import ZipFile
 
 import pytest
 
-from app import table_amount_sign, table_import, table_structure_reading
+from app import table_import
+from earlier_program import earlier_program
 from test_signed_amount_direction import (NATIVE31, UNIFORM37_CSV, _bank39, _csv, _dispositions, _import, _money_flows,
                                           _named, _native, _records, _uniform, _xlsx)
 
@@ -111,14 +112,12 @@ def test_a_row_that_names_no_own_account_or_card_and_shows_no_balance_still_wait
 
 
 def test_a_workbook_an_earlier_program_registered_by_its_summaries_keeps_its_reading(client, database, make_case, monkeypatch):
-    """Its source stays v181 through a cold reopening; the same original previewed anew counts every row."""
+    """Its source stays v181 through a cold reopening."""
     own, header, rows = statement("bank39")
     name, blob = carried("xlsx", header, rows, "")
     case_id = make_case()
     with monkeypatch.context() as former:
-        former.setattr(table_structure_reading, "fixed_headings", lambda: False)
-        former.setattr(table_amount_sign, "VERSION", 7)
-        former.setattr(table_amount_sign, "READING", "amount-sign-reading-v7")
+        earlier_program(former)
         view, job = _import(client, case_id, name, blob)
     assert view["table_summary"]["profile"] == table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE
     counted = job["result"]["ok"]
@@ -130,6 +129,6 @@ def test_a_workbook_an_earlier_program_registered_by_its_summaries_keeps_its_rea
     [source] = database.q_raw("select parser_version, readings_json from import_sources where case_id=?", [case_id])
     assert source["parser_version"] == table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE and "amount-sign-reading-v7" in source["readings_json"]
 
-    fresh = make_case("Synthetic case previewed anew")
-    again, job = _import(client, fresh, name, blob)
-    assert job["result"]["ok"] == len(rows) and booked(client, fresh) == expected(own)
+    # Uploaded again, each posting it had missed is added and none it had counted is counted twice.
+    _, job = _import(client, case_id, name, blob)
+    assert job["result"]["ok"] == len(rows) - counted and booked(client, case_id) == expected(own)

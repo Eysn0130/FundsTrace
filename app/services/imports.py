@@ -3576,7 +3576,8 @@ def _parse_committed(session, request):
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY
-                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
+                                 or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES,
+                                                *table_import.REPORTED_ENDPOINT_PROFILES))]
                     if not concerned:
                         raise
                     _close_staging(former(**_readings_off(concerned, request)))

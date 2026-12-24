@@ -243,7 +243,14 @@ def test_repeated_header_rebinds_amount_before_sampling_any_ledger_values(client
     ("本人账号", ROW[1], "000123456790"), ("对方帐户", ROW[2], "009123450087"),
     ("本人户名", ROW[5], "合成丙"), ("对手名", ROW[6], "合成丁"),
 ])
-def test_a_new_header_cannot_hide_a_conflicting_value_in_an_already_named_role(client, make_case, extra, agree, disagree):
+def test_a_second_heading_of_one_role_withholds_only_a_direction(client, make_case, extra, agree, disagree):
+    """Two directions that disagree leave the row without one, so it waits.
+
+    An account or a name written differently in a second column of the same
+    role changes no amount and no direction: the row counts by the first
+    heading (user ruling of 2026-12-24) and names both cells.
+    """
+    direction = extra in ("进出标识", "交易方向(D:借|C:贷)")
     cid = make_case("SYN conflicting " + extra)
     header = HEAD.copy()
     if extra == "本人账号":
@@ -257,9 +264,11 @@ def test_a_new_header_cannot_hide_a_conflicting_value_in_an_already_named_role(c
     base = f"/api/v1/cases/{cid}"
     records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
     assert [row["reason_code"] for row in records] == [
-        "transaction_valid", "conflicting_direction" if extra in ("进出标识", "交易方向(D:借|C:贷)") else "conflicting_field"]
-    [flow] = client.get(base + "/flows").json()["items"]
-    assert (flow["payer_account"], flow["payee_account"], flow["amount"]) == (ROW[1], ROW[2], "10.01")
+        "transaction_valid", "conflicting_direction" if direction else "transaction_valid"]
+    flows = client.get(base + "/flows").json()["items"]
+    assert sorted((flow["payer_account"], flow["payee_account"], flow["payer_name"], flow["payee_name"], flow["amount"])
+                  for flow in flows) == [(ROW[1], ROW[2], ROW[5], ROW[6], amount)
+                                         for amount in ("10.01", "14.50")[:1 if direction else 2]]
 
 
 def test_changed_amount_column_and_competing_direction_in_each_carrier(client, make_case):
@@ -281,7 +290,8 @@ def test_previous_structure_roles_and_an_explicit_name_remap_do_not_inherit_comp
     assert older["rows"][0]["payee_name"] == ROW[6]
     cid = make_case("SYN choose a name")
     view = preview(client, cid, raw)
-    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1}
+    # Two names that differ withhold nothing; the first heading is kept.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     changed = client.post(path + "/preview", json={"mode": view["mode"], "mapping": {
         **view["mapping"], "counter_name": "对手名"}}).raise_for_status().json()
@@ -296,10 +306,11 @@ def test_same_class_card_claims_do_not_compete_with_the_account(client, make_cas
     first = [*ROW, "0001077123", "0001077123"]
     second = ["2041-01-01 10:02:30", *ROW[1:], "0001077123", "0001077999"]
     view = preview(client, cid, lines(header, first, second))
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 1}
-    assert _commit(client, cid, view)["result"]["ok"] == 1
-    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert flow["payer_account"] == ROW[1]
+    # Neither do two card columns that differ: the account names the own side.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    assert _commit(client, cid, view)["result"]["ok"] == 2
+    flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert {flow["payer_account"] for flow in flows} == {ROW[1]}
 
 
 def test_one_competing_direction_cannot_be_outvoted_by_the_first_column(client, make_case):
