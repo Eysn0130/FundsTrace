@@ -23,6 +23,7 @@ from test_canvas_investigation import seed as insert
 from test_cross_source_support import register, withdraw
 from test_graph_view_export import export_data
 from test_mirror_pending_groups import name_pairs
+from test_same_pair_reversal_marks import _whole_books
 from test_same_side_split_edges import KEPT, _build, _judge
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -431,6 +432,37 @@ def test_every_surface_of_a_mixed_canvas_equals_the_sum_of_its_rows(client, data
     assert_relation_totals(case_id, chosen, flow_ids=[row["id"] for row in chosen])
     for currency in want["total"][1]:
         assert_relation_totals(case_id, [row for row in rows if row["currency"] == currency], canvas_id=0, currency=currency)
+
+
+@pytest.mark.parametrize("serial,counted,waiting", [("SYN-PA1", (5, "48.00"), 0), ("SYN-RB1", (6, "68.00"), 1)])
+def test_a_payment_marked_as_a_doubtful_reversal_counts_as_its_two_books_prove(
+        client, database, make_case, serial, counted, waiting):
+    """A pays B 20.00 and B's book words the receipt 转账冲正, reversing nothing it holds. A number both books write
+    makes it that payment, once on every surface; without one it stays booked twice and waits. 28.00 lies around it."""
+    books = _whole_books([("08:00:00", "SYN-PA1", "转账", "")], [("08:00:06", serial, "转账冲正", "")])
+    case_id = make_case(f"SYN doubtful {serial}")
+    first, _ = [register(client, case_id, book) for book in books]
+    track(database, case_id, effective(database, case_id))
+    rows = reference.rows(database, case_id)
+    graph = client.get("/api/graph", params={"case_id": case_id}).json()
+    assert reference.differences(reference.expected(rows), reference.drawn(graph)) == []
+    stats = client.get("/api/stats", params={"case_id": case_id}).json()
+    assert (stats["flows"], stats["amount_totals"][0]["amount"], len(graph["mirror_pending"])) == (*counted, waiting)
+    assert graph["transaction_count"] == counted[0]
+    ends = reference.names(graph)
+    relations = {(row["payer_end"], row["payee_end"]) for row in rows if row["cents"] == 2000}
+    # Each book names the other without its bank, so the two ends are drawn apart: the money stands on one line only.
+    lines = [edge for edge in graph["edges"] if (ends[edge["source"]], ends[edge["target"]]) in relations]
+    assert sorted((edge["cnt"], edge["total"]) for edge in lines) == [(waiting, f"{20 * waiting}.00"), (1, "20.00")]
+    frame = assert_windows(client, case_id, rows)
+    assert_windows(client, case_id, rows, start="2041-03-02 07:00:00", end="2041-03-02 09:00:00")
+    assert_windows(client, case_id, rows, until=frame["timeline"][-1]["time"], include_undated=False)
+    assert_reviews(client, case_id, graph, lines, rows)
+    assert_workbook(client, case_id, rows)
+    # Without A's book the receipt still states the payment, once.
+    assert withdraw(client, case_id, first) == 200
+    stats = client.get("/api/stats", params={"case_id": case_id}).json()
+    assert (stats["flows"], stats["amount_totals"][0]["amount"]) == (3, "34.00")
 
 
 def ledger(name, account, lines, amount="交易金额"):
