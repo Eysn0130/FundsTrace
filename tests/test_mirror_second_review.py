@@ -10,7 +10,7 @@ import pytest
 
 from test_cross_source_support import register
 from test_folder_evidence import accepted
-from test_same_side_split_edges import _judge_rows
+from test_same_side_split_edges import _judge_rows, short
 
 HEAD = "交易时间 本方账号 本方户名 对方账号 对方户名 借贷标志 交易金额 余额 币种 交易流水号 交易类型 摘要".split()
 A, B, Z = "SYN-A-0001", "SYN-B-0002", "SYN-Z-0009"
@@ -239,24 +239,26 @@ def joint_case(client, make_case, name, books):
     return cid
 
 
+@pytest.mark.parametrize("numbers,dots", [(short, 2), (tuple, 1)], ids=["short", "full"])
 @pytest.mark.parametrize("payee_clock", [DAY, "10:00:25"])
-def test_a_judged_payment_across_two_relations_pairs_each_order_once(client, make_case, payee_clock):
+def test_a_judged_payment_across_two_relations_pairs_each_order_once(client, make_case, payee_clock, numbers, dots):
     """Item 6: three orders, each with one counterpart, on two relations linked by the judged payment (with
     a date-only row on one relation only, or on both). Since v20 a window holding a payment judged one
     across relations waits whole (no rule folds a joint component): 15 rows less the judged copy, nothing
-    folded: 14 transfers, 140.00, a dot on each relation."""
-    cid = joint_case(client, make_case, f"SYN joint {payee_clock}", joint_books(payee_clock=payee_clock))
-    assert state(client, cid) == (14, "140.00", 2)
+    folded: 14 transfers, 140.00, a dot on each relation. Full numbers are one account in every file:
+    one relation, one dot, the same 14 (an order number in a summary folds nothing without a balance)."""
+    books = [numbers(item) for item in joint_books(payee_clock=payee_clock)]
+    cid = joint_case(client, make_case, f"SYN joint {payee_clock} {dots}", books)
+    assert state(client, cid) == (14, "140.00", dots)
 
 
 def test_a_judged_payment_across_two_relations_does_not_bypass_the_day_limit(client, make_case):
     """Item 2: 31 more transfers on payer.csv and payee.csv make 66 rows of one relation's day, left to the
     same-day rule with the joint window: the whole day waits. The first new pair's orders differ past the
     slash (PAY-8000/01, PAY-8000/02), so the two never fold as one. 77 rows less the judged copy, nothing
-    folded: 76 records, 20 x 68 + 20.00 bookends = 1,380.00, with dots."""
-    cid = joint_case(client, make_case, "SYN joint dense", joint_books(dense=31, split=True))
-    count, total, dots = state(client, cid)
-    assert (count, total) == (76, "1380.00") and dots >= 1
+    folded: 76 records, 20 x 68 + 20.00 bookends = 1,380.00, with a dot on each relation."""
+    cid = joint_case(client, make_case, "SYN joint dense", [short(item) for item in joint_books(dense=31, split=True)])
+    assert state(client, cid) == (76, "1380.00", 2)
     found = peers(client, cid)
     assert found["SYN-H-P8000"] is None
 
