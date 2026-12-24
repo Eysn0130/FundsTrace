@@ -489,6 +489,8 @@ def test_a_remark_alone_is_no_ground_for_leaving_two_rows_out():
     for head in ("交易描述", "商品名称", "交易备注类型"):
         assert found(head, paid, back) == {"pair_by_remark_only"}
     assert found("冲正状态说明", paid, back) == set()
+    for head in ("交易结果", "处理结果"):
+        assert found(head, paid, back.replace("冲正", "已冲正")) == set()
     assert (found("摘要", paid, back, "12345678"), found("摘要", paid, back, "123456789")) == ({"pair_by_remark_only"}, set())
 
 
@@ -508,6 +510,13 @@ def test_remarks_do_not_vouch_for_groups_days_or_other_orders():
     assert found(back) == {"pair_by_remark_only": 1}
     assert found(paid, back, *again, head="交易类型") == {}
     assert found(("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("02 09:00", "SYN-B1", "进", "100.00", "冲正", 2), *again) == {"pair_by_remark_only": 1}
+    flags = [(*row[:4], f"{flag},{row[4]}", row[5]) for flag, row in zip("是是否否", (paid, (*back[:4], "转账", 2), *again))]
+    assert found(*flags, head="冲正标志,摘要") == {"pair_by_remark_only": 1}       # 写明的一对不替别的行作保
+    assert found(*flags[:2], flags[3], head="冲正标志,摘要") == {"pair_by_remark_only": 1}
+    early = ("02 07:00", "SYN-B1", "进", "100.00", "冲正", 9)
+    assert found(early, ("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("02 09:00", "SYN-B1", "进", "100.00", "冲正", 2)) == {"pair_by_remark_only": 1}
+    long = [("02 08:00", "SYN-B1", "出", "", "转账", 123456789), ("02 09:00", "SYN-Z9", "进", "", "冲正", 123456789)]
+    assert found(*long) == {"pair_by_remark_only": 1}
     income = ("02 08:00", "SYN-B1", "进", "100.00", "转账", 1), ("02 08:05", "SYN-B1", "出", "90.00", "冲正", 2)
     assert found(*income) == {"pair_income_then_payment": 1}
     assert found(("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("20 08:00", "SYN-Z9", "进", "100.00", "冲正", 2)) == {"pair_by_remark_only": 1}

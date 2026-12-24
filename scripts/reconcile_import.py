@@ -700,7 +700,7 @@ class Region:
         row = self.table.rows[number]
         for index, name in enumerate(map(_folded, self.names)):
             text = _folded(row[index].text) if index < len(row) else ""
-            if not remarks and (not re.search(r"状态|类型|种类|标[志记识]|冲正|冲销|冲账|撤销|抹账|退汇|^交易名称$", name)
+            if not remarks and self.heads[index].role != "status" and (not re.search(r"状态|类型|种类|标[志记识]|冲正|冲销|冲账|撤销|抹账|退汇|^交易名称$", name)
                                 or re.search(r"摘要|备注|附言|附注|用途", name)):
                 continue
             named = re.search(r"冲正|冲销|冲账|撤销|抹账|退汇", name)
@@ -1920,16 +1920,30 @@ def _same_party(one, two):
 
 def _by_remarks(report, member, rows, marked):
     """有几行的冲正字样只写在摘要、备注里：两行另有余额或长流水号佐证的成对取出，其余的不够依据。"""
-    rest = [row for row in rows if row not in marked]
-    for one in rest[:]:
-        for two in rest:
-            if one is two or one not in rest or not (one[1] or two[1]):
-                continue
-            known = len(one[2]) > 8 and one[2] == two[2] or _paid_and_returned(one, two, serial=False)
-            first = known is False and _balance_back(one[3], two[3]) and _same_party((one[0], one[4]), (two[0], two[4])) is not False
-            if known is not False or first:
-                if known is not True:   # 先收后付又写了冲正的，是到账后转出还是收入被冲掉，字样定不了
-                    report.add("review", "pair_income_then_payment" if first else "pair_order_unclear", member, one[0])
+    rest, marked = [row for row in rows if not any(row is one for one in marked)], list(marked)
+    for one in marked[:]:       # 两侧都写明了的自成一对，不替别的行作保
+        ends = [two for two in marked if {_side(one[3]), _side(two[3])} == {"in", "out"}] if any(one is row for row in marked) else []
+        if ends:
+            other = next((two for two in ends if one[2] and one[2] == two[2]), ends[0])
+            marked = [row for row in marked if row is not one and row is not other]
+
+    def proof(one, two):
+        """佐证：真、假，或只能待看的理由。"""
+        if not (one[1] or two[1]) or {_side(one[3]), _side(two[3])} != {"in", "out"} or _same_party((one[0], one[4]), (two[0], two[4])) is False:
+            return False
+        known = len(one[2]) > 8 and one[2] == two[2] or _paid_and_returned(one, two, serial=False)
+        if known is None:
+            return "pair_order_unclear"
+        # 先收后付又写了冲正的，是到账后转出还是收入被冲掉，字样定不了
+        return known or _balance_back(one[3], two[3]) and "pair_income_then_payment"
+
+    for sure in (True, False):      # 先配证据足的，再配只能待看的
+        for one in rest[:]:
+            for two in rest[:]:
+                if one is two or not any(one is row for row in rest) or not (why := proof(one, two)) or sure and why is not True:
+                    continue
+                if why is not True:
+                    report.add("review", why, member, one[0])
                 rest = [row for row in rest if row is not one and row is not two]
                 break
     worded, plain = ([row[0] for row in rest if bool(row[1]) is wanted] for wanted in (True, False))
