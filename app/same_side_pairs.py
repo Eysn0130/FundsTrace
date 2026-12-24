@@ -640,6 +640,12 @@ def _two_ended(case_id):
                             and vector_relation(left["issued"], right["issued"]) == "distinct"
                             for left in rows[one["id"]] for right in rows[other["id"]]))
 
+    def proved(one, other):
+        """Whether no number both write is one that may be read as either (``possible``): that is the user's to say."""
+        return not any(vector_relation({name: left["issued"][name] for name in left["issued"].keys() & right["issued"].keys()},
+                                       {name: right["issued"][name] for name in left["issued"].keys() & right["issued"].keys()}) != "same"
+                       for left in rows[one["id"]] for right in rows[other["id"]] if None not in (left["issued"], right["issued"]))
+
     def stated(row):
         # The rows that write a number or a balance are placed first, in an order no import decides.
         return not row["number"], row["balance"] is None, _stable(rows[row["id"]]), row["id"]
@@ -652,10 +658,10 @@ def _two_ended(case_id):
     # Each class is one payment: never two rows of one file, nor what any two of them write otherwise.
     joined, booked_in = _Classes(), set()
 
-    def one(row, other):
+    def one(row, other, test=proved):
         left, right = (joined.members(flow["id"]) for flow in (row, other))
         return left is not right and _files(rows, left).isdisjoint(_files(rows, right)) and all(
-            agrees(facts[first], facts[second]) for first in left for second in right)
+            agrees(facts[first], facts[second]) and test(facts[first], facts[second]) for first in left for second in right)
 
     def bind(row, other):
         for flow in (row, other):
@@ -707,7 +713,7 @@ def _two_ended(case_id):
                         or said(row) <= said(other) or said(other) <= said(row)) and one(row, other):
                     bind(row, other)
     partial = {pair(row, other) for row, _, near in met if row["id"] in usable for other in near
-               if other["id"] in usable and not stands(row) and (other["own"] or not stands(other)) and one(row, other)}
+               if other["id"] in usable and not stands(row) and (other["own"] or not stands(other)) and one(row, other, lambda *_: True)}
     full = {pair(facts[members[0]], facts[flow_id]) for members in joined.sets.values() for flow_id in members[1:]}
     return full, partial, rows, {row["id"] for row, _, _ in met}
 

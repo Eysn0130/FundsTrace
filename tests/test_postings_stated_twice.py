@@ -84,7 +84,7 @@ def test_a_file_with_balances_and_one_with_numbers_alone_count_and_are_asked(cli
 @pytest.mark.parametrize("memo", ["货款", "往来"])
 @pytest.mark.parametrize("blank,count,expected", [
     ((), 3, (3, 0)), (("交易流水号",), 3, (3, 0)), (("交易后余额",), 3, (3, 0)),
-    # Neither a number nor a balance: a few rows count and are asked, a whole sheet listed again is one.
+    # Neither a number nor a balance: a few rows that differ in text count and are asked, many are one.
     (("交易流水号", "交易后余额"), 3, (6, 3)), (("交易流水号", "交易后余额"), 25, (25, 0))])
 def test_a_workbook_that_lists_its_rows_on_two_sheets_counts_them_once(client, make_case, packed, memo, blank, count, expected):
     case = make_case()
@@ -96,6 +96,9 @@ def test_a_workbook_that_lists_its_rows_on_two_sheets_counts_them_once(client, m
             archive.writestr(name, data)
         name, data = "w.zip", stream.getvalue()
     load(client, case, (name, data))
+    if first == second:
+        # The same sheet in every cell is one sheet, however little it shows (ruling of 2026-12-24, 14:17).
+        expected = count, 0
     assert (counted(client, case)[0], asked(client, case)) == expected
 
 

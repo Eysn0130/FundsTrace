@@ -56,7 +56,7 @@ def test_five_pairs_of_the_same_table_state_what_one_of_each_does(client, make_c
             single(client, case, name, body)
         results.append((counted(client, case), asked(client, case)))
     assert results[1:] == results[:1] * 2
-    if "交易后余额" not in blank:
+    if writes in ("all", "no number", "days"):
         assert results[0] == ((30, [("CNY", "375.00")]), 0)
 
 
@@ -67,7 +67,8 @@ def test_the_pairs_and_one_of_each_in_two_files_state_the_same(client, make_case
     case = make_case("SYN pairs and one")
     for name, body in files[::-1] if turned else files:
         single(client, case, name, body)
-    assert counted(client, case) == (30, [("CNY", "375.00")])
+    # Two rows of a day under two cards show too little to be one: both count, and are asked about once.
+    assert (counted(client, case), asked(client, case)) == ((40, [("CNY", "490.00")]), 10)
 
 
 def test_a_sheet_adds_what_the_same_sheet_beside_it_lacks(client, make_case):
