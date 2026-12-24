@@ -78,7 +78,8 @@ def _oracle(layout, combo):
         # negative is that column's reversal, and its balances come first.
         written = "in" if first == "income" else "out"
         if sign == "+":
-            return written, "column"
+            # A reversal without its original moves as its balance says, as beside a flag below.
+            return (chain, "chain") if chain and wording == "reversal" else (written, "column")
         return (chain, "chain") if chain else ("out" if written == "in" else "in", "column")
     flag = None if first == "none" else first
     # Card action words (利息, 消费) never make a debit ledger a card ledger
@@ -94,7 +95,7 @@ def _oracle(layout, combo):
     if sign == "-" and not held and flag is None:
         # The balances of this table deny as many signs as they bear out, so
         # none is notation: a row's own balance against it comes first (2026-12-24).
-        return ("in", "chain") if chain == "in" else ("out", "sign")
+        return ("in", "denied") if chain == "in" else ("out", "sign")
     if sign == "-" and not held and flag == "in" and chain == "in":
         return "question", None  # 进 with a minus that adds money: nothing but one balance says so.
     if sign == "-" and not held and flag == "out":
@@ -120,7 +121,7 @@ def _outcomes(client, case_id, view, rows):
             flow = flows[record["flow_id"]]
             payer = flow.get("raw_payer_account") or flow["payer_account"]
             outcome = ("out" if payer == own else "in", flow["amount"],
-                       record["details"].get("direction_basis"))
+                       record["details"].get("direction_basis"), "amount_sign_question" in record["details"])
         elif record["disposition"] == "unresolved":
             question = json.loads(record["details"]["amount_sign_question"])
             outcome = ("question", sorted(question["candidates"]), record["reason_code"])
@@ -160,6 +161,8 @@ def test_every_combination_has_one_outcome_by_the_d4_order_in_any_order_and_carr
                 assert result[2] in table_contracts.DIRECTION_BASES - {"undetermined"}, (combo, result)
                 if rule == "chain":
                     assert result[2] in {"same_entry_book_balances", "source_running_balance"}, (combo, result)
+                if rule == "denied":
+                    assert result[2:] in {("same_entry_book_balances", True), ("source_running_balance", True)}, (combo, result)
         seen.append({own: sorted(map(str, items)) for own, items in outcomes.items()})
     assert all(item == seen[0] for item in seen)
 

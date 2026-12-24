@@ -5544,13 +5544,18 @@ def _descriptive(name):
     return (name in _DESCRIPTIVE_FIELDS or name in ACCOUNT_CARD_FIELDS) and table_structure_reading.fixed_headings()
 
 
+def _writes_number(text):
+    """Whether a cell writes an account rather than its holder's name: a digit, or the @ of an address."""
+    return bool(re.search(r"[\d@]", text))
+
+
 def _closest_value(name, values):
     """The first value written under the closest heading; of numbers, one written out in full before a masked one."""
     if name in ACCOUNT_CARD_FIELDS:
         stated = [value for value in values if not _identity_placeholder(value)]
         full = [value for value in stated if _literal_identity(value)]
         # A name written under a number's heading is none, where another column writes one.
-        values = [value for value in full if re.search(r"\d", value)] or full or stated or values
+        values = [value for value in full if _writes_number(value)] or full or stated or values
     return next((value for value in values if not _no_entry(value)), values[0] if values else "")
 
 
@@ -5741,7 +5746,7 @@ def _rival_marks(row, candidates, taken):
             for item in items if value and len(items) > 1 else ():
                 text = _field(row, {field: [item]}, field, [])
                 if (text and not _identity_placeholder(text) and _literal_identity(text) and not _same_identity(value, text)
-                        and (re.search(r"\d", text) or not re.search(r"\d", value))):
+                        and (_writes_number(text) or not _writes_number(value))):
                     marks.append(_identity_cite(item, kind="differs"))
     return marks
 
