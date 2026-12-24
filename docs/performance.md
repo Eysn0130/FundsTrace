@@ -577,7 +577,7 @@ npm --prefix desktop test
 
 另按每案记下程序版本、输入行和结果的摘要，都没变就不重算；导入、撤回、改映射、改资料表和恢复案件包之后当场重算并更新摘要。
 
-合成案件，160 万笔、300 个账号、账户认定 214 万条、本人划转 1.25 万笔，云端 4 核 Linux，不写临时文件。占用为该步引擎内存，不含可随时让出的库页面：
+合成案件，160 万笔、300 个账号、账户认定 203 万条、本人划转 1.25 万笔，云端 4 核 Linux，不写临时文件。占用为该步引擎内存，不含可随时让出的库页面：
 
 | 项目 | 修改前 | 修改后 |
 | --- | ---: | ---: |
@@ -586,7 +586,7 @@ npm --prefix desktop test
 | 整案认定一次 | — | 约 5 秒 |
 | 数据没变时每次开库 | 整案认定一次 | 约 1 秒 |
 
-本人划转达 20 万笔时，最高占用 1.3 GB，1.4 GiB 预算可算完。一张表 160 万行全属一个账号时仍要整张读，1.2 GiB 不够，2 GiB 够。未在 Windows 实机上量。复核用 `.venv/bin/python scripts/test.py tests/test_own_account_transfers.py -k "small_budget or finding_reads or every_change or opening_finds"`。
+本人划转达 20 万笔时，最高占用 1.3 GB，1.4 GiB 预算可算完。一张表 160 万行全属一个账号时仍要整张读，1.2 GiB 不够，2 GiB 够。未在 Windows 实机上量。复核用 `.venv/bin/python scripts/test.py tests/test_own_account_transfers.py -k "small_budget or accounts_of_the_case_twice or finding_reads or every_change or opening_finds"`。
 
 ## 案件主库的内存与临时文件
 
