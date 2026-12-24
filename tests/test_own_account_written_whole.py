@@ -198,6 +198,42 @@ def test_a_book_under_a_grouped_number_is_one_book_to_its_balances(client, make_
             if record["disposition"] == "imported"} == {"source_flag_reversed_by_balances"}
 
 
+DASHED = "6222-0000-0000-0018"
+
+
+@pytest.mark.parametrize("cut", [3, 7, 8])
+@pytest.mark.parametrize("first,later", [(SPACED, DASHED), (DASHED, CARD), (SPACED + "/CNY", SPACED), (CARD, DASHED + "（人民币）"),
+                                         (CARD + "-RMB", SPACED)])
+def test_a_page_that_writes_the_number_otherwise_stays_in_the_book(client, make_case, first, later, cut):
+    """A short last page alone cannot show its flags are wrong; the whole book does."""
+    from test_flags_against_balances import HEADERS, SAVINGS, _book, _flows, _read
+    from test_signed_amount_direction import _money_flows
+
+    own = HEADERS.index("本方账号")
+    drop = lambda row: [cell for index, cell in enumerate(row) if index != own]
+    rows = [drop(row) for row in _book(CARD, SAVINGS, wrong=True)]
+    head = ",".join(drop(HEADERS)) + "\n"
+    pages = "".join(f"账号：{written}\n{head}" + "".join(",".join(row) + "\n" for row in page)
+                    for written, page in ((first, rows[:cut]), (later, rows[cut:])))
+    case, _ = _read(client, make_case, None, body=pages.encode())
+    [own_number] = own_accounts(client.get(f"/api/v1/cases/{case}/flows?page_size=100").json()["items"])
+    assert re.sub("[ -]", "", own_number) == CARD
+    assert _money_flows(client, case) == _flows(own_number, SAVINGS)
+
+
+def test_titles_join_one_number_and_no_two():
+    from app.table_amount_sign import titles
+
+    def one(*texts):
+        return len(titles(["账号：" + text for text in texts], whole=True)) == 1
+    assert one(SPACED, DASHED, CARD, CARD + "/CNY", SPACED + " RMB", DASHED + "(人民币)")
+    for other in (OTHER, CARD + "/USD", CARD + "（美元）", CARD + "人民币定期", CARD + " 张三", CARD + "1"):
+        assert not one(CARD, other), other
+    # Dates still go before the dashes do, and earlier readings compare titles as written.
+    assert len(titles([f"账号：{CARD} 2024-01-01-2024-01-31", f"账号：{DASHED} 2024-02-01-2024-02-29"], whole=True)) == 1
+    assert len(titles(["账号：" + SPACED, "账号：" + DASHED])) == 2
+
+
 def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):
     at = OWN_HEAD.index("币种")
     head, *rows = [[cell for index, cell in enumerate(row) if index != at] for row in (OWN_HEAD, *OWN_ROWS)]

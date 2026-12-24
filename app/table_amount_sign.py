@@ -392,10 +392,21 @@ _PAID_BY = re.compile("(?:扣款|还款|付款|划款|代扣|转出|转入|约�
 _PAID_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?=扣款|还款|付款|划款|代扣)")
 
 
-def titles(cells):
-    """The cells that name a table or its account, as a title above a header does."""
-    return {_PAGE.sub("", text) for text in cells
-            if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())}
+# One account number, however a page groups it and whether it writes the yuan beside it.
+_GROUPING = re.compile("(?<=[0-9*])[-－](?=[0-9*])")
+_YUAN_BESIDE = re.compile(r"(?<=[0-9*])[-－/(（\[,，、;；:：#]*(?:CNY|RMB|人民币)[)）\]]?(?![A-Za-z\u4e00-\u9fff])", re.IGNORECASE)
+
+
+def titles(cells, *, whole=False):
+    """The cells that name a table or its account, as a title above a header does.
+
+    whole: an own number is read whole (table-structure-reading-v9), and one
+    written otherwise on a later page names the same table; a foreign currency
+    beside it still names another.
+    """
+    named = {_PAGE.sub("", text) for text in cells
+             if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())}
+    return {_YUAN_BESIDE.sub("", _GROUPING.sub("", text)) for text in named} if whole else named
 
 
 _FLAG_NOTE = re.compile(r"^(?P<main>[^()（）]+)[(（](?P<note>[^()（）]+)[)）]$")
