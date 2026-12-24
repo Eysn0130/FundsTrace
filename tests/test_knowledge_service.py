@@ -125,6 +125,93 @@ def test_window_token_is_required_and_a_new_page_takes_over_only_by_binding(kb):
     assert kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 409
 
 
+def test_a_page_that_left_gives_the_library_to_the_next_background_bind(kb):
+    background = lambda window, case, request: kb.post(P + "/bind", json={
+        "window": window, "generation": 0, "request": request, "case": case, "scope": "case", "background": True}).json()
+    first, second, third = open_page(kb), open_page(kb), open_page(kb)
+    held = background(first, "7", 1)
+    assert held["allowed"] and background(second, "8", 1) == {"allowed": False, "busy": True}
+    # Only the page that holds the library can give it back.
+    kb.post(P + "/leave", json={"window": second}).raise_for_status()
+    assert background(second, "8", 2) == {"allowed": False, "busy": True}
+    # A reload of the same case carries the binding on; another case gets its own.
+    kb.post(P + "/leave", json={"window": first}).raise_for_status()
+    assert background(second, "7", 3) == held
+    assert background(third, "8", 1) == {"allowed": False, "busy": True}
+    kb.post(P + "/leave", json={"window": second}).raise_for_status()
+    taken = background(third, "8", 2)
+    assert taken["allowed"] and taken["page_binding"] != held["page_binding"]
+
+
+def test_a_question_connects_its_own_case_and_leaves_the_other_windows_page_alone(kb, monkeypatch):
+    from knowledge_fixtures import document
+
+    def stock(case, said):
+        root, head = paths.case_root(case), "edition-000000000001"
+        folder = root / head
+        folder.mkdir()
+        doc = document(folder, 1, "SYN.txt", f"合成说明\n{said}".encode())
+        engine.write(folder / "view.json", {"documents": [doc], "pages": []})
+        engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+        engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
+
+    headers = {"x-ftkb-owner": "desktop-main"}
+    said = "合同 QH-SY-01 价款为人民币 500.00 元。"
+    panel_worker(kb, monkeypatch, f"answer:{said}")
+    service = kb.service
+    # No page has bound anything: the first question opens the case's library itself.
+    home_ticket(kb, "1" * 36, case="8")
+    stock("8", said)
+    window, page = opened(kb, "7")
+    ticket = home_ticket(kb, "2" * 36, case="8")
+
+    def home(op, **more):
+        return kb.post(P + "/home", headers=headers, json={
+            **ticket, "op": op, "model": "9b", "question": "合同 QH-SY-01 价款多少？", "skipped": 0, **more}).json()
+
+    def page_works(session):
+        return kb.post(P + "/status", json={"case": "7", "session": session, "seq": 0}).status_code == 200
+
+    assert page_works(page["session"])
+    assert home("start") == {"busy": True}
+    # A question of the page's own case waits its turn; the page itself goes on, also when it is opened again.
+    own = home_ticket(kb, "3" * 36)
+    assert "正在处理" in kb.post(P + "/home", headers=headers, json={
+        **own, "op": "start", "model": "9b", "question": "退款", "skipped": 0}).json()["text"]
+    page = bind(kb, window, request=2).json()
+    for _ in range(400):
+        if not service.task["busy"]:
+            break
+        time.sleep(0.05)
+    answer = home("status")
+    assert "500.00" in answer["text"] and answer["references"]
+    assert home_ticket(kb, ticket["id"], case="8")["binding"] == answer["binding"] == ticket["binding"]
+    assert page_works(page["session"])
+    # Only the two libraries in use are held, and a deleted case is let go at once.
+    with pytest.raises(RuntimeError):
+        library.own(paths.case_root("8"))
+    kb.cases.pop("8")
+    service.case_deleted("8")
+    assert service.guest is None and "guest" not in service.owners
+    assert "案件已变更" in home("status")["text"] and page_works(page["session"])
+
+
+def test_opening_the_page_of_a_case_a_question_already_holds(kb):
+    window, _ = opened(kb, "7")
+    ticket = home_ticket(kb, "4" * 36, case="8")
+    assert kb.service.guest and "guest" in kb.service.owners
+    assert bind(kb, window, "8", request=2).json()["allowed"]
+    assert "guest" not in kb.service.owners
+    again = home_ticket(kb, "5" * 36, case="8")
+    assert again["binding"] != ticket["binding"]
+    # Back in the first case the second library is held by nobody, until the next question.
+    assert bind(kb, window, "7", request=3).json()["allowed"]
+    library.own(paths.case_root("8")).close()
+    home_ticket(kb, "6" * 36, case="8")
+    with pytest.raises(RuntimeError):
+        library.own(paths.case_root("8"))
+
+
 def test_cross_case_requests_are_refused(kb):
     window, first = opened(kb, "7")
     session = first["session"]
@@ -571,7 +658,7 @@ def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, mon
         assert poll() == refused
         assert poll(op="SYN-RAW") == {"text": "无效操作。"}
     assert bind(kb, window, "8", request=2).json()["allowed"]
-    assert poll()["enabled"] is False
+    assert poll() == {"text": "查证请求已经失效。"}
     assert bind(kb, window, "7", request=3).json()["allowed"]
     assert poll() == {"text": "查证请求已经失效。"}
     assert "SYN-RAW" not in service.journal.read_text("utf8")

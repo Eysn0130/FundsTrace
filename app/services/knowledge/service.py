@@ -218,7 +218,9 @@ class KnowledgeService:
         self.harness_check = None
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
-                       "case": None, "seen": 0.0}
+                       "case": None, "seen": 0.0, "left": False}
+        # A question's own hold on its case while the pages hold another one (`_desk`).
+        self.guest = None
         self.task = {"busy": False, "event": None}
         self.staging = {}
         self.last_export = {}
@@ -277,6 +279,8 @@ class KnowledgeService:
             self.active.update(session="", page_binding=None)
         # Revoking page access never transfers or discards a submitted write.
         # Losing the originating case, cancellation and shutdown still stop it.
+        if reason == "superseded" and self.task["busy"] and self.guest and self.task["session"] == self.guest["session"]:
+            return
         if self.task["busy"] and self.task.get("case"):
             if reason == "superseded":
                 return
@@ -311,6 +315,15 @@ class KnowledgeService:
             if len(self.issued) > 32:
                 self.issued.popitem(last=False)
         return source.replace("__FTKB_WINDOW__", window)
+
+    def leave(self, body):
+        """A page is going away (a reload, a closed window). Its session stands until another page binds, but a
+        background bind may now take the library over."""
+        with self.lock:
+            window = body.get("window")
+            if isinstance(window, str) and window == self.active["window"]:
+                self.active["left"] = True
+        return {"ok": True}
 
     # -- case binding
 
@@ -387,6 +400,8 @@ class KnowledgeService:
         """Right after a case is deleted: its library leaves knowledge/cases at once (Main sends it to the
         Recycle Bin). An open library is closed first; its running task stops."""
         with self.lock:
+            if self.guest and self.guest["case"]["id"] == str(case_id):
+                self.release_guest("case_deleted")
             case = self.active["case"]
             if case and case["id"] == str(case_id):
                 self.invalidate("case_deleted")
@@ -414,7 +429,10 @@ class KnowledgeService:
         self.workspaces["case"] = None
         self.recovered.pop("case", None)
         self.active["case"] = None
-        if self.task["busy"] and self.task.get("case") == case:
+        if self.guest and self.guest["case"] == case and "guest" in self.owners:
+            # A question already holds this library: the page shares it.
+            self.owners["case"] = self.owners.pop("guest")
+        elif self.task["busy"] and self.task.get("case") == case:
             # Returning to a running publication: never reconcile its live staging directory.
             self.owners["case"] = self.owners.pop("publishing")
         else:
@@ -444,13 +462,74 @@ class KnowledgeService:
         self.invalidate("case_changed")
         return False
 
+    def release_guest(self, reason="superseded"):
+        guest, self.guest = self.guest, None
+        if guest and self.task["busy"] and self.task["session"] == guest["session"]:
+            self.stop_task(reason)
+        if owner := self.owners.pop("guest", None):
+            owner.close()
+
+    def guest_valid(self):
+        """The library is held for the question itself, or by a page of the same case."""
+        guest = self.guest
+        return bool(guest and ("guest" in self.owners or self.active["case"] == guest["case"])
+                    and self.valid_case(guest["case"], guest["root"]))
+
+    def _desk(self, body):
+        """The case a question in the conversation is answered from: what the pages hold when it is that case,
+        else a hold of the question's own. No page has to be opened first, and none of another window loses its case.
+        Returns the desk, or the sentence that says why there is none."""
+        active, desks = self.active, []
+        case = self.lookup(body.get("case"))
+        if case is None or body.get("case_key") != case["id"] + "-" + case["created_at"]:
+            return "案件已变更，请重新打开本案后再查证。"
+        if active["session"] and active.get("page_binding") and active["case"] == case and self.valid():
+            desks.append({"case": case, "session": active["session"], "page_binding": active["page_binding"],
+                          "root": self.workspaces["case"]})
+        if self.guest and self.guest["case"] == case and self.guest_valid():
+            desks.append(self.guest)
+        if desks:
+            # A question goes on where it began.
+            key, task = body.get("id"), self.task
+            return next((desk for desk in desks if body.get("op") != "catalog" and isinstance(key, str)
+                         and body.get("scope") in SCOPES and self._begun(desk, body)
+                         or body.get("op") == "catalog" and task.get("home_id") == key
+                         and task.get("session") == desk["session"]), desks[0])
+        if self.guest and self.task["busy"] and self.task["session"] == self.guest["session"]:
+            return "另一个窗口的案件正在查证，请稍后再问。"
+        self.release_guest()
+        root = self.open_case(case)
+        if active["case"] != case:
+            try:
+                self.owners["guest"] = library.own(root)
+            except (RuntimeError, OSError):
+                return "本案资料正在处理，请在当前任务完成后再查询。"
+            staging_files.reconcile(root)
+        self.guest = {"case": case, "session": secrets.token_hex(20), "page_binding": secrets.token_hex(16),
+                      "root": root}
+        return self.guest
+
+    def _begun(self, desk, body):
+        try:
+            version = self.current(desk["session"], self._library(desk, body["scope"]))
+        except HTTPException:
+            return False
+        return body.get("binding") == self._home_binding(desk, body["id"], body["scope"], version)
+
+    def _library(self, desk, scope):
+        return desk["root"] if scope == "case" else self.workspaces[scope]
+
     def same_case(self, body):
         case = self.active["case"]
         if not case or body.get("case") != case["id"]:
             raise _expired()
 
     def current(self, session, workspace=None):
-        if not self.active["session"] or session != self.active["session"] or not self.valid():
+        # A question's own session never leaves this process, so no page request can name it.
+        if self.guest and session == self.guest["session"]:
+            if not self.guest_valid():
+                raise _expired()
+        elif not self.active["session"] or session != self.active["session"] or not self.valid():
             raise _expired()
         try:
             return library.state(paths.check_workspace(workspace or self.root))
@@ -466,7 +545,7 @@ class KnowledgeService:
                 or body["page_binding"] != self.active.get("page_binding")):
             raise _expired()
         version = self.current(body.get("session"))
-        self.active["seen"] = time.monotonic()
+        self.active.update(seen=time.monotonic(), left=False)
         return version
 
     def revision(self, body):
@@ -588,11 +667,19 @@ class KnowledgeService:
             self.issued[window] = (order, target)
             if window != self.active["window"]:
                 # Another page (a reload or another window). A background bind never takes over a library that
-                # a page has bound. A running task is never taken from a page that still follows it; once that
+                # a page has bound, unless that page has said it is gone (`leave`). A running task is never taken from a page that still follows it; once that
                 # page has gone quiet, a page for the same library can take over the task.
                 if body.get("background") is True and self.active["session"]:
-                    self.issued[window] = (order, None)
-                    return {"allowed": False, "busy": True}
+                    if not self.active["left"]:
+                        self.issued[window] = (order, None)
+                        return {"allowed": False, "busy": True}
+                    if (self.active.get("page_binding") and case and case == self.active["case"]
+                            and requested == self.active["scope"] and self.valid()):
+                        # The same library after a reload: the new page carries the binding on, so a question
+                        # already being answered keeps its answer.
+                        self.issued[window] = (order, None)
+                        self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1, left=False)
+                        return {"allowed": True, "page_binding": self.active["page_binding"]}
                 if self.task["busy"]:
                     quiet = time.monotonic() - self.active["seen"] > PAGE_SILENT_SECONDS
                     same = valid and self.active["case"] == case and requested == self.active["scope"]
@@ -603,7 +690,8 @@ class KnowledgeService:
                 raise HTTPException(409, "当前任务尚未结束，请稍后再切换知识库。")
             self.issued[window] = (order, None)
             self.invalidate()
-            self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1, scope=requested)
+            self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1, scope=requested,
+                               left=False)
             if not valid:
                 self.root = None
                 self.record("other_case_denied")
@@ -698,14 +786,14 @@ class KnowledgeService:
             payload["operation"] = secrets.token_hex(16)
         return payload
 
-    def begin(self, session, seq, action, model, *, scope=None, harness=None, **args):
+    def begin(self, session, seq, action, model, *, scope=None, harness=None, desk=None, **args):
         with self.lock:
             if not scope:
                 scope = self.active["scope"]
-            workspace = self.workspaces[scope]
+            workspace = self._library(desk, scope) if desk else self.workspaces[scope]
             version = self.current(session, workspace)
             task = self.task
-            if "home_id" in args and args.pop("home_binding") != self._home_binding(args["home_id"], scope, version):
+            if "home_id" in args and args.pop("home_binding") != self._home_binding(desk, args["home_id"], scope, version):
                 raise HTTPException(409, STALE_QUESTION)
             if version["sequence"] != seq or task["busy"]:
                 raise HTTPException(409, "资料正在更新或版本已变，请重新查看。")
@@ -810,7 +898,8 @@ class KnowledgeService:
                                 counts=result["counts"], model=payload["model"], seq=payload["base"]["sequence"] + 1,
                                 elapsed=round(time.monotonic() - started, 1), requests=result.get("requests"))
                 else:
-                    workspace = self.workspaces[payload["scope"]]
+                    guest = self.guest if self.guest and session == self.guest["session"] else None
+                    workspace = self._library(guest, payload["scope"]) if guest else self.workspaces[payload["scope"]]
                     if str(workspace) != payload["root"] or self.current(session, workspace) != payload["base"]:
                         raise RuntimeError("Stale answer")
                     work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
@@ -1103,31 +1192,28 @@ class KnowledgeService:
                         errno=getattr(error, "errno", None))
             raise
 
-    def _home_binding(self, key, scope, version):
-        active = self.active
-        return _seal(self.home_key, key, active["case"], active["page_binding"], active["session"],
+    def _home_binding(self, desk, key, scope, version):
+        return _seal(self.home_key, key, desk["case"], desk["page_binding"], desk["session"],
                      scope, version["head"], version["sequence"])
 
     def _home(self, body):
         with self.lock:
             op = body.get("op")
-            case = self.active["case"]
-            if (not case or not self.active["session"] or not self.active.get("page_binding")
-                    or body.get("case") != case["id"] or not self.valid()):
-                return {"enabled": False, "text": "当前案件没有挂载知识库。"}
+            desk = self._desk(body)
+            if isinstance(desk, str):
+                return {"enabled": False, "text": desk}
+            case = desk["case"]
             case_key = case["id"] + "-" + case["created_at"]
-            if body.get("case_key") != case_key:
-                return {"enabled": False, "text": "案件已变更，请重新打开本案后再查证。"}
             key = body.get("id")
             if not isinstance(key, str) or not re.fullmatch("[a-f0-9-]{36}", key):
                 raise HTTPException(400, "请求无效。")
-            session = self.active.get("session")
+            session = desk["session"]
             scope = body.get("scope")
             if not isinstance(scope, str) or scope not in SCOPES:
                 raise HTTPException(400, "知识库范围无效。")
-            workspace = self.workspaces[scope]
+            workspace = self._library(desk, scope)
             version = self.current(session, workspace)
-            binding = self._home_binding(key, scope, version)
+            binding = self._home_binding(desk, key, scope, version)
             if op == "catalog":
                 return {"enabled": True, "case_key": case_key, "nine": self.nine(),
                         "binding": binding}
@@ -1158,7 +1244,7 @@ class KnowledgeService:
                 if harness is False:
                     self.waiting[key] = body
                     return {"busy": True}
-                self.begin(session, version["sequence"], "ask", body.get("model"), scope=scope, harness=harness,
+                self.begin(session, version["sequence"], "ask", body.get("model"), scope=scope, harness=harness, desk=desk,
                            question=q.strip(), home_id=key, home_binding=binding, skipped=skipped)
                 return {"busy": True}
             if (task.get("home_id") != key or task.get("session") != session or task.get("scope") != scope
@@ -1166,7 +1252,9 @@ class KnowledgeService:
                     or (task.get("answer") and task["answer"].get("head") != version["head"])):
                 raise HTTPException(409, STALE_QUESTION)
             if op == "cancel":
-                if task["busy"]:
+                if task["busy"] and desk is self.guest:
+                    self.stop_task("cancelled")
+                elif task["busy"]:
                     self.invalidate("cancelled")
                 return {"busy": False}
             if op != "status":
@@ -1193,7 +1281,7 @@ class KnowledgeService:
                 if links:
                     if self.task is not task or self.current(session, workspace) != version:
                         raise HTTPException(409, STALE_QUESTION)
-                    marker = _citation_key(self.workspaces["case"], issue=True)
+                    marker = _citation_key(desk["root"], issue=True)
                     for ref in links:
                         ordinal = ref["ordinal"]
                         ref["locator"] = _locator(marker, case, scope, version, ordinal, documents[ordinal],
@@ -1201,7 +1289,7 @@ class KnowledgeService:
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 raise HTTPException(409, SOURCE_UNAVAILABLE) from None
             if (self.current(session, workspace) != version or self.task is not task
-                    or self._home_binding(key, scope, version) != binding):
+                    or self._home_binding(desk, key, scope, version) != binding):
                 raise HTTPException(409, STALE_QUESTION)
             self.record("home_return", seq=version["sequence"], model=answer["model"], sources=len(references),
                         scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],

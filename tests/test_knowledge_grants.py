@@ -123,8 +123,9 @@ def test_failed_rebind_grants_neither_page_nor_agent_access(desk, monkeypatch):
     with pytest.raises(lookup.Unavailable):
         lookup.bind("7")
     assert post(client, old, "status").status_code == 409
-    assert not client.post(P + "/home", json={**ticket, "op": "catalog"},
-                           headers={"x-ftkb-owner": "desktop-main"}).json()["enabled"]
+    # The earlier question's binding is gone; only a new question may connect the case again.
+    assert client.post(P + "/home", json={**ticket, "op": "start", "question": "退款", "model": "9b", "skipped": 0},
+                       headers={"x-ftkb-owner": "desktop-main"}).json() == {"text": "查证请求已经失效。"}
     assert bind(client, window, request=4).json()["allowed"]
     assert lookup.wiki_page("7", "guide", binding=lookup.bind("7"))
 
