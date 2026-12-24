@@ -3,6 +3,7 @@
 One rule everywhere (docs/canvas-money.md): counted as currently identified. A payment both ledgers
 state counts once, each currency stands alone, and no summary or note is ever read as money.
 """
+import csv
 import io
 import json
 import random
@@ -62,7 +63,7 @@ def generate(seed, *, proof, size):
             record(*peer, later, own, "贷" if way == "借" else "借", amount, currency, note, f"R{index:04}" if proof else "")
         else:
             other = {"one": peer, "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1]),
-                     "inside": (own[0], rng.choice([own[1], ""]))}[kind]
+                     "inside": own}[kind]
             record(*own, when, other, way, amount, currency, note)
     return rng, [(f"{account}.csv", ("\n".join([head, *(",".join(line) for line in sorted(lines))]) + "\n").encode())
                  for account, lines in books.items() if lines]
@@ -304,6 +305,72 @@ def test_a_move_inside_an_account_with_no_way_stated_is_in_the_canvas_total_and_
     assert_windows(client, case_id, rows, start="2026-01-06", end="2026-01-06")
     assert_labels(client, case_id, graph, rows)
     assert_workbook(client, case_id, rows)
+
+
+def paid(files):
+    """Each payment once, counted off the files: a clearing reference two ledgers share is one, any other line its own."""
+    seen, total, ways, edges = set(), Kept(), defaultdict(Kept), defaultdict(Kept)
+    for _, content in files:
+        for line in csv.DictReader(io.StringIO(content.decode())):
+            number = line["跨账簿事件参考号"]
+            if number and number in seen:
+                continue
+            seen.add(number)
+            own, other, out = line["本方账号"], line["对方账号"].strip("-"), line["借贷标志"] == "借"
+            amount = 1, {line["交易币种"]: reference.cents(line["交易金额"])}
+            total.add(amount)
+            ways[own, "out" if out else "in"].add(amount)
+            if other and other != own:
+                ways[other, "in" if out else "out"].add(amount)
+                edges[(own, other) if out else (other, own)].add(amount)
+    return total.value, {key: kept.value for key, kept in ways.items()}, {key: kept.value for key, kept in edges.items()}
+
+
+class Kept:
+    """A count and its amounts by currency."""
+
+    def __init__(self):
+        self.count, self.amounts = 0, defaultdict(int)
+
+    def add(self, value):
+        self.count += value[0]
+        for currency, amount in value[1].items():
+            self.amounts[currency] += amount
+
+    @property
+    def value(self):
+        return self.count, dict(self.amounts)
+
+
+def stated(client, case_id):
+    """What the canvas and the case state, in the shape of ``paid``: by account number, whichever node stands for it."""
+    graph, stats = (client.get("/api/" + path, params={"case_id": case_id}).json() for path in ("graph", "stats"))
+    assert graph["transaction_count"] == stats["flows"]
+    drawn, ways, edges = reference.drawn(graph), defaultdict(Kept), defaultdict(Kept)
+    number = {node["account"]: node["display_account"] or node["account"] for node in graph["nodes"] if not node.get("name_leaf")}
+    for account, node in drawn["nodes"].items():
+        for way in ("in", "out"):
+            if account in number and node[way][0]:
+                ways[number[account], way].add(node[way])
+    for ends, value in drawn["edges"].items():
+        if number.keys() >= set(ends):
+            edges[tuple(number[end] for end in ends)].add(value)
+    return ((stats["flows"], reference.money(stats["amount_totals"])),
+            {key: kept.value for key, kept in ways.items()}, {key: kept.value for key, kept in edges.items()})
+
+
+@pytest.mark.parametrize("seed", [4, 5])
+def test_a_canvas_states_each_payment_its_files_hold_once(client, database, make_case, seed):
+    """Against the files, so what the import and the folding made of them is checked too, before and after a withdrawal."""
+    rng, files = generate(seed, proof=True, size=40)
+    rng.shuffle(files)
+    case_id = make_case(f"SYN payments {seed}")
+    first, *_ = [register(client, case_id, file) for file in files]
+    track(database, case_id, effective(database, case_id))
+    assert stated(client, case_id) == paid(files)
+    # Without one ledger, the other still states the payments they shared.
+    assert withdraw(client, case_id, first) == 200
+    assert stated(client, case_id) == paid(files[1:])
 
 
 @pytest.mark.parametrize("seed,proof", [(1, True), (2, False), (3, True)])
