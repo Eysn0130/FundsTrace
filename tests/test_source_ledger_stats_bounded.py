@@ -12,7 +12,7 @@ import threading
 
 import pytest
 
-from app import db, source_ledger
+from app import analysis_snapshot, db, source_ledger
 from app.money import money_decimal
 from test_source_ledger import add_source, payload
 from test_source_contract_68 import HEADERS
@@ -284,7 +284,7 @@ def test_public_stats_and_tail_details_avoid_casewide_payload_and_unused_balance
     assert len(detail_ids) == 1 and len(detail_ids[0]) == len(balances) == 50
     assert [str(value) for value in detail_ids[0]] == [row['id'] for row in expected_details['records']]
     assert payloads and all(not set(first) & set(item['keys']) for item in payloads[:2])
-    assert payloads[0]['keys'] == tail
+    assert [item['keys'] for item in payloads[:2]] == [tail[:-1], tail[-1:]]  # The last number is far from the others.
 
 
 @pytest.mark.parametrize('damage', ['selected-field', 'context-field', 'context-json'])
@@ -462,6 +462,110 @@ def test_only_the_records_a_read_names_are_looked_up(database, make_case):
                           and (flow_id in ids or (source, member) in members or (source, number) in originals))
         pages = list(source_ledger._named_pages(database.con(), cid, ids, members, originals))
         assert [(source, number) for source, numbers in pages for number in numbers] == expected
-        assert all(0 < len(numbers) <= 4096 for _, numbers in pages)
+        # A page is read by its range, whatever lies between: records far apart in one source share none.
+        assert all(numbers and numbers[-1] - numbers[0] < 4096 for _, numbers in pages)
         sizes.append(len(expected))
     assert max(sizes) > 4500 and len(set(sizes)) > 4, sizes
+
+
+@pytest.mark.parametrize("sort", ("amount_asc", "amount_desc"))
+def test_notes_of_records_far_apart_in_a_large_source_are_read_within_the_budget(client, database, make_case, sort):
+    """The rows of a page may stand anywhere in one large source: what lies between them is not read into memory.
+
+    Every 1,500th record moved nothing. In the 2 GiB the product has, 1.5 million records could not list them."""
+    from app import table_import
+
+    count, step = 60_000, 1_500
+    cid = make_case("SYN far records")
+    row = {**dict.fromkeys(source_ledger.FLOW_FIELDS, ""), "payer_account": "SYN-A", "payee_account": "SYN-B", "self_account": "SYN-A",
+           "amount": "0.00", "balance": None, "currency": "CNY", "trade_time": "2026-01-01 10:00:00", "trade_time_utc": None,
+           "trade_time_original": None, "trade_time_offset": None}
+    evidence = {"policy": source_ledger.POLICY, "kind": "ledger", "row": row, "signed_amount": "0.00", "source_currency": "CNY",
+                "header_scope": 1, "source_direction": "借", "direction": "out", "own_card": "", "reported_status": "",
+                "issues": [], "balance_before": None}
+    counted = {**evidence, "kind": "financial", "signed_amount": "1.00", "row": {**row, "amount": "1.00"}}
+    quoted = [json.dumps(json.dumps(validate(json.dumps(item)), ensure_ascii=False), ensure_ascii=False) for item in (evidence, counted)]
+    database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,row_kind,parser_version,mapping_json,sheet)
+        values ('SYN-FAR',?,'SYN.csv','',1,'append','table_record',?,'{}','')""", [cid, max(table_import.SOURCE_LEDGER_PROFILES)])
+    database.x("""insert into import_members(case_id,source_id,member_path,role,sha256,size_bytes,encoding,row_count)
+        values (?,'SYN-FAR','SYN.csv','table','SYN',1,'utf-8',?)""", [cid, count])
+    database.x(f"""insert into flows(id,case_id,payer_account,payee_account,self_account,amount,currency)
+        select n,?,'SYN-A','SYN-B','SYN-A',case when n%{step}=0 then 0 else n end,'CNY' from range(1,{count}+1) r(n)""", [cid])
+    database.x("""insert into flow_sources(case_id,source_id,source_row,flow_id,disposition)
+        select case_id,'SYN-FAR',id,id,'imported' from flows where case_id=?""", [cid])
+    database.x(f"""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
+        select ?,'SYN-FAR',n,'SYN.csv',n,'SYN'||n,'imported','','{{"note":"'||repeat(md5(n::varchar),100)||'"'
+            ||',"{FIELD}":'||case when n%{step}=0 then ? else ? end||'}}' from range(1,{count}+1) r(n)""", [cid, *quoted])
+    analysis_snapshot.invalidate(cid)
+    connection = database.con()
+    before, threads = database._current_limit(connection), database.q_raw("select current_setting('threads') n")[0]["n"]
+    try:
+        connection.execute("set threads=4")
+        database._set_memory_limit(connection, 320 * 1024**2)
+        noted = 0
+        for page in (1, count // 50 // 2, count // 50):
+            response = client.get(f"/api/v1/cases/{cid}/flows", params={"sort": sort, "page": page, "page_size": 50, "currency": "CNY"})
+            assert response.status_code == 200, (page, response.text)
+            items = response.json()["items"]
+            assert len(items) == 50
+            noted += sum(item["source_ledger"] is not None for item in items)
+        assert noted == count // step
+    finally:
+        connection.execute(f"set threads={threads}")
+        database._set_memory_limit(connection, before)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_change_of_balance_is_answered_by_its_neighbours_as_by_its_whole_book(database, make_case, monkeypatch, seed):
+    """Every way a book blocks or states the balance before a record, against the frozen reading of all of it."""
+    import random
+    from app import table_import
+
+    draw, cid = random.Random(seed), make_case("SYN neighbours")
+    profile, read, reasons, number = max(table_import.SOURCE_LEDGER_PROFILES), [], set(), 0
+    original = source_ledger._record_pages
+
+    @contextmanager
+    def seen(case_id, ids, *, members=(), originals=()):
+        read.append(bool(members))
+        with original(case_id, ids, members=members, originals=originals) as pages:
+            yield pages
+
+    monkeypatch.setattr(source_ledger, "_record_pages", seen)
+    for turn in range(30):
+        source = f"SYN-{seed}-{turn}"
+        database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,row_kind,parser_version,mapping_json,sheet)
+            values (?,?,'SYN.csv','',1,'append','table_record',?,'{}','')""", [source, cid, profile])
+        odd, zoned, blocked, targets = draw.random() < .1, draw.random() < .15, draw.random() < .3, []
+        for member in ("SYN-0", "SYN-1"):
+            database.x("""insert into import_members(case_id,source_id,member_path,role,sha256,size_bytes,encoding,row_count)
+                values (?,?,?,'table','SYN',1,'utf-8',9)""", [cid, source, member])
+        for place in range(1, draw.randint(3, 14)):
+            number += 1
+            kind = "context" if blocked and draw.random() < .1 else draw.choice(("financial", "ledger"))
+            stamp = f"2026-01-0{draw.randint(1, 3)} 10:00:0{draw.randint(0, 3)}" + draw.choice(("", "", ".5", ".500000"))
+            stamp = "2026-01-02" if odd and draw.random() < .3 else stamp.replace(" ", draw.choice(" T"))
+            own, amount = draw.choice(('SYN-A', 'SYN-A', 'SYN-A', 'SYN"b\\')), "0.00" if kind == "ledger" else "1.00"
+            row = {**dict.fromkeys(source_ledger.FLOW_FIELDS, ""), "payer_account": own, "self_account": own, "payee_account": "SYN-Z",
+                   "amount": amount, "currency": "CNY", "balance": draw.choice((None, "5.00", "7.10", "-3.00", "5.00")),
+                   "trade_time": None if kind == "context" and draw.random() < .5 else stamp,
+                   "trade_time_utc": stamp if zoned and draw.random() < .8 else None, "trade_time_original": None, "trade_time_offset": None}
+            evidence = {"policy": source_ledger.POLICY, "kind": kind, "row": row, "signed_amount": amount, "source_currency": "CNY",
+                        "header_scope": draw.choice((1, 1, 1, 2)), "source_direction": "借", "direction": "out", "own_card": draw.choice(("", "", "", "卡\x1f1")),
+                        "reported_status": "", "issues": [], "balance_before": "4.00" if draw.random() < .05 else None}
+            validate(json.dumps(evidence))
+            database.x("insert into import_records values (?,?,?,?,?,?,'imported','',?)", [cid, source, place, draw.choice(("SYN-0", "SYN-0", "SYN-0", "SYN-1")),
+                       place, f"{source}-{place}", json.dumps({FIELD: json.dumps(evidence, ensure_ascii=False)}, ensure_ascii=False)])
+            database.x("insert into flows(id,case_id,payer_account,payee_account,self_account,amount,currency) values (?,?,?,'SYN-Z',?,?,'CNY')",
+                       [number, cid, own, own, amount])
+            database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'imported')", [cid, source, place, number])
+            if kind == "ledger":
+                targets.append(number)
+                database.x("insert into source_ledger_index(case_id,flow_id) values (?,?)", [cid, number])
+        for ids in (targets, targets[:1]):
+            answer = source_ledger.information(cid, ids)
+            assert answer == frozen_information(cid, ids), (source, ids)
+            reasons |= {item["balance_change"]["reason"] for item in answer.values()}
+    assert reasons >= {None, "balance_missing", "unlocated_source_record", "time_basis_incomparable",
+                       "posting_order_unknown", "no_preceding_source_balance", "preceding_balance_missing"}, reasons
+    assert True in read and read.count(False) > 5 * read.count(True)  # The whole book only for a clock written another way.
