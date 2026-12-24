@@ -455,6 +455,7 @@
     view.remaining = view.visibleIds ? [...(adjacent.get(saved.root) || [])].filter(id => !view.visibleIds.has(id)).length : 0;
     state.forceFit = false; state.justAdded = null; state.forceRebuild = !reuse;
     renderGraph(null, reuse); state.forceRebuild = false;
+    window.watchGraphAsking?.();
     restoreCamera(target);
     state.graphSelection?.rebind(selectedIds);
     state.graphSelection?.refresh();

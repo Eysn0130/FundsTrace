@@ -618,3 +618,46 @@ def test_models_that_change_while_the_originals_are_read_lose_no_question(monkey
     assert queue.wait_idle(20)
     # A card is told that its question no longer stands, and is asked again by the case's own list.
     assert sorted(domain.answered) == names(3) and len(runtime.leases) == 3
+
+
+@pytest.mark.parametrize("direction", ["source", "target"])
+def test_an_undecided_step_is_asked_without_a_ticket_and_named_as_the_canvas_names_its_dot(
+        monkeypatch, client, make_case, make_queue, direction):  # noqa: F811
+    from test_proven_destinations import A, B, C, imported
+    from test_trace_proof_grades import ledger
+    case_id = make_case("Synthetic undecided step")
+    into, out = ("2026-05-01 09:00:00", B, "进", "100.03"), ("2026-05-01 10:00:00", C, "出", "50.04")
+    if direction == "source":  # In the same second, so that nothing says which came first.
+        into, out = (*into[:3], "100.00"), (into[0], *out[1:3], "100.00")
+    imported(client, case_id, ledger(500, into, out, balances=direction == "target"), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": case_id, "account": A}).raise_for_status()
+    # The lister below stands in for the product's own, which no domain has registered yet: what is asserted is that
+    # reading the canvas lists the step, and that both sides give it the same name.
+    runtime, asked = Runtime(), []
+    monkeypatch.setattr(decision_queue, "_feeds", {})
+    monkeypatch.setattr(calibration, "ENTRIES", tuple(
+        ENTRY._replace(domain="trace", action="write", model=model) for model in (ENTRY.model, CPU)))
+    queue = make_queue(runtime)
+    monkeypatch.setattr(client.app.state, "model_runtime", runtime, raising=False)
+    monkeypatch.setattr(client.app.state, "decision_queue", queue, raising=False)
+
+    def undecided(case, canvas):
+        return [registry.trace_position(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q_raw(
+            "select canvas_id,anchor_id,direction from trace_pending where case_id=? and canvas_id=?", [case, canvas or 0])]
+    decision_queue.register_feed("trace", undecided, lambda _app, case, position: asked.append(
+        (position, queue.state(case))), lambda: ("q1",))
+    record = db.q_raw("select id from flows where case_id=? and payer_account=?", [case_id, A if direction == "source" else B])[0]["id"]
+    traced = client.post("/api/track/bulk", json={"case_id": case_id, "canvas_id": 0, "flow_ids": [record],
+                                                  "direction": direction, "x": 1})
+    assert traced.status_code == 200 and "trace_reviews" not in traced.json()
+    with monkeypatch.context() as held:
+        held.setattr(db, "_busy", True)
+        found = client.get("/api/graph", params={"case_id": case_id}).json()
+        assert client.get(f"/api/v1/cases/{case_id}/decisions/status").json()["listing"] is True
+    assert queue.wait_idle(20)
+    # static/app.js (graphHitsAsking) looks for "step:<canvas>:<anchor>:<direction>" of the graph's own list.
+    [step] = found["trace_pending"]
+    assert (step["anchor_id"], step["direction"]) == (str(record), direction)
+    [(position, state)] = asked
+    assert position == f"step:0:{step['anchor_id']}:{step['direction']}"
+    assert state["busy"] and state["pending"] == [{"domain": "trace", "position": position}]
