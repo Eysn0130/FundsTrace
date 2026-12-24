@@ -456,10 +456,10 @@ OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
     (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),  # 活期、定期各有余额
     (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},{BACK},,1234", {"pair_by_short_serial"}),
     (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},{BACK},,20260102123456", set()),
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial"}),
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_remark_only"}),
     (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,20260102123456", set()),
     (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},{BACK},冲正,1234", set()),                           # 写明冲正，余额也退回
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial_next_day"}),
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_remark_only"}),
     (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),
     (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},进,10.00,500.00,冲正 原流水号1234,5678", {"pair_by_remark_only"}),          # 摘要自己写的原流水号不作证
     (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,SYN-A1,SYN-B2,{BACK},,1234", {"pair_without_evidence"}),       # 对方不同
@@ -486,6 +486,31 @@ def test_a_remark_alone_is_no_ground_for_leaving_two_rows_out():
     assert found("摘要", paid, back, "20260102123456") == set()
     assert found("摘要", paid, "进,10.00,100.00,冲正") == set()
     assert found("摘要", paid, "出,-10.00,500.00,冲正") == set()
+    for head in ("交易描述", "商品名称", "交易备注类型"):
+        assert found(head, paid, back) == {"pair_by_remark_only"}
+    assert found("冲正状态说明", paid, back) == set()
+    assert (found("摘要", paid, back, "12345678"), found("摘要", paid, back, "123456789")) == ({"pair_by_remark_only"}, set())
+
+
+def test_remarks_do_not_vouch_for_groups_days_or_other_orders():
+    def found(*rows, head="摘要"):
+        lines = [f"2026-01-{day}:00,SYN-A1,{peer},{flag},10.00,{left},{note},{serial}" for day, peer, flag, left, note, serial in rows]
+        item, source = registered(table(f"{PLAIN},{head},交易流水号", *lines))
+        for record in source.records:
+            record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
+        report = tool.reconcile([item], {}, source)
+        return {code: count for code, count in (*report.wrong.items(), *report.review.items()) if code.startswith("pair")}
+
+    paid, back = ("02 08:00", "SYN-B1", "出", "", "转账", 1), ("02 09:00", "SYN-B1", "进", "", "冲正", 2)
+    again = ("02 10:00", "SYN-B1", "出", "", "转账", 3), ("02 11:00", "SYN-B1", "进", "", "冲正", 4)
+    assert found(paid, back, *again) == {"pair_by_remark_only": 2}
+    assert found(paid, back, again[1]) == {"pair_by_remark_only": 2}
+    assert found(back) == {"pair_by_remark_only": 1}
+    assert found(paid, back, *again, head="交易类型") == {}
+    assert found(("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("02 09:00", "SYN-B1", "进", "100.00", "冲正", 2), *again) == {"pair_by_remark_only": 1}
+    income = ("02 08:00", "SYN-B1", "进", "100.00", "转账", 1), ("02 08:05", "SYN-B1", "出", "90.00", "冲正", 2)
+    assert found(*income) == {"pair_income_then_payment": 1}
+    assert found(("02 08:00", "SYN-B1", "出", "90.00", "转账", 1), ("20 08:00", "SYN-Z9", "进", "100.00", "冲正", 2)) == {"pair_by_remark_only": 1}
 
 
 def test_parties_are_compared_by_name_or_by_the_two_ends():
@@ -647,10 +672,13 @@ def test_one_ledger_exported_under_two_card_numbers_is_listed():
     for other in (("SYN-C2", "SYN-A2", "90.00", "SYN-1", "乙支行"), ("SYN-C2", "SYN-A1", "80.00", "SYN-1", "乙支行"),
                   ("SYN-C2", "SYN-A1", "90.00", "SYN-2", "乙支行")):
         assert found(other)[0] == {"merged_distinct"}
-    for blank in range(1, 4):   # 账号、余额、流水号缺一样，就不能证明是同一本账
-        one, two = (tuple("" if index == blank else text for index, text in enumerate((card, "SYN-A1", "90.00", "SYN-1", "甲支行")))
-                    for card in ("SYN-C1", "SYN-C2"))
-        assert found(two, one)[0] == {"merged_distinct"}
+    whole = ["SYN-C1", "SYN-A1", "90.00", "SYN-1", "甲支行"], ["SYN-C2", "SYN-A1", "90.00", "SYN-1", "乙支行"]
+    for blank in range(1, 4):   # 账号、余额、流水号缺一样或只写占位符，就不能证明是同一本账；哪一行缺都一样
+        for lines in ((0,), (1,), (0, 1)):
+            for nothing in ("", "-", "无"):
+                one, two = ([nothing if index == blank and line in lines else text for index, text in enumerate(row)]
+                            for line, row in enumerate(whole))
+                assert found(two, one) == ({"merged_distinct"}, set())
 
 
 def test_a_total_that_adds_duplicates_is_listed():

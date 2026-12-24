@@ -37,8 +37,12 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 隔日成对报 ``pair_by_short_serial``；写明冲正、只隔一天的列为待看。对方写了且不同的不算冲正，先比账号，没写全的比户名。
 同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
 
-摘要、备注一类栏多由往来人员自填，里面的字样只作线索（用户 2026-12-24 的口径）：状态或类型栏的字样、负数、余额退回、
-八位以上的相同流水号，一样都没有的，报 ``pair_by_remark_only``。
+摘要、备注一类栏多由往来人员自填，里面的字样只作线索（用户 2026-12-24 的口径）：状态、类型或标志栏的字样、负数、
+先付后退且余额退回、九位以上的相同流水号，一样都没有的，报 ``pair_by_remark_only``；余额对得上但先收后付的列为待看
+``pair_income_then_payment``。
+
+同一本账在一张表里导出两遍时，本方卡号可以写得不同；本方账号、余额和流水号都写了且相同的，并成一笔是对的，
+列为待看 ``merged_under_two_cards``。只认名为「账号」的栏。
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
 （正数、负数都算；须流水号相同、两分钟以内或有冲正一类字样；中间夹有别的行时还须同一对方、余额逐行接得上）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
@@ -692,12 +696,12 @@ class Region:
         return bool(out.amount and self._reversed_sign(row, out)) or number in self.rebounds or self.says_cancelled(number, remarks)
 
     def says_cancelled(self, number, remarks=True):
-        """这一行有冲正、撤销、退汇一类字样。``remarks`` 为假时不看摘要、备注一类往来人员可以自己填写的栏。"""
+        """这一行有冲正、撤销、退汇一类字样。``remarks`` 为假时只认状态、类型、标志一类栏，不认往来人员可以自己填写的。"""
         row = self.table.rows[number]
         for index, name in enumerate(map(_folded, self.names)):
             text = _folded(row[index].text) if index < len(row) else ""
-            if not remarks and not re.search(r"类型|种类", name) and (
-                    self.heads[index].role == "note" or re.search(r"摘要|说明|备注|附言|附注|用途", name)):
+            if not remarks and (not re.search(r"状态|类型|种类|标[志记识]|冲正|冲销|冲账|撤销|抹账|退汇|^交易名称$", name)
+                                or re.search(r"摘要|备注|附言|附注|用途", name)):
                 continue
             named = re.search(r"冲正|冲销|冲账|撤销|抹账|退汇", name)
             if named and re.fullmatch(r"是|Y|YES|TRUE|1|已.*|成功", text, re.I):
@@ -1787,6 +1791,10 @@ def reconcile(tables, unread, source, kept=None):
                     rest = [row for row in rest if row is not one and row is not two]
             groups.append(rest)
         for rows in groups:     # 一对里至少一行要写明冲正、退汇，或写成冲销的负数；流水号相同不算依据
+            marked = [row for row in rows if row[1] and row[4].cancels(row[0], remarks=False)]
+            if len(marked) < sum(bool(row[1]) for row in rows) and not (len(rows) == 2 and marked):
+                _by_remarks(report, member, rows, marked)
+                continue
             unproved = [row[0] for row in rows if not row[1]]
             two = len(rows) == 2 and [row[3] for row in rows]
             if two and len(unproved) == 2 and (known := _paid_and_returned(*rows)) is not False:
@@ -1799,10 +1807,6 @@ def reconcile(tables, unread, source, kept=None):
             if days and rows[0][2] == rows[1][2] and len(rows[0][2]) in range(1, 9) and (len(unproved) == 2 or not _balance_back(*two)) \
                     and (days > 1 or len(unproved) < 2):    # 短流水号会循环重复；没有字样的隔日一对就是没有依据
                 report.add(*("wrong", "pair_by_short_serial") if days > 1 else ("review", "pair_by_short_serial_next_day"), member, rows[0][0])
-                continue
-            if two and len(unproved) < 2 and not any(area.cancels(number, remarks=False) for number, *_, area in rows) and not _balance_back(*two) \
-                    and not (len(rows[0][2]) > 8 and rows[0][2] == rows[1][2]):
-                report.add("wrong", "pair_by_remark_only", member, rows[0][0])
                 continue
             for number in unproved[:max(len(rows) - 2 * (len(rows) - len(unproved)), 0)]:
                 report.add("wrong", "pair_without_evidence", member, number)
@@ -1914,13 +1918,34 @@ def _same_party(one, two):
     return bool(accounts[0] & accounts[1]) or partly and same_name is not False
 
 
-def _paid_and_returned(one, two):
+def _by_remarks(report, member, rows, marked):
+    """有几行的冲正字样只写在摘要、备注里：两行另有余额或长流水号佐证的成对取出，其余的不够依据。"""
+    rest = [row for row in rows if row not in marked]
+    for one in rest[:]:
+        for two in rest:
+            if one is two or one not in rest or not (one[1] or two[1]):
+                continue
+            known = len(one[2]) > 8 and one[2] == two[2] or _paid_and_returned(one, two, serial=False)
+            first = known is False and _balance_back(one[3], two[3]) and _same_party((one[0], one[4]), (two[0], two[4])) is not False
+            if known is not False or first:
+                if known is not True:   # 先收后付又写了冲正的，是到账后转出还是收入被冲掉，字样定不了
+                    report.add("review", "pair_income_then_payment" if first else "pair_order_unclear", member, one[0])
+                rest = [row for row in rest if row is not one and row is not two]
+                break
+    worded, plain = ([row[0] for row in rest if bool(row[1]) is wanted] for wanted in (True, False))
+    for number in worded[:max(len(worded) - max(len(marked) - len(plain), 0), 0)]:
+        report.add("wrong", "pair_by_remark_only", member, number)
+    for number in plain[:max(len(plain) - len(marked) - len(worded), 0)]:
+        report.add("wrong", "pair_without_evidence", member, number)
+
+
+def _paid_and_returned(one, two, serial=True):
     """两行都没有字样时，能否凭余额认作冲正：先付出、后按同额退回，余额回到原数，且同一可靠流水号；写了不同对方的不算。
     对方相同、相隔很近不够，先收入后付出是到账后转出，两笔都是真的。活期、定期各有余额，互转的两行对不上。先后分不出时返回 None。"""
     paid, back = sorted((one, two), key=lambda row: _side(row[3]) != "out")
     out, into = paid[3], back[3]
     ends = (paid[0], paid[4]), (back[0], back[4])
-    if not _balance_back(out, into) or not _same_serial(*ends) or _same_party(*ends) is False:
+    if not _balance_back(out, into) or serial and not _same_serial(*ends) or _same_party(*ends) is False:
         return False
     if not out.moment or not into.moment:
         return None
@@ -2017,8 +2042,11 @@ def _merged(report, table, area_of, numbers):
         balances = [index for index in area.columns("balance") if index < len(table.rows[number]) and table.rows[number][index].text.strip()]
         differs = blank = text = cards = False
         ledger = [index for index in area.columns("own") if "账号" in squash(names[index])]
-        one_book = bool(balances and ledger and area_of[first] is area and _serial_of(number, area)) and all(
-            index < len(row) and squash(row[index].text) for index in ledger for row in (table.rows[first], table.rows[number]))
+        both = [(line, area_of[line]) for line in (first, number)]
+        one_book = bool(ledger) and list(map(squash, area_of[first].names)) == list(map(squash, names)) and all(
+            _serial_of(line, each) and each._read_row(line).balance is not None and all(
+                index < len(table.rows[line]) and not _BLANK_WORD.fullmatch(squash(table.rows[line][index].text)) for index in ledger)
+            for line, each in both)
         for index, (one, other) in enumerate(zip_longest(table.rows[first], table.rows[number], fillvalue=EMPTY)):
             left, right = squash(one.text), squash(other.text)
             if left == right or index < len(names) and re.fullmatch(r"序号|行号|NO\.?", squash(names[index]), re.I):
