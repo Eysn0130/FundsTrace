@@ -1,5 +1,7 @@
 """A start keeps a source index that nothing changed and rebuilds every other one."""
 import json
+from pathlib import Path
+import re
 
 import pytest
 
@@ -106,3 +108,14 @@ def test_a_deleted_case_leaves_no_mark(client, database, imported, reopen):
     assert client.delete(f"/api/cases/{cid}").status_code == 200
     assert [item["case_id"] for item in database.q_raw("select case_id from source_index_marks")] == [other]
     assert reopen() == []
+
+
+def test_no_statement_rewrites_the_details_of_a_stored_record():
+    # The marks leave the text of import_records.details_json out (_index_facts): a statement that
+    # changed it in place would leave an old index standing at every later start.
+    statements = [(path.name, " ".join(match[0].split()))
+                  for path in sorted((Path(__file__).resolve().parents[1] / "app").rglob("*.py"))
+                  for match in re.finditer(r"update\s+import_records\b.*?\bwhere\b|(insert\s+or\s+replace|merge)\s+into\s+import_records\b",
+                                           path.read_text(encoding="utf-8"), re.IGNORECASE | re.DOTALL)]
+    assert len(statements) >= 3 and all(re.search(r"\bset disposition=", text) for _, text in statements)
+    assert not [item for item in statements if "details_json" in item[1]]
