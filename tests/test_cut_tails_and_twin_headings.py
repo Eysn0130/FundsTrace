@@ -421,6 +421,9 @@ HELD = {
     "an unmoved balance in the lost amount's place": (
         [*WHOLE, "冻结金额", "可用余额", "柜员号", "摘要"], _with(OLDEST_FIRST, ["0.00", "1000.00", "10011", "转存"], ["0.00", "950.00", "10012", "消费"]),
         ["2024-01-05", OWN, "借", "950.00", "0.00", "950.00", "10013", "转存"]),
+    "the balance and a copy of the amount in the places of the amount and the balance": (
+        [*WHOLE, "原币金额", "摘要", "备注", "渠道"], _with(OLDEST_FIRST, ["1000.00", "转存", "甲", "网银"], ["50.00", "消费", "", "网银"]),
+        ["2024-01-05", OWN, "借", "850.00", "100.00", "", "乙"]),
     "the counterparty, another own account, in the own one's place": (
         ["交易日期", "借贷标志", "交易金额", "余额", "本方账号", "对方账号", "备注"],
         [["2024-01-03", "贷", "300.00", "300.00", PARTY, OWN, ""], ["2024-01-04", "贷", "1000.00", "1000.00", OWN, PARTY, ""],
@@ -443,6 +446,14 @@ def test_a_balance_that_goes_on_never_books_what_moved_or_was_lost(case):
     for end in ("\n", ""):
         record, _ = _last_record(head, rows, last, end)
         assert (record["disposition"], record["reason_code"]) == ("unresolved", "row_width"), end
+
+
+@pytest.mark.parametrize("rows,last", [
+    (OLDEST_FIRST, ["2024-01-05", OWN, "借", "950.00", "0.00", "10013"]),                                      # emptied
+    ([OLDEST_FIRST[0], ["2024-01-04", OWN, "借", "1000.00", "0.00"]], ["2024-01-05", OWN, "贷", "60.00", "60.00", "10013"])])   # and filled
+def test_an_account_emptied_or_filled_beside_a_teller_is_counted(rows, last):
+    record, booked_row = _last_record([*WHOLE, "柜员号", "摘要"], _with(rows, ["10011", "转存"], ["10012", "消费"]), last)
+    assert record["disposition"] == "accepted" and str(booked_row["amount"]) == last[3]
 
 
 @pytest.mark.parametrize("right,above,number", [

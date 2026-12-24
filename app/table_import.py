@@ -4045,7 +4045,7 @@ def _cell_kind(text):
 
 # A column that says whether, which way or in what unit a transaction counts.
 _TELLS_HOW_TO_TAKE = re.compile(r"状态|结果|标[志识记]|是否|冲|撤|单位|方向|借贷|收付")
-_NUMBER_HEADING = re.compile(r"号(?!.*名)|电话|手机|证件|代码|柜员|终端|(?:id|no\.?)\s*$", re.I)
+_NUMBER_HEADING = re.compile(r"号(?!.*名)|电话|手机|联系|身份证|证[件照]|凭证|编码|代码|柜员|终端|(?:id|no\.?)\s*$", re.I)
 _FEE_OR_MONEY = re.compile(_MONEY_WORD.pattern + r"|费用?$")
 
 
@@ -4173,11 +4173,17 @@ def _cut_tail(rows, start, last, candidates, *, ended):
     for balance in balances:
         if any(_same_number(row[column], other[balance]) for column in range(balance) for other in (row, *above[-1:])):
             # Another number written to the right may have moved here, and the balance to the left.
-            if any(_cell_kind(other[column]) in {"decimal", "digits"}
+            if any(_cell_kind(other[column]) in {"decimal", row_kinds[balance]}
                    and (column >= len(row) or row_kinds[column] not in {"decimal", "digits"}
                         or not _same_number(row[column], row[balance]))
                    for other in entries for column in range(balance + 1, width) if column not in placed):
                 return 0, {}
+    # An outgoing amount and the balance left change places without a trace, so a
+    # column that repeats either in the row above must repeat it here.
+    for column in range(width) if own else ():
+        copied = [source for source in (*money, *balances) if column not in placed and _same_number(entries[-1][column], entries[-1][source])]
+        if copied and not any(column < len(row) and _same_number(row[column], row[source]) for source in copied):
+            return 0, {}
     for column, kind in enumerate(row_kinds):
         written = {other[column] for other in kinds}
         if shown and own and column not in accounts and kind in numeric and written & numeric:
