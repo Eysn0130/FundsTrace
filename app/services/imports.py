@@ -3903,6 +3903,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 from . import export_limits
                 if cut := export_limits.suspects(session["case_id"], import_id, receipt["table_summary"]["documents"]):
                     receipt["table_summary"]["export_limit_suspects"] = cut
+                if limits := export_limits.query_limits(session["case_id"], import_id):
+                    receipt["table_summary"]["query_limits"] = limits
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
