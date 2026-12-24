@@ -353,8 +353,9 @@ def _canvas_keys(case_id, numbers, flows=()):
     return found
 
 
-def open_ends(case_id):
+def open_ends(case_id, account=None):
     """The suspected cuts of the case's sources in force that nothing else in the case goes on from.
+    With ``account``, as the canvas shows it, only those of the sources that write its own ledger.
 
     Each is a receipt entry with its ``source_id``, ``last_account`` (the own
     account of the last row, as the file writes it) and ``missing``: "after" or
@@ -369,7 +370,11 @@ def open_ends(case_id):
     sources = _active(case_id)
     if not sources:
         return []
-    found = _found(case_id, sources, {})
+    read = sources if account is None else [row["source_id"] for row in db.q_raw("""select distinct s.source_id
+            from flow_sources s join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id
+            where s.case_id=? and f.self_account=? and s.source_id in (select unnest(?::varchar[])) order by s.source_id""",
+        [int(case_id), account, sources])]
+    found = _found(case_id, read, {}) if read else []
     if found:
         named = sorted({entry["source_id"] for entry, _end in found})
         documents = {}
@@ -399,6 +404,15 @@ def said(entry):
     answered = (f"，已查到的区间为 {entry['answered_from']} 至 {entry['answered_to']}"
                 if entry["answered_from"] and "只查询" not in entry["reason"] else "")
     return f"银行反馈：{entry['reason']}{answered}，本人流水不全"
+
+
+def ledger_open(case_id, account, missing):
+    """Whether rows of this account's own ledger may be missing "after" its last ones, or "before" its first:
+    a suspected cut nothing goes on from, where the balances meet too, or a query the bank says went past its limit."""
+    numbers = {entry["last_account"] for entry in open_ends(case_id, account)
+               if entry["last_account"] and entry["missing"] in (missing, "either")}
+    numbers |= {number for entry in stated(case_id) for number in (entry["self_account"], entry["self_card"]) if number}
+    return any(account in keys for keys in _canvas_keys(case_id, sorted(numbers)).values())
 
 
 def incomplete_ledgers(case_id):

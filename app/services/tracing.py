@@ -16,7 +16,7 @@ put back by an automatic step. Callers own the case transaction.
 import json
 from datetime import timedelta
 
-from app import counterparty, db, ledger_navigation
+from app import counterparty, db, ledger_navigation, time_precision, transaction_time
 
 # An import decides at most this many new automatic steps under its write lock; a batch
 # with more owes them all, and the background refresh draws them in chunks (ruling on 88545dc).
@@ -805,6 +805,27 @@ def refresh_all():
             diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
 
 
+def _ledger_end(case_id, account, anchor, direction):
+    """How far the account's own ledger in this currency goes past the anchor: the written time of its last record
+    (its first, before a source), whether that reaches the anchor, and whether more of it may be missing there.
+    None where the case holds no such ledger."""
+    from . import export_limits
+    before, clock = direction == "source", transaction_time.sql_clock("f")
+    # A record folded into another ledger's copy, or cancelled, is still one this ledger lists.
+    rows = db.q_raw(f"""select f.id,f.trade_time,f.trade_time_utc,f.trade_time_original from ledger_key_flows f
+        where f.case_id=? and f.self_account=? and f.currency is not distinct from ? and {clock} is not null
+        order by {clock} {'asc' if before else 'desc'},f.id limit 1""", [case_id, account, anchor["currency"]])
+    if not rows:
+        return None
+    last, at = transaction_time.clock(rows[0]), transaction_time.clock(anchor)
+    written = transaction_time.public(rows[0])["trade_time"]
+    reaches = last <= at if before else last >= at
+    if rows[0]["trade_time_utc"] is None and time_precision.day_only(case_id, {rows[0]["id"]: last}):
+        written, reaches = written[:10], reaches or last.date() == at.date()
+    return {"at": written, "reaches": reaches,
+            "open": export_limits.ledger_open(case_id, account, "before" if before else "after")}
+
+
 def traced_steps(case_id, canvas_id, anchor_id):
     """The current answer of each step the user traced from this anchor on this canvas, read only.
 
@@ -858,6 +879,8 @@ def traced_steps(case_id, canvas_id, anchor_id):
             step.update(basis=decision["rule"], until=decision["until"])
         elif decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
+            if end := _ledger_end(case_id, account, rows[0], direction):
+                step["ledger_end"] = end
         if decision["status"] == "proven":
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
             step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
