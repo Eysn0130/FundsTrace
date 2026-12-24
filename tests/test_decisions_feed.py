@@ -509,6 +509,26 @@ def test_whatever_is_traced_feeds_the_case_when_the_canvas_is_read_again(
     assert queue.wait_idle(20) and domain.lists == 3
 
 
+def test_a_question_built_for_a_list_put_aside_is_not_named_as_pending(monkeypatch, make_queue, make_case):  # noqa: F811
+    """Read again while a question is built: what is built then is dropped, and only the new list says it is pending."""
+    domain, case_id, seen = Pairs(monkeypatch, names(2)), make_case(), []
+    domain.queue = queue = make_queue(Runtime())
+
+    def ask(app, case, position):
+        if not seen:
+            seen.append(queue.state(case_id))
+            queue.feed(case_id)
+            seen.append(queue.state(case_id))
+        domain.ask(app, case, position)
+    monkeypatch.setitem(decision_queue._feeds, "pair", decision_queue.Feed(domain.pending, ask, lambda: ("q1",)))
+    queue.feed(case_id)
+    assert queue.wait_idle(20)
+    before, after = seen
+    assert [item["position"] for item in before["pending"]] == ["group:0", "group:1"] and before["listing"] is False
+    assert after == {"busy": True, "listing": True, "waiting": None, "pending": []}
+    assert domain.built == ["group:0", "group:0", "group:1"] and domain.answered == ["group:0", "group:1"]
+
+
 def test_a_canvas_that_changes_while_it_is_listed_is_listed_again(monkeypatch, make_queue, make_case):  # noqa: F811
     domain, case_id = Pairs(monkeypatch, names(1)), make_case()
     domain.queue = queue = make_queue(Runtime())
