@@ -981,7 +981,7 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
         raise ImportError("列数不同的原表仅可保存物理来源")
     from .import_staging import StagedSequence
     positions = rows.store.mapping() if isinstance(rows, StagedSequence) else set()
-    for row in rows:
+    for row in rows if _row_refs is not None else _copies(rows):
         position = row.get("_source_row")
         if (type(position) is not int or position <= 0 or position in positions
                 or row.get("_source_sheet") != source["sheet"]
@@ -996,6 +996,12 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
         if _row_refs is not None:
             _row_refs.append(row)
     return source
+
+
+def _copies(rows):
+    """The rows for one reading that changes none of them (StagedSequence.copies)."""
+    from .import_staging import StagedSequence
+    return rows.copies() if isinstance(rows, StagedSequence) else rows
 
 
 def _csv_filename(filename):
@@ -1279,7 +1285,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             # Bound standalone history by the requested triples. The full
             # Python fingerprint still decides every duplicate.
             requested = set()
-            for row in rows:
+            for row in _copies(rows):
                 key = tuple(row.get(field) or "" for field in ("trade_no", "payer_account", "payee_account"))
                 # Stored columns are VARCHAR. Coercing a truthy scalar
                 # would invent matches absent from _row_key equality.
@@ -1355,7 +1361,16 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
 
         seen, final, references, dup = {}, [], [], 0
         batch_accts = set()
-        for r in rows:
+        # 导入时声明的本方账号（"本方账号"列中出现过的账号）→ 主账号候选。
+        # 本方账号列（交易账号）出现的全部账号均视为本次导出的本方账号，默认全部标记；
+        # 导入预览界面会列出清单供勾选确认，可取消非主账号。
+        # 注意：本方账号声明是"文件级"属性——即使全部行因去重被跳过，
+        # 文件声明的本方账号仍应标记（重复导入时标记保持/确认，不丢失）
+        self_map = {}
+        # An archive that met history still holds its rows; reading those again decodes nothing.
+        for r in rows if archive and not compact_insert else _copies(rows):
+            if account := (r.get("self_account") or "").strip():
+                self_map.setdefault(account, (r.get("self_name") or "").strip())
             # Match the value insertion will persist, without reinterpreting
             # genuinely unknown currency values in an existing database.
             k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _posting_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
@@ -1466,16 +1481,6 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                 del reference_frame
         st = dict(stats or {})
         st.update({"ok": len(final), "rows_dup": dup, "batch_id": batch_id})
-        # 导入时声明的本方账号（"本方账号"列中出现过的账号）→ 主账号候选。
-        # 本方账号列（交易账号）出现的全部账号均视为本次导出的本方账号，默认全部标记；
-        # 导入预览界面会列出清单供勾选确认，可取消非主账号。
-        # 注意：本方账号声明是"文件级"属性——即使全部行因去重被跳过，
-        # 文件声明的本方账号仍应标记（重复导入时标记保持/确认，不丢失）
-        self_map = {}
-        for r in rows:
-            sa = (r.get("self_account") or "").strip()
-            if sa:
-                self_map.setdefault(sa, (r.get("self_name") or "").strip())
         st["self_accounts"] = [{"account": a, "name": n} for a, n in self_map.items()]
         st["self_accounts_count"] = len(self_map)
         # 主账号匹配：本批次中出现、且已被标记为主账号的账号数（标记跟随账号，自动保持）

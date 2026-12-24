@@ -274,10 +274,29 @@ def _unpack_value(payload):
 
 class _TrackedDict(dict):
     """Ordinary mutable parser facts with bounded, write-back dirty tracking."""
-    def __init__(self, value, changed, ensure):
-        self._changed = changed
-        self._ensure = ensure
+    __slots__ = ("_staged_store", "_staged_identity", "_staged_size", "_staged_binding", "_staged_binding_size",
+                 "_staged_details_version", "__weakref__")
+
+    def __init__(self, value, store, identity, size):
         super().__init__(value)
+        self._staged_store, self._staged_identity, self._staged_size = store, identity, size
+
+    def _ensure(self):
+        store = self._staged_store()
+        if store is None or store._live.get(self._staged_identity) is not self:
+            raise ValueError("staged import plan is closed")
+        store._check()
+        return store
+
+    def _changed(self):
+        store = self._ensure()
+        if self._staged_identity not in store._dirty:
+            store._dirty_bytes += self._staged_size
+        store._dirty[self._staged_identity] = self
+        store.peak_dirty_records = max(store.peak_dirty_records, len(store._dirty))
+        store.peak_dirty_input_bytes = max(store.peak_dirty_input_bytes, store._dirty_bytes)
+        if len(store._dirty) >= PLAN_CHUNK or store._dirty_bytes >= PLAN_CHUNK_BYTES:
+            store.flush()
 
     def __getitem__(self, key):
         value = super().__getitem__(key)
@@ -408,6 +427,7 @@ class PlanStore:
         self._binding_bytes = 0
         self._cache = OrderedDict()
         self._live = weakref.WeakValueDictionary()
+        self._self = weakref.ref(self)
         self._counts = {}
         self._read_bytes = 0
         self._sizes = {}
@@ -551,55 +571,37 @@ class PlanStore:
         dict.__getitem__(item, "details").update(self._member_details[dict.__getitem__(item, "member_path")])
         item._staged_details_version = self._details_version
 
-    def _track(self, kind, position, payload, details_version=0, binding=None):
-        identity = kind, position
-        cached = self._live.get(identity)
-        if cached is not None:
-            return cached
+    def _read(self, kind, payload, details_version, binding):
+        """One stored item with the notes derived for it: value, size, those notes and the details version."""
         raw = _unpack_value(payload)
         size = len(raw)
         self.decoded_bytes += size
         self.decode_calls += 1
         value = _decode_value(raw)
-        owner = weakref.ref(self)
-        def ensure():
-            store = owner()
-            if store is None or store._live.get(identity) is not result_ref():
-                raise ValueError("staged import plan is closed")
-            store._check()
-        def changed():
-            store = owner()
-            if store is None:
-                raise ValueError("staged import plan is closed")
-            store._check()
-            current = result_ref()
-            if current is None:
-                raise ValueError("staged import value is unavailable")
-            if identity not in store._dirty:
-                store._dirty_bytes += size
-            store._dirty[identity] = current
-            store.peak_dirty_records = max(store.peak_dirty_records, len(store._dirty))
-            store.peak_dirty_input_bytes = max(store.peak_dirty_input_bytes, store._dirty_bytes)
-            if len(store._dirty) >= PLAN_CHUNK or store._dirty_bytes >= PLAN_CHUNK_BYTES:
-                store.flush()
-        result = _TrackedDict(value, changed, ensure)
-        result._staged_identity = identity
-        result._staged_store = owner
-        result._staged_binding = _validate(json.loads(binding)) if binding else {}
+        staged_binding = _validate(json.loads(binding)) if binding else {}
         expected_fields = {"occurrence_scope"} if kind == "records" else {"_occurrence_key", "_occurrence_scope"}
         required_field = "occurrence_scope" if kind == "records" else "_occurrence_scope"
-        if binding and (required_field not in result._staged_binding or not set(result._staged_binding) <= expected_fields):
+        if binding and (required_field not in staged_binding or not set(staged_binding) <= expected_fields):
             raise ValueError("invalid staged occurrence binding")
+        if kind == "records" and details_version < self._details_version:
+            value["details"].update(self._member_details[value["member_path"]])
+            details_version = self._details_version
+            size += self._member_details_sizes[value["member_path"]]
+        if staged_binding:
+            (value["details"] if kind == "records" else value).update(staged_binding)
+            size += len(binding.encode("utf-8"))
+        return value, size, staged_binding, details_version
+
+    def _track(self, kind, position, payload, details_version=0, binding=None):
+        identity = kind, position
+        cached = self._live.get(identity)
+        if cached is not None:
+            return cached
+        value, size, staged_binding, details_version = self._read(kind, payload, details_version, binding)
+        result = _TrackedDict(value, self._self, identity, size)
+        result._staged_binding = staged_binding
         result._staged_binding_size = len(binding.encode("utf-8")) if binding else 0
         result._staged_details_version = details_version
-        if kind == "records" and details_version < self._details_version:
-            self._apply_member_details(result)
-            size += self._member_details_sizes[value["member_path"]]
-        if result._staged_binding:
-            target = dict.__getitem__(result, "details") if kind == "records" else result
-            dict.update(target, result._staged_binding)
-            size += len(binding.encode("utf-8"))
-        result_ref = weakref.ref(result)
         self._live[identity] = result
         self._cache[identity] = result
         self._sizes[identity] = size
@@ -821,8 +823,21 @@ class StagedSequence(Sequence):
         finally:
             cursor.close()
 
+    def copies(self):
+        """Every item once, for a reader that keeps and changes nothing: plain dictionaries, never written back."""
+        store = self.store
+        store.flush()
+        store.read_queries += 1
+        cursor = store._con.execute("select payload,details_version,binding from items where kind=? order by position", (self.kind,))
+        try:
+            for payload, version, binding in cursor:
+                store._check()
+                yield store._read(self.kind, payload, version, binding)[0]
+        finally:
+            cursor.close()
+
     def journal_with_rows(self, rows):
-        """Read every journal entry and its possibly absent financial row."""
+        """Copies of every journal entry and its possibly absent financial row."""
         store = self.store
         if self.kind != "records" or rows.store is not store or rows.kind != "rows":
             raise ValueError("financial rows belong to another staged plan")
@@ -836,13 +851,13 @@ class StagedSequence(Sequence):
         try:
             for position, payload, version, binding, row_position, row_payload, row_version, row_binding in cursor:
                 store._check()
-                record = store._track("records", position, payload, version, binding)
+                record = store._read("records", payload, version, binding)[0]
                 if record["record_no"] != position:
                     raise ValueError("non-consecutive staged source records")
                 row = None
                 if row_position is not None:
                     matched_rows += 1
-                    row = store._track("rows", row_position, row_payload, row_version, row_binding)
+                    row = store._read("rows", row_payload, row_version, row_binding)[0]
                     number = row["_source_row"]
                     if type(number) is not int or number != position:
                         raise ValueError("invalid staged source position")

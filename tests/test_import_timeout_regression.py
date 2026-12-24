@@ -26,15 +26,16 @@ def test_public_staged_validation_reads_each_journal_once_per_phase(
     cid, other = make_case("Synthetic scan cost"), make_case("Synthetic isolated case")
     before_other = snapshot(database, other)
     reads, active = defaultdict(list), []
-    track = import_staging.PlanStore._track
+    read = import_staging.PlanStore._read
     positions = list(range(1, count + 1))
 
-    def observed(store, kind, position, *args, **kwargs):
-        # Count fetched journal payloads before cache lookup, including the
-        # manifest's joined reader and the writer's plain iteration.
+    def observed(store, kind, *args, **kwargs):
+        # Count decoded journal payloads by the row they stand for, including
+        # the manifest's joined reader and the writer's plain iteration.
+        found = read(store, kind, *args, **kwargs)
         if active and kind == "records":
-            reads[active[-1]].append(position)
-        return track(store, kind, position, *args, **kwargs)
+            reads[active[-1]].append(found[0]["record_no"])
+        return found
 
     def phase(name, function):
         def call(*args, **kwargs):
@@ -45,7 +46,7 @@ def test_public_staged_validation_reads_each_journal_once_per_phase(
                 active.pop()
         return call
 
-    monkeypatch.setattr(import_staging.PlanStore, "_track", observed)
+    monkeypatch.setattr(import_staging.PlanStore, "_read", observed)
     monkeypatch.setattr(import_validation, "table_manifest", phase("manifest", import_validation.table_manifest))
     monkeypatch.setattr(imports, "_write_feedback_journal", phase("journal", imports._write_feedback_journal))
     for attempt in range(2):

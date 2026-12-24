@@ -2047,14 +2047,16 @@ def _write_feedback_journal(cid, source_id, plan):
     # caller's import transaction also rolls back earlier chunks on a late
     # sequence/link/count failure; no receipt is published before this returns.
     accepted_count = 0
-    for number, record in enumerate(plan["records"], 1):
+    from app.import_staging import StagedSequence
+    records = plan["records"].copies() if isinstance(plan["records"], StagedSequence) else plan["records"]
+    for number, record in enumerate(records, 1):
         if record["record_no"] != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
         if record["disposition"] == "accepted":
             if record["record_no"] not in refs:
                 raise importer.ImportError("反馈包来源关联不完整")
             accepted_count += 1
-        # A staged record hands out copies: take the cells from one copy and encode that copy.
+        # The plan keeps its notes: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
             identity_rows.extend([cid, source_id, record["record_no"], *row] for row in table_import.identity_cell_rows(cells))
