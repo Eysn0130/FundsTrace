@@ -5985,7 +5985,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     layoutJob=null;
     if(failed){state.layout=previousLayout;window.FundsCanvasEditor?.syncControls?.();}
     // Nobody asked for this run: without a result the canvas is only fitted.
-    layoutStatus(quiet&&failed?'':message);if(quiet&&failed)fitGraph();
+    layoutStatus(quiet&&failed?'':message);if(quiet&&failed&&sameGraphMatrix(view.cameraFit?.matrix,graph.get?.('group')?.getMatrix?.()))fitGraph();
     graphMetric('layout',{outcome:failed?'retained':'committed',attempts:job.attempts.length});
     if (pendingGraphContext?.ready && isCurrentCase(context)) void applyPendingFocusEdge();
   }

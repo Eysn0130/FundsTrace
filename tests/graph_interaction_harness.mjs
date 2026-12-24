@@ -2440,6 +2440,20 @@ function layoutFailureScene(kind='dagre',options={}) {
   return{...f,workers,tasks,kernel,geometry,calculate,begin,quiet};
 }
 
+test('a spacing nobody asked for that fails says nothing, and never takes back a camera the user moved meanwhile',async()=>{
+  for(const moved of [false,true]){
+    const f=layoutFailureScene('auto');let fits=0;f.env.fitGraph=()=>{fits++;};
+    f.state.graphView.cameraFit={fits:true,zoom:1,width:1100,height:700,matrix:Array.from(f.state.graph.get('group').getMatrix())};
+    const places=JSON.stringify(f.coords()),pending=f.h.run('relayout(true,false,state.layout,null,false,true)');await f.quiet();
+    assert.equal(f.tasks.length,1);assert.equal(f.h.element('#graphLayoutStatus').textContent||'','');
+    if(moved)f.state.graph.zoomTo(1.7);
+    f.env.FundsGraphLayout={...f.kernel,run:async()=>{throw new Error('synthetic retry failure')}};
+    f.tasks[0].worker.deliver(f.calculate(f.tasks[0].message.input),{quality:null});await f.drain(pending);
+    assert.equal(f.h.run('!!layoutJob'),false);assert.equal(JSON.stringify(f.coords()),places);
+    assert.equal(f.h.element('#graphLayoutStatus').textContent||'','');assert.equal(fits,moved?0:1);
+  }
+});
+
 test('repeating the layout command turns the reading direction, and undo returns both the places and the direction',async()=>{
   const f=layoutFailureScene('auto'),run=async()=>{const from=f.tasks.length,pending=f.h.element('#btnRelayout').onclick();
     for(let pass=0;pass<60;pass++){await new Promise(resolve=>setImmediate(resolve));
