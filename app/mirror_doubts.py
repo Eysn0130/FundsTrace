@@ -4,18 +4,24 @@ Two books that name each other can each lack the other half of a different trans
 look like one. The rows around them tell: a third book writes a movement with one of the two that its own book does
 not have; the two books put what went to and fro between them in different orders; an earlier transfer back stands
 in one book only, so either row may be its return; the payment came back at once and was made again, or was made
-again to another number of the payee's. Such a pair waits for judgment. Read-only; no remark is read.
+again to another number of the payee's; or the payer's book begins and the payee's ends right beside the pair, where
+neither can show the other half. Such a pair waits for judgment, unless both rows write one serial that nothing else
+in the case writes (``numbered``, asked by the caller). Read-only; no remark is read.
 """
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
+import re
 
-from . import account_keys, counterparty, db, mirror_pairs, mirror_relations
+from . import account_identity, account_keys, counterparty, db, mirror_pairs, mirror_relations
 
 # An earlier transfer back that one book lacks is looked for this far before the pair.
 BACK_REACH = timedelta(days=31)
+# A serial long enough that two books never write it by chance: so many characters, so many of them no date and time.
+SOLE_LENGTH, SOLE_REST = 12, 10
+_DATED = re.compile(r"^(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)?0*")
 
 
 def doubted(case_id, pairs, classes):
@@ -23,13 +29,50 @@ def doubted(case_id, pairs, classes):
     if not pairs:
         return set()
     books, names = _books(case_id, pairs, classes)
+    extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair})
     found = set()
     for payer, payee in pairs:
         around = _Around(*({**row, "clock": mirror_pairs._clock(row)} for row in (payer, payee)), books, names)
         if (around.third_book() or around.out_of_step() or around.older_return() or around.paid_again()
-                or around.other_card()):
+                or around.other_card() or around.beside_ends(extents)):
             found.add(payer["id"])
     return found
+
+_WRITTEN = re.compile(r'[^"\\]{12,}')  # A value of a stored record's JSON, nested JSON included.
+
+
+def numbered(case_id, pairs):
+    """The payer record IDs of the pairs whose two rows write one long serial, and no other row of the case does,
+    a row left out of the ledger included."""
+    named = {}
+    for payer, payee in pairs:
+        serial = mirror_pairs._plain_serial(payer)
+        if (serial and serial == mirror_pairs._plain_serial(payee) and len(serial) >= SOLE_LENGTH
+                and len(_DATED.sub("", serial)) >= SOLE_REST and not account_keys.unusable_identifier(serial)):
+            named[payer["id"]] = serial
+    if not named:
+        return set()
+    counts = {row["serial"]: row["n"] for row in db.q_raw(
+        f"""select trim(trade_no) serial,count(*) n from {db.case_flows(case_id)}
+            where case_id=? and trim(trade_no) in (select unnest(?::varchar[])) group by 1""",
+        [case_id, sorted(set(named.values()))])}
+    named = {payer: serial for payer, serial in named.items() if counts.get(serial) == 2}
+    unposted = set()
+    with db.raw_rows("""select r.details_json details from import_records r left join import_source_operations o
+            on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
+                     [case_id]) as records:
+        for record in records:
+            unposted.update(text.strip() for text in _WRITTEN.findall(record["details"] or ""))
+    return {payer for payer, serial in named.items() if serial not in unposted}
+
+
+def _extents(case_id, accounts):
+    """{own account: (first, last) time its book writes}."""
+    return {row["account"]: (row["first"], row["last"]) for row in db.q_raw(
+        f"""select self_account account,min(coalesce(trade_time_utc,trade_time)) as "first",
+                max(coalesce(trade_time_utc,trade_time)) as "last" from {db.case_flows(case_id)}
+            where case_id=? and self_account in (select unnest(?::varchar[])) group by 1""", [case_id, sorted(accounts)])}
 
 
 def _books(case_id, pairs, classes):
@@ -53,7 +96,7 @@ def _books(case_id, pairs, classes):
     for row in sorted(rows, key=lambda row: (row["clock"], row["id"])):
         own = row["self_account"]
         names[own].add(row["payer_name"] if own == row["payer_account"] else row["payee_name"])
-        row["dated"] = row["id"] in days
+        row["dated"], row["reach"] = row["id"] in days, mirror_pairs._reach(row, days)
         for account in {own, row["payer_account"], row["payee_account"]}:
             books[account, row["amount"], row["currency"], row["basis"]].append(row)
     return books, {own: written - {None, ""} for own, written in names.items()}
@@ -69,10 +112,9 @@ def _other(row):
 
 
 def _meet(row, other):
-    """Whether the two may be booked at one time; a row with no time of day, at any time of its day."""
-    if row["dated"] or other["dated"]:
-        return row["clock"].date() == other["clock"].date()
-    return abs(row["clock"] - other["clock"]) <= mirror_pairs.TOLERANCE
+    """Whether the two may be booked at one time, by the times their cells allow."""
+    (low, high), (first, last) = row["reach"], other["reach"]
+    return max(low, first) - min(high, last) <= mirror_pairs.TOLERANCE
 
 
 class _Around:
@@ -112,8 +154,9 @@ class _Around:
 
     @staticmethod
     def _print(row):
-        return ((row["clock"], row["balance"], row["trade_no"], _paying(row))
-                if row["balance"] is not None and row["trade_no"] else None)
+        peer = row["payee_account" if _paying(row) else "payer_account"]
+        return ((row["clock"], row["balance"], _paying(row), row["trade_no"] or ("no serial", peer))
+                if row["balance"] is not None else None)
 
     def _may_be(self, row, account):
         """Whether the row's other end may be this account: its number, no usable number, or a name its book bears."""
@@ -124,6 +167,13 @@ class _Around:
     def out_of_step(self):
         """Whether the two books write what went to and fro between them in different orders or numbers."""
         ours, theirs = ([row for row in self._own(side, mirror_pairs.WHOLE_REACH) if self._between(row)] for side in (0, 1))
+        # A row just past the edge belongs with the other book's row just within it.
+        beyond = [[row for row in self._own(side, mirror_pairs.WHOLE_REACH + mirror_pairs.TOLERANCE) if self._between(row)]
+                  for side in (0, 1)]
+        ids = {row["id"] for row in (*ours, *theirs)}
+        ours, theirs = ([row for row in rows if row["id"] in ids or any(
+            row["payer_account"] == other["payer_account"] and _meet(row, other) for other in others)]
+            for rows, others in ((beyond[0], theirs), (beyond[1], ours)))
         ways = [[row["payer_account"] == self.ends[0] for row in rows] for rows in (ours, theirs)]
         if sorted(ways[0]) != sorted(ways[1]):
             return True
@@ -142,22 +192,44 @@ class _Around:
 
     def paid_again(self):
         """Whether the amount came back to the payer at once and left again before the receipt, or the payee got it,
-        sent it back and got it again, whoever the rows name."""
+        sent it back and got it again. A row that names somebody else for certain is neither, unless both name the same."""
         near = mirror_pairs.TOLERANCE
         for side, own in ((0, self.payer), (1, self.payee)):
             rows = [row for row in self._own(side, near) if row["id"] != own["id"] and not row["dated"]]
             came, left = [row for row in rows if not _paying(row)], [row for row in rows if _paying(row)]
             if any(came_in["clock"] <= out["clock"] and (own["clock"] <= came_in["clock"] if not side else
-                                                         out["clock"] <= own["clock"]) for came_in in came for out in left):
+                                                         out["clock"] <= own["clock"])
+                   and (_other(came_in)[0] == _other(out)[0] or not (self._stranger(came_in) or self._stranger(out)))
+                   for came_in in came for out in left):
                 return True
         return False
 
+    def _stranger(self, row):
+        """Whether the row's other end is, by a complete number and a name, somebody who is neither of the two."""
+        number, name = _other(row)
+        return (bool(number) and number not in self.ends and not counterparty.is_placeholder(number)
+                and not account_keys.unusable_identifier(number) and not account_keys.partial_number(number)
+                and account_identity.strangers({name, *self.names.get(number, ())} - {None, ""},
+                                               {known for end in self.ends for known in self.names.get(end, ())}))
+
     def other_card(self):
-        """Whether the payer also paid, or the payee also got from, another number under the other's name."""
+        """Whether the payer also paid, or the payee also got from, another number under the other's name, and that
+        number has no book here that writes the very same."""
         for side in (0, 1):
             account, names = self.ends[1 - side], self.names.get(self.ends[1 - side], ())
-            for row in self._own(side, mirror_pairs.LONE_REACH):
-                number, name = _other(row)
-                if _paying(row) == (not side) and number != account and name in names:
+            also = [row for row in self._own(side, mirror_pairs.LONE_REACH) if _paying(row) == (not side)
+                    and _other(row)[0] != account and _other(row)[1] in names]
+            for row in also:
+                own = [other for other in self._within(side, mirror_pairs.LONE_REACH + mirror_pairs.TOLERANCE)
+                       if other["self_account"] == _other(row)[0] and _paying(other) != _paying(row)
+                       and self._may_be(other, self.ends[side]) and _meet(row, other)]
+                if len(own) != 1 or any(_meet(another, own[0]) for another in also
+                                        if another is not row and _other(another)[0] == _other(row)[0]):
                     return True
         return False
+
+    def beside_ends(self, extents):
+        """Whether the payer's book begins right before the pair and the payee's ends right after it."""
+        first, last = extents[self.ends[0]][0], extents[self.ends[1]][1]
+        return (first >= mirror_pairs._clamped(self.low, -mirror_pairs.LONE_REACH)
+                and last <= mirror_pairs._clamped(self.high, mirror_pairs.LONE_REACH))

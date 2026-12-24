@@ -808,11 +808,11 @@ def broken_by_time(spans, index, unread):
     """For each (account, currency, start, end): whether the ledger's own balances prove that it lacks a row there,
     from the nearest record before ``start`` to the nearest after ``end`` as far as the ledger goes.
 
-    They do when they follow the amounts somewhere, and no order at all, in or out of time, makes them follow
-    throughout. Read apart from each other are the stretches either side of what proves nothing: records of one
+    They do when they follow the amounts somewhere, and no order at all, in or out of time, carries them all from the
+    balance before the first records to the one after the last. Read apart from each other are the stretches either side of what proves nothing: records of one
     undecided time that hold one with no balance, two alike, one a statement contradicts, or more than TIE_ORDERS;
-    and a step a row the import could not enter may fill (``unread(number, low, high)``: whether span ``number``
-    has one between two times). ``index``: the ``_movement_index`` of these ledgers."""
+    and a step that a row of another amount, which the import could not enter, may fill (``unread(number, low,
+    high)``: whether span ``number`` has one between two times). ``index``: the ``_movement_index`` of these ledgers."""
     from bisect import bisect_left, bisect_right
     timelines, _, undated, withheld, reach = index
     answers = []
@@ -830,10 +830,10 @@ def broken_by_time(spans, index, unread):
             if not plain or before is not None and unread(number, before, run[-1]["trade_time"]):
                 stretches.append([])
             if plain:
-                stretches[-1] += run
+                stretches[-1].append(run)
             before = run[0]["trade_time"]
-        steps = [[(row["balance"] - _signed(row), row["balance"]) for row in rows] for rows in stretches]
-        answers.append(any(set(old for old, _ in rows) & set(new for _, new in rows) for rows in steps)
+        steps = [[[(row["balance"] - _signed(row), row["balance"]) for row in run] for run in runs] for runs in stretches if runs]
+        answers.append(any({old for run in runs for old, _ in run} & {new for run in runs for _, new in run} for runs in steps)
                        and not all(map(_one_path, steps)))
     return answers
 
@@ -842,19 +842,24 @@ def _signed(row):
     return -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
 
 
-def _one_path(steps):
-    """Whether steps (balance before, balance after) make one unbroken run in some order: an Eulerian path."""
+def _one_path(runs):
+    """Whether the runs' steps (balance before, balance after) make one unbroken way in some order, from a balance
+    before the first run to one after the last: an Eulerian path between the two."""
     degree, parent = defaultdict(int), {}
 
     def root(value):
         while parent.setdefault(value, value) != value:
             parent[value] = value = parent[parent[value]]
         return value
-    for old, new in steps:
+    for old, new in (step for run in runs for step in run):
         degree[old] -= 1
         degree[new] += 1
         parent[root(old)] = root(new)
-    return sum(map(abs, degree.values())) <= 2 and len({root(value) for value in degree}) <= 1
+    starts, ends = {old for old, _ in runs[0]}, {new for _, new in runs[-1]}
+    uneven = sorted((count, value) for value, count in degree.items() if count)
+    return (len({root(value) for value in degree}) == 1 and
+            (bool(starts & ends) if not uneven else [count for count, _ in uneven] == [-1, 1]
+             and uneven[0][1] in starts and uneven[1][1] in ends))
 
 
 def _runs(rows, reach):

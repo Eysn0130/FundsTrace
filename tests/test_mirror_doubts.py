@@ -3,11 +3,13 @@
 A pays B 43 at 10:00:00 and B books 43 from A five seconds later. Each case adds rows that show the two may be of
 different transfers, and the pair waits; the last ones add business that shows nothing of the kind, and it folds.
 """
+from datetime import datetime, timedelta
+
 import pytest
 
 from app import db, mirror_mutual, mirror_pairs
 from test_cross_source_support import register
-from test_mirror_mutual import A, B, C, HEAD, LOST, NAMES, OTHER, P, R, _case, _ledger, _rules
+from test_mirror_mutual import A, B, C, HEAD, LOST, NAMES, OTHER, P, R, _case, _ledger, _rules, _stamp
 from test_mirror_second_review import book
 
 BOTH, ONE = (A, B), (A,)
@@ -59,6 +61,9 @@ def test_rows_that_may_be_the_other_half_keep_the_pair_waiting(client, make_case
     # An older transfer back that both books have, and one more than a month before.
     ([("2041-03-08 10:00:00", B, 43), P], [("2041-03-08 09:59:50", A, -43), R], []),
     ([P], [("2041-02-11 10:00:00", A, -43), R], []),
+    # Either goes on with others for the amount, right after it or right before.
+    ([P, ("10:00:30", C, 43), ("10:00:50", OTHER, -43)], [R], [("10:00:29", A, -43)]),
+    ([P], [("09:59:00", C, 43), ("09:59:30", OTHER, -43), R], [("09:58:59", B, -43)]),
 ])
 def test_other_business_of_the_amount_leaves_the_pair_folded(client, make_case, ours, theirs, third):
     cid = _three(client, make_case, ours, theirs, third)
@@ -67,9 +72,28 @@ def test_other_business_of_the_amount_leaves_the_pair_folded(client, make_case, 
     assert pair["rule"] == "120s"
 
 
-def test_a_ledger_written_out_again_under_another_card_tells_nothing(client, make_case):
+@pytest.mark.parametrize("theirs,rules", [
+    ([("10:05:04", A, 43)], ["120s", "120s"]), ([], []), ([("10:05:04", A, 43), ("10:05:09", A, 43)], [])])
+def test_a_payment_to_the_payees_other_card_counts_unless_that_cards_book_has_it(client, make_case, monkeypatch, theirs, rules):
+    monkeypatch.setitem(NAMES, OTHER, NAMES[B])
+    cid = make_case("Synthetic payments to two cards")
+    for own, moves in ((A, [P, ("10:05:00", OTHER, -43)]), (B, [R]), (OTHER, theirs)):
+        ends = [[*row[:3], C, NAMES[C], *row[5:]] if row[6] == "1.00" else row for row in _ledger(own, moves, True)]
+        register(client, cid, book(f"{own}.csv", ends, head=HEAD))
+    assert _rules(cid) == rules
+
+
+def test_one_transfer_a_day_folds_every_day(client, make_case):
+    """A pair may stand on the edge of another's three days, its payment within them and its receipt just past."""
+    days = [datetime(2041, 3, 1, 10) + timedelta(days=day, seconds=day * 7 % 20) for day in range(12)]
+    ours, theirs = [(str(day), B, -43) for day in days], [(str(day + timedelta(seconds=6)), A, 43) for day in days]
+    assert _rules(_case(client, make_case, ours, theirs, whole=BOTH)) == ["120s"] * 12
+
+
+@pytest.mark.parametrize("serial", ["SYNSERIAL0001", ""])
+def test_a_ledger_written_out_again_under_another_card_tells_nothing(client, make_case, serial):
     """B's holder's file holds B's ledger twice, the second time under another card: same time, amount, balance and serial."""
-    ours, theirs = [("10:00:00", B, -43)], [("10:00:05", A, 43, {"serial": "SYNSERIAL0001"})]
+    ours, theirs = [("10:00:00", B, -43)], [("10:00:05", A, 43, {"serial": serial})]
     cid = make_case("Synthetic ledger under two cards")
     register(client, cid, book("a.csv", _ledger(A, ours, True), head=HEAD))
     rows = _ledger(B, theirs, True)
@@ -128,6 +152,28 @@ def test_a_gap_in_both_books_is_seen_past_rows_that_prove_nothing(client, make_c
     assert mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
 
 
+@pytest.mark.parametrize("own,currency,amount", [(None, "未知币", "43.00"), ("", "CNY", "43.00"), (None, "CNY", "不详")])
+def test_the_other_halves_the_import_could_not_enter_keep_the_pair_waiting(client, make_case, own, currency, amount):
+    """A's file has this receipt's payment and B's this payment's receipt, both left out of the ledger."""
+    cid = make_case("Synthetic halves left out")
+    for name, moves, at in ((A, [("2041-03-14 09:00:00", C, 1), ("09:44:00", B, -43), ("09:50:00", C, 1), P], "09:44:00"),
+                            (B, [R, ("10:09:00", C, 1), ("10:20:00", A, 43), ("10:30:00", C, 1)], "10:20:00")):
+        rows = [[row[0], name if own is None else own, *row[2:6], amount, row[7], currency, *row[9:]]
+                if row[0].endswith(at) else row for row in _ledger(name, moves, True)]
+        register(client, cid, book(f"{name}.csv", rows, head=HEAD))
+    assert _rules(cid) == []
+
+
+def test_a_gap_is_seen_where_the_balance_goes_to_and_fro(client, make_case):
+    """Money in, money out, nothing left: the balances still follow one another, but from the wrong end to the wrong end."""
+    around = [("2041-03-10 08:00:00", C, 43), ("2041-03-10 09:00:00", OTHER, -43),
+              ("2041-03-19 08:00:00", C, 43), ("2041-03-19 09:00:00", OTHER, -43)]
+    ours = [*around, ("09:43:00", C, 43), ("09:44:00", B, -43, LOST), ("09:57:00", C, 43), P]
+    theirs = [*around, R, ("10:03:00", OTHER, -43), ("10:20:00", A, 43, LOST), ("10:21:00", OTHER, -43)]
+    cid = _case(client, make_case, ours, theirs, whole=BOTH)
+    assert _rules(cid) == [] and mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
+
+
 @pytest.mark.parametrize("own,currency", [("", "CNY"), ("SYN A 0001", "未知币"), (A, "未知币")])
 def test_rows_the_import_could_not_enter_leave_the_book_open(client, make_case, own, currency):
     """A's file writes an earlier payment and what came in before it, but names no own account, or spells it
@@ -150,3 +196,42 @@ def test_rows_the_import_could_not_enter_leave_the_book_open(client, make_case, 
 def test_what_a_third_book_shows_missing_counts_as_far_as_the_balances_reach(client, make_case, ours, sent):
     """A lacks one 43 in and one out, so its balances close; C's book writes the one that came in."""
     assert _rules(_three(client, make_case, ours, [R], [(sent, A, -43)], ONE)) == []
+
+
+SERIAL = {"serial": "SYNX7Q0P4418820931"}
+
+
+@pytest.mark.parametrize("serial,elsewhere,folded", [
+    (SERIAL, {}, True), (SERIAL, SERIAL, False),
+    # Too short once its date is gone: each book's own count of the day.
+    ({"serial": "20410315000123"}, {}, False), ({"serial": "SYNX7Q0P"}, {}, False),
+])
+@pytest.mark.parametrize("theirs,whole", [
+    ([("2041-03-09 10:00:00", A, -43)], BOTH),  # B paid A earlier and A's book lacks it.
+    ([("10:00:07", OTHER, 43)], ()),  # No balance shows either book whole.
+])
+def test_one_long_serial_only_the_two_rows_write_settles_the_pair(client, make_case, serial, elsewhere, folded, theirs, whole):
+    ours = [("10:00:00", B, -43, serial), ("2041-03-01 10:00:00", OTHER, -7, elsewhere)]
+    rules = _rules(_case(client, make_case, ours, sorted([*theirs, ("10:00:05", A, 43, serial)], key=lambda row: _stamp(row[0])), whole=whole))
+    assert bool(rules) is folded
+
+
+@pytest.mark.parametrize("begins,ends,folded", [
+    ("09:52:00", "10:08:00", False), ("09:40:00", "10:08:00", True), ("09:52:00", "10:40:00", True)])
+def test_two_files_cut_right_beside_the_pair_do_not_prove_it(client, make_case, begins, ends, folded):
+    cid = make_case("Synthetic files cut beside the pair")
+    register(client, cid, book("a.csv", _ledger(A, [P], True, first=_stamp(begins)), head=HEAD))
+    register(client, cid, book("b.csv", _ledger(B, [R], True, last=_stamp(ends)), head=HEAD))
+    assert _rules(cid) == ["120s"] * folded
+
+
+@pytest.mark.parametrize("written,rules", [("SYNX7Q0P4418820932", ["mutual"]), (SERIAL["serial"], [])])
+def test_a_serial_that_an_unposted_row_also_writes_settles_nothing(client, make_case, written, rules):
+    """The third row's amount cannot be read, so only the file's own record keeps its serial."""
+    pay, take = ("10:00:00", B, -43, SERIAL), ("10:00:05", A, 43, SERIAL)
+    cid = _case(client, make_case, [pay], [take, ("10:00:07", OTHER, 43)], whole=())
+    rows = _ledger(C, [("10:30:00", OTHER, 5, {"serial": written})])
+    rows[1][6] = "不详"
+    register(client, cid, book("c.csv", rows, head=HEAD))
+    assert db.q_raw("select 1 from import_records where case_id=? and disposition in ('unresolved','review')", [cid])
+    assert _rules(cid) == rules

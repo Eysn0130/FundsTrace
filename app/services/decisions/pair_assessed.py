@@ -67,12 +67,6 @@ class Rival(NamedTuple):
     why: str | None
 
 
-# A name that is no holder's: an account money waits in, or one masked or unread in part.
-# Or a bank's or a clearing house's own: what goes back, or is sent through one, is often booked under it.
-_NO_HOLDER = re.compile("清算|过渡|暂收|暂付|挂账|待处理|待划转|内部户|备付金|应付|应收|[某×●○□?？]"
-                        "|内部[账帐]|在途|归集|往[账帐]|来[账帐]|跨行|银行|支行|分行|营业部|信用社|信用合作|信用联社|农信|储蓄所|汇划|汇款|汇兑|退汇|退款|往来|专户"
-                        "|结算|网联|银联|支付|财付通")
-_HAN = re.compile("[一-鿿]")
 # Words that make a posting the return, the correction or somebody else's payment of another one.
 _OTHER_EVENT = re.compile(
     "|".join(table_amount_sign.REVERSAL_WORDS)
@@ -229,23 +223,6 @@ def _known_as(ledgers, account):
     return own | others
 
 
-def _within(short, long):
-    """Whether `short` is `long` with characters left out, wherever they stood."""
-    rest = iter(long)
-    return all(character in rest for character in short)
-
-
-def _strangers(left, right):
-    """Whether no name of one side can be the other's, however it was cut short, transcribed or left unsettled.
-    One wrong character cannot be told from another holder."""
-    if not account_identity.names_apart(left, right) or any(
-            counterparty.is_placeholder(name, name=True) or _NO_HOLDER.search(name) for name in (*left, *right)):
-        return False
-    ours, theirs = ([account_identity.holder(name)[0] for name in side] for side in (left, right))
-    return not any(_within(one, other) or _within(other, one) or sorted(one) == sorted(other)
-                   or bool(_HAN.search(one)) != bool(_HAN.search(other)) for one in ours for other in theirs)
-
-
 def _through(ledgers, pair):
     """{(own account, the other end's number)} that move this amount both in and out within the wider reach: as an
     account the money passes through does, whatever name it bears. One payment on, or one from somebody, does not."""
@@ -260,9 +237,9 @@ def _through(ledgers, pair):
 
 def _naming_others(case_id, found, through=frozenset()):
     """Which records name somebody else than the peer: by a complete number, as written, whose holder (written
-    beside it, or by that number's own ledger in this case) cannot be the peer (`_strangers`). A number alone does
-    not: it may be the peer's other card. Nor does a name where the number is one the money passes `through`, unless
-    it has a ledger of its own here. found: [(record, its other side, the peer's number, the peer's names)]."""
+    beside it, or by that number's own ledger in this case) cannot be the peer (`account_identity.strangers`). A
+    number alone does not: it may be the peer's other card. Nor does a name where the number is one the money passes
+    `through`, unless it has a ledger of its own here. found: [(record, its other side, the peer's number, the peer's names)]."""
     holders = defaultdict(set)
     if accounts := sorted({item[other + "_account"] for item, other, _, _ in found if item[other + "_account"]}):
         for row in db.q_raw(f"""select distinct self_account,case when payer_account=self_account then payer_name
@@ -275,8 +252,9 @@ def _naming_others(case_id, found, through=frozenset()):
                 for number in (item[other + "_account"], item[f"raw_{other}_account"]))
             and item[other + "_account"] != peer
             and (item[other + "_account"] in holders or (item.get("self_account"), item[other + "_account"]) not in through)
-            and _strangers({name for name in {item[other + "_name"], *holders.get(item[other + "_account"], ())} if name},
-                           {name for name in names if name})
+            and account_identity.strangers(
+                {name for name in {item[other + "_name"], *holders.get(item[other + "_account"], ())} if name},
+                {name for name in names if name})
             for item, other, peer, names in found]
 
 

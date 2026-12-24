@@ -10,7 +10,7 @@ Two different transfers would look the same only if the payer's book lacked this
 book this payment's receipt. So the payer's book must be proved by its balances to lack no row up to
 ``mirror_pairs.WHOLE_REACH`` before the pair, or the payee's up to as long after it; the other may write no
 balances, but not balances that prove a gap; and no other row of the case may speak against the pair
-(``mirror_doubts``). No remark is read, and a
+(``mirror_doubts``). One long serial that both rows and nothing else in the case write stands for all of that. No remark is read, and a
 pair a user told apart is never folded.
 """
 from __future__ import annotations
@@ -55,10 +55,13 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
             seen.add(key)
             found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials)
     claims = {"account_claims": classes.ledger_claims[1]}
+    # One serial that both write and nothing else in the case does settles it, whatever the books lack.
+    sole = mirror_doubts.numbered(case_id, found)
+    named, found = ([pair for pair in found if (pair[0]["id"] in sole) == is_sole] for is_sole in (True, False))
     doubted = mirror_doubts.doubted(case_id, found, classes)
     found = [pair for pair in found if pair[0]["id"] not in doubted]
-    found = [pair for pair, lacking in zip(found, mirror_pairs._broken(case_id, found, dated, **claims)) if not any(lacking)]
-    return mirror_pairs._one_whole(case_id, found, dated, **claims)
+    found = [pair for pair, lacking in zip(found, mirror_pairs._broken(case_id, found, dated, classes.unposted, **claims)) if not any(lacking)]
+    return named + mirror_pairs._one_whole(case_id, found, dated, classes.unposted, **claims)
 
 
 def _paying(row):
