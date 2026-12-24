@@ -2392,7 +2392,10 @@ def _chain_by_time(rows):
     for row in rows:
         groups[row["trade_time"]].append(row)
     ordered = [groups[key] for key in sorted(groups)]
-    signed = lambda row: row["amount"] if row["self_account"] == row["payee_account"] else -row["amount"]  # noqa: E731
+    def moves(row):
+        if not row["payer_account"] and not row["payee_account"]:  # a move inside the account that states no way
+            return row["amount"], -row["amount"]
+        return (row["amount"] if row["self_account"] == row["payee_account"] else -row["amount"],)
     residual, reordered = Decimal(0), False
 
     def chains(previous, group):
@@ -2400,7 +2403,7 @@ def _chain_by_time(rows):
         for order in permutations(group) if len(group) <= 6 else [tuple(group)]:
             balance, ok = previous, True
             for row in order:
-                if balance is not None and row["balance"] - balance != signed(row):
+                if balance is not None and row["balance"] - balance not in moves(row):
                     ok = False
                     break
                 balance = row["balance"]
@@ -2415,7 +2418,7 @@ def _chain_by_time(rows):
             balance = previous
             for row in group:
                 if balance is not None:
-                    gap = abs(row["balance"] - balance - signed(row))
+                    gap = min(abs(row["balance"] - balance - moved) for moved in moves(row))
                     residual = gap if not residual or gap < residual else residual
                 balance = row["balance"]
             return False, reordered, residual
@@ -4269,7 +4272,10 @@ def rebuild(case_id):
     # relation the records of those answers now stand.
     from . import account_keys
     aliased = account_keys.refresh(case_id)
-    aliased = _judged_cards(case_id) or aliased
+    if _judged_cards(case_id):
+        aliased = True
+        from . import own_transfers
+        own_transfers.refresh(db.con(), case_id)
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to
@@ -4426,6 +4432,20 @@ def _by_time(row):
     return row["trade_time"], row.get("_order", ()), row["id"]
 
 
+class _PairRows:
+    """The case's rows a `_GroupPairs` stands on, read once for the groups of one read."""
+
+    def __init__(self, case_id, flow_ids):
+        from . import event_resolution, same_side_pairs
+        self.rows = _member_rows(case_id, flow_ids)
+        # Records of one time or day are ordered by their original rows, as _pending orders them.
+        self.keys = same_side_pairs.stable_keys(case_id, list(self.rows))
+        for key, row in self.rows.items():
+            row["_order"] = self.keys.get(key, ())
+        self.references = event_resolution.declared_references(case_id, list(self.rows))
+        self.standing, _ = _standing_facts(case_id)
+
+
 class _GroupPairs:
     """The adjacent payer/payee pairs of one stored group, produced on demand,
     so a page or one named pair costs work in the group's records, never in
@@ -4435,24 +4455,19 @@ class _GroupPairs:
     groups of at most SUGGEST_LIMIT members; ``judged`` a standing "separate"
     fact about the pair."""
 
-    def __init__(self, case_id, sides, unpaired=False):
+    def __init__(self, case_id, sides, unpaired=False, read=None):
         self.unpaired = unpaired
-        self.rows = rows = _member_rows(case_id, sides)
-        # Records of one time or day are ordered by their original rows, as _pending orders them.
-        from . import same_side_pairs
-        self.keys = same_side_pairs.stable_keys(case_id, list(rows))
-        for key, row in rows.items():
-            row["_order"] = self.keys.get(key, ())
+        read = read or _PairRows(case_id, sides)
+        self.rows = rows = {key: read.rows[key] for key in sides if key in read.rows}
+        self.keys = {key: read.keys[key] for key in rows if key in read.keys}
         self.payers = sorted((rows[key] for key, side in sides.items() if side == "payer" and key in rows), key=_by_time)
         self.payees = sorted((rows[key] for key, side in sides.items() if side == "payee" and key in rows), key=_by_time)
         self.payer_ids, self.payee_ids = {row["id"] for row in self.payers}, {row["id"] for row in self.payees}
         self.dated = _precision(case_id, [*self.payers, *self.payees]) if self.payers and self.payees else set()
         self.ranges, _ = _index(self.payees, self.dated)
-        from . import event_resolution
-        self.references = event_resolution.declared_references(case_id, list(rows))
+        self.references = defaultdict(lambda: defaultdict(set), {key: read.references[key] for key in rows if key in read.references})
         self.orders = _order_numbers(list(rows.values()))
-        standing, _ = _standing_facts(case_id)
-        self.apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
+        self.apart = frozenset(pair for pair, (relation, _) in read.standing.items() if relation == "separate" and pair <= set(rows))
         self._suggested = None
 
     def suggested(self):
@@ -4617,6 +4632,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
+    from .services import tracing
     from .services.cases import ServiceError
     if verdict not in {"same", "separate"}:
         raise HTTPException(422, "认定只能是同一笔或两笔")
@@ -4626,7 +4642,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "mirror_pair_sides", "逐对认定须恰好指定付款、收款各一条记录")
     changed = ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
-    with db.case_headroom("pair_decision", case_id), db._lock, db.transaction():
+    with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock, db.transaction():
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
         rows = db.q_raw("select oversize,score_same,facts_json from mirror_groups where case_id=? and group_key=?",

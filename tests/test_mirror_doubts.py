@@ -4,10 +4,11 @@ A pays B 43 at 10:00:00 and B books 43 from A five seconds later. Each case adds
 different transfers, and the pair waits; the last ones add business that shows nothing of the kind, and it folds.
 """
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
-from app import db, mirror_mutual, mirror_pairs
+from app import balance_chain, db, mirror_mutual, mirror_pairs
 from test_cross_source_support import register
 from test_mirror_mutual import A, B, C, HEAD, LOST, NAMES, OTHER, P, R, _case, _ledger, _rules, _stamp
 from test_mirror_second_review import book
@@ -205,3 +206,15 @@ def test_two_files_cut_right_beside_the_pair_do_not_prove_it(client, make_case, 
     register(client, cid, book("a.csv", _ledger(A, [P], True, first=_stamp(begins)), head=HEAD))
     register(client, cid, book("b.csv", _ledger(B, [R], True, last=_stamp(ends)), head=HEAD))
     assert _rules(cid) == ["120s"] * folded
+
+
+@pytest.mark.parametrize("direction,broken", [(True, True), (False, False)])
+def test_a_move_inside_the_account_that_states_no_direction_proves_no_gap(direction, broken):
+    """1000, 990, then 10 of a move inside the account: written as paid out it does not follow."""
+    rows = [{"id": n, "self_account": A, "payer_account": payer, "payee_account": payee, "amount": Decimal(amount),
+             "balance": Decimal(balance), "trade_time": datetime(2041, 3, 15, 9 + n)}
+            for n, (payer, payee, amount, balance) in enumerate([
+                (A, C, 1, 1000), (A, C, 10, 990), (A if direction else None, None, 10, 1000), (A, C, 1, 999)])]
+    index = {(A, "CNY"): ([row["trade_time"] for row in rows], rows)}, {}, set(), set(), lambda row: (row["trade_time"],) * 2
+    spans = [(A, "CNY", rows[1]["trade_time"], rows[2]["trade_time"])]
+    assert balance_chain.broken_by_time(spans, index, lambda *_: False) == [broken]

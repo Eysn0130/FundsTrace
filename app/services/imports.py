@@ -31,6 +31,7 @@ from app import db, importer, feedback_import, table_import, table_archive, impo
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
+from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
@@ -113,7 +114,7 @@ _PDF_TEXT_READERS = {
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
 _extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
 # Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
-_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat"}
+_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat", ".pdf"}
 _max_upload = 300 * 1024 * 1024
 _preview_lock = threading.Lock()
 # First previews waiting for the one admitted slot, in arrival order.
@@ -136,6 +137,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "balance_reading_repreview": "余额的读法已更新（读不懂的余额不再扣住本行、写明的方向不因本行余额对不上而推翻、余额链可认定未写的方向或超过两位小数的金额），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           pdf_tables.REPREVIEW: pdf_tables.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
@@ -1376,12 +1378,26 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, exclud
             values = expected.get(cancelled, set())
             values.add(None)
             expected[cancelled] = values
-    if not expected:
+    # A pair the amount-sign reading keeps out of the totals is as much a stored fact as a strict one: another
+    # reading of the same file never adds one of its rows.
+    kept_out = {(digest, row) for digest, row in db.con().execute(f"""
+        select m.sha256,r.source_row from import_records r
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where r.case_id=? and r.reason_code='reversal_pair' and m.sha256 in (select unnest(?::varchar[]))
+          and {table_cancellation_links.active_support_sql('p')}
+          {"and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""}""",
+        [case_id, sorted({member["sha256"] for member in members.values()}),
+         *([sorted(excluded)] if excluded else [])]).fetchall()}
+    if not expected and not kept_out:
         return
     conflicting = store.mapping() if store is not None else set()
     for row in rows:
         record = plan["records"][row["_source_row"] - 1]
         member = members[record["member_path"]]
+        if (member["sha256"], record["source_row"]) in kept_out:
+            conflicting.add(record["record_no"])
+            continue
         key = (None if ordinary else record["member_path"], member["sha256"], record["source_row"])
         proofs = expected.get(key)
         if not proofs:
@@ -2336,13 +2352,20 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
     pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
     if suffix not in _extensions | _workbook_names and not is_pdf:
-        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、ZIP、RAR 或 7z 文件")
+        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、文字型 PDF、ZIP、RAR 或 7z 文件")
     # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
     # renamed XLSX, macro-enabled .xlsm (macros are never run) and WPS .et.
     # The display name keeps the real extension.
     from app import table_xls
-    reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
-    suffix = table_xls.detected_suffix(source.read(4096), suffix)
+    head = source.read(4096)
+    if not is_pdf and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(head):
+        # A text PDF alone is read as its tables, in the .xls reading family like a page or a document.
+        reading, suffix = pdf_tables.READING, ".xls"
+    elif suffix == ".pdf" and not is_pdf:
+        raise ServiceError(400, "table_invalid", "这不是 PDF 文件，未导入")
+    else:
+        reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
+        suffix = table_xls.detected_suffix(head, suffix)
     source.seek(0)
     if is_pdf and cid is None:
         raise ServiceError(422, "pdf_case_required", "请先选择案件，再上传 PDF")
@@ -2405,22 +2428,25 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             try:
-                parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
-                                source_name=filename,
-                                feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
-                                _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
-                                intake_policy=_INTAKE_POLICY if intake_trial else None,
-                                pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
-                                trial_members=trial_members, transaction_status_policy=status_policy,
-                                member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
-                                defer_unreadable=batch is not None,
-                                recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
-                                retain_physical_csv=surface == "v1" and not intake_trial,
-                                direction_alternatives=surface == "v1" and not intake_trial,
-                                reported_direction_codes=surface == "v1" and not intake_trial,
-                                transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
-                                                          and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
+                with pdf_glyphs.cancellable(cancelled):
+                    parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
+                                    source_name=filename,
+                                    feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
+                                    _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
+                                    intake_policy=_INTAKE_POLICY if intake_trial else None,
+                                    pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
+                                    trial_members=trial_members, transaction_status_policy=status_policy,
+                                    member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
+                                    defer_unreadable=batch is not None,
+                                    recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
+                                    retain_physical_csv=surface == "v1" and not intake_trial,
+                                    direction_alternatives=surface == "v1" and not intake_trial,
+                                    reported_direction_codes=surface == "v1" and not intake_trial,
+                                    transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
+                                                              and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
             except ServiceError as error:
+                if cancelled.is_set():
+                    raise _PreviewCancelled() from None
                 # An isolated upload over a package limit continues as batches
                 # of whole members; a batch reports its limit to its caller.
                 if (batch is None and surface == "v1" and member_isolation and financial_scope is None
@@ -2617,7 +2643,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
-            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
     return deliberate or reference_basis is not None or bool(
@@ -3621,6 +3647,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if financial_scope:
             posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
+        if str(request.get(_READING, "")).startswith("pdf-") and request[_READING] != pdf_tables.READING:
+            raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
         is_pdf_text = profile == pdf_text_import.PROFILE
@@ -3677,6 +3705,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
+        from . import tracing
+        # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
+        watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
+            tracing.importing(session["case_id"]))
         with (budget as limit,
               db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
                   session["case_id"], limit, incoming=processed_total)) as con):
@@ -3961,7 +3993,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # owed and completed by the refresh in chunks; its receipt says so, and
             # how many automatically drawn steps this batch took off the canvas.
             try:
-                from . import tracing
+                # Said to wait before its own steps are decided: all of the case is decided again after this.
+                waits = watched is None or tracing.marked_stale(session["case_id"])
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
@@ -3969,6 +4002,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
                                                    [item["account"] for item in receipt.get("main_detected", [])],
                                                    owe=True, import_id=import_id)
+                    withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
                         receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
                     if withdrawn:
@@ -3976,8 +4010,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     if traced["skipped"] is not None or withdrawn:
                         db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
                              [_json(receipt), import_id, OWNER_TOKEN])
-                if traced["skipped"] is not None:
-                    # The owed steps are drawn in the background right away, chunk by chunk.
+                if traced["skipped"] is not None or waits:
+                    # The owed steps are drawn in the background right away, chunk by chunk; so is a case
+                    # that waited before this batch.
                     tracing.refresh_later(session["case_id"])
             except Exception as error:
                 # During a re-read, tracing joins the still-open case transaction.
@@ -3985,6 +4020,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if (getattr(db._transaction_state, "depth", 0)
                         and getattr(db._transaction_state, "rollback_only", False)):
                     raise
+                tracing.unwatch()
                 diagnostics.record("import_trace_failed", error=error, import_id=import_id)
                 # The import stands; its tracing waits for the next start or opening of the case.
                 try:
@@ -4945,6 +4981,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
+        from . import tracing
+        watched = tracing.watch(case_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
@@ -4971,7 +5009,6 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # infer another operation from filenames or resurrect removed facts.
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
-        from . import tracing
         changed, ties = tracing.changed_records(case_id, "batch_id=?", [batch_id]), tracing.number_ties(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
@@ -5001,8 +5038,8 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     analysis_snapshot.invalidate(case_id)
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
-    from . import tracing
-    return tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+    return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
+            + tracing.follow_rest(case_id, watched))
 
 
 def get_source_file(case_id, source_id):

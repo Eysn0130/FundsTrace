@@ -145,7 +145,7 @@ def source_merged_columns(case, source):
     return _Lazy(read)
 
 
-def _decode_table(raw, suffix, profile, readings):
+def _decode_table(raw, suffix, profile, readings, *, pdf=False):
     """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
     decode, decoded_as = table.table_structure_reading.decoded_by(readings)
     # A table selected into a dedicated family is decoded as its import decoded it (F74).
@@ -161,7 +161,7 @@ def _decode_table(raw, suffix, profile, readings):
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
                 return [sheet] if sheet else []
             return table._csv(raw, suffix, profile)
-        return table._excel(raw, suffix, mark_errors=True)
+        return table._excel(raw, suffix, mark_errors=True, pdf=pdf)
 
 
 def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, readings, unreadable):
@@ -180,9 +180,9 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
 
     def sheets_of(leaf, read, kind):
         if decoded is None:
-            return _decode_table(read(), kind, profile, readings)
+            return _decode_table(read(), kind, profile, readings, pdf=leaf is None)
         if (leaf, kind, profile, recorded) not in decoded:
-            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings)
+            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings, pdf=leaf is None)
         return decoded[leaf, kind, profile, recorded]
 
     if suffix != _ZIP:
@@ -397,6 +397,23 @@ def _registered_readings(session):
     return readings
 
 
+def _region_header(document, rows, first):
+    """A region's header as the import read it: under a row naming the parties, both rows together (F82)."""
+    structure, head = table.table_structure_reading, rows[first - 1]
+    text = lambda row: [table._text(cell) for cell in row or ()]
+    upper = rows[first - 2] if first > 1 else None
+    if not structure.stated_totals_and_parties() or not structure.party_upper_row(upper, head, table._text):
+        return head
+    own = document.get("upper_header_row")
+    if own and own < len(rows) and (text(rows[own - 1]), text(rows[own])) == (text(upper), text(head)):
+        labels = [str(label).removesuffix(f" [列{place}]") for place, label in enumerate(document.get("columns") or (), 1)]
+        if len(labels) >= len(head):
+            return labels
+    elif own == first:
+        return head
+    return structure.party_header(upper, head, 0, (), table._text) or head
+
+
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
                    readings=None, unreadable=None, joined=None, merged=None):
     """Only decode originals of rows that already have posting competitors.
@@ -446,7 +463,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         if index < 0 or not headers[index] < number <= len(rows):
                             continue
                         first = headers[index]
-                        head, values = rows[first - 1], rows[number - 1]
+                        head, values = _region_header(document, rows, first), rows[number - 1]
                         if len(values) > len(head) and not any(table._cell_present(cell) for cell in values[len(head):]):
                             # Blank cells past the header (trailing commas)
                             # are ignored, as the import ignored them.

@@ -747,7 +747,8 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
     debit = by_position[target]
     if (debit["self_account"] != debit["payer_account"]
             or (debit["raw_payee_account"] != peer["value"].strip() if source_navigation
-                else debit["self_account"] != debit["payee_account"])):
+                # The cell bears the own number (read above): one posting of the account, its other end blank (own_transfers).
+                else debit["payee_account"] not in (None, "", debit["self_account"]))):
         return None
     for number, row in by_position.items():
         if row["id"] not in rows:
@@ -829,7 +830,7 @@ def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons
     stored = db.q_raw("select readings_json from import_sources where case_id=? and source_id=?",
                       [case_id, locator["source_id"]])
     readings = json.loads(stored[0]["readings_json"] or "{}") if stored else {}
-    read = {unit_statement_reading.LEGACY_POLICY: 1, unit_statement_reading.POLICY: unit_statement_reading.VERSION}.get(
+    read = {policy: version for version, policy in unit_statement_reading.POLICIES.items()}.get(
         readings.get(unit_statement_reading.RECEIPT_KEY), 0)
     with unit_statement_reading.reading(read):
         if not any(table_movement_units._statement(cell) for row in (zeros | comparisons).values() for cell in row):

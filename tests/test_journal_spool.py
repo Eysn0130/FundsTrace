@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import time
 import uuid
 
 import pytest
@@ -36,6 +37,10 @@ def observe_plan_stores(monkeypatch):
 
 
 def assert_plan_stores_closed(owners):
+    # The job's receipt is readable a moment before its worker has removed the scratch directory.
+    deadline = time.monotonic() + 60
+    while any(path.parent.exists() for _owner, _connection, path in owners) and time.monotonic() < deadline:
+        time.sleep(0.01)
     for owner, connection, path in owners:
         assert owner._closed and not path.parent.exists()
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):

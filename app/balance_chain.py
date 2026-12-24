@@ -796,7 +796,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
             ordered = timelines[key][1]
             rebuilt.clear()
             rebuilt[name] = ledger_sequences.rebuild(
-                ledger_sequences.Row(row["id"], *reach(row), (_signed(row),),
+                ledger_sequences.Row(row["id"], *reach(row), _moves(row),
                                      None if row["balance"] is None else Decimal(row["balance"]))
                 for row in ordered) if len(ordered) <= REBUILT_ROWS else None
         ledger = rebuilt[name]
@@ -834,8 +834,8 @@ def broken_by_time(spans, index, unread):
 
     They do when they follow the amounts somewhere, and no order at all, in or out of time, carries them all from the
     balance before the first records to the one after the last. Read apart from each other are the stretches either
-    side of what proves nothing: records of one undecided time that hold one with no balance, two alike, one a
-    statement contradicts, or more than TIE_ORDERS; and a step that a row of another amount, which the import could
+    side of what proves nothing: records of one undecided time that hold one with no balance or no direction, two
+    alike, one a statement contradicts, or more than TIE_ORDERS; and a step that a row of another amount, which the import could
     not enter, may fill (``unread(number, low, high)``: whether span ``number`` has one between two times). ``index``:
     the ``_movement_index`` of these ledgers."""
     from bisect import bisect_left, bisect_right
@@ -850,14 +850,16 @@ def broken_by_time(spans, index, unread):
         first, last = max(first, 1), min(last, len(clocks) - 1)
         stretches, before = [[]], None
         for run in _runs(ordered[bisect_left(clocks, clocks[first - 1]):bisect_right(clocks, clocks[last])], reach):
-            plain = (len(run) <= TIE_ORDERS and not any(row["id"] in withheld or row["balance"] is None for row in run)
-                     and len({(_signed(row), row["balance"]) for row in run}) == len(run))
+            plain = (len(run) <= TIE_ORDERS and not any(
+                         row["id"] in withheld or row["balance"] is None or len(_moves(row)) > 1 for row in run)
+                     and len({(_moves(row), row["balance"]) for row in run}) == len(run))
             if not plain or before is not None and unread(number, before, run[-1]["trade_time"]):
                 stretches.append([])
             if plain:
                 stretches[-1].append(run)
             before = run[0]["trade_time"]
-        steps = [[[(row["balance"] - _signed(row), row["balance"]) for row in run] for run in runs] for runs in stretches if runs]
+        steps = [[[(row["balance"] - moved, row["balance"]) for row in run for moved in _moves(row)] for run in runs]
+                 for runs in stretches if runs]
         answers.append(any({old for run in runs for old, _ in run} & {new for run in runs for _, new in run} for runs in steps)
                        and not all(map(_one_path, steps)))
     return answers
@@ -897,16 +899,13 @@ def _runs(rows, reach):
     return runs
 
 
-def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
-    """Index account and counterpart movements once, before judging any window."""
-    from . import db, time_precision
-    # A third ledger may show a missing movement even when no row of the own ledger names it.
-    # Read both in one batch, independently of any folds left over from the previous rebuild.
-    books = defaultdict(list)
-    accounts = sorted({account for account, _ in by_ledger})
-    records = db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
+def movement_rows(case_id, accounts, columns=()):
+    """Every record of these ledgers, or of another naming one of them, by its account or a number it is written
+    under; then, with no id, what the case states of other balances and of rows without a time."""
+    from . import db
+    return db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
-                   raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
+                   raw_payer_account,raw_payee_account,raw_self_account,resolution_policy{"".join("," + name for name in columns)}
             from {db.case_flows(case_id)} where case_id=?
         ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
         select * from ledger where self_account in (select account from wanted)
@@ -914,6 +913,25 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name {_OTHER_BALANCES}
         union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id, case_id])
+
+
+def rows_about(rows, accounts):
+    """Of the ``movement_rows`` of more ledgers, copies of those read for these accounts alone."""
+    numbers = {row["raw_self_account"] for row in rows if row["id"] is not None and row["self_account"] in accounts} - {None}
+    return [dict(row) for row in rows if row["id"] is None
+            or not accounts.isdisjoint((row["self_account"], row["payer_account"], row["payee_account"]))
+            or not numbers.isdisjoint((row["raw_payer_account"], row["raw_payee_account"]))]
+
+
+def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, records=None):
+    """Index account and counterpart movements once, before judging any window. ``records``: the
+    ``movement_rows`` of these ledgers, when the caller has read them; they are changed here."""
+    from . import time_precision
+    # A third ledger may show a missing movement even when no row of the own ledger names it.
+    # Read both in one batch, independently of any folds left over from the previous rebuild.
+    books = defaultdict(list)
+    if records is None:
+        records = movement_rows(case_id, sorted({account for account, _ in by_ledger}))
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
     undated = set()
@@ -937,7 +955,9 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
         # including a third book that writes only one of the accounts under review.
         if account_claims:
             for side in ("payer_account", "payee_account"):
-                row[side] = account_claims.get(row["raw_" + side], row[side])
+                # A blank end is the other side of a move inside the account (own_transfers).
+                if row[side]:
+                    row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
         if row["trade_time"] is None:
             undated.update((account, currency) for account in (own, row["payer_account"], row["payee_account"]))
@@ -1071,8 +1091,13 @@ def _paying(row):
     return row["self_account"] == row["payer_account"]
 
 
-def _signed(row):
-    return -Decimal(row["amount"]) if _paying(row) else Decimal(row["amount"])
+def _moves(row):
+    """What the record may move its ledger's balance by: one signed amount, or either way where a move
+    inside the account states no direction (own_transfers)."""
+    amount = Decimal(row["amount"])
+    if not row["payer_account"] and not row["payee_account"]:
+        return amount, -amount
+    return (-amount,) if _paying(row) else (amount,)
 
 
 def _chains_by_time(rows, reach, limit, closed):
@@ -1111,7 +1136,7 @@ def _chains_by_time(rows, reach, limit, closed):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) != _signed(row)):
+                                           and Decimal(row["balance"]) - Decimal(balance) not in _moves(row)):
                         break
                     balance = row["balance"]
                 else:

@@ -17,6 +17,7 @@ import re
 
 from . import direction_totals, table_import
 from .money import cny_spelling
+from .table_amount_sign import subaccount
 from .feedback_cancellations import cancellation_text
 
 POLICY = "table-paired-cancellation-v1"
@@ -159,7 +160,7 @@ def _observation(record, source, *, fractional_feedback=False):
             "amount": amount, "balance": balance, "scope": scope, "time": time,
             "reference": notes["cancellation_reference_sha256"], "movement": movement,
             "quality": quality, "direction": direction, "status": critical["cancellation_status"],
-            "action": critical["cancellation_action"]}
+            "action": critical["cancellation_action"], "sub": subaccount(source["交易卡号"])}
 
 
 def _indexes(observations):
@@ -217,6 +218,9 @@ def _pair_failure(cancellation, references, prior, unlocated, proved):
         left, right = original["critical"][field], cancellation["critical"][field]
         if left and right and left != right:
             return "cancellation_identity_conflict", None, None
+    # Two subaccounts keep two balances. Only the source row tells them: stored facts were asked at the import.
+    if original.get("sub") and cancellation.get("sub") and original["sub"] != cancellation["sub"]:
+        return "cancellation_identity_conflict", None, None
     if prior.get(cancellation["number"]) is not original:
         return "cancellation_time_ambiguous", None, None
     witness = prior.get(original["number"])

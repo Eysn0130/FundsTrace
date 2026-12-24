@@ -23,6 +23,7 @@ import time
 import uuid
 
 from .. import analysis_snapshot, db, diagnostics
+from . import tracing
 from .cases import ServiceError
 
 # The interpretation generation. Every change to how a registered original is
@@ -123,18 +124,42 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-REREAD_GENERATION = 26
+#  27  amount-sign-reading-v5: two rows with one number and opposite directions
+#      are a reversal only where wording, a minus or the balances say so;
+#      the others count again.
+#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      is read whole (written in groups, beside a name, with a currency); a part
+#      of a number, or one of several, is never registered as the own account.
+#  29  posting-statement-reading-v2: a transaction's summary, remark or purpose
+#      no longer withholds it, another row or the table (R and digits inside a
+#      number were read as a row of the table), and a number written so above
+#      the header or in a footnote no longer withholds the table.
+#  30  unit-statement-reading-v3: no
+#      wording in a remark, summary or name of a transaction row sets the unit of an
+#      amount or holds the row or the table; headings, amount, unit and currency cells
+#      and text outside the transactions do.
+#      A currency cell written CN is CNY where its column writes CNY too and
+#      nothing else.
+#      table-structure-reading-v10 (F82): a row that states a total (收入合计,
+#      本页合计 ...) and moves no balance is not counted, a dated one included;
+#      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
+#      the plain 账号, 户名 and 开户行 below it to that party.
+#      Newest first, a total is told from a payment by the balances also where
+#      every flag of its ledger stands against them; one above every posting is held.
+#      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
+REREAD_GENERATION = 30
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {26: "d08819699d05c102bf86a8863d07d03a"}
+READINGS_PINNED = {30: "d6379b8dfc5063fc52f49dc2e8b708a4"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
+    from app import source_posting_scope
     from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
@@ -143,7 +168,7 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING],
+                             table_cancellations.REFERENCE_READING, source_posting_scope.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
@@ -453,7 +478,7 @@ _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
          "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
-         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges")
+         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
 
 
 def _hold(case_id, replacing):
@@ -476,6 +501,7 @@ def _hold(case_id, replacing):
     _capture("reread_before", case_id, "old_source")
     db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
          [case_id])
+    tracing.hold(case_id)
     db.x("create temp table reread_elsewhere as select 'b' side, (" + _ELSEWHERE + ") n", [case_id, case_id])
 
 
@@ -1053,6 +1079,7 @@ def _carry_over(case_id):
     _remap_canvases(case_id, lambda ids: {row["old_id"]: row["successors"] for row in db.q_raw(
         """select old_id,list(distinct new_id order by new_id) successors from reread_pairs
            where old_id in (select unnest(?::bigint[])) group by old_id having bool_or(old_id<>new_id)""", [ids])})
+    tracing.carry(case_id)
 
 
 def hold_replacement(case_id, old_id, new_id):
@@ -1428,6 +1455,8 @@ def reread_case(case_id):
         # Committed: the case's running background decision is cut and asked again.
         from .decisions import queue as decision_queue
         decision_queue.source_changed(case_id)
+        if tracing.needs_refresh(case_id):
+            tracing.refresh_later(case_id)
         return "current"
     except _Unchanged as unchanged:
         # The cells file lives in the staging folder _discard queues for deletion: read it first.
@@ -1560,6 +1589,10 @@ def _mark_read(case_id, originals, labels, cells=None):
                      (select distinct x.source_id from read_parquet(?) x where {active})""", [case_id, path, case_id])
             db.x(f"""insert into import_identity_cells(case_id,source_id,{columns})
                      select ?,x.source_id,{columns} from read_parquet(?) x where {active}""", [case_id, path, case_id])
+            # A counterparty cell can now be read as the own number of its row.
+            from app import analysis_snapshot, own_transfers
+            if own_transfers.refresh(db.con(), case_id):
+                analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         finally:
             Path(cells).unlink(missing_ok=True)
     for source_id, reading in labels:
@@ -1834,6 +1867,17 @@ def _blocked(case_id, row):
             or _tracked_digest(case_id) != row.get("tracked_digest")):
         return BLOCKED
     return None
+
+
+@contextlib.contextmanager
+def redrawing(case_id):
+    """Around the canvas changes of a tracing refresh, inside its transaction: they are no edit of the user's,
+    so a revert that was open before them stays open (it restores the canvas as it was)."""
+    row = _row(case_id) or {}
+    open_before = row.get("state") == "current" and row.get("tracked_digest") == _tracked_digest(case_id)
+    yield
+    if open_before:
+        _set(case_id, tracked_digest=_tracked_digest(case_id))
 
 
 def _message(summary):

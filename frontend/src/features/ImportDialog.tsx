@@ -9,7 +9,7 @@ import { captureDroppedFiles } from '../lib/directory-files';
 import { feedbackReason, unresolvedCount, ResolutionSummary, TableSummary, FeedbackSummary, ImportRecordEvidence, memberFigures } from './ImportDetails';
 import { createImportWorkflow, hasFixedPdfLayout, type ImportState, type ImportWorkflow, type ImportItem } from './import-workflow.mjs';
 import { buildImportTree, firstImportFile, importIcon, type ImportTreeNode } from './import-tree';
-import { ImportIcon, ImportTree, importState, type ImportTreeDestination } from './ImportTree';
+import { ImportIcon, ImportTree, filesBookedNothing, filesUnread, importState, type ImportTreeDestination } from './ImportTree';
 import { ImportDataPreview } from './ImportDataPreview';
 import { ImportStepper } from './ImportStepper';
 import { ImportReview } from './ImportReview';
@@ -241,9 +241,12 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const fileCounts = (phase: string) => roots.reduce((total, node, index) => total + (state.items[index].phase === phase ? node.fileCount || 1 : 0), 0);
   const processedFiles = fileCounts('done') + fileCounts('failed') + fileCounts('skipped');
   const anyUnknown = state.items.some(row => row.phase === 'unknown' || row.queryingOnly);
+  const unbooked = roots.reduce((total, node, index) => total + (state.items[index].phase === 'done' && !state.items[index].job?.withdrawn ? filesBookedNothing(node) : 0), 0);
+  const unread = roots.reduce((total, node, index) => total + (state.items[index].phase === 'done' && !state.items[index].job?.withdrawn ? filesUnread(node) : 0), 0);
   const fileSummary = [
-    { tone:'success', label:'完成', count:fileCounts('done'), icon:'import-circle-check' },
-    { tone:'danger', label:'失败', count:fileCounts('failed'), icon:'import-circle-x' },
+    { tone:'success', label:'完成', count:fileCounts('done') - unbooked - unread, icon:'import-circle-check' },
+    { tone:'warning', label:'未计入', count:unbooked, icon:'import-circle-minus' },
+    { tone:'danger', label:'失败', count:fileCounts('failed') + unread, icon:'import-circle-x' },
     { tone:'warning', label:'跳过', count:fileCounts('skipped'), icon:'import-circle-minus' },
     { tone:anyUnknown ? 'warning' : 'muted', label:anyUnknown ? '待核对' : '待处理', count:!queuePending ? 0 : allKnown ? totalFiles - processedFiles : undefined, icon:'import-clock' },
   ].filter(entry => entry.count !== 0);
@@ -389,11 +392,11 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
       </button>}
     </>}>
     {complete && <div className="ft-sr-only" role="status" aria-label="导入完成"><span>{classified ? '自动处理完成' : '流水已写入当前案件'}</span><p>{classified && <>已保存 {feedback?.record_total ?? summary?.record_total} 条记录 · </>}新增流水记录 {summary?.effective_added ?? result?.ok ?? 0} 条 · 重复 {result?.rows_dup ?? 0} 条 · {feedback ? <>已配对冲正/撤销 {feedback.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {feedback.non_monetary} 条 · 未计入资金流水 {unresolvedCount(feedback)} 条 · 来源反馈 {feedback.non_transaction} 条 · 辅助资料 {feedback.auxiliary} 条</> : summary ? <>未计入资金流水 {summary.unresolved} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</> : <>跳过 {result?.skipped ?? 0} 行</>}</p></div>}
-    <input className="ft-file-input" ref={fileInput} id={fileId} aria-label="选择流水文件" aria-describedby={!expanded ? `${fileId}-hint ${fileId}-group` : undefined} tabIndex={-1} type="file" multiple accept={intakeEnabled ? ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z,.pdf" : ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z"} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files); }} />
+    <input className="ft-file-input" ref={fileInput} id={fileId} aria-label="选择流水文件" aria-describedby={!expanded ? `${fileId}-hint ${fileId}-group` : undefined} tabIndex={-1} type="file" multiple accept={intakeEnabled ? ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z,.pdf" : ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.pdf,.zip,.rar,.7z"} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files); }} />
     {client.previewDirectory && <input className="ft-file-input" id={directoryId} tabIndex={-1} aria-label="选择整个文件夹" type="file" multiple ref={element => { directoryInput.current = element; element?.setAttribute('webkitdirectory', ''); }} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files, true); }} />}
     {expanded && !!state.items.length && <ImportStepper items={stepItems} processing={processing} total={stepTotal} confirmed={stepConfirmed} animateCompletion={resume?.stage !== 'done'} />}
     {state.error && <p className="error-banner" role="alert">{state.error}</p>}
-    {!expanded ? <div className={`ft-drop-zone import-drop-area ${dragging && intakeAvailable ? 'is-dragging' : ''}`} {...fileDropEvents}><ImportIcon name={state.reading ? 'import-loader' : 'upload'} className={state.reading ? 'is-spinning' : ''} /><h3>{state.reading ? '正在读取所选文件…' : '拖入文件或文件夹'}</h3><p id={`${fileId}-hint`}>Excel · CSV · ZIP · RAR</p><div className="ft-file-actions"><button type="button" className="button primary" disabled={!intakeAvailable} onClick={() => fileInput.current?.click()}>选择文件</button>{client.previewDirectory && <button type="button" className="button secondary" disabled={!intakeAvailable} onClick={() => directoryInput.current?.click()}>选择文件夹</button>}</div><p id={`${fileId}-group`} className="ft-sr-only">多选文件顺序处理；需要资料相互关联时，请选择整个文件夹。</p></div>
+    {!expanded ? <div className={`ft-drop-zone import-drop-area ${dragging && intakeAvailable ? 'is-dragging' : ''}`} {...fileDropEvents}><ImportIcon name={state.reading ? 'import-loader' : 'upload'} className={state.reading ? 'is-spinning' : ''} /><h3>{state.reading ? '正在读取所选文件…' : '拖入文件或文件夹'}</h3><p id={`${fileId}-hint`}>Excel · CSV · PDF · ZIP · RAR</p><div className="ft-file-actions"><button type="button" className="button primary" disabled={!intakeAvailable} onClick={() => fileInput.current?.click()}>选择文件</button>{client.previewDirectory && <button type="button" className="button secondary" disabled={!intakeAvailable} onClick={() => directoryInput.current?.click()}>选择文件夹</button>}</div><p id={`${fileId}-group`} className="ft-sr-only">多选文件顺序处理；需要资料相互关联时，请选择整个文件夹。</p></div>
       : item ? <div ref={body} className={`ft-import-body${inspectorCollapsed ? ' is-inspector-collapsed' : ''}${showFileMetadata ? ' has-file-metadata' : ''}`}>
         <aside className="ft-import-files" data-append-drop={dragging && intakeAvailable || undefined} {...fileDropEvents}>
           <div className="ft-import-files-content">

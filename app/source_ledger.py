@@ -7,6 +7,7 @@ from functools import cache
 import hashlib
 import json
 import os
+import re
 import tempfile
 
 import duckdb
@@ -199,6 +200,10 @@ def install_source_views(connection):
                or p.parser_version in ({_profiles(extended=True)}))""")
     connection.execute("""create table if not exists source_ledger_index (
         case_id bigint not null,flow_id bigint not null,primary key(case_id,flow_id))""")
+    # Which way the own ledger booked a move inside one account (own_transfers.py).
+    connection.execute("""create table if not exists own_transfers (
+        case_id bigint not null,flow_id bigint not null,direction varchar not null,
+        own boolean not null,primary key(case_id,flow_id))""")
     for column in ("counter_account", "counter_name", "counter_bank"):
         connection.execute(f"alter table source_ledger_index add column if not exists {column} varchar")
     # Financial deduplication can link opposing own ledgers to one flow. Keep
@@ -255,11 +260,11 @@ def install_source_views(connection):
     # Both numbers are read by their spelling key (F15, account_keys).
     connection.execute("""create or replace view card_account_bindings as
         select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
+        from (select * from flow_source_cards where (case_id,flow_id) not in (select case_id,flow_id from resolved_endpoints)) c
+        join flows f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
-        where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account) and c.own_account=f.self_account
-          and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id)""")
+        where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account)""")
     connection.execute("""create or replace view card_account_aliases as
         select case_id,card,min(account) account from (
             select case_id,card,account from card_account_bindings
@@ -274,14 +279,36 @@ def install_source_views(connection):
         group by case_id,card having count(distinct account)>1""")
     # Aggregate before joining a flow reader: aliases must not multiply money
     # rows. Multiple cards for one posting/owner have no preferred card.
-    connection.execute("""create or replace view flow_source_card_projection as
-        select c.case_id,c.flow_id,
-            min(c.own_card) filter(where c.role='payer') payer_card,
-            min(c.own_card) filter(where c.role='payee') payee_card,
-            case when count(distinct c.own_card) filter(where c.own_account=f.self_account)=1
-                then min(c.own_card) filter(where c.own_account=f.self_account) end self_card
-        from flows f join flow_source_card_aliases c on f.case_id=c.case_id and f.id=c.flow_id
-        where c.display_eligible group by c.case_id,c.flow_id""")
+    # Each role of a posting has one account, so its display-eligible card
+    # (flow_source_card_aliases) is the only card stated for the role. Counted
+    # in one aggregate: a large case states a card per record, and ranking them
+    # through the alias view for every page took most of its budget.
+    connection.execute(f"create or replace view flow_source_card_projection as {_CARD_PROJECTION}")
+
+
+def _stated_card(role):
+    """The display-eligible card of one role: the only one stated for it, unless typed evidence disputes it."""
+    of = f"filter(where c.role='{role}')"
+    return f"""case when count(*) {of}=1 and not bool_or(coalesce(e.card_state,'')='conflict') {of}
+                then min(c.own_card) {of} end"""
+
+
+_CARD_PROJECTION = f"""
+        select case_id,flow_id,payer_card,payee_card,
+            -- The own account's card, unless two of its roles state different ones (null is no statement).
+            case when least(own_payer,own_payee,stated_self)=greatest(own_payer,own_payee,stated_self)
+                then least(own_payer,own_payee,stated_self) end self_card
+        from (select *,case when payer_owns then payer_card end own_payer,case when payee_owns then payee_card end own_payee from (
+            select c.case_id,c.flow_id,{_stated_card("payer")} payer_card,{_stated_card("payee")} payee_card,
+                {_stated_card("self")} stated_self,
+                bool_or(c.role='payer' and c.own_account=f.self_account) payer_owns,
+                bool_or(c.role='payee' and c.own_account=f.self_account) payee_owns
+            from flows f join flow_source_cards c on f.case_id=c.case_id and f.id=c.flow_id
+            left join resolved_endpoints e on e.case_id=c.case_id and e.flow_id=c.flow_id and e.role=c.role
+            where c.own_card<>c.own_account and c.own_account=case c.role
+                when 'payer' then f.payer_account when 'payee' then f.payee_account when 'self' then f.self_account end
+            group by c.case_id,c.flow_id))
+        where coalesce(payer_card,payee_card,stated_self) is not null"""
 
 
 def _source_record_pages(connection, case_id, source_id=None):
@@ -451,18 +478,31 @@ def install_visible_view(connection, projection_sql):
     # case and ID instead of materializing every wide row in both books.
     # The ledger index is unique on (case_id, flow_id), so an observation
     # present in both sets still appears exactly once.
-    connection.execute("""create or replace view source_visible_flows as
-        select f.*,coalesce(l.counter_account,'') source_counter_account,
+    # The own card is the one the projection reads anyway (self_source_card);
+    # joined here too, every reader of either view would derive it twice.
+    records = """select f.*,coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
-            coalesce(c.self_card,'') source_own_card
+            ''::varchar source_own_card
         from flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
-        left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
         where l.flow_id is not null or exists (
-            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)""")
-    connection.execute("create or replace view effective_visible_flows as " +
-        "select f.*,coalesce(e.entity_id,'') source_counter_id from (" +
+            select 1 from source_effective_flows a where a.case_id=f.case_id and a.id=f.id)"""
+    connection.execute("create or replace view source_visible_flows as " + records)
+    visible = ("select f.* replace (coalesce(f.self_source_card,'') as source_own_card),coalesce(e.entity_id,'') source_counter_id from (" +
         projection_sql.replace("from source_effective_flows f", "from source_visible_flows f") +
         ") f left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='counter'")
+    connection.execute("create or replace view effective_visible_flows as " + visible)
+    # The rows of one page: the same view, whose per-record readers start from those records alone. Joined
+    # to the view instead, a page reads the card and the visibility of every record of the case.
+    chosen = "where case_id=cid and {} in (select unnest(ids))"
+    records = (records.replace("from flows f", f"from (select * from flows {chosen.format('id')}) f")
+               .replace("from source_effective_flows a", "from case_source_effective_flows(cid) a"))
+    cards = _CARD_PROJECTION.replace("join flow_source_cards c on",
+                                     f"join (select * from flow_source_cards {chosen.format('flow_id')}) c on")
+    rows = (visible.replace("from source_visible_flows f", f"from ({records}) f")
+            .replace("left join flow_source_card_projection c on", f"left join ({cards}) c on"))
+    if rows.count("unnest(ids)") != 2 or rows.count("cid") != 3:
+        raise RuntimeError("visible_flow_rows: the visible projection no longer has the readers this macro scopes")
+    connection.execute("create or replace macro visible_flow_rows(cid,ids) as table " + rows)
 
 
 def _commit_records(case_id, source_id, batch_id, records):
@@ -845,12 +885,27 @@ def decorate(case_id, rows):
     return rows
 
 
-def financial_source(source_sql):
-    financial = """(select f.*,
-        ''::varchar source_counter_account,''::varchar source_counter_name,''::varchar source_counter_bank,''::varchar source_counter_id
-        from effective_flows f)"""
-    return source_sql.replace("from effective_visible_flows as flows", "from " + financial + " as flows").replace(
-        "from effective_visible_flows", "from " + financial + " as effective_visible_flows")
+# The columns whose value the effective projection sets (db.py): every other one is the record's own.
+_PROJECTED = re.compile(r"account|bank|card|counter|resolution|own_transfer")
+
+
+def visible_selection(where):
+    """The records of ``effective_visible_flows as flows`` that meet ``where``, for a reader of their own columns only.
+
+    Unless the filter reads a projected column, the projection is not joined: its lookups hold a row per
+    record, which a large case cannot afford once per page."""
+    view = "effective_visible_flows" if _PROJECTED.search(where) else "source_visible_flows"
+    return f"select * from {view} as flows where {where}"
+
+
+def financial_selection(case_id, where):
+    """How the totals of ``visible_selection(where)`` are read: from the financial records that meet the filter
+    without the counterparty only the source ledger states."""
+    stated = re.sub(r"\b(?:flows\.)?source_counter_(?:account|name|bank|id)\b", "''", where)
+    view = "effective_flows" if _PROJECTED.search(where) else "source_effective_flows"
+    from .funds_projection import Financial
+    return Financial(f"select * from {view} as flows where {stated}", stated if stated != where else None,
+        "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case_id])
 
 
 def nonpositive_count(case_id):
@@ -1121,6 +1176,8 @@ def question_counts(case_id):
         select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
         [case_id])[0]["n"]
+    counts["own_transfer"] = db.q_raw(
+        "select count(*) n from effective_flows where case_id=? and own_transfer='unknown'", [case_id])[0]["n"]
     return counts
 
 
@@ -1138,6 +1195,9 @@ def direction_question_export_note(count, counts=None):
         suspect = (f"本案 {counts['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，"
                    "已按证明的方向计入或待判定")
         note = f"{note}；{suspect}" if note else suspect
+    if counts.get("own_transfer"):
+        own = f"本案 {counts['own_transfer']} 条本人账户内划转收付方向未能认定，未计入收支，单列待判定"
+        note = f"{note}；{own}" if note else own
     return note
 
 
@@ -1158,7 +1218,7 @@ def direction_question_note(case_id, flow_id):
           and contains(r.details_json,'"{QUESTION}"') and {active_support_sql('p')}
         order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
-        return reversal_suspect_note(case_id, flow_id)
+        return own_transfer_note(case_id, flow_id) or reversal_suspect_note(case_id, flow_id)
     details = json.loads(rows[0]["details_json"])
     if not valid_question(details.get(QUESTION)):
         return None
@@ -1167,6 +1227,18 @@ def direction_question_note(case_id, flow_id):
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
     subject = "是否动账" if question.get("field") == "status" else "收付方向"
     return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
+
+
+def own_transfer_note(case_id, flow_id):
+    """Why a move inside one account counts on neither side (own_transfers)."""
+    rows = db.q_raw("""select s.source_row from effective_flows f
+        left join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        where f.case_id=? and f.id=? and f.own_transfer='unknown' order by s.source_id,s.source_row limit 1""",
+                    [case_id, int(flow_id)])
+    if not rows:
+        return None
+    row = f"原第 {rows[0]['source_row']} 行：" if rows[0]["source_row"] is not None else ""
+    return f"{row}付款方与收款方是同一账户，原件的收付标志和余额定不出方向。本行是本人账户内划转，未计入收支，待判定。"
 
 
 def reversal_suspect_note(case_id, flow_id):
