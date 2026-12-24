@@ -336,12 +336,19 @@ def open_rows(case_id, amount, low, high):
 _DAYS = re.compile("日期|时间|时点|日$")
 _LEFT = re.compile("(?:账户|可用|当前|当日|账面|期末)?余额")
 _MONEY = re.compile("额|借方|贷方|收入|支出|费|价|本金|利息")
-_NO_MONEY = re.compile("序号|编号|行号|端口|次数$|笔数$|年龄|电话|手机|邮编|邮政编码|证件|号码|卡号|账号|代码|状态|标志|类型|版本|结果|地址|住址|姓名|户名|网点|柜员|设备|号$|IP", re.I)
+# A heading ends in what it is: 登录账号, but not 手机充值 or a holder called 合成设备有限公司.
+_NO_MONEY = re.compile("(?:号|码|端口|次数|笔数|页数|年龄|电话|手机|联系方式|邮编|状态|标志|类型|版本|结果|地址|住址|姓名|户名|名称"
+                       "|网点|柜员|设备|(?<![A-Za-z])IP)$")
+# The label beside a count, or a number, in a line that is no row of a table.
+_COUNT_LABEL = re.compile("(?:总|查询|共)?(?:笔数|页数|条数|次数|序号|页码)")
+# What opens a line of a note, and the bank's telephone in one.
+_NOTE_NUMBERS = re.compile(r"^\(?\d{1,2}(?:[、)]|\.(?!\d))|(?:电话|致电|热线|客服|拨打)\D{0,4}\d[\d-]{4,12}")
 # Days a list of accounts writes beside a balance: no payment was made on them.
-_ACCOUNT_DAYS = re.compile("开户|销户|开立|最后|末次|最近|有效|到期|启用")
+_ACCOUNT_DAYS = re.compile("开户|销户|开立|最后|末次|最近|有效|到期|启用|出生|登记|变更|查询|反馈|截至|截止")
 # Figures that are no money whatever the heading: an address of the network, a count of pages or records, a long number.
 _NEVER_MONEY = re.compile(rf"(?<![\d.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?![\d.])|{_COUNTED.pattern}|(?<![\d.,])\d{{12,}}(?![\d.,])")
-_ANY_DAY = re.compile(rf"{_CLOCK.pattern}|{_LOOSE_DATE.pattern}|\d{{1,2}}[./]\d{{1,2}}[./]\d{{4}}")
+_ANY_DAY = re.compile(rf"{_CLOCK.pattern}|{_LOOSE_DATE.pattern}|\d{{1,2}}[./]\d{{1,2}}[./]\d{{4}}"
+                      r"|(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d|(?<!\d)1[5-8]\d{11}(?!\d)")
 _COMPACT_DAY = re.compile(r"(?:19|20)\d{6}(?:\d{6})?")
 _TABLES = OrderedDict()
 
@@ -388,11 +395,13 @@ def _lists_postings(case_id, source_id, member):
                     continue
                 label = ""
                 for column, (kind, text) in sorted(written.items()):
-                    called = headings.get(column) or ({label} if label else set())
-                    label = "" if re.search(r"\d", text) else text
-                    day, figure = _reads(kind, text, called)
+                    called = headings.get(column, set())
+                    if _MONEY.search(label) or _COUNT_LABEL.fullmatch(label):
+                        called = {label}
+                    label = "" if re.search(r"\d", text) else text.rstrip(":")
+                    day, figure = _reads(kind, _NOTE_NUMBERS.sub(" ", text) if len(written) == 1 else text, called)
                     dated |= day
-                    other_days |= day and not (called and all(_ACCOUNT_DAYS.search(name) for name in called))
+                    other_days |= day and not (called and all(_ACCOUNT_DAYS.search(name) or _NO_MONEY.search(name) for name in called))
                     if figure and called and all(_LEFT.search(name) and not _MONEY.search(_LEFT.sub("", name)) for name in called):
                         left = True
                     else:
@@ -416,12 +425,14 @@ def _reads(kind, text, called):
         return True, False
     if kind in ("formula", "error"):
         return False, True
-    if any(_DAYS.search(name) for name in called) and not moves and re.fullmatch(r"\d+(?:\.\d+)?", text):
+    if called and all(_DAYS.search(name) for name in called) and not moves and re.fullmatch(r"\d+(?:\.\d+)?", text):
         return True, False
     day = bool(_WHOLE_DATE.search(text) or _ANY_DAY.search(text))
     if called and not moves and all(_NO_MONEY.search(name) for name in called):
         return day, False
     # 20000000 may be a day or an amount.
     rest = text if _COMPACT_DAY.match(text) else _WHOLE_DATE.sub(" ", text)
-    rest = _NEVER_MONEY.sub(" ", re.sub(r"\d{1,4}\s*[-/年月]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,4})?日?|" + _CLOCK.pattern, " ", rest))
+    rest = re.sub(r"\d{1,4}\s*[-/年月]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,4})?日?|" + _CLOCK.pattern, " ", rest)
+    if not moves:
+        rest = _NEVER_MONEY.sub(" ", rest)
     return day, bool(re.search(r"\d", rest) or _CAPITALS.search(rest))
