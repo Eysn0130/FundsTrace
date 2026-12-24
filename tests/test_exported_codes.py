@@ -171,17 +171,41 @@ def test_the_code_beside_another_spelling_of_the_yuan_is_asked_about(other):
 
 
 @pytest.mark.parametrize("code", ["01", "001"])
-def test_the_code_alone_or_beside_a_foreign_currency_is_the_yuan(code):
-    assert _money(_codes((code, "10.00", ""), beside="备注")) == [("CNY", "10.00", "out")]
+def test_the_code_alone_counts_with_its_currency_open(code):
+    plan = _codes((code, "10.00", ""), (code, "11.00", ""), beside="备注")
+    assert [row["currency"] for row in plan["rows"]] == [code] * 2 and len(_asked(plan)) == 1 and not _held(plan)
     plan = _codes((code, "10.00", ""), ("美元", "20.00", ""), ("014", "30.00", ""), beside="备注")
-    assert _money(plan) == [("CNY", "10.00", "out"), ("USD", "20.00", "out")] and _open(plan) == [4]
+    assert _money(plan) == [("USD", "20.00", "out")] and _open(plan) == [2, 4]
+
+
+def test_the_code_proved_on_one_row_is_the_yuan_throughout():
+    assert _money(_codes(("001", "10.00", "10.00"), ("001", "20.00", ""))) == [("CNY", "10.00", "out"), ("CNY", "20.00", "out")]
+
+
+@pytest.mark.parametrize("ends", [("付方帐户编号", "收方帐户编号"), ("付款账号", "收款账号")])
+def test_a_payment_on_nobody_s_account_is_not_counted(ends):
+    known = ends[0] == "付款账号"
+    head = ["交易时间", *ends, "付款人名称", "收款人名称", "交易金额", "币种"]
+    row = ["2024-01-03 10:00:00", OWN, OTHER, "甲", "乙", "10.00", "人民币"]
+    blank = [row[0], "", "", *row[3:]]
+    plan = _read(head, row, blank)
+    assert len(plan["rows"]) == known and _held(plan) == [(line, "missing_identity") for line in ((3,) if known else (2, 3))]
+
+
+@pytest.mark.parametrize("more, cells", [(["入账金额", "入账币种"], ["72.00", "XX"]), (["入账金额"], ["USD72"]), (["入账金额", "记账金额"], ["72.00", "72.00"])])
+@pytest.mark.parametrize("above", ["", "币种：美元"])
+def test_a_booked_amount_nobody_can_read_leaves_the_row_held(more, cells, above):
+    head = [*HEAD, *more]
+    row = ["2024-01-03 10:00:00", OWN, OTHER, "出", "01", "10.00", *cells]
+    plan = _read(*([[above, *[""] * (len(head) - 1)]] if above else []), head, row)
+    assert not plan["rows"] and [reason for _line, reason in _held(plan)] == ["invalid_currency"]
 
 
 @pytest.mark.parametrize("above", ["币种：美元", "美元账户交易明细"])
 def test_a_row_with_a_booked_amount_beside_never_counts_the_amount_of_the_code_nobody_can_read(above):
     row = ["2024-01-03 10:00:00", OWN, OTHER, "出", "01", "10.00", "72.00"]
-    assert _money(_read([above, *[""] * 6], [*HEAD, "入账金额"], row)) == []
-    assert _money(_read([above, *[""] * 7], [*HEAD, "入账金额", "入账币种"], [*row, "人民币"])) == []
+    for plan in (_read([above, *[""] * 6], [*HEAD, "入账金额"], row), _read([above, *[""] * 7], [*HEAD, "入账金额", "入账币种"], [*row, "人民币"])):
+        assert {str(row["amount"]) for row in plan["rows"]} <= {"72.00"}
 
 
 @pytest.mark.parametrize("above", [["账号：" + OWN, "币种：美元"], ["美元账户交易明细", ""], ["币种：美元", ""]])
@@ -254,7 +278,9 @@ def test_a_row_whose_balance_did_not_move_is_held_whatever_its_status_code():
 @pytest.mark.parametrize("heading, value", [("人民币余额", "72.00"), ("人民币手续费", "0.50"), ("手续费(人民币)", "0.50"), ("人民币汇率", "7.20"),
                                             ("人民币账号", "72"), ("人民币户", "72"), ("人民币入账日期", "20240105")])
 def test_what_is_no_yuan_amount_denies_nothing(heading, value):
-    assert _money(_codes(("001", "10.00", value), beside=heading)) == [("CNY", "10.00", "out")]
+    """Nor does it prove anything: the row counts, its code as written."""
+    plan = _codes(("001", "10.00", value), beside=heading)
+    assert [(row["currency"], str(row["amount"])) for row in plan["rows"]] == [("001", "10.00")] and _open(plan) == [2]
 
 
 @pytest.mark.parametrize("heading", ["账户人民币", "账户本位币", "入账日人民币", "本行人民币", "按汇率人民币", "人民币金额含手续费", "人民币金额不含费",
@@ -280,7 +306,7 @@ def test_a_remark_says_nothing_of_the_code():
                  ["2024-01-03 10:00:00", OWN, OTHER, "出", "001", "10.00", "90.00", "648.00", ""],
                  ["2024-01-04 10:00:00", OWN, OTHER, "出", "001", "20.00", "70.00", "", "付20.00"])
     assert _money(plan) == []
-    assert _money(_codes(("001", "10.00", "第1期"), beside="人民币备注")) == [("CNY", "10.00", "out")]
+    assert _open(_codes(("001", "10.00", "第1期"), beside="人民币备注")) == [2]
 
 
 @pytest.mark.parametrize("heading", ["外币折人民币余额", "外币余额(折人民币)"])
@@ -560,13 +586,16 @@ def test_a_transaction_report_writes_01_received_and_02_paid():
 @pytest.mark.parametrize("note", ["01付 02收", "资金收付标志：01-资金付出，02-资金收入", "1-付 2-收", "01=转出，02=转入", "01-汇出 02-汇入",
                                   "01、02分别表示付、收", "付-01 收-02", "01-取款，02-存款", "01：往账 02：来账", "01表示扣款，02表示增加",
                                   "01-减少 02-增加", "01=OUT 02=IN", "01-Debit，02-Credit", "01-提现，02-充值", "01:消费 02:退款",
-                                  "01 withdrawal 02 deposit", "01:paid 02:received", "01：负 02：正", "付01收02", "付款用01，收款用02", "01.付 02.收", "1=负，2=正"])
+                                  "01 withdrawal 02 deposit", "01:paid 02:received", "01：负 02：正", "付01收02", "付款用01，收款用02", "01.付 02.收", "1=负，2=正",
+                                  "（01）付 （02）收", "01→付 02→收", "01/付 02/收", "付、收分别为01、02", "01/02 付/收", "01、02依次为付、收", "付款方：01 收款方：02",
+                                  "付款时填01，收款时填02", "支出类01 收入类02", "01:客户付款", "1付出 2收到", "付款标志为01，收款标志为02", "提现:01 充值:02"])
 def test_a_source_that_says_otherwise_of_the_codes_is_not_read_so(note):
     assert _report("02", "01", note=note) == []
 
 
 @pytest.mark.parametrize("note", ["第 1 页 存款明细", "共 1 页 存单", "说明：2、本表仅含存款账户", "打印柜员 01 存款中心", "附件01：流水明细", "共2笔，收入1笔",
-                                  "01 收 02 付", "01.收 02.付", "收(01) 付(02)"])
+                                  "01 收 02 付", "01.收 02.付", "（01）收（02）付",
+                                  "报告日期：2024-01-02 收入合计", "01月至02月 支出合计"])
 def test_a_number_that_is_no_code_leaves_the_codes_as_the_report_means_them(note):
     assert _report("02", "01", note=note) == [("out", "10.00"), ("in", "20.00")]
 
@@ -574,6 +603,7 @@ def test_a_number_that_is_no_code_leaves_the_codes_as_the_report_means_them(note
 def test_codes_listed_one_to_a_row_are_read_together():
     turns = table_amount_sign.turns_report_codes
     assert turns(["01 提现", "02 充值"]) and turns(["01 付", "02 收"])
+    assert turns(["代码 01 含义 付款", "代码 02 含义 收款"]) and turns(["01 02", "付 收"]) and turns([OWN + " 01付 02收"])
     assert not turns(["01 收", "02 付"]) and not turns(["合计 01 人民币 3.00", "合计 02 人民币 4.00"]) and not turns(["1 甲 个人存款账户"])
 
 

@@ -1019,6 +1019,10 @@ def test_a_state_as_long_as_those_above_may_still_be_a_longer_one_cut(last):
     # Two payments alike: the balance may have moved by the one above alone.
     alike = [*NEWEST_LAST[:3], "100.00", "800.00", last]
     assert _last_record([*WHOLE, "交易状态", "备注", ""], rows, alike, "")[0]["reason_code"] == "row_width"
+    # Nor does it tell more where the balance stands before the amount.
+    def turned(cells):
+        return [*cells[:3], cells[4], cells[3], *cells[5:]]
+    assert _last_record(turned([*WHOLE, "交易状态", "备注", ""]), [turned(row) for row in rows], turned(alike), "")[0]["reason_code"] == "row_width"
 
 
 @pytest.mark.parametrize("heading, above, last", [

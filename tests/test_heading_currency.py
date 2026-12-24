@@ -27,22 +27,17 @@ def _read(rows, **more):
 
 
 @pytest.mark.parametrize("code", ["01", "001"])
-def test_a_currency_column_of_the_domestic_code_alone_is_rmb(code):
+def test_a_currency_column_of_the_domestic_code_alone_stays_open(code):
     booked = _read([_row(i, currency=code) for i in range(5)])
-    assert [row["currency"] for row in booked] == ["CNY"] * 5
+    assert [row["currency"] for row in booked] == [code] * 5
     assert len(_read([_row(i, currency=code if i else "") for i in range(5)])) == 5
 
 
 @pytest.mark.parametrize("other", ["14", "USD", "02", "美元", "人民币", "CNY", "CN", "其他"])
 def test_beside_any_other_code_the_domestic_one_stays_open(other):
     booked = _read([*[_row(i, currency="01") for i in range(4)], _row(4, currency=other)])
-    if other in ("人民币", "CNY"):
-        # Two ways to write the yuan in one column may not mean the same.
-        assert [row["currency"] for row in booked] == ["01"] * 4 + ["CNY"]
-        return
-    # The code is read cell by cell; what the other one means is its own row's question.
-    assert [row["currency"] for row in booked if not str(row["trade_time"]).startswith("2026-01-05")] == ["CNY"] * 4
-    assert all(row["currency"] == ("USD" if other in ("USD", "美元") else other) for row in booked if str(row["trade_time"]).startswith("2026-01-05"))
+    named = {"USD": "USD", "美元": "USD", "人民币": "CNY", "CNY": "CNY"}.get(other, other)
+    assert [row["currency"] for row in booked] == ["01"] * 4 + [named]
 
 
 def test_a_foreign_note_keeps_the_domestic_code_open():
