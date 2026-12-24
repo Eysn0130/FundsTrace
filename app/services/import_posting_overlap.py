@@ -574,15 +574,67 @@ def _distinct(row, original, prior, other):
                 and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
 
 
-def _states_another(row, prior):
+def _states_another(row, prior, *, numbers=True):
     """Whether two rows of one key state two postings: both write a transaction number, or a balance after
     the posting, and they differ (v12). A blank or a placeholder on either side is no record and tells nothing.
-    One physical row read under two mappings is one posting, whatever column each took its number from."""
+    One physical row read under two mappings is one posting, whatever column each took its number from.
+    Without ``numbers`` only the balances tell (_UntellingNumbers)."""
     here, there = stated_trade_no(row), stated_trade_no(prior)
-    if here and there and here != there:
+    if numbers and here and there and here != there:
         return True
     balances = row.get("balance"), prior.get("balance")
     return None not in balances and Decimal(balances[0]) != Decimal(balances[1])
+
+
+class _UntellingNumbers:
+    """The transaction numbers that do not tell two postings apart.
+
+    A voucher read where a row writes no transaction number is no other transaction number. And a number a
+    file writes beside different postings does not tell its row from a registered one that writes another
+    number: the same posting would count again under the wrong number. Where a row of the same facts writes
+    the number on the other side, too, it still names that row (a payment and its fee under one number)."""
+
+    def __init__(self, case, rows):
+        self._case, self._rows, self._incoming, self._registered = case, rows, None, {}
+
+    def _repeats(self, number):
+        if self._incoming is None:
+            first, self._incoming = {}, set()
+            for row in self._rows:
+                if (trade := stated_trade_no(row)) and first.setdefault(trade, key := hash(_key(row))) != key:
+                    self._incoming.add(trade)
+        return number in self._incoming
+
+    def _repeated(self, source, number):
+        if (source, number) not in self._registered:
+            self._registered[source, number] = db.con().execute("""
+                select count(*) from (select distinct coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
+                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')
+                from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                where f.case_id=? and f.source_id=? and v.trade_no=? limit 2)""",
+                [self._case, source, number]).fetchone()[0] > 1
+        return self._registered[source, number]
+
+    @staticmethod
+    def _voucher(row, original):
+        """Whether the number of a readable row stands under a voucher heading only."""
+        if not original or original[2] is None:
+            return False
+        headings, literals = original[2]
+        reading = _number_reading(stated_trade_no(row))
+        found = {table._norm(name) for name, literal in zip(headings, literals)
+                 if _cell_literal(literal) and _number_reading(_cell_literal(literal)) == reading}
+        return bool(found) and found <= _VOUCHER_HEADINGS
+
+    def tell_nothing(self, row, original, prior, other, source, competitors, group):
+        """Whether the differing numbers of ``row`` and the registered ``prior`` prove no second posting."""
+        here, there = stated_trade_no(row), stated_trade_no(prior)
+        if not here or not there or here == there:
+            return False
+        if self._voucher(row, original) != self._voucher(prior, other):
+            return True
+        return (all(stated_trade_no(entry[1]) != here for entry in competitors) and self._repeats(here)
+                or all(stated_trade_no(entry) != there for entry in group) and self._repeated(source, there))
 
 
 def _alternate(left, right):
@@ -2291,12 +2343,13 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
     return found, content, peers
 
 
-def _count_one_of_each(incoming, history, held, copies, plan):
+def _count_one_of_each(incoming, history, held, copies, plan, untold):
     """Of rows that may be one posting, one counts (ruling of 2026-12-24): where every row of one time, amount
-    and pair of ends is held and no registered flow they could repeat is counted, the first is booked."""
+    and pair of ends is held and no registered flow they could repeat is counted, the first is booked. ``untold``:
+    rows a registered flow holds that only a number standing for nothing tells apart (_UntellingNumbers)."""
     for key, group in incoming.items():
         positions = sorted(row["_source_row"] for row in group if row["_source_row"] not in copies)
-        if not positions or not held.issuperset(positions):
+        if not positions or not held.issuperset(positions) or not untold.isdisjoint(positions):
             continue
         first = next(row for row in group if row["_source_row"] == positions[0])
         if any(not _states_another(first, entry[1]) for entry in history.get(key, ())):
@@ -2394,6 +2447,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         incoming[key] = [row for row in group if row["_source_row"] not in twice]
     if not incoming:
         return set()
+    untelling = _UntellingNumbers(case, rows)
     args = [list(x) for x in zip(*incoming)]
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
     select = ",".join("v." + name for name in fields)
@@ -2775,7 +2829,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     or collision_records[item["_source_row"]].verified)
 
     # Rows held beside another of the same facts, registered or of this upload, for no reason of their own.
-    undecided = set()
+    undecided, untold = set(), set()
     for key in collisions:
         group = incoming[key]
         if not group:
@@ -3671,8 +3725,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                if _distinct(item,original,prior,other) or (
-                        (sha, old_number) != (members.get(member), number) and _states_another(item, prior)):
+                told = not untelling.tell_nothing(
+                    item, original, prior, other, src, history.get(key, ()), [*incoming[key], *read_only[key]])
+                if told and _distinct(item,original,prior,other) or (
+                        (sha, old_number) != (members.get(member), number)
+                        and _states_another(item, prior, numbers=told)):
                     continue
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)
@@ -3704,7 +3761,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 contested[item["_source_row"]]=(item,original,key,number,by_numbers,
                                                 by_numbers and (other is None or other[2] is None),
                                                 (src, old_member))
-                if not special_pair:
+                if not told:
+                    untold.add(item["_source_row"])
+                elif not special_pair:
                     undecided.add(item["_source_row"])
                 if special_pair:
                     unproved_here.add(item["_source_row"])
@@ -3899,7 +3958,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         details["reason"] = (details.get("reason", "") + " " + reason).strip()
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
-    # same original read another way is that row and stays out, and so does one whose registered row cannot be read.
+    # same original read another way is that row and stays out, and so do one whose registered row cannot be read and
+    # one that only a number standing for nothing tells apart (_UntellingNumbers): the posting is counted beside it.
     answered = set()
     for pos in sorted(held & undecided):
         if (pos in hold_reasons
@@ -3945,7 +4005,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
                          evidence=evidence, container=container, historical=historical, implicit=implicit,
                          alternatives=alternatives, file_of=file_of, order=in_stable_order)
-    _count_one_of_each(incoming, history, held, all_copies, plan)
+    _count_one_of_each(incoming, history, held, all_copies, plan, untold)
     # A row its original lists again, wherever it lists it, is the row it repeats (v14).
     import_reprints.settle(plan, {pos: kept for pos, kept in relisted.items() if pos not in all_copies},
                            by_position, collision_records, held, hold_reasons)

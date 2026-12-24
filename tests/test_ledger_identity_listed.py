@@ -266,3 +266,70 @@ def test_a_batch_of_one_second_to_many_numbers_of_one_holder_is_asked_once(clien
     register(client, case, _table("batch.csv", [(f"62300000{at:08d}", _change(_rows([paid]), [0], 余额="")) for at in range(120)]))
     _check(client, case, 120, 120, "60000.00")
     assert undecided_count(case) == 1
+
+
+def _in_every_order(client, make_case, files, count, asked):
+    """Whatever the order, and as if the first had never come once it is withdrawn."""
+    for order in permutations(range(len(files))):
+        case = make_case(f"order {order}")
+        batches = [register(client, case, files[at])["batch_id"] for at in order]
+        assert (_counted(client, case), undecided_count(case)) == (count, asked), order
+        assert client.delete(f"/api/batches/{batches[0]}", params={"case_id": case}).status_code == 200
+        yield order[0], _counted(client, case), undecided_count(case)
+
+
+def _counted(client, case):
+    from app import account_identity
+    assert account_identity.wait_idle(60)
+    return client.get(f"/api/v1/cases/{case}/stats").json()["flows"]
+
+
+@pytest.mark.parametrize("holder", ["李*", ""])
+def test_the_holder_is_the_one_the_table_itself_writes(client, make_case, holder):
+    cells = _rows(_busy(8))
+    files = [_table("both.csv", [(ACCOUNT, cells), (THIRD, cells[5:6])]),
+             _table("other.csv", [(ACCOUNT, _change(cells, range(8), 本方户名=holder))])]
+    for _, count, asked in _in_every_order(client, make_case, files, 8, 0):
+        assert (count, asked) == (8, 0)
+
+
+def test_balances_of_other_files_show_two_postings_whatever_the_order(client, make_case):
+    """Neither book states its balances in the table that lists both, and each goes on to the shared row."""
+    cells = _rows(_busy(7))
+    own = [*_change(cells[5:6], [0], 交易流水号="SYN-X-9", 交易金额="999.00", 对方账号="SYN-X-PARTY"), cells[6]]
+    files = [_table("both.csv", [(ACCOUNT, _change(cells, range(7), 余额="")), (THIRD, _change(own, range(2), 余额=""))]),
+             _table("first.csv", [(ACCOUNT, cells)]), _table("second.csv", [(THIRD, own)])]
+    assert all(count == 9 for _, count, _ in _in_every_order(client, make_case, files, 9, 1))
+
+
+def test_tables_that_share_a_number_each_make_one_posting(client, make_case):
+    cells = _rows(_busy(8))
+    files = [_table("first.csv", [(ACCOUNT, cells), (THIRD, cells[5:6])]),
+             _table("second.csv", [(own, cells[5:6]) for own in NUMBERS[2:4]]),
+             _table("third.csv", [(own, cells[5:6]) for own in (ACCOUNT, OTHER_CARD)])]
+    left = {0: 1, 1: 8, 2: 9}
+    for first, count, _ in _in_every_order(client, make_case, files, 8, 0):
+        assert count == left[first]
+
+
+@pytest.mark.parametrize("number", ["", "0001234"], ids=["no number", "leading zeros"])
+def test_a_row_that_lacks_a_fact_holds_back_only_itself(client, make_case, number):
+    cells, case = _change(_rows(_busy(12)), [4], 交易流水号="1234"), make_case()
+    register(client, case, _table("few.csv", [(ACCOUNT, cells), (THIRD, _change(cells[4:8], [0], 交易流水号=number))]))
+    assert (_counted(client, case), undecided_count(case)) == (13, 1)
+
+
+@pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}], ids=["no number", "no balance"])
+def test_a_row_without_a_holder_is_asked_by_its_number_or_its_balance(client, make_case, change):
+    cells, case = _rows(_busy(12)), make_case()
+    register(client, case, _table("few.csv", [(ACCOUNT, cells), (THIRD, _change(cells[7:8], [0], 本方户名="", **change))]))
+    assert (_counted(client, case), undecided_count(case)) == (13, 1)
+
+
+@pytest.mark.parametrize("twin", [False, True])
+def test_strangers_of_one_second_are_not_asked_and_a_twin_among_them_is(client, make_case, twin):
+    paid = _change(_rows([(START, COUNTERS[0], "贷", Decimal(500), Decimal(0), "")]), [0], 余额="")
+    books = [(f"62300000{at:08d}", _change(paid, [0], 对方账号=f"SYN-P{at:05d}")) for at in range(70)]
+    case = make_case()
+    register(client, case, _table("batch.csv", books + [("6230999900000001", books[-1][1])] * twin))
+    assert (_counted(client, case), undecided_count(case)) == (70 + twin, int(twin))
