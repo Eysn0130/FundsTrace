@@ -174,10 +174,8 @@ def test_a_recorded_failure_stands_whatever_else_the_row_says(client, make_case)
         [f"2030-04-01 09:0{number}:00", OWN, PEER, f"{number + 1}.00", "出", "CNY", *value]
         for number, value in enumerate(values)]))
     records = _records(client, case_id, view)
-    assert [records[row]["reason_code"] for row in range(2, 11)] == [
-        *["failed_transaction"] * 3, "transaction_valid", *["failed_transaction"] * 2, *["transaction_valid"] * 3]
-    assert _question(records[5])["field"] == "status"
-    assert _money_flows(client, case_id) == [(OWN, PEER, "4.00"), (OWN, PEER, "7.00"), (OWN, PEER, "8.00"), (OWN, PEER, "9.00")]
+    assert [records[row]["reason_code"] for row in range(2, 11)] == ["failed_transaction"] * 6 + ["transaction_valid"] * 3
+    assert _money_flows(client, case_id) == [(OWN, PEER, "7.00"), (OWN, PEER, "8.00"), (OWN, PEER, "9.00")]
 
 
 @pytest.mark.parametrize("first,second", [("成功", "交易失败"), ("失败", "已入账"), ("交易未成功", "交易成功"), ("01", "支付失败"), ("已拒付", "交易成功")])
