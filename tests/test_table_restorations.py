@@ -257,7 +257,7 @@ def test_what_no_whole_ledger_proves_stands_as_written(why, rows, options):
 
 
 @pytest.mark.parametrize("why,change", [
-    ("whether it took place is not known", {"status_unknown": True}),
+    ("whether it took place is not known", {"doubt": "status"}),
     ("its clock is another", {"utc": "2030-06-01T01:00:40Z"}),
 ])
 def test_what_the_cells_of_a_row_leave_open_stands(why, change):
