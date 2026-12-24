@@ -98,7 +98,7 @@ React 可以逐个区域接入现有页面，适合先迁移一条流程，无�
 | 4. 试点 React 面板 | 当前独立流程包括案件、预览／提交、核对、导入记录恢复与来源追溯，仍使用 typed HTTP client；G6 保留。面板仍含独立案件侧栏和浏览器导航，未来嵌入前需抽离这些外壳职责，再实现受限 bridge adapter。 | 类型、构建、浏览器与合成 oracle 分层验证。独立 UI 证据不代表现有 App 已是宿主无关模块；未来仍需换案、撤销、缺能力和保护显示验收。 |
 | 5. 定义 host contract | 后续授权时，与 Analytix owner 确定可用 capability/version、当前 workspace/case/snapshot、幂等 request id、取消、分页／大小／时间上限、错误码、来源 digest 及结果投影。使用既有 Funds package 身份与生命周期；是否需要新增 contribution 由该合同决定。 | 用 fake host／合成数据证明成功、缺能力、过期 snapshot、撤销、换案、重复请求、部分失败及重启后重新核验；不会读取路径、启动 Provider 或直开宿主库。fake host 通过不等于真实 Host 准入通过。 |
 | 6. 接真实 Host 与侧栏 | 在独立的 Analytix 授权任务中补齐当前被关闭的 native authority 依赖；按一个用例先读后写接真实 Go capability，再挂既有 workspace surface。共享 React 模块与 Core protected display 分工明确。 | 验证 renderer→preload→main→Go→数据平面，以及反向投影／UI。用跨案、失效、撤销、恢复和敏感 canary 验证边界；Funds 不可用时普通 Agent 可用。接口测试不能代替可见 UI 验收。 |
-| 7. 再判断数据热点与分发 | 先 SQL／批量路径，只有实测热点才试 Polars 或 Rust；宿主侧优先复用已有 data-engine typed operation。新增进程／二进制须对应 packaging owner、依赖、license、签名、升级和卸载数据策略。 | 与 Python 独立 oracle 对拍，端到端收益达到项目事先接受的阈值；目标平台离线安装、启动、退出、升级与恢复另验。源码／API／浏览器通过分别报告，不自动变成安装或正式发布就绪。 |
+| 7. 再判断数据热点与分发 | 先 SQL／批量路径，只有实测热点才试 Polars，Rust 按[现行规则](evolution.md#2026-12-24-优先用-rust)；宿主侧优先复用已有 data-engine typed operation。新增进程／二进制须对应 packaging owner、依赖、license、签名、升级和卸载数据策略。 | 与 Python 独立 oracle 对拍，端到端收益达到项目事先接受的阈值；目标平台离线安装、启动、退出、升级与恢复另验。源码／API／浏览器通过分别报告，不自动变成安装或正式发布就绪。 |
 
 拟定的 host contract 只传用例需要的 opaque 引用和有界输入：例如当前上下文引用、操作名、分页／筛选、幂等键与 cancellation。宿主核验引用对应的 principal、workspace、case、snapshot、generation 和权限，返回结构化事实、来源摘要与可供 Core 精确展示的绑定。引用或 alias 只是选择器，不是 authority；客户端不得自行构造 grant、快照真源或反向身份映射。
 

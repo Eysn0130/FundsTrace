@@ -172,16 +172,16 @@ def test_statistics_short_of_the_interactive_budget_borrow_the_write_headroom(cl
     cid = make_case("SYN first screen short")
     register(client, cid, book("ours.csv", [_line("09:00:00", OURS, THEIRS, "贷", 100, 100)]))
     expected = client.get(f"/api/stats?case_id={cid}").json()
-    summary, borrowed = funds_projection.summary, []
+    summaries, borrowed = funds_projection.summaries, []
 
     def short(*args, **kwargs):
         if db.in_read_snapshot():
             raise db.duckdb.OutOfMemoryException("Out of Memory Error: synthetic")
         borrowed.append(db._active_headroom is not None)
-        return summary(*args, **kwargs)
-    monkeypatch.setattr(funds_projection, "summary", short)
+        return summaries(*args, **kwargs)
+    monkeypatch.setattr(funds_projection, "summaries", short)
     response = client.get(f"/api/stats?case_id={cid}")
-    assert response.status_code == 200 and response.json() == expected and borrowed == [True, True]
+    assert response.status_code == 200 and response.json() == expected and borrowed == [True]
     assert db._active_headroom is None
 
 
@@ -190,16 +190,16 @@ def test_stats_loan_restarts_the_whole_read_after_a_writer_commits(client, make_
     cid = make_case("SYN concurrent loan")
     flow(db, cid, 1, "100.01")
     analysis_snapshot.invalidate(cid)
-    failed, summary = threading.Event(), funds_projection.summary
+    failed, summaries = threading.Event(), funds_projection.summaries
 
     def short(*args, **kwargs):
         if db.in_read_snapshot():
             failed.set()  # The first attempt has already counted the old rows.
             raise db.duckdb.OutOfMemoryException("synthetic exhausted reader")
-        return summary(*args, **kwargs)
+        return summaries(*args, **kwargs)
 
     with monkeypatch.context() as patch, ThreadPoolExecutor(2) as pool:
-        patch.setattr(funds_projection, "summary", short)
+        patch.setattr(funds_projection, "summaries", short)
         with db.transaction():
             flow(db, cid, 2, "2.03")
             analysis_snapshot.invalidate(cid)

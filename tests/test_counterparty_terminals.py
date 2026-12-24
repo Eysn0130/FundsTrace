@@ -23,6 +23,11 @@ def statement(*rows):
     return ("\n".join([HEADER, *(",".join(row) for row in rows)]) + "\n").encode()
 
 
+def typed(*rows):
+    """The same statement with the bank's own transaction type in the last cell."""
+    return ("\n".join([HEADER + ",交易类型", *(",".join(row) for row in rows)]) + "\n").encode()
+
+
 def imported(client, cid, content, filename="statement.csv"):
     view = preview(client, cid, content, filename)
     assert view["automatic"] is True, view
@@ -85,13 +90,13 @@ def test_placeholder_counterparty_is_no_node_and_no_path(client, database, make_
 
 def test_graph_edges_and_own_subtotals_add_up_to_the_statistics_total(client, make_case):
     cid = make_case("SYN t10 terminals")
-    imported(client, cid, statement(
-        ["2026-03-01 09:00:00", ZHANG, "张三", LI, "李四", "出", "100.00", "CNY", "转账"],
-        ["2026-03-01 10:00:00", ZHANG, "张三", WANG, "王五", "进", "70.00", "CNY", "转账"],
-        ["2026-03-01 11:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现"],
-        ["2026-03-01 12:00:00", ZHANG, "张三", "", "", "出", "10.00", "CNY", "手续费"],
-        ["2026-03-01 13:00:00", ZHANG, "张三", "", "", "进", "5.00", "CNY", "利息"],
-        ["2026-03-01 14:00:00", ZHANG, "张三", "", "美团", "出", "135.00", "CNY", "消费"],
+    imported(client, cid, typed(
+        ["2026-03-01 09:00:00", ZHANG, "张三", LI, "李四", "出", "100.00", "CNY", "转账", "转账"],
+        ["2026-03-01 10:00:00", ZHANG, "张三", WANG, "王五", "进", "70.00", "CNY", "转账", "转账"],
+        ["2026-03-01 11:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现", "取现"],
+        ["2026-03-01 12:00:00", ZHANG, "张三", "", "", "出", "10.00", "CNY", "手续费", "手续费"],
+        ["2026-03-01 13:00:00", ZHANG, "张三", "", "", "进", "5.00", "CNY", "利息", "结息"],
+        ["2026-03-01 14:00:00", ZHANG, "张三", "", "美团", "出", "135.00", "CNY", "消费", "消费"],
     ))
     track_all(client, cid)
     value = graph(client, cid)
@@ -131,11 +136,11 @@ def test_one_name_under_two_own_accounts_draws_two_grey_leaves(client, make_case
 
 def test_trace_from_an_inflow_reaches_cash_name_and_account_terminals(client, make_case):
     cid = make_case("SYN r3 terminals")
-    imported(client, cid, statement(
-        ["2026-03-03 09:00:00", ZHANG, "张三", WANG, "王五", "进", "100.00", "CNY", "转入"],
-        ["2026-03-03 10:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现"],
-        ["2026-03-03 11:00:00", ZHANG, "张三", "", "美团", "出", "15.00", "CNY", "消费"],
-        ["2026-03-03 12:00:00", ZHANG, "张三", LI, "李四", "出", "5.00", "CNY", "转账"],
+    imported(client, cid, typed(
+        ["2026-03-03 09:00:00", ZHANG, "张三", WANG, "王五", "进", "100.00", "CNY", "转入", "转账"],
+        ["2026-03-03 10:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现", "ATM取款"],
+        ["2026-03-03 11:00:00", ZHANG, "张三", "", "美团", "出", "15.00", "CNY", "消费", "消费"],
+        ["2026-03-03 12:00:00", ZHANG, "张三", LI, "李四", "出", "5.00", "CNY", "转账", "转账"],
     ))
     marked = client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG})
     assert marked.status_code == 200, marked.text
@@ -212,10 +217,10 @@ def test_an_undecided_cash_deposit_carries_its_dot_on_its_own_subtotal_line(clie
     undecided step from it marks its own node's subtotal line, and the
     tracking reply names that line."""
     cid = make_case("SYN dot on a subtotal line")
-    imported(client, cid, statement(
-        ["2026-03-04 09:00:00", ZHANG, "张三", "", "", "进", "100.00", "CNY", "现金存入"],
-        ["2026-03-04 10:00:00", ZHANG, "张三", LI, "李四", "出", "100.00", "CNY", "转账"],
-        ["2026-03-04 11:00:00", ZHANG, "张三", WANG, "王五", "出", "100.00", "CNY", "转账"],
+    imported(client, cid, typed(
+        ["2026-03-04 09:00:00", ZHANG, "张三", "", "", "进", "100.00", "CNY", "现金存入", "现金存款"],
+        ["2026-03-04 10:00:00", ZHANG, "张三", LI, "李四", "出", "100.00", "CNY", "转账", "转账"],
+        ["2026-03-04 11:00:00", ZHANG, "张三", WANG, "王五", "出", "100.00", "CNY", "转账", "转账"],
     ))
     marked = client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG})
     assert marked.status_code == 200, marked.text
@@ -259,11 +264,11 @@ def test_another_candidate_on_the_canvas_keeps_the_dot_also_after_a_package_roun
     withdrawal of the same window) answers nothing about the deposit; the step is decided
     again, stays undecided and keeps its dot, before and after a package round trip."""
     cid = make_case("SYN dot stays")
-    imported(client, cid, statement(
-        ["2026-03-06 09:00:00", ZHANG, "张三", "", "", "进", "200.00", "CNY", "现金存入"],
-        ["2026-03-06 10:00:00", ZHANG, "张三", LI, "李四", "出", "200.00", "CNY", "转账"],
-        ["2026-03-06 11:00:00", ZHANG, "张三", WANG, "王五", "出", "200.00", "CNY", "转账"],
-        ["2026-03-06 12:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现"],
+    imported(client, cid, typed(
+        ["2026-03-06 09:00:00", ZHANG, "张三", "", "", "进", "200.00", "CNY", "现金存入", "现金存款"],
+        ["2026-03-06 10:00:00", ZHANG, "张三", LI, "李四", "出", "200.00", "CNY", "转账", "转账"],
+        ["2026-03-06 11:00:00", ZHANG, "张三", WANG, "王五", "出", "200.00", "CNY", "转账", "转账"],
+        ["2026-03-06 12:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现", "取现"],
     ))
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG}).status_code == 200
 
@@ -348,3 +353,50 @@ def test_an_own_account_written_as_zeros_draws_no_loop_to_a_zero_counterparty(cl
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [flow_id]}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     assert [node["account"] for node in graph["nodes"]] == ["000000"] and graph["edges"] == []
+
+
+KINDS = [
+    # (type or channel, summary, kind): the bank's own column decides.
+    ("取现", "", "cash"), ("现金支取", "房租", "cash"), ("柜面取款", "转账", "cash"),
+    ("手续费", "", "fee"), ("ATM取款手续费", "", "fee"), ("结息", "", "interest"),
+    # A payer's own words decide nothing.
+    ("转账", "取现金", "other"), ("", "取现金", "other"), ("", "手续费", "other"), ("网银", "利息", "other"),
+    ("柜面", "现金", "other"), ("转账", "还你利息和手续费", "other"),
+    # A cash machine also makes transfers: its record says which.
+    ("ATM", "取现", "cash"), ("自助设备", "现金存入", "cash"), ("ATM", "", "other"), ("ATM", "转账 取现金", "other"),
+    ("ATM转账", "取现", "other"), ("ATM存款", "", "cash"), ("ATM存款", "房租还款", "cash"), ("ATM取款", "生活费", "cash"),
+    ("CDM", "现金存款", "cash"),
+    # It charges and pays interest too, and neither is cash taken out.
+    ("ATM", "ATM跨行取款手续费", "other"), ("自助设备", "取款手续费", "other"), ("ATM", "存款利息", "other"),
+    ("ATM", "取款手續費", "other"),
+    ("自助渠道", "还你现金", "other"), ("手机银行自助", "现金", "other"),
+    # Named after cash or a charge, and neither.
+    ("非现金", "", "other"), ("非现金交易", "取现", "other"), ("现金理财", "", "other"), ("现金增利赎回", "", "other"),
+    ("现金贷", "", "other"), ("取现还款", "", "other"), ("现金管理", "", "other"), ("转账取款", "", "other"), ("费用报销", "", "other"), (None, None, "other"),
+]
+
+
+def test_only_the_banks_own_column_names_a_record_without_a_counterparty(database):
+    from app import counterparty
+
+    query = "select " + counterparty.sql_terminal_kind("summary", "channel") + (
+        " kind from (select ?::varchar channel,?::varchar summary)")
+    assert [(channel, summary, database.q(query, [channel, summary])[0]["kind"]) for channel, summary, _ in KINDS] == KINDS
+
+
+def test_a_remark_moves_no_money_and_names_no_kind(client, make_case):
+    """One statement with and without remarks: the same records, amounts and directions."""
+    def lines(remarks):
+        cid = make_case(f"SYN remark {bool(remarks)}")
+        imported(client, cid, typed(*(
+            [f"2026-03-05 {hour:02}:00:00", ZHANG, "张三", "", "", way, amount, "CNY", remark if remarks else "", kind]
+            for hour, (way, amount, remark, kind) in enumerate((
+                ("出", "80.00", "取现金", "转账"), ("出", "30.00", "手续费", "转账"), ("进", "9.00", "利息", "转账"),
+                ("出", "50.00", "货款", "取现")), 9))))
+        track_all(client, cid)
+        [node] = graph(client, cid)["nodes"]
+        shown = {item["label"]: (item["cnt"], item["amount_totals"][0]["amount"]) for item in node["terminal_subtotals"]}
+        return shown, client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]
+    expected = ({"取现": (1, "50.00"), "无对手方支出": (2, "110.00"), "无对手方收入": (1, "9.00")},
+                [{"currency": "CNY", "amount": "169.00"}])
+    assert lines(True) == lines(False) == expected

@@ -6,11 +6,10 @@ from pathlib import Path
 import uuid
 import zipfile
 
-import duckdb
 import pandas as pd
 import pytest
 
-from app import case_packages, importer
+from app import case_packages, duckdb_engine, importer
 
 
 HEADER = "交易时间,付款方账号,收款方账号,金额,摘要"
@@ -57,7 +56,7 @@ def archive_members(members):
 def mutate_parquet(members, table, sql, tmp_path):
     source, target = tmp_path / "source.parquet", tmp_path / "target.parquet"
     source.write_bytes(members[f"{table}.parquet"])
-    with duckdb.connect(config={"threads": 1}) as connection:
+    with duckdb_engine.connect(config={"threads": 1}) as connection:
         connection.execute("create table rows as select * from read_parquet(?)", [str(source)])
         connection.execute(sql)
         connection.table("rows").write_parquet(str(target))

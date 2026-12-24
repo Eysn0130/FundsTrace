@@ -117,6 +117,11 @@
     if (state.firstScreen || state.screenRefreshRequired) return '画布正在载入，请稍后再导入';
     return accountReason(context);
   }
+  // Refused only by a canvas that is still loading or laying out: nothing was
+  // sent, and the same import may be asked for again once it settles.
+  function importWaits(context = caseContext()) {
+    return ['画布正在载入，请稍后再导入', '画布正在处理，请稍后操作'].includes(importBlocker(context));
+  }
   const accountActions=window.FundsAccountWorkspace?.create({
     context:caseContext,isCurrent:context=>isCurrentCase(context,false),request:caseRequest,
     blob:(path,options)=>caseRequest(path,options || {},true),leases:accountDataWrites,
@@ -435,7 +440,7 @@
         reply(true);
       } else if (message.action==='import-acquire') {
         const binding = caseContext();
-        const reason = importBlocker(binding); if (reason) throw new Error(reason);
+        const reason = importBlocker(binding); if (reason) throw Object.assign(new Error(reason), importWaits(binding) ? { code: 'case_not_editable' } : {});
         if (page !== 'cases' || !loaded || panelImports?.signal.aborted || !message.instanceId || message.instanceId !== feedbackInstances.workspace) {
           throw new Error('导入窗口已变化，请重新打开');
         }
@@ -547,7 +552,7 @@
     return () => { if (page === name) show('home'); extraPages.delete(name); };
   }
   window.FundsAppNavigation=Object.freeze({show,sync,dataChanged,invalidateCaseData,panelAccess,registerPage,get page(){return page},
-    async showHomeAndWait(){show('home');await homeRefresh;return page==='home'},importBlocker,
+    async showHomeAndWait(){show('home');await homeRefresh;return page==='home'},importBlocker,importWaits,
     receiveImportFeedback:(context,event)=>String(context.caseId)===String(state.caseId)&&context.generation===state.caseGeneration
       ? feedbackObserver?.receive(event,'canvas-import') ?? false : false,
     accountsChanged:()=>{sync();post({type:'accounts-changed',caseId:String(state.caseId),generation:state.caseGeneration});}});
@@ -565,7 +570,8 @@
     });
     document.querySelector('#navSettings').onclick=()=>window.FundsAppearance?.openSettings();
     if (window.FundsDesktopPreferences) document.querySelector('#browserCaption').hidden=true;
-    const requested=new URL(location.href).searchParams.get('page');
+    // A page chosen on the rail before this script loaded (early-navigation.js) is the one to open.
+    const requested=window.FundsEarlyNavigation?.take() ?? new URL(location.href).searchParams.get('page');
     show(['cases','accounts','analysis'].includes(requested)?requested:'home');
   });
 })();

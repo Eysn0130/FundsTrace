@@ -188,14 +188,19 @@ def test_a_lease_the_machine_cannot_serve_is_not_enabled(make_queue, make_case, 
     assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("not_enabled", "model_not_enabled")
 
 
-def test_a_failed_lease_is_retried_only_when_the_user_asks(make_queue, make_case):
+def test_a_failed_lease_is_asked_again_three_times_and_then_only_by_the_user(make_queue, make_case):
     class Unavailable(ProviderError):
         reason = "runtime_failed"
 
     runtime = Runtime(fail=Unavailable("x"))
     queue = make_queue(runtime)
     domain = Domain(make_case())
-    run(queue, domain.item())
+    # Models that do not start say nothing about the question. It is asked again on its next trigger,
+    for _ in range(3):
+        assert run(queue, domain.item()) == [True]
+        assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("not_enabled", "model_not_enabled")
+    # but not time after time: then it is the user's to ask.
+    assert run(queue, domain.item()) == [True]
     assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("failed", "runtime_failed")
     assert run(queue, domain.item()) == [False]
     runtime.fail = None
@@ -233,7 +238,7 @@ def test_switching_cases_drops_queued_items_and_refuses_the_running_one(make_que
         if queue.state(case)["pending"][0]["position"] == "m1:h2:c5" and running.asked:
             break
         threading.Event().wait(0.02)
-    assert queue.state(case) == {"busy": True, "waiting": None,
+    assert queue.state(case) == {"busy": True, "listing": False, "waiting": None,
                                  "pending": [{"domain": "import", "position": "m1:h2:c5"},
                                              {"domain": "import", "position": "m1:h2:c6"}]}
     queue.drop_case(case)
@@ -242,7 +247,7 @@ def test_switching_cases_drops_queued_items_and_refuses_the_running_one(make_que
     assert running.adopted == waiting.asked == [] and other.adopted
     assert (receipt(running)["outcome"], receipt(running)["reason"]) == ("stale", "case_changed")
     assert receipt(waiting) is None
-    assert queue.state(case) == {"busy": False, "waiting": None, "pending": []}
+    assert queue.state(case) == {"busy": False, "listing": False, "waiting": None, "pending": []}
 
 
 def test_items_run_one_at_a_time_and_a_user_click_goes_first(make_queue, make_case):
@@ -377,14 +382,25 @@ def test_the_runtime_revision_follows_the_static_server_build_not_running_proces
     revision = decision_queue.runtime_revision(Facts(**base, build="b12548"))
     assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", server_build={"d1-2b": "x"}))
     assert revision != decision_queue.runtime_revision(Facts(**base, build="b12600"))
-    assert decision_queue.runtime_revision(Facts(**base, threads=4)) != decision_queue.runtime_revision(
-        Facts(**base, threads=12))
-    # Older receipts used one count for all roles. An equivalent split is not a new question.
-    assert decision_queue.runtime_revision(Facts(**base, threads=4)) == decision_queue.runtime_revision(
-        Facts(**base, threads=4, qwen_threads=4))
-    assert decision_queue.runtime_revision(Facts(**base, threads=4, qwen_threads=4)) != decision_queue.runtime_revision(
-        Facts(**base, threads=4, qwen_threads=8))
+    for other in ({"parameters_sha256": "q" * 64}, {"weights": {"d1-2b": "w2"}}, {"backend": "vulkan"}):
+        assert revision != decision_queue.runtime_revision(Facts(**{**base, **other}, build="b12548"))
+    # The processor's worker counts decide how fast an answer comes, not the answer.
+    assert revision == decision_queue.runtime_revision(Facts(**base, build="b12548", threads=2, qwen_threads=8))
     assert decision_queue.runtime_revision(Facts()) is None
+
+
+def test_the_first_answers_have_a_revision_of_their_own():
+    facts = {"parameters_sha256": "p" * 64, "first_parameters_sha256": "f" * 64, "backend": "cpu", "build": "b12548",
+             "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-9b": "w3"}, "threads": 4}
+    revision = decision_queue.first_revision(facts)
+    assert revision.startswith("fa-")
+    for same in ({"parameters_sha256": "q" * 64}, {"backend": "vulkan"}, {"threads": 1},
+                 {"weights": {**facts["weights"], "qwen35-9b": "w4"}}):
+        assert decision_queue.first_revision({**facts, **same}) == revision
+    for other in ({"first_parameters_sha256": "g" * 64}, {"build": "b12600"},
+                  {"weights": {**facts["weights"], "d1-2b": "w4"}}, {"weights": {**facts["weights"], "d3-nano": "w4"}}):
+        assert decision_queue.first_revision({**facts, **other}) != revision
+    assert decision_queue.first_revision({"build": "b12548"}) is None
 
 
 # ---- Astra review of f7fc65e (2026-12-10): retries, bindings and refusals.
@@ -519,7 +535,7 @@ def test_deleting_a_case_stops_its_queued_decisions(client, make_case):
         db.set_busy(False)
         assert queue.wait_idle(10)
         assert domain.asked == [] and runtime.leases == []
-        assert queue.state(case) == {"busy": False, "waiting": None, "pending": []}
+        assert queue.state(case) == {"busy": False, "listing": False, "waiting": None, "pending": []}
     finally:
         db.set_busy(False)
         queue.close()
@@ -622,7 +638,7 @@ def test_in_memory_review_successor_is_bound_to_its_own_authority(make_queue, ma
 
 
 @pytest.mark.parametrize("domain,position", [("pair", "group:aa"), ("trace", "step:0:1:target")])
-def test_reopening_an_unchanged_ledger_keeps_the_previous_shared_worker_receipt(
+def test_another_processor_keeps_the_receipt_of_an_unchanged_question(
         make_case, make_queue, domain, position):
     runtime = Runtime()
     facts = {**runtime.facts(), "threads": 4}
@@ -634,10 +650,10 @@ def test_reopening_an_unchanged_ledger_keeps_the_previous_shared_worker_receipt(
     item.review_owner = object()
     assert run(queue, item, front=True) == [True]
     assert receipt(question)["reason"] == "confidence_below_gate"
-    facts["qwen_threads"] = 4
+    facts |= {"threads": 2, "qwen_threads": 8}
     assert run(queue, item, front=True) == [False]
     assert len(question.asked) == 1
-    facts["qwen_threads"] = 8
+    facts["weights"] = {**facts["weights"], "d1-2b": "another file"}
     assert run(queue, item, front=True) == [True]
     assert len(question.asked) == 2
     assert not question.adopted
@@ -917,48 +933,27 @@ def test_an_attempt_that_ended_with_a_receipt_keeps_no_first_answers(make_queue,
     assert asked == ["d1-2b", "d3-nano"] * 2 and runtime.leases == [("d1-2b", "d3-nano")] * 2
 
 
-def test_background_work_of_a_case_stops_at_its_run_budget_but_the_users_click_does_not(
-        make_queue, make_case, monkeypatch):
+def test_a_case_past_its_share_goes_behind_the_others_but_is_asked_in_full(make_queue, make_case, monkeypatch):
     monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.2)
     queue = make_queue(Runtime())
     case, other = make_case(), make_case("Synthetic other case")
-    slow = Domain(case, "m1:h2:c5")
-    slow.during_answer = lambda: threading.Event().wait(0.3)
-    run(queue, slow.item())
-    assert slow.adopted and queue.spent(case) >= 0.2
-    # The rest of this case's background work is left unfinished, without a model call.
-    rest = Domain(case, "m1:h2:c6")
-    run(queue, rest.item())
-    assert rest.asked == [] and (receipt(rest)["outcome"], receipt(rest)["reason"]) == ("failed", "run_budget_exhausted")
-    assert registry.reason_class("run_budget_exhausted") == "unfinished"
-    # Another case has its own budget; the user's click is served and costs no budget.
-    elsewhere = Domain(other, "m1:h2:c5")
-    run(queue, elsewhere.item())
-    assert elsewhere.adopted
+    order = []
+
+    def named(case_id, position, seconds=0):
+        domain = Domain(case_id, position)
+        domain.during_answer = lambda: (order.append(position), threading.Event().wait(seconds))
+        return domain
+
+    slow, rest, clicked = named(case, "m1:h2:c5", 0.3), named(case, "m1:h2:c6"), named(case, "m1:h2:c7")
+    elsewhere = named(other, "m1:h2:c8")
+    run(queue, slow.item(), rest.item(), elsewhere.item())
+    assert order == ["m1:h2:c5", "m1:h2:c8", "m1:h2:c6"] and rest.adopted
+    # The user's click is served at once and costs no share. Switching away does not renew it.
     spent = queue.spent(case)
-    run(queue, rest.item(), front=True)
-    assert rest.adopted and queue.spent(case) == spent
-    # Switching away from the case does not renew its budget.
+    assert spent >= 0.2
+    run(queue, clicked.item(), front=True)
     queue.drop_case(case)
-    assert queue.spent(case) == spent
-
-
-def test_work_left_over_by_a_spent_budget_continues_in_the_next_run(make_queue, make_case, monkeypatch):
-    monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.2)
-    case = make_case()
-    first = make_queue(Runtime())
-    slow = Domain(case, "m1:h2:c5")
-    slow.during_answer = lambda: threading.Event().wait(0.3)
-    run(first, slow.item())
-    rest = Domain(case, "m1:h2:c6")
-    run(first, rest.item())
-    assert receipt(rest)["reason"] == "run_budget_exhausted"
-    # Within the same run a background trigger adds nothing; another failure would wait for the user too.
-    assert run(first, rest.item()) == [False]
-    first.close()
-    # The next run of the application: the same background trigger asks it again, on that run's budget.
-    second = make_queue(Runtime())
-    assert run(second, rest.item()) == [True] and rest.adopted
+    assert clicked.adopted and queue.spent(case) == spent
 
 
 def test_time_waiting_for_the_conversation_is_not_spent(make_queue, make_case, monkeypatch):
@@ -1003,3 +998,85 @@ def test_a_large_cases_adoption_runs_on_borrowed_headroom_after_the_models_made_
     # The adoption itself ran on the loan, after the models made way; the budget is back afterwards.
     assert domain.adopted and asked == [True] and limits == [4 * GiB]
     assert db._current_limit(db.con()) == GiB
+
+
+def _checked(domain, before):
+    item = domain.item()
+    item.before = before
+    return item
+
+
+@pytest.mark.parametrize("settled, outcome", [(None, "adopted"), ("review_evidence_missing", "undecided")])
+def test_the_originals_are_read_before_any_model_is_taken(make_queue, make_case, settled, outcome):
+    runtime = Runtime()
+    queue, domain, seen = make_queue(runtime), Domain(make_case()), []
+
+    def before(stop):
+        seen.append((list(runtime.leases), getattr(db._transaction_state, "depth", 0), stop()))
+        return settled
+
+    assert run(queue, _checked(domain, before)) == [True]
+    assert seen == [([], 0, False)]
+    assert receipt(domain)["outcome"] == outcome and receipt(domain)["reason"] == settled
+    assert len(domain.asked) == len(runtime.leases) == (settled is None)
+    # Settled or not, it is not asked again for the same question.
+    assert run(queue, _checked(domain, before)) == [False] and len(seen) == 1
+
+
+def test_reading_the_originals_is_not_model_time_and_a_changed_question_ends_there(make_queue, make_case, monkeypatch):
+    runtime = Runtime()
+    queue, domain = make_queue(runtime), Domain(make_case())
+    now = [0.0]
+    monkeypatch.setattr(decision_queue.time, "monotonic", lambda: now[0])
+
+    def before(stop):
+        now[0] += 200
+        domain.digest = "f" * 64
+
+    assert queue.submit(_checked(domain, before))
+    while receipt(domain) is None:
+        threading.Event().wait(0.01)
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("stale", "evidence_changed")
+    assert runtime.leases == [] and queue.spent(domain.case_id) == 0
+
+
+def _until(stop):
+    for _ in range(1000):
+        if stop():
+            return True
+        threading.Event().wait(0.01)
+    return False
+
+
+def test_a_question_the_user_asks_does_not_wait_for_the_originals_of_another(make_queue, make_case):
+    queue, case, order = make_queue(Runtime()), make_case(), []
+    first, clicked = Domain(case, "m1:h2:c1"), Domain(case, "m1:h2:c2")
+    first.during_answer, clicked.during_answer = (lambda: order.append("first")), (lambda: order.append("clicked"))
+    reading = threading.Event()
+
+    def before(stop):
+        order.append("read")
+        if not reading.is_set():
+            reading.set()
+            assert _until(stop)
+            return "review_evidence_missing"  # Cut short: not an answer.
+
+    assert queue.submit(_checked(first, before)) and reading.wait(10)
+    assert queue.submit(clicked.item(), front=True) and queue.wait_idle(10)
+    assert order == ["read", "clicked", "read", "first"]
+    assert receipt(first)["outcome"] == receipt(clicked)["outcome"] == "adopted"
+
+
+def test_switching_cases_ends_the_reading_of_the_originals(make_queue, make_case):
+    runtime = Runtime()
+    queue, domain, reading = make_queue(runtime), Domain(make_case()), threading.Event()
+
+    def before(stop):
+        reading.set()
+        assert _until(stop)
+
+    assert queue.submit(_checked(domain, before)) and reading.wait(10)
+    queue.drop_case(domain.case_id)
+    assert queue.wait_idle(10)
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("stale", "case_changed")
+    assert runtime.leases == [] and domain.asked == []

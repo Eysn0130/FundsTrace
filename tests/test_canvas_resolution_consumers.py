@@ -207,7 +207,7 @@ def test_public_flow_query_keeps_count_rows_and_resolution_in_one_read(
         publish_revision(database, cid, "b" * 64)
 
     original_query = database.q_raw
-    original_page = funds_projection.page_with_summary
+    original_page = funds_projection.ledger_page
     hits = []
     with publish_at_read_boundary(database, mutate) as boundary:
         def pause_after_count(sql, params=None):
@@ -229,7 +229,7 @@ def test_public_flow_query_keeps_count_rows_and_resolution_in_one_read(
         if read_boundary == "count":
             monkeypatch.setattr(database, "q_raw", pause_after_count)
         else:
-            monkeypatch.setattr(funds_projection, "page_with_summary", pause_after_rows)
+            monkeypatch.setattr(funds_projection, "ledger_page", pause_after_rows)
         response = client.get("/api/flows", params={"case_id": cid})
     assert response.status_code == 200, response.text
     assert hits == [read_boundary]
@@ -335,9 +335,9 @@ def test_tracked_workbook_lists_each_account_card_and_its_other_cards(client, da
     workbook = openpyxl.load_workbook(io.BytesIO(response.content), data_only=False)
     try:
         values = list(workbook["账户卡号"].values)
-        assert values[0] == ("账号", "户名", "显示卡号", "其余卡号")
+        assert values[0] == ("账号", "户名", "显示卡号", "其余卡号", "认定合并的其他号码")
         rows = {row[0]: row for row in values[1:]}
         assert set(rows) == {"SYN-ACCOUNT-C"}, "an account without cards has no row"
-        assert rows["SYN-ACCOUNT-C"][2:] == ("SYN-CARD-NEW", "SYN-CARD-OLD")
+        assert rows["SYN-ACCOUNT-C"][2:] == ("SYN-CARD-NEW", "SYN-CARD-OLD", None)
     finally:
         workbook.close()

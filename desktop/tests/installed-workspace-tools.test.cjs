@@ -187,7 +187,7 @@ test('reachability restores a previously scrolled command row, not just zero',as
 
 test('the React import entry reads one enabled, multi-file input inside the dialog with every promised format',async()=>{
   const fixture=await toolsFixture(),input={id:'synthetic-file',type:'file',multiple:true,disabled:false,
-    accept:'.csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z'};
+    accept:'.csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.pdf,.zip,.rar,.7z'};
   let wired=true;const listeners=new Set();
   Object.assign(input,{addEventListener:(type,fn)=>listeners.add(fn),removeEventListener:(type,fn)=>listeners.delete(fn)});
   const choose={textContent:' 选择文件 ',click:()=>{if(wired)for(const fn of [...listeners])fn({preventDefault(){}});}};
@@ -372,7 +372,7 @@ async function importEntryContractFixture(sourceText) {
   assert.ok(start>=0&&end>start&&readerStart>=0&&readerEnd>readerStart);
   const listeners=new Set();
   const input={id:'synthetic-file',type:'file',multiple:true,disabled:false,
-    accept:'.csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z',
+    accept:'.csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.pdf,.zip,.rar,.7z',
     addEventListener:(type,fn,options)=>{assert.equal(type,'click');assert.equal(options.capture,true);listeners.add(fn);},
     removeEventListener:(type,fn)=>{listeners.delete(fn);}};
   const choose=childDocument.querySelector('#action'),events=[];

@@ -21,6 +21,13 @@ async function mount(overrides: Partial<Parameters<typeof mountImport>[1]> = {})
   return { options, controller, view };
 }
 function transport() {
+  // The selection is listed with the service before the first file is read; here the list is kept as the service keeps it.
+  vi.spyOn(api, 'selections').mockResolvedValue({ case_id: '1', items: [] });
+  vi.spyOn(api, 'recordSelection').mockImplementation(async (_id, body) => ({ case_id: '1', items: body.entries.map(entry => ({
+    entry_id: String(entry.position).padStart(32, '0'), group_id: body.group_id, position: entry.position, name: entry.name,
+    directory: entry.directory ?? false, state: 'missing' as const, import_ids: [], files: entry.files })) }));
+  vi.spyOn(api, 'bindSelection').mockResolvedValue({ case_id: '1', items: [] });
+  vi.spyOn(api, 'removeSelection').mockResolvedValue({ case_id: '1', items: [] });
   return { preview: vi.spyOn(api, 'preview').mockResolvedValue(preview), commit: vi.spyOn(api, 'commit').mockResolvedValue({ case_id: '1', import_id: importId, started: true }),
     job: vi.spyOn(api, 'job').mockResolvedValue(job) };
 }
@@ -232,6 +239,23 @@ describe('the canvas import host', () => {
     upload(); await screen.findByRole('alert');
     expect(t.commit).not.toHaveBeenCalled(); expect(t.job).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '重新查询进度' })).toBeTruthy();
+  });
+  it('asks again for a commit the settling canvas refused before it was sent', async () => {
+    const refused = Object.assign(new Error('画布正在处理，请稍后操作'), { code: 'case_not_editable' });
+    const t = transport(), h = await mount({ acquire: vi.fn(async () => {}).mockRejectedValueOnce(refused) });
+    upload(); await screen.findByRole('status', { name: '导入完成' }, { timeout: 5000 });
+    expect(h.options.acquire).toHaveBeenCalledTimes(2); expect(t.commit).toHaveBeenCalledOnce();
+    expect(screen.queryByText('结果待核对')).toBeNull();
+  });
+  it('asks again for a commit whose case screen went read-only while the write was being reserved', async () => {
+    let writable = true;
+    const t = transport(), h = await mount({ canWrite: () => writable,
+      acquire: vi.fn(async () => {}).mockImplementationOnce(async () => { writable = false; }),
+      release: vi.fn(async () => { writable = true; }) });
+    upload(); await screen.findByRole('status', { name: '导入完成' }, { timeout: 5000 });
+    expect(h.options.release).toHaveBeenCalledWith(importId, undefined, true);
+    expect(h.options.acquire).toHaveBeenCalledTimes(2); expect(t.commit).toHaveBeenCalledOnce();
+    expect(screen.queryByText('结果待核对')).toBeNull();
   });
   it('recovers an existing legacy operation through its original API and never auto-commits recovery', async () => {
     const t = transport(); const bodies: Array<Record<string, unknown>> = [];

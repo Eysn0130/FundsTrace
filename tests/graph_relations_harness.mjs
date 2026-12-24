@@ -154,19 +154,28 @@ test('equal positive amounts share a middle width; zero amounts use minimum widt
   }
 });
 
-test('evidence ranges conservatively intersect filters and unknown amounts never become zero-width money', () => {
-  const projected = (source,target,lower,upper,currency='CNY',amount=null) => edge(source,target,null,currency,{funds:{status:amount == null ? 'bounded':'exact',
-    totals:[{currency,amount,lower,upper}]}});
-  const exact=projected('A','B','100.00','100.00','CNY','100.00'), bounded=projected('B','C','0.00','200.00'),
-    open=projected('C','D','10.00',null), unknown=projected('D','A','0.00',null,null);
-  const source={nodes:['A','B','C','D'].map(account=>({account})),edges:[exact,bounded,open,unknown]}, before=JSON.stringify(source);
-  assert.deepEqual(relations.data(source,{currency:'CNY',min:'100.00',max:'100.00'}).edges.map(key),['A=>B','B=>C','C=>D','D=>A']);
-  assert.deepEqual(relations.data(source,{currency:'CNY',min:'200.01'}).edges.map(key),['C=>D','D=>A']);
-  assert.deepEqual(relations.data(source,{currency:'CNY',max:'9.99'}).edges.map(key),['B=>C','D=>A']);
-  assert.deepEqual(relations.data(source,{currency:'USD',min:'9999999999999999.99'}).edges.map(key),['D=>A']);
-  assert.equal(relations.data(source,{currency:'CNY'}).stats.unresolvedAmountEdges,3);
-  const encoded=relations.encodeWidths(source.edges,'CNY');
-  assert.deepEqual([...encoded.widths.keys()],['A=>B']); assert.equal(encoded.legend.minAmount,'100.00');
-  assert.deepEqual([...encoded.unresolved],['B=>C','C=>D','D=>A']); assert.equal(encoded.invalid.size,0);assert.equal(encoded.missing.size,0);
-  assert.equal(JSON.stringify(source),before);
+test('a relation is filtered, scaled and offered by the total drawn on it, never by its evidence bounds', () => {
+  // Every unconfirmed relation has bounds from 0 to its drawn sum (docs/money-contract.md: funds is evidence, the
+  // drawn total is counted as currently identified). Read as amounts they let ¥100,000 pass "at most 50".
+  const drawn = (source, target, totals, bounds) => ({ source, target, amount_totals: totals.map(([currency, amount]) => ({ currency, amount })),
+    funds: { status: 'bounded', totals: bounds.map(([currency, lower, upper]) => ({ currency, amount: null, lower, upper })) } });
+  const large = drawn('A', 'B', [['CNY', '100000.00']], [['CNY', '0.00', '100000.00']]);
+  const small = drawn('B', 'C', [['CNY', '49.99'], ['USD', '7.00']], [['CNY', '0.00', '49.99'], ['USD', '0.00', '7.00']]);
+  const unlabelled = drawn('C', 'D', [['', '20.00']], [[null, '0.00', null]]);
+  const unknown = drawn('D', 'A', [['CNY', null]], [['CNY', '0.00', null]]);
+  const source = { nodes: ['A', 'B', 'C', 'D'].map(account => ({ account })), edges: [large, small, unlabelled, unknown] };
+  const before = JSON.stringify(source), shown = filter => relations.data(source, filter).edges.map(key);
+  // A total nobody can read may lie anywhere: it is kept, and counted as unknown.
+  assert.deepEqual(shown({ currency: 'CNY', max: '50.00' }), ['B=>C', 'D=>A']);
+  assert.deepEqual(shown({ currency: 'CNY', min: '50.00' }), ['A=>B', 'D=>A']);
+  assert.deepEqual(shown({ currency: 'CNY', min: '100000.00', max: '100000.00' }), ['A=>B', 'D=>A']);
+  assert.equal(relations.data(source, { currency: 'CNY' }).stats.unresolvedAmountEdges, 1);
+  assert.deepEqual(shown({ currency: 'USD', min: '7.00', max: '7.00' }), ['B=>C']);
+  assert.deepEqual(shown({ currency: '', max: '20.00' }), ['C=>D'], 'money without a stated currency is its own choice, not every one');
+  assert.deepEqual(relations.currencyChoices(source.edges).map(item => item.value), ['', 'CNY', 'USD']);
+  const encoded = relations.encodeWidths(source.edges, 'CNY');
+  assert.deepEqual([...encoded.widths.keys()], ['A=>B', 'B=>C']);
+  assert.deepEqual([encoded.legend.minAmount, encoded.legend.maxAmount], ['49.99', '100000.00']);
+  assert.deepEqual([...encoded.unresolved], ['D=>A']); assert.deepEqual([...encoded.missing], ['C=>D']);
+  assert.equal(encoded.invalid.size, 0); assert.equal(JSON.stringify(source), before);
 });

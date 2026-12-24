@@ -27,7 +27,7 @@ def without_readings(members):
     """``members`` (name: bytes) as written before format 10: no readings column and no declared layers.
 
     Nor the unnamed_numbers layer of format 12 (its two tables), which came later still."""
-    import duckdb
+    from app import duckdb_engine
     meta = json.loads(members["meta.json"])
     if "layers" not in meta:
         return members
@@ -43,7 +43,7 @@ def without_readings(members):
     with tempfile.TemporaryDirectory() as directory:
         source, target = Path(directory) / "in.parquet", Path(directory) / "out.parquet"
         source.write_bytes(members["import_sources.parquet"])
-        with duckdb.connect() as con:
+        with duckdb_engine.connect() as con:
             con.execute(f"copy (select * exclude (readings_json) from read_parquet('{source}')) to '{target}' (format parquet)")
         members["import_sources.parquet"] = target.read_bytes()
     meta["format"] = layered(meta)

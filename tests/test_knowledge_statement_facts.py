@@ -3,8 +3,9 @@ import json
 import re
 
 import pytest
-from knowledge_fixtures import SECOND, document
+from knowledge_fixtures import SECOND, document, record_only
 from test_knowledge_amount_roles import check
+from test_knowledge_citation_binding import verify
 from test_knowledge_service import Models, bind, kb
 from test_knowledge_wiki_edit import change, desk, post, publish, row
 
@@ -62,7 +63,8 @@ def test_application_or_missing_receipt_cannot_prove_payment(tmp_path, text, all
 def test_receiving_paperwork_is_not_receiving_money(tmp_path, material):
     source = f"合同K7已收到{material}。"
     doc = document(tmp_path, 1, "申请.txt", source.encode())
-    check(tmp_path, doc, "合同K7的情况？", source, True)
+    # Paperwork is not a payment, so an answer about it lists the original.
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同K7的情况？", source, answer_ok=False, page_ok=True)
     check(tmp_path, doc, "合同K7的情况？", "合同K7退款已入账。", False)
 
 
@@ -84,11 +86,17 @@ def test_arrival_polarity_and_uncertainty(tmp_path, source, claim, allowed):
     ("金额100元，已到账20元", "金额100元。该笔款项已入账", False),
     ("金额100元，已到账20元", "已入账20元", True),
     ("金额100元，已到账20元", "金额100元，已入账20元", True),
-    ("未记载金额", "没有记载金额", True), ("金额100元", "没有记载金额", False),
+    ("金额100元", "没有记载金额", False),
 ])
 def test_arrival_amount_and_nominal_amount_are_distinct(tmp_path, source, claim, allowed):
     doc = document(tmp_path, 1, "回单.txt", f"合同001{source}。".encode())
     check(tmp_path, doc, "合同001的情况？", f"合同001{claim}。", allowed)
+
+
+@pytest.mark.usefixtures("record_only")
+def test_a_missing_amount_belongs_to_its_record(tmp_path):
+    doc = document(tmp_path, 1, "回单.txt", "合同001未记载金额。".encode())
+    check(tmp_path, doc, "合同001的情况？", "合同001没有记载金额。", True)
 
 
 def test_a_result_cannot_choose_between_two_possible_antecedents(tmp_path):

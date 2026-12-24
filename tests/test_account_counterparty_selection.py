@@ -57,3 +57,15 @@ def test_top_counterparties_rank_canonical_counts_before_limit_and_retain_confli
     assert (top[0]['out_cnt'], top[0]['out_amt'], top[0]['out_observation_count']) == (4, '401.00', 5)
     assert (top[1]['out_cnt'], top[1]['out_amt'], top[1]['out_observation_count']) == (3, '3.00', 3)
     assert all((row['out_cnt'], row['out_amt'], row['out_observation_count']) == (2, '200.00', 4) for row in top[2:])
+
+
+def test_an_account_named_two_ways_equally_often_always_shows_the_same_name(client, database, make_case):
+    from test_funds_projection import flow
+    cid = make_case('Synthetic tied account names')
+    names = ['合成戊', '合成丙', '合成甲', '合成丁', '合成乙']
+    for number in range(1, 11):
+        flow(database, cid, number)
+        database.x('update flows set payer_name=? where case_id=? and id=?', [names[number % 5], cid, number])
+    for _ in range(3):
+        value = client.get('/api/accounts/SYN-A/profile', params={'case_id': cid}).json()
+        assert value['cnt'] == 10 and value['name'] == min(names)

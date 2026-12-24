@@ -309,13 +309,30 @@ def test_a_payment_after_the_reversal_is_never_its_original(client, make_case):
 
 
 @pytest.mark.parametrize("balance", ["", "500.00"])
-def test_a_minus_that_names_a_reversal_turns_its_flag_where_payments_bear_a_minus_too(client, make_case, balance):
-    """Its like are payments; the row says it takes one back (review of a2bdcd8b, 2)."""
+def test_a_minus_that_names_a_reversal_keeps_its_flag_where_every_payment_bears_a_minus(client, make_case, balance):
+    """The minus is how this table writes a payment, so it takes nothing back by itself. With no original and no balance
+    to prove it, the row counts as its flag says and is marked; until 2026-12-24 it was turned round."""
     rows = [["2030-06-01 08:00:00", A, C, "100.00", "进", "100.00", "CNY", "", "转账"]] + [
         [f"2030-06-01 09:0{n}:00", A, C, f"-{n}.00", "出", left, "CNY", "", "转账"] for n, left in ((3, "97.00"), (4, "93.00"), (5, "88.00"))]
     paired, flows, records = _read(client, make_case, [*rows, ["2030-06-01 10:00:00", A, B, "-20.00", "出", balance, "CNY", "", "冲正"]])
+    assert not paired and [flow for flow in flows if B in flow] == [OUT]
+    details = records[6]["details"]
+    assert details["reversal_role"] == "reversal"
+    assert table_amount_sign.SUSPECT_FIELD in details, "the canvas marks what this field names"
+
+
+def test_a_minus_that_names_a_reversal_still_finds_its_original_and_follows_a_balance(client, make_case):
+    """The words are followed first: a payment of the amount to that party goes out with it, and a balance that returns
+    is believed before the flag."""
+    start = ["2030-06-01 08:00:00", A, C, "100.00", "进", "100.00", "CNY", "", "转账"]
+    paid = [["2030-06-01 09:03:00", A, C, "-3.00", "出", "97.00", "CNY", "", "转账"],
+            ["2030-06-01 09:04:00", A, C, "-4.00", "出", "93.00", "CNY", "", "转账"]]
+    paired, flows, _ = _read(client, make_case, [start, *paid, ["2030-06-01 09:30:00", A, B, "-20.00", "出", "73.00", "CNY", "", "转账"],
+                                                 ["2030-06-01 10:00:00", A, B, "-20.00", "出", "93.00", "CNY", "", "冲正"]])
+    assert paired == {5, 6} and not [flow for flow in flows if B in flow]
+    paired, flows, _ = _read(client, make_case, [start, *paid, ["2030-06-01 10:00:00", A, B, "-20.00", "出", "113.00", "CNY", "", "冲正"]],
+                             name="Balance")
     assert not paired and [flow for flow in flows if B in flow] == [BACK]
-    assert records[6]["details"]["reversal_role"] == "reversal"
 
 
 @pytest.mark.parametrize("carrier", ["csv", "zip"])
@@ -493,3 +510,47 @@ def test_a_file_without_a_table_of_transactions_is_read(client, make_case):
     freeze = "银行名称,账号,冻结措施类型,冻结金额,冻结机关,冻结开始日期,冻结截止日期,措施序号,备注\n合成银行,SYN-0001,合成措施,9999.99,合成机关,2025-02-01,2025-03-01,SYN-FR-01,冲正\n"
     summary = preview(client, case_id, freeze.encode(), "freeze.csv")["table_summary"]
     assert (summary["accepted"], summary["unresolved"], summary["auxiliary"]) == (0, 0, 1)
+
+
+NAMED = ["交易时间", "本方账号", "对方账号", "对方户名", "交易金额", "收付标志", "交易币种", "摘要"]
+
+
+@pytest.mark.parametrize("blank", ["", "-", "0", "无", "NULL"])
+def test_a_placeholder_account_makes_no_two_parties_one(client, make_case, blank):
+    """The names decide where both accounts are written -, 0 or 无: they name nobody."""
+    def row(day, name, amount, way, text="转账"):
+        return [f"2030-06-{day} 09:00:00", A, blank, name, amount, way, "CNY", text]
+    other = [row("01", "合成丙", "1.00", "出"), row("02", "合成丙", "2.00", "出")]
+    paired, _, records = _read(client, make_case, [
+        *other, row("04", "合成甲", "20.00", "出"), row("05", "合成乙", "20.00", "进", "冲正")], NAMED, "Two names")
+    assert not paired and all(record["disposition"] == "imported" for record in records.values())
+    assert table_amount_sign.SUSPECT_FIELD in records[5]["details"]
+    same = [row("04", name, "20.00", way, text) for name, way, text in (
+        ("合成乙", "出", "转账"), ("合成甲", "出", "转账"), ("合成乙", "进", "冲正"))]
+    for hour, line in zip(("09", "10", "11"), same):
+        line[0] = f"2030-06-04 {hour}:00:00"
+    paired, _, _ = _read(client, make_case, [*other, *same], NAMED, "The named one")
+    assert paired == {4, 6}
+
+
+def test_another_reversal_written_without_a_minus_leaves_the_notation(client, make_case):
+    """Every payment of the table bears a minus: a reversal that does not is no payment written otherwise."""
+    def row(hour, other, amount, text="转账"):
+        return [f"2030-06-01 {hour}:00:00", A, other, "", amount, "出", "CNY", text]
+    _, flows, _ = _read(client, make_case, [row("09", C, "-3.00"), row("10", C, "-4.00"), row("11", C, "-5.00"),
+                                            row("15", B, "-20.00", "冲正"), row("16", B, "7.00", "冲正")], NAMED)
+    assert (A, B, "20.00") in flows
+
+
+@pytest.mark.parametrize("code", ["2", "02"])
+def test_a_table_of_two_amount_columns_with_an_unsuccessful_row_and_no_balance_is_read(client, make_case, code):
+    """A row recorded as not successful beside a reversal without its original, in a table without a balance."""
+    headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "是否成功", "交易币种", "摘要"]
+    good = code.replace("2", "1")
+    rows = [["2030-06-01 08:00:00", A, C, "10.00", "", good, "CNY", "转账"],
+            ["2030-06-01 09:00:00", A, C, "", "3.00", good, "CNY", "转账"],
+            ["2030-06-01 10:00:00", A, B, "", "20.00", code, "CNY", "转账"],
+            ["2030-06-01 11:00:00", A, B, "7.00", "", good, "CNY", "冲正"]]
+    paired, flows, records = _read(client, make_case, rows, headers)
+    assert not paired and sorted(flows) == sorted([(C, A, "10.00"), (A, C, "3.00"), (B, A, "7.00")])
+    assert table_amount_sign.SUSPECT_FIELD in records[5]["details"]

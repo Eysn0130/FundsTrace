@@ -33,8 +33,10 @@ test('nearby edge labels remain centered on their owning paths and gain separati
   const result=routing.plan(graph),after=merged(graph,result);
   assert.ok(result.stats.final.edgeLabelHits<result.stats.baseline.edgeLabelHits);
   for(const relation of after.edges){const sampled=routing.sampleRoute(relation,graph.nodes);
-    assert.equal(sampled.midpoint.x,(sampled.label.minX+sampled.label.maxX)/2);
-    assert.equal(sampled.midpoint.y,(sampled.label.minY+sampled.label.maxY)/2);}
+    // The box is built as centre plus or minus half its size; halving the sum
+    // again can differ from the centre in the last binary digit.
+    assert.ok(Math.abs(sampled.midpoint.x-(sampled.label.minX+sampled.label.maxX)/2)<1e-9);
+    assert.ok(Math.abs(sampled.midpoint.y-(sampled.label.minY+sampled.label.maxY)/2)<1e-9);}
 });
 
 test('reverse directions occupy opposite automatic lanes rather than one coincident path',()=>{
@@ -85,7 +87,7 @@ test('an upward relation clears the target two-line label with a bounded endpoin
     label:{minX:154,minY:239,maxX:223,maxY:261}};
   const b={id:'B',x:183,y:51,body:{minX:167,minY:35,maxX:199,maxY:67},
     label:{minX:154,minY:72,maxX:213,maxY:94}};
-  const dx=b.x-a.x,dy=b.y-a.y,span=Math.hypot(dx,dy),normal=Math.min(28,span*.08);
+  const dx=b.x-a.x,dy=b.y-a.y,span=Math.hypot(dx,dy),normal=span*.16;
   const graph={simple:true,conservative:true,nodes:[a,b],edges:[edge('A','B',{
     labelWidth:0,labelHeight:0,controlPoints:[{x:(a.x+b.x)/2-dy/span*normal,y:(a.y+b.y)/2+dx/span*normal}]})]};
   const before=JSON.stringify(graph),result=routing.plan(graph);
@@ -209,9 +211,9 @@ test('a clear but excessive automatic detour is shortened without increasing any
   const before=routing.sampleRoute(graph.edges[0],graph.nodes),result=routing.plan(graph);
   assert.equal(result.routes.length,1);
   const after=routing.sampleRoute(merged(graph,result).edges[0],graph.nodes);
-  assert.equal(result.stats.candidates,11,'clear excessive arcs keep the ordinary bounded candidate set');
+  assert.equal(result.stats.candidates,10,'clear excessive arcs keep the ordinary bounded candidate set');
   assert.ok(before.length-after.length>=Math.max(8,before.length*.03));
-  assert.ok(Math.abs(result.routes[0].controlPoints[0].y)<=28);
+  assert.ok(Math.abs(Math.abs(result.routes[0].controlPoints[0].y)-360*.16)<1e-9,'the shortened route is the default arc, never a flat line');
   for(const key of ['nodeHits','nodeLabelHits','edgeLabelHits','overlaps','crossings'])
     assert.equal(result.stats.final[key],result.stats.baseline[key],key);
 });
@@ -246,7 +248,7 @@ test('clear long reverse lanes shorten independently while retaining their direc
   const result=routing.plan(graph),after=merged(graph,result);
   assert.equal(result.routes.length,2);
   const a=after.edges[0].controlPoints[0],b=after.edges[1].controlPoints[0];
-  assert.ok(a.y>0&&b.y<0);assert.ok(a.y<=28&&b.y>=-28);
+  assert.ok(a.y>0&&b.y<0);assert.ok(a.y<=360*.16+1e-9&&b.y>=-360*.16-1e-9);
   for(const key of ['nodeHits','nodeLabelHits','edgeLabelHits','overlaps','crossings'])
     assert.ok(result.stats.final[key]<=result.stats.baseline[key],key);
 });

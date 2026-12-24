@@ -1,3 +1,4 @@
+import type { ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored } from '../../../contracts/api-v1';
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
@@ -53,6 +54,17 @@ export interface FundsCaseClientV1 {
   importReportAccounts?(sourceId: string, query: FundsReportAccountQueryV1, signal?: AbortSignal): Promise<ImportReportAccountOptions>;
   sources(flowId: string, page?: number, signal?: AbortSignal): Promise<FlowSourceList>;
   cleanup(dryRun: boolean, signal?: AbortSignal): Promise<CleanupResult>;
+  /** The list of what a selection asked to import, kept so that a stop cannot lose the files still waiting; a host may leave it out. */
+  selections?: Readonly<{
+    pending(signal?: AbortSignal): Promise<ImportIntakeList>;
+    record(body: ImportIntakeRequest, signal?: AbortSignal): Promise<ImportIntakeList>;
+    bind(entryId: string, body: ImportIntakeBinding, signal?: AbortSignal): Promise<ImportIntakeList>;
+    remove(entryId: string, signal?: AbortSignal): Promise<ImportIntakeList>;
+    /** Keeping a copy of a listed file, and previewing an entry from its copy, so that a stopped selection goes on by itself. */
+    store?(entryId: string, ordinal: number, file: Blob, signal?: AbortSignal): Promise<ImportIntakeStored>;
+    preview?(entryId: string, signal?: AbortSignal, previewId?: string): Promise<ImportPreview>;
+    forget?(entryIds: string[], stopped: boolean, unreadable?: boolean): Promise<ImportIntakeList>;
+  }>;
   /** Re-reading retained originals after an upgrade (P5); a host may leave these out. */
   reread?(signal?: AbortSignal): Promise<RereadStatus>;
   revertReread?(expectedRevision: string, signal?: AbortSignal): Promise<RereadStatus>;

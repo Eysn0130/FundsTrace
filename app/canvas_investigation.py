@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from . import db, evidence_resolution, time_precision, transaction_time
+from . import counterparty, db, evidence_resolution, time_precision, transaction_time
 from .money import money_string
 
 MAX_FLOWS = 20_000
@@ -42,7 +42,7 @@ class TimeInvestigationIn(BaseModel):
 
     @field_validator("start", "end", "until", mode="before")
     @classmethod
-    def local_timestamp(cls, value):
+    def local_timestamp(cls, value, info):
         if value is None:
             return value
         if not isinstance(value, (str, datetime)):
@@ -51,7 +51,8 @@ class TimeInvestigationIn(BaseModel):
             parsed = transaction_time.bound(value)
         except ValueError as error:
             raise ValueError("时间格式无效") from error
-        return parsed
+        # A window ending on a date holds that whole day, as the transaction list reads the same bound.
+        return transaction_time.day_end(parsed) if info.field_name == "end" and isinstance(value, str) and len(value) == 10 else parsed
 
     @field_validator("visible_accounts")
     @classmethod
@@ -125,7 +126,35 @@ def _display_record(row, mirrors):
     return transaction_time.display_record(held)
 
 
-def _first_stamp(row, mirrors, by_id, date_only, end):
+def _ends(row):
+    """The two ends the canvas draws a record between, None where it names no one.
+
+    A side known by name only ends at its leaf under the own account (F37), as in main._graph."""
+    payer, payee = row["payer_account"] or None, row["payee_account"] or None
+    if row.get("own_transfer"):
+        return payer, payee  # inside one account (own_transfers): no counterparty, whatever name its cell bears
+    if payer is None and payee and counterparty.given(row["payer_name"], name=True):
+        payer = counterparty.leaf_key(payee, row["payer_name"])
+    elif payee is None and payer and counterparty.given(row["payee_name"], name=True):
+        payee = counterparty.leaf_key(payer, row["payee_name"])
+    return payer, payee
+
+
+def _nodes(row):
+    """The nodes that show a record: its ends, or the account alone of a move inside it that states no way."""
+    return {end for end in _ends(row) if end} or ({row["self_account"]} if row.get("own_transfer") == "unknown" else set())
+
+
+def _on_one_clock(rows, observed):
+    """The rows a shared time axis is judged on.
+
+    The records naming two accounts decide the clock. Another record (cash, a fee, a counterparty known by
+    name only) joins it when it has the same basis and otherwise stays out of the axis and its frames."""
+    kinds = transaction_time.domains(row for row in observed if row["payer_account"] and row["payee_account"])
+    return [row for row in rows if transaction_time.basis(row) in kinds] if len(kinds) == 1 else rows
+
+
+def _first_stamp(row, mirrors, by_id, date_only, end, basis):
     """When a cumulative window first holds this fact: the earliest time one of its records in the selection proves.
 
     A frame counts a fact once any of its records is proved by the point, so a
@@ -133,11 +162,12 @@ def _first_stamp(row, mirrors, by_id, date_only, end):
     whichever was imported first. A record in ``date_only`` has no proved time of
     day and is proved at that day's end. A source wall-clock window ending earlier
     that day still gives it a point, the window's end, where it is listed as of
-    unknown time rather than dropped. Records keep the form _load gives them.
+    unknown time rather than dropped. A record of another ``basis`` than the
+    points' proves none. Records keep the form _load gives them.
     """
     stamps = []
     for flow_id in [row["id"], *mirrors.get(row["id"], [])]:
-        stamp = by_id[flow_id]["trade_time"]
+        stamp = by_id[flow_id]["trade_time"] if transaction_time.basis(by_id[flow_id]) == basis else None
         if stamp is not None and flow_id in date_only:
             stamp = transaction_time.day_end(stamp)
             if end is not None and end.tzinfo is None:
@@ -164,7 +194,11 @@ def _step_times(values, observed, mirrors):
     return result
 
 
-def _load(body, *, timeline=False):
+def _load(body, *, drawing=False):
+    """The canvas's records inside the request, each payment once.
+
+    ``drawing`` reads every record the canvas counts, as its nodes and subtotals show them:
+    also those with one end only. Path research walks relations and reads two-ended ones."""
     # A bounded full canvas is necessary before mirror matching: filtering first
     # could turn a later ledger mirror into a second transaction.
     rows = db.q_raw("""
@@ -177,13 +211,14 @@ def _load(body, *, timeline=False):
                                   "message": "画布有效流水超过研判上限，请将所需流水另存为较小画布；未返回部分金额或路径"})
     from . import funds_projection
     mirrors = {}
-    graphable = [row for row in rows if row["payer_account"] and row["payee_account"]]
+    graphable = rows if drawing else [row for row in rows if row["payer_account"] and row["payee_account"]]
     if body.scope == "visible":
         accounts = set(body.visible_accounts)
         allowed = {(edge.source, edge.target) for edge in body.visible_edges}
         if any(source not in accounts or target not in accounts for source, target in allowed):
             raise HTTPException(422, "可见关系的两端须包含在可见账号集合中")
-        graphable = [row for row in graphable if (row["payer_account"], row["payee_account"]) in allowed]
+        graphable = [row for row in graphable if _ends(row) in allowed
+                     or drawing and not all(_ends(row)) and accounts.intersection(_nodes(row))]
     absolute = any(value is not None and value.tzinfo is not None for value in (body.start, body.end))
     comparable_scope = [row for row in graphable if getattr(body, "currency", None) is None or row["currency"] == body.currency]
     if absolute and not any(row.get("trade_time_utc") is not None for row in comparable_scope):
@@ -202,11 +237,11 @@ def _load(body, *, timeline=False):
     # Only a frame's point and the timeline's points read it.
     date_only = time_precision.day_only(body.case_id, {
         row["id"]: row["trade_time"] for row in selected if row["trade_time"] is not None and row.get("trade_time_utc") is None
-    }) if body.until is not None or timeline else set()
+    }) if body.until is not None or drawing else set()
     unsettled = []
     if body.until is not None:
         # The window decides which records are observed; the point only cumulates them.
-        if transaction_time.domains(selected) - {transaction_time.point_basis(body.until)}:
+        if transaction_time.domains(_on_one_clock(selected, selected)) - {transaction_time.point_basis(body.until)}:
             raise HTTPException(422, {"code": "time_basis_incomparable",
                                       "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
         selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
@@ -226,8 +261,8 @@ def _load(body, *, timeline=False):
     selected_raw = selected
     selected, selected_funds = funds_projection.from_rows(body.case_id, selected_raw)
     mirrors.update(_fact_records(body.case_id, selected_raw, selected))
-    time_summary = _clock_summary(scope_rows, graphable)
-    selected_time = _clock_summary(selected, selected_raw)
+    time_summary = _clock_summary(_on_one_clock(scope_rows, graphable), _on_one_clock(graphable, graphable))
+    selected_time = _clock_summary(_on_one_clock(selected, selected_raw), _on_one_clock(selected_raw, selected_raw))
     for collection in (rows, scope_rows, selected):
         for row in collection:
             row["trade_time_wall"] = row.get("trade_time_wall", row["trade_time"])
@@ -242,7 +277,8 @@ def _load(body, *, timeline=False):
         "mirror_duplicate_count": len(graphable) - len(scope_rows),
         "missing_time_count": sum(row["trade_time"] is None for row in scope_rows),
         "excluded_undated_count": sum(row["trade_time"] is None for row in scope_rows) if not body.include_undated else 0,
-        "excluded_non_graphable_count": len(rows) - sum(bool(row["payer_account"] and row["payee_account"]) for row in rows),
+        "excluded_non_graphable_count": sum(not (_nodes(row) if drawing else row["payer_account"] and row["payee_account"])
+                                            for row in rows),
         **time_summary, "scope_time_basis": time_summary["time_basis"],
         "time_basis": selected_time["time_basis"], "time_ordering": selected_time["time_ordering"], "time_filter_basis": "utc" if (body.start or body.end) is not None and (body.start or body.end).tzinfo is not None else "source_wall_clock",
         "funds": selected_funds, "scope_funds": scope_funds,
@@ -254,8 +290,8 @@ def _load(body, *, timeline=False):
 
 
 def _fact_records(case_id, raw, facts):
-    """The other records of each fact: confirmed event members among ``raw``, or the records a fold
-    joins (``fact_fold_members``: a two-ledger mirror, a same-side payment judged one, or both)."""
+    """The other records of each fact among ``raw``, the selection: confirmed event members, or the records a
+    fold joins (``fact_fold_members``: a two-ledger mirror, a same-side payment judged one, or both)."""
     from . import event_resolution
     mirrors = {}
     memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in raw])}
@@ -274,8 +310,9 @@ def _fact_records(case_id, raw, facts):
         for item in db.q_raw("""select flow_id,kept_id from fact_fold_members
                 where case_id=? and kept_id in (select unnest(?::bigint[]))""", [case_id, sorted(set(folds.values()))]):
             members[item["kept_id"]].update((item["flow_id"], item["kept_id"]))
+        held = {row["id"] for row in raw}
         for flow_id, kept in folds.items():
-            mirrors[flow_id] = sorted((members[kept] | {kept}) - {flow_id})
+            mirrors[flow_id] = sorted((members[kept] | {kept}) & held - {flow_id})
     return mirrors
 
 
@@ -413,47 +450,29 @@ def _resolution_metadata(body):
             "resolution_revision": resolution["revision"] if resolution is not None else None}
 
 
-def _graph(rows, mirrors, by_id):
-    grouped, accounts = defaultdict(list), {}
-    for row in rows:
-        grouped[(row["payer_account"], row["payee_account"])].append(row)
-        for account, name, direction in ((row["payer_account"], row["payer_name"], "out"),
-                                         (row["payee_account"], row["payee_name"], "in")):
-            node = accounts.setdefault(account, {"account": account, "name": name or "", "in": [], "out": []})
-            node["name"] = max(node["name"], name or "")
-            node[direction].append(row)
-    from . import funds_projection
-    nodes = [{"account": account, "name": node["name"],
-              **funds_projection.directional_fields(funds_projection.summarize_rows(node["in"]),
-                                                     funds_projection.summarize_rows(node["out"])),
-              **funds_projection.source_directional_fields(funds_projection.transaction_fields(node["in"]),
-                                                            funds_projection.transaction_fields(node["out"]))}
-             for account, node in sorted(accounts.items())]
-    edges = []
-    for (source, target), values in sorted(grouped.items()):
-        dated = [row["trade_time"] for row in values if row["trade_time"] is not None]
-        funds = funds_projection.summarize_rows(values)
-        clocks = _clock_summary([_display_record(row, mirrors) for row in values],
-                                [by_id[flow_id] for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]])
-        source_name, source_names = evidence_resolution.reported_names(row["payer_name"] for row in values)
-        target_name, target_names = evidence_resolution.reported_names(row["payee_name"] for row in values)
-        edges.append({"source": source, "target": target, "source_name": source_name, "target_name": target_name,
-                      "source_names": source_names, "target_names": target_names,
-                      "funds": funds, **funds_projection.transaction_fields(values),
-                      **({"time_basis_pending": True} if any(row.get("fact_time_pending") for row in values) else {}),
-                      **({"funds_pending": True} if any(row.get("fact_pair_pending") for row in values) else {}),
-                      "currencies": [value["currency"] for value in funds["totals"]],
-                      "tmin": clocks["time_min"], "tmax": clocks["time_max"], "time_basis": clocks["time_basis"],
-                      "ids": [str(flow_id) for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]],
-                      "summaries": sorted({row["summary"] for row in values if row["summary"]})})
-    return nodes, edges
+def _show_record_times(edges, facts, mirrors, by_id):
+    """Each relation's first and last time, from the records _display_record picks; its record numbers as text."""
+    grouped = defaultdict(list)
+    for row in facts:
+        grouped[_ends(row)].append(row)
+    for edge in edges:
+        edge["ids"] = [str(flow_id) for flow_id in edge["ids"]]
+        if values := grouped.get((edge["source"], edge["target"])):
+            clocks = _clock_summary([_display_record(row, mirrors) for row in values],
+                                    [by_id[flow_id] for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]])
+            edge.update(tmin=clocks["time_min"], tmax=clocks["time_max"], time_basis=clocks["time_basis"])
 
 
-def time_projection(body, *, ledger_display=False):
+def time_projection(body, draw, *, ledger_display=False):
+    """The canvas inside a time window or a playback frame.
+
+    ``draw(case_id, canvas_id, body)`` is the canvas's own reading (main._graph): the window's nodes,
+    relations and totals are read by the function that reads the whole canvas and a filtered view,
+    never added up a second time here."""
     from .services import book_scope
     if books := book_scope.active:
         books.require_projection(body.case_id, body.canvas_id)
-    rows, selected, mirrors, summary, date_only = _load(body, timeline=True)
+    rows, selected, mirrors, summary, date_only = _load(body, drawing=True)
     if body.until is not None:
         # The canvas's source postings the frame leaves out for the same reason.
         from . import source_ledger
@@ -461,44 +480,50 @@ def time_projection(body, *, ledger_display=False):
     original_ids = {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
     by_id = {row["id"]: row for row in rows}
-    from . import analytics, event_resolution, funds_projection
+    from . import analytics, funds_projection
     eligible = selected
     # Displayed times come from the records this selection holds, as in path research.
     analytics.ledger_clocks(body.case_id, selected, orders=False)
     transactions = funds_projection.transaction_fields(eligible)
     summary = {**summary, 'selected_count': len(eligible), 'transactions': transactions,
                'amount_totals': transactions['amount_totals']}
-    nodes, edges = _graph(eligible, mirrors, by_id)
-    event_resolution.decorate_edges(body.case_id, edges)
-    evidence_resolution.decorate_accounts(body.case_id, nodes,
-        source_sql="select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
-        params=[body.case_id, list(original_ids)])
-    metadata = {node["account"]: node for node in nodes}
-    for edge in edges:
-        edge["source_display_account"] = _display_account(edge["source"], metadata)
-        edge["target_display_account"] = _display_account(edge["target"], metadata)
+    drawn = draw(body.case_id, body.canvas_id, body)
+    _show_record_times(drawn["edges"], eligible, mirrors, by_id)
+    displays = {node["account"]: node.get("display_account", node["account"]) for node in drawn["nodes"]}
+    for edge in drawn["edges"]:
+        edge.update({side + "_display_account": displays[edge[side]] for side in ("source", "target")})
     policy = _resolution_metadata(body)
-    timeline = defaultdict(list)
+    timeline, unplaced = defaultdict(list), 0
     for row in eligible:
         # One clock basis only: the selection's records then compare with each other.
-        stamp = _first_stamp(row, mirrors, by_id, date_only, body.end) if summary["time_basis"] != "mixed" else None
+        stamp = _first_stamp(row, mirrors, by_id, date_only, body.end, summary["time_basis"]) if summary["time_basis"] != "mixed" else None
         if stamp is not None:
             timeline[stamp].append(row)
-    ledger = (funds_projection.canvas_ledger_summary(
-        body.case_id, original_ids, transactions, summary["funds"]["observation_count"]) if ledger_display else None)
+        else:
+            unplaced += summary["time_basis"] != "mixed" and row["trade_time"] is not None
+    # Counted in the window and in none of its frames: their clock cannot be compared with the axis.
+    summary["other_clock_count"] = unplaced
+    ledger = drawn.get("ledger_summary") if ledger_display else None
+    return {
+        **stated(body, summary, drawn["undrawn"], policy), "nodes": drawn["nodes"], "edges": drawn["edges"],
+        "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors)) for row in selected],
+        "timeline": [{"time": _stamp(stamp), "funds": funds_projection.summarize_rows(values),
+                      **funds_projection.public_fields(funds_projection.summarize_rows(values))}
+                     for stamp, values in sorted(timeline.items())],
+        **({"ledger_summary": ledger} if ledger else {}),
+    }
+
+
+def stated(body, summary, undrawn, policy):
+    """What a projection states of its whole selection, beside its accounts, relations and records."""
+    from . import funds_projection
     return {
         "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
         "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
                    "until": _stamp(body.until)},
         "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
-        "nodes": nodes, "edges": edges,
-        "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors)) for row in selected],
-        "timeline": [{"time": _stamp(stamp), "funds": funds_projection.summarize_rows(values),
-                      **funds_projection.public_fields(funds_projection.summarize_rows(values))}
-                     for stamp, values in sorted(timeline.items())],
-        "complete": True, "limits": {"max_canvas_flows": MAX_FLOWS, "max_provenance": MAX_PROVENANCE},
-        **({"ledger_summary": ledger} if ledger else {}),
-        **policy, "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": len(eligible),
+        "undrawn": undrawn, "complete": True, "limits": {"max_canvas_flows": MAX_FLOWS, "max_provenance": MAX_PROVENANCE},
+        **policy, "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": summary["selected_count"],
         "semantics": "selected_confirmed_events_and_unresolved_observations; explicit_utc_or_unqualified_wall_clock; inclusive_window",
     }
 

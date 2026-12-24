@@ -270,12 +270,12 @@ def execute_item(client, address, case_id, inputs, packet, origin, timeout):
 
 
 def verify_persisted(run_dir, manifest, case_id, items, replies):
-    import duckdb
+    from app import duckdb_engine
     start = time.perf_counter(); total, seed = manifest["rows"], manifest["seed"]
     columns = ["trade_no", "trade_time", "payer_account", "payee_account", "amount", "balance", "currency", "self_account"]
     expected = manifest["expected"]; seen = set(); totals = defaultdict(int); nulls = 0
     directions = defaultdict(lambda: {"rows": 0, "cents": 0})
-    with duckdb.connect(str(run_dir / "runtime/data/fund.duckdb"), read_only=True, config={"threads": 2}) as con:
+    with duckdb_engine.connect(str(run_dir / "runtime/data/fund.duckdb"), read_only=True, config={"threads": 2}) as con:
         cursor = con.execute("select " + ",".join(columns) + " from flows where case_id=? order by trade_no", [case_id])
         while values := cursor.fetchmany(5000):
             for values_row in values:

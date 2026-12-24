@@ -91,7 +91,7 @@ def _whole(blocks):
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, _CITED.sub("", text).strip()
-    if facts.used:
+    if facts.used or facts.unfinished or facts.unread:
         return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
         return NOTHING
@@ -100,6 +100,10 @@ def answer(facts, text, other=False):
     if facts.earlier and not other:
         return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
+
+
+# People write what they like there. It says neither what was paid nor which way, nor what it was for.
+_REMARK = "摘要、备注多由办理转账的人自行填写，只作线索，不能证明钱的实际用途，也不改变流水登记的金额、币种和收付方向。"
 
 
 def _condition(block):
@@ -115,11 +119,14 @@ def _results(facts, cited):
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
-    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(() if found else empty[-SHOWN:])}
+    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:]),
+            *(one for one in every if facts.first and facts.first in one)}
     shown = [one for one in every if one in kept]
     if listed := canvas_flows.listing(facts):
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
             one for one in shown if one in facts.documents]
+    # The two people the question names, and the way it asks about, come before all else.
+    shown.sort(key=lambda one: not facts.first or facts.first not in one)
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
     for one in shown:
         room -= len(one.encode())
@@ -128,16 +135,30 @@ def _results(facts, cited):
         else:
             blocks.append(one)
     said = []
+    by_word = any("摘要含“" in one and not one.startswith(canvas_flows.NONE) for one in blocks)
+    listed = any("| 摘要 |" in one for one in blocks)
+    if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
+            "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
+        said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
+    if facts.late:
+        said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
     if left:
         said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
     if missing := [one for one in empty if one not in shown]:
         said.append("另外按以下条件没有查到流水：" + "；".join(dict.fromkeys(map(_condition, missing))) + "。")
+        said += [canvas_flows.UNREAD] * any(canvas_flows.UNREAD in one for one in missing)
         said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
     if (absent := facts.absent - facts.trades) and _PAID.search(facts.question):
         said.append(f"没有找到写有 {'、'.join(sorted(absent))} 的合同，" + (
             "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
+    if facts.unread or facts.unfinished - {canvas_flows.PAIR}:
+        said.append(("另有一次查询涉及的流水太多，超出内存或时间上限，没有算出来，以上不含那次的结果。" if blocks else
+                     "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。") + "可以按时间、对方或金额缩小范围再问。")
+    if canvas_flows.PAIR in facts.unfinished:
+        said.append("核对问话里的付款方和收款方时没有做完。如果问的是两方之间的合计，这次没有算出来" + (
+            "，以上结果不能代替。" if blocks else "。"))
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")

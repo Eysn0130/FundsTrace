@@ -10,7 +10,7 @@ import {
 import {
   OriginalDocsIcon, OriginalHashIcon, QuoteCiteIcon, ReviewPendingIcon, SourceJumpIcon, SourceTraceIcon
 } from './icons.jsx'
-import {DocIcon, IconButton, Mark, Type, Empty, Modal, kind, plain, sourceType, readable, passages, reviewReason, shortDate} from './atoms.jsx'
+import {DocIcon, IconButton, Mark, Type, Empty, Modal, kind, plain, sourceType, readable, passages, reviewReason, shortDate, fullDate} from './atoms.jsx'
 
 // Tokenize Wiki links and portable highlights ahead of inline Markdown.
 // Raw HTML, links, embeds and code examples are never inserted as HTML.
@@ -270,7 +270,7 @@ export function Reader({page, book, choose, open, edit=null, query, raw, article
           {page.manual?<><NotePencil size={15} aria-hidden/>人工笔记</>:page.navigation?<><TextAlignLeft size={15} aria-hidden/>本库索引</>:
             page.excerpt||page.pending?<><QuoteCiteIcon size={15} aria-hidden weight="fill"/>{page.risk==='scan'?'本机识别稿':'原文摘录'}</>:
             <><Sparkle size={15} aria-hidden weight="duotone"/>模型提炼{page.edited?' · 用户修订':''}</>}
-          {!!page.updated_at&&<time title={page.updated_at}>{shortDate(page.updated_at)}更新</time>}
+          {!!page.updated_at&&<time title={fullDate(page.updated_at)}>{shortDate(page.updated_at)}更新</time>}
           {!!page.refs.length&&<button type="button" onClick={()=>page.refs.length===1?open(page.refs[0]):
             article.current?.querySelector('.origins')?.scrollIntoView({block:'nearest'})}><SourceTraceIcon size={15} aria-hidden/>{page.edited?'原稿':''}{page.refs.length} 份来源</button>}
         </div>

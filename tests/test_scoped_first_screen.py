@@ -110,7 +110,7 @@ def test_scoped_stats_recheck_the_grant_on_memory_fallback(scoped, monkeypatch):
     from app import funds_projection
 
     client, cid, _, paths, _ = scoped
-    read, exhausted = funds_projection.summary, threading.Event()
+    read, exhausted = funds_projection.summaries, threading.Event()
 
     def limited(*args, **kwargs):
         if db.in_read_snapshot():
@@ -118,7 +118,7 @@ def test_scoped_stats_recheck_the_grant_on_memory_fallback(scoped, monkeypatch):
             raise db.duckdb.OutOfMemoryException("SYN interactive reader")
         return read(*args, **kwargs)
 
-    monkeypatch.setattr(funds_projection, "summary", limited)
+    monkeypatch.setattr(funds_projection, "summaries", limited)
     assert client.get(paths[0]).json()["flows"] == 2
     exhausted.clear()
     with ThreadPoolExecutor(1) as pool:

@@ -321,7 +321,7 @@ function Library({b,initial}){
 
 // Unwritten text stays in this window, isolated by case incarnation, scope and edition.
 // Only a fresh binding can compare it with the current draft.
-let settled=Promise.resolve(true)
+let settled=Promise.resolve(true),opened=settled
 const interrupted=new Map()
 // An earlier edition can supply text for copying only after a fresh grant
 // for the same case instance, library and page with the same originals.
@@ -378,7 +378,11 @@ async function settle(b,detaching=false){
 handlers.saveDraft=async()=>{
   const current=binding
   await settled
-  if(current!==binding||!await settle(current)||current!==binding)return false
+  if(current!==binding)return false
+  const saved=await settle(current)
+  if(current!==binding)return false
+  // A draft that cannot be written is the user's choice; otherwise the window could never be closed.
+  if(!saved)return 'held'
   return interrupted.size?'held':true
 }
 function expire(b,title='当前案件或会话已经改变。'){
@@ -420,11 +424,27 @@ function bind(){
   const waiting=text=>root.render(<div className="fallback"><Empty icon={LockSimple} title={text}/></div>)
   waiting(b.scope==='general'?'正在打开通用知识库…':'正在打开本案知识库…')
   const data={case:String(b.context.caseId || ''),generation,request:b.request,window:epoch,scope:b.scope}
-  settled.then(()=>{
+  // One opening at a time: a second click waits, and names the binding the service then holds.
+  // Kept apart from settled, so that closing the window never waits for a slow opening.
+  const opening=Promise.all([settled,opened]).then(async()=>{
     if(!valid(b))return
+    let recovery=null
+    if(b.cite&&!pageBinding){
+      // After a reload this page holds no library yet. The click opens the page, so it is bound like any other opening.
+      const first=await post('bind',{...data})
+      if(first.allowed&&isCurrentCase(b.context,false))pageBinding=first.page_binding
+      if(!valid(b)||!first.allowed)return first
+      recovery=first.interrupted // Told once by the service, shown once the citation has opened.
+      data.request=b.request=++requestId
+    }
     if(b.cite)Object.assign(data,{citation:b.cite.locator,page_binding:pageBinding})
-    return post('bind',data)
+    const payload=await post('bind',data).catch(error=>{if(b.cite)pageBinding=null;throw error})
+    if(payload.allowed&&isCurrentCase(b.context,false))pageBinding=payload.page_binding
+    if(recovery)payload.interrupted=recovery
+    return payload
   })
+  opened=opening.then(()=>true,()=>false)
+  opening
     .then(payload=>{
       if(!valid(b)||!payload)return
       if(!payload.allowed)return waiting('当前案件已不存在或已关闭，请重新选择案件。')
@@ -451,8 +471,16 @@ function bind(){
 }
 
 // The link was already claimed by rail.mjs (sourceLink) in the Agent frame's click.
-handlers.locate=(caseId,target)=>{
-  if(nav.page!=='home'||String(caseContext().caseId)!==caseId)return
+// The Agent stays beside every page, so a citation opens from any of them, the knowledge page included.
+handlers.locate=async(caseId,target)=>{
+  if(String(caseContext().caseId)!==caseId)return
+  if(visible){
+    const b=binding
+    if(b?.check&&!await b.check()||binding!==b||!visible||String(caseContext().caseId)!==caseId)return
+    if(waitingDraft(b))return b.notice?.('请先保存未写入的草稿。','warning')
+    citation=target
+    return bind()
+  }
   syncCase()
   citation=target
   if(!nav.show('knowledge'))citation=null
@@ -485,5 +513,10 @@ function syncCase(){
     return false
   })
 }
+// A reload or a closed window lets the next page of the same or another case take the library over.
+window.addEventListener('pagehide',()=>{
+  void fetch('/api/knowledge/leave',{method:'POST',credentials:'same-origin',keepalive:true,
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({window:epoch})}).catch(()=>{})
+})
 window.addEventListener('funds-trace:workbench',syncCase)
 if(window.fundsWorkbenchReady)syncCase()

@@ -34,17 +34,71 @@
         canWrite,
         caseId: String(context.caseId), name, generation: context.generation, signal: controller.signal, resume,
         acquire: async (id, surface) => {
-          if (!canWrite()) throw new Error('当前案件不可编辑，请重新打开');
+          if (!canWrite()) throw Object.assign(new Error('当前案件不可编辑，请重新打开'), { code: 'case_not_editable' });
           return window.FundsImportWorkflow.acquireExternal(context, id, surface);
         },
         release: (id, jobId, rejected) => window.FundsImportWorkflow.releaseExternal(context, id, jobId, rejected),
         changed: async () => { if (current(context)) await window.FundsAppNavigation.dataChanged(); },
-        feedback: event => feedback(context, event), close: () => { if (view === owner) { if (last && ['success', 'error'].includes(last.status)) last = null; revoke(); } },
+        feedback: event => feedback(context, event), close: () => { if (view === owner) { if (last && ['success', 'error'].includes(last.status)) last = null; revoke(); void caseEntered(context.caseId); } },
         openNewImport: () => { if (view === owner && current(context)) void display(context); } });
     } catch (failure) {
       modulePromise = null;
       if (token === intent && current(context)) { revoke(); toast('导入界面加载失败，请重新打开：' + String(failure.message).slice(0, 160), 'err'); }
     }
+  }
+  // Files an earlier selection listed and a stop kept from being imported are never dropped quietly: for each
+  // case this page enters they are announced and the import opens on them. That happens only while no other
+  // import is showing, since a notice under an open dialog is held back and may be cleared before it is seen; a
+  // case whose files could not be shown yet waits, and is shown when that import closes or the case is entered again.
+  const owedShown = new Set(), owedWaiting = new Set();
+  let restoring = null;
+  async function showOwed(context) {
+    const key = String(context.caseId);
+    if (view) { owedWaiting.add(key); return; }
+    try {
+      const response = await fetch('/api/v1/cases/' + encodeURIComponent(context.caseId) + '/imports/selections');
+      if (!response.ok) throw new Error('导入清单暂时无法读取');
+      const value = await response.json();
+      if (!current(context) || value.case_id !== key) return;
+      // A second reading for the same case, begun before the first one answered, adds nothing to it.
+      if (owedShown.has(key) && !owedWaiting.has(key)) return;
+      const unfinished = value.items.filter(entry => entry.state === 'missing' || entry.state === 'partial');
+      // A file that was read and is no statement stays in the list, but opening the case does not bring the import up for it.
+      const owed = unfinished.filter(entry => !entry.unreadable).length;
+      if (owed && view) { owedWaiting.add(key); return; }
+      owedShown.add(key); owedWaiting.delete(key);
+      if (!owed) return;
+      // A file whose copy was kept goes on by itself once the import opens. Behind one that must be chosen again
+      // every later file of the case waits to be chosen too.
+      // With a lock between windows the import itself finds out whether another window is at these files.
+      const locks = !!window.navigator?.locks?.request;
+      let held = false;
+      const chosenAgain = unfinished.filter(entry => {
+        if (entry.state === 'missing' && entry.staged && (locks || entry.interrupted) && !held) return false;
+        if (!(entry.state === 'missing' && entry.import_ids.length)) held = true;
+        return !entry.unreadable;
+      }).length;
+      if (chosenAgain) toast('上次有 ' + chosenAgain + ' 项没有导完，请重新选择。', 'warn');
+      else {
+        // Going on writes to the case: the import opens once the case can be edited, not over its first loading.
+        const loading = () => state.firstScreen || state.graphLoading || state.screenRefreshRequired;
+        for (let turn = 0; turn < 300 && loading() && !state.screenFailed && current(context) && !view; turn++) await new Promise(resolve => setTimeout(resolve, 200));
+        // Whatever kept it from opening, the case is looked at again when it is entered or the import in front closes.
+        if (!current(context) || view || loading() || state.screenFailed) { owedShown.delete(key); owedWaiting.add(key); return; }
+        toast('上次没有导完的 ' + owed + ' 项正在接着导入。');
+      }
+      await display(context);
+    } catch (failure) {
+      if (owedShown.has(key) && !owedWaiting.has(key)) return;
+      owedWaiting.add(key);
+      if (current(context)) toast(String(failure.message).slice(0, 180), 'err');
+    }
+  }
+  function caseEntered(caseId) {
+    const context = caseContext(), key = String(context.caseId);
+    if (!restored || context.caseId == null || restoring === key || caseId != null && String(caseId) !== key
+      || owedShown.has(key) && !owedWaiting.has(key)) return;
+    return showOwed(context);
   }
   async function restore(requestedId) {
     if (!requestedId && restored) return;
@@ -58,6 +112,7 @@
     }
     if (!requestedId) void noticeReread(context);
     if (importId && !/^[a-f0-9]{12,32}$/.test(importId)) return;
+    if (!requestedId) restoring = String(context.caseId);
     try {
       const response = await fetch('/api/v1/cases/' + encodeURIComponent(context.caseId) + '/imports' + (importId ? '?import_id=' + encodeURIComponent(importId) : ''));
       if (!response.ok) throw new Error('导入记录暂时无法读取');
@@ -66,6 +121,8 @@
       if (value.case_id !== String(context.caseId)) throw new Error('导入记录与当前案件不一致');
       const item = importId ? value.items.find(row => row.import_id === importId && row.case_id === String(context.caseId))
         : value.items.find(row => row.case_id === String(context.caseId) && (['parsing', 'importing'].includes(row.stage) || row.stage === 'error' && row.error_code === 'import_interrupted'));
+      // The files still owed wait behind an import that reopens on its own.
+      if (!requestedId && !importId && item) owedWaiting.add(String(context.caseId));
       // An import the last stop interrupted is redone once at start. Its line follows its own
       // completion, whatever the dialog does meanwhile; only a case change ends the wait.
       if (!importId) for (const row of value.items) {
@@ -77,7 +134,12 @@
         if (token === intent && current(context)) await display(context, item);
       }
       else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'warn');
+      else await showOwed(context);
     } catch (failure) { if (token === intent && current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
+    finally {
+      // Whatever kept this opening from showing the files still owed, the case is looked at once more.
+      if (!requestedId) { restoring = null; if (!view) void caseEntered(context.caseId); }
+    }
   }
   // After an upgrade the service re-reads the case's retained originals (P5). Its summary
   // is said once per revision; details and the revert are in the case's import records.
@@ -246,7 +308,7 @@
     return display(context);
   }
   window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange, notifyCanvasDeleted, notifyWithdrawal, pendingWithdrawal, retryWithdrawal });
-  window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); });
+  window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); void caseEntered(); });
   window.addEventListener('funds:import-settled', event => { if (view && current(view.context) && String(event.detail?.caseId) === String(view.context.caseId) && event.detail.generation === view.context.generation) view.mount?.settled(event.detail.importId); });
   window.addEventListener('pagehide', revoke);
 })();

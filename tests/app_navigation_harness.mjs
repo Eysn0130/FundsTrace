@@ -109,7 +109,7 @@ function harness(startup = {}) {
     await Promise.all((callbacks.get('message') || []).map(callback => callback(event)));
   }
   async function emit(type, event = {}) { await Promise.all((callbacks.get(type) || []).map(callback => callback({ type, ...event }))); }
-  return { calls, posts, state, frame, analysis, graph, nav, request, receive, emit, element, sandbox, feedbackOptions,
+  return { emitReady: () => { for (const ready of callbacks.get('DOMContentLoaded') || []) ready(); }, calls, posts, state, frame, analysis, graph, nav, request, receive, emit, element, sandbox, feedbackOptions,
     navigation: sandbox.window.FundsAppNavigation, srcWrites: () => srcWrites,
     ready: (instanceId = 'workspace-document-1', target = frame) => receive({ channel: 'fundstrace:workspace', version: 1, type: 'ready', instanceId }, { source: target.contentWindow }),
     caseRead(fn) { caseRead = fn; }, openRead(fn) { caseOpen = fn; }, freshRead(fn) { freshRead = fn; },
@@ -635,7 +635,11 @@ test('the case panel and both canvas import surfaces share the workbench write b
       assert.match(reason, phase === 'screenFailed' ? /只读/ : /载入/);
       const reply = await h.requestImport();
       assert.equal(reply.ok, false); assert.equal(reply.error, reason);
-      await assert.rejects(h.workflow.acquireExternal(h.binding, h.id, surface), { message: reason });
+      // Only a canvas that will settle by itself invites the same import again.
+      const waits = phase !== 'screenFailed';
+      assert.equal(h.navigation.importWaits(h.binding), waits);
+      assert.equal(reply.code, waits ? 'case_not_editable' : undefined);
+      await assert.rejects(h.workflow.acquireExternal(h.binding, h.id, surface), { message: reason, code: waits ? 'case_not_editable' : 'import-unresolved' });
       assert.equal(h.reads.length, 0);
       assert.equal(h.workflow.externalStatus(h.binding).length, 0);
       delete h.state[phase];
@@ -998,4 +1002,32 @@ test('optional desktop analysis warm-up is idle, once, current-case only and nev
   assert.equal(idle.length, 0);
   assert.ok(!h.analysis.hidden && !h.analysis.classList.contains('page-incoming'));
   assert.equal(h.posts.at(-1).message.caseId, '2');
+});
+
+test('a page chosen on the rail before the workbench scripts loaded is the one that opens', async () => {
+  const opens = (early, address) => {
+    const h = harness(early === undefined ? {} : { FundsEarlyNavigation: { take: () => early } });
+    // The address is read when the document is ready, which the harness has already announced: announce it again.
+    if (address) { h.sandbox.location.href = 'http://synthetic.local/?page=' + address; h.emitReady(); }
+    return h.navigation.page;
+  };
+  assert.equal(opens('cases'), 'cases'); assert.equal(opens('accounts'), 'accounts'); assert.equal(opens('analysis'), 'analysis');
+  // The choice stands over the page the address asked for, also when it is the home page.
+  assert.equal(opens('home', 'cases'), 'home'); assert.equal(opens('accounts', 'analysis'), 'accounts');
+  // Nothing chosen, or no early script at all: the address decides as before.
+  assert.equal(opens(null, 'cases'), 'cases'); assert.equal(opens(undefined, 'accounts'), 'accounts'); assert.equal(opens(null), 'home');
+  assert.equal(opens('settings'), 'home');
+});
+
+test('the early script keeps the last rail page clicked, hands it over once and then stops listening', () => {
+  const listeners = new Map();
+  const document = { addEventListener: (type, callback, capture) => listeners.set(type, [callback, capture]),
+    removeEventListener: (type, callback) => { if (listeners.get(type)?.[0] === callback) listeners.delete(type); } };
+  const window = {};
+  vm.runInNewContext(readFileSync(new URL('../static/early-navigation.js', import.meta.url), 'utf8'), { window, document });
+  const [click, capture] = listeners.get('click'); assert.equal(capture, true);
+  const on = page => ({ target: { closest: selector => selector === '#appRail [data-nav-page]' && page ? { dataset: { navPage: page } } : null } });
+  click(on(null)); click({ target: null }); click(on('accounts')); click(on(null)); click(on('cases'));
+  assert.equal(window.FundsEarlyNavigation.take(), 'cases');
+  assert.equal(listeners.has('click'), false); assert.equal(window.FundsEarlyNavigation.take(), null);
 });

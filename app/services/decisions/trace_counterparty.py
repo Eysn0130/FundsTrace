@@ -64,7 +64,9 @@ def _hash(value):
 
 
 def _gap(case_id, window):
-    result = trace_route.rule_result(case_id, window)
+    # The question is who the missing party is, also where the rule needs no name to place the debit.
+    result = trace_route.rule_result(case_id, window._replace(
+        peers=dict.fromkeys(window.peers, trace_route.UNVERIFIED)))
     if not result:
         raise evidence.Unavailable("window_unproved")
     if result["result"] == "destination":

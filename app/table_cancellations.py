@@ -15,7 +15,7 @@ import io
 import json
 import re
 
-from . import table_import
+from . import direction_totals, table_import
 from .money import cny_spelling
 from .table_amount_sign import subaccount
 from .feedback_cancellations import cancellation_text
@@ -134,7 +134,8 @@ def _observation(record, source, *, fractional_feedback=False):
                    "direction_basis") in _CHAIN_BASES else
                "accepted" if record["disposition"] == "accepted" and amount is not None and amount > 0 else
                "other" if record["disposition"] == "accepted" else
-               "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount" else
+               "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount"
+               and not record["details"].get("zero_basis") else
                "negative_only" if record["disposition"] == "unresolved" and record["details"].get("validation_issues") == "negative_amount" else "other")
     if record["reason_code"] == "repeated_header":
         movement = "header"
@@ -249,6 +250,7 @@ class Statistics:
     def __init__(self):
         self.counts = dict.fromkeys(("accepted", "unresolved", "non_monetary", "non_transaction", "auxiliary", "cancelled"), 0)
         self.reasons, self.totals, self.examples = {}, {}, []
+        self.directions = direction_totals.DirectionTotals()
         self.total = self.ok = 0
 
     def add(self, plan):
@@ -261,13 +263,15 @@ class Statistics:
             context.prec = 50
             for row in plan["rows"]:
                 self.totals[row["currency"]] = self.totals.get(row["currency"], Decimal(0)) + row["amount"]
+                self.directions.add(row, plan["records"])
         self.total += len(plan["records"])
         self.ok += len(plan["rows"])
 
     def result(self):
         return {"total": self.total, "ok": self.ok, "skipped": self.total - self.ok,
                 "bad_examples": self.examples, **self.counts, "reason_counts": self.reasons,
-                "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(self.totals.items())}}
+                "currency_totals": {currency: format(amount, ".2f") for currency, amount in sorted(self.totals.items())},
+                "currency_direction_totals": self.directions.result()}
 
 
 def refresh_stats(plan):

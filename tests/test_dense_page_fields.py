@@ -216,3 +216,31 @@ def test_one_scan_gives_both_summaries_with_unknown_codes(client, mixed, databas
     bounded, selected, counts = funds.summaries(source, [cid])
     assert bounded == funds.summary(source, [cid]) and selected == funds.summary(source, [cid], selected=True)
     assert counts == [{"currency": "", "count": 1}, {"currency": "CNY", "count": 4}, {"currency": "USD", "count": 1}]
+
+
+def test_another_column_or_currency_does_not_sum_the_case_again(client, mixed, database, flow_row, monkeypatch):
+    from app.services import accounts
+    cid, _ = mixed
+    reads, read = [], accounts._read_rankings
+    monkeypatch.setattr(accounts, "_read_rankings", lambda case: reads.append(case) or read(case))
+    monkeypatch.setattr(accounts, "_RANKING", None)
+    orders = {}
+    for params in ({"sort": "count"}, {"sort": "in_amount", "currency": "CNY"}, {"sort": "out_amount", "currency": "CNY"},
+                   {"sort": "in_amount", "currency": "__none__"}, {"sort": "out_amount", "currency": "__none__", "order": "asc"},
+                   {"sort": "count", "order": "asc"}):
+        for page in (1, 2):
+            orders[tuple(params.items()), page] = [row["account"] for row in listing(client, cid, page=page, page_size=2, **params)["items"]]
+    assert reads == [cid]
+    # The same answers as when each is summed on its own.
+    for (params, page), shown in orders.items():
+        monkeypatch.setattr(accounts, "_RANKING", None)
+        assert [row["account"] for row in listing(client, cid, page=page, page_size=2, **dict(params))["items"]] == shown
+    # A change to the case is summed anew.
+    reads.clear()
+    insert_flow(database, cid, flow_row, payer_account="A", payee_account="Z", amount="1.00", currency="CNY")
+    from app import analysis_snapshot
+    with database.transaction():
+        analysis_snapshot.invalidate(cid)
+    assert "Z" in [row["account"] for row in listing(client, cid, sort="count")["items"]]
+    listing(client, cid, sort="in_amount", currency="CNY")
+    assert reads == [cid]

@@ -140,7 +140,7 @@ def test_the_layer_is_carried_exactly_when_declared(client, make_case, tamper):
 
 def test_unnamed_headings_never_ride_the_same_side_number_cells(client, make_case):
     """Format 9's number cells keep their closed headings: an unnamed cell moved there is refused."""
-    import duckdb
+    from app import duckdb_engine
     import tempfile
     from pathlib import Path
     members = _package(client, make_case)
@@ -148,7 +148,7 @@ def test_unnamed_headings_never_ride_the_same_side_number_cells(client, make_cas
         cells, unnamed, target = (Path(directory) / name for name in ("cells.parquet", "unnamed.parquet", "out.parquet"))
         cells.write_bytes(members["source_number_cells.parquet"])
         unnamed.write_bytes(members["source_number_unnamed_cells.parquet"])
-        with duckdb.connect() as con:
+        with duckdb_engine.connect() as con:
             con.execute(f"copy (select * from read_parquet('{cells}') union all select * from read_parquet('{unnamed}'))"
                         f" to '{target}' (format parquet)")
         members["source_number_cells.parquet"] = target.read_bytes()

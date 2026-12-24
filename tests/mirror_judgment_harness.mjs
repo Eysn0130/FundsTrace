@@ -652,3 +652,49 @@ for (const side of ['mirror', 'same-side']) {
     assert.deepEqual(calls, ['same', 'separate']);
   });
 }
+
+// A decision can move a payment to another relation. The open review takes its records from the canvas as redrawn.
+const reviewCode = app.slice(app.indexOf('function drawnRelation('), app.indexOf('function bindEdgeWorkspaceUI('))
+  + app.slice(app.indexOf('async function redrawnContextEdge('), app.indexOf('/* One answer about two flows of a same-side group'))
+  + app.slice(app.indexOf('async function submitSameSideDecision('), app.indexOf('function mirrorGroupMarkup('))
+  + app.slice(app.indexOf('async function refreshMirrorRows('), app.indexOf('function closeContext('));
+for (const side of ['mirror', 'same-side']) for (const verdict of ['same', 'separate', 'gone', 'window failed']) {
+  test(`${side} ${verdict}: a relation under review is read again as the redrawn canvas counts it`, async () => {
+    const drawing = (edges, revision) => ({ revision, index: { edgeByKey: new Map(edges.map(edge => [`${edge.source}>${edge.target}`, edge])) } });
+    const apart = [{ source: 'A', target: 'B', ids: ['10'] }, { source: 'B', target: 'A', ids: ['12'] }];
+    const folded = [{ ...apart[0], elsewhere_ids: ['10'], counted_elsewhere: 1 }, apart[1]];
+    const [before, after] = { same: [apart, folded], separate: [folded, apart], gone: [apart, [apart[1]]], 'window failed': [apart, folded] }[verdict];
+    const groups = [group('g1', '10', '13')], opened = [], said = [], projection = Promise.withResolvers();
+    const state = { caseId: 1, canvasGeneration: 1, search: {}, graphView: drawing(before, 1),
+      lastGraph: { analysis_revision: 'r1', membership_digest: 'm1', tracked_ids: [] } };
+    let ready = true, closed = 0;
+    const context = vm.createContext({
+      state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
+      edgeKey: edge => `${edge.source}>${edge.target}`, isCurrentCase: () => true,
+      contextIsCurrent: item => state.ctx === item, toast: text => said.push(text), syncContextSelection() {},
+      window: { FundsInvestigation: { waitForOpeningProjection: () => projection.promise, projectionReady: () => ready } },
+      // The whole canvas arrives first; the open window's own drawing replaces it once that is read.
+      loadGraph: async () => { ready = false; state.lastGraph = { analysis_revision: 'r2', membership_digest: 'm2', tracked_ids: [] };
+        state.graphView = drawing([], 2);
+        setTimeout(() => { if (verdict === 'window failed') return projection.reject(new Error('synthetic'));
+          ready = true; state.graphView = drawing(after, 3); projection.resolve(); }); },
+      refreshStats: async () => {}, doSearch: async () => {}, closeContext: () => { closed += 1; }, api: async () => ({ group_key: 'g1' }),
+      loadContext: async () => opened.push({ ...state.ctx.edge }),
+    });
+    vm.runInContext(reviewCode, context);
+    const edge = context.drawnRelation(state.graphView, 'A', 'B');
+    assert.deepEqual([...edge.elsewhere_ids], verdict === 'separate' ? ['10'] : []);
+    state.ctx = { edge, context: { caseId: 1, canvasGeneration: 1 }, data: { analysis_revision: 'r1', mirror_groups: groups, same_side_groups: groups } };
+    await (side === 'mirror' ? context.submitMirrorDecision(state.ctx, 'g1', 'same')
+      : context.submitSameSideDecision(state.ctx, 'g1', 'same', ['10', '13']));
+    if (verdict === 'gone' || verdict === 'window failed') {
+      assert.deepEqual([opened.length, closed, said.length], [0, 1, 1], 'a relation no longer drawn has nothing to review');
+      return;
+    }
+    assert.deepEqual(said, []);
+    assert.equal(opened.length, 1);
+    assert.deepEqual([[...opened[0].forward_ids], [...opened[0].reverse_ids], [...opened[0].elsewhere_ids]],
+      [['10'], ['12'], verdict === 'same' ? ['10'] : []]);
+    assert.deepEqual([opened[0].revision, opened[0].analysis_revision, opened[0].membership_digest], [3, 'r2', 'm2']);
+  });
+}

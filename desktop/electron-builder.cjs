@@ -36,7 +36,9 @@ module.exports = {
     { from: path.join(__dirname, 'harness'), to: 'harness-adapter',
       filter: ['workbench/**', 'policy/**', 'knowledge/**', 'client/**/client.js', 'client/**/package.json', 'client/**/index.js', 'runtime/verify.cjs', 'runtime/reviewed.json',
         '*.mjs', 'agent-model.cjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
-    { from: panelUi, to: 'harness-adapter/ui', filter: ['**/*', '!review/**', '!**/*.md', '!**/*.tsx', '!desktop-preview.html'] }
+    { from: panelUi, to: 'harness-adapter/ui', filter: ['**/*', '!review/**', '!**/*.md', '!**/*.tsx', '!desktop-preview.html'] },
+    { from: path.join(__dirname, 'licenses/agent-workbench-NOTICES.txt'), to: 'licenses/agent-workbench-NOTICES.txt' },
+    { from: path.join(__dirname, 'licenses/agent-workbench-bundled-NOTICES.txt'), to: 'licenses/agent-workbench-bundled-NOTICES.txt' }
   ],
   beforePack: async context => {
     const manifest = JSON.parse(fs.readFileSync(path.join(backend, 'build-manifest.json'), 'utf8'));

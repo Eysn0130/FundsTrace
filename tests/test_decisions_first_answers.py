@@ -48,7 +48,7 @@ def test_card_first_answer_rechecks_grant_and_time_before_sending(monkeypatch, s
 
     seen, answers, connected, verified = [], {}, [], []
     server = serve(answers, seen)
-    answers[server.server_port] = ("C5", .9)
+    answers[server.server_port] = ("C5", .95)
     provider = trial._LoopbackProvider(dict.fromkeys(gates.FIRST, ("127.0.0.1", server.server_port)))
 
     class Connected(trial.HTTPConnection):
@@ -77,7 +77,7 @@ def test_card_first_answer_rechecks_grant_and_time_before_sending(monkeypatch, s
         assert len(connected) == 1 and connected[0].sock is None and not seen and not verified
         if stop == "revoked":
             # A direct trial call on the same provider cannot inherit the cancelled question.
-            assert provider.single_choice("d1-2b", "SYN direct", "q", OPTIONS) == Choice("C5", .9)
+            assert provider.single_choice("d1-2b", "SYN direct", "q", OPTIONS) == Choice("C5", .95)
             assert ask(lambda: True).gate.passed
             assert [body["state"] for _, _, body in seen] == ["SYN direct", "SYN", "SYN"]
             assert verified == ["C5"]

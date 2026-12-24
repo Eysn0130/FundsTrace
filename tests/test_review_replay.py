@@ -3,8 +3,9 @@ import json
 import sys
 from pathlib import Path
 
-import duckdb
 import pytest
+
+from app import duckdb_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import review_replay as replay  # noqa: E402
@@ -93,7 +94,7 @@ def test_questions_and_truth_are_checked_before_anything_runs(tmp_path):
 
 def test_receipts_are_read_as_codes_and_counts_from_the_copy(tmp_path):
     path = tmp_path / "fund.duckdb"
-    connection = duckdb.connect(str(path))
+    connection = duckdb_engine.connect(str(path))
     connection.execute("""create table model_attempts (case_id integer, domain varchar, position varchar,
         binding_sha256 varchar, outcome varchar, reason varchar, gate_passed boolean, counts_json varchar,
         material_sha256 varchar, runtime_revision varchar, recorded_at timestamp)""")

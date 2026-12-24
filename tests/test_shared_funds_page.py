@@ -20,8 +20,8 @@ def test_legacy_count_materializes_only_required_fact_columns(client, database, 
     original, observed = database.q_raw, []
     def inspect_count(sql, params=None):
         if '_funds_page_keys as materialized' in sql:
-            prefix = sql.split(', _funds_grouped as', 1)[0]
-            sample = original(prefix+'select to_json(s) payload from _funds_source s limit 1', params[:-2])[0]
+            prefix = sql.split(', _funds_page_events as', 1)[0]
+            sample = original(prefix+' select to_json(s) payload from _funds_page_source s limit 1', params[:-2])[0]
             observed.append((set(json.loads(sample['payload'])), sql))
         return original(sql, params)
     monkeypatch.setattr(database, 'q_raw', inspect_count)
@@ -31,10 +31,8 @@ def test_legacy_count_materializes_only_required_fact_columns(client, database, 
     assert len(observed) == 1
     columns, sql = observed[0]
     assert columns == {'case_id', 'id', 'trade_time', 'trade_time_utc', 'amount', 'currency', 'balance'}
-    assert f'_funds_page_keys as materialized (select * from {relation}' in sql
-    assert 'observation_ids' not in sql.split(', _funds_grouped as', 1)[0]
-    if granularity == 'events':
-        assert 'from selected_observations s join _funds_page_keys p' in sql
+    assert f'select * from {relation} semi join _funds_page_keys' in sql
+    assert ('observation_ids' in sql) == (granularity == 'events')
 
 
 @pytest.mark.parametrize('granularity', ['observations', 'events'])
@@ -95,15 +93,12 @@ def test_shared_page_keeps_joined_range_deduplication_types_and_empty_totals(dat
     ids.append(65)
     relation = 'selected_observations' if observations else 'listed_facts'
     for offset in (0, 61, 100):
-        rows, summary = funds.page_with_summary(source, [cid], 7, offset, observations=observations)
-        assert summary == expected_funds
+        rows = database.q_raw(funds.cte(source, include_ids=True) +
+            f'select * from {relation} order by trade_time desc nulls last,id desc limit 7 offset {offset}', [cid])
+        assert funds.summary(source, [cid]) == expected_funds
         assert [row['id'] for row in rows] == ids[offset:offset+7]
         assert all(isinstance(row['amount'], Decimal) for row in rows)
-        separate = database.q_raw(funds.cte(source, include_ids=True) +
-            f'select * from {relation} order by trade_time desc nulls last,id desc limit 7 offset {offset}', [cid])
-        assert rows == separate
-    rows, summary = funds.page_with_summary(source, [-1], 7, 0, observations=observations)
-    assert rows == [] and summary == expected(observations=0, confirmed=0, unresolved=0, totals=[], status='exact')
+    assert funds.summary(source, [-1]) == expected(observations=0, confirmed=0, unresolved=0, totals=[], status='exact')
 
 
 def test_public_pages_see_auxiliary_only_write_rollback_withdrawal_and_reopen(client, database, make_case, monkeypatch):
@@ -156,14 +151,13 @@ def test_public_pages_see_auxiliary_only_write_rollback_withdrawal_and_reopen(cl
 
 @pytest.mark.parametrize('granularity', ['observations', 'events'])
 def test_page_totals_event_metadata_and_revision_hold_one_snapshot(database, make_case, monkeypatch, granularity):
-    cid = make_case('Synthetic locked page snapshot')
+    cid = make_case('Synthetic page snapshot')
     flow(database, cid, 1, '10.25')
     before_revision = analysis_snapshot.revision(cid)
-    started, acquired = threading.Event(), threading.Event()
-    original = funds.page_with_summary
+    acquired = threading.Event()
+    original = funds.ledger_page
     writer = None
     def update():
-        started.set()
         with database.transaction():
             acquired.set()
             database.x('update flows set amount=20.50 where case_id=?', [cid])
@@ -173,14 +167,13 @@ def test_page_totals_event_metadata_and_revision_hold_one_snapshot(database, mak
         result = original(*args, **kwargs)
         writer = threading.Thread(target=update)
         writer.start()
-        assert started.wait(2)
-        assert not acquired.wait(.05)
+        writer.join(10)  # The writer commits in the middle of the page's read.
+        assert not writer.is_alive()
         return result
     with monkeypatch.context() as patch:
-        patch.setattr(funds, 'page_with_summary', observed)
+        patch.setattr(funds, 'ledger_page', observed)
         value = cases.flows(str(cid), '', '', 1, 10, granularity)
-    writer.join(2)
-    assert not writer.is_alive() and acquired.is_set()
+    assert acquired.is_set()
     assert value['analysis_revision'] == before_revision
     assert value['items'][0]['amount'] == '10.25'
     assert value['items'][0]['analysis_revision'] == before_revision
@@ -225,9 +218,10 @@ def test_late_payload_preserves_unique_source_projection_and_selected_event_scop
         from flows f where case_id=? and id in (select unnest(?::bigint[]))"""
     params = [cid, selected]
     for offset in (0, 1, 99):
-        rows, summary = funds.page_with_summary(source, params, 1, offset,
-                                                observations=True, unique_source=True)
-        assert summary == expected(observations=len(selected), confirmed=1, unresolved=0,
+        page = funds.ledger_page(source, params, 1, offset, observations=True)
+        rows = page.rows
+        assert page.total == len(selected)
+        assert page.funds == expected(observations=len(selected), confirmed=1, unresolved=0,
             status='exact', totals=[total('CNY', '100.01', '100.01', '100.01')])
         wanted = sorted(selected, reverse=True)[offset:offset+1]
         assert [row['id'] for row in rows] == wanted
@@ -248,8 +242,8 @@ def test_generic_join_projection_keeps_one_coherent_payload(database, make_case)
     source = """select f.* replace ('SYN-PARTY-' || cast(n as varchar) as payer_account,
         'SYN-NOTE-' || cast(n as varchar) as summary)
         from flows f cross join (values (1),(2)) copies(n) where case_id=?"""
-    rows, summary = funds.page_with_summary(source, [cid], 1, 0, observations=True)
-    assert len(rows) == summary['observation_count'] == 1
+    rows = database.q_raw(funds.cte(source) + 'select * from selected_observations', [cid])
+    assert len(rows) == funds.summary(source, [cid])['observation_count'] == 1
     assert (rows[0]['payer_account'], rows[0]['summary']) in {
         ('SYN-PARTY-1', 'SYN-NOTE-1'), ('SYN-PARTY-2', 'SYN-NOTE-2')}
 
@@ -269,10 +263,7 @@ def test_public_late_payload_matches_all_fields_with_card_keyword_and_case_filte
     database.x("update flows set trade_time=timestamp '2026-01-01 10:00:00.123456' where case_id in (?,?)", [cid, other])
     analysis_snapshot.invalidate(cid)
     analysis_snapshot.invalidate(other)
-    original = funds.page_with_summary
-    def wide_reference(*args, **kwargs):
-        kwargs['unique_source'] = False
-        return original(*args, **kwargs)
+    from test_funds_page_payload import wide_listing
     for params in ({}, {'account': 'SYN-A'}, {'account': 'SYN-C1'}, {'kw': 'SYN-KEYWORD'},
                    {'kw': 'SYN-MISSING'}, {'page': 99}):
         query = {'granularity': 'observations', 'page_size': 1, **params}
@@ -280,7 +271,7 @@ def test_public_late_payload_matches_all_fields_with_card_keyword_and_case_filte
         assert response.status_code == 200
         value = response.json()
         with monkeypatch.context() as patch:
-            patch.setattr(funds, 'page_with_summary', wide_reference)
+            patch.setattr(funds, 'ledger_page', wide_listing)
             reference = client.get(f'/api/v1/cases/{cid}/flows', params=query)
         assert reference.status_code == 200 and value == reference.json()
         assert value['total'] == (0 if params.get('kw') == 'SYN-MISSING' else 1), params

@@ -378,6 +378,8 @@
     let area = 0, largest = 0, totalWidth = 0, work = 0;
     for (const part of parts) {
       part.box = unionBounds([...part.points].map(([i, p]) => nodeBounds(p, graph.dim[i])));
+      // In a small canvas a group also owns the room of its own amounts.
+      if (part.extent) part.box = unionBounds([part.box, part.extent]);
       part.width = part.box.maxX - part.box.minX; part.height = part.box.maxY - part.box.minY;
       area += (part.width + gap) * (part.height + gap); largest = Math.max(largest, part.width); totalWidth += part.width; yield;
     }
@@ -439,239 +441,6 @@
   // blocks only: original account membership and directed edges are untouched.
   const maximum = (values, fallback = 0) => values.reduce((best, value) => Math.max(best, value), fallback);
   const memberEdges = (graph, members) => members.flatMap(i => graph.edgeOut[i]);
-  function simpleCycleOrder(graph, members) {
-    const allowed = new Set(members), next = new Map();
-    for (const i of members) {
-      const out = graph.out[i].filter(j => allowed.has(j)), inc = graph.inc[i].filter(j => allowed.has(j));
-      if (out.length !== 1 || inc.length !== 1) return null;
-      next.set(i, out[0]);
-    }
-    const order = [], seen = new Set(); let current = members[0];
-    while (!seen.has(current)) { order.push(current); seen.add(current); current = next.get(current); }
-    return current === members[0] && order.length === members.length ? order : null;
-  }
-  function* reserveInternalLabels(graph, members, points) {
-    const allowed = new Set(members); let scale = 1, work = 0;
-    for (const i of members) for (const edge of graph.edgeOut[i]) {
-      // Ordinary single-line SCC geometry is retained. Extra measured lines
-      // need room at their own midpoint, not a global gap for every component.
-      if (edge.a !== edge.b && allowed.has(edge.b) && edge.labelWidth > 0 && edge.labelHeight > edge.singleLineHeight + 1e-7) {
-        const a = points.get(edge.a), b = points.get(edge.b), da = graph.dim[edge.a], db = graph.dim[edge.b];
-        const dx = Math.abs(a.x + da.offsetX - b.x - db.offsetX), dy = Math.abs(a.y + da.offsetY - b.y - db.offsetY);
-        // Scaling complete-box centers leaves their body offsets unchanged.
-        // The triangle bound accounts for the midpoint of the two bodies
-        // differing from the midpoint of their below-body text boxes.
-        const requiredX = dx > 1e-9 ? (edge.labelWidth + Math.max(da.width, db.width) + 16 + Math.abs(da.offsetX + db.offsetX)) / dx : Infinity;
-        const requiredY = dy > 1e-9 ? (edge.labelHeight + Math.max(da.height, db.height) + 16 + Math.abs(da.offsetY + db.offsetY)) / dy : Infinity;
-        const required = Math.min(requiredX, requiredY);
-        if (Number.isFinite(required)) scale = Math.max(scale, required);
-      }
-      if (++work % 128 === 0) yield;
-    }
-    if (scale > 1) for (const [i, point] of points) {
-      const dim = graph.dim[i]; points.set(i, { x: (point.x + dim.offsetX) * scale - dim.offsetX, y: (point.y + dim.offsetY) * scale - dim.offsetY });
-      if (++work % 128 === 0) yield;
-    }
-  }
-  function* layeredPart(graph, members) {
-    const memberSet = new Set(members), visited = new Set(), finish = [];
-    let work = 0;
-    for (const start of members) {
-      if (visited.has(start)) continue;
-      visited.add(start); const stack = [{ i: start, next: 0 }];
-      while (stack.length) {
-        const frame = stack[stack.length - 1], neighbors = graph.out[frame.i];
-        if (frame.next < neighbors.length) {
-          const next = neighbors[frame.next++];
-          if (memberSet.has(next) && !visited.has(next)) { visited.add(next); stack.push({ i: next, next: 0 }); }
-        } else { finish.push(frame.i); stack.pop(); }
-        if (++work % 128 === 0) yield;
-      }
-    }
-    const blockOf = new Map(), blocks = [];
-    for (let h = finish.length - 1; h >= 0; h--) {
-      const start = finish[h]; if (blockOf.has(start)) continue;
-      const id = blocks.length, queue = [start]; blockOf.set(start, id);
-      for (let q = 0; q < queue.length; q++) {
-        for (const next of graph.inc[queue[q]]) if (memberSet.has(next) && !blockOf.has(next)) { blockOf.set(next, id); queue.push(next); }
-        if (++work % 128 === 0) yield;
-      }
-      queue.sort(graph.byId);
-      const cycle = queue.length > 1 ? simpleCycleOrder(graph, queue) : null, placementOrder = cycle || queue;
-      const points = new Map();
-      if (queue.length === 1) points.set(queue[0], { x: 0, y: 0 });
-      else {
-        const extent = maximum(queue.map(i => Math.hypot(graph.dim[i].width, graph.dim[i].height) + 32));
-        if (queue.length <= 24) {
-          const radius = Math.max(extent, extent / (2 * Math.sin(Math.PI / queue.length)));
-          placementOrder.forEach((i, slot) => { const angle = 2 * Math.PI * slot / queue.length - Math.PI / 2; points.set(i, { x: Math.cos(angle) * radius - graph.dim[i].offsetX, y: Math.sin(angle) * radius - graph.dim[i].offsetY }); });
-        } else {
-          const columns = Math.ceil(Math.sqrt(queue.length));
-          if (cycle) {
-            // Keep the compact topology-ordered grid, reserving an empty left
-            // return lane. Two upper corners and the lower return corner make
-            // the cycle close outside the occupied rows instead of diagonally
-            // through their bodies and fixed below-node labels.
-            const innerCount = queue.length - 3, rows = Math.ceil(innerCount / columns), startRight = rows % 2 === 1;
-            placementOrder.forEach((i, slot) => {
-              let x, y;
-              if (slot === 0) { x = 0; y = -1; }
-              else if (slot === 1) { x = startRight ? columns : 1; y = -1; }
-              else if (slot === queue.length - 1) { x = 0; y = rows - 1; }
-              else {
-                const inner = slot - 2, row = Math.floor(inner / columns), col = inner % columns;
-                x = startRight !== (row % 2 === 1) ? columns - col : col + 1; y = row;
-              }
-              points.set(i, { x: x * extent - graph.dim[i].offsetX, y: y * extent - graph.dim[i].offsetY });
-            });
-          } else placementOrder.forEach((i, slot) => points.set(i, { x: slot % columns * extent - graph.dim[i].offsetX, y: Math.floor(slot / columns) * extent - graph.dim[i].offsetY }));
-        }
-        yield* reserveInternalLabels(graph, queue, points);
-      }
-      const box = unionBounds([...points].map(([i, p]) => nodeBounds(p, graph.dim[i])));
-      blocks.push({ members: queue, points, box, width: box.maxX - box.minX, height: box.maxY - box.minY, simpleCycle: !!cycle, out: new Set(), inc: new Set(), rank: 0, labelGap: 84 });
-    }
-    for (const edge of memberEdges(graph, members)) {
-      const a = blockOf.get(edge.a), b = blockOf.get(edge.b); if (a === undefined || b === undefined || a === b) continue;
-      blocks[a].out.add(b); blocks[b].inc.add(a); blocks[a].labelGap = Math.max(blocks[a].labelGap, edge.labelWidth + 32);
-      if (++work % 128 === 0) yield;
-    }
-    const blockOrder = (a, b) => graph.byId(blocks[a].members[0], blocks[b].members[0]);
-    const degree = blocks.map(block => block.inc.size), queue = blocks.map((_, i) => i).filter(i => !degree[i]).sort(blockOrder);
-    for (let q = 0; q < queue.length; q++) {
-      const a = queue[q];
-      for (const b of [...blocks[a].out].sort(blockOrder)) { blocks[b].rank = Math.max(blocks[b].rank, blocks[a].rank + 1); if (--degree[b] === 0) queue.push(b); }
-      if (++work % 128 === 0) yield;
-    }
-    const layers = [];
-    blocks.forEach((block, i) => { if (!layers[block.rank]) layers[block.rank] = []; layers[block.rank].push(i); });
-    for (const layer of layers) layer.sort(blockOrder);
-    const rankWidth = layers.map(layer => maximum(layer.map(i => blocks[i].width))), rankX = [0];
-    for (let rank = 1; rank < layers.length; rank++) rankX[rank] = rankX[rank - 1] + rankWidth[rank - 1] / 2 + maximum(layers[rank - 1].map(i => blocks[i].labelGap)) + rankWidth[rank] / 2;
-    const layerHeight = layers.map(layer => layer.reduce((sum, i) => sum + blocks[i].height, 0) + Math.max(0, layer.length - 1) * 44), maxHeight = maximum(layerHeight);
-    const blockEdges = blocks.flatMap((block, a) => [...block.out].map(b => ({ a, b })));
-    const crossingMetric = blockEdges.length <= 600 ? 'all-straight-block-edges' : 'adjacent-rank-inversions';
-    const crossingCount = () => {
-      if (crossingMetric === 'all-straight-block-edges') {
-        const centers = new Map();
-        layers.forEach((layer, rank) => { let y = (maxHeight - layerHeight[rank]) / 2; for (const i of layer) { centers.set(i, { x: rankX[rank], y: y + blocks[i].height / 2 }); y += blocks[i].height + 44; } });
-        let count = 0;
-        for (let a = 0; a < blockEdges.length; a++) for (let b = a + 1; b < blockEdges.length; b++) {
-          const first = blockEdges[a], second = blockEdges[b];
-          if (first.a !== second.a && first.a !== second.b && first.b !== second.a && first.b !== second.b && segmentCrosses(centers.get(first.a), centers.get(first.b), centers.get(second.a), centers.get(second.b))) count++;
-        }
-        return count;
-      }
-      let count = 0;
-      for (let rank = 0; rank < layers.length - 1; rank++) {
-        const targetOrder = new Map(layers[rank + 1].map((id, p) => [id, p + 1])), tree = new Int32Array(layers[rank + 1].length + 2); let total = 0;
-        const prefix = p => { let sum = 0; for (; p > 0; p -= p & -p) sum += tree[p]; return sum; };
-        for (const i of layers[rank]) {
-          const targets = [...blocks[i].out].filter(j => targetOrder.has(j)).map(j => targetOrder.get(j));
-          for (const p of targets) count += total - prefix(p);
-          for (let p of targets) { total++; for (; p < tree.length; p += p & -p) tree[p]++; }
-        }
-      }
-      return count;
-    };
-    // Alternating barycenter sweeps keep the best measured ordering, including
-    // the initial order. Large graphs use a bounded adjacent-rank metric;
-    // crossing elimination is not guaranteed for arbitrary directed graphs.
-    const positions = new Float64Array(blocks.length), crossingBefore = crossingCount();
-    let crossingAfter = crossingBefore, bestLayers = layers.map(layer => layer.slice());
-    const refresh = () => layers.forEach(layer => layer.forEach((i, p) => { positions[i] = (p + 0.5) / layer.length; }));
-    for (let sweep = 0; sweep < 8; sweep++) {
-      refresh(); const down = sweep % 2 === 0;
-      for (let rank = down ? 1 : layers.length - 2; down ? rank < layers.length : rank >= 0; rank += down ? 1 : -1) {
-        const layer = layers[rank], scores = new Map();
-        for (const i of layer) { const neighbors = [...(down ? blocks[i].inc : blocks[i].out)]; scores.set(i, neighbors.length ? neighbors.reduce((sum, j) => sum + positions[j], 0) / neighbors.length : positions[i]); }
-        const previous = new Map(layer.map((i, p) => [i, p]));
-        layer.sort((a, b) => scores.get(a) - scores.get(b) || previous.get(a) - previous.get(b) || blockOrder(a, b));
-        layer.forEach((i, p) => { positions[i] = (p + 0.5) / layer.length; }); yield;
-      }
-      const crossings = crossingCount();
-      if (crossings < crossingAfter) { crossingAfter = crossings; bestLayers = layers.map(layer => layer.slice()); }
-      yield;
-    }
-    for (let rank = 0; rank < layers.length; rank++) layers[rank] = bestLayers[rank];
-    const points = new Map();
-    for (let rank = 0; rank < layers.length; rank++) {
-      let y = (maxHeight - layerHeight[rank]) / 2;
-      for (const id of layers[rank]) {
-        const block = blocks[id], cx = (block.box.minX + block.box.maxX) / 2;
-        for (const [i, p] of block.points) points.set(i, { x: rankX[rank] + p.x - cx, y: y + p.y - block.box.minY });
-        y += block.height + 44; yield;
-      }
-    }
-    return { points, method: 'flow-layered', details: { rankCount: layers.length, sccCount: blocks.length, cyclicBlockCount: blocks.filter(block => block.members.length > 1).length,
-      simpleCycleBlockCount: blocks.filter(block => block.simpleCycle).length, crossingMetric, crossingBefore, crossingAfter } };
-  }
-  // Trees whose one-step leaf removal leaves a path have an unambiguous clean
-  // backbone. Direction chooses its left-to-right orientation, never edge data.
-  function backbonePart(graph, members) {
-    if (!members.length) return null;
-    const edgeCount = members.reduce((sum, i) => sum + graph.adj[i].length, 0) / 2;
-    if (edgeCount !== members.length - 1) return null;
-    let core = members.filter(i => graph.adj[i].length > 1);
-    if (members.every(i => graph.adj[i].length <= 2)) core = members.slice();
-    if (!core.length) core = [members[0]];
-    const coreSet = new Set(core), coreAdj = i => graph.adj[i].filter(j => coreSet.has(j));
-    if (core.some(i => coreAdj(i).length > 2)) return null;
-    const endpoints = core.filter(i => coreAdj(i).length <= 1).sort(graph.byId);
-    if (!endpoints.length) return null;
-    const path = []; let previous = -1, current = endpoints[0];
-    while (current !== undefined) { path.push(current); const next = coreAdj(current).find(i => i !== previous); previous = current; current = next; }
-    if (path.length !== core.length) return null;
-    let score = 0;
-    for (let p = 1; p < path.length; p++) { if (graph.out[path[p - 1]].includes(path[p])) score++; if (graph.out[path[p]].includes(path[p - 1])) score--; }
-    if (score < 0 || score === 0 && graph.source[path[path.length - 1]].isMain && !graph.source[path[0]].isMain) path.reverse();
-    const points = new Map(), edgeGap = new Map(), edgeHeight = new Map();
-    for (const edge of memberEdges(graph, members)) { const key = edge.a < edge.b ? `${edge.a}|${edge.b}` : `${edge.b}|${edge.a}`; edgeGap.set(key, Math.max(edgeGap.get(key) || 0, edge.labelWidth)); edgeHeight.set(key, Math.max(edgeHeight.get(key) || 13, edge.labelHeight)); }
-    let x = 0, maxBranchWidth = 0, globalAbove = 0, globalBelow = 0;
-    for (const i of members) maxBranchWidth = Math.max(maxBranchWidth, graph.dim[i].width + 2 * Math.abs(graph.dim[i].offsetX));
-    for (let slot = 0; slot < path.length; slot++) {
-      const i = path[slot];
-      if (slot) {
-        const prev = path[slot - 1], key = prev < i ? `${prev}|${i}` : `${i}|${prev}`;
-        const bodyWidth = index => {
-          const size = graph.source[index].size;
-          return Array.isArray(size) ? Math.max(1, Number.isFinite(size[0]) ? size[0] : 32) : Number.isFinite(size) && size > 0 ? size : 32;
-        };
-        // The overhead amount must fit between both bodies, independently of
-        // the full account text boxes below them. Taking max(widths) alone
-        // loses the two endpoint radii for larger bodies and long amounts.
-        x += Math.max((graph.dim[prev].width + graph.dim[i].width) / 2 + graph.dim[prev].offsetX - graph.dim[i].offsetX + 36,
-          (edgeGap.get(key) || 0) + Math.max(40, (bodyWidth(prev) + bodyWidth(i)) / 2 + 8), maxBranchWidth + 36);
-      }
-      points.set(i, { x, y: 0 });
-      const branches = graph.adj[i].filter(j => !coreSet.has(j)).sort(graph.byId);
-      let above = 0, below = 0;
-      const coreBox = nodeBounds(points.get(i), graph.dim[i]);
-      let topBoundary = coreBox.minY, bottomBoundary = coreBox.maxY;
-      for (const j of branches) {
-        const incoming = graph.out[j].includes(i) && !graph.out[i].includes(j);
-        const outgoing = graph.out[i].includes(j) && !graph.out[j].includes(i);
-        const top = branches.length > 1 ? (above === below ? incoming || !outgoing : above < below) :
-          globalAbove === globalBelow ? slot % 2 === 1 : globalAbove < globalBelow;
-        const dim = graph.dim[j];
-        if (top) { above++; globalAbove++; } else { below++; globalBelow++; }
-        const labelHeight = edgeHeight.get(i < j ? `${i}|${j}` : `${j}|${i}`) || 13, branchGap = Math.max(58, labelHeight + 14);
-        let y = top ? topBoundary - branchGap - dim.offsetY - dim.height / 2 : bottomBoundary + branchGap - dim.offsetY + dim.height / 2;
-        // A line's midpoint is between body centers, while a node's complete
-        // text box can be offset below its body. Multiline edge labels need
-        // enough center distance to clear both endpoint boxes at that midpoint.
-        const anchorDim = graph.dim[i];
-        const midpointDistance = labelHeight + 4 + (top ?
-          Math.max(anchorDim.height - 2 * anchorDim.offsetY, dim.height + 2 * dim.offsetY) :
-          Math.max(anchorDim.height + 2 * anchorDim.offsetY, dim.height - 2 * dim.offsetY));
-        y = top ? Math.min(y, -midpointDistance) : Math.max(y, midpointDistance);
-        const point = { x: x - (top ? 0.23 : -0.23) * (maxBranchWidth + 92), y };
-        points.set(j, point);
-        const box = nodeBounds(point, dim); if (top) topBoundary = box.minY - 42; else bottomBoundary = box.maxY + 42;
-      }
-    }
-    return { points, method: 'backbone-branches', details: { backboneIds: path.map(i => graph.source[i].id) } };
-  }
   function* partitionParts(input, graph, members) {
     const allowed = new Set(members), discovery = new Map(), low = new Map(), parent = new Map(), bridges = new Set();
     const pair = (a, b) => a < b ? `${a}|${b}` : `${b}|${a}`; let clock = 0, work = 0;
@@ -746,6 +515,552 @@
       parts.push({ points, method: 'partition-local-force', details: { partitionReason: bridges.size ? 'bridge-blocks' : 'bounded-neighborhoods' } }); yield;
     }
     return parts;
+  }
+  // ---- Directed small graphs and hub neighbourhoods -------------------------
+  // Both kernels below think left to right. The top-to-bottom reading is the
+  // same computation on mirrored axes, so the two readings stay equivalent.
+  // Text measured at another zoom differs in the last decimals. Whole sizes
+  // keep a repeated layout identical instead of letting noise break ties.
+  function wholePixels(graph) {
+    const up = v => Math.ceil(v + .25);
+    graph.dim.forEach(d => { d.width = up(d.width); d.height = up(d.height); d.offsetX = Math.round(d.offsetX * 2) / 2; d.offsetY = Math.round(d.offsetY * 2) / 2; });
+    for (const edge of graph.edges) if (edge.labelWidth) { edge.labelWidth = up(edge.labelWidth); edge.labelHeight = up(edge.labelHeight); }
+    return graph;
+  }
+  const mirrorPoint = p => ({ x: p.y, y: p.x });
+  function mirrorGraph(graph) {
+    const turned = new Map();
+    const turn = edge => { let t = turned.get(edge); if (!t) turned.set(edge, t = { ...edge, labelWidth: edge.labelWidth ? edge.labelHeight : 0, labelHeight: edge.labelWidth || 13 }); return t; };
+    return { ...graph, mirrored: true, dim: graph.dim.map(d => ({ width: d.height, height: d.width, offsetX: d.offsetY, offsetY: d.offsetX })),
+      edges: graph.edges.map(turn), edgeOut: graph.edgeOut.map(list => list.map(turn)), edgeIncident: graph.edgeIncident.map(list => list.map(turn)) };
+  }
+  // Which end of a cycle reads first. Greedy source/sink peeling keeps most
+  // payments pointing forward, and equal choices always fall to the lower ID.
+  function* readingSequence(graph, members) {
+    const inside = new Set(members), live = new Set(members), indegree = new Map(), outdegree = new Map();
+    for (const i of members) { indegree.set(i, graph.inc[i].filter(j => inside.has(j)).length); outdegree.set(i, graph.out[i].filter(j => inside.has(j)).length); }
+    const head = [], tail = [], ready = members.filter(i => !indegree.get(i) || !outdegree.get(i));
+    const remove = i => {
+      live.delete(i);
+      for (const j of graph.out[i]) if (live.has(j)) { indegree.set(j, indegree.get(j) - 1); if (!indegree.get(j)) ready.push(j); }
+      for (const j of graph.inc[i]) if (live.has(j)) { outdegree.set(j, outdegree.get(j) - 1); if (!outdegree.get(j)) ready.push(j); }
+    };
+    let work = 0;
+    while (live.size) {
+      for (let at = 0; at < ready.length; at++) {
+        const i = ready[at]; if (!live.has(i)) continue;
+        if (!indegree.get(i)) head.push(i); else tail.push(i);
+        remove(i); if (++work % 256 === 0) yield;
+      }
+      ready.length = 0;
+      let best, bestScore = -Infinity;
+      for (const i of members) if (live.has(i)) { const score = outdegree.get(i) - indegree.get(i); if (score > bestScore) { best = i; bestScore = score; } }
+      if (best !== undefined) { head.push(best); remove(best); }
+      yield;
+    }
+    return new Map([...head, ...tail.reverse()].map((i, at) => [i, at]));
+  }
+  // Nearest positions to the wanted ones that keep the order and every gap.
+  function spreadInOrder(wanted, gaps, weights) {
+    const blocks = []; let shift = 0;
+    for (let i = 0; i < wanted.length; i++) {
+      if (i) shift += gaps[i];
+      let block = { value: wanted[i] - shift, weight: weights[i], count: 1 };
+      while (blocks.length && blocks[blocks.length - 1].value > block.value) {
+        const last = blocks.pop(), weight = last.weight + block.weight;
+        block = { value: (last.value * last.weight + block.value * block.weight) / weight, weight, count: last.count + block.count };
+      }
+      blocks.push(block);
+    }
+    const result = []; shift = 0;
+    for (const block of blocks) for (let n = 0; n < block.count; n++) { if (result.length) shift += gaps[result.length]; result.push(block.value + shift); }
+    return result;
+  }
+  // The space inside the canvas, seen in the direction being read. Cases too
+  // large to be shown at once use one fixed shape.
+  const shapeOf = graph => graph.window ? [Math.max(240, graph.window.width - 48), Math.max(240, graph.window.height - 48)] : graph.mirrored ? [720, 1200] : [1200, 720];
+  // A closed loop is shown as one: out along the top, back along the bottom.
+  function loopPart(graph, members) {
+    if (members.length < 4 || members.some(i => graph.adj[i].length !== 2)) return null;
+    const start = members[0], ahead = graph.out[start].find(i => i !== start) ?? graph.adj[start][0], ring = [start];
+    for (let from = start, at = ahead; at !== start; [from, at] = [at, graph.adj[at].find(i => i !== from)]) ring.push(at);
+    if (ring.length !== members.length) return null;
+    // Money that splits and gathers again also has a closed outline, yet it
+    // has a first payer. Only a round trip of payments is drawn as a loop.
+    const pays = (from, to) => graph.out[from].includes(to), after = at => ring[(at + 1) % ring.length];
+    if (!ring.every((i, at) => pays(i, after(at))) && !ring.every((i, at) => pays(after(at), i))) return null;
+    let width = 0, height = 0, along = 0, across = 0, reachX = 0, reachY = 0;
+    for (const i of members) { const d = graph.dim[i]; reachX = Math.max(reachX, d.width / 2 + Math.abs(d.offsetX)); reachY = Math.max(reachY, d.height / 2 + Math.abs(d.offsetY)); width = Math.max(width, d.width); height = Math.max(height, d.height);
+      for (const e of graph.edgeOut[i]) { along = Math.max(along, e.labelWidth); across = Math.max(across, e.labelWidth ? e.labelHeight : 0); } }
+    const n = ring.length, shape = shapeOf(graph), body = maximum(members.map(i => graph.source[i].size > 0 ? graph.source[i].size : 48));
+    // Full names clear full amounts, or, where that would shrink the picture,
+    // names and amounts share the direction names do not hang in.
+    const roomy = [Math.max(width + 24, reachX * 2) + along + 20, Math.max(height + 20, reachY * 2) + across + 14];
+    const close = graph.mirrored ? [roomy[0], Math.max(height + 20, reachY * 2, body + across + 14)] : [Math.max(width + 24, reachX * 2, body + along + 14), roomy[1]];
+    let columns = 0, best = -1, [X, Y] = roomy;
+    for (const [x, y] of [roomy, close]) for (let c = 2; c <= Math.ceil(n / 2); c++) { const side = Math.ceil((n - c * 2) / 2), zoom = Math.min(1.6, shape[0] / (c * x), shape[1] / ((side + 2) * y)); if (zoom > best * 1.02) { best = zoom; columns = c; X = x; Y = y; } }
+    // The top takes one account more when the loop has an odd count.
+    const rest = n - columns, right = Math.max(0, Math.ceil((n - columns * 2) / 2)), left = Math.max(0, Math.floor((n - columns * 2) / 2)), bottom = rest - right - left, rows = right + 1;
+    const points = new Map(), put = (at, x, y) => { const d = graph.dim[ring[at]]; points.set(ring[at], { x: x * X - d.offsetX, y: y * Y - d.offsetY }); };
+    for (let c = 0; c < columns; c++) put(c, c, 0);
+    for (let k = 0; k < right; k++) put(columns + k, columns - 1 + .35, k + 1);
+    for (let k = 0; k < bottom; k++) put(columns + right + k, bottom === 1 ? (columns - 1) / 2 : (columns - 1) * (1 - k / (bottom - 1)), rows);
+    for (let k = 0; k < left; k++) put(n - 1 - k, -.35, (k + 1) * rows / (left + 1));
+    return { points, method: 'closed-loop', details: { rankCount: columns, rowCount: rows + 1 } };
+  }
+  function* directedPart(graph, members) {
+    const loop = loopPart(graph, members); if (loop) return loop;
+    const inside = new Set(members), sequence = yield* readingSequence(graph, members);
+    const links = [], linkOf = new Map();
+    for (const a of members) for (const edge of graph.edgeOut[a]) {
+      if (edge.a === edge.b || !inside.has(edge.b)) continue;
+      const forward = sequence.get(edge.a) < sequence.get(edge.b), from = forward ? edge.a : edge.b, to = forward ? edge.b : edge.a, key = `${from}|${to}`;
+      let link = linkOf.get(key);
+      if (!link) { linkOf.set(key, link = { from, to, along: 0, across: 0 }); links.push(link); }
+      link.along = Math.max(link.along, edge.labelWidth); link.across = Math.max(link.across, edge.labelWidth ? edge.labelHeight : 0);
+    }
+    // Equal layers keep this order, so it may not come from the input.
+    links.sort((a, b) => graph.byId(a.from, b.from) || graph.byId(a.to, b.to));
+    const next = new Map(members.map(i => [i, []])), prev = new Map(members.map(i => [i, []])), rank = new Map(members.map(i => [i, 0]));
+    for (const link of links) { next.get(link.from).push(link.to); prev.get(link.to).push(link.from); }
+    const ordered = [...members].sort((a, b) => sequence.get(a) - sequence.get(b));
+    for (const i of ordered) for (const j of next.get(i)) rank.set(j, Math.max(rank.get(j), rank.get(i) + 1));
+    // A payer that only enters halfway belongs beside its first payee.
+    for (const i of [...ordered].reverse()) if (!prev.get(i).length && next.get(i).length) rank.set(i, Math.min(...next.get(i).map(j => rank.get(j))) - 1);
+    const first = Math.min(...rank.values()), layers = [], cells = [];
+    const cell = (item, layer) => { const c = { item, layer, up: [], down: [], y: 0, at: 0 }; cells.push(c); (layers[layer] ||= []).push(c); return c; };
+    const cellOf = new Map(ordered.map(i => [i, cell(i, rank.get(i) - first)]));
+    // Long relations hold a lane in every layer they cross, while affordable.
+    const lanes = links.reduce((sum, link) => sum + rank.get(link.to) - rank.get(link.from) - 1, 0), keepLanes = lanes <= 4000;
+    for (const link of links) {
+      let from = cellOf.get(link.from); const to = cellOf.get(link.to);
+      if (keepLanes) for (let layer = from.layer + 1; layer < to.layer; layer++) { const lane = cell(-1, layer); from.down.push(lane); lane.up.push(from); from = lane; }
+      from.down.push(to); to.up.push(from);
+    }
+    yield;
+    const number = () => { for (const layer of layers) layer.forEach((c, at) => { c.at = at; }); };
+    const crossings = () => {
+      let count = 0; number();
+      for (let l = 0; l + 1 < layers.length; l++) {
+        const tree = new Int32Array(layers[l + 1].length + 2); let total = 0;
+        for (const c of layers[l]) {
+          const targets = c.down.filter(d => d.layer === l + 1);
+          for (const d of targets) { let seen = 0; for (let p = d.at + 1; p > 0; p -= p & -p) seen += tree[p]; count += total - seen; }
+          for (const d of targets) { total++; for (let p = d.at + 1; p < tree.length; p += p & -p) tree[p]++; }
+        }
+      }
+      return count;
+    };
+    const before = crossings(); let least = before, kept = layers.map(layer => layer.slice());
+    for (let sweep = 0; sweep < 16 && least; sweep++) {
+      const down = sweep % 2 === 0;
+      for (let s = 1; s < layers.length; s++) {
+        const layer = layers[down ? s : layers.length - 1 - s], score = new Map();
+        for (const c of layer) { const near = down ? c.up : c.down; score.set(c, near.length ? near.reduce((sum, n) => sum + (n.at + .5) / layers[n.layer].length, 0) / near.length : (c.at + .5) / layer.length); }
+        layer.sort((a, b) => score.get(a) - score.get(b) || a.at - b.at); layer.forEach((c, at) => { c.at = at; });
+      }
+      yield;
+      const now = crossings(); if (now < least) { least = now; kept = layers.map(layer => layer.slice()); }
+    }
+    layers.forEach((_, l) => { layers[l] = kept[l]; }); number();
+    const half = c => c.item < 0 ? 9 : graph.dim[c.item].height / 2;
+    const breadth = layers.map(layer => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].width)));
+    const gapAfter = layers.map(() => 56), between = layers.map(() => 0);
+    for (const link of links) { const a = cellOf.get(link.from).layer; if (cellOf.get(link.to).layer === a + 1) { between[a] = Math.max(between[a], link.along); gapAfter[a] = Math.max(gapAfter[a], link.along + 28); } }
+    // The amount rests halfway between the two bodies. Text drawn to one side
+    // of a body therefore needs its reach twice before that middle is clear.
+    const reach = (layer, sign) => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].width / 2 + sign * graph.dim[c.item].offsetX));
+    const lean = layers.map(layer => maximum(layer.map(c => c.item < 0 ? 0 : graph.dim[c.item].offsetX), 0));
+    for (let l = 0; l + 1 < layers.length; l++) {
+      const amount = between[l];
+      if (amount) gapAfter[l] = Math.max(gapAfter[l], 2 * Math.max(reach(layers[l], 1), reach(layers[l + 1], -1)) + amount + 12 - (breadth[l] + breadth[l + 1]) / 2 + lean[l + 1] - lean[l]);
+    }
+    // Names hang below the accounts, so left to right an amount only has to
+    // clear the bodies. A canvas too small for the roomy spacing gives that
+    // spare room up first, and no more of it than the picture needs.
+    const [wideSpace, highSpace] = shapeOf(graph), sum = list => list.reduce((a, b) => a + b, 0), along = sum(breadth) + sum(gapAfter.slice(0, -1));
+    const body = layer => maximum(layer.map(c => c.item < 0 ? 0 : (graph.source[c.item].size > 0 ? graph.source[c.item].size : 48) / 2));
+    const floors = gapAfter.slice(0, -1).map((gap, l) => graph.mirrored ? gap : Math.min(gap, Math.max(34, between[l] ? body(layers[l]) + body(layers[l + 1]) + between[l] + 7.75 - (breadth[l] + breadth[l + 1]) / 2 + lean[l + 1] - lean[l] : 0)));
+    const tightZoom = Math.min(1.6, wideSpace / (sum(breadth) + sum(floors)));
+    // Amounts of siblings sit halfway to their shared account, where the
+    // spokes are half as far apart. Short fans get room for that text.
+    const labelAcross = maximum(links.map(link => link.across));
+    const gaps = layers.map(layer => { const roomy = layer.filter(c => c.item >= 0).length <= 8;
+      const apart = (c, at, text) => !at ? 0 : Math.max(half(c) + half(layer[at - 1]) + 20, roomy && c.item >= 0 && layer[at - 1].item >= 0 ? text : 0);
+      const full = layer.map((c, at) => apart(c, at, labelAcross * 2 + 8)), close = layer.map((c, at) => apart(c, at, labelAcross + 8));
+      const excess = sum(full) + (layer.length ? half(layer[0]) + half(layer[layer.length - 1]) : 0) - highSpace / tightZoom, spare = sum(full) - sum(close);
+      const share = excess > 0 && spare > 0 ? Math.min(1, excess / spare) : 0; return full.map((gap, at) => gap - (gap - close[at]) * share); });
+    layers.forEach((layer, l) => { let y = 0; layer.forEach((c, at) => { y += gaps[l][at]; c.y = y; }); for (const c of layer) c.y -= y / 2; });
+    // A relation passing other accounts is drawn straight: its ends line up
+    // with the free lane, not with the accounts it passes.
+    const pull = c => c.item < 0 ? 4 : 1;
+    for (let sweep = 0; sweep < 12; sweep++) {
+      const both = sweep >= 8, down = sweep % 2 === 0;
+      for (let s = 0; s < layers.length; s++) {
+        const l = down ? s : layers.length - 1 - s, layer = layers[l], near = layer.map(c => both ? [...c.up, ...c.down] : down ? c.up : c.down);
+        const placed = spreadInOrder(layer.map((c, at) => near[at].length ? near[at].reduce((sum, n) => sum + n.y * pull(n), 0) / near[at].reduce((sum, n) => sum + pull(n), 0) : c.y), gaps[l], near.map(n => n.length || .25));
+        layer.forEach((c, at) => { c.y = placed[at]; });
+      }
+      yield;
+    }
+    const tall = maximum(layers.map(layer => maximum(layer.map(c => c.y + half(c)), 0) - Math.min(...layer.map(c => c.y - half(c)))), 1);
+    const excess = along - wideSpace / Math.min(1.6, highSpace / tall), spare = along - sum(breadth) - sum(floors);
+    if (excess > 0 && spare > 0) floors.forEach((gap, l) => { gapAfter[l] -= (gapAfter[l] - gap) * Math.min(1, excess / spare); });
+    const xs = [0]; for (let l = 1; l < layers.length; l++) xs[l] = xs[l - 1] + (breadth[l - 1] + breadth[l]) / 2 + gapAfter[l - 1];
+    const points = new Map();
+    for (const c of cells) if (c.item >= 0) { const d = graph.dim[c.item]; points.set(c.item, { x: xs[c.layer] - d.offsetX, y: c.y - d.offsetY }); }
+    let rows = 1;
+    const tallest = maximum(layers.map(layer => layer.length));
+    if (layers.length > 6 && tallest <= 3) {
+      // A long thin chain turns back like a river instead of becoming a line
+      // too wide to read. Each bend keeps consecutive accounts adjacent.
+      const step = maximum(breadth) + maximum(gapAfter.slice(0, -1)), box = unionBounds([...points].map(([i, p]) => nodeBounds(p, graph.dim[i])));
+      const height = box.maxY - box.minY, turn = height + Math.max(48, maximum(links.map(link => link.across)) * 2 + 20);
+      const shape = shapeOf(graph), zoom = (w, h) => Math.min(1.6, shape[0] / w, shape[1] / h);
+      let best = zoom(box.maxX - box.minX, height);
+      for (let count = 2; count <= Math.ceil(layers.length / 3); count++) {
+        const columns = Math.ceil(layers.length / count), score = zoom(columns * step, turn * count);
+        if (score > best * (rows === 1 ? 1.35 : 1.02)) { best = score; rows = count; }
+      }
+      // A closed loop returns along its own edge when the turns come in pairs.
+      if (rows > 1 && rows % 2 && links.some(link => cellOf.get(link.from).layer === 0 && cellOf.get(link.to).layer === layers.length - 1)) rows++;
+      if (rows > 1) {
+        const columns = Math.ceil(layers.length / rows);
+        for (const c of cells) if (c.item >= 0) {
+          const row = Math.floor(c.layer / columns), column = c.layer % columns, p = points.get(c.item);
+          p.x = (row % 2 ? columns - 1 - column : column) * step - graph.dim[c.item].offsetX; p.y += row * turn;
+        }
+      }
+    }
+    return { points, method: 'directed-layers', details: { rankCount: layers.length, rowCount: rows, crossingBefore: before, crossingAfter: least } };
+  }
+
+  // Centers are geometric only: an account many others gather around. This is
+  // never a business judgment about a main account or a group.
+  function chooseCenters(graph, members) {
+    const degree = i => graph.adj[i].length, mean = members.reduce((sum, i) => sum + degree(i), 0) / members.length;
+    const order = [...members].sort((a, b) => degree(b) - degree(a) || graph.byId(a, b)), centers = new Set();
+    for (const i of order) {
+      if (degree(i) < 3) break;
+      let leaves = 0, beside = false;
+      for (const j of graph.adj[i]) { if (degree(j) === 1) leaves++; if (centers.has(j)) beside = true; }
+      if (leaves >= 3 || !beside || degree(i) >= Math.max(8, mean * 4) || graph.source[i].isMain) centers.add(i);
+    }
+    if (!centers.size) centers.add(order[0]);
+    return order.filter(i => centers.has(i));
+  }
+  // Positions on one ellipse whose neighbours never collide. Distances are in
+  // cells, so a wide account label automatically widens the ring.
+  // Slightly squared rings leave the same clearance on the diagonals as on the
+  // axes, which packs rectangular labels closer than circles would.
+  // A narrow canvas stretches them upwards by the same factor they lose in width.
+  const ringPoint = (angle, r, stretch = 1) => { const c = Math.cos(angle), s = Math.sin(angle), k = r / Math.cbrt(Math.abs(c) ** 3 + Math.abs(s) ** 3); return { x: c * k / stretch, y: s * k * stretch }; };
+  const RING_STEP = 1.24;
+  function ringLengths(stretch) { const RING = [0];
+    for (let a = 1; a <= 720; a++) { const p = ringPoint((a - 1) * Math.PI / 360, 1, stretch), q = ringPoint(a * Math.PI / 360, 1, stretch); RING[a] = RING[a - 1] + Math.max(Math.abs(p.x - q.x), Math.abs(p.y - q.y)); }
+    return RING; }
+  const ringCapacity = (RING, radius, open = 1) => Math.max(1, Math.floor(RING[720] * radius * open * .96));
+  function ringAngles(RING, count, blocked, turn) {
+    const open = []; let total = 0;
+    for (let a = 0; a < 720; a++) {
+      const angle = (a + .5) * Math.PI / 360;
+      if (blocked.some(b => Math.abs(Math.atan2(Math.sin(angle - b.angle), Math.cos(angle - b.angle))) < b.half)) continue;
+      const length = RING[a + 1] - RING[a]; open.push({ angle, from: total }); total += length;
+    }
+    const angles = [];
+    // Relations all around leave no side free. The ring is then shared.
+    if (!open.length) return blocked.length ? ringAngles(RING, count, [], turn) : angles;
+    for (let n = 0, at = 0; n < count; n++) {
+      const wanted = ((n + turn) / count) % 1 * total;
+      if (at && open[at].from > wanted) at = 0;
+      while (at + 1 < open.length && open[at + 1].from <= wanted) at++;
+      angles.push(open[at].angle);
+    }
+    return angles;
+  }
+  // Rectangles around whole neighbourhoods, addressed by numeric cells.
+  function regionIndex(size) {
+    const cells = new Map(), key = (x, y) => (x + 1048576) * 2097152 + y + 1048576; let stamp = 0;
+    const each = (box, visit) => { const x1 = Math.floor(box.maxX / size), y1 = Math.floor(box.maxY / size);
+      for (let x = Math.floor(box.minX / size); x <= x1; x++) for (let y = Math.floor(box.minY / size); y <= y1; y++) visit(key(x, y)); };
+    return { add(box, item) { const entry = { box, item, seen: 0 }; item.entry = entry; each(box, k => { const list = cells.get(k); if (list) list.push(entry); else cells.set(k, [entry]); }); },
+      remove(item) { const entry = item.entry; item.entry = null; each(entry.box, k => { const list = cells.get(k); list.splice(list.indexOf(entry), 1); }); },
+      query(box) { const found = [], mark = ++stamp; each(box, k => { for (const entry of cells.get(k) || []) if (entry.seen !== mark) { entry.seen = mark; if (intersects(box, entry.box)) found.push(entry.item); } }); return found; } };
+  }
+  const THROUGH = 2.5;
+  function* gatheredPart(graph, members, tight = null) {
+    const degree = i => graph.adj[i].length, centers = chooseCenters(graph, members), centerSet = new Set(centers);
+    const items = [], itemOf = new Map(), parent = new Map(); let work = 0;
+    for (const center of centers) { const item = { center, members: [], key: graph.source[center].id }; itemOf.set(center, item); items.push(item); }
+    // An account next to several centers belongs between them, not to one.
+    const queue = [...centers], shared = new Map(), order = new Map(centers.map((i, at) => [i, at]));
+    for (const center of centers) for (const i of graph.adj[center]) {
+      if (itemOf.has(i)) continue;
+      const near = graph.adj[i].filter(j => centerSet.has(j)).sort((a, b) => order.get(a) - order.get(b));
+      let item;
+      if (near.length === 1) item = itemOf.get(center);
+      else {
+        const key = near.join('|'); item = shared.get(key);
+        if (!item) { shared.set(key, item = { center: -1, members: [], key: graph.source[i].id, between: near }); items.push(item); }
+      }
+      itemOf.set(i, item); item.members.push(i); queue.push(i); if (++work % 256 === 0) yield;
+    }
+    for (let q = 0; q < queue.length; q++) for (const j of graph.adj[queue[q]]) if (!itemOf.has(j)) {
+      const item = itemOf.get(queue[q]); itemOf.set(j, item); item.members.push(j); parent.set(j, queue[q]); queue.push(j); if (++work % 256 === 0) yield;
+    }
+    const cellSize = list => {
+      let width = 0, height = 0, labelWidth = 0, labelHeight = 0;
+      for (const i of list) { const d = graph.dim[i]; width = Math.max(width, d.width); height = Math.max(height, d.height);
+        for (const e of graph.edgeOut[i]) if (e.labelWidth) { labelWidth = Math.max(labelWidth, e.labelWidth); labelHeight = Math.max(labelHeight, e.labelHeight); } }
+      return { width, height, labelWidth, labelHeight };
+    };
+    const others = members.filter(i => !centerSet.has(i)), world = cellSize(others.length ? others : members), CW = world.width + 18, CH = world.height + 14;
+    const [wide, high] = shapeOf(graph), stretch = tight?.stretched ? Math.max(1 / 1.5, Math.min(1.5, Math.sqrt(CW / CH * high / wide))) : 1, RING = ringLengths(stretch);
+    items.forEach((item, at) => { item.at = at; item.near = new Map(); });
+    for (const i of members) for (const j of graph.out[i]) {
+      const a = itemOf.get(i), b = itemOf.get(j); if (!b || a === b) continue;
+      const ab = a.near.get(b) || { weight: 0, flow: 0 }, ba = b.near.get(a) || { weight: 0, flow: 0 };
+      ab.weight++; ab.flow++; ba.weight++; ba.flow--; a.near.set(b, ab); b.near.set(a, ba);
+      if (++work % 256 === 0) yield;
+    }
+    for (const item of items) {
+      if (item.center < 0) {
+        const c = cellSize(item.members), n = item.members.length, few = n <= 12;
+        item.cw = c.width + 20; item.ch = Math.max(c.height + 14, few ? c.labelHeight * 2 + 8 : 0);
+        item.columns = n <= 7 ? 1 : Math.max(1, Math.round(Math.sqrt(n * item.ch / item.cw / 2.2))); item.rows = Math.ceil(n / item.columns);
+        item.hw = item.columns * item.cw / 2 / CW; item.hh = item.rows * item.ch / 2 / CH; item.size = Math.max(item.hw, item.hh);
+      } else {
+        const direct = item.members.filter(i => !parent.has(i)), c = cellSize(item.members.length ? item.members : [item.center]), hub = graph.dim[item.center], few = direct.length <= 16;
+        item.direct = direct; item.cw = Math.max(c.width + 18, few ? c.labelWidth * (tight ? .8 : 1.6) : 0); item.ch = c.height + 14;
+        const weights = [...item.near].map(([other]) => other.center < 0 ? .13 : .05), total = weights.reduce((a, b) => a + b, 0);
+        item.reserve = Math.min(.5, total); item.reserveScale = total ? item.reserve / total : 0;
+        const least = tight ? Math.max((c.labelWidth + 60) / item.cw * stretch, (c.labelHeight + (c.height + hub.height) / 2 + 6) / item.ch / stretch, 1.3)
+          : Math.max((c.labelWidth + (c.width + hub.width) / 2 + 16) / item.cw, (c.labelHeight * 2 + (c.height + hub.height) / 2 + 10) / item.ch, 1.3);
+        let radius = least, rings = [];
+        // The rings stay between R and 2R. The middle of every spoke then
+        // falls in the clear band around the center, where amounts are read.
+        if (direct.length) for (let first = null;; radius += .08) {
+          let room = 0; rings = [];
+          for (let r = radius; room < direct.length && (r === radius || r <= radius * 2 - .5); r += RING_STEP) { rings.push(r); room += ringCapacity(RING, r, 1 - item.reserve); }
+          // One ring a little further out can be smaller than two.
+          if (room >= direct.length && (!tight || rings.length === 1)) { if (first && rings[0] >= first[first.length - 1]) rings = first; break; }
+          if (room >= direct.length) first ||= rings;
+        }
+        item.rings = rings;
+        const outer = rings.length ? rings[rings.length - 1] : 0, tail = item.members.length - direct.length;
+        const reach = tail ? Math.max(outer + RING_STEP, Math.sqrt(outer * outer + tail / 2)) : outer;
+        item.radius = Math.max(.6, reach + .55); item.hw = Math.max(item.radius / stretch * item.cw, hub.width / 2 + 9) / CW; item.hh = Math.max(item.radius * stretch * item.ch, hub.height / 2 + 7) / CH; item.size = Math.max(item.hw, item.hh);
+      }
+      if (++work % 32 === 0) yield;
+    }
+    // Place the largest neighbourhood, then always the one most connected to
+    // what is already drawn, at the nearest clear place beside its relations.
+    const mx = Math.min(1.2, world.labelWidth / CW * (tight ? .3 : .7)) + .15, my = Math.min(1.2, world.labelHeight / CH) + .15;
+    let grid, pull, waiting, placed, spread = 0;
+    const boxOf = (item, x, y, wide = 0, high = 0) => ({ minX: x - item.hw - wide, maxX: x + item.hw + wide, minY: y - item.hh - high, maxY: y + item.hh + high });
+    const clash = (item, x, y) => grid.query(boxOf(item, x, y, mx, my)).some(other => {
+      const dx = Math.abs(x - other.x), dy = Math.abs(y - other.y);
+      if (item.center >= 0 && other.center >= 0) return Math.hypot(dx / (item.hw + other.hw + mx), dy / (item.hh + other.hh + my)) < 1;
+      const round = item.center >= 0 ? item : other.center >= 0 ? other : null, flat = round === item ? other : item;
+      if (!round) return true;
+      return Math.hypot(Math.max(0, dx - flat.hw) / (round.hw + mx), Math.max(0, dy - flat.hh) / (round.hh + my)) < 1;
+    });
+    const frame = { x: Math.sqrt(wide / high) * CW, y: Math.sqrt(high / wide) * CW };
+    // Where nearly everything relates to everything no place is out of the way.
+    // Counted, never timed, so one case always takes the same path.
+    const between = items.reduce((sum, item) => sum + item.near.size, 0) / 2, tangled = between > Math.max(130, items.length * 1.2);
+    const crowded = items.length > 400 || tangled, angles = crowded ? 12 : 24;
+    // Every relation between two neighbourhoods, listed once for all searches.
+    const links = [], passing = []; let passed = 0;
+    if (items.length <= 80 && !tangled) for (const o of items) for (const b of o.near.keys()) if (b.at > o.at) { links.push([o, b]); passing.push({ a: null, b: null, minX: 0, maxX: 0, minY: 0, maxY: 0 }); }
+    let sumX = 0, sumY = 0, area = 0;
+    const settle = item => { grid.add(boxOf(item, item.x, item.y), item);
+      const mass = item.hw * item.hh; sumX += item.x * mass; sumY += item.y * mass; area += mass; };
+    const lift = item => { grid.remove(item); const mass = item.hw * item.hh; sumX -= item.x * mass; sumY -= item.y * mass; area -= mass; };
+    const search = item => {
+      const near = [...item.near].filter(([other]) => other.entry).sort((a, b) => b[1].weight - a[1].weight || compareId(a[0].key, b[0].key));
+      const seeds = near.length ? near.slice(0, crowded ? 2 : 3) : [[placed.find(o => o.entry), { weight: 1, flow: 0 }]], heart = { x: sumX / area, y: sumY / area };
+      const extent = boxOf(placed.find(o => o !== item), 0, 0);
+      extent.minX = extent.minY = Infinity; extent.maxX = extent.maxY = -Infinity;
+      for (const o of placed) if (o !== item) {
+        extent.minX = Math.min(extent.minX, o.x - o.hw); extent.maxX = Math.max(extent.maxX, o.x + o.hw); extent.minY = Math.min(extent.minY, o.y - o.hh); extent.maxY = Math.max(extent.maxY, o.y + o.hh);
+      }
+      passed = 0;
+      for (const [a, b] of links) if (a !== item && b !== item && a.entry && b.entry) { const line = passing[passed++]; line.a = a; line.b = b;
+        line.minX = Math.min(a.x, b.x); line.maxX = Math.max(a.x, b.x); line.minY = Math.min(a.y, b.y); line.maxY = Math.max(a.y, b.y); }
+      const measure = (x, y, limit = Infinity) => { let score = Math.hypot(x - heart.x, y - heart.y) * .6;
+        // Fill the shape of the canvas instead of reaching out of it.
+        score += spread * Math.max((Math.max(extent.maxX, x + item.hw) - Math.min(extent.minX, x - item.hw)) * CW / frame.x, (Math.max(extent.maxY, y + item.hh) - Math.min(extent.minY, y - item.hh)) * CH / frame.y);
+        for (let n = 0; n < near.length && n < 12; n++) score += Math.hypot(x - near[n][0].x, y - near[n][0].y) * Math.min(4, 1 + Math.log2(near[n][1].weight));
+        if (score >= limit) return score;
+        // Keep out from under relations that already run past.
+        const own = { minX: x - item.hw * .8, maxX: x + item.hw * .8, minY: y - item.hh * .8, maxY: y + item.hh * .8 };
+        for (let n = 0; n < passed; n++) { const line = passing[n];
+          if (line.minX <= own.maxX && line.maxX >= own.minX && line.minY <= own.maxY && line.maxY >= own.minY && segmentHitsBox(line.a, line.b, own) && (score += (item.size + 1) * THROUGH) >= limit) return score; }
+        for (const [o, l] of near.slice(0, crowded ? 2 : 4)) {
+          if (score >= limit) return score;
+          const scale = item.size + o.size + 1, dx = x - o.x, dy = y - o.y, length = Math.hypot(dx, dy) || 1, flow = Math.sign(-l.flow);
+          score += (1 - (item.center < 0 && !flow ? Math.abs(dx) : flow * dx) / length) * scale * .5;
+          // A column of shared accounts is read from its sides. From above or
+          // below, every relation would run over the whole column.
+          const column = item.center < 0 ? item : o.center < 0 ? o : null;
+          if (column?.rows > 1) score += Math.max(0, Math.abs(dy) / length - .5) * scale * Math.max(4, spread);
+          const from = { x, y }, to = { x: o.x, y: o.y }, hits = crowded && length > 40 ? [] : grid.query({ minX: Math.min(x, o.x), maxX: Math.max(x, o.x), minY: Math.min(y, o.y), maxY: Math.max(y, o.y) });
+          for (const b of hits) if (b !== o && segmentHitsBox(from, to, { minX: b.x - b.hw * .8, maxX: b.x + b.hw * .8, minY: b.y - b.hh * .8, maxY: b.y + b.hh * .8 })) score += scale * THROUGH;
+          // Accounts two centers share stand in line between those centers.
+          if (o.center < 0) for (const p of o.near.keys()) if (p !== item && p.entry) { const ox = p.x - o.x, oy = p.y - o.y; score += (1 + (ox * dx + oy * dy) / (length * (Math.hypot(ox, oy) || 1))) * scale * 1.2; }
+        }
+        return score; };
+      let best = item.placed ? { x: item.x, y: item.y } : null, bestScore = best ? measure(best.x, best.y) - 1e-3 : Infinity;
+      for (const [other] of seeds) for (let a = 0; a < angles; a++) {
+        const angle = a * 2 * Math.PI / angles, ux = Math.cos(angle), uy = Math.sin(angle), w = item.hw + other.hw + mx, h = item.hh + other.hh + my;
+        let reach = item.center >= 0 && other.center >= 0 ? 1 / Math.hypot(ux / w, uy / h) : 1 / Math.max(Math.abs(ux) / w, Math.abs(uy) / h), x, y, tries = 0;
+        for (reach *= 1.0001; tries < 60; tries++, reach += Math.max(.35, Math.min(item.size, 3) * .3, reach * .06)) { x = other.x + ux * reach; y = other.y + uy * reach; if (!clash(item, x, y)) break; }
+        if (tries === 60) continue;
+        const score = measure(x, y, bestScore); if (score < bestScore - 1e-9) { bestScore = score; best = { x, y }; }
+      }
+      return best || { x: maximum(placed.map(o => o.x + o.hw)) + item.hw + mx, y: heart.y };
+    };
+    function* arrange(weight) {
+      spread = weight; grid = regionIndex(6); pull = new Float64Array(items.length); waiting = new Set(items); placed = []; sumX = sumY = area = 0;
+      for (const item of items) { item.placed = false; delete item.entry; }
+      while (waiting.size) {
+        let item = null;
+        for (const candidate of waiting) if (!item || pull[candidate.at] > pull[item.at] || pull[candidate.at] === pull[item.at] && (candidate.size > item.size || candidate.size === item.size && compareId(candidate.key, item.key) < 0)) item = candidate;
+        waiting.delete(item);
+        Object.assign(item, placed.length ? search(item) : { x: 0, y: 0 }); item.placed = true; placed.push(item); settle(item);
+        for (const [other, link] of item.near) if (waiting.has(other)) pull[other.at] += link.weight;
+        yield;
+      }
+      // Early places were chosen before later relations were known. Look again.
+      for (let round = 0; placed.length > 2 && placed.length <= 400 && round < (tangled ? 1 : placed.length <= 80 ? 4 : placed.length <= 150 ? 2 : 1); round++) {
+        let moved = false;
+        for (const item of [...placed].reverse()) { lift(item); const next = search(item); if (next.x !== item.x || next.y !== item.y) { Object.assign(item, next); moved = true; } settle(item); yield; }
+        if (!moved) break;
+      }
+      const box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+      for (const o of placed) { box.minX = Math.min(box.minX, o.x - o.hw); box.maxX = Math.max(box.maxX, o.x + o.hw); box.minY = Math.min(box.minY, o.y - o.hh); box.maxY = Math.max(box.maxY, o.y + o.hh); }
+      return { places: items.map(o => ({ x: o.x, y: o.y })), order: placed, extent: Math.max((box.maxX - box.minX) * CW / frame.x, (box.maxY - box.minY) * CH / frame.y) };
+    }
+    // Relations alone would string neighbouring centers out in one line. Lean
+    // towards the canvas shape only as far as it visibly enlarges the picture.
+    let chosen = null;
+    for (const weight of tight?.weight ? [tight.weight] : items.length < 4 ? (tight ? [1, 6] : [1]) : tangled || items.length > 150 ? [6] : items.length > 60 ? [4, 10] : [1, 3, 6, 12]) {
+      const option = yield* arrange(weight);
+      if (!chosen || option.extent * (tight ? 1 : 1.08) < chosen.extent) chosen = { ...option, weight };
+    }
+    placed = chosen.order; items.forEach((o, at) => Object.assign(o, chosen.places[at]));
+    const points = new Map(), put = (i, x, y) => { const d = graph.dim[i]; points.set(i, { x: x - d.offsetX, y: y - d.offsetY }); };
+    for (const item of placed) {
+      const X = item.x * CW, Y = item.y * CH;
+      if (item.center < 0) {
+        const n = item.members.length;
+        // Read down each column in the order the relations arrive.
+        item.members.forEach((i, at) => { const column = Math.floor(at / item.rows), inColumn = Math.min(item.rows, n - column * item.rows);
+          put(i, X + (column - (item.columns - 1) / 2) * item.cw, Y + (at % item.rows - (inColumn - 1) / 2) * item.ch); });
+        continue;
+      }
+      put(item.center, X, Y); if (!item.members.length) continue;
+      const toward = other => Math.atan2((other.y * CH - Y) / item.ch, (other.x * CW - X) / item.cw);
+      const blocked = [...item.near.keys()].map(other => ({ angle: toward(other), half: Math.max(.05, (other.center < 0 ? .13 : .05) * item.reserveScale * Math.PI) }));
+      const openShare = 1 - item.reserve, slots = []; let left = item.direct.length;
+      let room = item.rings.reduce((sum, r) => sum + ringCapacity(RING, r, openShare), 0);
+      item.rings.forEach((r, ring) => { const capacity = ringCapacity(RING, r, openShare), count = Math.min(capacity, Math.ceil(left * capacity / room)); left -= count; room -= capacity;
+        for (const angle of ringAngles(RING, count, blocked, ring % 2 ? 0 : .5)) { const p = ringPoint(angle, r, stretch); slots.push({ r, ring, angle, x: Math.round(p.x * 1e6) / 1e6, y: Math.round(p.y * 1e6) / 1e6, free: true }); } });
+      const side = i => { const pays = graph.out[i].includes(item.center), gets = graph.inc[i].includes(item.center); return pays === gets ? 0 : pays ? -1 : 1; };
+      const cells = new Map(), cellKey = (x, y) => (x + 1048576) * 2097152 + y + 1048576, occupy = (x, y) => { const key = cellKey(Math.round(x), Math.round(y)), list = cells.get(key); if (list) list.push({ x, y }); else cells.set(key, [{ x, y }]); };
+      const free = (x, y) => { for (let a = Math.round(x) - 1; a <= Math.round(x) + 1; a++) for (let b = Math.round(y) - 1; b <= Math.round(y) + 1; b++) { const list = cells.get(cellKey(a, b)); if (list) for (const p of list) if (Math.abs(p.x - x) < .999 && Math.abs(p.y - y) < .999) return false; } return true; };
+      const at = new Map([[item.center, { x: 0, y: 0 }]]); occupy(0, 0);
+      const take = (i, slot) => { slot.free = false; at.set(i, slot); occupy(slot.x, slot.y); put(i, X + slot.x * item.cw, Y + slot.y * item.ch); };
+      const branches = new Set(item.members.filter(i => parent.has(i)).map(i => parent.get(i)));
+      const outward = item.direct.map(i => ({ i, others: [...new Set(graph.adj[i].map(j => itemOf.get(j)).filter(o => o && o !== item))] })).filter(o => o.others.length);
+      const plain = new Set(item.direct);
+      for (const { i, others } of outward.length * slots.length > 4e6 ? [] : outward) {
+        const x = others.reduce((s, o) => s + Math.cos(toward(o)), 0), y = others.reduce((s, o) => s + Math.sin(toward(o)), 0); let best = null, score = -Infinity;
+        for (const slot of slots) if (slot.free) { const value = (slot.x * x + slot.y * y) / (Math.hypot(x, y) || 1); if (value > score) { score = value; best = slot; } }
+        if (best) { take(i, best); plain.delete(i); }
+      }
+      // Payers gather on the incoming side and payees on the outgoing side.
+      const rest = [...plain].sort((a, b) => side(a) - side(b) || graph.byId(a, b)), openSlots = slots.filter(slot => slot.free).sort((a, b) => a.x - b.x || a.y - b.y);
+      for (let from = 0; from < rest.length;) {
+        let to = from; while (to < rest.length && side(rest[to]) === side(rest[from])) to++;
+        const group = rest.slice(from, to).sort((a, b) => branches.has(b) - branches.has(a) || graph.byId(a, b));
+        const some = openSlots.slice(from, to).sort((a, b) => b.ring - a.ring || a.angle - b.angle);
+        group.forEach((i, n) => take(i, some[n])); from = to;
+      }
+      const filled = new Map();
+      for (const i of item.members) if (parent.has(i)) {
+        const p = at.get(parent.get(i)), angle = Math.atan2(p.y, p.x), base = Math.hypot(p.x, p.y); let found = null;
+        // Rings already filled on this side stay filled for the next account.
+        const sector = `${Math.round(base * 2)}|${Math.round(angle * base / 4)}`;
+        for (let out = filled.get(sector) || 0; !found; out++) { filled.set(sector, out); const r = base + 1.2 + out * .5;
+          for (let n = 0; !found && n < Math.max(5, Math.min(40, r * 4)); n++) { const t = angle + (n % 2 ? 1 : -1) * Math.ceil(n / 2) * .5 / r, x = Math.cos(t) * r, y = Math.sin(t) * r; if (free(x, y)) found = { x, y }; } }
+        at.set(i, found); occupy(found.x, found.y); put(i, X + found.x * item.cw, Y + found.y * item.ch); if (++work % 64 === 0) yield;
+      }
+      yield;
+    }
+    // Whatever the estimate missed is resolved against the measured boxes.
+    const taken = geometryIndex(); let right = -Infinity;
+    for (const item of placed) for (const i of item.center < 0 ? item.members : [item.center, ...item.members]) {
+      const p = points.get(i), d = graph.dim[i], home = { ...p }; let box = nodeBounds(p, d, 5), found = !taken.query(box).length;
+      for (let r = 1; !found && r <= 40; r++) for (let n = 0; !found && n < 12; n++) { p.x = home.x + Math.cos(n * Math.PI / 6) * r * 40; p.y = home.y + Math.sin(n * Math.PI / 6) * r * 24; box = nodeBounds(p, d, 5); found = !taken.query(box).length; }
+      if (!found) { p.x = right + d.width; p.y = home.y; box = nodeBounds(p, d, 5); }
+      taken.add(box); right = Math.max(right, box.maxX); if (++work % 256 === 0) yield;
+    }
+    return { points, method: 'gathered-centers', details: { centerIds: centers.map(i => graph.source[i].id), sharedGroups: shared.size }, effort: { between, weight: chosen.weight } };
+  }
+  // Every arrangement is judged by the size it reaches in the canvas it will be
+  // shown in, along the direction it is read.
+  function* readingPart(graph, members, options) {
+    const flip = options.vertical, view = flip ? options.mirrored : graph;
+    const turn = part => { if (flip) for (const [i, p] of part.points) part.points.set(i, mirrorPoint(p)); return { ...part, details: { ...part.details, direction: flip ? 'TB' : 'LR' } }; };
+    if (options.layersOnly) return turn(yield* directedPart(view, members));
+    // Layers keep the direction of payments readable. Gathering wins where the
+    // case really is a few accounts, each surrounded by its own counterparties.
+    if (members.length > 12 && members.some(i => graph.adj[i].length > 2)) {
+      const centers = new Set(chooseCenters(graph, members)), own = new Map(), small = members.length <= 60;
+      for (const i of members) if (!centers.has(i)) { const near = graph.adj[i].filter(j => centers.has(j)); if (near.length === 1) own.set(near[0], (own.get(near[0]) || 0) + 1); }
+      const gathered = [...own.values()].reduce((sum, n) => sum + (n >= 4 ? n : 0), 0) / members.length >= .4;
+      const zoom = part => { const box = unionBounds([...part.points].map(([i, p]) => nodeBounds(p, view.dim[i]))), [wide, high] = shapeOf(view); return Math.min(1.2, wide / (box.maxX - box.minX), high / (box.maxY - box.minY)); };
+      // Amounts keep clear of names while the picture stays readable. Below
+      // that, larger text is worth more than the clearance.
+      const gather = function* () {
+        const roomy = yield* gatheredPart(view, members); if (members.length > 400 || zoom(roomy) >= 1) return roomy;
+        let best = roomy, most = zoom(roomy) * 1.1;
+        // Counted, never timed: closely related centers get one more attempt with the balance already found.
+        const { between, weight } = roomy.effort;
+        for (const stretched of members.length > 150 || between > 30 ? [true] : [true, false]) { const tight = yield* gatheredPart(view, members, { stretched, weight: between > 30 ? weight : 0 }), size = zoom(tight); if (size > most) { best = tight; most = size; } }
+        return best;
+      };
+      if (!small && (gathered || members.length > 3000)) return turn(yield* gather());
+      const layers = yield* directedPart(view, members), layerZoom = zoom(layers);
+      // Past sixty accounts only a sparse case, such as a deep tree, gains by it.
+      const sparse = () => members.length <= 400 && members.reduce((sum, i) => sum + graph.adj[i].length, 0) / 2 <= members.length * 1.1;
+      if (layerZoom < .6 && (small || sparse())) { const round = yield* gather(); if (zoom(round) > layerZoom * (small ? 1.1 : 1.5)) return turn(round); }
+      return turn(layers);
+    }
+    return turn(yield* directedPart(view, members));
+  }
+
+  // A case with thousands of accounts still reads as centers and their own
+  // counterparties when most accounts belong to one. Bound the number of
+  // neighbourhoods so the same case always takes the same path.
+  function* gatheredOverview(input, limit) {
+    const graph = wholePixels(graphModel(input)), degree = i => graph.adj[i].length, centers = new Set(chooseCenters(graph, graph.order)), own = new Map(), groups = new Set();
+    if (centers.size > limit) return null;
+    for (const i of graph.order) if (!centers.has(i) && degree(i)) {
+      const near = graph.adj[i].filter(j => centers.has(j));
+      if (near.length === 1) own.set(near[0], (own.get(near[0]) || 0) + 1); else if (near.length) groups.add(near.join('|'));
+    }
+    const gathered = [...own.values()].reduce((sum, n) => sum + (n >= 4 ? n : 0), 0);
+    if (gathered < graph.order.length * .4 || centers.size + groups.size > limit) return null;
+    const vertical = input.direction === 'TB', view = vertical ? mirrorGraph(graph) : graph, parts = [];
+    for (const members of graph.components) {
+      const part = members.length > 12 ? yield* gatheredPart(view, members) : yield* directedPart(view, members);
+      if (vertical) for (const [i, p] of part.points) part.points.set(i, mirrorPoint(p));
+      parts.push(part); yield;
+    }
+    return yield* positionedPack(input, graph, parts, 'gathered-overview');
   }
   // Very large automatic overviews need useful positions before the first
   // paint. Keep each DFS branch contiguous, then bisect the available grid
@@ -860,21 +1175,126 @@
       layout:{ method:'neighborhood-grid', componentCount, columns:cols, rows } };
   }
 
-  function* adaptivePositions(input) {
-    const overview = largeOverview(input);
-    if (overview) return overview;
-    const graph = graphModel(input), parts = []; yield;
-    for (const members of graph.components) {
-      const maxDegree = maximum(members.map(i => graph.adj[i].length));
-      let part = input.kind === 'auto' && members.length <= 120 && maxDegree <= 12 ? backbonePart(graph, members) : null;
-      const longBackbone = part && part.details.backboneIds.length > 12 && members.length > 24;
-      if (longBackbone) part = null;
-      if (part) parts.push(part);
-      else {
-        const edgeCount = members.reduce((sum, i) => sum + graph.adj[i].length, 0) / 2;
-        if (input.kind === 'partition' || input.kind === 'auto' && (longBackbone || edgeCount > members.length * 1.6 || members.length > 48 || maxDegree > 12)) parts.push(...yield* partitionParts(input, graph, members));
-        else parts.push(yield* layeredPart(graph, members));
+  // An amount always stands in the middle of its own relation, so in a small
+  // case only the places of the accounts can keep it readable. Starting from
+  // the arrangement already found, move accounts a little until no amount lies
+  // under a body, a name or another amount, then take back the room not needed.
+  // Work is counted, never timed: the same case always ends the same way. The
+  // limit is that of the whole canvas, so many small groups cost no more than one.
+  const SMALL_ACCOUNTS = 14, SMALL_RELATIONS = 36, BEND = .16;
+  function* clearAmounts(graph, part, members, { vertical, straight }) {
+    const { min, max, abs, log, imul, sqrt: root } = Math, n = members.length, at = new Map(members.map((i, k) => [i, k]));
+    if (n < 2 || !graph.window) return part;
+    const drawn = new Map(); for (const i of members) for (const e of graph.edgeOut[i]) if (e.a !== e.b) {
+      const key = `${at.get(e.a)}|${at.get(e.b)}`; let line = drawn.get(key); if (!line) drawn.set(key, line = { a: at.get(e.a), b: at.get(e.b), w: 0, h: 0 });
+      if (e.labelWidth) { line.w = max(line.w, e.labelWidth / 2); line.h = max(line.h, e.labelHeight / 2); }
+    }
+    const lines = [...drawn.values()];
+    if (!lines.some(l => l.w)) return part;
+    lines.sort((p, q) => p.a - q.a || p.b - q.b);
+    const m = lines.length; for (const l of lines) l.beside = straight && drawn.has(`${l.b}|${l.a}`);
+    const half = members.map(i => Math.ceil(graph.source[i].size > 0 ? graph.source[i].size : 48) / 2), dim = members.map(i => graph.dim[i]);
+    // Sides of each account around its own point: the body, then its name.
+    const west = dim.map((d, k) => min(d.offsetX - d.width / 2, -half[k])), east = dim.map((d, k) => max(d.offsetX + d.width / 2, half[k]));
+    const north = dim.map((d, k) => min(d.offsetY - d.height / 2, -half[k])), south = dim.map((d, k) => max(d.offsetY + d.height / 2, half[k]));
+    const under = members.map(i => max(0, graph.source[i].gapWorld || 0));
+    const X = new Float64Array(n), Y = new Float64Array(n), LX = new Float64Array(m), LY = new Float64Array(m), PX = new Float64Array(m * 7), PY = new Float64Array(m * 7);
+    members.forEach((i, k) => { const p = part.points.get(i); X[k] = p.x; Y[k] = p.y; });
+    const homeX = X.slice(), homeY = Y.slice(), [wide, high] = shapeOf(graph), PAD = 3;
+    // Payments keep reading forward: linked accounts of different steps stay in order.
+    const along = vertical ? homeY : homeX, order = [];
+    for (const l of lines) { const from = along[l.a] < along[l.b] ? l.a : l.b, to = from === l.a ? l.b : l.a, least = half[from] + half[to] + 24; if (along[to] - along[from] >= least && !order.some(o => o[0] === from && o[1] === to)) order.push([from, to, least]); }
+    let covered = 0, zoom = 1, work = 0, allowed = .12, extent = null;
+    const measure = () => {
+      work++; covered = 0; const now = vertical ? Y : X; let cost = 0;
+      for (const [a, b, least] of order) if (now[b] - now[a] < least) return Infinity;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let k = 0; k < n; k++) {
+        minX = min(minX, X[k] + west[k]); maxX = max(maxX, X[k] + east[k]); minY = min(minY, Y[k] + north[k]); maxY = max(maxY, Y[k] + south[k]);
+        for (let j = 0; j < k; j++) if (X[k] + west[k] < X[j] + east[j] + 12 && X[j] + west[j] < X[k] + east[k] + 12 && Y[k] + north[k] < Y[j] + south[j] + 12 && Y[j] + north[j] < Y[k] + south[k] + 12) return Infinity;
+        cost += (abs(X[k] - homeX[k]) + abs(Y[k] - homeY[k])) * .0012;
       }
+      for (let e = 0; e < m; e++) {
+        const l = lines[e], ax = X[l.a], ay = Y[l.a], bx = X[l.b], by = Y[l.b], dx = bx - ax, dy = by - ay, span = root(dx * dx + dy * dy) || 1;
+        const cx = (ax + bx) / 2 - (straight ? 0 : dy * BEND), cy = (ay + by) / 2 + (straight ? 0 : dx * BEND);
+        // The line starts at the outline of each body, facing its bend.
+        const ra = half[l.a] / (root((cx - ax) ** 2 + (cy - ay) ** 2) || 1), rb = half[l.b] / (root((cx - bx) ** 2 + (cy - by) ** 2) || 1);
+        const sx = ax + (cx - ax) * ra, sy = ay + (cy - ay) * ra, tx = bx + (cx - bx) * rb, ty = by + (cy - by) * rb;
+        LX[e] = (sx + tx) / 4 + cx / 2; LY[e] = (sy + ty) / 4 + cy / 2;
+        if (l.beside) { const nx = -dy / span, ny = dx / span, out = 11 + abs(nx) * l.w + abs(ny) * l.h; LX[e] += nx * out; LY[e] += ny * out; }
+        for (let q = 0; q < 7; q++) { const t = (q + 1) / 8, u = 1 - t; PX[e * 7 + q] = u * u * sx + 2 * u * t * cx + t * t * tx; PY[e * 7 + q] = u * u * sy + 2 * u * t * cy + t * t * ty; }
+        if (l.w) { minX = min(minX, LX[e] - l.w); maxX = max(maxX, LX[e] + l.w); minY = min(minY, LY[e] - l.h); maxY = max(maxY, LY[e] + l.h); }
+      }
+      const hide = (x, y, w, h, x0, x1, y0, y1) => {
+        const ox = min(x + w, x1) - max(x - w, x0) + PAD, oy = min(y + h, y1) - max(y - h, y0) + PAD;
+        if (ox <= 0 || oy <= 0) return; if (ox > PAD && oy > PAD && (ox - PAD) * (oy - PAD) > allowed * 4 * w * h) covered++; cost += 6 + 14 * min(1, ox * oy / (4 * w * h));
+      };
+      for (let e = 0; e < m; e++) {
+        const l = lines[e];
+        for (let k = 0; k < n; k++) {
+          if (l.w) { hide(LX[e], LY[e], l.w, l.h, X[k] - half[k], X[k] + half[k], Y[k] - half[k], Y[k] + half[k]);
+            if (south[k] > half[k] + 1) hide(LX[e], LY[e], l.w, l.h, X[k] + west[k], X[k] + east[k], Y[k] + half[k] + under[k], Y[k] + south[k]); }
+          // A line that runs through a third account looks like its own relation.
+          if (k !== l.a && k !== l.b) { let hits = 0; for (let q = e * 7; q < e * 7 + 7; q++) if (abs(PX[q] - X[k]) < half[k] + 4 && abs(PY[q] - Y[k]) < half[k] + 4) hits++; if (hits) cost += 3; }
+        }
+        if (l.w) for (let f = 0; f < e; f++) if (lines[f].w) hide(LX[e], LY[e], l.w, l.h, LX[f] - lines[f].w, LX[f] + lines[f].w, LY[f] - lines[f].h, LY[f] + lines[f].h);
+      }
+      extent = { minX, maxX, minY, maxY }; zoom = min(1.6, wide / (maxX - minX), high / (maxY - minY));
+      return cost - 9 * log(zoom);
+    };
+    // A corner that touches a name does not cost a straight row its shape.
+    let best = measure(); const asFound = extent ? { ...part, extent } : part;
+    if (!covered || n > SMALL_ACCOUNTS) return asFound;
+    allowed = .06; measure();
+    let bestCovered = covered, bestZoom = zoom; const startCovered = covered, budget = 24000;
+    let keepX = X.slice(), keepY = Y.slice(), current = best;
+    const tryMove = change => { const x = X.slice(), y = Y.slice(); change(); const cost = measure(); if (cost < current - 1e-9) { current = cost; return true; } X.set(x); Y.set(y); return false; };
+    const stretch = (fx, fy) => () => { let mx = 0, my = 0; for (let k = 0; k < n; k++) { mx += X[k] / n; my += Y[k] / n; } for (let k = 0; k < n; k++) { X[k] = mx + (X[k] - mx) * fx; Y[k] = my + (Y[k] - my) * fy; } };
+    const STEPS = [96, 48, 24, 12, 6], AIM = [[0, 1], [0, -1], [1, 0], [-1, 0], [.7, .7], [-.7, .7], [.7, -.7], [-.7, -.7]];
+    function* settle(limit) {
+      for (let moved = true, round = 0; moved && work < limit && round < 14; round++) {
+        moved = false;
+        for (const [fx, fy] of [[1.15, 1], [1, 1.15], [1.15, 1.15], [.9, 1], [1, .9], [.96, .96]]) if (tryMove(stretch(fx, fy))) moved = true;
+        for (const step of STEPS) for (let k = 0; k < n && work < limit; k++) for (const [ux, uy] of AIM) if (tryMove(() => { X[k] += ux * step; Y[k] += uy * step; })) moved = true;
+        for (let k = 1; k < n && work < limit; k++) for (let j = 0; j < k; j++) if (tryMove(() => { const x = X[k], y = Y[k]; X[k] = X[j]; Y[k] = Y[j]; X[j] = x; Y[j] = y; })) moved = true;
+        yield;
+      }
+    }
+    // Fixed numbers, so every run of one case shakes the picture alike.
+    let seed = 20261224; const random = () => (seed = (imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff;
+    const keep = () => { if (current < best - 1e-9) { best = current; measure(); bestCovered = covered; bestZoom = zoom; keepX = X.slice(); keepY = Y.slice(); } };
+    yield* settle(budget); keep();
+    for (let shake = 1, idle = 0; work < budget && (bestCovered || bestZoom < 1.2 && idle < 10); shake++) {
+      X.set(keepX); Y.set(keepY); const reach = 40 + 30 * (shake % 4);
+      if (shake % 3 === 0) stretch(1.2, 1.2)();
+      for (let k = 0; k < n; k++) if (random() < .5) { X[k] += (random() - .5) * 2 * reach; Y[k] += (random() - .5) * 2 * reach; }
+      current = measure(); if (current === Infinity) current = 1e9; yield* settle(budget); const was = best; if (current < 1e9) keep(); idle = best < was - .3 ? 0 : idle + 1;
+    }
+    if (bestCovered >= startCovered) return asFound;
+    // Accounts that nearly line up are lined up, unless an amount needs the step.
+    X.set(keepX); Y.set(keepY); measure();
+    for (const axis of [X, Y]) for (const near of [12, 30, 54]) for (let k = 1; k < n; k++) for (let j = 0; j < k; j++) {
+      const gap = abs(axis[k] - axis[j]); if (gap < .5 || gap > near) continue;
+      const was = axis.slice(), level = axis[j], from = axis[k];
+      // Accounts already level with either one keep in line with it.
+      for (const to of [level, from]) { const other = to === level ? from : level;
+        for (let i = 0; i < n; i++) if (abs(was[i] - other) < .5) axis[i] = to;
+        const cost = measure(); if (covered <= bestCovered && zoom >= bestZoom * .97 && cost < best + 2) break; axis.set(was); }
+    }
+    const points = new Map(part.points); members.forEach((i, k) => { X[k] = Math.round(X[k]); Y[k] = Math.round(Y[k]); points.set(i, { x: X[k], y: Y[k] }); }); measure();
+    return { ...part, points, extent, details: { ...part.details, coveredAmounts: bestCovered } };
+  }
+
+  function* adaptivePositions(input) {
+    const many = input.kind === 'auto' && input.nodes.length >= 8000;
+    if (many) { const gathered = yield* gatheredOverview(input, 6000); return gathered || largeOverview(input); }
+    let graph = graphModel(input); const parts = []; yield;
+    if (input.kind !== 'partition') graph = { ...wholePixels(graph), window: { width: input.width || 900, height: input.height || 600 } };
+    const vertical = input.direction === 'TB', reading = { vertical, mirrored: vertical ? { ...mirrorGraph(graph), mirrored: true, window: graph.window && { width: graph.window.height, height: graph.window.width } } : null, layersOnly: input.kind === 'dagre' };
+    const small = new Set(graph.edges.map(e => `${e.a}|${e.b}`)).size <= SMALL_RELATIONS;
+    for (const members of graph.components) {
+      if (input.kind === 'partition') parts.push(...yield* partitionParts(input, graph, members));
+      else { const part = yield* readingPart(graph, members, reading); parts.push(small ? yield* clearAmounts(graph, part, members, { vertical, straight: input.straight === true }) : part); }
       yield;
     }
     return yield* positionedPack(input, graph, parts, input.kind === 'dagre' ? 'flow-layered' : input.kind);
@@ -900,8 +1320,10 @@
     } };
   }
   function segmentHitsBox(a, b, box) {
+    if (a.x < box.minX && b.x < box.minX || a.x > box.maxX && b.x > box.maxX || a.y < box.minY && b.y < box.minY || a.y > box.maxY && b.y > box.maxY) return false;
     let lo = 0, hi = 1; const dx = b.x - a.x, dy = b.y - a.y;
-    for (const [p, q] of [[-dx, a.x - box.minX], [dx, box.maxX - a.x], [-dy, a.y - box.minY], [dy, box.maxY - a.y]]) {
+    for (let side = 0; side < 4; side++) {
+      const p = side === 0 ? -dx : side === 1 ? dx : side === 2 ? -dy : dy, q = side === 0 ? a.x - box.minX : side === 1 ? box.maxX - a.x : side === 2 ? a.y - box.minY : box.maxY - a.y;
       if (Math.abs(p) < 1e-12) { if (q < 0) return false; continue; }
       const t = q / p; if (p < 0) lo = Math.max(lo, t); else hi = Math.min(hi, t); if (lo > hi) return false;
     }
@@ -1173,7 +1595,16 @@
     while (!options.cancelled?.()) { if (!model.step()) return model.result(); await pause(); }
     return null;
   }
-  root.FundsGraphLayout = Object.freeze({ seed, simulation, run, fitViewport, placeIncremental, largeOverview });
+  // The first paint waits for these positions, so only a case with few
+  // neighbourhoods gathers here. The explicit command has the Worker's time.
+  function openingOverview(input) {
+    if (input.kind !== 'auto' || input.nodes.length < 8000) return null;
+    const model = generatorSimulation(gatheredOverview(input, 300)); while (model.step()) { /* synchronous first paint */ }
+    const gathered = model.result(); return gathered.nodes?.length ? gathered : largeOverview(input);
+  }
+  // Only these arrangements read along the direction of payments.
+  const directed = kind => kind === 'auto' || kind === 'dagre';
+  root.FundsGraphLayout = Object.freeze({ directed, seed, simulation, run, fitViewport, placeIncremental, largeOverview, openingOverview });
   if (typeof document === 'undefined' && typeof root.postMessage === 'function' && typeof root.importScripts === 'function') {
     root.onmessage = event => { const { requestId, input } = event.data; try { const model = simulation(input); while (model.step()) { /* worker can be terminated between requests */ } root.postMessage({ requestId, result: model.result() }); } catch (error) { root.postMessage({ requestId, error: String(error.message || error) }); } };
   }

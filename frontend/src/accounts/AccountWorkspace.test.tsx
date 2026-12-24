@@ -298,7 +298,7 @@ describe('AccountWorkspace', () => {
     fireEvent.change(screen.getByLabelText('身份证号'), { target: { value: '00000020000202000X' } });
     rerender(<AccountWorkspace {...h.props} context={{ ...context, generation: 3 }} />); await ready();
     visible = false; rerender(<AccountWorkspace {...h.props} context={{ ...context, generation: 3 }} revision={1} />);
-    await screen.findByRole('heading', { name: '暂无流水账户' });
+    await screen.findByRole('heading', { name: '暂无账户' });
     expect(screen.queryByLabelText('身份证号')).toBeNull();
     expect((screen.getByRole('button', { name: '主账号管理' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '放弃本案未提交修改' }));
@@ -595,17 +595,17 @@ describe('AccountWorkspace', () => {
     h.api.activity = vi.fn(() => hold ? later.promise : Promise.resolve(next));
     render(<AccountWorkspace {...h.props} />); await ready();
     const lines = () => within(screen.getByRole('tabpanel')).getAllByRole('row').slice(1);
-    const cells = () => lines().map(line => within(line).getAllByRole('cell').slice(0, 6).map(cell => cell.textContent).join('|'));
-    await waitFor(() => expect(cells()).toEqual([`合成同名主体|${accountA}|||1|1.00 CNY`, `合成同名主体|${accountB}|||7|7.00 CNY`]));
+    const cells = () => lines().map(line => within(line).getAllByRole('cell').slice(0, 4).map(cell => cell.textContent).join('|'));
+    await waitFor(() => expect(cells()).toEqual([`合成同名主体|${accountA}|1|1.00 CNY`, `合成同名主体|${accountB}|7|7.00 CNY`]));
     next = counted(accountB, accountA, [7, 1]); hold = true;
     fireEvent.click(within(screen.getByRole('columnheader', { name: '笔数' })).getByRole('button')); await ready();
     expect(h.api.list).toHaveBeenLastCalledWith('1', expect.objectContaining({ sort: 'count', order: 'desc' }), expect.any(AbortSignal));
     // The plain list has answered, the counts have not: nothing empties, and no row carries another row's numbers.
-    expect(cells()).toEqual([`合成同名主体|${accountA}|||1|1.00 CNY`, `合成同名主体|${accountB}|||7|7.00 CNY`]);
+    expect(cells()).toEqual([`合成同名主体|${accountA}|1|1.00 CNY`, `合成同名主体|${accountB}|7|7.00 CNY`]);
     expect(screen.queryByText('正在加载当前案件账户…')).toBeNull();
     expect(screen.getByRole('tabpanel').getAttribute('aria-busy')).toBe('true');
     await act(async () => { later.resolve(next); });
-    await waitFor(() => expect(cells()).toEqual([`合成同名主体|${accountB}|||7|7.00 CNY`, `合成同名主体|${accountA}|||1|1.00 CNY`]));
+    await waitFor(() => expect(cells()).toEqual([`合成同名主体|${accountB}|7|7.00 CNY`, `合成同名主体|${accountA}|1|1.00 CNY`]));
     expect(screen.getByRole('tabpanel').getAttribute('aria-busy')).toBe('false');
     // Counts that never come leave the new rows without them rather than the old rows for good.
     next = counted(accountA, accountB, [1, 7]); hold = false;
@@ -625,14 +625,14 @@ describe('AccountWorkspace', () => {
     h.api.list = vi.fn(async () => changed ? after : { ...before, items: before.items.map(item => row(item.account)) });
     h.api.activity = vi.fn(() => changed ? later.promise : Promise.resolve(before));
     const view = render(<AccountWorkspace {...h.props} />); await ready();
-    const cells = () => within(screen.getByRole('tabpanel')).getAllByRole('row').slice(1).map(line => within(line).getAllByRole('cell').slice(1, 6).map(cell => cell.textContent).join('|'));
-    await waitFor(() => expect(cells()).toEqual([`${accountA}|||9|9.00 CNY`, `${accountB}|||7|7.00 CNY`]));
+    const cells = () => within(screen.getByRole('tabpanel')).getAllByRole('row').slice(1).map(line => within(line).getAllByRole('cell').slice(1, 4).map(cell => cell.textContent).join('|'));
+    await waitFor(() => expect(cells()).toEqual([`${accountA}|9|9.00 CNY`, `${accountB}|7|7.00 CNY`]));
     changed = true;
     view.rerender(<AccountWorkspace {...h.props} revision={h.props.revision + 1} />); await ready();
     expect(cells().join()).not.toMatch(/9\.00|7\.00/);
     expect(cells().map(line => line.split('|')[0])).toEqual([accountB]);
     await act(async () => { later.resolve({ ...after, items: [row(accountB, { cnt: 2, in_totals: [{ currency: 'CNY', amount: '2.00' }], out_totals: [] })] }); });
-    await waitFor(() => expect(cells()).toEqual([`${accountB}|||2|2.00 CNY`]));
+    await waitFor(() => expect(cells()).toEqual([`${accountB}|2|2.00 CNY`]));
   });
 
   it('keeps the drawn list when the activity read fails or answers for other rows', async () => {

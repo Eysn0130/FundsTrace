@@ -89,7 +89,7 @@
     return { positions, trackedIds: [...state.tracked].sort(order), resolutionRevision: state.lastGraph.resolution_revision ?? null,
       edgeLabelPos, edgeBendPos, edgeSnapshotLabels, edgeTypes,
       autoRoutes,
-      layout: state.layout, edgeType: state.edgeType, edgeLabels: [...state.edgeLabels].sort(order),
+      layout: state.layout, layoutDirection: state.layoutDirection, edgeType: state.edgeType, edgeLabels: [...state.edgeLabels].sort(order),
       showIds: state.showIds, showPhotos: state.showPhotos, presentation: newGraphPresentation(state.presentation),
       graphView: { visibleIds: view.visibleIds ? [...view.visibleIds].sort(order) : null,
         root: view.root, direction: view.direction, labelMode: view.labelMode },
@@ -346,7 +346,11 @@
     if (target.resolutionRevision !== revision || expected.resolutionRevision !== revision) {
       invalidateResolution(); return false;
     }
-    try { await replaceTracked(context, expected.trackedIds, target.trackedIds); }
+    let written = target.trackedIds;
+    try {
+      const receipt = await replaceTracked(context, expected.trackedIds, target.trackedIds);
+      if (Array.isArray(receipt?.tracked_ids)) written = receipt.tracked_ids;
+    }
     catch (error) {
       if (current() && (error.name === 'TypeError' || error.name === 'SyntaxError')) uncertain(context);
       throw error;
@@ -360,7 +364,7 @@
     catch (error) {
       if (current()) {
         try {
-          await replaceTracked(context, target.trackedIds, expected.trackedIds);
+          await replaceTracked(context, written, expected.trackedIds);
           if (current() && window.FundsTableDrafts?.membershipChanged) await refreshRows(context);
         } catch (_) {
           if (!current()) return false;
@@ -373,6 +377,13 @@
     if (!current()) return false;
     if (!read) return false;
     const graph = read.graph;
+    const same = (left, right) => JSON.stringify([...left].sort(order)) === JSON.stringify([...right].sort(order));
+    if (Array.isArray(graph.tracked_ids) && !same(written, target.trackedIds) && same(graph.tracked_ids, written)) {
+      // The ledger changed since: a step whose anchor came back drew what holds now. The history no longer applies.
+      await loadGraph(false, context);
+      if (current()) { invalidateResolution(); applyGraphOverview(); }
+      return false;
+    }
     if (!Array.isArray(graph.tracked_ids)
       || (target.membershipDigest && graph.membership_digest!==target.membershipDigest)
       || JSON.stringify([...graph.tracked_ids].sort(order)) !== JSON.stringify([...target.trackedIds].sort(order))) {
@@ -406,7 +417,7 @@
       || graphViewIsFiltered() || !state.graph.removeItem || !state.graph.addItems
       || target.trackedIds.length===expected.trackedIds.length || view.pendingRecent
       || view.recentItems?.size || view.openingSnapshot || view.openingFit) return false;
-    for (const key of ['layout','edgeType','edgeLabels','showIds','showPhotos','presentation','graphView',
+    for (const key of ['layout','layoutDirection','edgeType','edgeLabels','showIds','showPhotos','presentation','graphView',
       'edgeLabelPos','edgeBendPos','edgeTypes','edgeSnapshotLabels','autoRoutes']) {
       if (JSON.stringify(target[key])!==JSON.stringify(expected[key])) return false;
     }
@@ -419,7 +430,7 @@
 
   function applyHistorySnapshot(target, read, selectedIds, expected) {
     const graph = read.graph;
-    const reuse = reusableMembership(target,expected,graph);
+    const reuse = reusableMembership(target,expected,graph), journey = window.FundsGraphMotion?.capture(state.graph);
     retireGraphConsumers(caseContext(), graph);
     closeDrawer(); cancelGraphLayout();
     if (!reuse) resetGraphView();
@@ -432,6 +443,7 @@
     state.positions=expected ? target.positions : copyPositions(target.positions || {});
     for (const key of ['edgeLabelPos', 'edgeBendPos', 'edgeSnapshotLabels', 'edgeTypes']) state[key] = copy(target[key] || {});
     for (const key of ['layout', 'edgeType', 'showIds', 'showPhotos']) state[key] = target[key];
+    state.layoutDirection = target.layoutDirection === 'TB' ? 'TB' : 'LR';
     state.edgeLabels = new Set(target.edgeLabels);
     state.presentation = newGraphPresentation(target.presentation);
     const view = state.graphView, saved = target.graphView;
@@ -446,8 +458,11 @@
     restoreCamera(target);
     state.graphSelection?.rebind(selectedIds);
     state.graphSelection?.refresh();
-    state.graph?.paint(); scheduleGraphViewport();
+    // Text is measured on the final shapes, before any of them starts to travel.
+    if (journey && state.graphView.clipIndex) applyGraphViewport(); else scheduleGraphViewport();
     if (!state.graphView.clipIndex) scheduleGraphLabels();
+    if (journey) window.FundsGraphMotion.play(state.graph, journey);
+    state.graph?.paint();
     syncControls();
     // The membership write and authoritative read have already succeeded.
     // A preference-store failure must not revoke the restored graph.
@@ -936,6 +951,9 @@
     try {
       const { checks } = await api('/api/track/review', { method: 'POST', ...jsonOpts(body), ...observe() });
       if (!live()) return;
+      // The steps were sent after their graph was drawn: let the canvas read the queue once more,
+      // also when none was sent here, since the background may list questions of its own.
+      window.watchGraphAsking?.(context);
       if (!checks.length) { inflightTraceReviews.delete(revoke); return; }
       const positions = new Set(checks.map(item => item.position));
       // Only the host owns the investigation deadline. A slow, still

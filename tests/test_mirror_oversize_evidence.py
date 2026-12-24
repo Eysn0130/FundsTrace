@@ -214,7 +214,7 @@ def test_a_database_paired_under_v8_is_recounted_at_startup(client, make_case, d
     mirror_pairs.ensure()
     assert edges(graph(client, cid)) == [(1, "100.00")] and folded_pairs(client, cid) == truth(33)
     assert analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v32"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v38"
 
 
 # 2. One second, posting order declared --------------------------------------
@@ -243,15 +243,17 @@ def test_one_second_bursts_are_not_proved_by_posting_order(client, make_case, si
 # 3. Dense blocks with or without shared serials (review of 4ec3ccf, 中1) --
 
 def book_case(client, make_case, payments, receipts, *, scoped=False):
-    """Plain own-ledger CSVs: (time, balance, serial)."""
+    """Plain own-ledger CSVs: (time, balance, serial).
+
+    Short numbers: a register keeps nodes of its own for them, where a full number is one account in both."""
     from test_cross_source_support import register
     from test_mirror_free_text_orders import book
     cid = make_case(f"Synthetic dense block {next(_names)}")
     # Thousands of rows a side take longer than the shared helper's default
     # wait on a slow runner; the wait only bounds a stuck import.
-    a = book("payer.csv", "SYN-A-0001", "SYN-B-0002", "借",
+    a = book("payer.csv", "SYN-A-01", "SYN-B-02", "借",
              [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in payments])
-    b = book("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷",
+    b = book("payee.csv", "SYN-B-02", "SYN-A-01", "贷",
              [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in receipts])
     register(client, cid, clearing_file(a, range(len(payments))) if scoped else a, timeout=300)
     register(client, cid, clearing_file(b, range(len(receipts))) if scoped else b, timeout=300)
