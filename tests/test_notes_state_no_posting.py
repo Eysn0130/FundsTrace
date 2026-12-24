@@ -103,28 +103,76 @@ def test_a_number_above_the_header_is_no_row_and_withholds_nothing(cover):
     assert booked(read(content([[cover], head("摘要"), *rows({})]))) == BOOKED
 
 
-@pytest.mark.parametrize("footnote,left", [
+@pytest.mark.parametrize("unread", [
+    {4: ""}, {4: "--"}, {4: "79.50元人民币"}, {4: "人民币79.50元"}, {4: "", 5: ""},   # no amount that can be read
+    {0: ""}, {0: "无"}, {0: "2026年7月1日星期三"},                                  # no time that can be read
+    {1: ""}, {3: "另"},                                                            # no account, no direction
+])
+def test_the_note_of_a_row_that_cannot_be_booked_changes_no_other_row(unread):
+    """The third row waits for its own cell, whatever its note says; the other five are booked."""
+    seen = []
+    for note in ["货款", *NOTES]:
+        table = rows({3: note})
+        for column, value in unread.items():
+            table[2][column] = value
+        for numbered in (False, True):
+            lines = [head("摘要"), *table]
+            if numbered:
+                lines = [["序号", *lines[0]], *([str(number), *row] for number, row in enumerate(lines[1:], 1))]
+            plan = read(content(lines))
+            assert booked(plan) == BOOKED[:2] + BOOKED[3:], (note, numbered, outcomes(plan))
+            seen.append(outcomes(plan))
+    assert seen[2:] == seen[:2] * len(NOTES)
+
+
+@pytest.mark.parametrize("line,left", [
     ("注：第3行已拒付", {2, 4, 5, 6, 7}),       # the file's row 3, the second transaction
     ("注：本表各笔均未入账", set()),
     ("本表所列均为申请", set()),
-    ("2026-07-02,制表,本表各笔均未入账", set()),   # printed with a date and a name
+    # The source's own closing lines, their statement under the summary heading.
+    ("2026-07-02,制表,本表各笔均未入账", set()),
+    ("2026-07-02,制表人,,,共6笔,,,本表各行均未入账", set()),
+    ("合计,,,,1941.25,9141.25,,本表所列均为申请", set()),
+    ("合计6笔,,,,1941.25,9141.25,,本表所列均为申请", set()),
+    ("共6笔,,,,1941.25,9141.25,,本表所列均为申请", set()),
 ])
-def test_a_footnote_outside_the_transactions_still_says_what_was_not_posted(footnote, left):
+def test_a_line_outside_the_transactions_still_says_what_was_not_posted(line, left):
     """The counterexample kept: the source's own statement beside its table."""
-    cells = footnote.split(",")
+    cells = line.split(",")
     plan = read(content([head("摘要"), *rows({}), [*cells, *[""] * (8 - len(cells))]]))
     assert {number for number, (disposition, _) in outcomes(plan).items() if disposition == "accepted"} == left
 
 
-@pytest.mark.parametrize("heading,value", [("处理结果", "已拒付"), ("交易结果", "本笔未入账"), ("失败原因", "银行已拒付"),
-                                           ("处理结果", "R4 拒付")])
-def test_an_outcome_column_holds_its_own_row_only(heading, value):
-    """The bank's column for the outcome is read. R4 there is its response code, not row 4."""
-    status = ["", "", value, "", "", ""]
-    held = read(content([head("摘要", status=heading), *rows({}, status=status)]))
-    assert {number for number, (disposition, _) in outcomes(held).items() if disposition != "accepted" and number > 1} == {4}
-    other = read(content([head("摘要", status=heading), *rows({}, status=[value, "", "", "", "", ""])]))
-    assert {number for number, (disposition, _) in outcomes(other).items() if disposition != "accepted" and number > 1} == {2}
+def held(heading, values):
+    plan = read(content([head("摘要", status=heading), *rows({}, status=values)]))
+    return {number for number, (disposition, _) in outcomes(plan).items() if disposition != "accepted" and number > 1}
+
+
+@pytest.mark.parametrize("value", ["未入账", "已拒付", "本笔未入账", "本笔交易不成功"])
+def test_a_column_of_the_bank_that_reports_the_outcome_holds_its_row(value):
+    for heading in ("处理结果", "交易结果", "失败原因", "返回描述", "返回说明", "返回消息", "退回原因", "退汇原因", "拒收原因",
+                    "处理说明", "处理意见", "入账说明", "到账说明", "成功与否", "交易反馈", "回执", "交易有效性", "交易情况", "交易类型"):
+        assert held(heading, ["", "", value, "", "", ""]) == {4}, heading
+
+
+def test_an_unrecognised_column_holds_its_row_only_where_the_whole_cell_says_so():
+    """A bank's column under a heading this reader has never seen: closed words on this row count, prose does not."""
+    for value, rows_held in (("未入账", {4}), ("本笔未入账", {4}), ("银行已拒付", {4}), ("本表各行均未入账", set()),
+                             ("上一笔已拒付", set()), ("第3行未入账", set()), ("ABC20261224R20300107 未入账 货款", set())):
+        assert held("核算栏", ["", "", value, "", "", ""]) == rows_held, value
+
+
+@pytest.mark.parametrize("heading", ["备注标识", "附言是否加急", "用途标识", "业务摘要", "交易内容", "业务描述", "客户留言"])
+def test_a_heading_that_names_a_note_is_a_note(heading):
+    for note in NOTES:
+        assert held(heading, ["", "", note, "", "", ""]) == set(), note
+
+
+def test_an_outcome_cell_reports_its_own_row_only():
+    """R4 in an outcome column is the bank's response code, not row 4; 第3行 there is no reference either:
+    the row that writes it waits and row 3 is counted."""
+    assert held("处理结果", ["R4 拒付", "", "", "", "", ""]) == {2}
+    assert held("处理结果", ["", "", "", "", "第3行已拒付", ""]) == {6}
 
 
 def totals(client, case):

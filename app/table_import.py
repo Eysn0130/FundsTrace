@@ -2786,6 +2786,35 @@ def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
 _TOTAL_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structure_reading.TOTAL_PENDING_REASON))
 
 
+_OWN_LINE_REASONS = _TOTAL_REASONS | {table_structure_reading.FOOTER_REASON, table_structure_reading.SUMMARY_ROW_REASON}
+_HAN = re.compile(r"[一-鿿]")
+
+
+def _transaction_row(row, candidates, disposition, reason):
+    """Whether a row below a header is a transaction, booked or not: True, False (the source's own total or
+    footer), or None where it does not show.
+
+    A transaction not booked lacks one of its cells or writes it unreadably, so
+    two of the others show it: its time, an account, its direction, a sum or
+    balance. 制表人 under the account or 共6笔 under the amount is none of these.
+    """
+    if disposition == "accepted":
+        return True
+    if reason in _OWN_LINE_REASONS:
+        return False
+
+    def cells(*fields):
+        return [cell for field in fields for item in candidates.get(field, ()) if item.get("index") is not None
+                and _text(cell := _value(row, item))]
+    shown = (any(_time(cell) is not None for cell in cells("trade_time")),
+             any(not _HAN.search(_text(cell)) for cell in cells(
+                 "self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")),
+             any(_enum(cell) in _IN | _OUT for cell in cells("direction")),
+             any(re.search(r"[0-9]", text := _text(cell)) and not _HAN.search(text) for cell in cells(
+                 "amount", "income_amt", "expense_amt", "balance")))
+    return True if sum(shown) >= 2 else None
+
+
 def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):
     """The text of a cell outside the time and money columns that says only 合计, 小计 or 本页合计, else None.
 
@@ -11434,7 +11463,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
                 if posting_evidence is not None:
-                    posting_evidence.observe(sheet["path"], index, row, row, index, is_header=True, candidates=candidates)
+                    posting_evidence.observe(sheet["path"], index, row, row, index, is_header=True)
                 if use_tiers:
                     ambiguous_layouts.clear()
                     declarations = _direction_declarations(headers, index, direction_error_cells, recheck_enabled)
@@ -12164,7 +12193,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                and len(row) == len(headers) else ())
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
-                                        candidates=candidates)
+                                        transaction=_transaction_row(row, candidates, disposition, reason))
             plan["records"].append(record)
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in row or () if _cell_present(cell))]

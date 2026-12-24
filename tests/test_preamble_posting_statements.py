@@ -72,12 +72,13 @@ def test_the_effect_column_withholds_its_row_and_a_summary_does_not(note, held):
 
 @pytest.mark.parametrize("note", [
     "开户行代发工资", "支付机构代扣", "本次还款", "本笔为工资", "本表取款表示本方收入", "代付失败退回",
-    # A summary that reports acceptance or processing is not a refusal. A
-    # status column with the same words is read by the status reader below.
+    # Acceptance or processing is not a refusal. A status column with the
+    # same words is read by the status reader below.
     "银行已受理", "处理中",
 ])
-def test_summary_naming_a_bank_row_or_table_does_not_withhold_its_row(note):
-    assert read_note(note) == (["1.03"], "accepted", "transaction_valid")
+def test_naming_a_bank_row_or_table_does_not_withhold_its_row(note):
+    for heading in ("交易效力说明", "摘要"):
+        assert read_note(note, heading) == (["1.03"], "accepted", "transaction_valid")
 
 
 @pytest.mark.parametrize("status", ["银行已受理", "处理中"])
