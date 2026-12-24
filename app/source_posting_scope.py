@@ -322,7 +322,7 @@ class PostingEvidence:
         # the transaction, and no other cell states anything of its posting.
         entry = not self.notes and header_row is not None and not is_header
         for i,cell in enumerate(row):
-            if entry and i not in section.outcomes and not section.speaks(i, line, typed):
+            if entry and i not in section.outcomes and not section.speaks(i, line, typed, cell):
                 continue
             if i + 1 in bound_columns:
                 # A complete scale or endpoint declaration already has an
@@ -352,7 +352,7 @@ class PostingEvidence:
             for scope,target,kind in _claims(said,number,statement_field=nominated or header_row is None,
                                              mention=False,failure_word=i not in notes or i in statuses,
                                              identifiers=self.notes):
-                if (entry and line != sheet_statements.SOURCE and i in section.outcomes
+                if (entry and i in section.outcomes and not section.speaks(i, line, typed, cell)
                         and section.names[i] != sheet_statements.EFFECT_STATEMENT and (scope, target) != ("row", number)):
                     # An outcome cell reports its own transaction: R14 there is
                     # a response code, no row number.

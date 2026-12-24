@@ -6792,7 +6792,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             doubt = "status" if status_reading == "unknown" else "hold" if action_reading in {"hold", "unclear"} else None
             if doubt == "status" and action_reading not in {"hold", "unclear"} and all(
                     not cell[1] or table_status.code(*cell[:2]) for cell in cells):
-                state = "|".join(cell[1] for cell in cells)
+                state = "|".join("=".join(map(_norm, cell[:2])) for cell in cells if cell[1])
         if (action_reading in {"hold", "unclear"} or status_reading is not None
                 and any(_enum(cell[1]) not in _FORMER_STATUS_VALUES for cell in cells)):
             _sign_used(amount_sign, "status")
@@ -7623,7 +7623,7 @@ def _named_columns(names):
 
     stated = tuple((index, name) for index, name in enumerate(names)
                    if _norm(name) not in _ALIASES["status"] and table_status.outcome_heading(name))
-    known = set().union(*(_ALIASES[role] for role in _ALIASES if role != "channel"))
+    known = set().union(*(_ALIASES[role] for role in _ALIASES if role not in {"channel", "direction", "currency", "trade_no"}))
     parties = Section(names).parties
     return stated, tuple((index, name) for index, name in enumerate(names) if name and index not in parties
                          and _norm(name) not in known and not names_someone(name) and (index, name) not in stated)
@@ -11605,7 +11605,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, strict_regions = [], set(), set(), {}
-    asked_codes = set()  # (member, "same", code): the codes on every row that a row already asks about
+    asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
     day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
@@ -11851,6 +11851,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
         for index, row in enumerate(raw_rows, start=1):
+            one_code = None
             interpreted = summable = False
             above, above_row = above_row, row
             if not index % 1024:
@@ -12602,7 +12603,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 and (text := _text(_value(row, item))) and _literal_identity(text)), "")
                 identity_rows[(sheet["path"], index)] = (account or result.get("self_account") or "", tuple(written))
             if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
-                asked_codes.add(one_code)
+                asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
                 counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
@@ -12626,6 +12627,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         line=line, typed=evidence[1])
             plan["records"].append(record)
+            if one_code in asked_codes and asked_codes[one_code] is None:
+                asked_codes[one_code] = record
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in stated if cell is not None and _cell_present(cell))]
             if (structure and (own_account or statement_own) and region_header is not None and record["disposition"] != "accepted"
@@ -12841,6 +12844,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text_columns.finish(plan)
     if posting_evidence is not None:
         posting_evidence.constrain(plan)
+        if any(record["disposition"] != "accepted" for record in asked_codes.values()):
+            # The row that asked for its table was withheld: every row asks for itself.
+            plan["rows"].clear()
+            plan["records"].clear()
+            note_rows.clear()
+            for sheet in sheets:
+                sheet["rows"] = []
+            decoded = (None if arguments["decoded_csv"] is None
+                       else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+            return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "amount_sign_overrides": {
+                **amount_sign_overrides, "status": {key: value for key, value in amount_sign_overrides["status"].items()
+                                                    if not isinstance(value, tuple)}}})
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)

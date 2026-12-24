@@ -398,6 +398,12 @@ def test_a_statement_alone_below_the_last_payment_holds_in_any_column_but_the_pa
         line = [statement if name == heading else "" for name in FOOT]
         expected = 3 if heading == "备注" else booked
         assert (footed(line), footed(["2026-07-31", *line[1:]])) == (expected, expected), heading
+        if heading != "备注":  # Whatever else the line holds.
+            for other, text in (("备注", "制表人：张三"), ("交易网点", "第1页"), ("凭证号", "3笔"), ("交易金额", "630"), ("本方账号", OWN), ("收付标志", "出")):
+                if other != heading:
+                    assert footed([text if name == other else cell for name, cell in zip(FOOT, line)]) == booked, (heading, other)
+    for name in ("美元户", "(美元)", "有限公司", "本田汽车", "单位往来款户"):  # A wrapped name.
+        assert footed([name if column == "对方户名" else "" for column in FOOT]) == 3
     # A name and a remark wrapped together, and a row that is a payment, state nothing.
     assert footed(["", "", "", "有限公司", "", "", "", "", "", statement]) == 3
     assert footed(["2026-07-01 15:00:00", OWN, PEER, "", "出", "5.00", "", "合计", statement, ""]) == 4
