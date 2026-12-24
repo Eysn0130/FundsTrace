@@ -135,3 +135,44 @@ def test_rows_that_must_all_be_paid_are(client, make_case, word):
     open_rows = [(B, f"-1{at}.00", "出", "", "", word) for at in range(1, 5)]
     _, flows, _ = _read(client, make_case, _table(*OPEN, *BACK, *open_rows, (C, "1.00", "出", "36.00", "", "转账")), HEADERS)
     assert {(A, B, f"1{at}.00") for at in range(1, 5)} <= set(flows)
+
+
+@pytest.mark.parametrize("word", ["转账", "退款"])
+@pytest.mark.parametrize("rows,after,paid", [(2, "74.00", 0), (3, "65.00", 0), (2, "56.00", 2)])
+def test_with_no_like_row_proved_the_balances_still_speak(client, make_case, word, rows, after, paid):
+    """75.00 before and 1.00 paid after: 74.00 is one 9.00 paid and one received, 65.00 two and one, 56.00 both paid."""
+    table = [(C, "80.00", "进", "80.00", "", "转账"), (C, "5.00", "出", "75.00", "", "转账"),
+             *[(B, "-9.00", "出", "", "", word)] * rows, (C, "1.00", "出", after, "", "转账")]
+    _, flows, records = _read(client, make_case, _table(*table), HEADERS)
+    assert flows.count((A, B, "9.00")) == paid and (B, A, "9.00") not in flows
+    assert sum(record["disposition"] == "unresolved" for record in records.values()) == rows - paid
+
+
+@pytest.mark.parametrize("word", ["转账", "退款"])
+@pytest.mark.parametrize("missing", [-5000, 5000])
+@pytest.mark.parametrize("every", [10, 30])
+def test_a_row_left_out_leaves_the_payments_of_many_as_they_are(word, missing, every):
+    """Every row is paid and each stretch between two balances lacks one posting: that is no sign of money back."""
+    from decimal import Decimal
+    from app import table_import
+    from test_amount_direction_rules import _csv
+    balance, rows = Decimal(900000), [["2030-06-01 08:00:00", A, C, "900000.00", "进", "900000.00", "CNY", "", "", "转账"]]
+    for at in range(120):
+        amount = Decimal(at * 37 % 101 + 1) + Decimal(at % 97) / 100
+        balance -= amount - (missing if at % every == 5 else 0)
+        rows.append([f"2030-06-{2 + at // 60:02d} 09:{at % 60:02d}:00", A, B, f"-{amount:.2f}", "出",
+                     f"{balance:.2f}" if at % every == every - 1 else "", "CNY", "", "", word])
+    plan = table_import.parse(_csv(HEADERS, rows), suffix=".csv", _amount_sign=True)
+    assert len(plan["rows"]) == 121 and sum(row["payer_account"] == A for row in plan["rows"]) == 120
+
+
+def test_the_rows_between_two_balances_are_weighed_once(monkeypatch):
+    from app import table_amount_sign, table_import
+    from test_amount_direction_rules import _csv
+    weigh, seen = table_amount_sign._Ledgers.span, []
+    monkeypatch.setattr(table_amount_sign._Ledgers, "span", lambda self, rows, moved: seen.append(len(rows)) or weigh(self, rows, moved))
+    rows = [["2030-06-01 08:00:00", A, C, "900000.00", "进", "900000.00", "CNY", "", "", "转账"]]
+    rows += [[f"2030-06-{2 + at // 60:02d} 09:{at % 60:02d}:00", A, B, f"-{at + 1}.00", "出", "500000.00" if at % 60 == 59 else "",
+              "CNY", "", "", "退款"] for at in range(600)]
+    table_import.parse(_csv(HEADERS, rows), suffix=".csv", _amount_sign=True)
+    assert seen == [60] * 10
