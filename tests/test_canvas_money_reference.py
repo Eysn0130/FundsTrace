@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HEAD = "交易时间,本方账号,本方户名,本方卡号,对方账号,对方户名,借贷标志,交易金额,余额,交易币种,摘要,交易流水号"
 # The reference columns by which two ledgers prove one payment; without them its two records wait for a decision.
 PROOF = ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"
-OWN = [("6222000011110001", "甲"), ("6222000022220002", "乙"), ("6222000033330003", "丙")]
+# Two holders whose names read like a product's terms.
+OWN = [("6222000011110001", "三一"), ("6222000022220002", "天一"), ("6222000033330003", "李四")]
 OTHER = [("6228000011110001", "外一"), ("6228000022220002", "外二")]
 # Notes that speak of money, units and currencies: none of them may change a figure.
 NOTES = ["货款", "", "还款100万元", "冲抵USD 5000", "ATM取现", "手续费", "结息", "退款3.5万"]
@@ -62,10 +63,10 @@ def generate(seed, *, proof, size):
             record(*own, when, peer, way, amount, currency, note, f"R{index:04}" if proof else "")
             record(*peer, later, own, "贷" if way == "借" else "借", amount, currency, note, f"R{index:04}" if proof else "")
         else:
-            # The holder's name is always there: a blank one still parts the proved pairs of its account
-            # (mirror_relations.ledger_claims), which is for the identification to settle. Let it be blank once it is.
-            other = {"one": peer, "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1]),
-                     "inside": own}[kind]
+            # A line that states no holder, or his product in his name's place, parts no payment the two ledgers prove.
+            unsaid = rng.choice(["", "定期一本通"])
+            other = {"one": (peer[0], rng.choice([peer[1], unsaid])), "outside": outside, "nobody": rng.choice([("", ""), ("--", "")]), "name": ("", outside[1]),
+                     "inside": (own[0], rng.choice([own[1], unsaid, "理财产品（李四）"]))}[kind]
             record(*own, when, other, way, amount, currency, note)
     return rng, [(f"{account}.csv", ("\n".join([head, *(",".join(line) for line in sorted(lines))]) + "\n").encode())
                  for account, lines in books.items() if lines]
