@@ -13,7 +13,7 @@ income or expense column of the same row:
 An account's currency is the one it states, else the one its equal rows are written
 in (an amount converted into the account's currency is unchanged only there), else
 CNY as everywhere no currency is written. A row whose currency is the account's and
-whose two figures still differ contradicts the last two: nothing is proved then. A note or
+whose two figures still differ contradicts the default, and the equal rows where it outnumbers them. A note or
 an amount format that names a foreign currency keeps the CNY default from an account.
 
 The functions here are pure. The caller reads the cells and records the result.
@@ -37,7 +37,8 @@ class Row(NamedTuple):
     """One data row: amounts without a sign, None where not given or not read.
 
     ``currency`` is what the currency cell writes, "" where blank. ``card`` tells
-    apart the cards of one account, which may or may not run balances of their own."""
+    apart the cards of one account, which may or may not run balances of their own.
+    ``unread``: 原币金额 holds something no amount is read from."""
     amount: Decimal | None
     original: Decimal | None
     currency: str
@@ -45,19 +46,27 @@ class Row(NamedTuple):
     own: str
     stated: str = ""
     card: str = ""
+    unread: bool = False
 
     @property
     def differs(self):
         return bool(self.amount) and bool(self.original) and self.amount != self.original
 
+    @property
+    def tells(self):
+        """Whether a balance moved by one of the two says which: they differ, or 原币金额 is not read."""
+        return self.differs or bool(self.amount) and self.unread
+
 
 class Meaning(NamedTuple):
     """What one own account's amount column holds, and the account's currency with where it comes from.
 
-    ``currency`` is None for an account whose currency is contradicted."""
+    ``currency`` is None for an account whose currency is contradicted. ``converted``: the
+    currencies whose rows show another figure, which the account's therefore is not."""
     kind: str
     currency: str | None = None
     source: str = ""
+    converted: frozenset = frozenset()
 
 
 class _Closed(NamedTuple):
@@ -86,7 +95,7 @@ def _closed(rows, figure, keys):
                         continue
                     closes = abs(row.balance - before.balance) == amount
                     checked, steps = checked + 1, steps + closes
-                    differing_checked, differing = differing_checked + row.differs, differing + (closes and row.differs)
+                    differing_checked, differing = differing_checked + row.tells, differing + (closes and row.tells)
             best = max(best, _Closed(differing, steps, checked, differing_checked))
     return best
 
@@ -103,12 +112,15 @@ def _currency(rows, declared):
     stated = {row.stated for row in rows if row.stated} or ({declared} if declared else set())
     if stated:
         return (stated.pop() if len(stated) == 1 else None), STATED
-    equal = {row.currency or "CNY" for row in rows if row.amount and row.amount == row.original}
+    same = [row.currency or "CNY" for row in rows if row.amount and row.amount == row.original]
+    equal = set(same)
     if len(equal) > 1:
         return None, EQUAL
     found, source = (equal.pop(), EQUAL) if equal else ("CNY", DEFAULT)
-    contradicted = any(row.differs and row.currency in ("", found) for row in rows)
-    return None if contradicted else found, source
+    # A charge added to an amount in the account's own currency is no conversion: a few such rows
+    # leave what the equal ones show. The CNY default has nothing to stand on beside one.
+    against = sum(row.differs and row.currency in ("", found) for row in rows)
+    return None if against > len(same) else found, source
 
 
 def _account(rows, named, declared):
@@ -120,7 +132,7 @@ def _account(rows, named, declared):
         return Meaning(ORIGINAL)
     if not _moved(own, original):
         return Meaning(OPEN)
-    return Meaning(ACCOUNT, *_currency(rows, declared))
+    return Meaning(ACCOUNT, *_currency(rows, declared), frozenset(row.currency for row in rows if row.differs))
 
 
 def meanings(rows: Iterable[Row], *, named="", declared=None) -> dict[str, Meaning]:

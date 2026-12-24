@@ -293,3 +293,92 @@ def test_the_pages_of_a_table_are_read_once(monkeypatch):
 def test_a_second_currency_column_is_not_a_way_back():
     rows = [[*row, "币种名称" if not at else {"CNY": "人民币", "USD": "美元"}[row[5]]] for at, row in enumerate(ledger())]
     assert {currency for _, currency in flows(read(rows))} == {"CNY"}
+
+
+def above(rows, number="6222000000000001"):
+    """The ledger with its own account stated above the header instead of in a column."""
+    rows = [[value for at, value in enumerate(row) if at != 1] for row in rows]
+    return [[f"账号：{number}", *[""] * (len(rows[0]) - 1)], *rows]
+
+
+@pytest.mark.parametrize("own", ("above", "column"))
+@pytest.mark.parametrize("word", ("合计", "本页合计"))
+def test_a_total_line_proves_nothing_and_breaks_nothing(own, word):
+    rows = above(ledger()) if own == "above" else ledger()
+    total = [""] * len(rows[0])
+    total[0], total[-4], total[-2] = word, "999.00", "8888.00"
+    if own == "column":
+        total[1] = "6222000000000001"
+    plan = read([*rows[:8], total, *rows[8:], total])
+    assert {currency for _, currency in flows(plan)} == {"CNY"} and len(plan["rows"]) == 12 and not questions(plan)
+
+
+@pytest.mark.parametrize("turned", (False, True))
+def test_a_book_under_another_stated_account_speaks_for_itself(turned):
+    first, second = above(ledger(rows=28)), above(ledger(rows=6, balance=True), "6222000000000002")
+    for row in second[2:]:
+        row[-1] = ""
+    books = [first, second][::-1 if turned else 1]
+    together, alone = flows(read(books[0] + books[1])), flows(read(books[0]))
+    assert together[:len(alone)] == alone
+
+
+@pytest.mark.parametrize("balance", (False, True))
+def test_an_amount_beside_its_income_and_expense_columns_is_one(balance):
+    rows = ledger("交易金额", balance=balance)
+    rows = [[*row, *(("收入金额", "支出金额") if not at else (row[6], "") if row[3] == "收" else ("", row[6]))]
+            for at, row in enumerate(rows)]
+    plan = read(rows)
+    own = {(value, "USD") for value in column(rows, "交易金额")}
+    assert len(plan["rows"]) == 12 and not own & set(flows(plan)) and way(plan) == way(read(rows, 11))
+
+
+def test_what_the_chain_settled_never_replaces_the_original_amount():
+    rows = ledger(equal=False)
+    rows[6][6] = "885.004"
+    assert flows(read(rows))[5] == (Decimal("885.00"), "CNY")
+    rows.append(["账户币种：美元", *[""] * (len(rows[0]) - 1)])
+    assert flows(read(rows))[5] == (Decimal("155.00"), "USD")
+
+
+@pytest.mark.parametrize("where", ("equal", "column", "above", "below"))
+def test_a_yen_sign_is_not_read_as_cny(where):
+    rows = ledger(own="JPY" if where == "equal" else "CNY", equal=where == "equal",
+                  extra=(("账户币种", "JPY"),) if where == "column" else ())
+    for row in rows[1:]:
+        row[6] = "¥" + row[6]
+    note = ["账户币种：日元", *[""] * (len(rows[0]) - 1)]
+    rows = [note, *rows] if where == "above" else [*rows, note] if where == "below" else rows
+    assert "CNY" not in {currency for _, currency in flows(read(rows))}
+
+
+def test_a_cny_sign_in_the_cell_says_so_without_a_balance():
+    rows = ledger(balance=False)
+    for row in rows[1:]:
+        row[6] = "¥" + row[6]
+    assert {currency for _, currency in flows(read(rows))} == {"CNY"} and not questions(read(rows))
+
+
+def test_more_decimals_in_the_original_amount_take_no_row_away():
+    rows = ledger(foreign="CNY")
+    for at, row in enumerate(rows[1:]):
+        row[4] = row[6].replace(".00", ".0012")
+    assert flows(read(rows)) == [(value, "CNY") for value in column(rows, "变动金额")]
+    rows = ledger(equal=False)
+    for row in rows[1:]:
+        row[4] = row[4].replace(".00", ".123")
+    assert flows(read(rows)) == [(value, "CNY") for value in column(rows, "变动金额")]
+
+
+def test_one_charge_in_the_account_currency_leaves_the_proof_of_the_others():
+    rows = ledger(rows=28)
+    rows[28][4] = str(Decimal(rows[28][6]) - 1)
+    assert {currency for _, currency in flows(read(rows))} == {"CNY"} and not questions(read(rows))
+
+
+def test_a_blank_own_account_is_read_with_the_only_one():
+    rows = ledger(equal=False, extra=(("账户币种", "HKD"),))
+    whole = flows(read(rows))
+    for at in (3, 6, 9):
+        rows[at][1] = ""
+    assert set(flows(read(rows))) <= set(whole) and {currency for _, currency in flows(read(rows))} == {"HKD"}
