@@ -1019,7 +1019,7 @@ function resetGraphView() {
   cancelGraphImageExport?.();
   releaseIdleGraphLayoutWorker();
   state.graphSelection?.destroy(); state.graphSelection = null;
-  clearTimeout(state.graphView.labelTimer);
+  clearTimeout(state.graphView.labelTimer);clearTimeout(state.graphView.settleTimer);
   if (state.graphView.viewportFrame != null) cancelAnimationFrame(state.graphView.viewportFrame);
   state.minimap?.clear();
   state.graphView = newGraphView(state.graphView.labelMode);
@@ -2637,7 +2637,7 @@ function initGraph() {
   };
   document.addEventListener('visibilitychange', hideLocateFeedback);
   state.graphDisposers.push(() => document.removeEventListener('visibilitychange', hideLocateFeedback));
-  const resize = () => state.graphCamera?.resize();
+  const resize = () => {state.graphCamera?.resize();scheduleGraphSettle(graph);};
   if (typeof ResizeObserver !== 'undefined') { state.graphResizeObserver = new ResizeObserver(resize); state.graphResizeObserver.observe(c); }
   else { state.graphResizeHandler = resize; window.addEventListener('resize', resize); }
 }
@@ -5712,7 +5712,7 @@ function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
     }
     state.graphCamera?.rebase();
     state.graphView.fitZoom = graph.getZoom();
-    state.graphView.cameraFit=fit?{fits:fit.fits,zoom:graph.getZoom(),width,height}:null;
+    state.graphView.cameraFit=fit?{fits:fit.fits,zoom:graph.getZoom(),width,height,matrix:Array.from(graph.get?.('group')?.getMatrix?.()||[])}:null;
     view.fitting=false;view.centerZoom=null;
     if(rebuild)rebuildGraphViewport();
     applyGraphViewport();
@@ -5849,6 +5849,30 @@ function graphAlreadyArranged(graph,result) {
   // A shift nobody could see at the fitted scale is not a manual change.
   const slack=Math.min(24,Math.max(4,Math.max(maxX-minX,maxY-minY)*.005));
   return result.nodes.every(p=>{const m=live.get(p.id);return Math.abs(m.x-p.x-dx)<=slack&&Math.abs(m.y-p.y-dy)<=slack;});
+}
+// A panel that opens or closes beside the canvas changes only its width. A
+// canvas still showing the whole picture keeps showing it, and an arrangement
+// nobody has touched is spaced again for the new width. A moved or zoomed
+// camera, and a change that shifts the canvas itself, are left as they are.
+function scheduleGraphSettle(graph) {
+  const view=state.graphView, context=caseContext();
+  clearTimeout(view.settleTimer);
+  const width=$('#graphContainer')?.clientWidth, fit=view.cameraFit;
+  if(!fit?.matrix?.length||!width||Math.abs(width-fit.width)<2)return;
+  view.settleTimer=setTimeout(()=>{if(state.graph===graph&&state.graphView===view&&isCurrentCase(context))settleGraphWidth(graph,view);},160);
+}
+function settleGraphWidth(graph, view) {
+  const width=$('#graphContainer')?.clientWidth, fit=view.cameraFit, history=window.FundsCanvasEditor?.history?.status?.();
+  if(graph.destroyed||!width||!fit?.matrix?.length||Math.abs(width-fit.width)<2||document.hidden||layoutJob||state.graphLoading||view.exportDepth
+    ||view.edgeGesture||state.graphSelection?.status?.().dragging||history?.busy)return;
+  const matrix=graph.get?.('group')?.getMatrix?.();
+  if(!matrix||fit.matrix.some((value,at)=>Math.abs(value-matrix[at])>1e-3))return;
+  // Undo steps hold exact coordinates, so only a canvas without any is respaced.
+  if(!history?.count&&view.arranged?.kind===state.layout&&view.arranged.direction===state.layoutDirection
+    &&graph.getNodes().length<=400&&graphAlreadyArranged(graph,view.arranged)) {void relayout(true);return;}
+  const journey=window.FundsGraphMotion?.capture(graph);
+  fitGraph();
+  if(journey)window.FundsGraphMotion.play(graph,journey);
 }
 async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null, turn = false) {
   if (!state.graph) return;
@@ -6039,7 +6063,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=directed-1');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=directed-fit-1');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{

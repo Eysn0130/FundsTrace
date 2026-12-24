@@ -2456,6 +2456,21 @@ test('repeating the layout command turns the reading direction, and undo returns
   await run();assert.equal(f.state.layoutDirection,'TB','a hand-moved canvas keeps its direction');assert.deepEqual(f.coords(),down);
 });
 
+test('a panel beside the canvas refits an untouched picture, and leaves moved accounts and a user camera alone',()=>{
+  const f=contractScene(contractTopologies.cycle),calls=[],h=f.h,container=h.element('#graphContainer');
+  f.env.relayout=(...args)=>{calls.push(['relayout',...args]);};f.env.fitGraph=()=>calls.push(['fit']);
+  const fitted=()=>{const matrix=Array.from(f.state.graph.get('group').getMatrix());
+    f.state.graphView.cameraFit={fits:true,zoom:1,width:1100,height:700,matrix};
+    f.state.graphView.arranged={direction:'LR',kind:f.state.layout,nodes:f.state.graph.getNodes().map(n=>({id:n.model.id,x:n.model.x,y:n.model.y}))};};
+  f.state.layoutDirection='LR';f.state.graphLoading=false;
+  const settle=width=>{calls.length=0;container.clientWidth=width;h.run('settleGraphWidth(state.graph,state.graphView)');return calls.map(call=>call[0]).join();};
+  fitted();assert.equal(settle(1100),'','the same width changes nothing');
+  assert.equal(settle(620),'relayout');assert.equal(calls[0].length,2,'a panel never turns the reading direction');
+  const node=f.state.graph.getNodes()[0].model;node.x+=90;const places=JSON.stringify(f.coords());
+  assert.equal(settle(620),'fit','a moved account keeps its place');assert.equal(JSON.stringify(f.coords()),places);
+  f.state.graph.zoomTo(.5);assert.equal(settle(620),'','the user owns this camera');
+});
+
 test('a center keeps a readable name on a zoomed-out canvas without touching other text, exports or neighbours',()=>{
   const ids=['HUB',...Array.from({length:45},(_,i)=>`L${String(i).padStart(2,'0')}`)],f=contractScene({ids,pairs:ids.slice(1).map(id=>['HUB',id])});
   const place=radius=>f.state.graph.getNodes().forEach((node,at)=>{const angle=at*2*Math.PI/45;
