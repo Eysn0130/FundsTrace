@@ -327,20 +327,26 @@ _UNIT_HEADING = re.compile(r"(.*?[单單]位)\s*(?:[(\[【:/\-_]\s*(.*?)\s*[)\]�
 _SCALE = re.compile(r"[/每]笔|[\d十百千万萬亿億仟佰拾整约約.,。、()\[\]【】:：/\- ]|人民[币幣]|rmb|cny|[一壹]|不?含[税稅]")
 # 千, 块, 分: said of goods and of money alike.
 _BARE = ("", "块", "塊", "角", "分", "厘")
+# Coins are bought by the piece: 100 USDT for 720 元.
+_COINS = ("usdt", "usdc", "btc", "eth", "泰达币", "比特币", "以太坊", "以太币")
 # w and k are a scale of nothing but money here.
 _SHORT = ("w", "k", "wan")
 _FOREIGN_WORD = re.compile("[美欧歐日韩韓港澳台加英泰][元圆圓圜幣币金镑鎊铢銖纸紙]|新(?:加坡|西[兰蘭])?[元币幣]|(?:加拿大|澳大利[亚亞]|台[湾灣]|澳[门門])[元币幣]"
-                           "|新?[台臺][币幣]|(?:瑞士)?法郎|[卢盧]布|[卢盧]比|越南盾|印尼盾|林吉特|外[币幣]|原[币幣]|离岸|(?:us|hk|a|c|s|nt|mop)?[$]|[€£₩฿₽₫円]|rm|usdt|btc|eth|泰达币|比特币|dollars?|euros?|pounds?|yen|won|baht")
+                           "|新?[台臺][币幣]|(?:瑞士)?法郎|[卢盧]布|[卢盧]比|越南盾|印尼盾|林吉特|外[币幣]|原[币幣]|离岸|(?:us|hk|a|c|s|nt|mop)?[$]|[€£₩฿₽₫円]|rm|dollars?|euros?|pounds?|yen|won|baht")
 # 数量, 单价: the 单位 beside them measures goods. Beside 商品名称 it may, and 块 then counts pieces.
 _COUNT_HEADING = re.compile("(?:.{0,6}(?:数量|數量|单价|單價|件数|件數|个数|個數|销量|銷量|重量))(?:[(（].*)?")
 _GOODS_HEADING = re.compile(".{0,4}(?:商品|品名|货物|貨物|货品|貨品|规格|規格|型号|型號|价格|價格).{0,4}")
-_PIECES = re.compile("[件個个台臺套箱包只隻张張条條份瓶袋盒本支辆輛批次斤克吨噸升米双雙桶组組片根把卷捆株头頭匹]+|平方米?|立方米?|公斤|千克|毫升|kg|g|t|l|ml|m|pcs")
+_PIECES = re.compile("[件個个台臺套箱包只隻张張条條份瓶袋盒本支辆輛批次斤克吨噸升米双雙桶组組片根把卷捆株头頭匹项項股枚对對幅年月天人户戶单單笔筆度]+|小时|公里|平方米?|立方米?|公斤|千克|毫升|kg|g|t|l|ml|m|pcs")
 
 
 def _counted_in(word):
     """What a word of a unit column leaves once its scale is taken off (美元 of 万美元, "" of 百万), or None where
     it says no scale and names no money: a name, a dash, a number."""
     rest = _SCALE.sub("", word)
+    if rest in _COINS:
+        return rest
+    if rest in {"元", "圆", "圓"} and not re.search("[十百千万萬亿億仟佰拾0]", word):
+        return None  # 元整, 1元, 元（含税）: yuan
     if rest in _BARE or rest in _SHORT:
         return rest if rest or re.search("[十百千万萬亿億仟佰拾]", word) else None
     rest = re.sub("^(?:wan|[wk])?[元圆圓](?=.)|^(?:wan|[wk])(?=[元圆圓]$)", "", rest)
@@ -405,15 +411,15 @@ def _balance_scale(candidates, rows, units):
 def _measures_money(posted, spoken, headers, candidates):
     """Whether a column headed 单位 or 计量单位 is the unit of the amounts: a posting writes a unit other than yuan.
 
-    万, 块 and 分 are also said of goods. They count only where nothing else shows goods: no 数量 or 单价 beside
+    万, 块, 分 and USDT are also said of goods. They count only where nothing else shows goods: no 数量 or 单价 beside
     them, no 件 or 个 in the column, and an amount whose heading leaves its unit open."""
     words = posted or spoken
     if not any(source._UNIT.get(word, 0) != 1 and _counted_in(raw) is not None for word, raw in words):
         return False
-    if any(source._UNIT.get(word, 0) != 1 and _counted_in(raw) not in (None, *_BARE) for word, raw in words):
+    if any(source._UNIT.get(word, 0) != 1 and _counted_in(raw) not in (None, *_BARE, *_COINS) for word, raw in words):
         return True
     names = [source._text(cell).strip() for cell in headers]
-    pieces = all(_counted_in(raw) in ("块", "塊", None) for word, raw in words if source._UNIT.get(word, 0) != 1)
+    pieces = all(raw in ("块", "塊") or _counted_in(raw) is None for word, raw in words if source._UNIT.get(word, 0) != 1)
     return not (any(_PIECES.fullmatch(raw) for _word, raw in words)
                 or any(_COUNT_HEADING.fullmatch(name) or pieces and _GOODS_HEADING.fullmatch(name) for name in names)
                 or all(item.get("unit") != "元/默认基础单位" for field in _MOVEMENT for item in candidates.get(field, ())))

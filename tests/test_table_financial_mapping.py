@@ -724,3 +724,31 @@ def test_pieces_of_goods_are_no_yuan(extra):
 def test_a_unit_written_with_other_words_waits(cell):
     plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位"), [["2026-01-01", "SYN-A", "SYN-B", "支", "3", cell]])
     assert booked(plan) in ([], ["30000.00"])
+
+
+@pytest.mark.parametrize("coin", ["USDT", "BTC", "泰达币"])
+@pytest.mark.parametrize("money,extra,expected", [
+    ("交易金额(元)", ("数量", "单价"), ["720.00"]), ("交易金额", ("数量", "单价"), ["720.00"]), ("交易金额(元)", ("编号", "网点"), ["720.00"]),
+    ("交易金额", ("编号", "网点"), [])])
+def test_a_coin_counts_what_was_bought_beside_its_quantity(coin, money, extra, expected):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", money, *extra, "单位"), [
+        ["2026-01-01", "SYN-A", "SYN-B", "支", "720", "100", "7.2", coin]])
+    assert booked(plan) == expected
+
+
+@pytest.mark.parametrize("cell", ["元整", "1元", "一元", "元（含税）", "元/笔", "人民币元整"])
+def test_yuan_written_with_other_words_is_yuan(cell):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位"), [["2026-01-01", "SYN-A", "SYN-B", "支", "3", cell]])
+    assert booked(plan) == ["3.00"]
+
+
+@pytest.mark.parametrize("word", ["万块", "千块"])
+def test_a_scale_of_pieces_is_not_yuan_beside_goods(word):
+    plan = parse(("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "商品名称", "单位"), [["2026-01-01", "SYN-A", "SYN-B", "支", "3", "合成", word]])
+    assert booked(plan) == []
+
+
+@pytest.mark.parametrize("other", ["项", "股", "枚", "小时", "公里", "人"])
+@pytest.mark.parametrize("word", ["块", "万"])
+def test_a_measure_in_the_column_says_it_counts_goods(word, other):
+    assert booked(unit_book([("支", "3", word, ""), ("支", "2", other, "")], PLAIN)) == ["3.00", "2.00"]
