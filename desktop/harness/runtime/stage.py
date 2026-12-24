@@ -1,6 +1,7 @@
 """Build a local acceptance copy from an isolated, script-free, lockfile installation."""
 import argparse
 import hashlib
+import io
 import json
 import os
 import platform as host_platform
@@ -10,7 +11,9 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
+from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 LOCK = HERE / "package-lock.json"
@@ -31,6 +34,21 @@ NATIVE_HEADERS = tuple(bytes.fromhex(s) for s in (
     "1f8b08", "377abcaf271c", "fd377a585a00", "213c617263683e0a"))
 NATIVE_SUFFIXES = {".node", ".dylib", ".dll", ".exe", ".so", ".wasm", ".zip", ".tgz",
                    ".gz", ".xz", ".bz2", ".tar", ".cab", ".7z", ".pdb", ".lib", ".a", ".asar"}
+
+# The npm build of sherpa-onnx's Windows library links espeak-ng (GPL-3.0-or-later) for its text to speech, which the
+# Harness never calls. Upstream releases the same version without text to speech, with the same onnxruntime.dll and
+# every function sherpa-onnx.node imports. Its two DLLs take the place of the npm ones; nothing else changes.
+REPLACED = {"win32-x64": {
+    "package": "node_modules/sherpa-onnx-win-x64",
+    "version": "1.13.8",
+    "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/"
+              "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts.tar.bz2",
+    "sha256": "4b0a94f7b5c606b1b64a19a831c2127559e4b3d34e195465ebc7be73d9ed4783",
+    "folder": "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts/lib/",
+    "files": ("sherpa-onnx-c-api.dll", "sherpa-onnx-cxx-api.dll"),
+}}
+# The text to speech engine's own names, which no staged file of a target with a replacement may carry.
+SPEECH_ENGINE = re.compile(rb"espeak-ng|piper-phonemize")
 
 
 def digest(data):
@@ -70,6 +88,30 @@ def license_ok(name, license):
         or (name == "@img/sharp-win32-x64" and license == "Apache-2.0 AND LGPL-3.0-or-later")
 
 
+def download(url):
+    with urlopen(url, timeout=120) as response:
+        return response.read()
+
+
+def replace_files(root, target, fetch=download):
+    """Put upstream's build without text to speech in place of the npm files it stands for."""
+    swap = REPLACED.get(target)
+    if not swap:
+        return
+    package = root / swap["package"]
+    require(read_json(package / "package.json")["version"] == swap["version"], "replacement is for another version")
+    data = fetch(swap["source"])
+    require(digest(data) == swap["sha256"], "replacement archive differs from upstream's published digest")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2") as archive:
+        # The same runtime library, byte for byte, is what lets the other build stand in for the npm one.
+        for name in ("onnxruntime.dll", *swap["files"]):
+            content = archive.extractfile(swap["folder"] + name).read()
+            require((package / name).is_file(), f"nothing to replace: {name}")
+            if name in swap["files"]:
+                (package / name).write_bytes(content)
+            require((package / name).read_bytes() == content, f"replacement needs another runtime: {name}")
+
+
 def package_dirs(modules):
     """Read actual npm directory boundaries. Unknown entries and links are never followed."""
     for child in sorted(modules.iterdir()):
@@ -87,6 +129,7 @@ def package_dirs(modules):
 
 def inventory(source, dest, target):
     lock = read_json(LOCK)["packages"]
+    swap = REPLACED.get(target)
     packages = {}
     files = {}
     native = {}
@@ -116,6 +159,8 @@ def inventory(source, dest, target):
             else:
                 require(license_ok(name, meta["license"]), f"license requires review: {loc}")
                 row["notices"] = []
+                if swap and loc == swap["package"]:
+                    row["replaced"] = {key: swap[key] for key in ("source", "sha256", "files")}
             for folder, dirs, entries in os.walk(package, followlinks=False):
                 folder = Path(folder)
                 dirs.sort()
@@ -150,6 +195,7 @@ def inventory(source, dest, target):
                     if is_notice:
                         row["notices"].append(rel)
                     if binary:
+                        require(not swap or not SPEECH_ENGINE.search(data), f"text to speech engine in content: {key}")
                         native[key] = digest(data)
                     target_path = dest / key
                     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,6 +269,7 @@ def build(node, target):
             if libc:
                 args.append(f"--libc={libc[0]}")
             subprocess.run(args, cwd=root, env=env, stdout=sys.stderr, check=True)
+            replace_files(root, target)
             receipt = inventory(root, dest, target)
             require(receipt == approved[target]["manifestSha256"], "staged bytes differ from reviewed inventory")
         return dest

@@ -97,7 +97,7 @@ async function checkWikiInput(published=false){
   const {window:win}=new JSDOM('<section></section>',{url:'http://127.0.0.1:34265',runScripts:'outside-only',pretendToBeVisual:true})
   const host=win.document.querySelector('section'),handlers={}
   const pending=Promise.withResolvers(),drafts=[],replacements=[]
-  let status=()=>Response.json({busy:false})
+  let status=()=>Response.json({busy:false}),opening=null
   const context={caseId:'7',generation:1}
   const page={page_type:'concept',version:1,editable:true,source_refs:['doc']}
   const manifest={allowed:true,draft_scope:'instance',draft_context:'ctx',draft_revision:'original',scope:'case',seq:1,selected:'topic',embedding:true,
@@ -115,6 +115,7 @@ async function checkWikiInput(published=false){
       const op=path.split('/').at(-1)
       if(op==='bind'){
         const {request,case:id}=JSON.parse(init.body)
+        await opening
         return Response.json({...manifest,session:'s'+request,page_binding:'p'+request,
           ...(id==='8'?{draft_scope:'another',draft_context:'other',draft:null}:{})})
       }
@@ -182,6 +183,9 @@ async function checkWikiInput(published=false){
     assert.ok(root.querySelector('.rich-note [contenteditable=true]')===dom&&dom.firstChild===anchor)
     assert.equal(dom.closest('[inert]'),null)
     assert.equal(dom.textContent,'整理说明合成指引')
+    // The write fails (service down, disk full): closing the window must ask, not silently do nothing.
+    assert.equal(await handlers.saveDraft(),'held')
+    assert.equal(dom.textContent,'整理说明合成指引')
     console.log('Wiki picker, immediate save lock and draft recovery passed')
 
     // Another window saved to the same page at the same published edition.
@@ -238,7 +242,13 @@ async function checkWikiInput(published=false){
     assert.equal(await handlers.saveDraft(),'held')
     handlers.shown(false)
     assert.equal(await handlers.saveDraft(),'held')
+    // The desktop asks before closing and does not wait long: a slow opening must not hold up the answer.
+    const slow=Promise.withResolvers()
+    opening=slow.promise
     handlers.shown(true)
+    assert.equal(await Promise.race([handlers.saveDraft(),new Promise(resolve=>setTimeout(resolve,500,'late'))]),'held')
+    opening=null
+    slow.resolve()
     await until(replace)
     assert.deepEqual(replacements,[])
 

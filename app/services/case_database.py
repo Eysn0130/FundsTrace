@@ -29,8 +29,8 @@ from pathlib import Path
 
 import duckdb
 
-from .. import db, funds_projection, table_import, table_time_formats, time_precision
-from . import case_database_check as check, case_money_guard, import_row_clock
+from .. import db, duckdb_engine, funds_projection, table_import, table_time_formats, time_precision
+from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
 
@@ -39,6 +39,8 @@ TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_m
 # applied to the whole case): an active source operation, imported or
 # duplicate, a session with a suffix first, imported before duplicate, then
 # the lowest source and record number.
+# Every table is written in a stated order, its own key: a statement that names no order reads the
+# rows as they were written, and each snapshot of a revision must answer it alike.
 # Reuse the product's per-observation fact partition. A conflicted observation
 # stays searchable but is outside the ordinary transaction totals.
 _LEDGER_SQL = funds_projection.cte("select * from effective_flows where case_id=$1") + """, chosen as (
@@ -77,7 +79,7 @@ left join (select event_id,min(flow_id) member_no from event_members
 join chosen c on c.flow_id=f.id
 join import_sources s on s.case_id=f.case_id and s.source_id=c.source_id
 left join import_materials mt on mt.case_id=f.case_id and mt.source_id=c.source_id
-where f.case_id=$1"""
+where f.case_id=$1 order by f.id"""
 
 # Journal ordinals and member-local physical rows are different keys. A
 # repeated delivery of a ledger is another support, not another observation.
@@ -94,9 +96,11 @@ left join import_materials mt using(case_id,source_id)
 left join import_source_operations op using(case_id,source_id)
 left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
 left join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
-where r.case_id=? and op.active is distinct from false and r.disposition<>'removed'"""
+where r.case_id=? and op.active is distinct from false and r.disposition<>'removed'
+order by r.source_id,r.record_no"""
 
-_PENDING_SQL = """select m.flow_id::varchar flow_no,'mirror' kind,m.group_key,m.side,
+_PENDING_SQL = """select * from (
+select m.flow_id::varchar flow_no,'mirror' kind,m.group_key,m.side,
     (g.candidates_complete and not g.oversize)::varchar candidates_complete
 from mirror_group_members m join mirror_groups g using(case_id,group_key)
 where m.case_id=$1 and g.verdict is null
@@ -107,7 +111,8 @@ where m.case_id=$1 and not coalesce(g.settled,false) and (g.oversize or exists (
     select 1 from same_side_group_pairs p where p.case_id=m.case_id and p.group_key=m.group_key and p.judged is null))
 union all
 select flow_id::varchar,'event',pending_group,null,null from event_members
-where case_id=$1 and pending_group is not null and status='unknown'"""
+where case_id=$1 and pending_group is not null and status='unknown'
+) order by flow_no::bigint,kind,group_key,side"""
 
 # The main-account marks of the case, by the number as each own record wrote it.
 _MAIN_SQL = """select distinct f.raw_self_account account,m.source main_mark
@@ -145,6 +150,7 @@ _PAIRS_SQL = """with mirror_standing as (
     select m.flow_id,min(m.flow_id) over (partition by m.event_id) kept_id,m.event_id
     from event_members m where m.case_id=$1 and m.status='confirmed'
 )
+select * from (
 select flow_id::varchar flow_no,kept_id::varchar kept_flow_no,'同侧重复' kind,
     coalesce(decision_id,'same_side_number') basis,coalesce(actor,'rule') decided_by from side
 union all
@@ -153,7 +159,8 @@ select flow_id::varchar,kept_id::varchar,'两侧账本同笔',
     case when rule='decided_same' then coalesce(actor,'user') else 'rule' end from mirror
 union all
 select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'unrecorded' from settled
-where flow_id<>kept_id and not exists(select 1 from fact_fold_members k where k.case_id=$1 and k.flow_id=settled.flow_id)"""
+where flow_id<>kept_id and not exists(select 1 from fact_fold_members k where k.case_id=$1 and k.flow_id=settled.flow_id)
+) order by flow_no::bigint"""
 
 _SCHEMA = {
     "ledger_rows": """create table ledger_rows (
@@ -444,6 +451,7 @@ def _load(connection, case_id):
         standing = db.q_raw("select count(*) n from effective_flows where case_id=?", [case_id])[0]["n"]
         _copy(connection, "main_marks", _MAIN_SQL, [case_id])
         _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
+        canvas_sums.load(connection, case_id, _insert)
     copied = connection.execute("select count(*) from ledger_rows").fetchone()[0]
     if copied != standing:
         raise SnapshotError("ledger_incomplete", f"本案生效流水 {standing} 条，其中 {standing - copied} 条找不到所依的原始记录，"
@@ -459,7 +467,7 @@ def _load(connection, case_id):
              from cards c where c.own_account=l.own_account) cards,
           (select min(main_mark) from main_marks m where m.account=l.own_account) main_mark,
           count(*) records,min(l."time") first_time,max(l."time") last_time
-        from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account""")
+        from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account order by l.own_account""")
     connection.execute("drop table main_marks")
     return revision
 
@@ -490,9 +498,9 @@ def build(case_id, *, store="memory"):
     if store == "file":
         _folder().mkdir(parents=True, exist_ok=True)
         path = _folder() / f"{uuid.uuid4().hex}.duckdb"
-        connection = duckdb.connect(str(path), config={"temp_directory": ""})
+        connection = duckdb_engine.connect(str(path), config={"temp_directory": ""})
     else:
-        connection = duckdb.connect(":memory:")
+        connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
         revision = _load(connection, case_id)

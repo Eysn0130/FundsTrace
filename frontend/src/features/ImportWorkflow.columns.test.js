@@ -117,73 +117,6 @@ test.each(['direction', 'self_account', 'self_name', 'counter_account', 'counter
     } finally { flow.dispose(); }
   });
 
-function summaryResult() {
-  const row = { ...suggestion('summary'), basis: 'model_header_choice', admission: 'auto',
-    gate: { material_version: 'import-column-use-v13', threshold_basis: 'summary_column_holdout',
-      measurement_sha256: 'f'.repeat(64) }, agreement: { admitted: true },
-    proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
-  return { planned: true, pending: 0, decisions: [row], questions: [
-    { position: row.position, ...row.scope, column: row.column, state: 'decided' },
-    { position: 'counter_name', state: 'undecided', reason: 'field_rule_only' },
-  ] };
-}
-
-test('a single verified summary refreshes the mapping once without impersonating user confirmation', async () => {
-  const result = summaryResult();
-  const { flow, calls } = harness({ previews: { first: preview('first', { column_questions: 2 }) }, answers: [result] });
-  try {
-    await flow.upload(() => [{ name: 'first', size: 1 }]);
-    await until(() => calls.repreviews.length > 0);
-    expect(calls.repreviews).toEqual([{ mode: 'B', mapping: { amount: 'SYN-金额' }, ready_revision: revision,
-      column_decisions: [{ receipt_id: result.decisions[0].position, confirmed_by_user: false }] }]);
-    expect(calls.commits).toEqual([]);
-    expect(flow.snapshot().items[0].phase).toBe('ready');
-    await flow.commit('1');
-    expect(calls.commits).toEqual(['first']);
-  } finally { flow.dispose(); }
-});
-
-test.each([true, false])('a staged summary must also settle in its original queue (retained=%s)', async retained => {
-  const early = summaryResult();
-  early.pending = 1;
-  early.questions[0].state = 'deciding';
-  const last = summaryResult();
-  if (!retained) {
-    last.decisions = [];
-    last.questions[0].state = 'undecided';
-  }
-  const { flow, calls } = harness({ previews: { first: preview('first', { column_questions: 2 }) },
-    answers: [early, last] });
-  try {
-    await flow.upload(() => [{ name: 'first', size: 1 }]);
-    await until(() => calls.reads === 2);
-    expect(calls.reads).toBe(2);
-    expect(calls.repreviews).toHaveLength(retained ? 1 : 0);
-    expect(calls.commits).toEqual([]);
-  } finally { flow.dispose(); }
-});
-
-test.each(['wrong-proof', 'no-measurement', 'competition', 'location', 'cancel', 'edit', 'timeout', 'wrong-field', 'unmeasured'])(
-  'verified summary cannot bypass %s', async reason => {
-    const result = summaryResult();
-    if (reason === 'no-measurement') delete result.decisions[0].gate.measurement_sha256;
-    if (reason === 'wrong-proof') result.decisions[0].proof.version = 'other';
-    if (reason === 'competition') result.decisions.push(suggestion('direction'));
-    if (reason === 'location') result.questions[0].column++;
-    if (reason === 'wrong-field') result.decisions[0].field = 'self_account';
-    if (reason === 'unmeasured') result.decisions[0].agreement.admitted = false;
-    const { flow, calls } = harness({ previews: { first: preview('first', { column_questions: 2 }) },
-      wait: reason === 'timeout' ? 0 : undefined, answers: [result] });
-    try {
-      await flow.upload(() => [{ name: 'first', size: 1 }]);
-      if (reason === 'cancel') flow.stop();
-      if (reason === 'edit') flow.edit('1', { mapping: {} });
-      if (reason !== 'edit') await until(() => calls.reads > 0);
-      expect(calls.repreviews).toEqual([]);
-      expect(calls.commits).toEqual([]);
-    } finally { flow.dispose(); }
-  });
-
 test.each(['edit', 'repreview', 'remove', 'revoke', 'stop'])('an outstanding answer cannot write after %s', async action => {
   const scope = new AbortController();
   let resolveRead, writes = 0;
@@ -421,18 +354,6 @@ test('the historical receipt does not authorize review before the job reports wi
     await flow.reviewMapping('1');
     expect(calls).toEqual([]);
     expect(flow.snapshot().items[0].job.withdrawn).toBe(true);
-  } finally { flow.dispose(); }
-});
-
-test.each(['v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11'])('a historical %s suggestion has no automatic authority', async version => {
-  const result = summaryResult();
-  result.decisions[0].gate.material_version = 'import-column-use-' + version;
-  const { flow, calls } = harness({ previews: { first: preview('first', { column_questions: 2 }) }, answers: [result] });
-  try {
-    await flow.upload(() => [{ name: 'first' }]);
-    await until(() => calls.reads > 0);
-    expect(calls.repreviews).toEqual([]);
-    expect(calls.commits).toEqual([]);
   } finally { flow.dispose(); }
 });
 

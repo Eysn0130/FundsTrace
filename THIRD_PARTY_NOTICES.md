@@ -85,6 +85,88 @@ BIFF8 XLS reading uses [xlrd 2.0.2](https://github.com/python-excel/xlrd) and [o
 
 RAR metadata uses [rarfile 4.5](https://github.com/markokr/rarfile/tree/v4.5), copyright 2005–2026 Marko Kreen, under ISC. Its original copyright and license remain in the Python distribution. RAR decoding runs the separate, unmodified [7-Zip 26.05](https://github.com/ip7z/7zip/releases/tag/26.05) executable, copyright Igor Pavlov and the other authors named in its notice. Official binaries and their SHA-256 manifests are retained in `resources/rar-decoder/`; `LICENSE.txt` preserves the upstream LGPL, BSD and unRAR restrictions and `LGPL-2.1.txt` retains the LGPL text. Corresponding upstream source is available at the linked release. The decoder remains a separate executable and is not relicensed under the FundsTrace community license. Binary redistribution must retain these notices and source/license access. The private RAR fixture creator is not a runtime component or distributed with FundsTrace.
 
+## Rust module (app/_native)
+
+The desktop backend carries one module compiled from `native/`, FundsTrace's own code. `native/Cargo.lock` fixes the version and checksum of every crate; `scripts/build_native.py` compiles it with the toolchain `native/rust-toolchain.toml` names. The binary contains, unmodified:
+
+| Component | Licence used | Copyright |
+| --- | --- | --- |
+| [PyO3](https://github.com/PyO3/pyo3) 0.30.1 (`pyo3`, `pyo3-ffi`, and code written by `pyo3-macros` at build time) | MIT | 2017-present and 2023-present PyO3 Project and Contributors |
+| [flate2](https://github.com/rust-lang/flate2-rs) 1.1.11 | MIT | 2014-2026 Alex Crichton |
+| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) 0.6.10 | Zlib | 2024 Trifecta Tech Foundation |
+| [once_cell](https://github.com/matklad/once_cell) 1.21.4 | MIT | the once_cell authors |
+| [libc](https://github.com/rust-lang/libc) 0.2.192 | MIT | The Rust Project Developers |
+| [Rust standard library](https://github.com/rust-lang/rust/tree/1.97.0/library) 1.97.0 | MIT, its Unicode tables Unicode-3.0 | The Rust Project Developers; 2014 Alex Crichton (backtrace); 2019 The Crossbeam Project Developers; 1991-2024 Unicode, Inc. |
+| Crates inside the standard library: hashbrown 0.17.1, cfg-if 1.0.4, rustc-demangle 0.1.27, libc 0.2.185; outside Windows also addr2line 0.25.1, gimli 0.32.3, object 0.37.3, miniz_oxide 0.8.9, adler2 2.0.1 and memchr 2.7.6 | MIT | 2016 Amanieu d'Antras; 2014 Alex Crichton; The Rust Project Developers; 2016-2018 The gimli Developers; 2015 The Rust Project Developers; 2015 The Gimli Developers; 2017 and 2020 Frommi, 2017-2024 oyvindln, 2010-2014 Rich Geldreich and Tenacious Software LLC; Jonas Schievink; 2015 Andrew Gallant |
+
+The MIT terms are those reproduced above under React and React DOM, with these copyright lines in place of its own. The Zlib terms of zlib-rs:
+
+```text
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+```
+
+The Unicode-3.0 terms of the standard library's Unicode tables:
+
+```text
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+```
+
 ## Analytix Windows installer flow
 
 `desktop/installer.nsh` adapts installation-root process scoping and installer lifecycle hooks from Analytix `build/standard-win-installer.nsh` at commit `c7d2a370855a8d371c61c32cc2422515b9404ef2` (https://github.com/Eysn0130/analytix). Copyright 2026 Guoqin He (GitHub: Eysn0130); Apache License 2.0, reproduced in `desktop/licenses/Apache-2.0.txt` and distributed as `resources/licenses/Analytix-Apache-2.0.txt`. FundsTrace modifications dated 2026-10-15 retain its per-user installation identity and default data retention, display the installed version, and request normal window closing rather than forcing process termination. FundsTrace does not use Analytix registry keys, update feeds or signing identity.
@@ -152,22 +234,24 @@ The Agent workbench's terminal tab uses [node-pty](https://github.com/microsoft/
 The Agent workbench ships the upstream DeepSeek Harness installation for its target, as upstream's desktop app does. Besides the packages above, it includes, unmodified:
 
 - LibreOffice Kit (`@deepseek-ai/libreoffice-kit` and its platform build, 0.2.4) for document previews — Mozilla Public License 2.0; LibreOffice is © The Document Foundation and contributors. Source: https://www.libreoffice.org/about-us/source-code/ and the npm packages' own source references.
-- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
-- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input.
+- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4; on Windows inside `@img/sharp-win32-x64`) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
+- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input. On Windows its library comes from upstream's own release of the same version without text to speech ([archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts.tar.bz2)), in place of the npm build, which links espeak-ng (GPL-3.0-or-later). The Windows build carries ONNX Runtime 1.28.2 (MIT, © Microsoft Corporation; its own [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt)).
+- Compiled into the sherpa-onnx library: OpenFst (© Google LLC), kaldifst 1.8.0, kaldi-decoder 0.3.0, kaldi-native-fbank 1.22.3 and simple-sentencepiece 0.7 (these five Apache-2.0), darts-clone 0.32 (BSD-2-Clause, © 2008-2014 Susumu Yata), KISS FFT (BSD-3-Clause, © Mark Borgerding), nlohmann/json 3.12.0 (MIT, © Niels Lohmann), Eigen 3.4.0 (MPL-2.0, unmodified, [source](https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz)) and hclust-cpp (BSD-2-Clause, © 2011 Daniel Müllner, © 2018 Christoph Dalitz). Its Node binding compiles in node-addon-api (MIT, © 2017 Node.js API collaborators).
+- pdf.js 6.3.289 (Apache-2.0, © Mozilla Foundation) for PDF previews, with its embedded character maps, decoders, QuickJS (MIT) and fonts. Among them the Liberation Sans 1.07.4 fonts are under the GNU General Public License v2 with font exceptions ([source](https://packages.debian.org/source/bookworm/fonts-liberation)). The licence texts of these parts and of the libraries in the previous item ship in `resources/licenses/agent-workbench-NOTICES.txt`.
+- The npm packages bundled inside the workbench's client scripts (such as React, Lexical, Shiki, KaTeX, xterm.js, FortuneSheet, ExcelJS and SheetJS), under MIT, ISC, BSD, Apache-2.0 and CC0-1.0, and the 72 syntax grammars Shiki carries under their own authors' licences, among them the HCL grammar (MPL-2.0, © IBM Corp., [source](https://github.com/hashicorp/syntax/blob/2ec7cd10c9d6134e836bf85eb0f5aa010512bff4/syntaxes/hcl.tmGrammar.json)). DOMPurify and JSZip offer a choice and are used under Apache-2.0 and MIT. The full list with licence texts ships in `resources/licenses/agent-workbench-bundled-NOTICES.txt`.
 - koffi 3.1.1 (MIT, © Niels Martignène) and its platform build.
-- The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness).
+- The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness). The inspector carries the Chrome DevTools front end (BSD-3-Clause, © The Chromium Authors) with its own third-party parts, among them axe-core 4.11.4 (MPL-2.0, [source](https://github.com/dequelabs/axe-core/tree/v4.11.4)); their licence files ship beside them.
 
 Each package keeps its own license files where it ships them; `desktop/harness/runtime/reviewed-packages.tsv` and the stage `manifest.json` list every package, version and declared licence.
 
-The following packages of that installation declare their licence in package.json only (darwin-arm64 stage; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
+The following packages of that installation declare their licence in package.json only (win32-x64 stage, the released Windows target; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
 
 - @aws-sdk/credential-provider-http 3.972.90 — Apache-2.0
 - @aws-sdk/credential-provider-login 3.972.95 — Apache-2.0
 - @aws-sdk/nested-clients 3.998.6 — Apache-2.0
 - @earendil-works/pi-ai 1.8.0 — MIT
 - @earendil-works/pi-telemetry 1.8.0 — MIT
-- @img/sharp-libvips-darwin-arm64 1.3.4 — LGPL-3.0-or-later
-- @koromix/koffi-darwin-arm64 3.1.1 — MIT
+- @koromix/koffi-win32-x64 3.1.1 — MIT
 - @xterm/addon-serialize 0.14.0 — MIT
 - @xterm/headless 6.0.0 — MIT
 - brotli 1.3.3 — MIT
@@ -176,8 +260,8 @@ The following packages of that installation declare their licence in package.jso
 - fontkit 2.0.4 — MIT
 - proxy-agent-negotiate 1.1.0 — MIT
 - saxes 6.0.0 — ISC
-- sherpa-onnx-darwin-arm64 1.13.8 — Apache-2.0
 - sherpa-onnx-node 1.13.8 — Apache-2.0
+- sherpa-onnx-win-x64 1.13.8 — Apache-2.0
 
 ## 白板 (JSON Canvas boards)
 
@@ -187,5 +271,5 @@ The Agent workbench's board (`desktop/harness/client/canvas/client.js`, built fr
 
 - `static/knowledge/marked.umd.js` is marked 18.4.2 (`package/lib/marked.umd.js` from `registry.npmjs.org/marked/-/marked-18.4.2.tgz`, SHA-256 `ea991c98719f156fce04f95081916679f274f1e5c54ae37f33df69daf162b70e`), unmodified; its licence (MIT, with the Markdown.pl BSD notice it carries) is `static/knowledge/MARKED-LICENSE`.
 - The knowledge page (`static/knowledge/desk.js`, `reader.js` and their styles, built from `frontend/knowledge/`) bundles React, CodeMirror, BlockNote, Mantine, Phosphor Icons, d3-force, the Inter font and their dependencies; the build writes every bundled package's licence text to `static/knowledge/THIRD_PARTY_NOTICES.txt`, which ships beside it.
-- Knowledge imports read Word files with [python-docx 1.2.0](https://github.com/python-openxml/python-docx) (MIT) and its dependency [lxml 6.2.1](https://lxml.de/) (BSD-3-Clause, with the libxml2 and libxslt notices it carries), and render PDF pages with [pypdfium2 5.15.2](https://github.com/pypdfium2-team/pypdfium2) (Apache-2.0 or BSD-3-Clause; documentation CC-BY-4.0), which bundles a PDFium binary from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries). PDFium (BSD-3-Clause) and the libraries compiled into it (among them FreeType, HarfBuzz, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libpng, libtiff, zlib, Abseil, AGG, fast_float, Highway, simdutf and dragonbox) keep their own licences; the full texts are in the pypdfium2 distribution's `licenses/LICENSES` and `licenses/BUILD_LICENSES`, which the native backend retains with the distribution metadata. Versions and hashes are in `requirements-desktop.lock`.
+- Knowledge imports read Word files with [python-docx 1.2.0](https://github.com/python-openxml/python-docx) (MIT) and its dependency [lxml 6.2.1](https://lxml.de/) (BSD-3-Clause, with the libxml2 and libxslt notices it carries), and render PDF pages (ledger imports also read the text of PDF statements) with [pypdfium2 5.15.2](https://github.com/pypdfium2-team/pypdfium2) (Apache-2.0 or BSD-3-Clause; documentation CC-BY-4.0), which bundles a PDFium binary from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries). PDFium (BSD-3-Clause) and the libraries compiled into it (among them FreeType, HarfBuzz, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libpng, libtiff, zlib, Abseil, AGG, fast_float, Highway, simdutf and dragonbox) keep their own licences; the full texts are in the pypdfium2 distribution's `licenses/LICENSES` and `licenses/BUILD_LICENSES`, which the native backend retains with the distribution metadata. Versions and hashes are in `requirements-desktop.lock`.
 - The knowledge engine (`fundstrace-kb.exe`, WeKnora Lite at the commit locked in `scripts/knowledge/upstream.json`) ships in its own resource folder with the WeKnora licence and notices and each linked Go module's licence text under `licenses/`, and its `receipt.json`; see `scripts/knowledge/README.md`.

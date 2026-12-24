@@ -102,6 +102,10 @@ def answer(facts, text, other=False):
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
 
 
+# People write what they like there. It says neither what was paid nor which way, nor what it was for.
+_REMARK = "摘要、备注多由办理转账的人自行填写，只作线索，不能证明钱的实际用途，也不改变流水登记的金额、币种和收付方向。"
+
+
 def _condition(block):
     """What a result was asked for, from its first line."""
     line = block.splitlines()[0].removeprefix(canvas_flows.NONE + "符合条件的流水**：")
@@ -115,11 +119,14 @@ def _results(facts, cited):
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
-    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(() if found else empty[-SHOWN:])}
+    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:]),
+            *(one for one in every if facts.first and facts.first in one)}
     shown = [one for one in every if one in kept]
     if listed := canvas_flows.listing(facts):
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
             one for one in shown if one in facts.documents]
+    # The two people the question names, and the way it asks about, come before all else.
+    shown.sort(key=lambda one: not facts.first or facts.first not in one)
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
     for one in shown:
         room -= len(one.encode())
@@ -128,10 +135,18 @@ def _results(facts, cited):
         else:
             blocks.append(one)
     said = []
+    by_word = any("摘要含“" in one and not one.startswith(canvas_flows.NONE) for one in blocks)
+    listed = any("| 摘要 |" in one for one in blocks)
+    if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
+            "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
+        said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
+    if facts.late:
+        said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
     if left:
         said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
     if missing := [one for one in empty if one not in shown]:
         said.append("另外按以下条件没有查到流水：" + "；".join(dict.fromkeys(map(_condition, missing))) + "。")
+        said += [canvas_flows.UNREAD] * any(canvas_flows.UNREAD in one for one in missing)
         said += dict.fromkeys(note for one in missing for note in re.findall(r"本案流水里没有出现“[^”]*”。", one))
     if (absent := facts.absent - facts.trades) and _PAID.search(facts.question):
         said.append(f"没有找到写有 {'、'.join(sorted(absent))} 的合同，" + (

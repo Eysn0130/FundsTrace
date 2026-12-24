@@ -33,7 +33,8 @@ from types import MappingProxyType, SimpleNamespace
 from weakref import ref
 
 from .desktop_model_trial import ProviderError
-from . import inference_slot, qwen_device
+from .. import diagnostics
+from . import answer_check, inference_slot, qwen_device
 
 
 ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
@@ -65,6 +66,9 @@ AGENT_CONTEXT = 32768
 KINDS = ("chat", "batch")
 # After a conversation's request ends, the background waits this long before it takes Qwen again.
 CHAT_GRACE_SECONDS = 20
+# The same before a review that must load Qwen on the CPU while the conversation has it on the display adapter:
+# the next question would wait for it to be loaded back.
+SWITCH_GRACE_SECONDS = 60
 # Below this much physical memory the two first-answer models and the review model are never
 # loaded together: starting one group stops the other.
 SPLIT_BYTES = 24 * 1024 ** 3
@@ -84,18 +88,33 @@ def _server_parameters(context):
             "--ctx-size", str(context), "--gpu-layers", "0", "--device", "none", "--log-disable")
 
 
+# Writing an answer, b12548 attends one token to all earlier ones in as many slices as there are workers and adds
+# the slices up: the worker count changes the last digits, and with them now and then a word of a long answer.
+# It is therefore the same on every computer. Reading a prompt divides whole rows, which no count changes: that
+# one follows the processor (`_qwen_workers`), and so do the first answers, which only read.
+# Measured with scripts/model_portability_probe.py (docs/desktop-delivery.md).
+ANSWER_THREADS = 4
 PARAMETERS = MappingProxyType({
     "common": _server_parameters(CONTEXT),
-    "recheck": _server_parameters(AGENT_CONTEXT),
+    "recheck": ("--threads", str(ANSWER_THREADS), *_server_parameters(AGENT_CONTEXT)),
     "first": ("--batch-size", str(CONTEXT), "--ubatch-size", str(CONTEXT)),
-    "per_start": ("--model", "--alias", "--port", "--threads"),
+    "per_start": ("--model", "--alias", "--port", "--threads", "--threads-batch"),
 })
 # Outside PARAMETERS, whose digest binds review receipts. Last-token pooling with the instruction prefix the knowledge
 # base adds, as in its trial; a batch of 2048 is the longest chunk it embeds.
 EMBED_PARAMETERS = (*_server_parameters(CONTEXT), "--embedding", "--pooling", "last",
                     "--batch-size", "2048", "--ubatch-size", "2048")
-_PARAMETERS_SHA256 = sha256(json.dumps({key: list(value) for key, value in PARAMETERS.items()},
-                                       sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _parameters_sha256(*keys):
+    return sha256(json.dumps({key: list(PARAMETERS[key]) for key in keys},
+                             sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+_PARAMETERS_SHA256 = _parameters_sha256(*PARAMETERS)
+# What the two first answers are started with. Neither the review model's settings nor a display adapter,
+# which only that model uses, is part of it.
+_FIRST_PARAMETERS_SHA256 = _parameters_sha256("common", "first")
 _REVIEW_PENDING = "review_isolation_unavailable"
 _PROPS_BYTES = 1024 * 1024
 _VERIFIED_BYTES = 64 * 1024
@@ -493,7 +512,7 @@ def _physical_cores():
 
 
 def _qwen_workers(cpus, platform, physical=None):
-    """Choose once so the launch and its receipt always describe the same process.
+    """The workers that read a prompt. Chosen once so the launch and its receipt describe the same process.
 
     Measured on an eight-core Windows processor: eight workers read a prompt about a quarter faster than four.
     Below eight cores one is left to the window. An unknown processor keeps four."""
@@ -557,7 +576,14 @@ class ModelRuntime:
         # No model starts unless the job owns it and its crashes stay on this machine.
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
 
+        # Per first-answer model asked so far, whether it answers here as where it was measured, and the models that
+        # once gave no answer (`_check_answers`).
+        self._answers_hold = {}
+        self._answers_missed = set()
+        self._checking = False
         self._device = None
+        # The adapter of the Qwen start in progress (under _start_lock), or None for the CPU, and the lease it is for.
+        self._starting_on = self._starting_for = None
         # On a fresh installation Main verifies the weights after backend
         # startup. Missing weights are not a negative hardware probe.
         self._device_pending = (os.name == "nt" and not self._launcher
@@ -657,18 +683,46 @@ class ModelRuntime:
 
     def facts(self):
         """Read-only facts for the review receipt. `build` is the pinned release
-        whether or not a model has started, so a new release invalidates old receipts."""
+        whether or not a model has started, so a new release invalidates old receipts.
+        The backend is the one a review uses here (`_review_device`). Where the built-in check of the first
+        answers found a difference, `unchecked` holds the facts without it: it can move a review to the adapter."""
         self._select_device()
+        facts = self._facts(self._review_device())
+        return ({**facts, "unchecked": self._facts(self._review_device(False), False)}
+                if "answers_differ" in facts else facts)
+
+    def _review_device(self, checked=True):
+        """The display adapter a review runs on, or None for the CPU. The conversation always has the adapter;
+        a review leaves it as soon as a measurement holds on the CPU and not on the adapter's backend."""
+        from .decisions import calibration
+
+        device = self._device
+        if device is not None and calibration.cpu_reviews_only(self._facts(None, checked), self._facts(device, checked)):
+            return None
+        return device
+
+    def _switch_grace(self):
+        """How much longer a review waits after a conversation where it would move Qwen off the adapter."""
+        switches = self._device is not None and self._review_device() is None
+        return SWITCH_GRACE_SECONDS - CHAT_GRACE_SECONDS if switches else 0
+
+    def _facts(self, device, checked=True):
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
-            device = self._device
+            differ = sorted(role for role, held in self._answers_hold.items() if checked and not held)
         # Part of every calibration: the backend and its split, as with the CPU variants. The adapter itself is
         # only recorded, or no measurement would hold on another user's machine.
         profile = {"backend": "vulkan" if device else "cpu",
                    "offload_layers": qwen_device.LAYERS if device else 0, "prefix": inference_slot.POLICY}
+        if device:
+            profile["library"] = qwen_device.DIGEST
         parameters = sha256((_PARAMETERS_SHA256 + json.dumps(profile, sort_keys=True)).encode()).hexdigest()
         profile |= {"device": device.name if device else "cpu", "adapter_sha256": device.identity if device else None}
-        return {"parameters_sha256": parameters, "threads": self._threads,
+        if differ:
+            profile["answers_differ"] = differ
+        # The worker counts are recorded, not part of any calibration: they do not change an answer.
+        return {"parameters_sha256": parameters, "first_parameters_sha256": _FIRST_PARAMETERS_SHA256,
+                "threads": self._threads,
                 "qwen_threads": self._qwen_threads,
                 "weights": {role: self._weights[role]["sha256"] for role in ROLES},
                 "build": BUILD, "server_build": builds, **profile}
@@ -710,7 +764,7 @@ class ModelRuntime:
                 if RECHECK in roles:
                     self._claim_qwen(token)
                 for role in roles:
-                    self._ensure(role)
+                    self._check_answers(role, self._ensure(role, lease=token), token)
                 endpoints = _Endpoints(self, token)
                 _prepare_review(self._host)
                 provider = _provider(endpoints, self._host)
@@ -740,15 +794,26 @@ class ModelRuntime:
             self._idle.daemon = True
             self._idle.start()
 
+    def preempt(self):
+        """End the lease whose models are still being readied, if any: its question was dropped. Never waits."""
+        with self._state:
+            if self._provider is None:
+                self._preempted = self._lease
+
+    def _over(self, lease):
+        # A provider's thread can outlive its lease.
+        return lease is not None and (lease is not self._lease or self._preempted is lease)
+
     def _claim_qwen(self, lease=None):
         # The lease check and the claim are one step: a late provider thread cannot leave the claim
         # set after its lease ended.
+        longer = self._switch_grace()
         with self._state:
-            if lease is not None and (lease is not self._lease or self._preempted is lease):
+            if self._over(lease):
                 raise ProviderError("model lease ended")
             if self._background_qwen:
                 return
-            if self._front[(RECHECK, "chat")] or monotonic() < self._chat_until:
+            if self._front[(RECHECK, "chat")] or self._chat_loading or monotonic() < self._chat_until + longer:
                 # A conversation is using Qwen, or is between two steps of an answer, where another prompt would
                 # push what it has read out of the one slot: this item yields and is asked again later.
                 self._preempted, self._was_preempted = self._lease, True
@@ -759,16 +824,18 @@ class ModelRuntime:
 
     def _endpoint(self, role, lease, deadline):
         # A lease that gave way to the conversation says so, whatever its clock reads by now.
-        if lease is not self._lease or self._preempted is lease:
+        if self._over(lease):
             raise ProviderError("model lease ended")
         # An expired review has no claim on the foreground's Qwen, even if warm.
         if monotonic() >= deadline:
             raise ProviderError("model deadline reached")
         if role == RECHECK:
             self._claim_qwen(lease)
-        elif lease is not self._lease or self._preempted is lease:
+        elif self._over(lease):
             raise ProviderError("model lease ended")
-        return ("127.0.0.1", self._ensure(role, deadline))
+        port = self._ensure(role, deadline, lease=lease)
+        self._check_answers(role, port, lease)
+        return ("127.0.0.1", port)
 
     def _other_group(self, role):
         """With little memory, the group this role does not belong to must be gone before it loads.
@@ -786,7 +853,8 @@ class ModelRuntime:
                 raise ProviderError("model lease ended")
             return tuple(other for other in self._processes if (other in FIRST) != (role in FIRST))
 
-    def _ensure(self, role, deadline=None):
+    def _ensure(self, role, deadline=None, *, lease=None):
+        """The port of a running model, started if need be: for the review that holds `lease`, or for the foreground."""
         # A foreground cold start can still own the launcher when a review
         # asks for Qwen. Waiting for it spends the review's original grant.
         wait = -1 if deadline is None else max(0, deadline - monotonic())
@@ -795,22 +863,27 @@ class ModelRuntime:
         try:
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")
+            wanted = None if role != RECHECK else self._review_device() if lease else self._device
             with self._state:
                 if self._closed:
                     raise Unavailable("runtime_failed")
-                if role in FIRST and self._lease is not None and self._preempted is self._lease:
-                    # The lease gave way while it waited for the launcher: it must not stop the model
+                if self._over(lease):
+                    # The lease gave way or ended while it waited for the launcher: it must not stop the model
                     # the conversation has just loaded to start one nobody will use.
                     raise ProviderError("model lease ended")
                 process = self._processes.get(role)
-            if process is not None and process.alive():
-                return process.port
+                alive = process is not None and process.alive()
+                # Where a review stays on the CPU, Qwen is loaded again when it passes to or from the conversation.
+                if alive and process.device == wanted:
+                    return process.port
+                # Taken out in the same step, so no conversation gets a port that is about to be stopped.
+                self._processes.pop(role, None)
             if process is not None:
-                if process.device and process.build and not process.yielded:
+                if process.device and process.build and not process.yielded and not alive:
                     # It ended by itself while serving on the display adapter (a driver reset, no memory
                     # left): the next load is on the CPU, not on the same adapter again and again.
                     self._device = None
-                self._stop(role)
+                process.stop()
             if reason := self._reason(role):
                 raise Unavailable(reason)
             others = self._other_group(role)
@@ -827,7 +900,7 @@ class ModelRuntime:
             try:
                 if role == RECHECK:
                     self._select_device(deadline)
-                device = self._device if role == RECHECK else None
+                device = None if role != RECHECK else self._review_device() if lease else self._device
                 if device:
                     # Recheck free VRAM and device numbering after a long idle.
                     left = 6 if deadline is None else deadline - monotonic()
@@ -835,6 +908,7 @@ class ModelRuntime:
                         self._device = device = None
                 if deadline is not None and monotonic() >= deadline:
                     raise _StartFailed("deadline")
+                self._starting_on, self._starting_for = device, lease
                 try:
                     port = self._start(role, deadline)
                 except _StartFailed as failure:
@@ -843,7 +917,7 @@ class ModelRuntime:
                     if not device or failure.stage not in ("spawn", "health"):
                         raise
                     self._stop(role)
-                    self._device = None
+                    self._device = self._starting_on = None
                     if self._closed or deadline is not None and monotonic() >= deadline:
                         raise
                     port = self._start(role, deadline)
@@ -876,12 +950,12 @@ class ModelRuntime:
         slot = inference_slot.Slot() if role == RECHECK and not self._launcher else None
         if slot:
             environment.update(slot.environment())
-        if role == RECHECK and self._device:
-            settings = self._device.parameters(settings)
+        if role == RECHECK and self._starting_on:
+            settings = self._starting_on.parameters(settings)
             environment["GGML_BACKEND_PATH"] = str(self._server.with_name(qwen_device.LIBRARY))
-        workers = self._qwen_threads if role == RECHECK else self._threads
+        workers = (("--threads-batch", self._qwen_threads) if role == RECHECK else ("--threads", self._threads))
         command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
-                   "--port", str(port), "--threads", str(workers), *settings]
+                   "--port", str(port), workers[0], str(workers[1]), *settings]
         if role in FIRST:
             command += PARAMETERS["first"]
         directory = self._server.parent
@@ -894,14 +968,16 @@ class ModelRuntime:
             raise _StartFailed("spawn") from None
         process = _Process(popen, port)
         process.slot = slot
-        process.device = self._device if role == RECHECK else None
+        process.device = self._starting_on if role == RECHECK else None
         # Registered at once so that close() can end it mid-load; served only
         # after every check below has passed.
         with self._state:
             self._processes[role] = process
             closed = self._closed
             # A write took the memory while this load was on its way: it gives way like the others.
-            process.yielded = process.yielded or bool(self._holds)
+            process.yielded = process.yielded or bool(self._holds) or (
+                # So does a load on the CPU for a review that has meanwhile given way or ended: the conversation waits.
+                role == RECHECK and process.device != self._device and self._over(self._starting_for))
         if closed:
             raise _StartFailed("closed")
         if process.yielded:
@@ -921,6 +997,48 @@ class ModelRuntime:
             raise _StartFailed("props")
         process.build = build
         return port
+
+    def _check_answers(self, role, port, lease):
+        """Where a calibrated threshold could apply, the first use of a first-answer model waits until it has
+        answered the built-in questions as it did where it was measured. Otherwise, or when it twice has no answer
+        in time, neither model is checked again and nothing they say is adopted here (`first_revision`): their
+        answers stay suggestions. Each time this lease ends and the queue asks the same question again, under the
+        revision that then holds. A conversation interrupts the check, and does not wait for it: this never holds
+        the launcher."""
+        from .decisions import calibration
+
+        if (role not in FIRST or role in self._answers_hold or False in self._answers_hold.values()
+                or not calibration.ENTRIES):
+            return
+        stopped = lambda: self._closed or self._over(lease)
+        with self._state:
+            if self._front[(RECHECK, "chat")] or self._chat_loading:
+                # It came while the model was loading. Reading beside it, the model could miss its time.
+                self._preempted, self._was_preempted = lease, True
+            else:
+                self._checking = True
+        try:
+            held = None if stopped() else answer_check.holds(
+                port, self._weights[role]["sha256"], calibration.DRIFT / 2, stopped)
+        except (OSError, HTTPException, ValueError, RecursionError):
+            held = None
+        finally:
+            with self._state:
+                self._checking = False
+        if held is None and stopped():
+            raise ProviderError("model lease ended")
+        if not held:
+            diagnostics.record("first_answers_missing" if held is None else "first_answers_differ",
+                               code=role.replace("-", "_"))
+        with self._state:
+            if held is None and role not in self._answers_missed:
+                self._answers_missed.add(role)
+            else:
+                self._answers_hold[role] = bool(held)
+            if not held:
+                self._was_preempted = True
+        if not held:
+            raise ProviderError("model lease ended")
 
     def _wait_healthy(self, process, limit=None):
         deadline = monotonic() + LOAD_SECONDS
@@ -991,12 +1109,14 @@ class ModelRuntime:
         """Whether the 2+1 queue should wait: a conversation is using Qwen or has only just ended, a
         conversation's embedding request needs the first answers' memory, or a write holds the memory.
         Never starts a process."""
+        longer = self._switch_grace()
         with self._state:
-            return bool(self._holds or self._front[(RECHECK, "chat")] or monotonic() < self._chat_until
+            return bool(self._holds or self._front[(RECHECK, "chat")] or monotonic() < self._chat_until + longer
                         or self._chat_loading or self._split and self._front[(EMBED, "chat")])
 
     def take_preempted(self):
-        """Whether a lease gave way to a conversation since the last call. The queue asks such an item again."""
+        """Whether a lease gave way to a conversation, or ended with the built-in check, since the last call. The
+        queue asks such an item again."""
         with self._state:
             found, self._was_preempted = self._was_preempted, False
             return found
@@ -1033,9 +1153,10 @@ class ModelRuntime:
                 if self._lease is not None or chat or monotonic() < self._chat_until:
                     raise FrontBusy()
             else:
-                # The conversation comes first. With little memory even the first answers give way; the
-                # embedding model shares the memory of a lease that has reached Qwen.
-                takes = (self._background_qwen or self._split) if role == RECHECK else (self._split and not self._background_qwen)
+                # The conversation comes first. With little memory even the first answers give way, and with any
+                # their built-in check does; the embedding model shares the memory of a lease that has reached Qwen.
+                takes = ((self._background_qwen or self._split or self._checking) if role == RECHECK
+                         else self._split and not self._background_qwen)
                 if self._lease is not None and self._preempted is not self._lease and takes:
                     self._preempted, self._was_preempted = self._lease, True
                     if role == RECHECK:
@@ -1043,7 +1164,12 @@ class ModelRuntime:
                     provider = self._provider() if self._provider is not None else None
                 cut = list(self._front_yield[(role, "batch")])
             process = self._processes.get(role)
-            ready = process is not None and process.alive() and process.build is not None
+            # A conversation has the display adapter also after a review that was kept on the CPU. Batch work
+            # takes what is there: between two reviews it would only load the model back and forth.
+            suits = process is not None and (role != RECHECK or kind == "batch" or process.device == self._device)
+            ready = suits and process.alive() and process.build is not None
+            if process is not None and not suits and process.build is None:
+                process.yielded = True  # Still loading for that review: it gives way now, not once loaded.
             loading = self._front_loading.get(role)
             if not ready and loading is None:
                 loading = self._front_loading[role] = Event()
@@ -1140,8 +1266,9 @@ class ModelRuntime:
 
     def background_wait(self):
         """What background work is waiting for now: "conversation", "write" or None. Never starts a process."""
+        longer = self._switch_grace()
         with self._state:
-            if (self._front[(RECHECK, "chat")] or monotonic() < self._chat_until or self._chat_loading
+            if (self._front[(RECHECK, "chat")] or monotonic() < self._chat_until + longer or self._chat_loading
                     or self._split and self._front[(EMBED, "chat")]):
                 return "conversation"
             return "write" if self._holds else None

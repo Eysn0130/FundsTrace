@@ -10,7 +10,7 @@ import pytest
 from app import db
 from app.services import trace_review
 from app.services.decisions import calibration, card_queue, claims, evidence_trace, queue, registry, review as review_round
-from app.services.desktop_model_trial import Choice
+from app.services.desktop_model_trial import Choice, ProviderError
 from test_decisions_import_queue import first_endpoints
 from test_trial_pair_decision import create_scope, note
 from test_trace_review import review
@@ -73,7 +73,7 @@ class Local:
 
     def single_choice(self, tag, material, question, options):
         self.seen.append((tag, material, options))
-        assert self.release.wait(15)
+        assert self.release.wait(60)
         return Choice(self.response, .98)
 
 
@@ -108,7 +108,7 @@ def local(client, monkeypatch):
     runtime.release.set()
     service = getattr(client.app.state, "decision_queue", None)
     if service:
-        assert service.wait_idle(15)
+        assert service.wait_idle(60)
         service.close()
         del client.app.state.decision_queue
 
@@ -126,7 +126,7 @@ def _trace(client, make_case):
 
 
 def _settled(client, cid, domain):
-    assert queue.for_app(client.app).wait_idle(20)
+    assert queue.for_app(client.app).wait_idle(60)
     records = db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and domain=?", [cid,domain])
     assert len(records) == 1
     return records[0]
@@ -250,6 +250,30 @@ def test_wrong_column_even_when_unanimous_stays_pending(client, make_case, local
     assert _settled(client, cid, "trace")["outcome"] == "undecided"
     assert not runtime.published
     assert not db.q_raw("select 1 from trace_verifications where case_id=? and flow_id=?", [cid,target])
+
+
+@pytest.mark.parametrize("differs", [False, True])
+def test_a_card_opened_before_the_built_in_check_ended_is_asked_under_what_it_found(
+        client, make_case, local, monkeypatch, differs):
+    cid, anchor, target = _trace(client, make_case)
+    runtime, leases = local(), []
+
+    @contextmanager
+    def lease(roles):
+        leases.append(roles)
+        if len(leases) == 1:
+            raise ProviderError("model lease ended")
+        yield runtime
+
+    monkeypatch.setattr(runtime, "lease", lease)
+    monkeypatch.setattr(runtime, "take_preempted", lambda: len(leases) == 1, raising=False)
+    monkeypatch.setattr(runtime, "facts", lambda: {
+        "backend": "synthetic", **({"answers_differ": ["d1-2b"]} if differs and leases else {})})
+    _test_card(client, cid, anchor, target)
+    row = _settled(client, cid, "trace")
+    assert len(leases) == 2 and len(runtime.seen) == 2
+    assert (row["outcome"], len(runtime.published)) == (("undecided", 0) if differs else ("adopted", 1))
+    assert row["reason"] == ("first_vote_unmeasured" if differs else None)
 
 
 def test_closed_card_cannot_write_a_late_answer(client, make_case, local):
@@ -381,13 +405,13 @@ def test_revocation_before_split_prevents_all_further_calls(client, make_case, l
     def choose(tag, *_):
         calls.append(tag)
         started.set()
-        assert runtime.release.wait(10)
+        assert runtime.release.wait(60)
         return Choice("C7" if tag == "d1-2b" else "C1", .98)
 
     runtime.single_choice = choose
     runtime.review_counterparty = lambda *_args, **_kwargs: calls.append("review")
     _, token, _ = _test_card(client, cid, anchor, target)
-    assert started.wait(5)
+    assert started.wait(60)
     client.delete("/api/context/review", params={"case_id":cid}, headers={"X-FundsTrace-Review":token})
     runtime.release.set()
     assert _settled(client, cid, "trace")["outcome"] == "stale"
@@ -424,7 +448,6 @@ def test_final_review_may_find_another_column_only_if_proved(client, make_case, 
     ("investigation_interrupted", "investigation_interrupted", False),
 ])
 def test_card_failure_readback_is_passive_and_reopening_can_verify(client, make_case, local, failure, reason, timed_out):
-    from app.services.desktop_model_trial import ProviderError
     from app.services.official_review_host import ReviewEnded
 
     cid, anchor, target = _trace(client, make_case)
@@ -565,9 +588,9 @@ def test_reopened_origin_can_finish_after_its_predecessor_is_revoked(client, mak
     runtime.single_choice = first
     if blocker:
         _test_card(client, *blocker)
-        assert started.wait(5)
+        assert started.wait(60)
     old, token, revision = _test_card(client, cid, anchor, target)
-    assert started.wait(5)
+    assert started.wait(60)
     try:
         client.delete("/api/context/review", params={"case_id": cid},
                       headers={"X-FundsTrace-Review": token}).raise_for_status()

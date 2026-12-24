@@ -61,6 +61,7 @@ const state = {
   graphLoading: false,
   lastGraph: { nodes: [], edges: [], tracked_ids: [] },
   layout: 'auto',
+  layoutDirection: 'LR',   // 资金阅读方向：LR 从左到右，TB 从上到下
   edgeLabels: new Set(['money']),
   edgeLabelPos: {},   // 边标签沿线位置 { 'source=>target': t(0~1) }
   edgeType: preferenceStorage.getItem('fund_edge_type') || 'quadratic',   // line/polyline/quadratic
@@ -102,6 +103,13 @@ function fundsCount(_funds, fallback) {
 function fundsTotal(funds, totals, fallback, currency) { return totalLabel(totals, fallback, currency); }
 function fundsTotalHtml(funds, totals, fallback, currency) { return esc(fundsTotal(funds, totals, fallback, currency)).replace(/\n/g, '<br>'); }
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
+// 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
+function fmtLocalStamp(utc, seconds = true) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(utc || ''));
+  if (!m) return String(utc || '');
+  const at = new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))), two = n => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}${seconds ? ':' + two(at.getSeconds()) : ''}`;
+}
 
 function toast(msg, type = 'ok', scope = caseContext()) {
   if (scope && !isCurrentCase(scope, scope.canvasId !== undefined)) return false;
@@ -188,7 +196,7 @@ function selectCase(caseId) {
   state.caseGeneration += 1;
   state.canvasId = 0;
   state.canvasName = '';
-  state.layout = 'auto';
+  state.layout = 'auto'; state.layoutDirection = 'LR';
   state.canvasGeneration += 1;
   bindFeedback();
   resetGraphView();
@@ -997,6 +1005,7 @@ function newGraphView(labelMode) {
     drawnNodes: 0, drawnEdges: 0, exportDepth: 0, amountWidths: null, recentNodeIds: new Set(), autoRoutes: {} };
 }
 function resetGraphView() {
+  window.FundsGraphMotion?.finish();
   state.graphView.syncHidden=null;
   state.graphView.gpu?.dispose();
   $('#graphContainer')?.classList?.remove('graph-node-moving');
@@ -1025,6 +1034,7 @@ function activateCanvas(id) {
   exportWorkspace?.revoke();
   resetNodeWorkspace();
   cancelGraphLayout();
+  window.FundsGraphMotion?.finish();
   // Selection cleanup redraws edge labels. Release it while the old graph's
   // paths and view are still live, before clear retires their geometry.
   closeDrawer();
@@ -1035,7 +1045,7 @@ function activateCanvas(id) {
   state.tracked = new Set(); state.mainAccounts = new Set(); state.focusNodes = new Map();
   state.positions = {}; state.edgeLabelPos = {}; state.edgeBendPos = {}; state.edgeTypes = {}; state.edgeSnapshotLabels = {};
   state.presentation = newGraphPresentation();
-  state.layout = 'auto';
+  state.layout = 'auto'; state.layoutDirection = 'LR';
   syncEdgeTypeControl();
   state.justAdded = null; state.forceFit = true;
   if (state.graph) state.graph.clear();
@@ -1107,6 +1117,15 @@ function denseEdgeStyle(muted) {
   // An opaque low-contrast stroke avoids alpha accumulation at dense crossings.
   return {stroke:muted?'#3f4854':'#7f8b99',lineWidth:muted?0.75:1.4,strokeOpacity:1,endArrow:muted?false:graphArrow()};
 }
+// The hovered relation's amount is drawn over the other amounts. The selected
+// relation's amount is drawn over the accounts as well: hovering leaves what
+// is in front of an account as it is, a selection may change it.
+function raiseGraphEdgeLabel(item, key) {
+  const view=state.graphView, raise=window.FundsGraphViewport?.raiseLabel;
+  if (!raise || typeof G6==='undefined' || G6.version!=='4.8.19') return;
+  const text=(item.getContainer?.()?.get?.('children')||[]).find(shape=>shape.get('name')==='text-shape');
+  if (text) raise(text, view.exportDepth ? 0 : key===view.selectedEdge ? 2 : key===view.hoveredEdge ? 1 : 0);
+}
 function graphInteractionEdgeStyle(model, muted) {
   const style = graphRelationStyle(model, muted), view = state.graphView, key = edgeKey(model);
   const selected = key === view.selectedEdge, hovered = key === view.hoveredEdge;
@@ -1167,6 +1186,7 @@ function applyGraphEdgeDetail(repaintKeys = [], windowItems = state.graphView.cl
       if (item.passive) window.FundsGraphScene.promote(item);
       model.style = graphRelationStyle(model, muted);
       FundsGraphLabelGeometry.paintEdge(item, graphInteractionEdgeStyle(model, muted), true);
+      raiseGraphEdgeLabel(item, key);
       if (!muted && typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.layerEdgeLabels?.(item);
       if(muted)view.mutedEdges.add(key);else view.mutedEdges.delete(key);
     }
@@ -1809,6 +1829,67 @@ function indexNodeHit(item, shape, key, priority, box = shape?.getBBox?.()) {
   state.graphView.hitIndex?.put(key + id, bounds, shape, item, priority);
   return bounds;
 }
+// The few accounts everyone else gathers around keep readable names when a
+// large canvas is zoomed out. The text itself and the saved canvas are
+// unchanged, and a name only grows into the clear space around its account.
+const CENTER_NAME_PIXELS=11, CENTER_NAME_LIMIT=12, enlargedNames=new WeakMap();
+function graphCenters(view) {
+  const index=view.index;
+  if(view.centerIndex===index)return view.centers;
+  view.centerIndex=index; view.centerZoom=null; view.centers=new Set();
+  if(!index?.neighbors||index.nodeIds.size<40||index.nodeIds.size>=8000)return view.centers;
+  for(const id of index.nodeIds) {
+    const near=index.neighbors.get(id);let own=0;
+    if((near?.size||0)<8)continue;
+    for(const other of near)if((index.neighbors.get(other)?.size||0)===1&&++own===4)break;
+    if(own===4)view.centers.add(id);
+  }
+  return view.centers;
+}
+function centerNameScale(item, text, style, zoom) {
+  const view=state.graphView, wanted=Math.min(CENTER_NAME_LIMIT,CENTER_NAME_PIXELS/(style.fontSize*zoom));
+  // Neighbours are not indexed while a scene is being rebuilt. Look again after.
+  if(!view.clipIndex)view.centerZoom=null;
+  if(!(wanted>1.02)||view.exportDepth||view.fitting||!view.clipIndex)return 1;
+  const {id,x,y}=item.getModel(), size=graphTextSize(String(text.attr('text')??''),style);
+  const half=size.width/2, top=item.getKeyShape().getBBox().maxY;
+  let scale=wanted;
+  const area={minX:x-half*wanted,maxX:x+half*wanted,minY:y+top,maxY:y+top+size.height*wanted+6};
+  for(const other of view.clipIndex.query(area).nodeIds) {
+    if(other===id)continue;
+    const near=view.nodeItems.get(other), m=near?.getModel(), key=near?.getKeyShape?.()?.getBBox?.();if(!key)continue;
+    const label=graphTextSize(m.fundsLabel??m.label??'',effectiveGraphLabelStyle('node',other)), reach=Math.max(key.maxX,label.width/2);
+    if(m.y+key.maxY+label.height<=y+top)continue;
+    scale=Math.min(scale,Math.max((Math.abs(m.x-x)-reach)/half,(m.y+key.minY-y-top-6)/size.height));
+  }
+  return Math.max(1,Math.floor(scale*20)/20);
+}
+function sizeCenterName(item, zoom) {
+  const id=item.getModel().id, center=graphCenters(state.graphView).has(id), enlarged=enlargedNames.get(state.graph);
+  if(!center&&!enlarged?.has(id))return false;
+  const text=labelShapes(item).find(shape=>shape.get('name')==='text-shape');if(!text)return false;
+  const style=effectiveGraphLabelStyle('node',id), scale=center?centerNameScale(item,text,style,zoom):1;
+  if(scale===1)enlarged?.delete(id);
+  else if(enlarged)enlarged.add(id);
+  else enlargedNames.set(state.graph,new Set([id]));
+  if(text.attr('fontSize')===style.fontSize*scale)return false;
+  text.attr({fontSize:style.fontSize*scale,lineHeight:style.lineHeight*scale});
+  return true;
+}
+// A changed zoom only touches these names, never every label on the canvas.
+function refreshCenterNames(zoom) {
+  const view=state.graphView, centers=graphCenters(view);let changed=false;
+  if(view.centerZoom===zoom)return false;
+  // Text is measured on the finished shapes, never on travelling ones.
+  window.FundsGraphMotion?.finish(state.graph);
+  view.centerZoom=zoom;
+  for(const id of new Set([...centers,...enlargedNames.get(state.graph)||[]])) {
+    const item=view.nodeItems.get(id);
+    if(!item||item.passive||!sizeCenterName(item,zoom))continue;
+    syncGraphNodeLabel(item,zoom);syncTraceNodeDot(item);changed=true;
+  }
+  return changed;
+}
 function syncGraphNodeLabel(item, zoom) {
   state.graphView.syncHidden?.(item);
   indexNodeHit(item, item.getKeyShape?.(), 'body:', 2);
@@ -1817,6 +1898,7 @@ function syncGraphNodeLabel(item, zoom) {
     indexNodeHit(item,text,'node-text:',1);
     return;
   }
+  sizeCenterName(item, zoom);
   const result = FundsGraphLabelGeometry.placeNode(item, { zoom });
   const text = result.bbox && labelShapes(item).find(shape => shape.get('name') === 'text-shape');
   if (text) {
@@ -1832,6 +1914,7 @@ function syncGraphNodeLabel(item, zoom) {
 function applyGraphLabels(paint = true, { clipToViewport = true, changed } = {}) {
   const graph = state.graph, view = state.graphView;
   if (!graph || !view.index) return;
+  window.FundsGraphMotion?.finish(graph);
   const autoPaint = graph.get?.('autoPaint') !== false;
   if (paint) graph.setAutoPaint(false);
   try {
@@ -2058,6 +2141,7 @@ function applyGraphViewport(labels = false) {
       renderNodeAnnotations(false);
       changed = true;
     }
+    changed = refreshCenterNames(zoom) || changed;
     // During a captured translation the 120px overscan remains a conservative
     // superset until the camera consumes most of that band. Geometry changes
     // and scale changes always invalidate the reuse.
@@ -2360,6 +2444,7 @@ function initGraph() {
       for (const [name, callback] of Object.entries(this.events || {})) owner.on(name, callback);
     },
   } : {};
+  if (typeof FundsGraphLabelGeometry !== 'undefined') FundsGraphLabelGeometry.installStraightLanes?.(G6);
   const graph = new G6.Graph({
     container: c,
     width: c.clientWidth || 900,
@@ -2812,7 +2897,7 @@ function initEdgeBendDrag(graph) {
 
   graph.on('edge:mousedown', e => {
     if (!e.item || !['polyline', 'line'].includes(e.item.getModel().type || graphEdgeType(e.item.getModel()))) return;
-    if (isLabelShape(e.target)) return;            // 标签拖拽交给标签逻辑
+    if (isLabelShape(e.target) || graphEdgeAltPressed(e)) return;            // 标签拖拽交给标签逻辑（按住 Alt 时整条线都是标签的把手）
     if (MIRROR_DOT_SHAPES.includes(e.target?.get?.('name'))) return;  // 同笔黄点只弹层，不插折点
     if (e.item && e.item.getModel().type === 'loop') return;
     const binding = { context: caseContext(), view: state.graphView, revision: state.graphView.revision,
@@ -2867,6 +2952,7 @@ function initEdgeBendDrag(graph) {
       const upd = { controlPoints: state.edgeBendPos[bend.key], curvePolicy:null };
       upd.type = graphEdgeType(bend.edge.getModel());
       try { graph.updateItem(bend.edge, upd); } catch (err) { /* 忽略 */ }
+      syncGraphEdgeLanes(bend.edge);
       syncGraphEdgeLabel(bend.edge); refreshSelectedEdgeAppearance();
     } catch (err) { /* 忽略 */ }
   };
@@ -2878,6 +2964,7 @@ function initEdgeBendDrag(graph) {
       if(active.original.points)state.edgeBendPos[active.key]=active.original.points;
       else delete state.edgeBendPos[active.key];
       graph.updateItem(active.edge,{type:active.original.type,controlPoints:active.original.controlPoints,curvePolicy:active.original.curvePolicy});
+      syncGraphEdgeLanes(active.edge);
       syncGraphEdgeLabel(active.edge);refreshSelectedEdgeAppearance();
     }
     finishGraphEdgeGesture(active, cancelled);
@@ -2899,6 +2986,7 @@ function initEdgeBendDrag(graph) {
     if (remaining.length) state.edgeBendPos[key] = remaining;
     else delete state.edgeBendPos[key];
     graph.updateItem(e.item, { controlPoints:remaining, type:graphEdgeType(e.item.getModel()) });
+    syncGraphEdgeLanes(e.item);
     syncGraphEdgeLabel(e.item);
     refreshSelectedEdgeAppearance();
     finishGraphEdgeGesture({ edge:e.item, key }, false, true);
@@ -2939,19 +3027,55 @@ function graphHasSimpleGeometry(positions) {
     return {id:n.account,x:p?.x,y:p?.y};
   }),edges:full.edges});
 }
+// The other direction between the same two accounts, in the complete tracked
+// graph, so that a display filter cannot move a line sideways.
+function graphReverseEdge(edge) {
+  const full=state.lastGraph,view=state.graphView,edges=full?.edges||[];
+  if(view.reverseEdges?.graph!==full||view.reverseEdges.edges!==edges||view.reverseEdges.count!==edges.length) {
+    const map=new Map();
+    for(const e of edges)if(e.source!==e.target&&!map.has(e.source+'\u0001'+e.target))map.set(e.source+'\u0001'+e.target,e);
+    view.reverseEdges={graph:full,edges,count:edges.length,map};
+  }
+  return view.reverseEdges.map.get(edge.target+'\u0001'+edge.source);
+}
+// Every route names its lane, so an update also clears one that no longer applies.
 function graphEdgeRoute(edge,positions) {
   const key=edgeKey(edge),type=graphEdgeType(edge),points=state.edgeBendPos[key];
   const manual=Object.prototype.hasOwnProperty.call(state.edgeTypes,key)||points?.length;
   const source=positions?.get(edge.source),target=positions?.get(edge.target);
   const cached=state.graphView.autoRoutes?.[key];
   const followed=()=>({type,controlPoints:FundsGraphRouting.rebase(cached.controlPoints,cached.source,cached.target,source,target),
-    curvePolicy:cached.curvePolicy||'obstacle-aware'});
+    curvePolicy:cached.curvePolicy||'obstacle-aware',lane:0});
   if(!manual&&type==='quadratic'&&cached&&!['screen-right','compact-arc'].includes(cached.curvePolicy)&&source&&target&&typeof FundsGraphRouting!=='undefined')return followed();
   if(!manual&&type==='quadratic'&&source&&target) {
     const control=FundsGraphLabelGeometry.compactControlPoint(source,target);
-    if(control)return {type:'quadratic',controlPoints:[control],curvePolicy:'compact-arc'};
+    if(control)return {type:'quadratic',controlPoints:[control],curvePolicy:'compact-arc',lane:0};
   }
-  return {type,controlPoints:points||[],curvePolicy:null};
+  // Two straight lines, one each way, run side by side instead of on top of
+  // each other. Neither is bent: a straight line stays straight.
+  if(graphEdgeIsStraight(edge)) {
+    const back=graphReverseEdge(edge);
+    return {type:'line',controlPoints:[],curvePolicy:null,lane:back&&graphEdgeIsStraight(back)?1:0};
+  }
+  return {type,controlPoints:points||[],curvePolicy:null,lane:0};
+}
+// A right-angled line of the canvas default has no corner until the user
+// drags one in, and is drawn as the straight line it is.
+function graphEdgeIsStraight(edge) {
+  const key=edgeKey(edge),type=graphEdgeType(edge);
+  return !state.edgeBendPos[key]?.length
+    &&(type==='line'||type==='polyline'&&!Object.prototype.hasOwnProperty.call(state.edgeTypes,key));
+}
+// Running side by side is a property of the pair. When one of the two gains
+// or loses a corner, both take the lane a full redraw would give them.
+function syncGraphEdgeLanes(item) {
+  const graph=state.graph,back=graphReverseEdge(item.getModel());
+  for(const member of [item,back&&state.graphView.edgeItems.get(edgeKey(back))]) {
+    if(!member||member.destroyed)continue;
+    const model=member.getModel(),route=graphEdgeRoute(model);
+    if((model.lane||0)===route.lane&&model.type===route.type)continue;
+    graph.updateItem(member,{type:route.type,lane:route.lane});syncGraphEdgeLabel(member);
+  }
 }
 
 // Routing reads complete tracked geometry. Display filters never become a new
@@ -3070,6 +3194,9 @@ function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={
   const graph=state.graph,view=state.graphView;
   const work=preparedProposal?null:{planningMs:0};
   if(work)(view.routeWork||(view.routeWork=Object.create(null)))[state.layout]=work;
+  // The planner only chooses between curves. A canvas drawn with straight or
+  // right-angled lines keeps that shape; nothing here may bend it.
+  if(state.edgeType!=='quadratic'){view.routeQuality={accepted:false,reason:'line-shape',evaluated:false};return;}
   if(state.lastGraph.edges.length>1500||state.lastGraph.nodes.length>3000) {
     view.routeQuality={accepted:false,reason:'obstacle-budget',evaluated:false,coverage:{complete:false},totalEdges:state.lastGraph.edges.length};return;
   }
@@ -3103,7 +3230,7 @@ function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={
   const install=route=>{
     const item=view.edgeItems.get(route.id)||graph.getEdges().find(e=>edgeKey(e.getModel())===route.id);if(!item)return null;
     const m=item.getModel(),source=positions.get(m.source),target=positions.get(m.target);
-    if(Object.prototype.hasOwnProperty.call(state.edgeTypes,route.id)||state.edgeBendPos[route.id]?.length||!source||!target)return null;
+    if(Object.prototype.hasOwnProperty.call(state.edgeTypes,route.id)||state.edgeBendPos[route.id]?.length||!source||!target||graphEdgeType(m)!=='quadratic')return null;
     if(!oldRoutes.has(item))oldRoutes.set(item,{type:m.type,controlPoints:clone(m.controlPoints||[]),curvePolicy:m.curvePolicy||null});
     view.autoRoutes[route.id]={source:{x:source.x,y:source.y},target:{x:target.x,y:target.y},controlPoints:clone(route.controlPoints)};
     graph.updateItem(item,{type:'quadratic',controlPoints:route.controlPoints,curvePolicy:'obstacle-aware'});syncGraphEdgeLabel(item);return item;
@@ -3173,6 +3300,7 @@ function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={
 }
 function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels=true,movingEdges,settledArcs}={}) {
   const graph=state.graph;if(!graph)return;
+  window.FundsGraphMotion?.finish(graph);
   const positions={get:id=>graph.findById(id)?.getModel()};
   const simple=graphHasSimpleGeometry(positions);
   if(simple!==state.graphView.routeSimple)items=graph.getEdges?.()||items;
@@ -3236,7 +3364,7 @@ function refreshGraphRoutesAndLabels(items=state.graph?.getEdges?.()||[],{labels
         }
       }
       item.refresh('move');
-    } else if (model.type !== route.type || model.curvePolicy !== route.curvePolicy
+    } else if (model.type !== route.type || model.curvePolicy !== route.curvePolicy || (model.lane||0) !== route.lane
       || JSON.stringify(model.controlPoints || []) !== JSON.stringify(route.controlPoints)) {
       if (item.passive && route.curvePolicy==='compact-arc' && route.type===model.type) {
         Object.assign(model,route);
@@ -3336,20 +3464,25 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
   const style = graphInteractionEdgeStyle(model, view.mutedEdges.has(key));
   const children = item.getContainer?.()?.get?.('children') || [];
   const a = !Number.isFinite(ratio) && view.routeSimple && shape?.getPoint?.(.48), b = a && shape.getPoint(.52);
-  const above = !!(a && b && Math.abs(b.y - a.y) <= Math.abs(b.x - a.x) * .12);
+  // One of two parallel straight lines carries its amount on its own outer
+  // side, level with the chosen point of the line, so the pair never share a spot.
+  const lane = model.type === 'line' && model.lane && !model.controlPoints?.length && shape?.getPoint;
+  const side = lane ? FundsGraphLabelGeometry.laneNormal?.(shape.getPoint(0), shape.getPoint(1), model.lane) : null;
+  const above = !side && !!(a && b && Math.abs(b.y - a.y) <= Math.abs(b.x - a.x) * .12);
   const text = model.label && children.find(s => s.get('name') === 'text-shape');
   if (text) {
     FundsGraphLabelGeometry.useTextLineHit?.(text, graphLabelContext());
     if (typeof G6!=='undefined' && G6.version==='4.8.19') window.FundsGraphViewport?.prepareLabel?.(text);
   }
+  raiseGraphEdgeLabel(item, key);
   outline ||= children.find(s => s.get('name') === 'funds-edge-selection-outline');
   const large=view.index?.edgeKeys?.size>=8000;
   const singlePath=large && typeof G6!=='undefined' && G6.version==='4.8.19'
     && model.curvePolicy==='compact-arc' && model.type==='quadratic' && !above && !view.exportDepth;
-  const result = FundsGraphLabelGeometry.placeEdge(item, {anchor,above,gap:4,style,outline,moving,
+  const result = FundsGraphLabelGeometry.placeEdge(item, {anchor,above,side,gap:4,style,outline,moving,
     singlePath,skipSnapshot:large,visible:model.label!==undefined});
   if (outline && children[0] !== outline) outline.toBack?.();
-  model.labelPlacement = result.mode === 'above' ? 'above' : 'inline';
+  model.labelPlacement = result.mode === 'above' || result.mode === 'side' ? result.mode : 'inline';
   const bounds = result.bbox;
   if (text && anchor) view.edgeLabelGeometry.set(key, {text, anchor:result.anchor || anchor, bounds, displayedBounds:bounds});
   else view.edgeLabelGeometry.delete(key);
@@ -3402,11 +3535,14 @@ function syncMirrorDot(item,key,model,placed) {
 function syncGraphEdgeLabels() {
   for(const item of state.graph?.getEdges?.()||[])syncGraphEdgeLabel(item);
 }
+// With a relation selected the control names that relation's line and changes
+// only it. With none selected it names the line of the whole canvas.
 function syncEdgeTypeControl() {
   const control=$('#edgeTypeSel');if(!control)return;
   const edge=state.graphView.selectedEdge, model=_selItem?.getModel?.();
-  control.disabled=!edge || model?.source===model?.target || state.graphLoading || !!window.FundsCanvasEditor?.history.status().busy || !!layoutJob;
-  control.title=edge?'仅修改所选关系线型':'请先选择一条关系';
+  control.disabled=!!edge && model?.source===model?.target || state.graphLoading || !!window.FundsCanvasEditor?.history?.status?.().busy || !!layoutJob;
+  const label=edge?'所选关系线型':'全部关系线型';
+  control.title=label;control.setAttribute?.('aria-label',label);
   control.value=edge?(state.edgeTypes[edge]||state.edgeType):state.edgeType;
 }
 
@@ -3509,6 +3645,10 @@ function nearestRatio(P, px, py) {
   return best;
 }
 
+function graphEdgeAltPressed(event) {
+  const source=event?.originalEvent||event?.event||event;
+  return !!source?.altKey;
+}
 function isLabelShape(target) {
   if (!target || !target.get) return false;
   return target.get('name') === 'text-shape' || target.get('name') === 'text-bg-shape'
@@ -3553,13 +3693,19 @@ function initEdgeLabelDrag(graph) {
   let drag = null;  // { edge, P }
 
   graph.on('edge:mousedown', e => {
-    if (!isLabelShape(e.target)) return;
+    // Pressing the amount itself slides it along its line. With Alt held
+    // (Option on a Mac) the whole relation is the handle: the amount follows
+    // the pointer along the line from wherever the line was pressed.
+    const onLabel = isLabelShape(e.target), alt = graphEdgeAltPressed(e);
+    if (!onLabel && !alt) return;
+    if (!e.item || MIRROR_DOT_SHAPES.includes(e.target?.get?.('name'))) return;
+    const key=edgeKey(e.item.getModel());
+    const anchor=state.graphView.edgeLabelGeometry?.get(key)?.anchor;
+    if (!onLabel && (!anchor || e.item.getModel().label === undefined)) return;
     const P = edgePts(e.item);
     if (!P) return;
     if(!startGraphEdgeGesture(e,graph,finish))return;
-    const key=edgeKey(e.item.getModel());
-    const anchor=state.graphView.edgeLabelGeometry?.get(key)?.anchor;
-    const press=anchor && graph.getPointByClient(e.clientX,e.clientY);
+    const press=onLabel && anchor && Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && graph.getPointByClient(e.clientX,e.clientY);
     drag = { edge: e.item, P, key, offsetX:press?anchor.x-press.x:0, offsetY:press?anchor.y-press.y:0, startX: e.clientX, startY: e.clientY, ratio:state.edgeLabelPos[key],snapshot:state.edgeSnapshotLabels[key],
       context: caseContext(), view: state.graphView, revision: state.graphView.revision };
     e.preventDefault && e.preventDefault();
@@ -3572,7 +3718,12 @@ function initEdgeLabelDrag(graph) {
     if (!edgeDragStarted(drag, e)) return;
     try {
       const p = graph.getPointByClient(e.clientX, e.clientY);
-      const r = nearestRatio(drag.P, p.x+drag.offsetX, p.y+drag.offsetY);
+      let r = nearestRatio(drag.P, p.x+drag.offsetX, p.y+drag.offsetY);
+      // Within a few screen pixels of the middle the amount settles on the
+      // middle itself, which is also how a moved amount is put back.
+      const middle = ptAtRatio(drag.P, .5), at = ptAtRatio(drag.P, r);
+      drag.centred = Math.hypot(at.x-middle.x, at.y-middle.y) * (graph.getZoom?.() || 1) <= 6;
+      if (drag.centred) r = .5;
       state.edgeLabelPos[edgeKey(drag.edge.getModel())] = r;
       placeEdgeLabel(drag.edge, ptAtRatio(drag.P, r));
     } catch (_) { /* binding may have been revoked */ }
@@ -3584,6 +3735,10 @@ function initEdgeLabelDrag(graph) {
     if(cancelled && active.moved) {
       if(active.ratio===undefined)delete state.edgeLabelPos[active.key];else state.edgeLabelPos[active.key]=active.ratio;
       if(active.snapshot===undefined)delete state.edgeSnapshotLabels[active.key];else state.edgeSnapshotLabels[active.key]=active.snapshot;
+      syncGraphEdgeLabel(active.edge);
+    } else if(!cancelled && active.moved && active.centred) {
+      // Back on the middle: the amount is no longer a hand-placed one.
+      delete state.edgeLabelPos[active.key];delete state.edgeSnapshotLabels[active.key];
       syncGraphEdgeLabel(active.edge);
     }
     finishGraphEdgeGesture(active, cancelled);
@@ -3673,6 +3828,7 @@ function applyCanvasSnapshot(snap) {
   }
   const display = snap.display || {};
   state.layout = ['auto','force','structural','dagre','partition'].includes(display.layout) ? display.layout : 'auto';
+  state.layoutDirection = display.layoutDirection === 'TB' ? 'TB' : 'LR';
   if (['quadratic', 'line', 'polyline'].includes(display.edgeType)) state.edgeType = display.edgeType;
   if (Array.isArray(display.edgeLabels)) state.edgeLabels = new Set(display.edgeLabels.filter(key => ['money','time','summary','currency'].includes(key)));
   if (typeof display.showIds === 'boolean') state.showIds = display.showIds;
@@ -3688,7 +3844,9 @@ function applyCanvasSnapshot(snap) {
     const k = edgeKey(e);
     if (Number.isFinite(e.lx) && Number.isFinite(e.ly)) state.edgeSnapshotLabels[k] = { lx:e.lx, ly:e.ly, bw:e.bw, bh:e.bh, manual:e.labelManual!==false };
     if(Number.isFinite(e.labelRatio)&&e.labelRatio>=0&&e.labelRatio<=1)state.edgeLabelPos[k]=e.labelRatio;
-    const automatic=e.routeManual===false||e.routeManual!==true&&['screen-right','compact-arc'].includes(e.curvePolicy);
+    // The three policies are routes this program chose. An older canvas that
+    // does not say who chose a route still follows the canvas line for them.
+    const automatic=e.routeManual===false||e.routeManual!==true&&['screen-right','compact-arc','obstacle-aware'].includes(e.curvePolicy);
     if(automatic&&['screen-right','compact-arc','obstacle-aware'].includes(e.curvePolicy)&&e.type==='quadratic'&&Array.isArray(e.controlPoints)
       &&e.controlPoints.length===1&&e.controlPoints.every(p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y))) {
       const source=state.positions[e.source],target=state.positions[e.target];
@@ -4722,7 +4880,9 @@ function nodePhotoUrl(n) {
 
 function nodeSize(n) {
   const scale=state.focusNodes.get(n.account)||1;
-  const base=state.presentation.nodeStyles?.[n.account]?.size ?? (28+Math.min(24,((n.in_observation_count ?? n.in_cnt ?? 0)+(n.out_observation_count ?? n.out_cnt ?? 0))*2)+(n.is_main===1?6:n.is_same_name===1?3:0));
+  // Past a dozen records the size keeps growing slowly, so busy centers stand out.
+  const records=(n.in_observation_count ?? n.in_cnt ?? 0)+(n.out_observation_count ?? n.out_cnt ?? 0);
+  const base=state.presentation.nodeStyles?.[n.account]?.size ?? (28+Math.min(24,records*2)+Math.min(24,Math.round(6*Math.log2(Math.max(1,records/12))))+(n.is_main===1?6:n.is_same_name===1?3:0));
   return Math.max(Math.round(base*scale),nodePhotoUrl(n)?Math.round(40*scale):0);
 }
 function nodeRenderSize(n) {
@@ -4813,6 +4973,7 @@ function appendGraphItems(graph, nodes, edges, currentNodes, currentEdges, chang
     if (!item) { changed?.edge.add(edgeKey(model)); additions.push({ type: 'edge', model }); continue; }
     const current = item.getModel();
     if (current.type !== model.type || current.curvePolicy !== model.curvePolicy || current.label !== model.label
+      || (current.lane || 0) !== (model.lane || 0)
       || JSON.stringify(current.controlPoints || []) !== JSON.stringify(model.controlPoints)
       || !matchesGraphStyle(current.style, model.style) || !matchesGraphStyle(current.labelCfg?.style, model.labelCfg.style)) {
       changed?.edge.add(edgeKey(model));
@@ -4887,7 +5048,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     directionQuestionDotHits(g.edges));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -4946,6 +5107,9 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   } else if (!font || metrics?.key!==font.key || metrics.generation!==font.generation
     || metrics.context!==font.context || metrics.measure!==font.measure) view.layoutMetrics=null;
   const additions=nodes.filter(n=>!Number.isFinite(n.x)||!Number.isFinite(n.y));
+  // Added accounts may also return to a place they already had.
+  const growth=(additions.length?additions.length<nodes.length:state.justAdded?.size)&&!restoringCanvas&&!view.exportDepth
+    ?window.FundsGraphMotion?.capture(state.graph):null;
   if(additions.length&&additions.length<nodes.length&&FundsGraphLayout.placeIncremental) {
     const inverse=graphUnprojector(),obstacles=[];
     const externalOnly=additions.length>32||nodes.length>500||g.edges.length>800||oldEdges.length>800;
@@ -5016,8 +5180,8 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   let overview = null, captions = null;
   if (coldOverview) {
     captions=g.edges.map(edge=>({text:edgeLabel(edge),style:effectiveGraphLabelStyle('edge',edgeKey(edge))}));
-    overview = FundsGraphLayout.largeOverview({
-      kind:state.layout, width:W, height:H,
+    overview = FundsGraphLayout.openingOverview({
+      kind:state.layout, direction:state.layoutDirection, width:W, height:H,
       nodes:nodes.map(node => graphLayoutNode(node, false, false,view.layoutMetrics)),
       edges:g.edges.map((edge,i) => {
         const slot=prepared?.edge.slots.get(captions[i].text);
@@ -5028,7 +5192,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     });
     if (overview) {
       for (const { id, x, y } of overview.nodes) Object.assign(byId.get(id), {x, y});
-      view.lastLayout = overview.layout;
+      view.lastLayout = overview.layout;view.arranged={direction:state.layoutDirection,kind:state.layout,nodes:overview.nodes,layout:overview.layout};
       overview = true;
     }
   }
@@ -5238,6 +5402,17 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   if (selectedEdgeKey && !selectedIds.size) {
     const item = view.edgeItems.get(selectedEdgeKey);
     if (item && !item.destroyed) selectItem(item);
+  }
+  if (growth) {
+    // New accounts come out of the account they were expanded from.
+    const grow = new Map(), fresh = new Set(g.nodes.map(n => n.account).filter(id => !growth.has(id)));
+    for (let pass = 0, found = true; found && pass < 8; pass++) {
+      found = false;
+      for (const e of g.edges) for (const [id, from] of [[e.source, e.target], [e.target, e.source]]) {
+        if (fresh.has(id) && !grow.has(id) && (!fresh.has(from) || grow.has(from))) { grow.set(id, grow.get(from) ?? from); found = true; }
+      }
+    }
+    window.FundsGraphMotion.play(graph, growth, { grow });
   }
   graph.setAutoPaint(true);
   graph.paint();
@@ -5468,6 +5643,7 @@ function applyPendingGraphRecent(view,graph) {
 }
 
 function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
+  window.FundsGraphMotion?.finish(state.graph);
   state.graphCamera?.resize();
   state.graphCamera?.cancelComposition?.();
   const graph=state.graph;
@@ -5480,7 +5656,9 @@ function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
     view.fitZoom=graph.getZoom();view.clipResult=null;
     // Measure the admitted labels even when the previous pan put them outside
     // the viewport. Normal clipping resumes after the camera reaches its fit.
+    view.fitting=true;
     if (!labelsReady) applyGraphLabels(false,{clipToViewport:false});
+    else refreshCenterNames(NaN);
     const width=container.clientWidth||900,height=container.clientHeight||600;
     const items=[...nodes,...graph.getEdges()],maxZoom=Math.min(4,cap),obstacles=graphChromeObstacles();
     let measuredZoom=null,measuredBounds=null;
@@ -5535,10 +5713,11 @@ function fitGraph(cap = 1.6,{rebuild=false,labelsReady=false}={}) {
     state.graphCamera?.rebase();
     state.graphView.fitZoom = graph.getZoom();
     state.graphView.cameraFit=fit?{fits:fit.fits,zoom:graph.getZoom(),width,height}:null;
+    view.fitting=false;view.centerZoom=null;
     if(rebuild)rebuildGraphViewport();
     applyGraphViewport();
   } catch (err) { /* A disposed or incomplete host adapter cannot change data. */ }
-  finally { if(graph&&!graph.destroyed){graph.setAutoPaint?.(autoPaint);if(autoPaint)graph.paint?.();} }
+  finally { state.graphView.fitting=false; if(graph&&!graph.destroyed){graph.setAutoPaint?.(autoPaint);if(autoPaint)graph.paint?.();} }
 }
 
 async function locateGraphAdditions() {
@@ -5658,8 +5837,23 @@ function cancelGraphLayout({notify=true}={}) {
   layoutStatus();
   if(notify)graphMetric('layout-phase',{layoutPhase:'idle'});
 }
-async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null) {
+// Fitting may shift or a resized window may repack an untouched arrangement
+// by a hair. Compare shapes, not absolute coordinates.
+function graphAlreadyArranged(graph,result) {
+  const live=new Map(graph.getNodes().map(item=>{const m=item.getModel();return[m.id,m];})),n=result.nodes.length;
+  // A plain grid, or a canvas where every account is pinned, reads the same both ways.
+  if(!n||live.size!==n||result.layout?.method==='neighborhood-grid'||state.presentation.pinnedAccounts?.length>=n)return false;
+  let dx=0,dy=0,minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for(const p of result.nodes){const m=live.get(p.id);if(!m||!Number.isFinite(m.x)||!Number.isFinite(m.y))return false;dx+=(m.x-p.x)/n;dy+=(m.y-p.y)/n;
+    minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x);minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y);}
+  // A shift nobody could see at the fitted scale is not a manual change.
+  const slack=Math.min(24,Math.max(4,Math.max(maxX-minX,maxY-minY)*.005));
+  return result.nodes.every(p=>{const m=live.get(p.id);return Math.abs(m.x-p.x-dx)<=slack&&Math.abs(m.y-p.y-dy)<=slack;});
+}
+async function relayout(fit = true, reserveLabels = false, previousLayout = state.layout, inheritedCamera = null, turn = false) {
   if (!state.graph) return;
+  window.FundsGraphMotion?.finish(state.graph);
+  let mayTurn = turn;
   state.graphCamera?.resize();
   state.graphCamera?.cancelComposition?.();
   cancelGraphLayout({notify:false});
@@ -5675,7 +5869,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     clearTimeout(job.restartTimer);
     // Keep this job/history busy until the latest size/font state is stable.
     // A retired request may release resources, never roll back newer geometry.
-    job.restartTimer=setTimeout(()=>{if(owns())void relayout(fit,reserveLabels,previousLayout,cameraBaseline);},60);
+    job.restartTimer=setTimeout(()=>{if(owns())void relayout(fit,reserveLabels,previousLayout,cameraBaseline,turn);},60);
   };
   const current = () => {
     if(!owns()){if(layoutJob===job)cancelGraphLayout();return false;}
@@ -5691,7 +5885,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
   const openCamera=cameraBaseline.matrix,openZoom=cameraBaseline.zoom;
   const zoom=Math.abs(graph.getZoom?.()||1);
   let input;
-  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, chromeObstacles:graphChromeObstacles(),
+  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, chromeObstacles:graphChromeObstacles(),
     nodes: graph.getNodes().map(node => {
       const m=node.getModel(),bounds=graphLabelBounds(node,'node',false),shape=node.getKeyShape?.(),body=shape?.getBBox?.();
       const modelSize=Array.isArray(m.size)?Math.max(...m.size):m.size||32;
@@ -5719,6 +5913,10 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     }) }; }
   catch(_){finish('画布测量未完成，已保留原图。可重新布局后重试。',true);return;}
 
+  if(mayTurn&&view.arranged?.kind===input.kind&&view.arranged.direction===input.direction&&graphAlreadyArranged(graph,view.arranged)) {
+    // Nothing moved since this view was arranged: read it the other way.
+    mayTurn=false;input.direction=input.direction==='TB'?'LR':'TB';
+  }
   job.input=input;job.chromeKey=JSON.stringify(input.chromeObstacles);job.fontStatus=document.fonts?.status;
 
   if (input.nodes.length < 2) { if (fit) fitGraph();finish();return; }
@@ -5767,6 +5965,12 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
   }
   function apply(candidate) {
     if(!current())return;
+    if(mayTurn&&graphAlreadyArranged(graph,candidate.result)) {
+      // The command found its own arrangement in place: read the other way.
+      // Saved state follows only when the new reading is really drawn.
+      mayTurn=false;input.direction=input.direction==='TB'?'LR':'TB';job.best=null;
+      void calculate(kinds[0]);return;
+    }
     job.applying=true;job.phase='committing';graphMetric('layout-phase',{layoutPhase:'committing'});
     const valid=FundsGraphLayoutQuality.validate(input,candidate.result);
     if(!valid.valid)return finish('布局结果无效，已保留原图。可重新布局后重试。',true);
@@ -5775,8 +5979,9 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     const before={nodes:new Map(graph.getNodes().map(item=>{const m=item.getModel();return[m.id,{x:m.x,y:m.y}];})),
       positions:clone(state.positions),ratios:clone(state.edgeLabelPos),labels:clone(state.edgeSnapshotLabels),
       camera:camera(),lastLayout:view.lastLayout,quality:view.layoutQuality,fitZoom:view.fitZoom,
-      autoRoutes:clone(view.autoRoutes||{}),routeQuality:view.routeQuality,cameraFit:view.cameraFit};
-    const autoPaint=graph.get?.('autoPaint')!==false;
+      autoRoutes:clone(view.autoRoutes||{}),routeQuality:view.routeQuality,cameraFit:view.cameraFit,
+      direction:state.layoutDirection,arranged:view.arranged};
+    const autoPaint=graph.get?.('autoPaint')!==false,journey=window.FundsGraphMotion?.capture(graph);
     const ownsCamera=fit&&graph.getZoom?.()===openZoom&&JSON.stringify(camera())===openCamera&&cameraBaseline.intent===state.graphCamera?.getIntent?.();
     try {
       graph.setAutoPaint(false);captureEdgeLabelRatios();view.autoRoutes={...view.autoRoutes};
@@ -5800,10 +6005,14 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
         fits:ownsCamera?view.cameraFit?.fits??null:null};
       view.layoutQuality={requested:input.kind,effective:candidate.kind,assessment:candidate.quality,rendered,
         attempts:job.attempts.map(attempt=>({...attempt})),routing:job.routing?{...job.routing}:null,geometry:'measured-footprint-estimate'};
+      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout};
+      // The arrangement is complete without its journey.
+      try{if(journey)window.FundsGraphMotion.play(graph,journey);}catch(_){window.FundsGraphMotion.finish(graph);}
       finish();
     } catch(error) {
       // Rendering is a transaction too. Never save half of a candidate.
       state.positions=before.positions;state.edgeLabelPos=before.ratios;state.edgeSnapshotLabels=before.labels;
+      state.layoutDirection=before.direction;view.arranged=before.arranged;
       view.lastLayout=before.lastLayout;view.layoutQuality=before.quality;view.fitZoom=before.fitZoom;
       view.autoRoutes=before.autoRoutes;view.routeQuality=before.routeQuality;view.cameraFit=before.cameraFit;
       const restoreCamera=()=>{const group=graph.get?.('group');if(typeof group?.getMatrix==='function')group.setMatrix?.(before.camera||[1,0,0,0,1,0,0,0,1]);};
@@ -5830,7 +6039,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=scene-11');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=directed-1');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{
@@ -5872,9 +6081,6 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     if(!current())return;
     const candidate={result,kind,quality};
     if(!job.best||FundsGraphLayoutQuality.prefer(job.best.quality,quality)===quality)job.best=candidate;
-    if(kind===kinds[0]&&kinds.length>1&&result.layout?.method!=='neighborhood-grid'&&(quality.overlaps.count>0||!quality.fit.readable)) {
-      void calculate(kinds[1]);return;
-    }
     const best=job.best;
     const ownsCamera=fit&&graph.getZoom?.()===openZoom&&JSON.stringify(camera())===openCamera&&cameraBaseline.intent===state.graphCamera?.getIntent?.();
     const routeInput=graphBackgroundRoutingWorthwhile(input,best.kind)?graphLayoutRouteInput(input,best,ownsCamera):null;
@@ -6310,6 +6516,8 @@ function browseNodeFlows(workspace, counter = '') {
   const counterDisplay = counterAccount ? String(party?.display_account || counterNode?.display_account
     || party?.account_number || counterNode?.account_number || counterAccount).trim() : '';
   closeDrawer(false, { keepSelection: true });
+  // A counterparty known by name only has no number: its key selects its records, its name stands in the field.
+  if (node.name_leaf) return showAccountFlows(account, String(node.name || '').trim());
   return showAccountFlows(account, display, counterAccount, counterDisplay);
 }
 function openNodeMenu(workspace, element, trigger) {
@@ -6782,6 +6990,18 @@ async function removeEdgeFlow() {
   }
 }
 
+// A relation to review, as the view draws it: its records both ways, and those among them whose payment
+// the drawing counts on another relation.
+function drawnRelation(view, source, target) {
+  const drawn = view.index?.edgeByKey, there = drawn?.get(edgeKey({ source, target }));
+  if (!there) return null;
+  const reversed = source !== target ? drawn.get(edgeKey({ source: target, target: source })) : null;
+  const back = reversed?.kind !== 'source_ledger' ? reversed : null;
+  return { view, revision: view.revision, source, target, forward_ids: (there.ids || []).map(String), reverse_ids: (back?.ids || []).map(String),
+    elsewhere_ids: [there, back].flatMap(edge => edge?.elsewhere_ids || []).map(String),
+    analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest };
+}
+
 function bindEdgeWorkspaceUI() {
   $('#edgeRemove').onclick = () => { void removeEdgeFlow(); };
   $('#drawerBody').addEventListener('click', event => {
@@ -6792,17 +7012,14 @@ function bindEdgeWorkspaceUI() {
     if (button.id === 'edgeRemove') { void removeEdgeFlow(); return; }
     if (workspace.phase !== 'ready') return;
     if (button.id === 'edgeReview') {
-      const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
-      const reverseIds = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed?.ids || [] : [];
-      if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
+      const edge = drawnRelation(workspace.view, workspace.source, workspace.target);
+      if (!edge) return;
+      if (edge.forward_ids.length > 1024 || edge.reverse_ids.length > 1024) {
         toast('该关系超过单次核对上限，请先缩小画布筛选范围。', 'warn');
         return;
       }
       closeEdgeMenu(false);
-      void openContext(null, { view: workspace.view, revision: workspace.revision,
-        source: workspace.source, target: workspace.target, forward_ids: workspace.ids.map(String),
-        reverse_ids: reverseIds.map(String), analysis_revision: state.lastGraph.analysis_revision,
-        membership_digest: state.lastGraph.membership_digest });
+      void openContext(null, edge);
       return;
     }
     if (button.classList.contains('edge-more')) openEdgeMenu(button);
@@ -7292,7 +7509,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
     const latest = (group.group_verdicts || [])[0];
     const wholeActions = (group.open ? whole('separate', '其余全部不是同一笔') : '')
       + (latest ? whole('open', '撤回整组认定') : '');
-    const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${latest.created_at} UTC）：组内各笔互不相同`)}</p>` : '';
+    const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${fmtLocalStamp(latest.created_at, false)}）：组内各笔互不相同`)}</p>` : '';
     /* A related pair matches the other facts only in part (F47): its amounts
      * or times may differ, so the group is not one of equal time and amount. */
     const facts = (page?.items || []).some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
@@ -7335,6 +7552,19 @@ async function loadSameSidePairPage(selection, key, offset) {
   }
 }
 
+// A decision can move a payment to another relation: the review reads its relation again as it is now
+// drawn, inside the window and filter it was opened in.
+async function redrawnContextEdge(selection, operation) {
+  try { await window.FundsInvestigation?.waitForOpeningProjection?.(); } catch (_) { /* the view is not drawn: no relation */ }
+  if (!operation.current()) return false;
+  const edge = window.FundsInvestigation?.projectionReady?.() === false ? null
+    : drawnRelation(state.graphView, selection.edge.source, selection.edge.target);
+  if (edge) { Object.assign(selection.edge, edge); return true; }
+  closeContext();
+  toast('认定已保存，请在画布上重新打开这条连线。', 'warn');
+  return false;
+}
+
 /* One answer about two flows of a same-side group (or, with scope "group",
  * every open pair of it); the counts change, so the graph and this modal
  * reload as after a same-pair answer, on the page the user was reading. */
@@ -7352,8 +7582,7 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
     if (operation.reloaded()) {
@@ -7484,8 +7713,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
     await loadGraph();
     await refreshMirrorRows(context);
     if (!operation.current()) return;
-    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
-      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    if (selection.edge && !await redrawnContextEdge(selection, operation)) return;
     selection.keepPicks = picks;
     await loadContext();
     if (operation.reloaded()) {
@@ -7651,9 +7879,9 @@ async function loadContext() {
   try {
     if (request.edge) {
       if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
-      const { source, target, forward_ids, reverse_ids, analysis_revision, membership_digest } = request.edge;
+      const { source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest } = request.edge;
       value = await api('/api/context/edge', { method: 'POST', ...jsonOpts({
-        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, analysis_revision, membership_digest,
+        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, elsewhere_ids, analysis_revision, membership_digest,
       }) });
     } else {
       value = await api(`/api/context/${encodeURIComponent(request.flowId)}?review=true&x=${request.x}&${contextQuery(context)}`);
@@ -7726,9 +7954,7 @@ function contextFundsMarkup(directions, options = {}, aggregate = true) {
   const line = (direction, description) => {
     const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
     const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
-    const amountLabel = booked?.amount_totals.map(total => total.amount != null && total.currency
-      ? moneyLabel(total.amount, total.currency) : '—').join(' / ')
-      || booked?.total || '—';
+    const amountLabel = booked ? totalLabel(booked.amount_totals, booked.total).replaceAll('\n', ' / ') : '—';
     const time = options.time ? `<small>${esc(contextLineTime(meta?.times, options.format))}</small>` : '';
     const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';
     const summary = options.summary ? `<small>摘要 ${esc(meta?.summaries?.join(' / ') || '—')}</small>` : '';
@@ -7790,11 +8016,12 @@ function renderContextLines(selection) {
   if (!links) return;
   const funds = selection.lineFunds;
   links.innerHTML = contextFundsMarkup(funds, selection.lineOptions, selection.data.review.kind === 'edge');
-  const totals = $('#ctxLineTotals'), amount = funds?.totals;
+  const totals = $('#ctxLineTotals');
   if (totals) {
-    const direction = {forward:'左 → 右', reverse:'右 → 左', balanced:'持平'}[amount?.direction];
-    totals.innerHTML = `<div><dt>总额</dt><dd>${amount ? moneyHtml(amount.total, amount.currency) : '待核'}</dd></div>
-      <div><dt>净值</dt><dd>${amount ? esc(direction) + ' ' + moneyHtml(amount.net, amount.currency) : '待核'}</dd></div>`;
+    const direction = {forward:'左 → 右 ', reverse:'右 → 左 ', balanced:'持平 '};
+    const each = write => funds?.totals?.length ? funds.totals.map(write).join('<br>') : '—';
+    totals.innerHTML = `<div><dt>总额</dt><dd>${each(item => moneyHtml(item.total, item.currency))}</dd></div>
+      <div><dt>净值</dt><dd>${each(item => (direction[item.direction] || '') + moneyHtml(item.net, item.currency))}</dd></div>`;
   }
 }
 
@@ -8974,7 +9201,7 @@ function renderCtxRows(rows, picked) {
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
-      <td>${text(direction)}${directionBasis}</td><td class="amt">${row.amount == null ? '—' : moneyHtml(row.amount, row.currency)}</td>
+      <td>${text(direction)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
@@ -9361,7 +9588,7 @@ function renderBatchRows(context) {
   $('#batchCount').textContent = `${fmtCount(batchView.rows.length)} 个批次`;
   $('#batchListScroll').hidden = !batchView.rows.length; $('#batchHorizontalScroll').hidden = !batchView.rows.length;
   $('#batchList').innerHTML = batchView.rows.map((batch, index) => `<tr data-batch-id="${esc(batch.id)}">
-    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span></div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at))}</time></td>
+    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span></div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
     <td class="batch-number${nonzero(batch.rows_imported) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_imported ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_skipped) ? ' has-skipped' : ' is-zero'}">${esc(fmtCount(batch.rows_skipped ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_dup) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_dup ?? 0))}</td>
@@ -10259,14 +10486,22 @@ function bindUI() {
   syncEdgeTypeControl();
   $('#edgeTypeSel').onchange = e => {
     const value=e.target.value,key=state.graphView.selectedEdge;
-    if(!key || !['line','polyline','quadratic'].includes(value) || _selItem?.getModel?.().source===_selItem?.getModel?.().target)return;
-    const work=()=>{
+    if(!['line','polyline','quadratic'].includes(value) || state.graphLoading || layoutJob)return syncEdgeTypeControl();
+    if(key && _selItem?.getModel?.().source===_selItem?.getModel?.().target)return;
+    // No relation selected: the whole canvas takes this line, and so does
+    // everything added, expanded, reopened or exported later. Lines the user
+    // set one by one keep their own choice.
+    const work=key?()=>{
       captureEdgeLabelRatios();savePositions();state.edgeTypes[key]=value;state.forceFit=false;renderGraph();
+    }:()=>{
+      if(state.edgeType===value)return;
+      captureEdgeLabelRatios();savePositions();state.edgeType=value;state.forceFit=false;renderGraph();
+      try{preferenceStorage.setItem('fund_edge_type',value);}catch(_){/* The canvas keeps the choice; only this device's default is not stored. */}
     };
-    if(window.FundsCanvasEditor?.command)return window.FundsCanvasEditor.command('修改所选关系线型',work);
+    if(window.FundsCanvasEditor?.command)return window.FundsCanvasEditor.command(key?'修改所选关系线型':'修改全部关系线型',work);
     return work();
   };
-  $('#btnRelayout').onclick = () => relayout(true);
+  $('#btnRelayout').onclick = () => relayout(true,false,state.layout,null,FundsGraphLayout.directed(state.layout));
   $('#btnArrangeLabels').onclick = () => {const previous=state.layout;state.layout='structural';window.FundsCanvasEditor?.syncControls?.();return relayout(true,true,previous);};
   $('#btnFit').onclick = () => {if(graphCameraInteractionAllowed())fitGraph(1.6);};
   $('#btnClearGraph').onclick = async () => {
@@ -10362,6 +10597,7 @@ function bindUI() {
     };
     const cancel = () => done(null);
     cancelGraphImageExport = cancel;
+    window.FundsGraphMotion?.finish(graph);
     view.exportDepth += 1;view.exportFooterHeight=footerHeight;view.exportLabelScale=scale;
     state.graphCamera?.cancelFocus?.('export');
     syncMinimapNavigation();
@@ -10478,7 +10714,7 @@ function bindUI() {
       const label=scope==='all'?edgeLabel(source):m.fundsLabel ?? m.label ?? edgeLabel(m.data || source);
       return {
         source: m.source, target: m.target, type: m.type || state.edgeType,
-        curvePolicy:m.curvePolicy||null,labelPlacement:m.labelPlacement||'inline',
+        curvePolicy:m.curvePolicy||null,lane:m.type==='line'&&m.lane?1:0,labelPlacement:m.labelPlacement||'inline',
         routeManual:Object.prototype.hasOwnProperty.call(state.edgeTypes,edgeKey(m))||!!state.edgeBendPos[edgeKey(m)]?.length,
         routeAutoEligible:scope==='all'||(!view.visibleIds&&!graphViewIsFiltered())||graphHasSimpleGeometry(),
         style: graphRelationStyle(source, false, 'dark', snapshotWidths), labelStyle: effectiveGraphLabelStyle('edge',edgeKey(source),'dark'),
@@ -10490,7 +10726,9 @@ function bindUI() {
         ly: !item&&hasRatio?null:Number.isFinite(point?.y)?+point.y.toFixed(2):savedLabel.ly??null,
         bw: background != null ? background.attr('width') : savedLabel.bw ?? null,
         bh: background != null ? background.attr('height') : savedLabel.bh ?? null,
-        data: metadata(scope==='all'?source:m.data || {}, ['cnt', 'ids', 'amount_totals', 'total', 'currencies', 'funds', 'event_summary', 'pending_observation_count', 'pending_pair_observation_count', 'funds_pending', 'time_basis_pending', 'kind', 'source_ledger', 'source_ledger_label']),
+        data: {...metadata(scope==='all'?source:m.data || {}, ['cnt', 'ids', 'amount_totals', 'total', 'currencies', 'funds', 'event_summary', 'pending_observation_count', 'pending_pair_observation_count', 'funds_pending', 'time_basis_pending', 'kind', 'source_ledger', 'source_ledger_label']),
+          // An exported page has no side panel to say where these records are counted.
+          ...(scope==='visible'&&source.counted_elsewhere>0?{counted_on_text:countedElsewhereText(source)}:{})},
       };
     });
     for (const entry of prepared) {
@@ -10511,7 +10749,7 @@ function bindUI() {
     const relationFilter = state.presentation.relationFilter;
     return current() ? { case_id: context.caseId, case_name: caseName, w: width, h: height, nodes: prepared.map(entry => entry.node), edges,
       presentation: newGraphPresentation(state.presentation),
-      display: { layout:state.layout,edgeType:state.edgeType,edgeLabels:[...state.edgeLabels],showIds:state.showIds,showPhotos:state.showPhotos,
+      display: { layout:state.layout,layoutDirection:state.layoutDirection,edgeType:state.edgeType,edgeLabels:[...state.edgeLabels],showIds:state.showIds,showPhotos:state.showPhotos,
         labelMode:view.labelMode,labelRenderPolicy:'clean-midpoint-v1',edgeKeys:EDGE_KEY_FORMAT },
       view: {scope, ...projectionMetadata, ...(state.lastGraph.resolution ? { statistics_policy: state.lastGraph.statistics_policy, resolution_revision: state.lastGraph.resolution.revision } : {}), mode: graphViewIsFiltered() ? 'filtered' : state.graphView.visibleIds ? 'neighborhood' : 'overview',
         ...(scope==='visible'&&window.FundsInvestigation?.exportWindow?.()?{time_window:window.FundsInvestigation.exportWindow()}:{}),
