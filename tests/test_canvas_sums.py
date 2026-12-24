@@ -14,6 +14,7 @@ from app import analysis_snapshot, canvas_totals, db
 from app.services import canvas_answer, canvas_flows, canvas_sums, case_database, case_database_review as review
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_money_reference import effective, generate, track
+from test_cross_source_support import register as one_by_one
 from test_event_import import csv_rows
 from test_mirror_pending_groups import decide
 from test_folder_evidence import accepted
@@ -294,7 +295,7 @@ def test_only_a_whole_number_is_one_account_whoever_its_records_name(client, mak
         text = asker(cid)(payee="钱乙")
         assert first(text).startswith("钱乙 收进共 1 笔，合计 CNY 20.00。") and "用的账号" not in text and "一并计入" not in text
         # What else stands on such a number is told of, and given to no one.
-        assert re.search(r"与钱乙同号（.*）的另有 3 笔户名写作别的名字（“孙丙”“钱\*”）或空着，这个号码认不准是同一账户，收进合计 CNY 16.00，没有计入。", text), text
+        assert re.search(r"与钱乙同号（.*）的另有 3 笔户名写作“孙丙”“钱\*”或空着，这个号码认不准是同一账户，收进合计 CNY 16.00，没有计入。", text), text
     finally:
         case_database.release(cid)
 
@@ -442,6 +443,38 @@ def test_one_number_the_case_holds_for_two_accounts():
     ("钱乙", "孙*", False), ("钱乙", "孙丙", False), ("张三", "张三丰", False), ("钱乙", "钱乙商行", True), ("张*", "张家港合成公司", False), ("合成商贸有限公司", "合成科技有限公司", False)])
 def test_which_names_may_be_one_person(one, other, same):
     assert canvas_sums._same(one, other) is canvas_sums._same(other, one) is same
+
+
+def test_a_short_own_number_another_ledger_gives_to_someone_else(client, make_case):
+    """Two tables imported one by one key it by the number itself."""
+    own = "8888", "钱乙"
+    cid = make_case(f"Synthetic short {uuid4().hex[:8]}")
+    for number, rows in enumerate(([(own, "01", own, LIN, "300.00"), (own, "02", own, LIN, "4.00")],
+                                   [(ZHOU, "03", ("8888", "孙丙"), ZHOU, "7.00"), (ZHOU, "04", ("8888", ""), ZHOU, "5.00")])):
+        one_by_one(client, cid, (f"book{number}.csv", csv_rows([{
+            "交易流水号": f"SHORT{day}", "交易时间": f"2026-03-{day} 09:00:00", "本方账号": mine[0], "本方户名": mine[1], "付款账号": payer[0], "付款人名称": payer[1],
+            "收款账号": payee[0], "收款人名称": payee[1], "交易金额": amount, "交易币种": "CNY", "摘要": "往来款"} for mine, day, payer, payee, amount in rows])))
+    try:
+        text = asker(cid)(payer="孙丙")
+        assert re.match("孙丙 (付出|付给 周测试 )共 1 笔，合计 CNY 7.00", first(text)), text
+        assert "付出合计 CNY 309.00，没有计入。" in text
+        text = asker(cid)(payer="钱乙")
+        assert first(text).startswith("钱乙 付出共 3 笔，合计 CNY 309.00") and "与钱乙同号（8888）的另有 1 笔户名写作“孙丙”，" in text, text
+        assert "合计 CNY 316.00" in first(asker(cid)(payer="8888"))
+    finally:
+        case_database.release(cid)
+
+
+def test_another_firm_on_a_public_number_leaves_the_sum_sure(client, make_case):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-04 09:00:00", LIN, ("95588", "合成甲公司"), "100.00", "CNY"), (LIN, "2026-03-05 09:00:00", LIN, ("95588", "合成乙公司"), "20.00", "CNY")])
+    try:
+        ask = asker(cid)
+        assert "与合成甲公司同号（95588）的另有 1 笔" in ask(payer="林合成", payee="合成甲公司")
+        [[paid]] = ask.facts.paid.values()
+        assert paid.amount == Decimal("100.00")
+    finally:
+        case_database.release(cid)
 
 
 @pytest.mark.parametrize("number", ["12345678", "NRA12345678901"])

@@ -357,8 +357,7 @@ def _named(side, value):
         return f"coalesce({name},'') in (select coalesce({name},'') from {side}_names where {like(name)})"
     return (f"({written(side + '_name')} or (way='{own_way}' and ({written('own_name')} or own_card=?))"
             f" or {side}_party in (select party from party_numbers where number=?)"
-            f" or {side}_key in (select key from party_names where known and not whole and {like('name')})"
-            f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 12)
+            f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 9)
 
 
 def _where(given):
@@ -431,6 +430,7 @@ class Flows:
     def __init__(self, facts, opened, canvas=None):
         self.facts, self.opened, self.canvas = facts, opened, canvas
         self.called = {}  # Each account asked for by name, and what it is called for that.
+        self.others = set()  # What was told of others on a shared number, which leaves the asked person's sum as sure.
 
     def read(self, snap, target):
         """The text for the model. Less its last paragraph it is what the person is shown."""
@@ -536,7 +536,7 @@ class Flows:
         if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(
                 # One account of a person is not all the person paid.
                 "select count(*) from ledger_rows where list_has_any([own_account,own_card,peer_account],?::varchar[])", [named]).fetchone()[0]:
-            fresh, unsure = {}, bool(notes) or self.unsure or self._undecided(db, where, params)[1]
+            fresh, unsure = {}, bool({*notes} - self.others) or self.unsure or self._undecided(db, where, params)[1]
             for one in self._between(db, where, params):
                 fresh.setdefault((one.payer, one.payee), []).append(None if unsure or one.amount is None else one)
             facts.paid.update(fresh)
@@ -731,8 +731,10 @@ class Flows:
                 account = "、".join(sorted(held)[:3]) + (f" 等 {len(held)} 个" if len(held) > 3 else "")
                 total = f"，{'，'.join(sums)}，没有计入。"
                 if state == "short":
-                    names = (f"户名写作别的名字（{shown}）" + ("或空着" if "" in called else "")) if shown else "户名空着"
+                    names = f"户名写作{shown}" + ("或空着" if "" in called else "") if shown else "户名空着"
                     notes.append(f"与{_text(person)}同号（{_text(account)}）的另有 {count} 笔{names}，这个号码认不准是同一账户{total}")
+                    if not any(canvas_sums._same(name, person) for name in called):
+                        self.others.add(notes[-1])
                     continue
                 # Of several accounts of the person, which.
                 notes.append(f"{_text(person)}用的账号{f'（{account}）' if len(set(numbers.values())) > 1 else ''}另有 {count} 笔" + (

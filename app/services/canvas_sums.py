@@ -145,27 +145,29 @@ def ask(connection, person):
         return
     accounts = defaultdict(lambda: defaultdict(list))
     if _plain(person).strip("*"):
-        for whole, number, key, known, *row in connection.execute(f"""select n.whole,n.number,n.key,n.known,n.written,n.name,n.name<>'' and {LIKE.format('n.name')},
+        for whole, number, key, known, *row in connection.execute(f"""select n.whole,coalesce(n.number,n.key),n.key,n.known,n.written,n.name,n.name<>'' and {LIKE.format('n.name')},
                     p.own,p.label,n.records from party_names n join parties p using(key)
-                where (n.whole,n.number) in (select whole,number from party_names where name<>'' and {LIKE.format('name')}) order by all""", [person] * 6).fetchall():
-            accounts[whole, number][key, known].append(row)
+                where (n.whole,coalesce(n.number,n.key)) in (select whole,coalesce(number,key) from party_names where name<>'' and {LIKE.format('name')}) order by all""", [person] * 6).fetchall():
+            accounts[whole, number][key].append((*row, known))
     rows = [(person, "", "", "", "none", "")]
     for (whole, _), keys in accounts.items():
         asked = {name for written in keys.values() for _, name, named, *_ in written if named}
-        for (key, known), written in keys.items():
+        for key, written in keys.items():
             if not whole:
-                all_ = known and any(named for _, _, named, *_ in written)
-                rows += [(person, key, as_written, name, "named" if named or all_ else "short", "") for as_written, name, named, *_ in written]
+                # The one name of such an end stands for the records that write none, not for those that write another.
+                only = any(named and known for _, _, named, *_, known in written)
+                rows += [(person, key, as_written, name, "named" if named or only and not name else "short", "")
+                         for as_written, name, named, *_ in written]
                 continue
             mine = [name for _, name, named, *_ in written if named]
             fits = {name: any(_same(name, one) for one in mine or asked) for _, name, named, *_ in written if not named}
             # Two full names that both fit 钱* are not both that person.
             full = [name for name, fit in fits.items() if fit and name and "*" not in _plain(name)]
             others = {name for name, fit in fits.items() if not fit} | {name for name in full if not all(_same(name, one) for one in full)}
-            _, _, _, own, called, _ = written[0]
+            _, _, _, own, called, *_ = written[0]
             found = any(_same(called, one) for one in mine)
             states, counts = {}, Counter()
-            for _, name, named, _, _, records in written:
+            for _, name, named, _, _, records, _ in written:
                 if named:
                     states[name] = "named"
                 elif not fits[name]:
@@ -261,7 +263,7 @@ def _parties(seen, registered):
             # The one name of an end that has only one stands for it wherever it is written.
             pairs = dict.fromkeys([*alone[key], *((name, name) for name in names if only and key not in whole)])
             number = whole.get(key) or (None if key.startswith(counterparty.LEAF_PREFIX) else min(numbered[key] - {""}, default=None))
-            known += [(key, *pair, number, key in whole, key in whole or only, alone[key][pair], pair[1] in group["own_names"],
+            known += [(key, *pair, number, key in whole, key in whole or only and pair[1] in ("", *names), alone[key][pair], pair[1] in group["own_names"],
                        key in whole and bool(names) and not _same(pair[1], label)) for pair in sorted(pairs)]
         numbers += [(party, number) for number in sorted(group["numbers"])]
     return parties, known, numbers
