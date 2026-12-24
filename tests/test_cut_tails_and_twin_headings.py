@@ -432,6 +432,9 @@ HELD = {
         [*WHOLE, "原币金额", "摘要"], _with(OLDEST_FIRST, ["", "转存"], ["50.00", "消费"]), ["2024-01-05", OWN, "借", "850.00", "100.00"]),
     "a copy of the amount blank in the row above": (
         [*WHOLE, "原币金额", "摘要"], _with(OLDEST_FIRST, ["1000.00", "转存"], ["", "消费"]), ["2024-01-05", OWN, "借", "850.00", "100.00"]),
+    "a copy of the amount after a first amount equal to its balance": (
+        [*WHOLE, "原币金额", "实付", "摘要", "备注"], _with(OLDEST_FIRST, ["1000.00", "", "转存", "甲"], ["50.00", "", "消费", "甲"]),
+        ["2024-01-05", OWN, "借", "850.00", "100.00", "100.00", "", "消费"]),
     "copies of the amount and the balance by turns": (
         [*WHOLE, "原币金额", "可用余额", "折算金额", "摘要", "备注"],
         _with(OLDEST_FIRST, ["1000.00", "1000.00", "1000.00", "转存", "甲"], ["50.00", "950.00", "50.00", "", ""]),
