@@ -13,6 +13,8 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
+from itertools import product
+from math import prod
 import datetime as dt
 import json
 
@@ -23,6 +25,8 @@ from . import import_posting_overlap as overlap
 PLAN_KEY = "_relisted_rows"
 FIELDS = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
 ALSO_STATES = "also_states"
+# Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
+WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
 
 def second(row, details):
@@ -268,13 +272,67 @@ def restated(plan, incoming, by_position, file_of):
     return [positions for positions in files.values() if len(positions) > 1]
 
 
+def _open_ends(edges, opening):
+    """``(how many walks, balances they start from)`` of what ``opening`` (None: not known) does not lead to: the
+    postings of one moment are ``(balance it starts from, balance it leaves)``. 0 where one walk takes up all."""
+    lead, step = Counter(), {}
+
+    def root(node):
+        while step.setdefault(node, node) != node:
+            step[node] = node = step[step[node]]
+        return node
+
+    for start, left in edges:
+        lead[start] += 1
+        lead[left] -= 1
+        step[root(start)] = root(left)
+    if opening is not None:
+        lead[opening] -= 1
+        root(opening)
+    waiting = Counter()
+    for node, count in lead.items():
+        waiting[root(node)] += max(count, 0)
+    # What only turns round in itself is taken up by nothing either.
+    held = None if opening is None else root(opening)
+    return sum(count or int(part != held) for part, count in waiting.items()), {node for node, count in lead.items() if count > 0}
+
+
+def _times(edges, stated, openings):
+    """``{(number, change, balance): times}``: how often the account moved for each posting that ``stated`` rows of one
+    moment write under one number, amount and balance, where a bank prints the balance after all of a batch beside
+    each of it. The fewest that leave the least without a balance to start from; ``edges`` are the other postings."""
+    keys = sorted(stated, key=str)
+
+    def count(times):
+        walk = edges + [(balance - many * change, balance) for (_, change, balance), many in zip(keys, times)]
+        return min((_open_ends(walk, opening) for opening in openings), key=lambda found: found[0])
+
+    times = [1] * len(keys)
+    least, starts = count(times)
+    best = int(None in openings)
+    if least <= best:
+        return dict(zip(keys, times))
+    if prod(stated[key] for key in keys) <= WALKS_TRIED:
+        _, _, times = min((count(tried)[0], sum(tried), tried) for tried in product(*(range(1, stated[key] + 1) for key in keys)))
+        return dict(zip(keys, times))
+    for place, key in enumerate(keys):
+        if least <= best:
+            break
+        if key[2] - key[1] not in starts:
+            continue
+        for many in range(2, stated[key] + 1):
+            tried = [*times[:place], many, *times[place + 1:]]
+            if (found := count(tried))[0] < least:
+                (least, starts), times = found, tried
+    return dict(zip(keys, times))
+
+
 def _several(plan, groups, by_position, numbers):
-    """``(position, position) -> bool``: whether the balances show that two rows of one number, second, amount and
-    balance are two postings all the same. A bank prints the closing balance beside each posting of a batch: the
-    moment before left the account short of all of them, not of one. Or the amount came back in between, and
+    """``(position, position, positions kept already) -> bool``: whether the balances show that two rows of one number,
+    second, amount and balance are two postings all the same (``_times``). Or the amount came back in between, and
     another number the bank issued differs."""
-    books, wanted = defaultdict(lambda: defaultdict(Counter)), {by_position[pos]["self_account"] for positions in groups for pos in positions}
-    size = {pos: len(positions) for positions in groups for pos in positions}
+    books, wanted = defaultdict(lambda: defaultdict(list)), {by_position[pos]["self_account"] for positions in groups for pos in positions}
+    grouped, known = {pos for positions in groups for pos in positions}, {}
 
     def moved(row):
         amount, balance = Decimal(str(row["amount"] or 0)), same_ledger_repeat.decimal(row.get("balance"))
@@ -284,26 +342,50 @@ def _several(plan, groups, by_position, numbers):
     def book(pos):
         return plan["records"][pos - 1]["member_path"], by_position[pos]["self_account"], by_position[pos].get("currency") or ""
 
+    def posting(pos):
+        balance, change = moved(by_position[pos])
+        return overlap._number_reading(overlap.stated_trade_no(by_position[pos])), change, balance
+
     for pos, row in by_position.items():
-        if row.get("self_account") in wanted and row.get("trade_time"):
-            books[book(pos)][str(row["trade_time"])][moved(row)] += 1
+        if row.get("self_account") in wanted and row.get("trade_time") and moved(row)[1]:
+            books[book(pos)][str(row["trade_time"])].append(pos)
     order = {key: sorted(moments) for key, moments in books.items()}
 
-    def told(one, other):
+    def moment(key, at):
+        """The postings of one written time: those under a number several rows write, and the others."""
+        stated, edges = Counter(), []
+        for pos in books[key][at]:
+            if pos in grouped:
+                stated[posting(pos)] += 1
+            else:
+                balance, change = moved(by_position[pos])
+                edges.append((balance - change, balance))
+        return edges, stated
+
+    def openings(key, at):
+        """The balances the time before may have ended with."""
+        place = bisect_left(order[key], at)
+        if not place:
+            return [None]
+        edges, stated = moment(key, order[key][place - 1])
+        edges += [(balance - many * change, balance) for (_, change, balance), many in _times(edges, stated, [None]).items()]
+        ends = Counter(left for _, left in edges)
+        ends.subtract(Counter(start for start, _ in edges))
+        return sorted(left for left, count in ends.items() if count > 0) or sorted({left for _, left in edges})
+
+    def told(one, other, kept):
         balance, change = moved(by_position[one])
         if not change:
             return False
-        moments, ordered, at = books[book(one)], order[book(one)], str(by_position[one]["trade_time"])
-        place = bisect_left(ordered, at)
-        # The balances the other postings of the moment lead to from the moment before, each from the one it starts from.
-        reached = {left for left, _ in moments[ordered[place - 1]]} if place else set()
-        waiting = {(left, by) for left, by in moments[at] if by} - {(balance, change)}
-        while leads := {(left, by) for left, by in waiting if any(left - count * by in reached for count in range(1, moments[at][left, by] + 1))}:
-            waiting -= leads
-            reached |= {left for left, _ in leads}
-        if balance - change not in reached and any(balance - count * change in reached for count in range(2, size[one] + 1)):
+        key, at = book(one), str(by_position[one]["trade_time"])
+        if (key, at) not in known:
+            edges, stated = moment(key, at)
+            known[key, at] = (_times(edges, stated, openings(key, at)[:OPENINGS_TRIED]),
+                              {moved(by_position[pos]) for pos in books[key][at]})
+        times, moves = known[key, at]
+        if sum(posting(at) == posting(one) for at in kept) < times[posting(one)]:
             return True
-        return (balance - change, -change) in moments[at] and None not in (mine := numbers(one), theirs := numbers(other)) and (
+        return (balance - change, -change) in moves and None not in (mine := numbers(one), theirs := numbers(other)) and (
             overlap._shared_relation(mine, theirs) == "distinct")
 
     return told
@@ -323,7 +405,7 @@ def told_twice(plan, groups, by_position, records, numbers, taken):
         for pos in sorted(wrote, key=lambda pos: (-full[pos], pos)):
             peer = next((peer for peer in kept if (reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
                          and (reason == "posting" or None not in (clock(pos), clock(peer)))
-                         and _told(reason, numbers(pos), [numbers(peer)]) and not several(pos, peer)), None)
+                         and _told(reason, numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)), None)
             if peer is None:
                 kept.append(pos)
             elif _facts(by_position[pos]) != _facts(by_position[peer]) or reason == "posting" and _told_apart(numbers(pos), numbers(peer)):

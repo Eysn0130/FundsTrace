@@ -226,22 +226,49 @@ def test_a_row_listed_again_between_payments_of_one_amount_counts_once(client, m
 @pytest.mark.parametrize("form", ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d"])
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("moment,count,total", [
-    ([("付", "800.00", "SNB", "货款"), ("付", "800.00", "SNB", "往来"), ("收", "900.00", "SNX", "退")], 5, "1330.00"),
-    ([("付", "900.00", "SNX", "费"), ("付", "700.00", "SNB", "货款"), ("付", "700.00", "SNB", "往来")], 5, "1330.00"),
-    ([("付", "800.00", "SNB", "货款"), ("付", "800.00", "SNB", "往来"), ("收", "900.00", "SNX", "退"),
-      ("付", "800.00", "SNY", "货款")], 6, "1430.00"),
-    ([("付", "900.00", "SNB", "货款"), ("付", "900.00", "SNB", "往来"), ("付", "800.00", "SNX", "货款")], 4, "1230.00"),
-], ids=["money back after the batch", "a payment before the batch", "both", "one posting listed twice"])
+    (["付 100 800 B 货款", "付 100 800 B 往来", "收 100 900 X 退"], 5, "1330.00"),
+    (["付 100 900 X 费", "付 100 700 B 货款", "付 100 700 B 往来"], 5, "1330.00"),
+    (["付 100 800 B 货款", "付 100 800 B 往来", "收 100 900 X 退", "付 100 800 Y 货款"], 6, "1430.00"),
+    (["付 100 900 B 货款", "付 100 900 B 往来", "付 100 800 X 货款"], 4, "1230.00"),
+    (["付 100 900 X 费", "收 100 1000 Y 退", "付 100 900 B 货款", "付 100 900 B 往来"], 5, "1330.00"),
+    (["付 50 950 X 费", "收 50 1050 B 货款", "收 50 1050 B 往来"], 5, "1180.00"),
+    (["付 200 800 X 费", "收 200 1200 B 退款", "收 200 1200 B 往来"], 5, "1630.00"),
+    (["收 50 1050 X 费", "付 50 950 B 货款", "付 50 950 B 往来"], 5, "1180.00"),
+    (["付 100 900 X 费", "收 100 1000 Y 退", "付 100 800 B 货款", "付 100 800 B 往来"], 6, "1430.00"),
+    (["付 100 900 X 费", "收 200 1100 Y 退", "付 100 900 B 货款", "付 100 900 B 往来"], 6, "1530.00"),
+], ids=["money back after the batch",
+        "a payment before the batch",
+        "both",
+        "one posting listed twice",
+        "listed twice after money back",
+        "a payment, then received twice",
+        "a payment, then refunded twice",
+        "a receipt, then paid twice",
+        "paid and back, then paid twice",
+        "paid and received, then paid twice"])
 def test_rows_of_one_batch_count_as_often_as_the_balances_of_the_moment_need(client, make_case, form, turned, moment, count, total):
-    """Payments of 100 from 1,000 within one written time, two of them under one number with the balance after the
+    """Postings from 1,000 on within one written time, two rows of them under one number with the balance after the
     batch: what the other rows of the moment leave tells whether the account paid once or twice."""
     from datetime import datetime
     template = dict(zip(HEAD, ledger(1)[0]))
     rows = [[{**template, "交易时间": f"{datetime(2025, 1, day, 10, 0, 5):{form}}", "收付标志": side, "交易金额": amount,
-              "交易后余额": balance, "交易流水号": number, "摘要": text}[name] for name in HEAD]
+              "交易后余额": balance, "交易流水号": "SN" + number, "摘要": text}[name] for name in HEAD]
             for day, side, amount, balance, number, text in (
-                (3, "收", "1000.00", "1000.00", "SN0", "货款"), *((4, side, "100.00", *rest) for side, *rest in moment),
-                (5, "付", "30.00", f"{float(moment[-1][1]) - 30:.2f}", "SN3", "货款"))]
+                (3, "收", "1000.00", "1000.00", "0", "货款"), *((4, *row.split()) for row in moment),
+                (5, "付", "30.00", str(int(moment[-1].split()[2]) - 30), "3", "货款"))]
     case = make_case("SYN batch of the moment")
     load(client, case, ("a.csv", table(rows[::-1] if turned else rows, HEAD)))
     assert (counted(client, case), asked(client, case)) == ((count, [("CNY", total)]), 0)
+
+
+def test_a_day_of_many_postings_listed_twice_is_read_in_linear_time():
+    """Every balance of a day leads to the next: counting a batch must not walk the whole day for each of its rows."""
+    from collections import Counter
+    from decimal import Decimal
+    from time import process_time
+    from app.services import import_reprints
+    stated = Counter({(("SN", n), Decimal(10), Decimal(1000 + 10 * n)): 2 for n in range(1, 5001)})
+    begun = process_time()
+    for openings in ([Decimal(1000)], [None], [Decimal(7)]):
+        assert set(import_reprints._times([], stated, openings).values()) == {1}
+    assert process_time() - begun < 5

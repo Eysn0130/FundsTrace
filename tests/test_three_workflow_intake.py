@@ -326,7 +326,7 @@ def test_trial_workbook_equal_rows_conform_to_direct_fact_identity(client, make_
 
 @pytest.mark.parametrize("directory", [False, True], ids=["direct", "directory"])
 @pytest.mark.parametrize("variant", ["other-number", "no-number", "no-balance", "reused-number"])
-def test_trial_different_cards_need_an_exclusive_transaction_number_and_balance(
+def test_trial_different_cards_of_one_account_are_one_posting_unless_the_number_differs(
         client, make_case, monkeypatch, directory, variant):
     from test_automatic_table_import import preview
     from test_open_table_voucher_reference import COLUMNS, source_row
@@ -352,19 +352,21 @@ def test_trial_different_cards_need_an_exclusive_transaction_number_and_balance(
             else preview(client, case, raw, "direct.xlsx"))
     assert view["table_summary"]["profile"] == ("funds-trace-table-archive-v69" if directory else "funds-trace-table-v95")
     job = complete(client, case, view)
-    expected = {"other-number": ["100.00", "100.00"], "reused-number": ["12.00"]}.get(variant, [])
-    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (len(expected), 0)
+    # Ruling of 2026-12-24: an account is one book whatever card a row names. Two rows of one second and amount are
+    # one posting where the balance or the number is one; only another number makes another payment.
+    expected = {"other-number": ["100.00", "100.00"], "reused-number": ["100.00", "12.00"]}.get(variant, ["100.00"])
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (len(expected), variant != "other-number")
     base = f"/api/v1/cases/{case}"
     rows = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
-    assert [row["reason_code"] for row in rows[:2]] == [
-        "transaction_valid" if variant == "other-number" else "conflicting_field"] * 2
+    assert sorted(row["disposition"] for row in rows[:2]) == (
+        ["imported"] * 2 if variant == "other-number" else ["duplicate", "imported"])
     flows = client.get(base + "/flows?granularity=observations").json()["items"]
     assert sorted((flow["currency"], flow["amount"]) for flow in flows) == [("CNY", amount) for amount in expected]
 
 
 @pytest.mark.parametrize("directory", [False, True], ids=["direct", "directory"])
 @pytest.mark.parametrize("numbered", [False, True], ids=["unnumbered", "numbered"])
-def test_an_ordinary_workbook_does_not_inherit_the_trial_card_rule(client, make_case, directory, numbered):
+def test_an_ordinary_workbook_counts_a_posting_two_cards_list_once(client, make_case, directory, numbered):
     from test_automatic_table_import import preview
     from test_open_table_voucher_reference import COLUMNS, source_row
     from test_table_multisheet_append import encoded
@@ -379,16 +381,12 @@ def test_an_ordinary_workbook_does_not_inherit_the_trial_card_rule(client, make_
             else preview(client, case, raw, "direct.xlsx"))
     assert view["table_summary"]["profile"] == ("funds-trace-table-archive-v67" if directory else "funds-trace-table-v69")
     job = complete(client, case, view)
-    # Two cards of one account, one serial number, every other cell the same:
-    # a directory counts the payment once. A file on its own still holds both.
-    counted = (2, 0) if not numbered else (1, 1) if directory else (0, 0)
-    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == counted
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 1)
     base = f"/api/v1/cases/{case}"
     rows = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
-    assert [(r["source_row"], r["disposition"]) for r in rows] == [
-        (2, "imported" if counted[0] else "unresolved"), (3, "duplicate" if counted[1] else "imported" if counted[0] else "unresolved")]
+    assert sorted(r["disposition"] for r in rows) == ["duplicate", "imported"]
     flows = client.get(base + "/flows?granularity=observations").json()["items"]
-    assert sorted((f["amount"], f["currency"]) for f in flows) == [("100.00", "CNY")] * counted[0]
+    assert sorted((f["amount"], f["currency"]) for f in flows) == [("100.00", "CNY")]
 
 
 def test_a_mixed_trial_directory_uses_the_registered_reading_of_each_member(client, make_case, monkeypatch):
