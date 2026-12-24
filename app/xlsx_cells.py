@@ -9,7 +9,7 @@ declines, openpyxl reads the sheet and the rows already given out are passed ove
 import io
 from xml.etree.ElementTree import fromstring
 
-from openpyxl import load_workbook
+import openpyxl
 from openpyxl.cell.read_only import ReadOnlyCell
 from openpyxl.cell.text import Text
 from openpyxl.packaging.relationship import get_dependents, get_rels_path
@@ -65,7 +65,7 @@ def _joined_string(xml):
 def load(raw):
     """The workbook as ``load_workbook(read_only=True, keep_links=False)`` opens it."""
     if _native is None:
-        return load_workbook(io.BytesIO(raw), read_only=True, keep_links=False)
+        return openpyxl.load_workbook(io.BytesIO(raw), read_only=True, keep_links=False)
     reader = _Reader(io.BytesIO(raw), read_only=True, keep_links=False)
     reader.read()
     return reader.wb
