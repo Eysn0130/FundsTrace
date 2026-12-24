@@ -2119,12 +2119,26 @@ def _counter_pair(names):
 def _follow_counter_account(candidates):
     """The counterparty's name goes with its account, also where the user names another account column."""
     accounts = candidates.get("counter_account", ())
-    if any("yields" in item for item in accounts):
+    if not accounts or any("yields" in item for item in accounts):
         return
+    kept = []
     for item in candidates.get("counter_name", ()):
-        if yields := item.pop("yields", None):
-            if [account.get("index") for account in accounts] == [yields[1]]:
-                item["index"] = yields[2]
+        if names := item.pop("pair_names", None):
+            traded, booked = item.pop("yields")
+            column = {traded: names[0], booked: names[1]}.get(accounts[0].get("index")) if len(accounts) == 1 else None
+            if column is None:
+                continue
+            item["index"] = column
+        kept.append(item)
+    if "counter_name" in candidates:
+        candidates["counter_name"] = kept
+
+
+def _pair_name(value):
+    """A name one of the two columns writes; a placeholder or a number there names nobody."""
+    text = _text(value)
+    return value if any(char.isalpha() for char in text) and not _identity_placeholder(text) and _enum(text) not in {
+        "未知", "空", "null", "none", "na", "n/a"} else ""
 
 
 def _ordinary_role_columns(headers, profile, found, region_rows):
@@ -2135,8 +2149,10 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
         return
     names = [_norm(_text(header)) for header in headers]
     pending = defaultdict(list)
+    pair = _counter_pair(names)
     for index, name in enumerate(names):
-        if field := _ORDINARY_ROLES.get(name):
+        # The two counterparties differ by nature: neither contradicts the other, nor a third column.
+        if (field := _ORDINARY_ROLES.get(name)) and not (pair and (index in pair or name in _COUNTER_PAIR_NAMES)):
             pending[field].append(index)
     # A split column or an existing marker already supplies direction.
     # Competing markers are checks only, never a mapping or an input to
@@ -2166,9 +2182,16 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             if field.endswith("_account") and names[item["index"]] in _CARD_HEADERS:
                 continue
             item["ordinary_checks"] = tuple((index, names[index]) for index in columns if index != item["index"])
-    pair = _counter_pair(names)
-    if pair and set(pending.get("counter_account", ())) != set(pair):
+    pair_names = ()
+    if pair and (found.get("counter_account") or pending.get("counter_account")):
+        # Another column names the counterparty account; which of the two it repeats is not said.
         pair = None
+    elif pair and not found.get("counter_name"):
+        pair_names = tuple(names.index(name) if names.count(name) == 1 else None for name in _COUNTER_PAIR_NAMES)
+        if any(index is not None for index in pair_names):
+            pending.pop("counter_name", None)
+    if split and any(_LATE_FIELDS.get(name) == "counter_name" for name in names):
+        pending.pop("counter_name", None)
     if split and _IDENTITY_TIERS.keys() & set(names):
         # F84 only adds: an own account or card column of its own keeps the rows it read.
         for field in ("self_account", "self_card"):
@@ -2200,6 +2223,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             continue
         # Each row chooses between the two accounts: a cell that is no account decides for no other row.
         seen.update(index for index in pair or () if _ordinary_value("counter_account", names[index], row[index]) is not None)
+        seen.update(index for index in pair_names if index is not None and _pair_name(row[index]))
         for index, field in tuple(choices.items()):
             value = _text(row[index])
             if not value:
@@ -2213,8 +2237,10 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     usable = {field: index for index, field in choices.items() if index in seen}
     if pair and seen.intersection(pair):
         usable["counter_account"] = pair[0]
+        if seen.intersection(pair_names):
+            usable["counter_name"] = next(index for index in pair_names if index is not None)
     else:
-        pair = None
+        pair, pair_names = None, ()
     roles = set(found) | set(usable)
     if not (roles & {"self_account", "self_card"} and roles & {"direction", "income_amt", "expense_amt"}):
         return
@@ -2229,12 +2255,11 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     if pair:
         for item in found.get("counter_account", ()):
             if item["index"] == pair[0]:
-                item["yields"] = (*pair, pair[1])
+                item["yields"] = pair
         # The name goes with the account the row is read by.
-        traded_name, booked_name = _COUNTER_PAIR_NAMES
         for item in found.get("counter_name", ()):
-            if names[item["index"]] == traded_name and names.count(booked_name) == 1:
-                item["yields"] = (*pair, names.index(booked_name))
+            if item["index"] in pair_names:
+                item.update(yields=pair, pair_names=pair_names)
 
 
 def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
@@ -4018,17 +4043,19 @@ def _cell_kind(text):
     return "time" if _time(text) is not None or table_financial.clock(text) is not None else "text"
 
 
-def _cut_tail(rows, start, candidates, *, ended):
-    """The blank cells the file's last record lost at its end (F84), 0 when anything else may be missing.
+def _cut_tail(rows, start, last, candidates, *, ended):
+    """The blank cells ``last``, the last transaction record, lost at its end (F84), 0 when anything else may be missing.
 
     A file stripped of its trailing blanks ends in a written cell, and what it
     lost is blank in every full record above. A cell missing further left would
     move the rest: so a number, time or flag must be written the way some full
-    record writes that column, and be there where every full record has it. A
-    file that does not end its last line may have been cut inside that cell.
+    record writes that column, and be there where every full record has it.
+    Where one of two split amounts is blank, the text to their right must be
+    written in the same columns as in some full record of that side, unless a
+    balance there would show the shift. A file that does not end its last line
+    may have been cut inside that cell.
     """
     width = len(rows[start])
-    last = max((number for number, row in enumerate(rows) if any(cell.strip() for cell in row)), default=0)
     row = rows[last]
     if last <= start + 1 or len(row) >= width or not row[-1].strip():
         return 0
@@ -4050,6 +4077,13 @@ def _cut_tail(rows, start, candidates, *, ended):
         if kind == "blank" and column in times:
             continue
         if not any(_cell_kind(other[column]) == kind for other in full):
+            return 0
+    sides = columns(("income_amt", "expense_amt"))
+    if (sides and any(not row[column].strip() for column in sides)
+            and not any(max(sides) < column < len(row) and row[column].strip() for column in columns(("balance",)))):
+        def written(cells):
+            return [bool(cells[column].strip()) for column in range(min(sides), len(row))]
+        if written(row) not in map(written, full):
             return 0
     column = len(row) - 1
     if not ended and column in placed:
@@ -4124,15 +4158,17 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                                  if len(row) >= width and not any(cell.strip() for cell in row[width:])
                                  and any(cell.strip() for cell in row)), default=0)
                 if last_full and table_structure_reading.cut_tails_and_twin_headings():
-                    last = max(number for number, row in enumerate(rows, 1) if any(cell.strip() for cell in row))
-                    if last > last_full and last not in closing and len(rows[last - 1]) < width:
-                        lost = _cut_tail(rows, start, _boundary_candidates(rows[start], profile),
-                                         ended=text.endswith(("\n", "\r")))
+                    # Totals and printed notes may follow the last transaction.
+                    last = max(number for number, row in enumerate(rows, 1)
+                               if number not in closing and any(cell.strip() for cell in row))
+                    if last > start + 1 and len(rows[last - 1]) < width:
+                        lost = _cut_tail(rows, start, last - 1, _boundary_candidates(rows[start], profile),
+                                         ended=last < len(rows) or text.endswith(("\n", "\r")))
                         if lost:
                             rows[last - 1].extend([""] * lost)
                             cut[last] = lost
                         # Else its own matter; and so are short records before it.
-                        last_full = last + 1
+                        last_full = max(last_full, last + 1)
         for number, row in enumerate(rows[start + 1:], start + 2):
             if not row or not any(cell.strip() for cell in row):
                 continue
@@ -5613,15 +5649,18 @@ def _value(row, candidate):
         return ""
     index = candidate["index"]
     if yields := candidate.get("yields"):
-        # F84: this row writes only the other of the two accounts.
-        if _reads_booked(row, yields):
-            index = yields[2]
+        # F84: a row that writes only the booked of the two accounts is read by it, and by its name.
+        booked, names = _reads_booked(row, yields), candidate.get("pair_names")
+        if names:
+            index = names[booked]
+            return _pair_name(row[index]) if index is not None and index < len(row) else ""
+        index = yields[booked]
     return row[index] if index < len(row) else ""
 
 
 def _reads_booked(row, yields):
     """Whether the row writes no traded counterparty account but a booked one."""
-    traded, booked = (_text(row[index]) if index < len(row) else "" for index in yields[:2])
+    traded, booked = (_text(row[index]) if index < len(row) else "" for index in yields)
     return (not traded or _identity_placeholder(traded)) and bool(booked) and not _identity_placeholder(booked)
 
 

@@ -1507,7 +1507,9 @@ def test_trial_corroborates_minute_time_and_retains_explicit_seconds_through_col
     old_cid = make_case("Synthetic frozen preview")
     old = preview(client, old_cid, raw)
     assert old["table_summary"]["profile"] == "funds-trace-table-v69"
-    assert old["table_summary"]["reason_counts"]["conflicting_time"] >= 5
+    # A minute cell that writes another minute is counted by the cell to the second, and asked about (F84).
+    assert old["table_summary"]["reason_counts"]["conflicting_time"] == 3
+    assert old["table_summary"]["question_counts"] == {"time_columns_question": 2}
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     check_old = client.post(f"/api/v1/cases/{old_cid}/imports/{old['import_id']}/preview", json={
         "mode": old["mode"], "mapping": old["mapping"],
@@ -1583,7 +1585,8 @@ def test_trial_corroborated_clock_reads_no_currency_column_as_cny_and_does_not_u
     capable = _precision_clock_source()
     archive = folder_preview(client, archive_cid, [("test-clock.csv", capable)], zipped=True, scope_bank=None)
     assert archive["table_summary"]["profile"] != "funds-trace-table-v102"
-    assert archive["table_summary"]["reason_counts"] == {"conflicting_time": 1}
+    # The ordinary reading takes the cell to the second as well (F84).
+    assert archive["table_summary"]["reason_counts"] == {"transaction_valid": 1}
 
     other = make_case("Synthetic distinct clock roles")
     posting = preview(client, other, _precision_clock_source(minute_heading="记账时间"))

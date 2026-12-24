@@ -8,8 +8,10 @@ expected money is computed by hand from the rows.
 import io
 from itertools import count
 import json
+import time
 
 from openpyxl import Workbook
+
 import pytest
 
 from app import table_import, table_structure_reading
@@ -88,6 +90,7 @@ def booked(client, case, view):
         job = client.get(f"{base}/imports/{view['import_id']}").json()
         if job["stage"] in {"done", "failed"}:
             break
+        time.sleep(0.05)
     assert job["stage"] == "done", job
     flows = client.get(f"{base}/flows?granularity=observations").json()["items"]
     own = {OWN, CARD}
@@ -181,6 +184,30 @@ def test_a_cell_missing_in_the_middle_of_the_last_record_books_no_wrong_money(cl
     content = "\n".join([head + extra, *(row + extra for row in rows)]).replace("|", "\t") + "\n"
     summary, *_ = read(client, make_case, content.encode())
     assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
+
+
+def test_a_blank_side_missing_beside_a_note_no_row_wrote_books_no_wrong_side(client, make_case):
+    head = ["本方账号", "交易日期", "借方发生额", "贷方发生额", "对方账号", "对方户名", "摘要", "备注"]
+    rows = [[OWN, "2024-01-03", "", "1200.00", "20010000000000000026", "合成甲", "转存", ""],
+            [OWN, "2024-01-04", "300.50", "", "", "", "消费", ""], [OWN, "2024-01-05", "", "88.20", "", "", "汇入", ""]]
+    shifted = tsv(head, *rows, [OWN, "2024-01-06", "45.00", "", "", "利息", "季度"])
+    summary, *_ = read(client, make_case, shifted)
+    assert summary["accepted"] == 3 and held(summary) == {(5, "row_width")}
+    for side in (["45.00", ""], ["", "45.00"]):
+        assert read(client, make_case, tsv(head, *rows, [OWN, "2024-01-06", *side, "", "", "利息"]))[0]["accepted"] == 4
+
+
+@pytest.mark.parametrize("closing", [["合计", "", "300.50", "1300.50"], ["合计：4笔"], ["打印时间：2024-02-01"], ["*** 以上为全部交易 ***"],
+                                     ["合计", "", "300.50", "1300.50", "", "", "", "", ""]])
+def test_totals_and_printed_notes_after_a_short_last_record_change_nothing(client, make_case, closing):
+    head = ["本方账号", "交易日期", "借方发生额", "贷方发生额", "账户余额", "对方账号", "对方户名", "摘要", "备注"]
+    rows = [[OWN, "2024-01-03", "0.00", "1200.00", "1200.00", "20010000000000000026", "合成甲", "转存", ""],
+            [OWN, "2024-01-04", "300.50", "0.00", "899.50", "", "", "消费", ""]]
+    last = [OWN, "2024-01-05", "0.00", "100.50", "1000.00", "", "", "汇入"]
+    assert read(client, make_case, tsv(head, *rows, last, closing))[0]["accepted"] == 3
+    del last[3]
+    summary, *_ = read(client, make_case, tsv(head, *rows, last, closing))
+    assert summary["accepted"] == 2 and (4, "row_width") in held(summary)
 
 
 def test_two_short_records_at_the_end_leave_the_others_counted(client, make_case):
@@ -301,6 +328,46 @@ def test_one_cell_that_is_no_account_changes_no_other_row(client, make_case, val
     rows[0][C_HEAD.index("对方记账账号")] = value
     _summary, case, view = read(client, make_case, tsv(C_HEAD, *rows))
     assert parties(client, case, view) == PAIRED_PARTIES
+
+
+@pytest.mark.parametrize("value", ["-", "无", "/", "0", "null", "6217000000000000406"])
+def test_a_name_cell_that_names_nobody_changes_no_other_row(client, make_case, value):
+    rows = [list(row) for row in PAIRED]
+    rows[2][C_HEAD.index("对方交易账号名")] = value
+    _summary, case, view = read(client, make_case, tsv(C_HEAD, *rows))
+    assert parties(client, case, view) == {**PAIRED_PARTIES, ("in", "100.50"): ("6217000000000000406", "")}
+
+
+def test_rows_all_read_by_the_booked_account_keep_its_names(client, make_case):
+    rows = [list(row) for row in PAIRED]
+    for row in rows:
+        row[C_HEAD.index("对方交易账号")] = row[C_HEAD.index("对方交易账号名")] = ""
+    _summary, case, view = read(client, make_case, tsv(C_HEAD, *rows))
+    assert parties(client, case, view) == {("in", "1200.00"): ("6222000000000000109", "记甲"), ("out", "300.50"): ("6222000000000000208", "记乙"),
+                                           ("in", "100.50"): ("", ""), ("out", "45.00"): ("", "")}
+
+
+@pytest.mark.parametrize("same", ["对方交易账号", "对方记账账号", None])
+@pytest.mark.parametrize("heading", ["对方账号", "对方账户"])
+@pytest.mark.parametrize("split", [True, False])
+def test_a_third_counterparty_account_is_not_contradicted_by_the_pair(client, make_case, same, heading, split):
+    money = ["借方发生额", "贷方发生额"] if split else ["交易金额", "收付标志"]
+    head = ["本方账号", "交易日期", *money, "对方记账账号", "对方记账账号名", "对方交易账号", "对方交易账号名", heading]
+    pair = ["6222000000000000208", "记甲", "6217000000000000307", "交甲"]
+    third = pair[head[4:8].index(same)] if same else "6217000000000000505"
+    rows = [[OWN, f"2024-01-0{day}", *(["0.00", amount] if split else [amount, "进"]), *pair, third]
+            for day, amount in ((3, "100.00"), (4, "200.00"))]
+    summary, case, view = read(client, make_case, tsv(head, *rows))
+    assert summary["accepted"] == 2
+    assert parties(client, case, view) == {("in", "100.00"): (third, ""), ("in", "200.00"): (third, "")}
+
+
+def test_a_partner_column_read_before_keeps_its_names(client, make_case):
+    head = ["本方账号", "交易日期", "借方发生额", "贷方发生额", "对方账号", "往来单位", "对方客户名"]
+    rows = [[OWN, "2024-01-03", "0.00", "1200.00", "20010000000000000026", "合成甲", ""],
+            [OWN, "2024-01-04", "300.50", "0.00", "20010000000000000042", "合成乙", "合成乙"]]
+    _summary, case, view = read(client, make_case, tsv(head, *rows))
+    assert {name for _account, name in parties(client, case, view).values()} == {"合成甲", "合成乙"}
 
 
 @pytest.mark.parametrize("change,expected", [
