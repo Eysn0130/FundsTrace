@@ -41,8 +41,8 @@ ORDINARY = {
                            "2026-01-01,11:00:00,SYN-A,SYN-C,,50.00,950.00"), "CNY 150.00"),
     "date_only": (table(PLAIN, "2026-01-01,SYN-A,SYN-B,出,3.00,97.00", "2026-01-01,SYN-A,SYN-B,出,3.00,94.00",
                         "2026-01-02,SYN-A,SYN-C,进,6.00,100.00"), "CNY 12.00"),
-    "reversal": (table(PLAIN + ",摘要", "2026-01-01 10:00:00,SYN-A,SYN-B,出,20.00,80.00,转账",
-                       "2026-01-01 10:05:00,SYN-A,SYN-B,进,20.00,100.00,冲正",
+    "refund": (table(PLAIN + ",摘要", "2026-01-01 10:00:00,SYN-A,SYN-B,出,20.00,80.00,转账",
+                       "2026-01-01 10:05:00,SYN-A,SYN-B,进,20.00,100.00,退款",
                        "2026-01-01 11:00:00,SYN-A,SYN-C,出,3.00,97.00,转账"), "CNY 43.00"),
     "total_line": (table(PLAIN + ",摘要", "2026-01-01 10:00:00,SYN-A,SYN-B,出,20.00,80.00,转账",
                          "2026-01-01 11:00:00,SYN-A,SYN-C,出,3.00,77.00,转账", "合计,,,,23.00,,"), "CNY 23.00"),
@@ -146,7 +146,7 @@ def test_workbook_and_archive_members_are_located_and_read(client):
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as target:
         target.writestr("表/一.xlsx", stream.getvalue())
-        target.writestr("二.csv", ORDINARY["reversal"][0])
+        target.writestr("二.csv", ORDINARY["refund"][0])
     product = tool._Product(client, db.q_raw)
     for name, data, rows in (("a.xlsx", stream.getvalue(), 2), ("b.zip", archive.getvalue(), 5)):
         report = tool.check_file(product, name, data)
@@ -867,7 +867,7 @@ def test_archive_members_keep_the_path_written_in_the_archive(client):
 
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
-        archive.writestr("XXXX.csv", ORDINARY["reversal"][0])
+        archive.writestr("XXXX.csv", ORDINARY["refund"][0])
     raw = data.getvalue().replace(b"XXXX", "流水".encode("gb18030"))
     report = tool.check_file(tool._Product(client, db.q_raw), "a.zip", raw)
     assert not report.wrong and not report.unverified and report.info["rows_imported"] == 3
