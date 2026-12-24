@@ -1002,15 +1002,17 @@ def test_b1_a_footer_is_no_endpoint_evidence_on_any_carrier(client, make_case):
     assert results["alone"][3] == {"CNY": "120.00"}
 
 
-def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case):
-    # A row with the card but no account is genuine endpoint evidence (v158).
-    # First-tier account and card columns alone keep this layout under the
-    # same-class identity reading (I1), which reads the row's own identity.
+@pytest.mark.parametrize("headings,profile", [((), table_import.VOUCHER_REFERENCE_PROFILE),
+                                              (("对方卡号",), table_import.TYPED_ENDPOINT_PROFILE)], ids=["ordinary", "endpoints"])
+def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case, headings, profile):
+    # The headings choose the endpoint layout (v158): a row with the card but
+    # no account does not (F85), and counts by its card in either.
     rows = [CARD_ROWS[0], ["2024-01-06 09:00:00", "SYN-C1", "", "SYN-X2", "付", "20.00", "CNY", "转账"]]
     case = make_case()
-    view = preview(client, case, lines(CARD_HEAD, *rows, ["打印时间：2024-02-01 10:00:00"]))
+    view = preview(client, case, lines([*CARD_HEAD, *headings], *([*row, *[""] * len(headings)] for row in rows),
+                                       ["打印时间：2024-02-01 10:00:00"]))
     summary = view["table_summary"]
-    assert summary["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    assert summary["profile"] == profile and summary["accepted"] == 2
     assert summary["reason_counts"].get(table_structure_reading.FOOTER_REASON) == 1
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     again = client.post(base + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
@@ -1423,7 +1425,7 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     current = table_structure_reading.reading
 
     @contextmanager
-    def former(enabled, source_name=""):
+    def former(enabled, source_name="", fixed=None):
         with current(False, source_name):
             yield
 

@@ -13,6 +13,7 @@ from decimal import Decimal
 import pytest
 from openpyxl import Workbook
 
+from earlier_program import earlier_program
 from test_folder_evidence import accepted
 from test_identity_dedup_p0 import _flows
 from test_recheck_carriers import _zip
@@ -137,10 +138,13 @@ def test_two_overlapping_files_align_as_multisets_through_the_legacy_route(clien
 
 
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
-def test_a_table_read_through_its_originals_counts_two_equal_rows_as_two_payments(client, make_case, database, kind):
+def test_a_table_read_through_its_originals_counts_two_equal_rows_as_two_payments(
+        client, make_case, database, monkeypatch, kind):
     """On 8fd8bad: 2 payments, 80 (the writer folded rows equal cell for cell). Its own rule still decides
     how it meets registered rows: the same bytes again replay each row, and another export of the same
     rows (other bytes) is a copy, row for row, so neither adds a payment."""
+    if kind == "bank39":  # v181 is an earlier program's reading
+        earlier_program(monkeypatch)
     name, blob, profile = (("SYN-direct.csv", DIRECT, "funds-trace-table-v179") if kind == "direct" else
                            ("SYN-bank.xlsx", BANK39_BARE, "funds-trace-table-v181"))
     case_id = make_case(f"Synthetic originals {kind}")

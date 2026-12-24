@@ -2482,6 +2482,7 @@ _STRICT_COUNTER_ACCOUNT_HEADINGS = frozenset(_norm(name) for name in (
     "交易对方账号", "交易对方帐号", "交易对方卡号", "交易对方账卡号", "交易对方帐卡号"))
 _QUERY_FEEDBACK_OWN_HEADINGS = frozenset(_norm(name) for name in (
     "查询账号", "查询帐号", "本方账号", "本方帐号", "本端账号", "本端帐号", "交易账号", "交易帐号"))
+_WALLET_WORDS = ("支付", "用户", "钱包", "会员", "微信", "财付通")
 # Every heading of the uniform query templates and the uniform-37 feedback.
 _QUERY_TEMPLATE_NAMES = frozenset(_norm(name) for name in (
     *table_source_roles._TRANSACTION_QUERY_ONLY, *table_source_roles._TRANSACTION_EXPLICIT,
@@ -2515,8 +2516,15 @@ def _same_class_roles(names, found, *, family=False):
                                    or _COUNTER_ACCOUNT_HEADINGS.intersection(names)
                                    or table_structure_reading.own_identity_headings()
                                    and _BANK_QUERY_COUNTER_HEADINGS.intersection(names))
+    # F85: a query column is the own account or card by its heading, whatever
+    # merchant or terminal columns stand beside it and whatever a row writes in
+    # them. Only the heading of a wallet account (支付账号, 用户ID, 微信号) makes
+    # the table the wallet's own, found by a card bound to it.
+    fixed = table_structure_reading.fixed_headings() and not any(
+        _account_like(name) and any(word in name for word in _WALLET_WORDS) for name in names)
     if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or (
-            not counterparty and _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
+            not counterparty and _PAYMENT_LAYOUT_HEADINGS.intersection(names)
+            and not (fixed and _QUERY_OWNER_HEADINGS.keys() & set(names))):
         return False
     owners = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
     if any(item.get("contract_owner") for item in owners):
@@ -2562,12 +2570,12 @@ def _same_class_roles(names, found, *, family=False):
     # Every other column the template does not name and the rules did not
     # map counts alike (review of cb9d1dea).
     mapped = {item["index"] for items in found.values() for item in items if item.get("index") is not None}
-    merchant_columns = tuple(index for index, name in enumerate(names) if counterparty and (
+    merchant_columns = tuple(index for index, name in enumerate(names) if counterparty and not fixed and (
         "商户" in name or "终端" in name
         or name and index not in mapped and index not in present and name not in _QUERY_TEMPLATE_NAMES
         and not (table_structure_reading.own_identity_headings() and name in _BANK_QUERY_KNOWN)
         and not name.startswith("unnamed") and not table_source_roles.query_condition(name)))
-    if merchant and 1 not in tiers:
+    if merchant and 1 not in tiers and not (fixed and 2 in tiers):
         # Only tiers 2 and 3: the former reading decides (B2).
         return False
     counter_name_only = bool(found.get("counter_name")) and not found.get("counter_account") and not found.get("counter_card")
@@ -2577,7 +2585,7 @@ def _same_class_roles(names, found, *, family=False):
     known = {item["index"]: item for item in owners if item.get("index") is not None}
     for index, (kind, tier) in sorted(present.items()):
         fill = "primary" if tier == top[kind] else "fill"
-        if merchant and tier > 1 or counter_name_only and tier == 3 and tiers != {3}:
+        if merchant and (tier == 3 and 2 not in tiers if fixed else tier > 1) or counter_name_only and tier == 3 and tiers != {3}:
             # Marks a row, never fills it (B2, M2).
             fill = "dot"
         item = known.get(index)
@@ -5674,6 +5682,26 @@ def _identity_placeholder(value):
         unicodedata.normalize("NFKC", "" if value is None else _text(value)))
 
 
+def _stated_pair(pair):
+    """The account and card a row states: a placeholder states none, as a blank cell does (F85)."""
+    if not table_structure_reading.fixed_headings():
+        return pair
+    return tuple("" if _identity_placeholder(value) else value for value in pair)
+
+
+def _on_other_side(own, party, other):
+    """Whether the own number is written on the other side and not on its own (account and card pairs)."""
+    return any(value and against and _same_identity(value, against) and not (written and _same_identity(value, written))
+               for value, written, against in zip(own, party, other))
+
+
+def _party_marks(candidates, field, own, party):
+    """The payer or payee columns that write another number than the ledger's own heading for that side."""
+    accounts, cards = _identity_columns(candidates, field)
+    return [_identity_cite(items[0], kind="differs") for items, value, written in zip((accounts, cards), own, party)
+            if value and written and not _same_identity(value, written)]
+
+
 def _literal_identity(text):
     """Whether an own number is written out in full (_endpoint_state 原报实值, and not scientific notation)."""
     return _endpoint_state(text) == "原报实值" and not _SCIENTIFIC.fullmatch(unicodedata.normalize("NFKC", text).strip())
@@ -5690,7 +5718,7 @@ def _ranked_identity(row, candidates, issues, trace):
     """(account, card) of a row read by tier (identity_complement); ``trace`` receives what was taken.
 
     The highest tier with a value is taken; two values of that tier that differ
-    hold the row. A lower tier differing from it, or a marking-only column with
+    mark the row, which held it before F85. A lower tier differing from it, or a marking-only column with
     a value where nothing was taken, marks the row (H1). Only a tier 1 card on
     an unmarked row is the row's own card (B1).
     """
@@ -7180,7 +7208,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         elif source_roles and field in {"payer_account", "payee_account", "self_account", "counter_account"}:
             identities[field] = _identity_pair(row, candidates, field, issues,
                                                trace=identity_trace if field == "self_account" else None)
-            fields[field] = identities[field][0] or identities[field][1]
+            stated = _stated_pair(identities[field])
+            fields[field] = stated[0] or stated[1] or identities[field][0] or identities[field][1]
+            identities[field] = stated
         else:
             fields[field] = _field(row, candidates, field, issues)
     coded_account = any(item.get("coded_bank_csv") for item in candidates.get("self_account", ()))
@@ -7258,9 +7288,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 issues.append("unsafe_account_number")
     if mode == "A" and not ((fields["payer_account"] or fields["payer_name"]) and (fields["payee_account"] or fields["payee_name"])):
         if (table_structure_reading.fixed_headings()
-                and any(fields[side + "_account"] and not _identity_placeholder(fields[side + "_account"]) for side in ("payer", "payee"))):
-            # The heading says which side the written account is on; the other
-            # side is no record, never filled in from anywhere else.
+                and any(fields[name] and not _identity_placeholder(fields[name]) for name in (
+                    "payer_account", "payee_account", *(("self_account",) if source_roles and direction else ())))):
+            # The heading, or the ledger's own heading and the direction, says
+            # which side the written account is on; the other side is no
+            # record, never filled in from anywhere else.
             notes.setdefault("counterparty_basis", "来源未提供对手账号；保留为空，不以姓名代造账号")
         else:
             issues.append("missing_identity")
@@ -7358,6 +7390,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # party account to the same role; it never derives direction from the
         # equality or difference of two identifier kinds.
         own_side, counter_side = ("payee", "payer") if direction == "in" else ("payer", "payee")
+        party_marks = []
         for account, side in (("self_account", own_side), ("counter_account", counter_side)):
             field = side + "_account"
             own_pair, party_pair = identities[account], identities[field]
@@ -7365,10 +7398,18 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 continue
             account_conflict = bool(own_pair[0] and party_pair[0] and own_pair[0] != party_pair[0])
             own_direction_conflict = account_conflict and account == "self_account" and mode == "A"
+            fixed = table_structure_reading.fixed_headings()
+            if fixed:
+                # F85: two numbers written for one side mark the row, which counts
+                # under the ledger's own heading. Only the own number written on
+                # the other side alone says the opposite direction.
+                own_direction_conflict = account == "self_account" and _on_other_side(
+                    own_pair, party_pair, identities[counter_side + "_account"])
+                party_marks.extend(_party_marks(candidates, field, own_pair, party_pair))
             if own_direction_conflict:
                 issues.append("conflicting_direction")
-            if (account_conflict and not own_direction_conflict
-                    or own_pair[1] and party_pair[1] and own_pair[1] != party_pair[1]):
+            if not fixed and (account_conflict and not own_direction_conflict
+                              or own_pair[1] and party_pair[1] and own_pair[1] != party_pair[1]):
                 # A new same-kind conflict must not be hidden by a missing
                 # identity, while earlier financial errors retain priority.
                 position = next((index for index, issue in enumerate(issues)
@@ -7376,14 +7417,17 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 issues.insert(position, "conflicting_field")
             combined = tuple(own or party for own, party in zip(own_pair, party_pair))
             identities[account] = identities[field] = combined
-            fields[account] = combined[0] or combined[1]
-            if any(party_pair) and not own_direction_conflict:
+            fields[account] = combined[0] or combined[1] or fields[account]
+            if (fixed or any(party_pair)) and not own_direction_conflict:
                 fields[field] = fields[account]
             if combined[0]:
                 card_fallbacks.discard(account)
                 if account == "self_account" and not own_pair[0]:
                     notes["source_account_column"] = next(item["source_name"] for item in candidates[field]
                         if _norm(item["source_name"]) not in _CARD_HEADERS and _text(_value(row, item)))
+        if party_marks:
+            notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(
+                [*identity_trace.get("conflicts", ()), *party_marks][:8])
         if bind_parties:
             # A named payer/payee can supply the corresponding ledger fields
             # only after the original direction is known. Keep genuine conflicts.
@@ -7965,11 +8009,17 @@ def _interpret_candidates(row, candidates, mode, *, reference_policy=None, finan
         merged = dict(peer[0])
         for field in party_fields:
             if source_roles and field in peer_identities:
-                explicit = _identity_pair(row, candidates, field, [])
+                explicit = _stated_pair(_identity_pair(row, candidates, field, []))
                 projected = peer_identities[field]
-                if any(left and right and left != right for left, right in zip(explicit, projected)):
+                if table_structure_reading.fixed_headings():
+                    # F85: a second number for one side marks the row (_interpret);
+                    # only a number written on the other side contradicts the direction.
+                    if _on_other_side(projected, explicit, _stated_pair(_identity_pair(
+                            row, candidates, "payee_account" if field == "payer_account" else "payer_account", []))):
+                        return _role_conflict(selected)
+                elif any(left and right and left != right for left, right in zip(explicit, projected)):
                     return _role_conflict(selected)
-                merged[field] = projected[0] or explicit[0] or projected[1] or explicit[1]
+                merged[field] = projected[0] or explicit[0] or projected[1] or explicit[1] or merged[field]
                 continue
             value = _field(row, candidates, field, [])
             if value and merged[field] and value != merged[field] and not _descriptive(field):
@@ -8012,6 +8062,10 @@ def _interpret_candidates(row, candidates, mode, *, reference_policy=None, finan
         if source_roles:
             pairs = ((selected_identities["self_account"], selected_identities[own_side + "_account"]),
                      (selected_identities["counter_account"], selected_identities[counter_side + "_account"]))
+            if table_structure_reading.fixed_headings():
+                if not _on_other_side(*pairs[0], pairs[1][1]) and not _on_other_side(*pairs[1], pairs[0][1]):
+                    return selected
+                continue
             if (all(not left or not right or left == right for expected, actual in pairs
                     for left, right in zip(expected, actual))
                     and all(not value or not selected[0][side + "_" + field] or value == selected[0][side + "_" + field]

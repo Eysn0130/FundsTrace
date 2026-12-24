@@ -574,6 +574,16 @@ def _distinct(row, original, prior, other):
                 and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
 
 
+def _states_another(row, prior):
+    """Whether two rows of one key state two postings: both write a transaction number, or a balance after
+    the posting, and they differ (v12). A blank or a placeholder on either side is no record and tells nothing."""
+    here, there = stated_trade_no(row), stated_trade_no(prior)
+    if here and there and here != there:
+        return True
+    balances = row.get("balance"), prior.get("balance")
+    return None not in balances and Decimal(balances[0]) != Decimal(balances[1])
+
+
 def _alternate(left, right):
     return bool(left and left[1] or right and right[1])
 
@@ -612,7 +622,9 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v9: Check optional summary readings and the issuer’s 交易唯一编码.
 # v10: a cell that is "nan" alone (any case, outer spaces) is a placeholder.
 # v11: number cells nobody can compare leave the balance after the posting to tell (_same_balance_posting).
-POSTING_IDENTITY_VERSION = 11
+# v12 (user ruling of 2026-12-24): two rows that both write a transaction number, or a balance after the
+# posting, and write them differently are two postings, whatever text of theirs reads otherwise (_states_another).
+POSTING_IDENTITY_VERSION = 12
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -3590,7 +3602,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                if _distinct(item,original,prior,other):
+                if _distinct(item,original,prior,other) or _states_another(item, prior):
                     continue
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)

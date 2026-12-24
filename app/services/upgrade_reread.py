@@ -168,14 +168,19 @@ from .cases import ServiceError
 #      received. F85: how an account is written (blank, a name, masked, all
 #      zeros, two own or two other columns that differ) never withholds a row
 #      whose amount, direction and own account or card are read, and no cell
-#      chooses the reading of a table; registered bank layouts included.
+#      chooses the reading of a table; registered bank layouts included. A query
+#      account or card is the own one whatever merchant or terminal number its row
+#      writes, and a payer or payee cell left blank or written otherwise beside the
+#      ledger's own heading withholds nothing.
+#      posting-identity-v12: two rows that both write a transaction number, or a
+#      balance after the posting, and write them differently are two postings.
 REREAD_GENERATION = 35
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {35: "c9f1604692090d5523fb251b77b37ff8"}
+READINGS_PINNED = {35: "1b50f8224481a74efdc49a0095e4bd1f"}
 
 
 def readings_digest():

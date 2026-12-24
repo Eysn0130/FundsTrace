@@ -10,6 +10,7 @@ import zipfile
 
 import pytest
 
+from earlier_program import earlier_program
 from test_folder_evidence import accepted
 from test_identity_dedup_p0 import PAYMENT_HEAD, PAYMENT_ROW, _flows, _table
 from test_mirror_pending_groups import export_import
@@ -176,6 +177,8 @@ def test_a_special_table_beside_two_plain_payments_counts_alike_in_either_order(
     originals only proves its own rows copies of registered rows; otherwise numbers decide as for any table:
     a different or possibly different one is a payment of its own, and the same number unproved is counted
     and pending (ruling 2026-12-04 item 1; on 27b3468 it was held: 2 payments)."""
+    if kind == "bank39":  # v181 is an earlier program's reading
+        earlier_program(monkeypatch)
     counts = []
     for special_first in (True, False):
         case_id = make_case(f"Synthetic special {kind} {variant} {special_first}")
