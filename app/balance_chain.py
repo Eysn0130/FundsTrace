@@ -789,15 +789,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     rebuilt = {} if rebuilt is None else rebuilt
 
     def closed(key, start, end):
-        name = case_id, *key
-        if name not in rebuilt:
-            ordered = timelines[key][1]
-            rebuilt.clear()
-            rebuilt[name] = ledger_sequences.rebuild(
-                ledger_sequences.Row(row["id"], *reach(row), (_signed(row),),
-                                     None if row["balance"] is None else Decimal(row["balance"]))
-                for row in ordered) if len(ordered) <= REBUILT_ROWS else None
-        ledger = rebuilt[name]
+        ledger = rebuilt_ledger(case_id, key, timelines[key][1], reach, rebuilt)
         return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
 
     answers = [False] * len(spans)
@@ -820,6 +812,19 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
                            and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
                            and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
+
+
+def rebuilt_ledger(case_id, key, rows, reach, kept):
+    """The whole ledger ``key`` (account, currency) rebuilt from its balances, None past REBUILT_ROWS. ``rows``
+    and ``reach`` are those of its ``_movement_index``; ``kept`` holds the ledger rebuilt last."""
+    name = case_id, *key
+    if name not in kept:
+        kept.clear()
+        kept[name] = ledger_sequences.rebuild(
+            ledger_sequences.Row(row["id"], *reach(row), (_signed(row),),
+                                 None if row["balance"] is None else Decimal(row["balance"]))
+            for row in rows) if len(rows) <= REBUILT_ROWS else None
+    return kept[name]
 
 
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):

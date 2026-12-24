@@ -17,7 +17,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ... import account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
-from ... import event_resolution, source_ledger, table_financial, table_import, table_mapping, table_time_formats, transaction_time
+from ... import event_resolution, ledger_sequences, source_ledger, table_financial, table_import, table_mapping, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
@@ -712,6 +712,57 @@ def _closed_blocks(case_id, rows):
     return balance_chain.closed_by_time(case_id, [(account, currency, start, end)])[0]
 
 
+# What the balances of the whole ledger answer themselves: the order of its records whatever clock its files name,
+# and, asked of the waiting rows one by one, whether any could have moved money these do not show.
+_BALANCES_ANSWER = {"source_clock_scope_unproved", "unresolved_source_records"}
+
+
+def _rebuilt(case_id, rows, interval):
+    """The interval as the account's whole ledger, rebuilt from its balances, proves it: these rows in the one
+    order that chains, right after one another and after a record before them, or None.
+
+    A source need not number its postings nor hold them all. What a closed chain cannot show is money that
+    left and came back: the waiting rows are asked for it here, the other ledgers in `_read` and
+    `balance_chain.closed_by_time`, up to the record after the last of these."""
+    account, currency = key = rows[0]["self_account"], rows[0]["currency"]
+    if (set(interval["reasons"]) - _BALANCES_ANSWER or not interval["rows"] or any(row["trade_time"] is None for row in rows)
+            # Written times and instants agree only within one offset.
+            or len({row["trade_time_utc"] and row["trade_time"] - row["trade_time_utc"] for row in rows}) != 1):
+        return
+    index = ledger_navigation._once(("movements", case_id, account, currency),
+                                    lambda: balance_chain._movement_index(case_id, {key}))
+    kept = ledger_navigation._once("rebuilt", dict)
+    timelines, reach = index[0], index[4]
+    if key not in timelines:
+        return
+    ledger = balance_chain.rebuilt_ledger(case_id, key, timelines[key][1], reach, kept)
+    ids = [row["id"] for row in rows]
+    if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY for row_id in ids):
+        return
+    after, order = {ledger.proofs[row_id].prior: row_id for row_id in ids[1:]}, ids[:1]
+    while order[-1] in after:
+        order.append(after.pop(order[-1]))
+    if len(order) != len(ids):
+        return
+    clocks = {row["id"]: reach(row) for row in timelines[key][1]}
+    span = ledger.span(min(clocks[row_id][0] for row_id in ids), max(clocks[row_id][1] for row_id in ids))
+    if span.state != ledger_sequences.CLOSED or not balance_chain.closed_by_time(
+            case_id, [(*key, min(row["trade_time"] for row in rows), max(row["trade_time"] for row in rows))],
+            index=index, rebuilt=kept)[0]:
+        return
+    if ledger_navigation.unposted_may_cancel(case_id, account, currency, clocks[ids[0]][0],
+                                             max(clocks[row_id][1] for row_id in span.keys)):
+        return
+    found = {row["id"]: row for row in interval["rows"]}
+    order = [str(row_id) for row_id in order]
+    if not found.keys() >= set(order):
+        return
+    return {**interval, "status": "ready", "reasons": [], "rows": [found[row_id] for row_id in order],
+            "metadata": {row_id: {"balance_kind": "post_book", "posting_order": place, "order_scopes": ["balances"]}
+                         for place, row_id in enumerate(order, 1)},
+            "competition": interval.get("competition") or ledger_navigation.group_competition(case_id, account, rows)}
+
+
 def _assess(case_id, rows, verdicts, peers=None):
     """Check all competing books, original positions, posting order and individual extrema.
 
@@ -737,28 +788,46 @@ def _assess(case_id, rows, verdicts, peers=None):
     # counterparty column. Without a named party use only those directions.
     directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
                   if share_only else None)
-    group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True,
-                                          proved_directions=directions)
     ids = [str(row["id"]) for row in rows]
-    joint = group["conditional_group_share"]
-    if not joint or not group["checks"]["order"] or group.get("_range_record_ids") != ids:
+
+    def shares(interval):
+        """The evidence of the group, and its rows in posting order when they alone fill a reconciled interval."""
+        group = trace_group_evidence.evidence(account, [anchor], outgoing, interval, retain_scope=True,
+                                              proved_directions=directions)
+        order = group.get("_range_record_ids") or [None]
+        return group, order if (group["conditional_group_share"] and group["checks"]["order"]
+                                and order[0] == ids[0] and sorted(order) == sorted(ids)) else None
+
+    group, order = shares(interval)
+    reason = None
+    if not order:
         missing = [label for key, label in (("ledger_roles", "收付方向"), ("currency_amount", "币种和金额"),
                                            ("order", "记账先后"), ("own_balance", "本方余额衔接"),
                                            ("interval_records", "区间内其他收支"))
                    if not group["checks"][key]]
-        return None, "未核实" + ("、".join(missing) or "核算区间与全部候选原行的一一对应")
+        reason = "未核实" + ("、".join(missing) or "核算区间与全部候选原行的一一对应")
     # As for the ordinary proof, include the preceding balance. A chain
     # which starts anew at the credit may conceal a gap just before it.
     times = [row["trade_time"] for row in rows]
     if None in times:
         return None, "部分原行缺少记账时刻"
-    closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
-    if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
-        if share_only or not _closed_blocks(case_id, rows):
-            return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
-    entries = [{"id": str(row["id"]), "direction": "out" if index else "in",
-                "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])}
-               for index, row in enumerate(rows)]
+    if not reason:
+        closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
+        if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order) and (
+                share_only or not _closed_blocks(case_id, rows)):
+            reason = "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+    if reason:
+        # The source's own numbering does not carry it: ask the balances of the whole ledger.
+        if not (rebuilt := _rebuilt(case_id, rows, interval)):
+            return None, reason
+        group, order = shares(rebuilt)
+        if not order:
+            return None, reason
+    joint = group["conditional_group_share"]
+    by_id = {str(row["id"]): row for row in rows}
+    entries = [{"id": key, "direction": "out" if key != ids[0] else "in",
+                "amount": principal_ledger.units(by_id[key]["amount"]), "post_balance": principal_ledger.units(by_id[key]["balance"])}
+               for key in order]
     result = principal.allocate_ledger(principal_ledger.units(group["opening_balance"]), entries, {ids[0]}, ids[1:])
     if result["status"] != "ok":
         return None, "按账面余额未能核出每笔出账的可行份额"
