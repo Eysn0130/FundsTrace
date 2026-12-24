@@ -118,3 +118,25 @@ def test_the_registered_bank_layout_reads_it_so():
     rows = [bank_row(**{"交易是否成功": code, "交易流水号": f"SYN-{day}", "凭证号": f"V-{day}", "交易时间": f"2026-07-0{day} 10:00:00",
                         "交易余额": "0.00"}) for day, code in enumerate(["01", "02", "02", "09"], 1)]
     assert read([[cells.get(name, "") for name in COLUMNS] for cells in rows], COLUMNS).replace("q", "A") == "AffA"
+
+
+@pytest.mark.parametrize("balances", [("500.00", "500.00", "500.00", "495.00"), ("", "", "", "")])
+def test_the_bank_layout_read_by_the_strict_pairing_agrees(balances):
+    """A minus beside 冲正 is offered to the strict pairing first; the payment it takes back never succeeded."""
+    columns = [name for name in tuple(table_import.BANK_FEEDBACK_32_COLUMNS)]
+    from test_feedback_cancellations import transaction
+    rows = [transaction(**{"交易流水号": number, "交易时间": f"2026-07-0{day} 10:00:00", "收付标志": flag, "交易金额": amount,
+                           "交易余额": balance, "交易是否成功": code, "摘要说明": note, "对手交易余额": ""})
+            for day, (number, flag, amount, code, note, balance) in enumerate(zip(
+                ["SYN-1", "SYN-2", "SYN-2", "SYN-5"], "进出出出", ["500.00", "100.00", "-100.00", "5.00"],
+                ["01", "02", "01", "01"], ["", "代扣", "冲正", ""], balances), 1)]
+    assert read([[cells.get(name, "") for name in columns] for cells in rows], columns) in {"A--A", "Af-A"}
+
+
+def test_a_reversal_that_may_take_back_a_successful_payment_is_left_open():
+    columns = head("交易是否成功", "摘要")
+    third = "6200990000000003"
+    rows = [flow(1, "出", "100.00", "", "01", "代发"), flow(1, "出", "100.00", "", "01", "代发"), flow(1, "出", "100.00", "", "02", "代发"),
+            flow(1, "进", "100.00", "", "01", "冲正")]
+    rows[1][2], rows[3][2] = third, ""
+    assert read(rows, columns).replace("q", "A") == "AAfA"

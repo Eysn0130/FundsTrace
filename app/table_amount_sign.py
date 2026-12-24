@@ -1628,12 +1628,19 @@ def _refused(facts, unlocated):
     return [fact for fact in asked if not moved(fact)]
 
 
-def _undone(facts, refused, unlocated, paired, watched):
+def _undone(facts, refused, paired, left):
     """{(path, row): its partner's row}: the reversals left without an original that take back a row recorded as not
-    successful, where no balance says that the reversal moved money: neither of the two did."""
+    successful, where no balance says that the reversal moved money and no successful row may be its original: neither
+    of the two moved any. ``left``: the reversals to ask for."""
     ledgers = _Ledgers([*facts, *refused], _column_majorities(facts))
+    paid = defaultdict(list)
+    for fact in facts:
+        if not fact.get("reversal") and (fact["path"], fact["row"]) not in paired and _pairable(fact):
+            paid[_book(fact), fact["amount"]].append(fact)
     backs = [fact for fact in facts if fact.get("reversal") and (fact["path"], fact["row"]) not in paired
-             and not watched(fact) and fact["time"] and ledgers.went(fact) is None]
+             and left(fact) and fact["time"] and ledgers.went(fact) is None
+             and not any(_one_party(item, fact) and not ledgers.refuted(item, fact) and item["time"] <= fact["time"]
+                         and ledgers.way(item) != ledgers.way(fact) for item in paid[_book(fact), fact["amount"]])]
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
@@ -1689,7 +1696,7 @@ def decide(facts, unlocated):
              if verdict == "owing" or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
     ledgers = _Ledgers(facts, majorities, owing)
     paired = _reversal_pairs(unwatched, ledgers) if PAIRS else {}
-    if refused and PAIRS and (undone := _undone(facts, refused, unlocated, paired, watched)):
+    if refused and PAIRS and (undone := _undone(facts, refused, paired, lambda fact: not watched(fact))):
         paired.update(undone)
         back = [fact for fact in refused if (fact["path"], fact["row"]) in undone]
         facts, as_written = [*facts, *back], [*as_written, *back]
@@ -1846,7 +1853,9 @@ def decide(facts, unlocated):
     # The pair of each strict-read reversal, with the role of its row, if the strict pairing forms none.
     rescue = ({key: partner for key, partner in _reversal_pairs(facts, ledgers, paired).items()
                if watched_rows[key] or watched_rows[key[0], partner]} if PAIRS else {})
-    rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles(facts, rescue).items()}
+    if refused and PAIRS:
+        rescue.update(_undone(facts, refused, {**paired, **rescue}, watched))
+    rescue = {key: (rescue[key], mark["role"]) for key, mark in _roles([*facts, *refused], rescue).items()}
     overrides, fallback = changed(final), changed(fallback)
     if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
             and not asked):
