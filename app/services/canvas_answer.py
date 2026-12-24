@@ -91,7 +91,7 @@ def _whole(blocks):
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, _CITED.sub("", text).strip()
-    if facts.used:
+    if facts.used or facts.unfinished or facts.unread:
         return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
         return NOTHING
@@ -153,6 +153,12 @@ def _results(facts, cited):
             "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
+    if facts.unread or facts.unfinished - {canvas_flows.PAIR}:
+        said.append(("另有一次查询涉及的流水太多，超出内存或时间上限，没有算出来，以上不含那次的结果。" if blocks else
+                     "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。") + "可以按时间、对方或金额缩小范围再问。")
+    if canvas_flows.PAIR in facts.unfinished:
+        said.append("核对问话里的付款方和收款方时没有做完。如果问的是两方之间的合计，这次没有算出来" + (
+            "，以上结果不能代替。" if blocks else "。"))
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")

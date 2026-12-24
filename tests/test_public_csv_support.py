@@ -196,7 +196,8 @@ def package_bytes(members):
     with zipfile.ZipFile(output, 'w') as archive:
         for name, payload in members.items():
             archive.writestr(name, payload)
-    return output.getvalue()
+    from package_formats import resealed
+    return resealed(output.getvalue())
 
 
 @pytest.mark.parametrize('defect', ['missing', 'unknown_source', 'missing_batch', 'inactive_link', 'duplicate', 'old_version'])

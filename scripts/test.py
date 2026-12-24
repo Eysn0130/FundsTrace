@@ -25,7 +25,7 @@ ALONE = frozenset(f"tests/test_{name}.py" for name in (
     "case_workspace", "context_workspace", "db_spill_guard", "db_thread_budget", "desktop_backend",
     "desktop_model_trial", "evidence_lifetime", "first_screen_refresh", "flow_read_snapshot", "funds_page_payload",
     "graph_benchmark", "graph_expansion_layout", "graph_interaction", "graph_read_snapshot",
-    "graph_routing", "graph_structure_layout", "import_auto_resume", "import_completion_report",
+    "graph_routing", "graph_small_amounts", "graph_structure_layout", "import_auto_resume", "import_completion_report",
     "import_preview_cache", "import_process_recovery", "import_progress_snapshot",
     "import_queue_benchmark", "import_tasks", "import_upload_benchmark", "intake_formats",
     "intake_markup_safety", "knowledge_desktop", "knowledge_service", "legacy_money",

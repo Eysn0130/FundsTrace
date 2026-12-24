@@ -109,6 +109,8 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
     ("nothing stands before it", [("09:00:00", B, "20.00", "进", "125.00", "", "冲正"),
                                   ("09:00:40", B, "20.00", "出", "105.00", "", "转账")], "104.00"),
     ("another party", [PAID, ("09:00:40", C, "20.00", "进", "105.00", "", "冲正")], "104.00"),
+    ("another party, rows between and the balance elsewhere", [
+        PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"), ("09:00:40", C, "20.00", "进", "102.00", "", "冲正")], "101.00"),
     ("days after payments to two parties, nothing to tell them apart", [
         ("2030-05-28 09:00:00", C, "20.00", "出", "", "", "转账"), ("2030-05-29 09:00:00", "", "20.00", "出", "", "", "转账"),
         ("09:00:00", C, "3.00", "出", "", "SYN-8", "转账"), ("09:00:40", C, "20.00", "进", "", "", "冲正")], "104.00"),
@@ -152,6 +154,14 @@ def test_a_row_that_says_so_takes_back_the_row_before_it(client, make_case, why,
     ("the original's flag and balance copied, and nothing came back", [PAID, ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], "84.00"),
     ("the original's flag and balance copied past a row between, and nothing came back", [
         PAID, ("09:00:10", C, "7.00", "出", "85.00", "SYN-8", "冲销"), ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], "84.00"),
+    ("the flag and balance copied, no balance just above, and nothing came back", [
+        ("08:59:50", C, "4.00", "进", "", "SYN-8", "转账"), ("09:00:00", B, "20.00", "出", "89.00", "SYN-LONG-7", "转账"),
+        ("09:00:40", B, "20.00", "出", "89.00", "", "冲正")], "88.00"),
+    ("the flag and balance copied, no balance just after, and nothing came back", [
+        PAID, ("09:00:40", B, "20.00", "出", "85.00", "", "冲正"), ("09:01:00", C, "3.00", "出", "", "SYN-8", "转账")], "81.00"),
+    ("the flag and balance copied, a 冲账 that moves the balance after it, and nothing came back", [
+        PAID, ("09:00:40", B, "20.00", "出", "85.00", "", "冲正"), ("09:01:00", C, "7.00", "进", "92.00", "SYN-8", "冲账")], "91.00"),
+    ("no balance on the reversal, and nothing came back", [PAID, ("09:00:40", B, "20.00", "进", "", "", "冲正")], "84.00"),
     ("the flag and balance of a receipt rows before, and nothing came back", [
         ("09:00:00", B, "20.00", "进", "125.00", "", "转账"), ("09:00:10", C, "5.00", "进", "130.00", "", "转账"),
         ("09:00:20", C, "5.00", "出", "125.00", "", "转账"), ("09:00:40", B, "20.00", "进", "125.00", "", "冲正")], "124.00"),
@@ -215,6 +225,7 @@ def test_which_row_a_reversal_takes_back(client, make_case, why, rows, original)
     ("冲正", "转账", True), ("手机银行冲正", "", True), ("冲正/撤销", "", True),
     # One label of two kinds stands on postings of either; the row says nothing of itself.
     ("平台发起冲正（SYN）/联机批交易（SYN）", "通行费", False), ("冲正/转账", "", False), ("转账/冲正", "", False),
+    ("冲正、转账", "", False), ("冲正或转账", "", False), ("冲正、撤销", "", True),
     ("平台发起冲正（SYN）/联机批交易（SYN）", "冲正", True), ("转账", "冲正/转账", True),
 ])
 def test_what_the_banks_own_kind_of_posting_says(client, make_case, kind, text, paired):

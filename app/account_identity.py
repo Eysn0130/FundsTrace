@@ -923,6 +923,11 @@ _COUNTED = "trade_time is not null and balance is not null and amount>0 and dir 
 _BRACKETED = re.compile(r"[(\[{（【〔]([^)\]}）】〕]*)[)\]}）】〕]")
 
 
+def bracketed(text):
+    """What stands in each pair of brackets of a compared text."""
+    return _BRACKETED.findall(text)
+
+
 def holder(name):
     """A holder name as compared, ``(name, notes)``: width and case folded and without spaces, the
     bracketed notes apart from the rest."""

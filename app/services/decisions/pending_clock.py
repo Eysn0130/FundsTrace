@@ -186,3 +186,39 @@ def outside_window(case_id, low, high, *, trace=False):
                 zipfile.BadZipFile, import_originals.ET.ParseError):
             return False
     return True
+
+
+# {(source, digest): the file as last read whole and found to be the registered one}. Every trace asks again.
+_stood = {}
+
+
+def _stands(session):
+    """Raise unless the registered original is there, byte for byte; one untouched since it was last read is not read again.
+
+    Windows gives the time of creation for the last of these times: there a rewrite of one size that also puts the time of
+    change back is not seen."""
+    try:
+        file = imports._path(session["import_id"], session["suffix"]).lstat()
+        now = session["source_state"], file.st_ino, file.st_size, file.st_mtime_ns, file.st_ctime_ns
+    except OSError:
+        now = None
+    key = session["import_id"], session["sha256"]
+    if now is None or now[0] != "retained" or _stood.get(key) != now:
+        imports._source(session)
+        _stood[key] = now
+
+
+@db.read_lock()
+def originals_stand(case_id):
+    """Whether every source with waiting rows still holds the original they were read from."""
+    sources = db.q_raw("""select distinct r.source_id from import_records r
+        left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+        where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""", [case_id])
+    for row in sources:
+        try:
+            _stands(imports._source_session(case_id, row["source_id"]))
+        except ServiceError as error:
+            if error.status in (404, 409):
+                return False
+            raise
+    return True

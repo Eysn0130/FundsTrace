@@ -7,9 +7,11 @@ declares its layers in meta.json:
 (format 9's data) when it carries them, over its base format. The older
 tests state the format such a package would have had through layered().
 """
+import hashlib
 import io
 import json
 import tempfile
+import zipfile
 from pathlib import Path
 
 READINGS_FORMAT = 10
@@ -55,6 +57,29 @@ def without_readings(members):
 
 
 def package_meta(content):
-    import zipfile
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         return json.loads(archive.read("meta.json"))
+
+
+def resealed(content):
+    """A package whose members a test changed, with its whole-content digest worked out again.
+
+    Without this every changed package would be refused for the digest alone, and the check
+    the test is about would never be reached."""
+    from app import case_packages
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    try:
+        meta = json.loads(members.get("meta.json", b"null"))
+    except ValueError:
+        return content
+    if not isinstance(meta, dict) or case_packages.CONTENT_DIGEST not in meta:
+        return content
+    digests = {name: hashlib.sha256(data).hexdigest() for name, data in members.items() if name != "meta.json"}
+    meta[case_packages.CONTENT_DIGEST] = case_packages._content_digest(meta, digests)
+    members["meta.json"] = json.dumps(meta).encode()
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return stream.getvalue()

@@ -79,11 +79,12 @@ def test_a_rule_bound_does_not_send_identical_math_to_models(client, make_case, 
     assert trace(client, cid, anchor)["picked_ids"] == []
     card = review(client, cid, anchor)["review"]
     [step] = card["trace_steps"]
-    assert step["conditional_range"] and step["row_ids"] == out and step["status"] == "pending"
+    assert (step["route_result"], step["route_actor"]) == ("range", "rule")
+    assert step["row_ids"] == out and step["status"] == "pending"
     assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert "model_check" not in card
     assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
-    assert graph(client, cid)["trace_pending"]
+    assert not graph(client, cid)["trace_pending"]
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
 
 
@@ -166,7 +167,7 @@ def test_mixed_funds_never_draw_even_on_unanimous_votes(client, make_case, local
     row = _ended(client, cid, anchor)
     assert row["outcome"] == ("adopted" if answer == "RANGE" else "undecided")
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert graph(client, cid)["trace_pending"]
+    assert bool(graph(client, cid)["trace_pending"]) is (answer != "RANGE")
     [step] = review(client, cid, anchor, x=5)["review"]["trace_steps"]
     assert step["status"] == "pending"
     if answer == "RANGE":
@@ -354,7 +355,7 @@ def test_existing_balance_can_fund_every_outflow_zero_certain_is_not_zero_possib
     assert (step["status"], step["route_result"], proof["grade"]) == ("pending", "range", "balance_range")
     assert proof["score"] == 0 and proof["score_basis"] == "已核实程度" and proof["certain"] is None
     assert (proof["lower"], proof["upper"]) == ("0.00", "50.03") and "可能" in proof["sentence"]
-    assert graph(client, cid)["trace_pending"] and graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert not graph(client, cid)["trace_pending"] and graph(client, cid)["tracked_ids"] == [int(anchor)]
 
 
 def _two_reverse_blocks(client, make_case, damage):
@@ -738,8 +739,8 @@ def test_rule_shows_conditional_bounds_without_any_model_or_automatic_claim(clie
     cid, anchor, out, _ = _case(client, make_case, opening=900)
     assert trace(client, cid, anchor, x=1)["picked_ids"] == []
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
-    assert step["status"] == "pending" and step["conditional_range"] and step["row_ids"] == out
-    assert "route_result" not in step
+    assert step["status"] == "pending" and step["row_ids"] == out
+    assert (step["route_result"], step["route_actor"]) == ("range", "rule")
     proof = step["proof"]
     assert proof["score"] < 100 and proof["sentence"]
     assert (proof["lower"], proof["upper"]) == ("40.03", "50.03")
@@ -748,7 +749,7 @@ def test_rule_shows_conditional_bounds_without_any_model_or_automatic_claim(clie
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
 
 
-def test_book_share_without_a_named_payee_is_not_a_destination(client, make_case):
+def test_book_share_without_a_named_payee_answers_with_its_bounds(client, make_case):
     cid = make_case("SYN blank peer in a closed book")
     raw = ledger(900, ("2026-05-01 09:00:00", B, "进", "100.03"),
                  ("2026-05-01 10:00:00", C, "出", "20.01"),
@@ -758,8 +759,8 @@ def test_book_share_without_a_named_payee_is_not_a_destination(client, make_case
     anchor = rows_by(client, cid)[B, A, "100.03"]
     assert trace(client, cid, anchor)["picked_ids"] == []
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
-    assert step["status"] == "pending" and "route_result" not in step
-    assert step["conditional_range"] and step["proof"]["lower"] == "40.03"
+    assert (step["status"], step["route_result"]) == ("pending", "range") and step["proof"]["lower"] == "40.03"
+    assert not graph(client, cid)["trace_pending"]                     # its original names no payee: no one can say more
     assert step["proof"]["allocations"][0]["source_row"] == 4
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
@@ -1156,7 +1157,8 @@ def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client
     assert step["row_ids"] == out
     proof = step["proof"]
     if mixed:
-        assert step["status"] == "pending" and step["conditional_range"] and proof["score"] < 100
+        assert (step["status"], step["route_result"]) == ("pending", "range") and proof["score"] < 100
+        assert not graph(client, cid)["trace_pending"]
         assert (proof["lower"], proof["upper"]) == ("40.03", "50.03")
         assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     else:
@@ -1316,7 +1318,8 @@ def test_confirmed_money_in_a_mixed_book_gives_only_bounds(client, make_case, lo
     cid, anchor, out, _, runtime = _confirmed_book(client, make_case, local, "expense_amt", problem="mixed")
     assert trace(client, cid, anchor)["picked_ids"] == []
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
-    assert step["conditional_range"] and step["row_ids"] == out and step["status"] == "pending"
+    assert step["route_result"] == "range" and step["row_ids"] == out and step["status"] == "pending"
+    assert not graph(client, cid)["trace_pending"]
     assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
@@ -1348,8 +1351,8 @@ def test_ledger_without_any_counterparty_column_is_settled_by_its_balance(client
             _reopen()
         card = review(client, cid, anchor)["review"]
         [step] = card["trace_steps"]
-        assert step["status"] == ("pending" if mixed else "proven") and ("route_result" in step) == (not mixed)
-        assert bool(step.get("conditional_range")) == mixed and step["row_ids"] == out
+        assert (step["status"], step["route_result"]) == (("pending", "range") if mixed else ("proven", "destination"))
+        assert step["row_ids"] == out and not graph(client, cid)["trace_pending"]
         proof = step["proof"]
         assert (proof["score"] < 100) == mixed and proof["currency"] == "CNY"
         assert (proof["lower"], proof["upper"]) == ("40.03" if mixed else "50.03", "50.03")

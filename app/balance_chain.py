@@ -39,8 +39,10 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     never adopted); otherwise it is ``Entry(None, ())``. A record of the
     amount-sign reading's reversal class (``reversal_break``: a reversal, the
     row it reverses, a possibly reversed row, a row of a pair) and a cancelled
-    row are ``Entry(None, ())`` in their own stream, at import and at
-    analysis, whatever the carrier. A link touching an entry with no movements never closes: such a
+    row are ``Entry(None, ())`` in their own stream at import, whatever the
+    carrier. At analysis only a proven pair (``reversal_proven``) and a
+    cancelled row are: an undecided mark leaves a booked row its place, with
+    its own direction, amount and balance. A link touching an entry with no movements never closes: such a
     row only breaks the chain and is never a starting point.
 ``streams(rows) -> {key: [(item, entry)]}``
     Split one member's rows, given in physical order as ``(key, item,
@@ -89,7 +91,8 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     (``table_amount_sign.reversal_marks``: role reversal, reversed or
     possibly_reversed, or a pair partner, proven or not); such a record breaks
     its stream in place and is never settled. The one place reversals are
-    recognised and paired is that reading (S0, F69).
+    recognised and paired is that reading (S0, F69). The import reads it;
+    the facts of a registered member ask ``reversal_proven`` instead.
 ``statement(...)`` and ``read_statement(value)``
     A registered description's balance meaning (``STATEMENT_FIELD``, policy
     STATEMENT_POLICY), extracted once at import and stored with its record:
@@ -451,16 +454,18 @@ def _member(case_id, source_id, member_path):
 
     def placed():
         for row in rows:
-            if row["disposition"] == "cancelled" or row[BOOK_KIND_FIELD] == LIABILITY_BOOK or reversal_break(
-                    {field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
-                # A cancelled pair, a reversal candidate or the row it reverses
-                # breaks its own stream in place (its stored account key when it
+            if (row["disposition"] == "cancelled" or row[BOOK_KIND_FIELD] == LIABILITY_BOOK
+                    or reversal_proven({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None})):
+                # A cancelled row, or one of a proven reversal pair, breaks
+                # its own stream in place (its stored account key when it
                 # has no flow), never the member's other streams.
                 own = row["self_account"] if row["flow_id"] is not None else None
                 key = ((account_key(own), row["currency"]) if own and row["currency"]
                        else None if row["flow_id"] is not None else pending_entry(row["pending"])[0])
                 yield key, None, Entry(None, ())
                 continue
+            if row["disposition"] not in DATA_DISPOSITIONS:
+                continue  # read for its mark alone, which proves nothing
             if row["flow_id"] is None or row["disposition"] not in COUNTED_DISPOSITIONS:
                 # An observation with no money of its own (a waiting row kept
                 # as a source line without amount) is read as at import: by
@@ -498,6 +503,14 @@ def _member(case_id, source_id, member_path):
     return {flow_id: tuple(sorted(set(items))) for flow_id, items in found.items()}, breaks, segments
 
 
+def reversal_proven(details):
+    """Whether a record is one of a reversal pair the amount-sign reading
+    proved. A mark that proves nothing only says the row is in doubt: its
+    money is booked and its balance stands, so it keeps its place."""
+    from .table_amount_sign import reversal_marks
+    return bool(details) and reversal_marks(dict(details))[2]
+
+
 def reversal_break(details):
     """Whether the amount-sign reading (table_amount_sign.reversal_marks) puts
     a record in the reversal class: a reversal, the row it reverses, a row
@@ -511,6 +524,50 @@ def reversal_break(details):
         return False
     role, partner, _ = reversal_marks(marks)
     return role in REVERSAL_ROLES or partner is not None
+
+
+def off_chain(case_id, flow_ids):
+    """Whether a source of these records keeps one of them out of its balance chain: as one of the reversal
+    class, of a liability book, or with balances that are not of the ordinary kind."""
+    from . import db
+    fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in (*REVERSAL_DETAILS, BOOK_KIND_FIELD))
+    return any(row[BOOK_KIND_FIELD] == LIABILITY_BOOK
+               or (heading := _balance_heading(row["mapping_json"])) is not None and not eligible_heading(heading)
+               or reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None})
+               for row in db.q_raw(f"""select distinct s.mapping_json,{fields} from flow_sources fs
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            left join import_source_operations o on o.case_id=fs.case_id and o.source_id=fs.source_id
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and o.active is distinct from false""",
+                                   [case_id, sorted(map(int, flow_ids))]))
+
+
+def reversed_apart(case_id, *, batch_id=None):
+    """The rows of the reversal class that post nothing, as both rows of a proven pair do: [(account key, currency,
+    first moment, last)], None where the row does not say. The clock is the one written, in whatever zone.
+    ``batch_id``: those of this batch alone, withdrawn or not."""
+    from . import db, table_import
+    marked = " or ".join(f"r.details_json like '%{field}%'" for field in REVERSAL_DETAILS)
+    fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in REVERSAL_DETAILS)
+    found = []
+    for row in db.q_raw(f"""select {fields},json_extract_string(r.details_json,'$.{PENDING_FIELD}') pending,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') limited
+            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition not in (select unnest(?::varchar[])) and ({marked})
+              and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}""",
+                         [case_id, sorted(COUNTED_DISPOSITIONS), *([] if batch_id is None else [batch_id])]):
+        if not reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
+            continue
+        facts = json.loads(row["pending"] or "{}")
+        clocks = [item for item in json.loads(row["clocks"] or "{}").get("values", ()) if item["role"] in {"transaction", "unspecified"}]
+        # The date and the time of day may be written in two columns.
+        stamp = (table_import._time(" ".join(item["wall_clock"] or "" for item in clocks))
+                 if clocks and not row["limited"] else None)
+        last = stamp and (datetime.combine(stamp.date(), time.max) if stamp.time() == time.min
+                          else stamp.replace(second=stamp.second or 59, microsecond=999_999))
+        found.append((facts.get("account"), facts.get("currency"), stamp, last))
+    return found
 
 
 def _wall_span(row):
@@ -794,20 +851,12 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     not written in, and once for all its spans."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
-    timelines, intervals, undated, withheld, reach = index or _movement_index(
-        case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    timelines, intervals, undated, withheld, reach = index
     rebuilt = {} if rebuilt is None else rebuilt
 
     def closed(key, start, end):
-        name = case_id, *key
-        if name not in rebuilt:
-            ordered = timelines[key][1]
-            rebuilt.clear()
-            rebuilt[name] = ledger_sequences.rebuild(
-                ledger_sequences.Row(row["id"], *reach(row), _moves(row),
-                                     None if row["balance"] is None else Decimal(row["balance"]))
-                for row in ordered) if len(ordered) <= REBUILT_ROWS else None
-        ledger = rebuilt[name]
+        ledger = rebuilt_ledger(case_id, key, index, rebuilt)
         return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
 
     answers = [False] * len(spans)
@@ -830,6 +879,21 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
                            and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
                            and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
+
+
+def rebuilt_ledger(case_id, key, index, rebuilt):
+    """The ledger of ``key`` (account, currency) in its ``_movement_index`` as its balances rebuild it
+    (``ledger_sequences.Ledger``), or None past REBUILT_ROWS records. ``rebuilt`` keeps the last one asked for."""
+    name = case_id, *key
+    if name not in rebuilt:
+        timelines, reach = index[0], index[4]
+        ordered = timelines[key][1] if key in timelines else []
+        rebuilt.clear()
+        rebuilt[name] = ledger_sequences.rebuild(
+            ledger_sequences.Row(row["id"], *reach(row), _moves(row),
+                                 None if row["balance"] is None else Decimal(row["balance"]))
+            for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+    return rebuilt[name]
 
 
 def movement_rows(case_id, accounts, columns=()):

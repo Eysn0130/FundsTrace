@@ -53,10 +53,10 @@ def built(cid):
 def test_a_case_read_in_ranges_is_the_case_read_at_once(database, make_case, monkeypatch):
     """A record's event, fold and supporting originals are the same whichever records are read together with it."""
     cid = recorded_case(database, make_case, 400)
-    monkeypatch.setattr(case_database, "_SEGMENT", 10**9)
+    monkeypatch.setattr(case_database, "STRETCH", 10**9)
     whole = built(cid)
     for size in (37, 200):
-        monkeypatch.setattr(case_database, "_SEGMENT", size)
+        monkeypatch.setattr(case_database, "STRETCH", size)
         assert built(cid) == whole
     ledger = whole["ledger_rows"]
     assert [row[2] for row in ledger] == [n * 5 for n in range(1, 401)]
@@ -68,7 +68,7 @@ def test_a_case_read_in_ranges_is_the_case_read_at_once(database, make_case, mon
 def test_a_large_case_is_built_within_the_budget_of_its_size(database, make_case, monkeypatch):
     """One and a half million records took between 6 and 10 GiB of the 2 GiB the product has."""
     cid = recorded_case(database, make_case, 60_000)
-    monkeypatch.setattr(case_database, "_SEGMENT", 8192)
+    monkeypatch.setattr(case_database, "STRETCH", 8192)
     connection = database.con()
     before, threads = database._current_limit(connection), database.q_raw("select current_setting('threads') n")[0]["n"]
     try:

@@ -196,23 +196,26 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
-#      A currency cell nobody can read (01, XYZ) keeps no row out: it counts, its currency open and asked about once.
 #      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
-#  42  amount-sign-reading-v11: a row that writes no direction, among rows of one
+#  46  amount-sign-reading-v11: 冲账 is paired with the payment its balance or its
+#      number proves; of one day a reversal pairs with the one payment its balance
+#      returns past though the two name the party differently. (37 to 45 are taken by
+#      changes that enter main beside this one.)
+#  47  amount-sign-reading-v12: a row that writes no direction, among rows of one
 #      moment printed the other way round, moves as the balances of its whole
 #      ledger prove; a written zero without a direction is a zero, not a question;
 #      money that came back right beside a reversal of the same amount is read too.
 #      A minus no balance reads is a card's repayment where the table prints them
 #      so, or money back from a like row before it; it is no refused reversal.
-#  43  a reversal left alone in its file, both rows of a pair, and a row recorded as not successful
-#      keep their posting (reversal_posting), which the case-wide pairing reads (case_reversals).
-REREAD_GENERATION = 43
+#  48  a reversal or a 冲账 left alone in its file, both rows of a pair, and a row recorded as not
+#      successful keep their posting (reversal_posting), which the case-wide pairing reads (case_reversals).
+REREAD_GENERATION = 48
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {43: "1603317e99f1b224f4965897dcd78a4c"}
+READINGS_PINNED = {48: "543674967edcaa90403af0f5e580fb26"}
 
 
 def readings_digest():

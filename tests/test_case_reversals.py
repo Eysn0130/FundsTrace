@@ -475,3 +475,21 @@ def test_the_reversal_of_a_row_not_successful_says_so_and_counts_again_without_i
         join import_sources p on p.case_id=fs.case_id and p.source_id=fs.source_id where fs.case_id=? and p.filename='a.csv'""", [int(cid)])[0]["batch_id"]
     imports.withdraw_batch(int(cid), batch)
     assert _money_flows(client, cid) == [(B, A, "300.00")] and source_ledger.question_counts(int(cid))["possible_reversal"] == 1
+
+
+@pytest.mark.parametrize("why,back,counted,dots", [
+    ("the balance returns to what it was", _row("01-10 10:06:00", "进", "300.00", "18500.00", B, "冲账", "N4"), 0, 0),
+    ("its number", _row("01-10 10:06:00", "进", "300.00", "", B, "冲账", "SYN0000300"), 0, 0),
+    ("neither", _row("01-10 10:06:00", "进", "300.00", "", B, "冲账", "N4"), 2, 0),
+    ("the other party written otherwise", _row("01-10 10:06:00", "进", "300.00", "18500.00", C, "冲账", "N4"), 2, 1),
+])
+def test_an_offset_pairs_across_files_as_it_does_in_one(client, make_case, why, back, counted, dots):
+    paid = [*PAID[:-1], "SYN0000300"]
+    for files in ({"w": [*BEFORE, paid, back]}, {"a": [*BEFORE, paid], "b": [back]}, {"b": [back], "a": [*BEFORE, paid]}):
+        cid = make_case(f"冲账 {'-'.join(files)}")
+        _load(client, cid, **files)
+        assert sum(flow[2] == "300.00" for flow in _money_flows(client, cid)) == counted, (why, *files)
+        assert source_ledger.question_counts(int(cid))["possible_reversal"] == dots, (why, *files)
+        if dots and len(files) == 2:
+            [row] = db.q_raw("select flow_id from case_reversals where case_id=?", [int(cid)])
+            assert "可能冲正《a.csv》" in case_reversals.note(int(cid), row["flow_id"])

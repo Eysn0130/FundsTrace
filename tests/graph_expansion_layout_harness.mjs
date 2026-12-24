@@ -483,6 +483,9 @@ for (const direction of ['LR', 'TB']) test(`${direction}: money that splits and 
 });
 
 test('the order relations arrive in never moves an account, also where relations pass a layer', () => {
+  // Loaded directly: the sandbox makes three hundred cases ten times slower.
+  const own = {}; new Function('globalThis', 'self', readFileSync(new URL('../static/graph-layout.js', import.meta.url), 'utf8'))(own, own);
+  const finish = graph => { const model = own.FundsGraphLayout.simulation(graph); while (model.step()) {} return model.result(); };
   let seed = 7; const random = n => (seed = (seed * 48271) % 2147483647) % n;
   for (let round = 0; round < 300; round++) {
     const n = 4 + random(9), ids = Array.from({ length: n }, (_, i) => `N${10 + i}`), keys = new Set();
