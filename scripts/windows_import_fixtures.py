@@ -175,7 +175,7 @@ def inspect_package(package):
         tables = {}
         # Only fixed literal basenames are written; no archive extraction/path use.
         with tempfile.TemporaryDirectory(prefix='fundstrace-package-facts-') as temporary:
-            with duckdb.connect(config={'disabled_optimizers': 'statistics_propagation'}) as connection:
+            with duckdb.connect(':memory:') as connection:
                 for table in TABLES:
                     file = Path(temporary) / (table + '.parquet')
                     file.write_bytes(archive.read(table + '.parquet'))

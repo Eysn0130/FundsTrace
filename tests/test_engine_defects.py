@@ -123,7 +123,9 @@ OPENERS = re.compile(r"\bduckdb\s*\.\s*(?:connect|sql|query|execute|cursor|defau
                      r"|\bfrom\s+duckdb\s+import\b|\bimport\b[^\n;]*\bduckdb\s+as\b"
                      r"|\b(?:__import__|import_module)\s*\(\s*['\"]duckdb['\"]")
 SUFFIXES = {".py", ".ps1", ".cjs", ".mjs", ".js", ".yml", ".sh"}
-OWNERS = {"app/duckdb_engine.py", "tests/test_engine_defects.py"}
+# The fixture generator reads whole parquet files, without a join, a limit or a sum, and its bytes are pinned by
+# scripts/upgrade_baseline.py: any other use of the engine there changes that digest first.
+OWNERS = {"app/duckdb_engine.py", "tests/test_engine_defects.py", "scripts/windows_import_fixtures.py"}
 
 
 def _arguments(text, opening):
