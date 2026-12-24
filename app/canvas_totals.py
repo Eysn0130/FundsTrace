@@ -77,7 +77,7 @@ def all_relation_totals(case_id, *, canvas_id=None, start=None, end=None, includ
         found = funds_projection.relation_summaries(source, params, currency=currency)
         undecided = _undecided(case_id, source, params, currency)
         groups = dict(zip(undecided, funds_projection.undecided_among(case_id, list(undecided.values()))))
-    return [{"payer": payer, "payee": payee, **figures, "undecided_groups": groups.get((payer, payee), 0)}
+    return [{"payer": payer, "payee": payee, **_together([figures]), "undecided_groups": groups.get((payer, payee), 0)}
             for (payer, payee), figures in sorted(found.items(), key=lambda item: tuple(side or "" for side in item[0]))]
 
 

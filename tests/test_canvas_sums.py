@@ -561,3 +561,37 @@ def test_a_case_kept_as_a_large_one_answers_the_same(client, make_case, monkeypa
         assert not [one for one in folder.iterdir() if one.name.startswith(path.name) or one.suffix == ".parts"]
     finally:
         case_database.release(cid)
+
+
+def test_what_takes_more_memory_than_there_is_gets_no_sum_and_says_so(two, monkeypatch):
+    import duckdb
+    ask = asker(two, "全案一共多少钱？")
+
+    def short(*_, **__):
+        raise duckdb.OutOfMemoryException("synthetic")
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_sums, "edges", short)
+        assert ask().startswith("查询超出内存上限") and not ask.facts.blocks
+    assert canvas_answer.answer(ask.facts, "一共 136,000.00 元。") == (
+        "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。可以按时间、对方或金额缩小范围再问。")
+    ask(payer="林合成", payee="周测试")
+    shown = canvas_answer.answer(ask.facts, "")
+    assert "136,000.00" in shown and "另有一次查询涉及的流水太多" in shown and "以上不含那次的结果" in shown
+
+
+def test_a_case_too_large_to_be_read_is_said_to_be_and_not_tried_again(two, monkeypatch):
+    import duckdb
+    tries = []
+
+    def short(*_):
+        tries.append(1)
+        raise duckdb.OutOfMemoryException("synthetic")
+    case_database.release(two)
+    ask = asker(two, "林合成付给周测试一共多少钱？")
+    with monkeypatch.context() as patch:
+        patch.setattr(case_database, "_load", short)
+        for _ in range(3):
+            assert "没有读成" in ask(payer="林合成", payee="周测试")
+        assert review.pair(two, analysis_snapshot.revision(two), ask.facts) == ()
+    assert tries == [1]
+    assert canvas_answer.answer(ask.facts, "一共 136,000.00 元。").startswith("这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。")

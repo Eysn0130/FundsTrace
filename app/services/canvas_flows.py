@@ -135,6 +135,8 @@ class Facts:
     listed: set = field(default_factory=set)  # Those a result lists already.
     nothing: bool = False  # A free query found no record.
     unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
+    unread: str = ""  # Why the case could not be read for questions at all.
+    unfinished: bool = False  # The program's own sums ran out of memory or time.
     empties: int = 0
     used: bool = False
     own: set = field(default_factory=set)
@@ -437,6 +439,10 @@ class Flows:
         try:
             with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
                 block, places = self._block(snap.connection, given)
+        except database.QueryError as error:
+            if error.code in ("memory", "timeout"):
+                self.facts.unfinished = True
+            raise
         except canvas_sums.Moved:
             raise database.QueryError("snapshot_closed", "案件已有新的变化，请重试。") from None
         # Outside the snapshot's lock: the retained original is reread and verified.

@@ -15,10 +15,12 @@ the number of rows; the statement text stays in the isolated review record.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import decimal
 import hashlib
 import json
+import re
 import shutil
 import threading
 import time
@@ -94,7 +96,7 @@ _LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,
 # A repeated delivery of a ledger is another support, not another observation.
 _SUPPORTS_SQL = """insert into source_records by name select r.source_id,r.record_no,l.id flow_no,s.file,r.sheet,r.src_row,r.disposition,r.reason_code
     from {records} r join {sources} s using(source_id) left join {links} l on l.source_id=r.source_id and l.record_no=r.record_no
-    where s.standing and r.source_id=? and r.record_no between ? and ? order by r.record_no"""
+    where s.standing and r.source_id in (select unnest(?::varchar[])) and r.record_no between ? and ? order by r.source_id,r.record_no"""
 # What the clock columns of `source_records` are read from, until they are (`_clocks`).
 _CLOCKS_SQL = """create table record_clocks as select r.source_id,r.record_no,l.id flow_no,r.sheet,r.src_row,s.parser_version,
     coalesce(r.registered_time,w.trade_time::varchar) registered_time,r.time_evidence,r.time_evidence_limited,r.header_scope
@@ -250,10 +252,27 @@ def _folder():
 
 
 def sweep_orphans():
-    """Remove every snapshot file a previous process left (one process owns the data folder)."""
+    """Remove every snapshot a previous process left, and nothing else in the folder. The caller holds the main
+    database, which one process at a time can open: no other is reading one of these. One that cannot be removed
+    now is left for the next start."""
     folder = _folder()
-    if folder.is_dir():
-        shutil.rmtree(folder, ignore_errors=True)
+    for left in list(folder.iterdir()) if folder.is_dir() else ():
+        if re.fullmatch(r"[0-9a-f]{32}\.(duckdb(\.wal|\.tmp)?|parts)", left.name):
+            _remove(left)
+
+
+def _remove(path):
+    """A file or folder of a snapshot, if it is there and the system lets go of it."""
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def _remove_store(path):
+    for left in ("", ".wal", ".tmp"):
+        _remove(path.with_name(path.name + left))
 
 
 def _memory_budget():
@@ -291,9 +310,7 @@ class Snapshot:
             self.closed = True
             self.connection.close()
             if self.path is not None:
-                for leftover in (self.path, self.path.with_name(self.path.name + ".wal")):
-                    leftover.unlink(missing_ok=True)
-                shutil.rmtree(f"{self.path}.tmp", ignore_errors=True)
+                _remove_store(self.path)
 
 
 _BATCH = 8192
@@ -458,6 +475,18 @@ def _stretches(connection, sql, params=()):
     return [(start, after - 1) for start, after in zip(starts, [*starts[1:], (1 << 62) + 1])]
 
 
+def _together(counts):
+    """The sources in their order, as many at once as make no more than a STRETCH: a case can have a thousand small ones."""
+    groups, held = [], STRETCH
+    for source, count in counts:
+        if held + count > STRETCH:
+            groups.append([])
+            held = 0
+        groups[-1].append(source)
+        held += count
+    return groups
+
+
 def _clocks(connection, documents, flows=None):
     """Read the clock columns of `source_records` from the registered cells, for these flows or (None) all that are left."""
     import pandas as pd
@@ -507,9 +536,10 @@ def _load(connection, case_id):
             run(_LEDGER_SQL, [*bounds] * 3)
         # `facts` holds the records something decides about, and no other.
         run("insert into flow_sides select id,nullif(payer_key,''),nullif(payee_key,''),id in (select id from {facts}) from {sides} order by id")
-        for source, in run("select source_id from {sources} order by source_id").fetchall():
-            for bounds in _stretches(connection, f"select record_no n from {parts['records']} where source_id=?", [source]):
-                run(_SUPPORTS_SQL, [source, *bounds])
+        for sources in _together(run("select source_id,count(*) from {records} group by 1 order by 1").fetchall()):
+            for bounds in (_stretches(connection, f"select record_no n from {parts['records']} where source_id=?", sources)
+                           if len(sources) == 1 else [(0, (1 << 62))]):
+                run(_SUPPORTS_SQL, [sources, *bounds])
         run(_CLOCKS_SQL)
         run("""create temp table main_marks as select distinct w.own_account account,m.source main_mark
             from {sides} k join {written} w on w.id=k.id join {marks} m on m.account=k.self_account where coalesce(w.own_account,'')<>''""")
@@ -584,11 +614,12 @@ def build(case_id, *, store="memory"):
             "select view_name from duckdb_views() union select table_name from duckdb_tables()").fetchall())
         rows = {table: connection.execute(f"select count(*) from {table}").fetchone()[0] for table in TABLES}
         _lock(connection)
-    except BaseException:
+    except BaseException as error:
         connection.close()
         if path is not None:
-            path.unlink(missing_ok=True)
-            shutil.rmtree(f"{path}.tmp", ignore_errors=True)
+            _remove_store(path)
+        if isinstance(error, duckdb.OutOfMemoryException):
+            raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
     return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, documents, later)
 
@@ -609,11 +640,17 @@ def snapshot(case_id, *, store=None):
             found.used = time.monotonic()
             return found
     fresh = build(case_id, store=store)
+    try:
+        analysis_snapshot.revision(case_id)
+    except BaseException:
+        fresh.close()  # Of a case deleted meanwhile nothing is kept.
+        raise
     with _cache_lock:
-        stale = _cache.pop(key, None)
+        # An earlier revision goes however it was kept: the case may have been a large one then.
+        stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and _cache[one].revision != fresh.revision]
         _cache[key] = fresh
         expired = _expire_locked()
-    for old in [stale, *expired]:
+    for old in [*stale, *expired]:
         if old is not None and old is not fresh:
             old.close()
     return fresh
@@ -633,6 +670,8 @@ def release(case_id=None):
         keys = [key for key in _cache if case_id is None or key[0] == case_id]
         gone = [_cache.pop(key) for key in keys]
     for item in gone:
+        with contextlib.suppress(duckdb.Error):
+            item.connection.interrupt()  # Whoever still reads it is not waited for.
         item.close()
 
 
@@ -748,11 +787,11 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             checked = check.check(snap.connection, sql, TABLES, snap.reserved)
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
-        if "source_records" in sql.lower():
-            snap.clocks()
         timer = threading.Timer(timeout, snap.connection.interrupt)
         timer.start()
         try:
+            if "source_records" in sql.lower():
+                snap.clocks()  # Stopped, it goes on from there the next time.
             yield checked
         except duckdb.InterruptException:
             raise QueryError("timeout", f"查询超过 {timeout} 秒，已中止。请缩小范围。") from None

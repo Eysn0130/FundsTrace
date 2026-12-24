@@ -34,10 +34,16 @@ def _case(binding):
     return case_id
 
 
-def _snapshot(case_id):
+def _snapshot(case_id, facts=None):
     try:
+        if facts is not None and facts.unread:
+            raise case_database.SnapshotError("memory", facts.unread)  # Not tried again for the same question.
         return case_database.snapshot(case_id)
     except case_database.SnapshotError as error:
+        if facts is not None and error.code == "memory":
+            # A question is told so. It is no reason to break off without a word.
+            facts.unread, facts.unfinished = str(error), True
+            raise case_database.QueryError("memory", str(error)) from None
         raise evidence.Unavailable(error.code) from None
 
 
@@ -132,7 +138,7 @@ class CanvasTool:
 
 def sides(case_id, revision, facts):
     """Who is who in the books, before anything is asked of them. Returns the names of all other sides."""
-    snap = _snapshot(case_id)
+    snap = _snapshot(case_id, facts)
     if snap.revision != revision or snap.closed:
         raise evidence.Unavailable("stale")
     try:
@@ -146,9 +152,9 @@ def sides(case_id, revision, facts):
 
 def pair(case_id, revision, facts):
     """The two whose whole sum the question asks for, where no result has answered with it yet, or ()."""
-    if not facts.question or facts.first:
+    if not facts.question or facts.first or facts.unread:
         return ()
-    snap = _snapshot(case_id)
+    snap = _snapshot(case_id, facts)
     if snap.revision != revision or snap.closed:
         raise evidence.Unavailable("stale")
     try:
@@ -244,7 +250,10 @@ def _bound(scope, active, permitted, *, canvas):
         # A follow-up question on the canvas has the tables in its own conversation already.
         if name != SCHEMA_TOOL and not described and not canvas:
             return evidence.Finding("请先用 case_db_schema 核对本案可查的表和列。", {"refused": 1}, (), False)
-        snap = _snapshot(case_id)
+        try:
+            snap = _snapshot(case_id, canvas.facts if canvas else None)
+        except case_database.QueryError as error:
+            return evidence.Finding(f"{error}不要再查，直接结束。", {"refused": 1}, (), False)
         if snap.case_id != case_id or snap.revision != revision or snap.closed:
             raise evidence.Unavailable("stale")
         try:

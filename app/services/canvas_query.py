@@ -145,6 +145,8 @@ class _Task:
         except evidence.Unavailable:
             self.closed.set()
             raise HTTPException(409) from None
+        except case_database.QueryError:
+            return  # Told in the answer.
         if pair:
             self._run("case_db_summary", {"payer": pair[0], "payee": pair[1]})
 

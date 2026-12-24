@@ -189,10 +189,107 @@ def test_a_file_snapshot_lives_in_the_data_folder_until_closed_and_orphans_are_s
     assert case_database.query(snap, "select count(*) from ledger_rows").text.startswith("count_star()")
     snap.close()
     assert not snap.path.exists()
-    orphan = database.DATA_DIR / "case-query" / "left-by-a-crash.duckdb"
+    orphan = database.DATA_DIR / "case-query" / ("0" * 32 + ".duckdb")
     orphan.write_bytes(b"synthetic")
     case_database.sweep_orphans()
     assert not orphan.exists()
+
+
+def test_no_copy_of_a_case_outlives_the_case_or_the_program(cases, client, database, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    folder = database.DATA_DIR / "case-query"
+    monkeypatch.setattr(case_database, "LARGE", 0)
+    kept, gone = (case_database.snapshot(case) for case in reversed(cases))
+    assert gone.path.exists() and kept.path.exists()
+    assert client.delete(f"/api/cases/{cases[0]}").status_code == 200
+    assert gone.closed and [one.name for one in folder.iterdir()] == [kept.path.name]
+    case_database.release()
+    left, other = "0" * 32, folder / "notes.duckdb"
+    for name in (left + ".duckdb", left + ".duckdb.wal", other.name):
+        (folder / name).write_bytes(b"synthetic")
+    for name in (left + ".duckdb.tmp", left + ".parts"):
+        (folder / name).mkdir()
+        (folder / name / "part").write_bytes(b"synthetic")
+    try:
+        with TestClient(app):
+            assert [*folder.iterdir()] == [other]
+            opened = case_database.snapshot(cases[1])
+            assert opened.path.exists()
+        assert opened.closed and not opened.path.exists()
+    finally:
+        other.unlink()
+
+
+def test_a_file_the_system_holds_on_to_stops_neither_a_deletion_nor_a_start(cases, client, database, monkeypatch):
+    from pathlib import Path
+    from fastapi.testclient import TestClient
+    from app.main import app
+    monkeypatch.setattr(case_database, "LARGE", 0)
+    snap = case_database.snapshot(cases[0])
+    unlink = Path.unlink
+
+    def held(path, missing_ok=False):
+        if path.parent.name == "case-query":
+            raise PermissionError(32, "in use")
+        return unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as windows:
+        windows.setattr(Path, "unlink", held)
+        assert client.delete(f"/api/cases/{cases[0]}").status_code == 200
+        with TestClient(app):
+            assert snap.closed and snap.path.exists()
+    case_database.sweep_orphans()
+    assert not snap.path.exists()
+
+
+def test_a_second_program_on_the_same_folder_removes_nothing_the_first_reads(cases, database, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    monkeypatch.setattr(case_database, "LARGE", 0)
+    snap = case_database.snapshot(cases[0])
+    second = subprocess.run([sys.executable, "-c", "from fastapi.testclient import TestClient\nfrom app.main import app\nwith TestClient(app): print('started')"],
+                            env={**os.environ, "FUND_DATA_DIR": str(database.DATA_DIR)}, capture_output=True, text=True, timeout=120)
+    assert second.returncode and "started" not in second.stdout and "lock" in second.stderr.lower()
+    assert snap.path.exists() and case_database.query(snap, "select count(*) from ledger_rows").text
+
+
+def test_neither_a_withdrawn_import_nor_a_restored_package_is_read_from_an_earlier_copy(cases, client, database, monkeypatch):
+    monkeypatch.setattr(case_database, "LARGE", 0)
+    case = cases[0]
+
+    def flows(case_id):
+        snap = case_database.snapshot(case_id)
+        return snap, {row[0] for row in snap.connection.execute("select flow_no from ledger_rows").fetchall()}
+
+    first, before = flows(case)
+    package = client.get(f"/api/cases/{case}/export")
+    [batch] = client.get("/api/batches", params={"case_id": case}).json()
+    assert len(before) == 3 and client.delete(f"/api/batches/{batch['id']}", params={"case_id": case}).status_code == 200
+    second, after = flows(case)
+    assert first.closed and not first.path.exists() and second.revision != first.revision and after == set()
+    known = {row["id"] for row in database.q_raw("select id from cases")}
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    [new] = {row["id"] for row in database.q_raw("select id from cases")} - known
+    third, back = flows(new)
+    assert third is not second and third.case_id == new and len(back) == 3
+    assert back == {row["id"] for row in database.q_raw("select id from flows where case_id=?", [new])}
+    client.delete(f"/api/cases/{new}")
+
+
+def test_many_small_sources_and_a_large_one_are_written_in_one_order(cases, monkeypatch):
+    def rows():
+        snap = case_database.build(cases[0])
+        try:
+            return [snap.connection.execute(f"select * from {table}").fetchall() for table in ("ledger_rows", "source_records")]
+        finally:
+            snap.close()
+    whole = rows()
+    monkeypatch.setattr(case_database, "STRETCH", 2)
+    assert rows() == whole
+    assert case_database._together([("a", 1), ("b", 1), ("c", 5), ("d", 1), ("e", 1), ("f", 1)]) == [["a", "b"], ["c"], ["d", "e"], ["f"]]
 
 
 def test_the_local_record_holds_no_statement_or_value(cases, database):
