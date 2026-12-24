@@ -146,6 +146,10 @@ from .cases import ServiceError
 #      Newest first, a total is told from a payment by the balances also where
 #      every flag of its ledger stands against them; one above every posting is held.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
+#  33  posting-identity-v11: a row whose number cells cannot be compared is one more
+#      print of a registered posting when own account, written second, amount,
+#      direction and balance after it are the same and either side has one such row
+#      (31 and 32 belong to changes under way beside this one).
 #  34  amount-sign-reading-v7, posting-statement-reading-v3: a cell of a transaction
 #      gives its own row's value in its own column and states nothing of the table
 #      (currency, unit, sign, receipt, posting); only a status or outcome column
@@ -164,14 +168,19 @@ from .cases import ServiceError
 #      received. F85: how an account is written (blank, a name, masked, all
 #      zeros, two own or two other columns that differ) never withholds a row
 #      whose amount, direction and own account or card are read, and no cell
-#      chooses the reading of a table; registered bank layouts included.
+#      chooses the reading of a table; registered bank layouts included. A query
+#      account or card is the own one whatever merchant or terminal number its row
+#      writes, and a payer or payee cell left blank or written otherwise beside the
+#      ledger's own heading withholds nothing.
+#      posting-identity-v12: two rows that both write a transaction number, or a
+#      balance after the posting, and write them differently are two postings.
 REREAD_GENERATION = 35
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {35: "c9f1604692090d5523fb251b77b37ff8"}
+READINGS_PINNED = {35: "1b50f8224481a74efdc49a0095e4bd1f"}
 
 
 def readings_digest():
@@ -1878,6 +1887,18 @@ def _blocked(case_id, row):
     return None
 
 
+@contextlib.contextmanager
+def same_write(case_id):
+    """In the caller's transaction: the revision moves inside for what is derived from the case as its last
+    write left it (which numbers are one ledger, ``account_identity``). Where that write was the re-read, the
+    case still stands as re-read and can be reverted."""
+    row = _row(case_id) or {}
+    stands = row.get("state") == "current" and row.get("write_revision") == analysis_snapshot.revision(case_id)
+    yield
+    if stands:
+        db.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(case_id), case_id])
+
+
 def _message(summary):
     return _summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "") + "。"
 
@@ -1899,6 +1920,7 @@ def _summary_text(summary):
 
 def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
+    from .. import account_identity
     from . import imports
     with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
@@ -1943,6 +1965,9 @@ def revert(case_id, *, expected_revision):
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
             request = {**json.loads(session["request_json"]), imports.UPGRADE_REVERTED_KEY: True}
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
+        # The restored tables hold what was read of the case's ledgers when the snapshot was taken, or
+        # nothing where that reading still waited: read them again under this program.
+        account_identity.read_later(case_id)
         analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,

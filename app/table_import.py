@@ -5718,7 +5718,7 @@ def _ranked_identity(row, candidates, issues, trace):
     """(account, card) of a row read by tier (identity_complement); ``trace`` receives what was taken.
 
     The highest tier with a value is taken; two values of that tier that differ
-    hold the row. A lower tier differing from it, or a marking-only column with
+    mark the row, which held it before F85. A lower tier differing from it, or a marking-only column with
     a value where nothing was taken, marks the row (H1). Only a tier 1 card on
     an unmarked row is the row's own card (B1).
     """

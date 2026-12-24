@@ -1399,3 +1399,11 @@ def test_a_pair_split_across_two_edges_judged_one_counts_once_and_the_other_edge
     exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph, mixed))
     assert exported.status_code == 200, exported.text
     assert r"¥100.00\n1笔" in exported.text and "条已计入" not in exported.text
+
+
+def test_a_judged_class_holding_a_repeated_leg_keeps_the_judged_record(monkeypatch):
+    """A payment judged one keeps the record it was kept under when a repeated leg of one ledger
+    (account_identity) joins its class; the leg's other records fold to it too."""
+    from app import same_side_pairs
+    monkeypatch.setattr(same_side_pairs.db, "q_raw", lambda *_: [{"flow_id": 5, "leg": 9}, {"flow_id": 9, "leg": 9}])
+    assert sorted(same_side_pairs._with_ledger_legs(1, [(5, 3), (3, 3)])) == [(3, 3), (5, 3), (9, 3)]
