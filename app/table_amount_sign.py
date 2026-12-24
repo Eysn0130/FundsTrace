@@ -1538,7 +1538,8 @@ def _refunded(ledger, likes):
 
 def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
     """{(path, row): outcome} of the rows whose flag or minus the balances of their ledger decide. ``taken``
-    receives {(path, row): the row its minus takes back}: counted against its flag though no balance shows it.
+    receives {(path, row): the row its minus takes back}: counted against its flag though no balance shows it; None
+    where that is no more likely than a payment, a question unless the balances around it tell.
     ``spent``: the rows of every reversal, those left to the strict pairing too. ``folded``: the copies of a table
     printed twice (table_restorations.copies): a copy without a balance takes the answer of its first print.
 
@@ -1620,7 +1621,8 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
                           if not fact["held"] and (fact["path"], fact["row"]) not in paired)
         until = None if balanced or not stated_out else _spelled(firsts, printed)
         likes, turns = _likes(firsts, spent), {flag: _turns(firsts, flag) for flag in ("in", "out")}
-        refunded = _refunded(firsts, likes)
+        received = {(fact["amount"], fact["time"]) for rows in likes.values() for fact in rows if fact["flag"] == "in"}
+        refunded = _refunded([fact for fact in firsts if (fact["path"], fact["row"]) not in spent], likes)
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved or copies.get(key) in proved:
@@ -1645,14 +1647,13 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=()):
                 direction = next(iter(peers)), PEER_BASIS
             elif bare and fact["flag"] == "in" and until and fact["time"] <= until:
                 # The turn of the notation may print one row both ways: then the other one counts.
-                twin = any(other["time"] == fact["time"] for other in likes.get(("in", fact["amount"]), ()))
-                direction = None if twin else ("in", "explicit_direction")
+                direction = None if (fact["amount"], fact["time"]) in received else ("in", "explicit_direction")
             elif bare and (back := _takes_back(fact, likes, printed)) is not None:
-                direction = None
+                direction = taken[key] = None
                 if not turns[fact["flag"]] and not back.get("status_unknown"):
                     direction, taken[key] = (_turned(fact["flag"]), "explicit_direction"), back["row"]
             elif bare and _takes_back(fact, refunded, printed) is not None:
-                direction = None  # A refund that says so gave that row back: this may be it once more, or a payment.
+                direction = taken[key] = None  # A refund that says so gave that row back: this may be it once more, or a payment.
             elif (not peers and not fact["held"] and fact["status"] == DECIDED
                   and (notation or stated_out and fact["flag"] == "out"
                        and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
@@ -1877,7 +1878,7 @@ def decide(facts, unlocated):
     # an unknown code means is asked of the file.
     ways = {key: outcome[1] if outcome[0] == "direction" and key not in taken else None
             for outcomes in (final, fallback) for key, outcome in outcomes.items()
-            if outcome[0] == "direction" or outcome == ("question", "missing_direction")
+            if outcome[0] == "direction" or key in taken or outcome == ("question", "missing_direction")
             and by_key[key].get("code") is None}
     said = table_restorations.unsaid(once, majorities, ways, unlocated, taken)
     # A copy may have found its place already, as one row of a pair: then neither print is read here.
@@ -1885,6 +1886,7 @@ def decide(facts, unlocated):
     for key, way in table_restorations.spread({key: way for key, way in said.items() if key not in settled}, folded).items():
         (final if key in final else fallback)[key] = ("direction", way, RUNNING_BASIS)
         taken.pop(key, None)
+    taken = {key: row for key, row in taken.items() if row is not None}
     for ledger, *_ in books if taken else ():
         # Balances before and after a row could tell how it moved. Where they do not say, its minus alone does not.
         balances = [fact["time"] for fact in ledger if fact.get("balance") is not None and fact["time"]]

@@ -176,6 +176,24 @@ def test_a_payment_a_refund_gave_back_is_not_taken_back_again(refund):
     assert read[6][1] == "in" and read[6][2]["possible_reversal_pair"] == "4"
 
 
+def test_a_refund_does_not_hide_the_other_print_of_a_repayment():
+    twins = [_row(20, B, amount, "进", number="SYN-7", text="还款") for amount in ("20.00", "-20.00")]
+    assert _back([*SPENT, *REPAID, *twins, _row(22, B, "20.00", "出", text="退款")], 7, 8) == [("in", False), (None, False)]
+
+
+def test_the_balances_still_tell_of_a_minus_after_a_refund():
+    rows = [_row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00"), _row(3, B, "20.00", "进", "120.00", text="退款"),
+            _row(4, B, "-20.00", "出"), _row(5, C, "1.00", "出", "99.00"), _row(6, C, "2.00", "进", "101.00"), _row(7, C, "1.00", "出", "100.00")]
+    assert _back(rows, 4) == [("out", False)]
+
+
+def test_a_reversal_with_its_original_gives_no_other_payment_back():
+    rows = [*PLAIN, _row(3, C, "5.00", "出"), _row(4, B, "20.00", "出", number="SYN-1"), _row(5, B, "20.00", "出", number="SYN-2"),
+            _row(6, B, "-20.00", "出", number="SYN-2", text="冲正"), _row(7, B, "-20.00", "出")]
+    read = _read(rows)
+    assert read[7][1] == "in" and read[7][2]["possible_reversal_pair"] == "5"
+
+
 def test_two_prints_of_a_minus_share_what_the_balances_show_of_one():
     # Beside the first print the balances fall by the amount; the second ends the table.
     rows = [_row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00", "SYN-1"), _row(3, B, "-20.00", "出", number="SYN-2"),
