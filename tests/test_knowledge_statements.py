@@ -420,6 +420,23 @@ def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, q
     assert held != allowed
 
 
+@pytest.mark.parametrize("original,answer", [
+    ("合同 QH-HT-93 已签署，但已作废。", "合同 QH-HT-93 已签署。"),
+    ("合同 QH-HT-93 已签署，后双方解除。", "合同 QH-HT-93 已签署。"),
+    ("合同 QH-HT-93 审批通过，后被驳回。", "合同 QH-HT-93 审批通过。"),
+    ("合同 QH-HT-93 已批准。后经复核撤销批准。", "合同 QH-HT-93 已批准。"),
+    ("据乙方称，合同 QH-HT-93 已签署。", "合同 QH-HT-93 已签署。"),
+    ("合同 QH-HT-93 已签署。", "合同 QH-HT-93 已签署。"),
+])
+def test_signing_and_approval_are_left_to_the_original(tmp_path, original, answer):
+    """They are not payments, and what took them back would be missing from the answer."""
+    doc = document(tmp_path, 1, "合同.txt", original.encode())
+    diagnostics = {}
+    shown, _, held = evidence.verified_answer(tmp_path, [doc], [_reply(doc, doc["chunks"][0])], "合同 QH-HT-93 的情况？", answer,
+                                              diagnostics=diagnostics)
+    assert held and shown != answer and diagnostics["guard_reason"] == "statement"
+
+
 def _ledger(kind, rows, note="", title=""):
     """The same table as a real spreadsheet, Word file or CSV."""
     out = io.BytesIO()

@@ -3,7 +3,7 @@ import json
 import re
 
 import pytest
-from knowledge_fixtures import document
+from knowledge_fixtures import document, record_only
 from test_knowledge_projection import _reply
 from test_knowledge_reference_scope import summary
 from test_knowledge_service import bind, kb
@@ -60,6 +60,7 @@ def test_each_statement_has_its_own_source(tmp_path, template, reverse):
         assert [link["ordinal"] for link in links] == ([] if swap else [0, 1])
 
 
+@pytest.mark.usefixtures("record_only")
 def test_trailing_source_never_becomes_the_next_heading(tmp_path):
     docs = [document(tmp_path, 1, "甲.txt", "合同001已批准。".encode()),
             document(tmp_path, 2, "乙.txt", "合同002已入账。".encode())]

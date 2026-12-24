@@ -1421,8 +1421,8 @@ def _paid(raw, owner, phrases, originals, stated, question):
     if owner == "?" or not any(re.search(phrase, raw) for phrase in phrases):
         return False
     lines = [line for line in originals.about(owner) if kinds & set(line.paid)]
-    if not kinds:  # "合同001审批通过" is compared by its own rule.
-        return not words
+    if not kinds:  # Signing, approval and the like are not payments: "已签署" would leave out "但已作废".
+        return not words and bool(re.search("(?:没有|未)记载(?:任何)?金额", raw))
     if _contrary((raw,), owner, originals, stated):
         return False
     sorts = set(_SORT.findall(raw))

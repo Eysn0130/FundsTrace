@@ -125,5 +125,6 @@ def record_only(monkeypatch):
     """Which record a claim belongs to, apart from whether an answer may use the model's own words for it.
 
     That second check only holds more answers and has its own cases in test_knowledge_statements.
+    "Allowed" under this fixture says that the record is right, not that a user sees the answer.
     """
     monkeypatch.setattr(evidence, "_statement_risk", lambda answer, pairs, question: None)

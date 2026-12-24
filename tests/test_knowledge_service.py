@@ -648,7 +648,8 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     assert all(text not in journal for text in ("SYN question", "SYN answer", "QH-SY-01", "500.00", "SYN.txt", str(folder), doc["sha256"]))
 
 
-def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positions(kb, monkeypatch):
+@pytest.mark.parametrize("said", ["价款为 77777.00 元", "有效"], ids=["amount", "wording"])
+def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positions(kb, monkeypatch, said):
     from knowledge_fixtures import document
 
     opened(kb)
@@ -661,7 +662,7 @@ def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positio
     engine.write(folder / "view.json", {"documents": docs, "pages": []})
     engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
     engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
-    panel_worker(kb, monkeypatch, "answer:合同 QH-HT-93 价款为 77777.00 元。")
+    panel_worker(kb, monkeypatch, f"answer:合同 QH-HT-93 {said}。")
     ticket = {**home_ticket(kb, "b" * 36), "question": "合同 QH-HT-93 的价款是多少？", "model": "9b", "skipped": 0}
     assert kb.service.home({**ticket, "op": "start"}) == {"busy": True}
     for _ in range(400):
@@ -669,7 +670,7 @@ def test_a_held_answer_returns_the_originals_own_sentences_with_openable_positio
             break
         time.sleep(0.05)
     result = kb.service.home({**ticket, "op": "status"})
-    assert "77777" not in json.dumps(result)
+    assert said not in json.dumps(result, ensure_ascii=False)
     # Each file keeps its own link. A panel that shows the sentences does not repeat it.
     assert [ref["ordinal"] for ref in result["references"]] == [0, 1] and all(ref["locator"] for ref in result["references"])
     rows = result["excerpts"]["rows"]
