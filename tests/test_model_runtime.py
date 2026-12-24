@@ -14,6 +14,7 @@ import time
 import pytest
 
 from app.services import model_runtime as mr
+from app.services.decisions import calibration
 from app.services.desktop_model_trial import ProviderError
 
 STUB = Path(__file__).with_name("model_runtime_stub_server.py")
@@ -130,7 +131,9 @@ def test_parameter_table_is_pinned():
         assert forbidden not in common + first + mr.PARAMETERS["recheck"]
     recheck = mr.PARAMETERS["recheck"]
     assert value(recheck, "--ctx-size") == "32768"
-    assert tuple("8192" if arg == "32768" else arg for arg in recheck) == common
+    # An answer written with another worker count can differ, so this one is a parameter like the others.
+    assert recheck[:2] == ("--threads", "4") and "--threads" not in common + first
+    assert tuple("8192" if arg == "32768" else arg for arg in recheck[2:]) == common
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -439,7 +442,7 @@ def test_revocation_while_loading_qwen_blocks_even_prompt_tokenization(lab, monk
             raise ProviderError("synthetic source revoked")
 
     with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
-        def cold_load(role, deadline):
+        def cold_load(role, deadline, *, lease=None):
             nonlocal active
             assert role == mr.RECHECK
             active = False
@@ -628,9 +631,29 @@ def test_qwen_uses_its_own_frozen_worker_budget(lab, monkeypatch):
         for role in mr.ROLES:
             [entry] = lab.started(role)
             argv = entry["argv"]
-            assert argv.count("--threads") == 1
-            assert argv[argv.index("--threads") + 1] == ("8" if role == mr.RECHECK else "4")
+            # The review model reads with this processor's workers and writes with the same four everywhere.
+            assert argv.count("--threads") == 1 and argv[argv.index("--threads") + 1] == "4"
+            assert argv[argv.index("--threads-batch") + 1:][:1] == ["8"] if role == mr.RECHECK else "--threads-batch" not in argv
     assert runtime.facts()["threads"] == 4 and runtime.facts()["qwen_threads"] == 8
+
+
+def test_the_processor_changes_no_revision(lab, monkeypatch):
+    """The same models on a computer with other cores are the same calibrated configuration."""
+    seen = set()
+    for cpus, readers in ((2, 2), (8, 4), (12, 5), (20, 8)):
+        monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+        monkeypatch.setattr(mr, "_qwen_workers", lambda *_: readers)
+        runtime = lab.runtime()
+        assert (runtime.facts()["threads"], runtime.facts()["qwen_threads"]) == (min(4, cpus), readers)
+        seen.add(calibration.model_revision(runtime, "review-v1"))
+        with runtime.lease((mr.RECHECK,)):
+            pass
+        runtime.close()
+    assert len(seen) == 1
+    assert {entry["argv"][entry["argv"].index("--threads") + 1] for entry in lab.started(mr.RECHECK)} == {"4"}
+    # What does change an answer still is another configuration.
+    monkeypatch.setattr(mr, "BUILD", "b12600")
+    assert calibration.model_revision(lab.runtime(), "review-v1") not in seen
 
 
 GIB = 1024 ** 3
