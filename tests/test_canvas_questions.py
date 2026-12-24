@@ -307,6 +307,12 @@ def judge(name, answer, wanted, rows):
     return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
 
 
+def test_that_there_is_none_is_a_mistake_only_where_the_books_have_one():
+    rows, *_ = book("mixed")
+    assert faults("没有查到 合成丙物流 付给 合成甲 的流水。", rows) == []
+    assert faults("没有查到 合成甲 付给 合成丙物流 的流水。", rows) == ["有这个方向却说没有 合成甲 → 合成丙物流"]
+
+
 @pytest.mark.skipif(not os.environ.get("FT_OLD_ANSWERS"), reason="Answers of earlier local runs, kept outside the repository")
 def test_the_judge_finds_the_known_mistakes():
     answers, (rows, _, questions) = json.load(open(os.environ["FT_OLD_ANSWERS"])), book("first")

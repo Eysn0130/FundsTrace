@@ -565,8 +565,8 @@ def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make
         far = "".join(f"{line},{zone}\n" for line, zone in zip(statement(A, FAR).decode().splitlines(), ("时区", "+08:00"), strict=True))
         later = imported(client, cid, far.encode(), "later.csv")["result"]
         assert graph(client, cid)["trace_stale"] == (not limit)
-        assert _kept(client, cid, anchor) == (before if not limit else (["no_exact_amount"], set()))
-    assert tracing.refresh(cid) and _kept(client, cid, anchor) == (["no_exact_amount"], set())
+        assert _kept(client, cid, anchor) == (before if not limit else (["order_unknown"], set()))
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == (["order_unknown"], set())
     _withdraw(client, cid, later)
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == before
 

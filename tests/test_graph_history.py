@@ -148,7 +148,8 @@ def test_bulk_tracking_returns_complete_canvas_set_for_compensation(client, data
     case_id = make_case()
     canvas_id = create_canvas(client, case_id) if private_canvas else 0
     unrelated = insert_flow(database, case_id, flow_row, payer_account="SYN-C", payee_account="SYN-D")
-    anchor = insert_flow(database, case_id, flow_row, trade_no="SYN-ANCHOR")
+    # SYN-B's own record: of a receipt only the payer's ledger states, SYN-B's could not say what came after it.
+    anchor = insert_flow(database, case_id, flow_row, trade_no="SYN-ANCHOR", self_account="SYN-B")
     next_flow = insert_flow(database, case_id, flow_row, trade_no="SYN-NEXT", payer_account="SYN-B",
                             payee_account="SYN-E", self_account="SYN-B", trade_time="2026-01-01 10:05:00")
     # Another canvas's record of another relation: an equal second payment to SYN-B on its day, in a ledger

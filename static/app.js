@@ -1006,6 +1006,9 @@ function newGraphView(labelMode) {
 }
 function resetGraphView() {
   window.FundsGraphMotion?.finish();
+  // Another case or canvas, or a graph being replaced, withdraws what was asked. The full graph,
+  // undo and redo reset the view of the same canvas: its questions are still in the queue.
+  if (state.graphLoading || graphAsking.binding !== graphAskingBinding()) resetGraphAsking();
   state.graphView.syncHidden=null;
   state.graphView.gpu?.dispose();
   $('#graphContainer')?.classList?.remove('graph-node-moving');
@@ -2423,6 +2426,7 @@ function initGraph() {
   }
   // 可重入：销毁旧实例（整图重建时彻底清画布，避免 G6 clear() 在 canvas 上留残影）
   state.graphSelection?.destroy(); state.graphSelection = null;
+  clearGraphAskingPulses();
   for (const dispose of state.graphDisposers.splice(0)) dispose();
   if (state.graph) {
     state.minimap?.destroy(); state.minimap = null;
@@ -2531,6 +2535,7 @@ function initGraph() {
     syncMinimapNavigation();
     clearGraphLocateFeedback();
     clearGraphHover();
+    scheduleGraphAskingPulses();
     // The camera matrix and the labels drawn with it belong to the same
     // frame. Programmatic batches do this once after their final matrix.
     if (graph.get?.('autoPaint') !== false) applyGraphViewport();
@@ -2632,6 +2637,10 @@ function initGraph() {
   const interruptCamera = () => interruptGraphCamera(graph);
   for(const type of ['pointerdown','wheel'])c.addEventListener(type,interruptCamera,{capture:true,passive:true});
   state.graphDisposers.push(()=>{for(const type of ['pointerdown','wheel'])c.removeEventListener(type,interruptCamera,true);});
+  // A drag or a wheel turn can move the picture before the camera reports it.
+  const restPulses=event=>{if((graphAsking.layer||graphAsking.pulseTimer)&&(event.type==='wheel'||event.buttons))scheduleGraphAskingPulses();};
+  for(const type of ['pointermove','wheel'])c.addEventListener(type,restPulses,{capture:true,passive:true});
+  state.graphDisposers.push(()=>{for(const type of ['pointermove','wheel'])c.removeEventListener(type,restPulses,true);});
   const hideLocateFeedback = () => {
     if (localBinding.bind) {
       for (const behavior of graph.get('modeController')?.currentBehaves || []) behavior.keydown = false;
@@ -3503,6 +3512,198 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
   }
 }
 
+/* 2+1 in progress (ruling of 2026-12-02): while the background queue still
+ * holds the question a dot was drawn for, the dot is blue and breathes. An
+ * answered question takes its dot away with the next graph; one the models
+ * could not answer leaves the static yellow dot. No text and no count. The
+ * dot itself stays a canvas shape with its place, target and click; only its
+ * colour changes, and the breathing is a ring outside the canvas. */
+const DOT_PAINT={open:{fill:'#ffb81c',stroke:'#7a4b00'},asking:{fill:'#3b9eff',stroke:'#0b4a8f'}};
+const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000;
+const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,request:null,pulseTimer:0,layer:null};
+function graphAskingBinding() { return `${state.caseId}:${state.canvasId||0}:${state.caseGeneration}:${state.canvasGeneration}`; }
+// Only a same-pair group and a traced step are asked in the background.
+function graphHitsAsking(hits) {
+  const watch=graphAsking;
+  if(!watch.positions.size&&!watch.leaving.size||watch.binding!==graphAskingBinding())return false;
+  const asked=position=>watch.positions.has(position)||watch.leaving.has(position), step=`trace step:${state.canvasId||0}:`;
+  return (hits||[]).some(hit=>hit.kind==='trace'
+    ?(hit.anchors||[hit.anchor]).some(anchor=>asked(step+anchor+':target')||asked(step+anchor+':source'))
+    :!hit.kind&&hit.group_key!=null&&asked('pair group:'+hit.group_key));
+}
+function graphNodeAsking(model) {
+  return graphHitsAsking((model?.data?.terminal_subtotals||[]).flatMap(line=>line.trace_anchors||[]).map(anchor=>({kind:'trace',anchor:String(anchor)})));
+}
+function graphDotPaint(shape,asking) {
+  if(!shape||shape.destroyed)return false;
+  const paint=DOT_PAINT[asking?'asking':'open'];
+  if(!!shape.get('fundsAsking')===!!asking&&shape.attr('fill')===paint.fill)return false;
+  shape.set('fundsAsking',!!asking);shape.attr(paint);
+  return true;
+}
+// Repaint the dots whose question entered or left the queue. Nothing else of the graph changes.
+function applyGraphAsking() {
+  const graph=state.graph,view=state.graphView;let changed=false;
+  const dot=(item,name)=>item&&!item.destroyed&&(item.getContainer?.()?.get?.('children')||[]).find(shape=>shape.get('name')===name);
+  if(graph&&!graph.destroyed&&!view.exportDepth) {
+    for(const [key,hits] of view.mirrorDotEdges||[])changed=graphDotPaint(dot(view.edgeItems?.get(key),'funds-mirror-dot'),graphHitsAsking(hits))||changed;
+    for(const id of view.traceDotNodes||[]) {
+      const item=view.nodeItems?.get(id);
+      changed=graphDotPaint(dot(item,'funds-trace-node-dot'),item&&graphNodeAsking(item.getModel()))||changed;
+    }
+    if(changed&&graph.get?.('autoPaint')!==false)graph.paint();
+  }
+  // Rings that are in place keep breathing through a read that changed nothing.
+  if(changed)scheduleGraphAskingPulses();
+}
+function clearGraphAskingPulses() {
+  clearTimeout(graphAsking.pulseTimer);graphAsking.pulseTimer=0;
+  graphAsking.layer?.remove();graphAsking.layer=null;
+}
+// The rings rest while the picture moves and return where the dots have settled.
+function scheduleGraphAskingPulses() {
+  const watch=graphAsking;
+  if(watch.layer)watch.layer.hidden=true;
+  clearTimeout(watch.pulseTimer);watch.pulseTimer=0;
+  if(!watch.layer&&!watch.positions.size&&!watch.leaving.size)return;
+  watch.pulseTimer=setTimeout(drawGraphAskingPulses,220);
+}
+function drawGraphAskingPulses() {
+  const watch=graphAsking,graph=state.graph,view=state.graphView,container=$('#graphContainer');
+  clearGraphAskingPulses();
+  // A held preview shows the picture where the camera is not yet, and accounts travelling to a new
+  // layout are drawn where they will not stay: wait for either to settle.
+  if(view.surfacePan||view.gpu?.zooming||window.FundsGraphMotion?.moving(graph)) { watch.pulseTimer=setTimeout(drawGraphAskingPulses,220);return; }
+  if(!graph||graph.destroyed||!container?.appendChild||view.exportDepth||watch.binding!==graphAskingBinding()
+    ||window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)return;
+  const width=container.clientWidth,height=container.clientHeight,spots=[];
+  const add=(item,name)=>{
+    if(spots.length>=ASKING_PULSE_LIMIT||!item||item.destroyed)return;
+    const group=item.getContainer?.();
+    if(!group||group.get('visible')===false)return;
+    const shape=(group.get('children')||[]).find(child=>child.get('name')===name);
+    if(!shape||shape.destroyed||shape.get('visible')===false||!shape.get('fundsAsking'))return;
+    const box=shape.getCanvasBBox?.();
+    if(!box||![box.minX,box.minY,box.maxX,box.maxY].every(Number.isFinite))return;
+    const x=(box.minX+box.maxX)/2,y=(box.minY+box.maxY)/2;
+    if(x<0||y<0||x>width||y>height)return;
+    spots.push({x,y,size:Math.max(6,box.maxX-box.minX)});
+  };
+  for(const key of view.mirrorDotEdges?.keys()||[])add(view.edgeItems?.get(key),'funds-mirror-dot');
+  for(const id of view.traceDotNodes||[])add(view.nodeItems?.get(id),'funds-trace-node-dot');
+  if(!spots.length)return;
+  const layer=document.createElement('div');layer.className='graph-asking-layer';layer.setAttribute('aria-hidden','true');
+  // One clock for every ring, so they breathe together whenever they are redrawn.
+  const delay=`-${Date.now()%1800}ms`;
+  for(const spot of spots) {
+    const ring=document.createElement('i');ring.className='graph-asking-pulse';
+    Object.assign(ring.style,{left:`${spot.x}px`,top:`${spot.y}px`,width:`${spot.size}px`,height:`${spot.size}px`,animationDelay:delay});
+    layer.appendChild(ring);
+  }
+  container.appendChild(layer);watch.layer=layer;
+}
+function graphHasAskableDots() {
+  const view=state.graphView;
+  if(view.traceDotNodes?.size)return true;
+  for(const hits of view.mirrorDotEdges?.values?.()||[])if(hits.some(hit=>hit.kind==='trace'||!hit.kind&&hit.group_key!=null))return true;
+  return false;
+}
+function stopGraphAsking(clear) {
+  const watch=graphAsking;
+  clearTimeout(watch.timer);watch.timer=0;watch.request?.abort();watch.request=null;
+  if(!clear)return;
+  if(watch.positions.size||watch.leaving.size) { watch.positions.clear();watch.leaving.clear();applyGraphAsking(); }
+  // No question is asked any more: no ring outlives its dot.
+  clearGraphAskingPulses();
+}
+// Another case or canvas: what the former one was asked is withdrawn at once, before its next graph.
+function resetGraphAsking() {
+  const watch=graphAsking;
+  stopGraphAsking(false);
+  watch.positions.clear();watch.leaving.clear();watch.binding='';
+  clearGraphAskingPulses();
+}
+/* Read the queue when a graph was drawn, a review card closed or a traced
+ * step was sent for review, and keep reading only while the case has work
+ * queued. Reads are passive: they never start or restart a question. */
+function watchGraphAsking(context=caseContext()) {
+  const watch=graphAsking,binding=graphAskingBinding();
+  if(!isCurrentCase(context))return;
+  if(watch.binding!==binding) { resetGraphAsking();watch.binding=binding; }
+  if(!graphHasAskableDots()) { stopGraphAsking(true);return; }
+  watch.attempts=0;watch.failures=0;watch.started=Date.now();watch.listing=0;
+  clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),300);
+}
+async function pollGraphAsking(context) {
+  const watch=graphAsking,binding=graphAskingBinding();
+  const current=()=>isCurrentCase(context)&&watch.binding===binding&&binding===graphAskingBinding();
+  watch.timer=0;
+  if(!current())return;
+  watch.request?.abort();
+  const request=watch.request=new AbortController();
+  const again=()=>{
+    if(Date.now()-watch.started>ASKING_WATCH_MS)return stopGraphAsking(true);
+    const wait=++watch.attempts<=6?1500:watch.attempts<=12?3000:10000;
+    clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),wait);
+  };
+  let status;
+  // A read that never returns counts as a lost one.
+  const expiry=setTimeout(()=>request.abort(),ASKING_READ_MS);
+  try { status=await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`,{signal:request.signal}); }
+  catch(error) {
+    clearTimeout(expiry);
+    if(watch.request!==request||!current())return;
+    watch.request=null;
+    // A dot is never left blue on a state that can no longer be read.
+    if([401,403,404].includes(error?.status)||++watch.failures>=3)return stopGraphAsking(true);
+    return again();
+  }
+  clearTimeout(expiry);
+  if(watch.request!==request||!current())return;
+  watch.request=null;watch.failures=0;
+  // Import questions are queued too; they change no dot and keep no read going.
+  const asked=(status.pending||[]).filter(item=>item.domain==='pair'||item.domain==='trace');
+  // The background is still listing its questions and gave none for this canvas yet. Wait for them, but not for
+  // ever. A status without the field says so by being busy without a position.
+  const listing=!asked.length&&(typeof status.listing==='boolean'?status.listing:!!status.busy&&!(status.pending||[]).length);
+  if(!listing) { if(watch.listing)watch.attempts=0;watch.listing=0; }
+  else watch.listing=watch.listing||Date.now();
+  const goOn=asked.length>0||listing&&Date.now()-watch.listing<=ASKING_LIST_MS;
+  const next=new Set(asked.map(item=>`${item.domain} ${item.position}`));
+  const ended=[...watch.positions].filter(position=>!next.has(position));
+  const drawn=state.lastGraph?.analysis_revision;
+  const stale=!!status.analysis_revision&&!!drawn&&status.analysis_revision!==drawn;
+  watch.positions=next;
+  // An answer was written: the dot stays as it is until the graph that no longer holds it is drawn.
+  if(stale)for(const position of ended)watch.leaving.add(position);
+  else watch.leaving.clear();
+  applyGraphAsking();
+  if(stale&&watch.leaving.size) {
+    const busy=state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
+      ||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+    if(busy)return again();
+    // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
+    // its own watch; a graph that still holds it shows it as left undecided.
+    try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next graph load reads the queue again. */ }
+    if(!current())return;
+    watch.leaving.clear();applyGraphAsking();
+    if(!watch.timer&&goOn)again();
+    return;
+  }
+  if(goOn)again();
+}
+/* An answer written in the background replaces the facts in place: the graph,
+ * then the statistics, then the rows shown, each for the binding that asked.
+ * The reader owns the table query, so the screen is not withdrawn and the
+ * camera, selection and filters stay as the user left them. */
+async function reloadGraphAfterAnswer(context) {
+  await loadGraph(true,context,{tableQuery:'caller'});
+  if(!isCurrentCase(context))return;
+  try { await refreshStats(); } catch(_) { /* The header keeps its last numbers. */ }
+  if(!isCurrentCase(context))return;
+  try { await doSearch(state.search?.page||1,{refresh:true}); } catch(_) { /* The rows are read again with the next query. */ }
+}
+
 /* P0-3: a small dot at the amount's top-right corner marks an undecided
  * same-pair edge; clicking it asks the user (a slightly larger transparent
  * target sits under it). Display only: never in the label text, saved canvas
@@ -3512,29 +3713,33 @@ function syncMirrorDot(item,key,model,placed) {
   const group=item.getContainer?.(), children=group?.get?.('children')||[];
   const existing=MIRROR_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
   const box=placed?.bbox, view=state.graphView, hits=view.mirrorDotEdges?.get(key);
+  const asking=!!hits&&!view.exportDepth&&graphHitsAsking(hits), paint=DOT_PAINT[asking?'asking':'open'];
+  const place=attrs=>{
+    MIRROR_DOT_SHAPES.forEach((name,index)=>{
+      if(existing[index]){existing[index].attr(attrs[index]);existing[index].show?.();}
+      else existing[index]=group?.addShape?.('circle',{name,capture:true,attrs:attrs[index]});
+    });
+    existing[1]?.set?.('fundsAsking',asking);
+    if(asking||graphAsking.layer)scheduleGraphAskingPulses();
+  };
   // A source relation without money has no amount label: its direction
   // question's dot sits on the line's midpoint instead.
   const middle=hits?.some(hit=>hit.kind==='direction_question')&&(model.data||model).kind==='source_ledger'
     ?item.getKeyShape?.()?.getPoint?.(.5):null;
   if(middle&&!view.exportDepth&&Number.isFinite(middle.x)&&Number.isFinite(middle.y)){
-    const attrs=[{x:middle.x,y:middle.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x:middle.x,y:middle.y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
-    MIRROR_DOT_SHAPES.forEach((name,index)=>{
-      if(existing[index]){existing[index].attr(attrs[index]);existing[index].show?.();}
-      else group?.addShape?.('circle',{name,capture:true,attrs:attrs[index]});
-    });
+    place([{x:middle.x,y:middle.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x:middle.x,y:middle.y,r:2.5,...paint,lineWidth:.8,cursor:'pointer'}]);
     return;
   }
   if(!hits||view.exportDepth||model.label===undefined||!box
-    ||![box.minX,box.maxX,box.minY].every(Number.isFinite)) { existing.forEach(shape=>shape?.remove?.(true)); return; }
+    ||![box.minX,box.maxX,box.minY].every(Number.isFinite)) {
+    if(existing[1]?.get?.('fundsAsking'))scheduleGraphAskingPulses();
+    existing.forEach(shape=>shape?.remove?.(true)); return;
+  }
   const lines=String(model.label).split('\n');
   // The label is centred: with time or summary lines, the amount line is narrower.
   const right=lines.length>1?(box.minX+box.maxX)/2+Math.max(0,graphTextSize(lines[0],effectiveGraphLabelStyle('edge',key)).width-12)/2:box.maxX;
   const x=right+2,y=box.minY+1;
-  const attrs=[{x,y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x,y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
-  MIRROR_DOT_SHAPES.forEach((name,index)=>{
-    if(existing[index]){existing[index].attr(attrs[index]);existing[index].show?.();}
-    else group?.addShape?.('circle',{name,capture:true,attrs:attrs[index]});
-  });
+  place([{x,y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x,y,r:2.5,...paint,lineWidth:.8,cursor:'pointer'}]);
 }
 function syncGraphEdgeLabels() {
   for(const item of state.graph?.getEdges?.()||[])syncGraphEdgeLabel(item);
@@ -4631,6 +4836,7 @@ async function loadGraph(retry = true, context = caseContext()) {
   updateHeader();
   publishedGraphSequence = read.sequence;
   refreshStaleTracing(g, context);
+  watchGraphAsking(context);
 }
 
 /* A case whose traced steps wait for a re-decision (a new rule, or a failed
@@ -4787,9 +4993,14 @@ function syncTraceNodeDot(item) {
     ['circle','circle','text']);
   const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
   const dot=marks&&row>=0&&view.traceDotNodes?.has(model.id)?marks.place(marks.lines.length-subtotals.length+row,5):null;
+  const asking=!!dot&&!view.exportDepth&&graphNodeAsking(model);
   syncLabelMark(item,TRACE_NODE_DOT_SHAPES,'node-dot:',dot,dot&&[
     {x:dot.x,y:dot.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},
-    {x:dot.x,y:dot.y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}],['circle','circle']);
+    {x:dot.x,y:dot.y,r:2.5,...DOT_PAINT[asking?'asking':'open'],lineWidth:.8,cursor:'pointer'}],['circle','circle']);
+  if(dot) {
+    (item.getContainer?.()?.get?.('children')||[]).find(shape=>shape.get('name')===TRACE_NODE_DOT_SHAPES[1])?.set?.('fundsAsking',asking);
+    if(asking||graphAsking.layer)scheduleGraphAskingPulses();
+  }
 }
 
 // Commands retain their opening selection and reject callbacks from an old canvas.
@@ -4991,6 +5202,8 @@ function appendGraphItems(graph, nodes, edges, currentNodes, currentEdges, chang
 }
 
 function renderGraph(rebinding = null, reconcileMembership = false, { restoringCanvas = false } = {}) {
+  // A relation or account this drawing takes away takes its ring along.
+  if (graphAsking.layer) scheduleGraphAskingPulses();
   closeEdgeTraceDialog(false);
   clearGraphLocateFeedback();
   clearGraphHover();
@@ -5928,7 +6141,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
   const openCamera=cameraBaseline.matrix,openZoom=cameraBaseline.zoom;
   const zoom=Math.abs(graph.getZoom?.()||1);
   let input;
-  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, chromeObstacles:graphChromeObstacles(),
+  try { input = { width: container.clientWidth || 900, height: container.clientHeight || 600, kind: state.layout, direction: state.layoutDirection, straight: state.edgeType !== 'quadratic', chromeObstacles:graphChromeObstacles(),
     nodes: graph.getNodes().map(node => {
       const m=node.getModel(),bounds=graphLabelBounds(node,'node',false),shape=node.getKeyShape?.(),body=shape?.getBBox?.();
       const modelSize=Array.isArray(m.size)?Math.max(...m.size):m.size||32;
@@ -5956,7 +6169,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
     }) }; }
   catch(_){finish('画布测量未完成，已保留原图。可重新布局后重试。',true);return;}
 
-  const sameCanvas=Math.abs(view.arranged?.width-input.width)<2&&Math.abs(view.arranged?.height-input.height)<2;
+  const sameCanvas=Math.abs(view.arranged?.width-input.width)<2&&Math.abs(view.arranged?.height-input.height)<2&&(view.arranged.straight??input.straight)===input.straight;
   if(mayTurn&&sameCanvas&&view.arranged.kind===input.kind&&view.arranged.direction===input.direction&&graphAlreadyArranged(graph,view.arranged)) {
     // Nothing moved since this view was arranged: read it the other way. In a
     // canvas of another size the same direction is spaced for it first.
@@ -6051,7 +6264,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
         fits:ownsCamera?view.cameraFit?.fits??null:null};
       view.layoutQuality={requested:input.kind,effective:candidate.kind,assessment:candidate.quality,rendered,
         attempts:job.attempts.map(attempt=>({...attempt})),routing:job.routing?{...job.routing}:null,geometry:'measured-footprint-estimate'};
-      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout,width:input.width,height:input.height};
+      state.layoutDirection=input.direction;view.arranged={direction:input.direction,kind:input.kind,nodes:candidate.result.nodes,layout:candidate.result.layout,width:input.width,height:input.height,straight:input.straight};
       // The arrangement is complete without its journey.
       try{if(journey)window.FundsGraphMotion.play(graph,journey);}catch(_){window.FundsGraphMotion.finish(graph);}
       finish();
@@ -6085,7 +6298,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=directed-fit-1');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=clear-amounts-1');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{
@@ -7256,8 +7469,9 @@ function traceDotEdgeHits(edges, pending) {
   if (!anchors.size) return hits;
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
-    const anchor = (edge.ids || []).map(String).find(id => anchors.has(id));
-    if (anchor != null) hits.set(edgeKey(edge), [{ anchor, kind: 'trace' }]);
+    // The dot opens the first undecided step; every one of them keeps it blue while asked.
+    const found = (edge.ids || []).map(String).filter(id => anchors.has(id));
+    if (found.length) hits.set(edgeKey(edge), [{ anchor: found[0], kind: 'trace', ...(found.length > 1 ? { anchors: found } : {}) }]);
   }
   return hits;
 }
@@ -7786,6 +8000,8 @@ function closeContext() {
   syncContextSelection();
   revokeContext(previous?.context, previous?.data?.review?.token);
   mirrorJudgmentClosed();
+  // The card may have sent its question to the queue.
+  if (previous && !previous.closed && state.graph) watchGraphAsking();
 }
 
 function contextTimeBound(value, end) {

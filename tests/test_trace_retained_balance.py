@@ -746,8 +746,10 @@ def test_waiting_rows_are_read_up_to_the_records_that_pin_the_order(client, make
     assert [dot["reason"] for dot in state["trace_pending"]] == (["order_unknown"] if hidden else [])
 
 
-@pytest.mark.parametrize("waiting,inside", [("2026-05-25 09:30:00", True), ("2026-08-01 09:30:00", False)])
-def test_a_waiting_row_before_the_credit_after_the_payments_is_inside_the_window(client, make_case, monkeypatch, model_path, waiting, inside):  # noqa: F811
+@pytest.mark.parametrize("waiting,inside", [(("2026-05-25 09:30:00", "2026-05-26 09:30:00"), True), (("2026-05-25 09:30:00",), False),
+                                            (("2026-05-25 09:30:00", "2026-08-01 09:30:00"), False)], ids=["both", "one alone", "one far away"])
+def test_waiting_rows_before_the_credit_after_the_payments_are_inside_the_window(client, make_case, monkeypatch, model_path, waiting, inside):  # noqa: F811
+    """Only two that undo each other could hide from balances that follow one another."""
     from app.services.decisions import trace_route
     monkeypatch.setattr(trace_route, "MODEL_PATH", False)
     cid = make_case("SYN waiting inside the window")
@@ -755,7 +757,7 @@ def test_a_waiting_row_before_the_credit_after_the_payments_is_inside_the_window
         ("2026-05-18 08:00:00", E, "进", "10.00", "10.00"), ("2026-05-19 09:00:00", C, "进", "50.00", "60.00"),
         ("2026-05-19 09:00:00", B, "进", "100.00", "160.00"), ("2026-05-19 10:00:00", C, "出", "20.00", "140.00"),
         ("2026-05-27 11:00:00", D, "出", "30.00", "110.00"), ("2026-06-05 12:00:00", E, "进", "5.00", "115.00"),
-        (waiting, E, "?", "40.00", "")), "a.csv")
+        *((clock, E, "?", "40.00", "") for clock in waiting)), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     anchor = rows_by(client, cid)[B, A, "100.00"]
     trace(client, cid, anchor)

@@ -213,6 +213,10 @@ def own_record(case_id, account, anchor):
 
     That is ``anchor`` itself where the account's ledger states it, or where the case holds no ledger of the account;
     otherwise the one record of that ledger known to be the same payment (``SAME_PAYMENT``, a confirmed event)."""
+    if not {"self_account", "payer_account", "payee_account"} <= anchor.keys():
+        [stated] = db.q("select * from effective_flows_among(?,[?::bigint])", [case_id, int(anchor["id"])]) or [
+            dict.fromkeys(("self_account", "payer_account", "payee_account"))]
+        anchor = {**stated, **anchor}
     if (anchor.get("self_account") or "") == account:
         return anchor, True
     flows, key = _flows(case_id, account), [case_id, anchor["id"]]
@@ -1578,7 +1582,7 @@ def _proof(case_id, account, anchor, decision, direction):
     from . import balance_chain, principal, principal_ledger
     if decision.get("status") != "proven" or decision.get("rule") not in ("exact_amount", "exact_sum"):
         return None
-    anchor, _ = own_record(case_id, account, anchor)
+    anchor, known = own_record(case_id, account, anchor)
     chosen = [int(row["id"]) for row in decision["rows"]]
     before = direction == "source"
     currency = anchor.get("currency") or ""
@@ -1594,6 +1598,8 @@ def _proof(case_id, account, anchor, decision, direction):
             what = "唯一等额出账" if len(chosen) == 1 else f"紧随{len(chosen)}笔出账合计"
         return {**result, "sentence": f"余额未能逐笔核对，{what}{_figure(total, currency)}按金额对应。"}
 
+    if not known:
+        return unverified()
     # An absent or negative chosen balance cannot support a closed, non-negative
     # book. Check the actual rows, never a balance supplied by the caller.
     if db.q_raw("""select 1 from flows where case_id=? and id in (select unnest(?::bigint[]))
