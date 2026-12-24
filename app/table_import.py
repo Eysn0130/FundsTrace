@@ -11607,6 +11607,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
+    failed_facts = []
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
@@ -12437,6 +12438,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             sign_unlocated.add(region)
                     elif disposition == "unresolved":
                         sign_unlocated.add(region)
+                    elif (reason == "failed_transaction" and actual_mode == "B" and amount_sign_overrides is None
+                            and sheet["path"] not in adapted):
+                        # What the row would say had it happened: a 冲正 under its number took nothing back.
+                        sign_options = {**sign_options, "status_override": "counted", "used": set()}
+                        if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None:
+                            failed_facts.append({**fact, "path": region[0], "header": region[1], "row": index})
                 if profile in SOURCE_LEDGER_PROFILES and "source_ledger_evidence" in parsed_details:
                     observation = json.loads(parsed_details["source_ledger_evidence"])
                     observation["header_scope"] = document["header_rows"][-1]
@@ -12708,7 +12715,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if sign_reading:
         overrides = amount_sign_overrides
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts)
             fallback, held_marks, rescue = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
                 if overrides else None for name in ("fallback", "held_marks", "rescue"))

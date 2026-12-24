@@ -912,6 +912,30 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     return found
 
 
+def _of_failed(facts, failed, ledgers, taken):
+    """{(path, row): the failed row}: each 冲正 whose original, under its own number or the one its text names, the table
+    itself says failed. Nothing was paid, so nothing came back, unless the balance shows that it did."""
+    found, waiting, used = {}, defaultdict(list), set()
+    for fact in failed:
+        if not fact.get("reversal") and not placeholder_number(fact["number"]):
+            waiting[_book(fact), fact["amount"], fact["number"]].append(fact)
+    for back in sorted(facts, key=_order) if waiting else ():
+        if (not back.get("reversal") or (back["path"], back["row"]) in taken or not _pairable(back)
+                or ledgers.went(back) is not None):
+            continue
+        named = back.get("original_number")
+        alike = [fact for fact in waiting.get((_book(back), back["amount"], named or back["number"]), ())
+                 if fact["time"] and fact["time"] <= back["time"] and (fact["path"], fact["row"]) not in used
+                 # A short counter starts again each day, and a bank gives a number out again.
+                 and _days(fact, back) <= (0 if not named and not _serial(back["number"]) else 1 if not named else 3650)
+                 and (_read(fact, ledgers.majorities) != ledgers.way(back) or fact["sign"] != back["sign"])
+                 and _may_be_one(fact, back)]
+        if alike:
+            used.add((back["path"], alike[-1]["row"]))
+            found[back["path"], back["row"]] = alike[-1]["row"]
+    return found
+
+
 def _ledger(fact):
     return fact["path"], fact["header"], fact["own"], fact["currency"], fact.get("sub") or ""
 
@@ -1229,7 +1253,10 @@ def _roles(facts, paired):
     by_key = {(fact["path"], fact["row"]): fact for fact in facts}
     marks = {}
     for key, partner in paired.items():
-        fact, other = by_key[key], by_key[key[0], partner]
+        fact, other = by_key[key], by_key.get((key[0], partner))
+        if other is None:  # A row that failed: it counts nowhere.
+            marks[key] = {"role": "reversal"}
+            continue
         later = (bool(fact.get("reversal")), _says(fact), _order(fact)) > (bool(other.get("reversal")), _says(other), _order(other))
         marks[key] = {"role": "reversal" if later else "reversed"}
     return marks
@@ -1699,7 +1726,7 @@ def _card_outcome(fact, chain):
     return ("question", reason)
 
 
-def decide(facts, unlocated):
+def decide(facts, unlocated, failed=()):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -1707,7 +1734,8 @@ def decide(facts, unlocated):
     balance, before, witness, sign_read, positive_candidate, contradiction,
     refund, column, reason, coded, strict, declared. unlocated: (path,
     header) regions holding a data row pass one could not place by own
-    account, currency and time. strict: a row of a registered 32-column
+    account, currency and time. failed: the facts of the rows whose own status
+    cell says they failed, as they would read had they happened. strict: a row of a registered 32-column
     archive member whose strict reversal pairing reads its held rows first;
     their decisions are returned apart ("fallback") for the rows that
     pairing leaves unpaired. flagged_negative, wording, kind_wording,
@@ -1747,6 +1775,8 @@ def decide(facts, unlocated):
     ledgers = _Ledgers(facts, majorities, owing)
     doubts, held_doubts = {}, {}
     paired = _reversal_pairs(unwatched, ledgers, doubts=doubts) if PAIRS else {}
+    if PAIRS and failed:
+        paired |= _of_failed(unwatched, failed, ledgers, paired)
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
