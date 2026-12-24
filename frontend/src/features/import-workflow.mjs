@@ -37,14 +37,6 @@ export function hasFixedPdfLayout(preview) {
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
 }
 
-// A summary may be staged for automatic repreview. The server reopens
-// the bound source and verifies the decision before it changes the mapping.
-function verifiedSummary(row) {
-  return row?.field === 'summary' && row.basis === 'model_header_choice' && row.admission === 'auto'
-    && row.gate?.material_version === 'import-column-use-v13' && row.agreement?.admitted === true
-    && row.gate.threshold_basis === 'summary_column_holdout' && /^[0-9a-f]{64}$/.test(row.gate.measurement_sha256)
-    && row.proof?.kind === 'summary_column_agreement' && row.proof.version === 'summary-column-v3';
-}
 // A column the server checked whole and holds adoptable without the user. The
 // server proves it again before anything is read with it.
 function assessedColumn(row) {
@@ -53,11 +45,12 @@ function assessedColumn(row) {
     && row.proof?.kind === 'assessed_column' && row.proof.level === 'assessed'
     && /^[0-9a-f]{64}$/.test(row.proof.calibration_sha256);
 }
+// Mapping evidence of a column the preview reads by a model's adopted answer.
+export const adoptedColumn = row => row.basis === 'model_agreed' || row.basis === 'model_verified';
 // Undo belongs to an existing frozen receipt, independent of today's admission gate.
 export function canWithdrawColumn(row) {
   return row?.status === 'frozen' && (row.proof?.kind === 'three_vote_agreement'
-    || row.proof?.kind === 'assessed_column'
-    || row.field === 'summary' && row.proof?.kind === 'summary_column_agreement');
+    || row.proof?.kind === 'assessed_column');
 }
 
 export function createImportWorkflow(options) {
@@ -66,6 +59,7 @@ export function createImportWorkflow(options) {
   const unconfirmed = '原任务未确认完成，后续文件未上传';
   const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
+  const UNREADABLE_MESSAGE = '这个文件上次未能读取，请重新选择。';
   const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
   const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
   let items = [], serial = 0, selectedId = null, reading = false, running = false, stopped = false, error = '', started = false;
@@ -117,9 +111,9 @@ export function createImportWorkflow(options) {
     }
     columnWatches.delete(item);
     update(item, { retiredRevision: undefined, dirty: false, phase: 'ready', error: '', referenceReview: undefined, ...clearedColumns });
-    // The public mapping evidence does not contain a receipt ID. A previously
-    // agreed column can still be withdrawn when there are no new questions.
-    if (value.column_questions || value.column_review_positions || value.table_summary?.mapping_evidence?.some(row => row.basis === 'model_agreed')) {
+    // The public mapping evidence does not contain a receipt ID. A column
+    // already adopted can still be withdrawn when there are no new questions.
+    if (value.column_questions || value.column_review_positions || value.table_summary?.mapping_evidence?.some(adoptedColumn)) {
       void watchColumns(item);
     }
   }
@@ -181,20 +175,7 @@ export function createImportWorkflow(options) {
         const waitingForPlan = response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
-        const [row] = decisions;
-        if (suggested && item.autoHeld && item.phase === 'ready' && !retry && !expired && !stopped &&
-            !item.batch && !item.directory && !item.resume && !item.replacement && !item.checkedColumns?.length &&
-            response.planned && planned.size === item.preview.column_questions && decisions.length === 1 &&
-            verifiedSummary(row) && questions.some(cell => cell.position === row.position &&
-              cell.column === row.column && cell.member_path === row.scope.member_path && cell.header_row === row.scope.header_row) &&
-            questions.every(cell => cell.position === row.position || cell.reason === 'field_rule_only')) {
-          // The attempt can be committed just before the queue releases its
-          // slot. A pending reply neither authorizes a write nor cancels it.
-          watch.awaitingSummary = true;
-          if (!pending && response.pending === 0 && questions.some(cell =>
-            cell.position === row.position && cell.state === 'decided')) watch.summary = row.position;
-          else if (!pending) item.autoHeld = false;
-        } else if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
+        if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
             !item.checkedColumns?.length && !watch.revoked &&
             decisions.every(row => assessedColumn(row) || row.status === 'frozen' && row.basis === 'rule_balance_chain')) {
           // Every answer so far can stand without the user. The rule result goes
@@ -204,13 +185,13 @@ export function createImportWorkflow(options) {
           if (!pending && response.planned) {
             watch.assessed = decisions.filter(row => row.status === 'suggested').map(row => row.position);
           }
-        } else if (suggested || watch.awaitingSummary) item.autoHeld = false;
+        } else if (suggested) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
         const unpublished = response.planned === false && !waitingForPlan;
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
-        if (item.autoSubmit || watch.summary || watch.assessed) void drain();
+        if (item.autoSubmit || watch.assessed) void drain();
         if (unpublished || !pending && !waitingForPlan) return;
       }
     } catch (failure) {
@@ -340,19 +321,20 @@ export function createImportWorkflow(options) {
       else { update(item, { phase: 'unknown', queryingOnly: false, error: `进度暂无法确认：${failure.message}。请重新查询进度，确认前不会再次提交。` }); task(item); }
     }
   }
-  // The host reloads the case screen after every finished import and refuses writes meanwhile. A write refused
-  // there was never sent, so it is made again once the screen is back, not shown as a result nobody can confirm.
+  // The host reloads the case screen after every finished import and refuses writes meanwhile (case_not_editable).
+  // A write refused there was never sent. It is no result to confirm: it is made again, every moment, until the
+  // screen is back, and the files after it wait their turn. Only a stop, or this file being replaced, ends the wait.
   async function whenEditable(item, token, write) {
     // While it waits the item is marked unsent: a stop then holds it back whatever step it had reached.
     const halted = failure => item.stoppedByUser ? Object.assign(failure, { unsentStop: true }) : failure;
     try {
-      for (let tries = options.editableTries ?? 90; ; tries -= 1) {
+      for (;;) {
         try { item.unsent = false; return await write(); }
         catch (failure) {
           if (failure?.code !== 'case_not_editable') throw failure;
-          if (tries <= 0 || !current(item, token) || item.stoppedByUser) throw halted(failure);
+          if (!current(item, token) || item.stoppedByUser) throw halted(failure);
           item.unsent = true;
-          await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
+          await new Promise(resolve => setTimeout(resolve, options.editableWaitMs ?? options.intakeWaitMs ?? 1000));
           if (!current(item, token) || item.stoppedByUser) throw halted(failure);
         }
       }
@@ -370,6 +352,8 @@ export function createImportWorkflow(options) {
   async function runCommit(item, token, pollSignal) {
     if (!current(item, token)) return;
     if (item.entry && item.binding && !item.binding.done) {
+      // Locked from here: the wait for the list may be long, and the mapping must not change under it.
+      update(item, { phase: 'committing', error: '', job: null });
       if (!await bound(item, token)) { if (current(item, token)) update(item, { phase: 'ready', error: item.stoppedByUser ? '' : UNLISTED_MESSAGE }); return; }
       if (!current(item, token)) return;
     }
@@ -417,7 +401,8 @@ export function createImportWorkflow(options) {
       if (settledToken !== undefined && current(item, settledToken)) {
         await poll(item, settledToken, queryingOnly, lifetime.signal);
       }
-      if (submitting && alive() && item.phase !== 'done') stop(unconfirmed);
+      // A submission the user stopped before it was sent is back to a preview: theirs is the only stop.
+      if (submitting && alive() && item.phase !== 'done' && !(item.phase === 'ready' && item.stoppedByUser)) stop(unconfirmed);
     } finally {
       lifetime.signal.removeEventListener('abort', cancelRead);
       receiptChecks.delete(item);
@@ -432,8 +417,7 @@ export function createImportWorkflow(options) {
         && !item.job.withdrawn && item.job.source_available === true && !item.loadingMembers && options.client.previewLateColumns) return watch;
   }
   async function drain() {
-    const awaitingSubmit = item => item.phase === 'ready' && !item.dirty &&
-      (item.autoSubmit || (item.autoHeld && columnWatches.get(item)?.summary));
+    const awaitingSubmit = item => item.phase === 'ready' && !item.dirty && item.autoSubmit;
     if (!alive() || running || withdrawing || stopped || items.some(item => active(item) || item.phase === 'unknown')
       || !items.some(item => item.phase === 'queued' || awaitingSubmit(item) || assessedReady(item))) return;
     running = true;
@@ -450,14 +434,6 @@ export function createImportWorkflow(options) {
           else if (await replaceSource(item, { column_decisions: choices }, true) === 'same_reading') {
             await followImport(item, ++item.request, true);
           }
-          continue;
-        }
-        const summary = item.autoHeld && columnWatches.get(item)?.summary;
-        if (summary) {
-          // Never turn a mapping decision into consent to commit or to
-          // replace a batch. A fresh revision goes back to the ready screen.
-          item.autoHeld = false;
-          await refreshPreview(item, [{ receipt_id: summary, confirmed_by_user: false }]);
           continue;
         }
         if (item.autoSubmit) {
@@ -501,7 +477,8 @@ export function createImportWorkflow(options) {
           }
           // Only a fresh upload can authorize automatic submission. Repreview,
           // recovery and resuming a stopped queue never replay this decision.
-          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled) {
+          // A stop that came while its listing was still on the way holds it too: what was not committed waits for the user.
+          if (value.automatic === true && !value.layout_model_trial && !item.autoCancelled && !item.stoppedByUser) {
             if (item.columnsPending > 0) update(item, { autoHeld: true });
             else await followImport(item, token, true);
           }
@@ -515,6 +492,8 @@ export function createImportWorkflow(options) {
           }
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
           update(item, { phase: fileFailure ? 'failed' : 'unknown', error: failure.message });
+          // Read and refused as no statement: it stays listed to be chosen again, but is not an import left unfinished.
+          if (fileFailure && item.entry && !item.importId) void selections()?.forget?.([item.entry.entry_id], false, true).catch(() => {});
           if (!fileFailure) stop(unconfirmed);
         }
       }
@@ -566,7 +545,7 @@ export function createImportWorkflow(options) {
           const goesOn = (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged && !held;
           if (!goesOn && !(entry.state === 'missing' && entry.import_ids.length)) held = true;
           return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
-            error: entry.state === 'partial' ? PARTIAL_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
+            error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
             materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
         });
         if (!lines.length) return;

@@ -21,7 +21,7 @@ import tempfile
 import unicodedata
 import zlib
 
-from . import counterparty, db, table_direction_recheck, table_tiered_headers
+from . import analysis_snapshot, counterparty, db, table_direction_recheck, table_tiered_headers
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
@@ -1180,9 +1180,10 @@ def summary(case_id):
     return json.loads(rows[0]["summary_json"]) if rows else None
 
 
+@analysis_snapshot.beside_writes("resolution_registry")
 def registry(case_id):
     from .services.cases import require_case
-    with db._lock:
+    with db.read_lock():
         cid = require_case(str(case_id))
         from . import representative_cards
         items = [_display_details(item["details_json"]) for item in db.q_raw(

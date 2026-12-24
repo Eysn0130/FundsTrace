@@ -225,6 +225,16 @@ function minimapChrome(f) {
   };
 }
 
+test('undo measures the finished canvas before its accounts start to travel', async () => {
+  const f = editor(), log = [];
+  await f.h.run('trackFlows([2])');
+  f.env.window.FundsGraphMotion = { capture: () => new Map([['SYN-A', { x: 0, y: 0, scale: 1 }]]), play: () => log.push('play'), finish() {}, moving: () => false };
+  f.env.applyGraphViewport = () => log.push('measure');
+  const render = f.env.renderGraph; f.env.renderGraph = (...args) => { render(...args); f.state.graphView.clipIndex = {}; };
+  await f.history.undo();
+  assert.deepEqual(log, ['measure', 'play']);
+});
+
 test('history completion automatically restores minimap camera controls after tracking, undo, redo and failure', async () => {
   const f = editor(), minimap = minimapChrome(f);
   minimap.camera(true, false);
@@ -334,7 +344,7 @@ test('canvas editor snapshots include only IDs, geometry and display choices', (
   const snapshot = f.snapshot(), text = JSON.stringify(snapshot);
   assert.equal(snapshot.positions['SYN-A'].x, 44);
   assert.doesNotMatch(text, /PRIVATE|"(?:amount|photo|total|amount_totals)"|999999/);
-  assert.deepEqual(Object.keys(snapshot).sort(), ['autoRoutes','edgeTypes','camera','cameraOffset','cameraTransform','edgeBendPos','edgeLabelPos','edgeLabels','edgeSnapshotLabels','edgeType','graphView','layout','positions','showIds','showPhotos','trackedIds','presentation','resolutionRevision'].sort());
+  assert.deepEqual(Object.keys(snapshot).sort(), ['autoRoutes','edgeTypes','camera','cameraOffset','cameraTransform','edgeBendPos','edgeLabelPos','edgeLabels','edgeSnapshotLabels','edgeType','graphView','layout','layoutDirection', 'positions','showIds','showPhotos','trackedIds','presentation','resolutionRevision'].sort());
 });
 
 test('display history omits reconstructible defaults and retains manual positions and routes', () => {
@@ -1392,12 +1402,14 @@ test('selected-edge type undo and redo retain other overrides, the default and s
   assert.equal(f.h.element('#edgeTypeSel').disabled,false);
   await f.h.element('#btnUndo').onclick();
   assert.equal(f.state.edgeTypes['SYN-A=>SYN-B'],'line');assert.equal(f.state.edgeTypes['SYN-B=>SYN-A'],'polyline');
-  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,true);
+  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,false);
+  assert.equal(f.h.element('#edgeTypeSel').value,defaultType,'with the selection gone the control names the canvas line again');
   f.h.run('selectItem(state.graph.getEdges()[0])');
   assert.equal(f.h.element('#edgeTypeSel').value,'line');
   await f.h.element('#btnRedo').onclick();
   assert.equal(f.state.edgeTypes['SYN-A=>SYN-B'],'quadratic');assert.equal(f.state.edgeTypes['SYN-B=>SYN-A'],'polyline');
-  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,true);
+  assert.equal(f.state.edgeType,defaultType);assert.equal(f.h.element('#edgeTypeSel').disabled,false);
+  assert.equal(f.h.element('#edgeTypeSel').value,defaultType,'with the selection gone the control names the canvas line again');
   f.h.run('selectItem(state.graph.getEdges()[0])');assert.equal(f.h.element('#edgeTypeSel').value,'quadratic');
   assert.equal(f.h.element('#edgeTypeSel').disabled,false);
   f.h.element('#edgeTypeSel').value='line';await f.h.element('#edgeTypeSel').onchange({target:f.h.element('#edgeTypeSel')});
@@ -2499,8 +2511,11 @@ for (const end of ['settled', 'switched', 'offline', 'revoked']) test('pending r
     }
     return null;
   });
+  const watched = [];
+  f.env.window.watchGraphAsking = bound => watched.push(bound.caseId);
   assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['2']), true);
   await flush();
+  assert.deepEqual(watched, [1], 'the canvas reads the queue once the steps were sent, after their graph was drawn');
   for (let n = 0; n < 61; n++) {
     assert.equal(timers.length, 1);
     timers.shift()();

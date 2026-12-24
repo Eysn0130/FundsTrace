@@ -12,7 +12,6 @@ from test_knowledge_wiki_edit import change, desk, post, publish, row
 def test_old_grant_and_requests_fail_even_on_the_same_edition(desk):
     client, window, old, _ = desk
     grant = lookup.bind("7")
-    ticket = home_ticket(client, "b" * 36)
     assert lookup.wiki_page("7", "guide", binding=grant)
     current = bind(client, window, request=3).json()
     assert current["seq"] == old["seq"] == 1
@@ -20,9 +19,6 @@ def test_old_grant_and_requests_fail_even_on_the_same_edition(desk):
     with pytest.raises(lookup.Unavailable):
         lookup.wiki_page("7", "guide", binding=grant)
     assert lookup.wiki_page("7", "guide", binding=lookup.bind("7"))
-    for op in ("start", "status", "cancel"):
-        assert client.post(P + "/home", json={**ticket, "op": op},
-                           headers={"x-ftkb-owner": "desktop-main"}).json() == {"text": service.STALE_QUESTION}
     for retired in (old, {**current, "page_binding": old["page_binding"]}):
         for action, data in (
             ("source", dict(id="doc-1-1")), ("usage", {}), ("versions", dict(id="p-guide")),
@@ -111,7 +107,7 @@ def test_preview_finishing_after_rebind_cannot_replace_the_new_page_ticket(kb, m
     assert not kb.service.staging
 
 
-def test_failed_rebind_grants_neither_page_nor_agent_access(desk, monkeypatch):
+def test_failed_rebind_grants_neither_page_nor_background_access(desk, monkeypatch):
     client, window, old, _ = desk
     ticket = home_ticket(client, "c" * 36)
     with monkeypatch.context() as patch:
@@ -123,8 +119,10 @@ def test_failed_rebind_grants_neither_page_nor_agent_access(desk, monkeypatch):
     with pytest.raises(lookup.Unavailable):
         lookup.bind("7")
     assert post(client, old, "status").status_code == 409
-    assert not client.post(P + "/home", json={**ticket, "op": "catalog"},
-                           headers={"x-ftkb-owner": "desktop-main"}).json()["enabled"]
+    # A question stands on its own case, and what it gets opens nothing for the page.
+    assert home_ticket(client, "c" * 36)["binding"] == ticket["binding"] and not client.service.active["session"]
+    with pytest.raises(lookup.Unavailable):
+        lookup.bind("7")
     assert bind(client, window, request=4).json()["allowed"]
     assert lookup.wiki_page("7", "guide", binding=lookup.bind("7"))
 

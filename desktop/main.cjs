@@ -499,7 +499,9 @@ else {
           if (!menuReady || quitting) return;
           const key = input.key.toLowerCase();
           if (key === 'alt') {
-            if (input.type === 'keyDown' && !input.control && !input.meta && !input.shift) altMenuPending = true;
+            // A held Alt repeats its key-down. Only the press itself arms the
+            // menu, so a repeat cannot arm it again after the mouse was used.
+            if (input.type === 'keyDown' && !input.isAutoRepeat && !input.control && !input.meta && !input.shift) altMenuPending = true;
             if (input.type === 'keyUp') {
               if (altMenuPending) { event.preventDefault(); openMenu(win); }
               altMenuPending = false;
@@ -522,13 +524,21 @@ else {
         };
         if (process.platform !== 'darwin') {
           const cancelAltMenu = () => { altMenuPending = false; };
+          // Alt held while the mouse works is a modifier for that pointer
+          // action (Alt-drag slides an amount along its line on the canvas),
+          // so releasing it afterwards must not open the menu.
+          const pointerUse = (_event, mouse) => { if (mouse?.type === 'mouseDown') altMenuPending = false; };
           contents.on('before-input-event', shortcuts);
           captionContents.on('before-input-event', shortcuts);
+          contents.on('before-mouse-event', pointerUse);
+          captionContents.on('before-mouse-event', pointerUse);
           win.on('blur', cancelAltMenu);
           win.once('closed', () => {
             win.removeListener('blur', cancelAltMenu);
             contents.removeListener('before-input-event', shortcuts);
             captionContents.removeListener('before-input-event', shortcuts);
+            contents.removeListener('before-mouse-event', pointerUse);
+            captionContents.removeListener('before-mouse-event', pointerUse);
           });
         }
         contents.setWindowOpenHandler(({ url }) => {
@@ -657,6 +667,7 @@ else {
           const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
             verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
+            settingsQuiet:work => workbenchSettingsService ? workbenchSettingsService.exclusive(work) : work(),
             nodePath:paths.executable, temporaryRoot,
             // The installed app keeps each case's conversations and files (registry.mjs); deleted cases' go to the
             // Recycle Bin. Development runs keep them in the run's temporary folder.
@@ -678,6 +689,8 @@ else {
             return start({ ...options, kb });
           };
           startHost.purge = async cases => (await hostsReady).purge?.(cases);
+          startHost.homes = async cases => (await hostsReady).homes(cases);
+          startHost.unarchive = async (scope, sessionId) => (await hostsReady).unarchive(scope, sessionId);
           agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
             async confirmVersion(id, file, backup, closing, editing) {
               const owner = [...windows].find(win => !win.isDestroyed() && windowContents(win)?.id === id);
@@ -970,8 +983,16 @@ else {
                 allowLink:rows.every(c=>c.scoped_canvas_id==null)};
             };
             const access=await caseAccess();
-            const result=await harnessSettings.request('history',{action:value,...access},isCurrent);
+            // Each case keeps its conversations in a home of its own; the settings Host reads them there, whether or not
+            // the case is open.
+            const homes=workbenchStartHost?await workbenchStartHost.homes(access.scopes):[];
+            const result=await harnessSettings.request('history',{action:value,...access,homes},isCurrent);
             if(!isCurrent()||JSON.stringify(access)!==JSON.stringify(await caseAccess()))throw Error('DSH_CONFLICT');
+            if(result.restoreIn==='case'){
+              // Checked as an archived conversation of this case: its own Host, or its own list, takes it back.
+              await workbenchStartHost.unarchive(access.scopes.find(s=>s.id===value.caseId),value.sessionId);
+              return {};
+            }
             return result;
           }
           const result = await harnessSettings.request(action, value, isCurrent);
