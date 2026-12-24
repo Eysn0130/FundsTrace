@@ -535,7 +535,7 @@ def turns_report_codes(rows):
         return _NUMBERED.sub(" ", _CODES_RIGHT.sub(" ", _DATED.sub(" ", text)))
     for cells in rows:
         rest = left(" ".join(cells))
-        if _CODE.search(rest) and (not any(_FIGURE.fullmatch(cell.strip()) for cell in cells) or _ANY_SIDE.search(_NO_SIDES.sub(" ", rest))
+        if _CODE.search(rest) and ("收付标志" in "".join(cells) or not any(_FIGURE.fullmatch(cell.strip()) for cell in cells) or _ANY_SIDE.search(_NO_SIDES.sub(" ", rest))
                                    or any(_CODE.search(left(cell)) for cell in cells if re.search(r"[^\W\d_]", cell))):
             return True
         # A single figure is a code only beside nothing but a side (1-付), or where 1 and 2 are both given a meaning.
@@ -562,8 +562,10 @@ _LINK = r"(?:\s|[\-:=.、—–~>)\]】\"'“”]|分别|表示|代表|为|是|�
 _WHOLE = r"(?:[款到方出入类项]|资金|金额)*(?![^\W\d_])"
 _CODES_RIGHT = re.compile(rf"(?<![\d.])[(\[【]?0?1\s*[、,/和及]\s*0?2(?!\d){_LINK}{_SAID_IN}\s*[、,/和及]\s*{_SAID_OUT}{_WHOLE}"
                           rf"|(?<![\d.])[(\[【]?0?1(?!\d){_LINK}{_SAID_IN}{_WHOLE}|(?<![\d.])[(\[【]?0?2(?!\d){_LINK}{_SAID_OUT}{_WHOLE}", re.I)
-_DATED = re.compile(r"\d{4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}日?|月)?(?:\s*\d{1,2}:\d{2}(?!\d))?|\d{1,2}:\d{2}:\d{2}|\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?")
-_NUMBERED = re.compile(r"(?:柜员|机构|网点|附件|附表|第)号?\s*[:：]?\s*0*[12](?!\d)|共\s*0*[12]\s*[页笔条张份]")
+_DATED = re.compile(r"\d{4}-\d{3,}|\d{4}\s*[-/.年]\s*\d{1,2}(?!\d)(?:\s*[-/.月]\s*\d{1,2}(?!\d)日?|月)?(?:[\sT]*\d{1,2}:\d{2}(?::\d{2})?(?!\d))?"
+                    r"|(?<!\d)\d{8}\s*\d{1,2}:\d{2}(?::\d{2})?(?!\d)|\d{1,2}:\d{2}:\d{2}|(?:时间|时刻|日期)[\s:]*\d{1,2}:\d{2}(?!\d)"
+                    r"|\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?")
+_NUMBERED = re.compile(r"(?:柜员|操作员|机构|网点|附件|附表|第)号?\s*[:：]?\s*0*[12](?!\d)|共\s*0*[12]\s*[页笔条张份]|页码[\s:]*0*\d+\s*/\s*0*\d+")
 _CODE = re.compile(r"(?:(?<!\d)(?<!\d\.)|(?<=\d\.)(?=\d+\s*[^\W\d_元万]))0{1,3}[12](?![\d%]|[.,]\d)")
 _FIGURE = re.compile(r"\d{6,}|[-+]?[\d,]*\.\d\d")
 _NO_SIDES = re.compile(r"支行|[借贷]记卡|信用卡|存款账户|存[单折]|贷款")

@@ -13900,7 +13900,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         and not any(_time(cell) is not None for cell in row if _cell_present(cell)))
     codes_turned = exported_codes and any(
         isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
-        for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "收付" in str(cell)) and table_amount_sign.turns_report_codes(
+        for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "付" in str(cell)) and table_amount_sign.turns_report_codes(
         list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
     for sheet in sheets:
         raw_rows = sheet["rows"]

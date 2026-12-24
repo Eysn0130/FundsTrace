@@ -604,7 +604,8 @@ def test_a_source_that_says_otherwise_of_the_codes_is_not_read_so(note):
 
 @pytest.mark.parametrize("note", ["第 1 页 存款明细", "共 1 页 存单", "说明：2、本表仅含存款账户", "打印柜员 01 存款中心", "附件01：流水明细", "共2笔，收入1笔",
                                   "01 收 02 付", "01.收 02.付", "（01）收（02）付",
-                                  "报告日期：2024-01-02 收入合计", "01月至02月 支出合计"])
+                                  "打印时间：2024-01-05 14:30:02", "打印时间：2024-01-05T10:01:02", "打印时间：20240105 09:02", "打印日期：20240105 打印时间：09:01",
+                                  "报告编号：2024-0001", "操作员：01", "报告日期：2024-01-02 收入合计", "01月至02月 支出合计"])
 def test_a_number_that_is_no_code_leaves_the_codes_as_the_report_means_them(note):
     assert _report("02", "01", note=note) == [("out", "10.00"), ("in", "20.00")]
 
@@ -613,6 +614,13 @@ def test_a_number_that_is_no_code_leaves_the_codes_as_the_report_means_them(note
                                    ["代码", "01", "含义", "行内付款"]])
 def test_a_note_in_cells_beside_a_date_or_a_number_is_a_note(cells):
     assert _report("02", "01", above=cells) == [] and _report("02", "01", above=[*cells[:-1], "合成"] if cells[0] != "代码" else ["合成"]) != []
+
+
+@pytest.mark.parametrize("heading", ["资 金 收 付 标 志", "资金收\n付标志", "资金收 付标志"])
+def test_a_heading_written_apart_is_read_with_its_note(heading):
+    head = [heading if name == "资金收付标志" else name for name in REPORT]
+    assert _report("02", "01", head=head) == [("out", "10.00"), ("in", "20.00")]
+    assert _report("02", "01", head=head, note="说明：01付款，02收款") == []
 
 
 def test_codes_listed_one_to_a_row_are_read_together():
