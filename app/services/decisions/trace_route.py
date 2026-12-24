@@ -572,8 +572,13 @@ def _book(case_id, revision, rows, locators):
 
 def _read(case_id, anchor_id, revision):
     anchor = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case_id, anchor_id])
-    if not anchor or not anchor[0]["payee_account"] or anchor[0]["self_account"] != anchor[0]["payee_account"]:
+    if not anchor or not anchor[0]["payee_account"]:
         return
+    own, _ = ledger_navigation.own_record(case_id, anchor[0]["payee_account"], anchor[0])
+    if own["self_account"] != own["payee_account"]:
+        return
+    if own["id"] != anchor_id:
+        anchor = db.q_raw("select * from effective_visible_flows where case_id=? and id=?", [case_id, own["id"]])
     [anchor] = anchor
     decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target")
     if (decision["status"] != "pending" or decision["rule"] not in _PENDING
@@ -592,15 +597,19 @@ def _read(case_id, anchor_id, revision):
     # books. A competing posting even after the last listed debit could be
     # another destination in this window. Never silently omit such a book.
     account = anchor["self_account"]
-    start = transaction_time.clock(anchor)
-    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=", start, limit=1)
-    end = None
-    if boundary:
-        end = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
-                                             ledger_navigation._minutes(case_id, boundary))[1]
-    if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor_id, *ids]):
+    start, end = transaction_time.clock(anchor), _next_credit(case_id, account, rows)
+    if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor["id"], *ids]):
         return
     return _originals(case_id, revision, rows)
+
+
+def _next_credit(case_id, account, rows):
+    """The last moment of the credit that ends the window of ``rows`` (the inflow, then its debits), or None. It
+    follows the last debit: one of the inflow's own time may have come first."""
+    def ends(rows):
+        dated, minutes = ledger_navigation._dated(case_id, rows), ledger_navigation._minutes(case_id, rows)
+        return max((ledger_navigation._clock_span(row, dated, minutes)[1] for row in rows), default=None)
+    return ends(ledger_navigation._ledger_records(case_id, account, rows[0], "in", ">=", ends(rows), limit=1))
 
 
 def _outside_window(case_id, account, rows):
@@ -619,12 +628,9 @@ def _outside_window(case_id, account, rows):
     [prior] = db.q_raw("""select max(trade_time) stamp from effective_flows
         where case_id=? and self_account=? and currency=? and trade_time < ?""",
         [case_id, account, anchor["currency"], anchor["trade_time"]])
-    boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=",
-                                                  transaction_time.clock(anchor), limit=1)
+    boundary = _next_credit(case_id, account, rows)
     if prior["stamp"] and boundary:
-        low = prior["stamp"].date()
-        high = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
-                                               ledger_navigation._minutes(case_id, boundary))[1].date()
+        low, high = prior["stamp"].date(), boundary.date()
     from datetime import timedelta
     from ... import mirror_pairs
     from . import pending_clock
@@ -725,27 +731,6 @@ def _closed_blocks(case_id, rows):
 _BALANCES_ANSWER = {"source_clock_scope_unproved", "unresolved_source_records"}
 
 
-def _undone_beside(case_id, account, currency, low, high):
-    """Whether a reversal that posts nothing may be of the account between two times: money that left and came back,
-    which the balances do not show. As with the waiting rows, its clock may be of any zone, CNY may be what the import
-    supplied, and an account written in part, or as no ledger of the case writes its own, may be this one."""
-    once = ledger_navigation._once
-    if not (undone := once(("undone", case_id), lambda: balance_chain.reversed_apart(case_id))):
-        return False
-    written = once(("spellings", case_id), lambda: [
-        (row["self_account"], account_keys.spelling_key(number) or number, balance_chain.account_key(number)) for row in db.q_raw(
-            "select distinct self_account,raw_self_account from effective_flows where case_id=?", [case_id])
-        for number in (row["self_account"], row["raw_self_account"]) if number])
-    # Under another name one number spelled apart is two accounts of the case: the number decides, as for the waiting rows.
-    numbers = ledger_navigation.own_numbers(case_id, account)
-    ours = {digest for holder, number, digest in written if holder == account or number in numbers}
-    others = {digest for _, number, digest in written if not account_keys.partial_number(number)} - ours
-    low, high = (ledger_navigation._shift(stamp.replace(tzinfo=None), way * ledger_navigation.WAITING_SLACK)
-                 for stamp, way in ((low, -1), (high, 1)))
-    return any(owner not in others and (not unit or unit in (currency, "CNY"))
-               and (first is None or first <= high and last >= low) for owner, unit, first, last in undone)
-
-
 def _rebuilt(case_id, rows, interval):
     """The interval as the account's whole ledger, rebuilt from its balances, proves it: these rows in the one
     order that chains, right after one another and after a record before them, or None.
@@ -776,13 +761,13 @@ def _rebuilt(case_id, rows, interval):
         return
     high = following[1]
     # What the waiting rows write stands only while the originals they were read from do.
-    if (_undone_beside(case_id, account, currency, low, high)
+    if (ledger_navigation.undone_between(case_id, account, currency, low, high)
             or ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)
             or not ledger_navigation._once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))):
         return
     if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=kept)[0]:
         return
-    ledger = balance_chain.rebuilt_ledger(case_id, key, records, reach, kept)
+    ledger = balance_chain.rebuilt_ledger(case_id, key, index, kept)
     if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY for row_id in ids):
         return
     after, order = {ledger.proofs[row_id].prior: row_id for row_id in ids[1:]}, ids[:1]
@@ -795,7 +780,7 @@ def _rebuilt(case_id, rows, interval):
     keys = {prior, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
     beside = [row for row in records if row["id"] in keys]
     if len(beside) != len(keys) or any(
-            row["balance"] is None or min(row["balance"], row["balance"] - balance_chain._signed(row)) < 0 for row in beside):
+            row["balance"] is None or min(row["balance"], *(row["balance"] - move for move in balance_chain._moves(row))) < 0 for row in beside):
         return
     followers = [row_id for row_id in keys - {prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
     if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
@@ -933,7 +918,10 @@ def settled_range(receipt):
 
 def direct_result(case_id, canvas_id, anchor, decision):
     """Run the same original-backed proof before committing a user trace, even without models."""
-    if decision["rule"] not in _PENDING or not decision["candidates"] or anchor.get("balance") is None:
+    if decision["rule"] not in _PENDING or not decision["candidates"]:
+        return
+    # A bank row without a balance is spared the reading of the originals.
+    if ledger_navigation.own_record(case_id, anchor["payee_account"], anchor)[0].get("balance") is None:
         return
     revision = analysis_snapshot.revision(case_id)
     window = _read(case_id, int(anchor["id"]), revision)

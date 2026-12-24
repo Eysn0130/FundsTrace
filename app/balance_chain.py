@@ -529,9 +529,10 @@ def off_chain(case_id, flow_ids):
                                    [case_id, sorted(map(int, flow_ids))]))
 
 
-def reversed_apart(case_id):
+def reversed_apart(case_id, *, batch_id=None):
     """The rows of the reversal class that post nothing, as both rows of a proven pair do: [(account key, currency,
-    first moment, last)], None where the row does not say. The clock is the one written, in whatever zone."""
+    first moment, last)], None where the row does not say. The clock is the one written, in whatever zone.
+    ``batch_id``: those of this batch alone, withdrawn or not."""
     from . import db, table_import
     marked = " or ".join(f"r.details_json like '%{field}%'" for field in REVERSAL_DETAILS)
     fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in REVERSAL_DETAILS)
@@ -541,7 +542,8 @@ def reversed_apart(case_id):
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') limited
             from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
             where r.case_id=? and r.disposition not in (select unnest(?::varchar[])) and ({marked})
-              and o.active is distinct from false""", [case_id, sorted(COUNTED_DISPOSITIONS)]):
+              and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}""",
+                         [case_id, sorted(COUNTED_DISPOSITIONS), *([] if batch_id is None else [batch_id])]):
         if not reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
             continue
         facts = json.loads(row["pending"] or "{}")
@@ -830,12 +832,12 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     not written in, and once for all its spans."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
-    timelines, intervals, undated, withheld, reach = index or _movement_index(
-        case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    timelines, intervals, undated, withheld, reach = index
     rebuilt = {} if rebuilt is None else rebuilt
 
     def closed(key, start, end):
-        ledger = rebuilt_ledger(case_id, key, timelines[key][1], reach, rebuilt)
+        ledger = rebuilt_ledger(case_id, key, index, rebuilt)
         return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
 
     answers = [False] * len(spans)
@@ -860,17 +862,19 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
-def rebuilt_ledger(case_id, key, rows, reach, kept):
-    """The whole ledger ``key`` (account, currency) rebuilt from its balances, None past REBUILT_ROWS. ``rows``
-    and ``reach`` are those of its ``_movement_index``; ``kept`` holds the ledger rebuilt last."""
+def rebuilt_ledger(case_id, key, index, rebuilt):
+    """The ledger of ``key`` (account, currency) in its ``_movement_index`` as its balances rebuild it
+    (``ledger_sequences.Ledger``), or None past REBUILT_ROWS records. ``rebuilt`` keeps the last one asked for."""
     name = case_id, *key
-    if name not in kept:
-        kept.clear()
-        kept[name] = ledger_sequences.rebuild(
+    if name not in rebuilt:
+        timelines, reach = index[0], index[4]
+        ordered = timelines[key][1] if key in timelines else []
+        rebuilt.clear()
+        rebuilt[name] = ledger_sequences.rebuild(
             ledger_sequences.Row(row["id"], *reach(row), _moves(row),
                                  None if row["balance"] is None else Decimal(row["balance"]))
-            for row in rows) if len(rows) <= REBUILT_ROWS else None
-    return kept[name]
+            for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+    return rebuilt[name]
 
 
 def movement_rows(case_id, accounts, columns=()):

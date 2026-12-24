@@ -95,8 +95,9 @@ def context_result(case_id, account, anchor, visible_rows, *, own_entry=...):
         return {"status": "unknown", "currency": currency, "targets": [], "condition_basis": "source_evidence",
             "assessment": [{"condition": "source", "status": "unknown", "kind": "missing_evidence", "source_ids": [],
                             "message": "当前锚点是出账；匹配评分不能指定其中某笔入账为已确认来源"}]}
-    # An opposite observation can identify the own entry only through a
-    # confirmed event. Similar amount/time or a copied balance is insufficient.
+    # Read here, an opposite observation identifies the own entry only through a
+    # confirmed event. A caller may pass the own record of a payment folded one
+    # to one; similar amount/time or a copied balance is insufficient.
     if own_entry is ...:
         from . import ledger_navigation
         own_entry = ledger_navigation.own_anchor(case_id, account, anchor)

@@ -1875,6 +1875,9 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
         raise HTTPException(422, "该侧账号缺失，无法定位账户流水；原交易仍保留在明细中")
     from . import ledger_navigation
     own = ledger_navigation.own_anchor(case_id, acct, f)
+    if own is None and for_review:
+        # The step is read from the own ledger's record of this payment; so are the records shown around it.
+        own = ledger_navigation.own_anchor(case_id, acct, ledger_navigation.own_record(case_id, acct, f)[0])
     window = ledger_navigation.context_window(case_id, acct, (own or f) if for_review else f, x, own_entry=own)
     rows = window["rows"]
     source_ledger.decorate(case_id, rows)

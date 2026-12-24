@@ -15,7 +15,7 @@ put back by an automatic step. Callers own the case transaction.
 """
 import contextlib
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from app import counterparty, db, ledger_navigation, principal_ledger
 
@@ -40,7 +40,10 @@ BATCH_STEP_LIMIT = 10
 # v18: a move inside the account is a debit or a credit of its ledger; one that states no way may be either.
 # Also v18: mixed money whose shares the ledger bounds answers with the range, without a dot.
 # v19: where the source's own order does not carry the balances, the whole ledger rebuilt from them does.
-TRACE_POLICY = "trace-window-v19"
+# v20: credits of the inflow's own time, and debits of the next credit's, stand where that ledger's balances place them.
+# v21: of payments and receipts only counted as one group, none is read as another's other side.
+# v22: what another ledger books is read from the account's own record of it, or not at all.
+TRACE_POLICY = "trace-window-v22"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -444,7 +447,8 @@ def restored(case_id, canvas_id, flow_ids):
 
 
 def _fold_mates(case_id, ids):
-    """The records and every record folded with one of them (a two-ledger mirror, a same-side fold)."""
+    """The records and every record counted as one with one of them (a two-ledger mirror, a same-side fold): what the
+    canvas shows once. Not evidence of which record is another's other side (``ledger_navigation.SAME_PAYMENT``)."""
     ids = sorted(set(map(int, ids)))
     mates = {row["flow_id"] for row in db.q("""select m.flow_id from fact_fold_members m join fact_fold_members a
             on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))""",
@@ -615,8 +619,17 @@ def _draw_auto(case_id, canvas_id, anchor, decision, removed):
     return found
 
 
+def _may_stand(clock):
+    """The first and last moment a record stored at ``clock`` may have come, whatever its source states of it: its
+    minute, or its day when no time of day is stored."""
+    if clock.time() == time.min:
+        return clock, datetime.combine(clock.date(), time.max)
+    return clock.replace(second=0, microsecond=0), clock.replace(second=59, microsecond=999_999)
+
+
 def _last_inflows(case_id, payments):
-    """For each payment, its payer's own-ledger inflows of the latest time before (or at) it, by ID."""
+    """For each payment, its payer's own-ledger inflows that may be the last before it, by ID: back to the latest
+    that certainly came before it, and those of that one's own day."""
     from bisect import bisect_right
     from collections import defaultdict
     from app import transaction_time
@@ -633,11 +646,18 @@ def _last_inflows(case_id, payments):
         clocks = [transaction_time.clock(row) for row in inflows]
         for payment in rows:
             at = transaction_time.clock(payment)
-            position = bisect_right(clocks, at) if at is not None else 0
-            if position:
-                latest = clocks[position - 1]
-                found.update((int(row["id"]), row) for row, clock in zip(inflows, clocks)
-                             if clock == latest and int(row["id"]) != int(payment["id"]))
+            if at is None:
+                continue
+            paid, latest = _may_stand(at), None
+            for position in reversed(range(bisect_right(clocks, paid[1]))):
+                if latest and clocks[position] < latest:
+                    break
+                if int(inflows[position]["id"]) == int(payment["id"]):
+                    continue
+                found[int(inflows[position]["id"])] = inflows[position]
+                # One stored without a time of day stands first in its day, and may have come last.
+                if latest is None and _may_stand(clocks[position])[1] < paid[0]:
+                    latest = datetime.combine(clocks[position].date(), time.min)
     return found
 
 
@@ -648,8 +668,9 @@ def _possible_steps(case_id, credits, mains):
     within the destination rule's own window: before its next inflow of that
     currency arrives. One whose window holds no such payment is not
     registered; a withdrawal that empties the inflows between registers it
-    then (``forget_flows``). Records of one time are not ordered here: an outflow at
-    the inflow's time counts, an inflow at it does not close the search."""
+    then (``forget_flows``). Records of one time are not ordered here, for the ledger's balances may place them
+    (``ledger_navigation._proven``): an outflow at the inflow's time or at the next one's counts, an inflow at
+    its time does not close the search."""
     from bisect import bisect_left
     from collections import defaultdict
     from app import transaction_time
@@ -670,16 +691,20 @@ def _possible_steps(case_id, credits, mains):
             at = transaction_time.clock(credit)
             if at is None:
                 continue
+            first, last = _may_stand(at)
+            closes = None
             # Only records of the credit's currency bear on its step (L1).
-            for index in range(bisect_left(clocks, at), len(events)):
+            for index in range(bisect_left(clocks, datetime.combine(first.date(), time.min)), len(events)):
                 clock, outflow, flow_id, currency = events[index]
-                if flow_id == key or currency != credit.get("currency"):
+                if closes and clock > closes:
+                    break
+                if flow_id == key or currency != credit.get("currency") or _may_stand(clock)[1] < first:
                     continue
                 if outflow:
                     found.add(key)
                     break
-                if clock > at:
-                    break
+                if closes is None and clock > last:
+                    closes = _may_stand(clock)[1]
     return found
 
 
@@ -1043,8 +1068,10 @@ def _catch_up(case_id, *, report=True):
 # What a step reads of a record beside its written facts: its ends, its clock, what it is counted with, and the
 # original rows that state it (their precision and order).
 _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
-        m.kept_id,e.event_id,coalesce(l.links,0) links
+        m.kept_id,s.kept_id own_kept,p.rule='mutual_group' grouped,e.event_id,coalesce(l.links,0) links
     from {flows} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
+    left join mirror_pairs p on p.case_id=m.case_id and p.flow_id=f.id
+    left join same_side_folds s on s.case_id=m.case_id and s.flow_id=f.id
     left join (select flow_id,sum(hash(source_id,source_row,disposition)) links from flow_sources
                where case_id=? group by flow_id) l on l.flow_id=f.id
     left join event_members e on e.case_id=? and e.flow_id=f.id and e.status='confirmed'
@@ -1055,8 +1082,10 @@ _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trad
 def _kept_ledgers(case_id, accounts):
     """Those with records of their own ledger. Records with no own column are the ledger of the others only
     (``ledger_navigation._keeps_ledger``): with its first own record, or without its last, an account's changes whole."""
-    return {row["self_account"] for row in db.q_raw("""select distinct self_account from flows
-        where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, accounts])}
+    return {row["self_account"] for row in db.q_raw(f"""select self_account from flows
+            where case_id=? and self_account in (select unnest(?::varchar[]))
+        union select self_account from {db.case_flows(case_id)} f where self_account in (select unnest(?::varchar[]))""",
+        [case_id, accounts, accounts])}
 
 
 def _open_records(case_id):
@@ -1467,9 +1496,10 @@ def _reachable(case_id, requests, changed, gone):
     the other kind certainly beyond the anchor), on the account's own ledger,
     in whole days. Only a changed record of the account inside that, a drawn
     or judged record that is gone, or a record with no time, can change it.
+    A destination whose window has records at one time at either end reads the
+    whole ledger: its balances place them.
     A step that the account's whole ledger answers, or may (``_routed``), any record of the account can change."""
     from bisect import bisect_left, bisect_right
-    from datetime import datetime, time
     from app import transaction_time
     judged = {(row["anchor_id"], row["direction"]) for row in db.q(
         "select anchor_id,direction from trace_judgments where case_id=? and chosen_id in (select unnest(?::bigint[]))",
@@ -1479,12 +1509,20 @@ def _reachable(case_id, requests, changed, gone):
     ledgers, found, beyond = {}, [], []
     # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
     own_payment, ids = {}, [case_id, case_id, sorted({request["anchor_id"] for request, _, _ in requests})]
-    for row in db.q("""select a.flow_id anchor_id,m.flow_id from fact_fold_members a join fact_fold_members m
+    for row in db.q(f"""select a.flow_id anchor_id,m.flow_id from {ledger_navigation.SAME_PAYMENT} a join {ledger_navigation.SAME_PAYMENT} m
                 on m.case_id=? and m.kept_id=a.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))
             union select a.flow_id,m.flow_id from event_members a join event_members m on m.case_id=? and m.event_id=a.event_id
                 where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'""",
                     [*ids, *ids]):
         own_payment.setdefault(row["anchor_id"], set()).add(row["flow_id"])
+    # The step of what another ledger books is read from the account's own record of it (ledger_navigation.own_record).
+    stated = {}
+    if elsewhere := {mate for _, anchor, account in requests if (anchor.get("self_account") or "") != account
+                     for mate in own_payment.get(int(anchor["id"]), ())}:
+        stated = {row["id"]: _anchor(row) for row in db.q("""select id,self_account,balance,currency,trade_time,trade_time_utc,
+                trade_time_original,cast(trade_time as varchar) _precise_time from effective_flows f where case_id=?
+                and id in (select unnest(?::bigint[])) and not exists(select 1 from same_side_folds s
+                    where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)""", [case_id, sorted(elsewhere)])}
 
     def start(clock):
         return datetime.combine(clock.date(), time.min)
@@ -1505,11 +1543,16 @@ def _reachable(case_id, requests, changed, gone):
             continue
         # A row that waits is no record of a window: a whole ledger alone is read against it.
         place = beyond if answered and all(item.get("waiting") for item in relevant) else found
-        at = transaction_time.clock(anchor)
+        own = anchor
+        if (anchor.get("self_account") or "") != account:
+            mine = [stated[mate] for mate in own_payment.get(int(anchor["id"]), ()) if mate in stated
+                    and stated[mate]["self_account"] == account]
+            own = mine[0] if len(mine) == 1 else anchor
+        at = transaction_time.clock(own)
         if at is None or any(item["clock"] is None for item in relevant):
             place.append((request, anchor, account))
             continue
-        key = (account, anchor.get("currency") or "")
+        key = (account, own.get("currency") or "")
         if key not in ledgers:
             rows = db.q("""select id,payer_account,trade_time_utc,cast(trade_time as varchar) trade_time from effective_flows
                 where case_id=? and (self_account=? or ? and coalesce(self_account,'')='') and (payer_account=? or payee_account=?)
@@ -1530,7 +1573,7 @@ def _reachable(case_id, requests, changed, gone):
             while chosen[index][2] != mate:
                 index += 1
             sides = {**sides, kind: (chosen[:index] + chosen[index + 1:], clocks[:index] + clocks[index + 1:])}
-        anchor_dated = bool(ledger_navigation._dated(case_id, [anchor]))
+        anchor_dated = bool(ledger_navigation._dated(case_id, [own]))
         outs, out_clocks = sides["out"]
         ins, in_clocks = sides["in"]
 
@@ -1545,6 +1588,12 @@ def _reachable(case_id, requests, changed, gone):
             if index >= 0 and items[index][0].date() == at.date() and (anchor_dated or items[index][1]):
                 index = bisect_left(clocks, start(at)) - 1
             return items[index][0] if index >= 0 else None
+
+        def shares(items, clocks, clock, dated):
+            """Whether a record of ``items`` may stand at the time of the one stored at ``clock``."""
+            first, last = (start(clock), end(clock)) if dated else _may_stand(clock)
+            return any((day_only or first <= stamp <= last) and key != int(own["id"])
+                       for stamp, day_only, key in items[bisect_left(clocks, start(clock)):bisect_left(clocks, end(clock))])
         nxt, prv = certain_next(ins, in_clocks), certain_previous(outs, out_clocks)
         if request["direction"] == "target":
             low = start(prv) if prv else None
@@ -1555,7 +1604,7 @@ def _reachable(case_id, requests, changed, gone):
                 first = bisect_right(out_clocks, at)
                 if bisect_right(out_clocks, high) - first == 0:
                     high = end(out_clocks[first]) if first < len(out_clocks) else None
-                if anchor.get("balance") is not None and first < len(out_clocks) and out_clocks[first] > nxt:
+                if own.get("balance") is not None and first < len(out_clocks) and out_clocks[first] > nxt:
                     # What is kept until that debit rests on the balances up to the record after it.
                     after = [clocks[index] for clocks in (in_clocks, out_clocks)
                              if (index := bisect_right(clocks, out_clocks[first])) < len(clocks)]
@@ -1563,6 +1612,12 @@ def _reachable(case_id, requests, changed, gone):
             else:
                 index = bisect_left(out_clocks, at) + reading - 1
                 high = end(out_clocks[index]) if index < len(out_clocks) else None
+            # Credits of the inflow's own time, and debits of the next one's, are placed by the balances of the whole
+            # ledger (ledger_navigation._closed_book): any record of it may place them otherwise.
+            if own.get("balance") is not None and (
+                    shares(ins, in_clocks, at, anchor_dated)
+                    or nxt is not None and shares(outs, out_clocks, nxt, nxt.time() == time.min)):
+                low = high = None
         else:
             high = end(nxt) if nxt else None
             if prv is not None:
@@ -1575,7 +1630,7 @@ def _reachable(case_id, requests, changed, gone):
                 low = start(in_clocks[index]) if index >= 0 else None
         low = None if low is None else min(low, start(at))
         high = None if high is None else max(high, end(at))
-        zoned = anchor.get("trade_time_utc") is not None
+        zoned = own.get("trade_time_utc") is not None
 
         def reaches(item):
             # Another ledger's clock, or one of another basis, may be up to a day away from this ledger's.
@@ -1744,6 +1799,16 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         found += _on_whole_ledgers(case_id)
+    # Times written beside a zone nobody read place no record of the ledgers they are in (ledger_navigation.zone_unread).
+    if (zoned := ledger_navigation.zone_sources(case_id)) and db.q_raw("""select 1 from import_source_operations
+            where case_id=? and batch_id=? and source_id in (select unnest(?::varchar[])) limit 1""", [case_id, batch_id, sorted(zoned)]):
+        traced = [row["account"] for row in db.q_raw("""select case when t.direction='target' then f.payee_account else f.payer_account end account
+            from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id where t.case_id=?""", [case_id])]
+        if len(traced) > BATCH_STEP_LIMIT:
+            mark_stale(case_id)
+            refresh_later(case_id)
+        else:
+            found.append({**change, "accounts": set(traced)})
     return found
 
 
@@ -1768,32 +1833,37 @@ def _waiting_changed(case_id, batch_id, ties=()):
     """Decide again the steps that waiting rows can answer otherwise since a batch came or went, returning
     how many automatic steps it took off.
 
-    Its own waiting rows reach the empty destination windows, and one with no time every step of an account
-    it writes. An account whose numbers the batch ties together (``number_ties``) may have gained or lost
-    one: there the waiting rows of every batch reach every step. Past the import's limit the whole case
-    waits for the background refresh, so that no import holds the writers' lock for every step."""
+    Its own waiting rows, and its payments undone since, reach the destination steps, any of which may rest on
+    balances they could hide from, and a waiting one with no time every step of an account it writes. An account whose numbers the batch
+    ties together (``number_ties``) may have gained or lost one: there the waiting rows of every batch
+    reach every step. Past the import's limit the whole case waits for the background refresh, so that
+    no import holds the writers' lock for every step."""
+    from app import balance_chain
     if batch_id is None or not (steps := db.q("""select t.canvas_id,t.anchor_id,t.direction,
                 case when t.direction='target' then f.payee_account else f.payer_account end account,
-                t.direction='target' and t.origin='user' and t.drawn_ids='[]' and (p.reason is null or p.reason='window_empty') kept
+                t.direction='target' kept
             from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
-            left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
-                 and p.anchor_id=t.anchor_id and p.direction=t.direction where t.case_id=?""", [case_id])):
+            where t.case_id=?""", [case_id])):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
-    if not brought and not ties:
+    undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
+    if not brought and not undone and not ties:
         return 0
-    reached, every, others = [], set(), None
+    reached, every, others, all_undone = [], set(), None, None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
-        rows = brought
+        rows, marks = brought, undone
         if named := [tie for tie in ties if tie & numbers]:
             every.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others
-            rows = [*brought, *others]
+            all_undone = balance_chain.reversed_apart(case_id) if all_undone is None else all_undone
+            rows, marks = [*brought, *others], [*undone, *all_undone]
         rows = [row for row in rows if not row.whole or row.ends & numbers]
         if any(row.clock is None and row.ends & numbers for row in rows):
             every.add(account)
-        for clock in {row.clock and row.clock.replace(hour=0, minute=0, second=0, microsecond=0) for row in rows}:
+        own = ledger_navigation.undone_owners(case_id, account, numbers, {owner for owner, *_ in marks}) if marks else ()
+        clocks = [*(row.clock for row in rows), *(clock for owner, _, clock, _ in marks if owner in own)]
+        for clock in {clock and clock.replace(hour=0, minute=0, second=0, microsecond=0) for clock in clocks}:
             reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False, "waiting": True,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
     return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached, limit=BATCH_STEP_LIMIT,
