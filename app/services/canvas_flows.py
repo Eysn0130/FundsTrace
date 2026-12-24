@@ -124,7 +124,7 @@ def _alike(rows):
 
 
 KINDS = {"出": "付出", "入": "收入", "内": "本方账户之间互转", "外": "两边都不是本方",
-         "名": "只写户名、与本方户名相同或对得上，分不清是不是本方", None: "没有写明两方"}
+         "名": "写着与本方相同或对得上的户名而没有账号，分不清是不是本方", None: "没有写明两方"}
 
 
 @dataclass
@@ -424,7 +424,7 @@ def _where(given):
 
 
 def _nameless(one):
-    """Neither end of a relation has an account (canvas_sums.NAMELESS)."""
+    """Neither end of a relation has an account."""
     return all((key or counterparty.LEAF_PREFIX).startswith(counterparty.LEAF_PREFIX) for key in (one.payer, one.payee)) and bool(one.payer or one.payee)
 
 
@@ -769,7 +769,7 @@ class Flows:
                 for one, _, _ in self._edges(db, sql, [*values, *params]):
                     sums.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one.count, one.amount)
                 if sums:
-                    notes.append(f"另有 {sum(one.count for one in sums.values())} 笔只写了户名、没有账号，户名与本方相同或对得上，分不清是不是本方账户，合计 "
+                    notes.append(f"另有 {sum(one.count for one in sums.values())} 笔写着与本方相同或对得上的户名，没有写账号，分不清是不是本方账户，合计 "
                                  + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}" for currency, one in sorted(sums.items())) + "，没有计入。")
         if {"when", "clock_from", "clock_to"} & given.keys():
             rest = {key: value for key, value in given.items() if not key.startswith(("when", "clock"))}

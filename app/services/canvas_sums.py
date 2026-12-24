@@ -30,7 +30,7 @@ TABLES = {
     "asked_names": """create table asked_names (asked varchar not null, key varchar not null, written varchar not null, name varchar not null,
         state varchar not null, label varchar not null)""",
     "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
-    # Ends of records that write no account at either, by a name that may be the own side's: the account may be its or not.
+    # Ends without an account in records of no one's ledger, by a name that may be the own side's: the account may be its or not.
     "own_alike": "create table own_alike (key varchar not null)",
 }
 
@@ -85,8 +85,8 @@ def load(connection, insert, registered):
     seen = [(key, number, name if counterparty.given(name, name=True) else "", own, count, name) for key, number, name, own, count in
             connection.execute(f"select *,count(*) from ({sides}) group by all order by all").fetchall()]
     parties, names, numbers = _parties(seen, registered)
-    nameless = {key for ends in connection.execute(f"""select distinct payer_key,payee_key from flow_sides where coalesce(payer_key,payee_key) is not null
-        and coalesce(starts_with(payer_key,?),true) and coalesce(starts_with(payee_key,?),true)""", [counterparty.LEAF_PREFIX] * 2).fetchall() for key in ends}
+    nameless = {row[0] for row in connection.execute("""select distinct unnest([payer_key,payee_key]) key from flow_sides join ledger_rows using(flow_no)
+        where way is null""").fetchall() if row[0] and row[0].startswith(counterparty.LEAF_PREFIX)}
     held = {name for _, _, name, own, *_ in seen if own and name} if nameless else ()
     alike = sorted({key for key, _, name, *_ in seen if key in nameless and name and any(_same(name, one) for one in held)})
     for table, columns, rows in (("parties", ["key", "party", "label", "account", "own", "several"], parties),

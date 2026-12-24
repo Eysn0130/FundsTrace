@@ -570,18 +570,56 @@ def test_the_own_name_without_an_account_is_told_of_and_not_counted(client, make
         ["2026-02-05 10:00:00", "", written, "", "孙丙", "100.00", "CNY"], ["2026-02-06 10:00:00", "", "钱乙", "", "孙丙", "30.00", "CNY"]]))
     try:
         ask = asker(cid)
-        told = "另有 1 笔只写了户名、没有账号，户名与本方相同或对得上，分不清是不是本方账户，合计 CNY 100.00，没有计入。"
+        told = "另有 1 笔写着与本方相同或对得上的户名，没有写账号，分不清是不是本方账户，合计 CNY 100.00，没有计入。"
         for given in ({"payer": "本方", "payee": "孙丙"}, {"payer": "本方"}):
             text = ask(**given)
             assert "共 1 笔，合计 CNY 5.00" in first(text) and told in text, text
         assert "没有计入" not in ask(payee="本方", payer="钱乙")
         text = first(ask())
-        assert "两边都不是本方 1 笔" in text and "只写户名、与本方户名相同或对得上，分不清是不是本方 1 笔" in text, text
+        assert "两边都不是本方 1 笔" in text and "写着与本方相同或对得上的户名而没有账号，分不清是不是本方 1 笔" in text, text
         # Asked for by name, it is that name's, and the names are said to be all there is.
         if own != written:
             return
         text = ask(payer="林合成", payee="孙丙")
         assert "共 2 笔，合计 CNY 105.00" in first(text) and "有只写户名、没有账号的流水，按户名合在一起，不一定是同一人。" in text, text
+    finally:
+        case_database.release(cid)
+
+
+def test_a_payment_that_is_counted_already_is_not_told_of_as_left_out(client, make_case):
+    """The own ledger's record and one of names alone, settled to be one payment."""
+    from test_card_ledger_direction import _csv, _import
+    cid = load(client, make_case, [(LIN, "2026-03-04 09:00:00", LIN, ("6200000000000777", "孙丙"), "100.00", "CNY")])
+    _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
+        ["2026-03-04 09:00:00", "", "林合成", "", "孙丙", "100.00", "CNY"]]))
+    try:
+        assert "合计 CNY 100.00，没有计入。" in asker(cid)(payer="本方")
+        case_database.release(cid)
+        db.x("delete from event_members where case_id=?", [cid])
+        db.x("""insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency)
+            select case_id,'SYN-ONE',payer_account,payee_account,amount,currency from flows where case_id=? and payer_account<>''""", [cid])
+        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select case_id,id,'SYN-ONE','confirmed','synthetic' from flows where case_id=?", [cid])
+        text = asker(cid)(payer="本方")
+        assert "共 1 笔，合计 CNY 100.00" in first(text) and "没有计入" not in text, text
+    finally:
+        case_database.release(cid)
+
+
+def test_the_own_name_opposite_an_account_is_told_of_as_well(client, make_case):
+    """A counterparty of the own ledger called as its holder is, is what the canvas draws and nothing to tell of."""
+    from test_card_ledger_direction import _csv, _import
+    sun = "6200000000000777", "孙丙"
+    cid = load(client, make_case, [(LIN, "2026-03-04 09:00:00", LIN, sun, "5.00", "CNY"), (LIN, "2026-03-05 09:00:00", ("", "林合成"), LIN, "7.00", "CNY")])
+    _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
+        ["2026-02-05 10:00:00", "", "林合成", *sun, "30.00", "CNY"], ["2026-02-06 10:00:00", *sun, "", "林合成", "40.00", "CNY"]]))
+    try:
+        ask = asker(cid)
+        text = ask(payer="本方", payee="孙丙")
+        assert "共 1 笔，合计 CNY 5.00" in first(text) and "合计 CNY 30.00，没有计入。" in text, text
+        text = ask(payee="本方")
+        assert "收进共 1 笔，合计 CNY 7.00" in first(text) and "合计 CNY 40.00，没有计入。" in text, text
+        text = first(ask())
+        assert "分不清是不是本方 2 笔" in text and "两边都不是本方" not in text, text
     finally:
         case_database.release(cid)
 
