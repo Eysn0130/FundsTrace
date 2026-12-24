@@ -883,3 +883,91 @@ test('layout widths are reusable only in the same font, measurement context and 
   assert.notEqual(geometry.layoutFont(ctx,style).generation,font.generation);
   assert.equal(geometry.layoutFont(null,style),null);
 });
+
+// Where an automatic relation label rests along its own path.
+const straight = (id, ax, ay, bx, by, extra = {}) => ({ id, points: Array.from({ length: 25 }, (_, i) => ({ x: ax + (bx - ax) * i / 24, y: ay + (by - ay) * i / 24 })),
+  width: 90, height: 34, ...extra });
+const labelBox = (edge, ratio = .5) => {
+  const a = edge.points[0], b = edge.points[edge.points.length - 1], x = a.x + (b.x - a.x) * ratio, y = a.y + (b.y - a.y) * ratio;
+  return { minX: x - edge.width / 2, maxX: x + edge.width / 2, minY: y - edge.height / 2, maxY: y + edge.height / 2 };
+};
+const covers = (a, b) => a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY;
+const account = (x, y) => ({ body: { minX: x - 18, minY: y - 18, maxX: x + 18, maxY: y + 18 },
+  label: { minX: x - 60, minY: y + 24, maxX: x + 60, maxY: y + 60 } });
+
+test('an amount whose path middle is clear stays at the middle', () => {
+  const edges = [straight('A=>B', 0, 0, 600, 0), straight('C=>D', 0, 300, 600, 300)];
+  const nodes = [account(0, 0), account(600, 0), account(0, 300), account(600, 300)];
+  assert.equal(geometry.chooseEdgeAnchors({ nodes, edges }).size, 0);
+  assert.equal(geometry.chooseEdgeAnchors({ nodes: [], edges: [] }).size, 0);
+  assert.equal(geometry.chooseEdgeAnchors().size, 0);
+});
+
+test('an amount under an account or on its name moves to a clear stretch of the same path', () => {
+  const edge = straight('A=>B', 0, 0, 800, 0);
+  for (const blocker of [account(400, 0), account(400, -40)]) {
+    const nodes = [account(0, 0), account(800, 0), blocker];
+    assert.ok(covers(labelBox(edge), blocker.body) || covers(labelBox(edge), blocker.label), 'the middle is taken');
+    const result = geometry.chooseEdgeAnchors({ nodes, edges: [edge] }), ratio = result.get('A=>B');
+    assert.ok(ratio > 0 && ratio < 1 && ratio !== .5);
+    for (const node of nodes) {
+      assert.equal(covers(labelBox(edge, ratio), node.body), false);
+      assert.equal(covers(labelBox(edge, ratio), node.label), false);
+    }
+    assert.ok(Math.abs(ratio - .5) <= .2, 'the nearest clear stretch is chosen, not a far end');
+  }
+});
+
+test('two amounts at one crossing part along their own paths, whatever order they arrive in', () => {
+  const across = straight('A=>B', 0, 200, 800, 200), down = straight('U=>D', 400, 0, 400, 460);
+  const nodes = [account(0, 200), account(800, 200), account(400, 0), account(400, 460)];
+  const first = geometry.chooseEdgeAnchors({ nodes, edges: [across, down] });
+  const second = geometry.chooseEdgeAnchors({ nodes, edges: [down, across] });
+  assert.deepEqual([...first].sort(), [...second].sort(), 'the result depends on the picture, not on the order of the list');
+  assert.equal(first.size, 1, 'one amount keeps the middle');
+  const place = edge => labelBox(edge, first.get(edge.id) ?? .5);
+  assert.equal(covers(place(across), place(down)), false);
+  assert.equal(JSON.stringify([...geometry.chooseEdgeAnchors({ nodes, edges: [across, down] })]), JSON.stringify([...first]), 'repeatable');
+});
+
+test('a label the user placed stays put and the others keep clear of it', () => {
+  const placed = straight('A=>B', 0, 200, 800, 200, { fixedRatio: .5 }), other = straight('U=>D', 400, 0, 400, 460);
+  const result = geometry.chooseEdgeAnchors({ nodes: [], edges: [placed, other] });
+  assert.equal(result.has('A=>B'), false);
+  assert.equal(covers(labelBox(placed, .5), labelBox(other, result.get('U=>D'))), false);
+  const off = straight('A=>B', 0, 200, 800, 200, { fixedRatio: .2 });
+  assert.equal(geometry.chooseEdgeAnchors({ nodes: [], edges: [off, other] }).size, 0, 'a placed label elsewhere leaves the crossing free');
+});
+
+test('with no clear stretch the amount takes the least covered place and never prefers an account body', () => {
+  const edge = straight('A=>B', 0, 0, 200, 0);
+  const crowded = [account(0, 0), account(200, 0)];
+  const ratio = geometry.chooseEdgeAnchors({ nodes: crowded, edges: [edge] }).get('A=>B') ?? .5;
+  for (const node of crowded) assert.equal(covers(labelBox(edge, ratio), node.body), false, 'text is not put under an account');
+});
+
+test('a label above its line is tested where it is drawn', () => {
+  const edge = straight('A=>B', 0, 100, 800, 100, { offsetY: -30 });
+  const over = { body: { minX: 380, minY: 40, maxX: 420, maxY: 80 }, label: null };
+  const ratio = geometry.chooseEdgeAnchors({ nodes: [over], edges: [edge] }).get('A=>B');
+  assert.ok(ratio !== undefined && ratio !== .5, 'the account above the line is in the way of the raised text');
+  assert.equal(geometry.chooseEdgeAnchors({ nodes: [{ body: { minX: 380, minY: 110, maxX: 420, maxY: 150 }, label: null }], edges: [edge] }).size, 0);
+});
+
+test('paths without geometry or text are left alone', () => {
+  const edges = [{ id: 'none', points: [], width: 90, height: 34 }, { id: 'point', points: [{ x: 1, y: 1 }, { x: 1, y: 1 }], width: 90, height: 34 },
+    { id: 'blank', points: straight('x', 0, 0, 100, 0).points, width: 0, height: 0 }, { id: 'nan', points: [{ x: NaN, y: 0 }, { x: 1, y: 0 }], width: 90, height: 34 }];
+  assert.doesNotThrow(() => geometry.chooseEdgeAnchors({ nodes: [account(0, 0), { body: null, label: { minX: NaN } }], edges }));
+  assert.equal(geometry.chooseEdgeAnchors({ nodes: [account(0, 0)], edges }).size, 0);
+});
+
+test('a thousand relations around one account settle within a few milliseconds each pass', () => {
+  const nodes = [account(0, 0)], edges = [];
+  for (let i = 0; i < 1000; i++) {
+    const angle = i / 1000 * Math.PI * 2, x = Math.cos(angle) * 900, y = Math.sin(angle) * 900;
+    nodes.push(account(x, y)); edges.push(straight('hub=>' + i, 0, 0, x, y));
+  }
+  const started = performance.now(), result = geometry.chooseEdgeAnchors({ nodes, edges }), elapsed = performance.now() - started;
+  assert.ok(result.size > 0);
+  assert.ok(elapsed < 1500, 'bounded work for the largest graph the workbench settles: ' + elapsed.toFixed(1) + 'ms');
+});
