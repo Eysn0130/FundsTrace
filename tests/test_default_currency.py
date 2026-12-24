@@ -216,7 +216,7 @@ def test_a_blank_cell_counts_as_a_currency_gap_for_the_principal_ledger(client, 
     assert [str(item["id"]) for item in gaps] == [str(row["flow_id"])]
 
 
-@pytest.mark.parametrize("heading,value", [("货币名称", "USD"), ("账户币种", "美元"), ("记账币种", "USD"),
+@pytest.mark.parametrize("heading,value", [("账户币种", "美元"), ("记账币种", "USD"),
                                            ("币种(CCY)", "USD"), ("结算币种", "港币"), ("交易金额币种", "USD"),
                                            ("余额币种", "美元"), ("金额币别", "USD"), ("amount currency", "USD"),
                                            ("货币单位", "美元"), ("原币", "USD"), ("外币", "Y"), ("Curr", "USD"),
@@ -232,12 +232,19 @@ def test_an_unbound_currency_like_column_stating_another_currency_never_defaults
     assert funds(client, cid)[0] == 0
 
 
+@pytest.mark.parametrize("value, currency", [("USD", "USD"), ("CNY", "CNY"), ("人民币", "CNY")])
+def test_the_name_of_the_currency_is_a_currency_column(client, make_case, value, currency):
+    cid = make_case(f"Synthetic named currency {value}")
+    register(client, cid, ("plain.csv", f"{HEAD},货币名称\n{ROW},{value}\n".encode()))
+    assert funds(client, cid) == (1, [{"currency": currency, "amount": "12.34"}])
+
+
 STATED_BASIS = "原表类币种栏本行写明人民币，按人民币计"
 
 
 @pytest.mark.parametrize("heading,value,basis", [
     ("币种名称", "人民币", STATED_BASIS), ("币种名称", "", BLANK_BASIS), ("账户币种", "人民币", STATED_BASIS),
-    ("货币名称", "CNY", STATED_BASIS), ("记账币种", "", BLANK_BASIS), ("结算币种", "人民币元", STATED_BASIS),
+    ("记账币种", "", BLANK_BASIS), ("结算币种", "人民币元", STATED_BASIS),
     ("交易币别", "RMB", STATED_BASIS)])
 def test_an_unbound_currency_like_column_stating_cny_or_blank_books_cny(client, make_case, heading, value, basis):
     # The column is not bound, but its own cell decides (maintainer rule
