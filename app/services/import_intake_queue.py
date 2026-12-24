@@ -176,6 +176,8 @@ def bind(case_id, entry_id, import_ids, automatic, *, read_directly=False):
             db.x("insert into import_intake_sessions(entry_id,case_id,part,import_id) values (?,?,?,?)",
                  [entry_id, cid, part, import_id])
         db.x("update import_intake_entries set automatic=? where entry_id=?", [bool(automatic), entry_id])
+        # A file that was read into a preview is no longer one the reader refused.
+        db.x("update import_intake_entries set state='listed' where entry_id=? and state='unreadable'", [entry_id])
         if read_directly:
             # The page read the file itself: an older copy is not what was read, and is never gone on with.
             _drop(entry_id)
@@ -464,10 +466,13 @@ def forget(case_id, entry_ids, stopped, unreadable=False):
         return {"case_id": str(cid), "items": []}
 
 
-def refused(case_id, entry_id):
-    """The kept copy could not be read as a statement: the entry stays listed, to be chosen again or removed."""
+def refused(case_id, entry_id, unreadable=False):
+    """The kept copy is given up and the entry stays listed, to be chosen again or removed. Only a file the reader
+    itself refused as no statement is marked unreadable: a copy that was lost, damaged or failed on for another
+    reason is still an import left unfinished."""
     with db.transaction():
         cid = int(imports._cid(case_id))
         if db.q_raw("select 1 from import_intake_entries where entry_id=? and case_id=?", [entry_id, cid]):
-            db.x("update import_intake_entries set state='unreadable' where entry_id=? and state in ('listed','stopped')", [entry_id])
+            if unreadable:
+                db.x("update import_intake_entries set state='unreadable' where entry_id=? and state in ('listed','stopped')", [entry_id])
             _drop(entry_id)

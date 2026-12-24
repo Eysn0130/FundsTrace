@@ -181,7 +181,7 @@ test('a file that could not be read stays listed without opening the import; bes
   assert.equal(quiet.mounted.length, 0);
   const mixed = harness(undefined, undefined, owedPorts([], () => [unreadable('bad.csv'), entry('b.csv')]));
   await mixed.api.restore(); await turns();
-  assert.deepEqual(mixed.warnings, ['上次有 2 项没有导完，请重新选择。']);
+  assert.deepEqual(mixed.warnings, ['上次有 1 项没有导完，请重新选择。']);
   assert.equal(mixed.mounted.length, 1);
 });
 test('with nothing owed the import stays closed and nothing is said', async () => {
