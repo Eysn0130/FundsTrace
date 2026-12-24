@@ -1148,17 +1148,24 @@ class _Ledgers:
                 and not self.bearing.get((back["path"], back["number"]), set()) - {original["row"]}
                 and not any(first < row < last for row in self.loose.get(back["path"], ())))
 
-    def closes(self, fact, way):
-        """Whether the balances about a row close with it that way: from the last one before it to its own, or to the
-        first after it where it states none."""
+    def closes(self, fact):
+        """The ways ("in", "out") a row may have moved for the balances about it to close: from the last one before it
+        to its own, or to the first after it where it states none. Another 出 with a minus among them may have moved
+        either way, whatever its text says; of too many, both stay open."""
         rows, place = self.rows[_book(fact)], self.place(fact)
         start = next((at for at in range(place - 1, max(place - 65, -1), -1) if self.balance(rows[at]) is not None), None)
         end = next((at for at in range(place, min(place + 65, len(rows))) if self.balance(rows[at]) is not None), None)
         if start is None or end is None:
-            return False
-        moved = self.balance(rows[end]) - self.balance(rows[start]) - sum(
-            self.change(other, self.way(other)) for other in rows[start + 1:end + 1] if other is not fact and self.ordinary(other))
-        return moved == self.change(fact, way)
+            return set()
+        sums = {self.balance(rows[end]) - self.balance(rows[start])}
+        for other in rows[start + 1:end + 1]:
+            if other is fact or not self.ordinary(other):
+                continue
+            either = other["flag"] == "out" and other["sign"] == "-" and not _says(other)
+            sums = {left - self.change(other, way) for left in sums for way in (("in", "out") if either else (self.way(other),))}
+            if len(sums) > 2048:
+                return {"in", "out"}
+        return {way for way in ("in", "out") if self.change(fact, way) in sums}
 
     def above(self, fact):
         """The balance of the row the page puts just before this one, past the same row printed again."""
@@ -1882,8 +1889,10 @@ def flag_outcomes(books, proven, paired, ledgers):
             remark = (fact["held"] and fact.get("unworded") and not proved[key] and key not in owed and fact["flag"] == "out"
                       and not fact.get("kind_refund"))
             # The balances about it say that it was received, though they do not prove it: it was not paid.
+            ways = (ledgers.closes(fact) if fact["flag"] == "out" and not proved[key] and not fact.get("reversal")
+                    and fact["time"] is not None and verdict != "unshown" else set())
             received = (fact["flag"] == "out" and not proved[key] and not fact.get("reversal") and fact["time"] is not None
-                        and (moved.get(fact["row"]) == {"in"} or ledgers.closes(fact, "in")))
+                        and (moved.get(fact["row"]) == {"in"} or ways == {"in"}))
             held, decided = fact["held"] and not remark, fact["status"] == DECIDED or remark
             peers = plain + proofs[fact["flag"], True] if held else plain
             steady = verdict in {"stand", "rows", "owing"} and not held and not fact.get("witness")
@@ -1912,13 +1921,13 @@ def flag_outcomes(books, proven, paired, ledgers):
             if received and direction and direction[0] == "out" and (remark or len(direction) == 2 and direction[1] == "explicit_direction"):
                 direction = None
             if (direction is None and fact["flag"] == "out" and stated_out and not proved[key] and key not in owed
-                    and fact["time"] is not None and agreed[True] and not agreed[False]):
+                    and verdict != "unshown" and fact["time"] is not None and agreed[True] and not agreed[False]):
                 # The flags of the ledger are right. Where the balances about the row close with it paid, so it was, as
                 # its flag says. Else, whatever its summary says, it is as every other 出 with a minus that a balance
                 # proves, where those were money back and the ledger writes its payments without a minus.
-                if ledgers.closes(fact, "out"):
+                if ways == {"out"}:
                     direction = "out", "explicit_direction"
-                elif set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and moved.get(fact["row"]) != {"out"}:
+                elif "out" not in ways and set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and moved.get(fact["row"]) != {"out"}:
                     direction = "in", PEER_BASIS
             outcomes[key] = (("direction", *direction) if direction else
                              ("question", CONFLICT if fact["flag"] == "in" and not fact["held"] else "negative_amount"))

@@ -118,3 +118,20 @@ def test_a_payment_is_not_read_as_those_that_came_back(client, make_case, why, r
 def test_where_the_balances_close_with_it_paid_it_was(client, make_case, why, rows, word):
     _, flows, _ = _read(client, make_case, _table(*OPEN, *BACK, *((*row[:5], row[5].format(word)) for row in rows)), HEADERS)
     assert (A, B, "9.00") in flows, why
+
+
+@pytest.mark.parametrize("words", [("退款", "退款"), ("转账", "转账"), ("转账", "退款"), ("退款", "转账")])
+def test_two_open_rows_one_paid_and_one_received_stay_open(client, make_case, words):
+    """Of two alike the balances say that one was paid and one came back, not which."""
+    open_rows = [(B, "-9.00", "出", "", "", word) for word in words]
+    _, flows, records = _read(client, make_case, _table(*OPEN, *BACK, *open_rows, (C, "1.00", "出", "86.00", "", "转账")), HEADERS)
+    assert not {(A, B, "9.00"), (B, A, "9.00")} & set(flows)
+    assert [record["details"]["source_signed_amount"] for record in records.values()
+            if record["disposition"] == "unresolved"] == ["-9.00", "-9.00"]
+
+
+@pytest.mark.parametrize("word", ["转账", "退款"])
+def test_rows_that_must_all_be_paid_are(client, make_case, word):
+    open_rows = [(B, f"-1{at}.00", "出", "", "", word) for at in range(1, 5)]
+    _, flows, _ = _read(client, make_case, _table(*OPEN, *BACK, *open_rows, (C, "1.00", "出", "36.00", "", "转账")), HEADERS)
+    assert {(A, B, f"1{at}.00") for at in range(1, 5)} <= set(flows)
