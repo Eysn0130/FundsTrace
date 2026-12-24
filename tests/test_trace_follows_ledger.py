@@ -347,6 +347,32 @@ def test_records_that_stay_are_read_by_the_sources_that_stay(client, database, m
     assert canvas(client, database, followed) == canvas(client, database, fresh)
 
 
+@pytest.mark.parametrize("direction, own", [("target", B), ("target", C), ("source", C), ("source", B)])
+def test_a_step_traced_from_either_ledger_of_one_transfer_is_followed_past_the_other_record(
+        client, database, make_case, direction, own):
+    """B pays C 100 and both ledgers book it. A step from either record ends at the next payment, not at the other
+    record of its own: what comes days away in that window reaches it."""
+    cid = two_books(client, make_case, "SYN either record")
+    marked(client, cid, C)
+    pair(client, cid, "same")
+    if direction == "target":
+        imported(client, cid, statement(C, (DAY + "12:00:00", D, "出", "100.00")), "c2.csv")
+        rival = statement(C, ("2026-06-20 10:00:30", E, "出", "100.00"))
+    else:
+        rival = statement(B, ("2026-06-14 10:00:30", E, "进", "100.00"))
+    trace(client, cid, flow(client, cid, B, C, own), direction)
+    before = canvas(client, database, cid)
+    assert before[1] == []
+    imported(client, cid, rival, "rival.csv")
+    followed = canvas(client, database, cid)
+    assert len(followed[0]) < len(before[0])
+    with database.transaction():
+        analysis_snapshot.invalidate(cid)
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    assert followed == canvas(client, database, cid)
+    assert [reason for _, _, reason in followed[1]] == ["several_exact_amounts"]
+
+
 def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there(client, database, make_case, monkeypatch):
     """Two equal payments follow the receipt. The package that comes later proves the first was cancelled, so the
     other is the destination; withdrawn, there are two again."""

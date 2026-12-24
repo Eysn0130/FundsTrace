@@ -1697,7 +1697,7 @@ def _step():
         raise _Cancelled
 
 
-def _read(case_id):
+def _read(case_id, *, follow=True):
     """Read one case where it was last read under another policy or never.
 
     Two transactions where the write hid the identities: the first stores
@@ -1706,7 +1706,8 @@ def _read(case_id):
     what is derived under them change together or not at all. A write of the
     case between the two marks it unread (``read_later``): the second does
     nothing and the case is read again. Until the second commits, readers
-    count each record as written.
+    count each record as written. ``follow``: the steps that wait then are
+    decided again in the background.
     """
     from . import db
     from .services import tracing, upgrade_reread
@@ -1726,7 +1727,6 @@ def _read(case_id):
                     return
                 _tried.add(case_id)
             begun = _written(case_id)
-            waited = tracing.needs_refresh(case_id)
         # The comparison reads the whole case one statement at a time, each in a short transaction of
         # its own: writers and readers go between two. What it read is stored only where no write came
         # between (the analysis revision and the state the case was read from are as they were).
@@ -1757,8 +1757,7 @@ def _read(case_id):
                 _step()
                 if _taking_up(case_id):
                     _take_up(case_id)
-    # Steps that waited before belong to whoever left them so: an import decides its own right after this.
-    if not waited and tracing.needs_refresh(case_id):
+    if follow and tracing.needs_refresh(case_id):
         tracing.refresh_later(case_id)
 
 
@@ -2087,7 +2086,7 @@ def node_marks(case_id, accounts):
     return found
 
 
-def read_now(case_id):
+def read_now(case_id, *, follow=True):
     """Read the case in the writer's own thread once its write has committed, so that what the
     writer does and reports next counts under the identities.
 
@@ -2097,12 +2096,14 @@ def read_now(case_id):
     the case read. Inside a transaction nothing is read: it would join the
     write. A failure is recorded and leaves each record counted as written,
     for the next write or start to try again.
+
+    ``follow`` is off for a writer that decides the traced steps right after this and asks for what is left.
     """
     from . import db
     if not enabled() or getattr(db._transaction_state, "depth", 0):
         return
     try:
-        _read(case_id)
+        _read(case_id, follow=follow)
     except Exception as error:  # noqa: BLE001 - the write stands
         _failed(case_id, error)
 

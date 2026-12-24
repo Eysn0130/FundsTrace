@@ -3959,7 +3959,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # Which numbers are one ledger is read from the whole case, in a transaction of its own
             # that cannot undo the import, before the tracing below and the completion report.
             from .. import account_identity
-            account_identity.read_now(session["case_id"])
+            account_identity.read_now(session["case_id"], follow=defer_events)
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -3969,6 +3969,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # owed and completed by the refresh in chunks; its receipt says so, and
             # how many automatically drawn steps this batch took off the canvas.
             try:
+                # So said the numbers just read, or a write before this one: all of it is decided again after this.
+                waits = watched is None or tracing.marked_stale(session["case_id"])
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
@@ -3984,7 +3986,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     if traced["skipped"] is not None or withdrawn:
                         db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
                              [_json(receipt), import_id, OWNER_TOKEN])
-                if traced["skipped"] is not None or watched is None:
+                if traced["skipped"] is not None or waits:
                     # The owed steps are drawn in the background right away, chunk by chunk; so is a case
                     # that waited before this batch.
                     tracing.refresh_later(session["case_id"])

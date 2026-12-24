@@ -1067,8 +1067,13 @@ def _epoch(case_id):
 
 
 def _decided_by_another(case_id):
+    return marked_stale(case_id) or not follows_ledger(case_id)
+
+
+def marked_stale(case_id):
+    """Whether someone said that the steps wait, beside a ledger written since (``follows_ledger``)."""
     row = db.q_raw("select policy,stale from trace_status where case_id=?", [case_id])
-    return bool(row) and (bool(row[0]["stale"]) or row[0]["policy"] != TRACE_POLICY) or not follows_ledger(case_id)
+    return bool(row) and (bool(row[0]["stale"]) or row[0]["policy"] != TRACE_POLICY)
 
 
 # Automatically drawn steps a refresh (in the background or asked for) took off the canvas,
@@ -1391,6 +1396,14 @@ def _reachable(case_id, requests, changed, gone):
         [case_id, sorted(gone)])} if gone else set()
     reading = ledger_navigation.PROOF_WINDOW + 1
     ledgers, found = {}, []
+    # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
+    own_payment, ids = {}, [case_id, case_id, sorted({request["anchor_id"] for request, _, _ in requests})]
+    for row in db.q("""select a.flow_id anchor_id,m.flow_id from fact_fold_members a join fact_fold_members m
+                on m.case_id=? and m.kept_id=a.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))
+            union select a.flow_id,m.flow_id from event_members a join event_members m on m.case_id=? and m.event_id=a.event_id
+                where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'""",
+                    [*ids, *ids]):
+        own_payment.setdefault(row["anchor_id"], set()).add(row["flow_id"])
 
     def start(clock):
         return datetime.combine(clock.date(), time.min)
@@ -1418,11 +1431,18 @@ def _reachable(case_id, requests, changed, gone):
             dated = ledger_navigation._dated(case_id, rows)
             sides = {}
             for kind in ("out", "in"):
-                chosen = sorted(((transaction_time.clock(row), int(row["id"]) in dated) for row in rows
+                chosen = sorted(((transaction_time.clock(row), int(row["id"]) in dated, int(row["id"])) for row in rows
                                  if (row["payer_account"] == account) == (kind == "out")), key=lambda item: item[0])
-                sides[kind] = (chosen, [clock for clock, _ in chosen])
-            ledgers[key] = sides
-        sides = ledgers[key]
+                sides[kind] = (chosen, [item[0] for item in chosen])
+            ledgers[key] = sides, {item[2]: (kind, item[0]) for kind, (chosen, _) in sides.items() for item in chosen}
+        sides, places = ledgers[key]
+        for mate in own_payment.get(request["anchor_id"], set()) & places.keys():
+            kind, clock = places[mate]
+            chosen, clocks = sides[kind]
+            index = bisect_left(clocks, clock)
+            while chosen[index][2] != mate:
+                index += 1
+            sides = {**sides, kind: (chosen[:index] + chosen[index + 1:], clocks[:index] + clocks[index + 1:])}
         anchor_dated = bool(ledger_navigation._dated(case_id, [anchor]))
         outs, out_clocks = sides["out"]
         ins, in_clocks = sides["in"]
