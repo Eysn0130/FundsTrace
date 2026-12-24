@@ -771,7 +771,8 @@ def _retained_until(ledger, anchor_span):
     index = _once(("movements", case_id, account, ledger.currency),
                   lambda: balance_chain._movement_index(case_id, {(account, ledger.currency)}))
     # Either order will do; the times are the quicker one to read.
-    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index)[0]
+    rebuilt = _once("rebuilt", dict)
+    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index, rebuilt=rebuilt)[0]
             or balance_chain.closed_rows(case_id, account, ledger.currency, *span)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
