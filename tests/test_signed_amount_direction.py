@@ -334,12 +334,7 @@ def test_g_two_ledgers_of_one_signed_transfer_meet_as_one_payment(client, make_c
     # One transfer of 20.00, plus 5.00 and 3.00: three payments, 28.00.
     assert (stats["flows"], _totals(stats)) == (3, {"CNY": "28.00"})
     edges = _graph_edges(client, case_id)
-    if scoped:
-        # The declared tables have source-local entity IDs. Only one of
-        # the two A→B relations carries the payment.
-        names = {r[side + "_account"]: r["raw_" + side + "_account"] for r in events for side in ("payer", "payee")}
-        assert [(count, amount) for count, amount in edges.values() if not count] == [(0, "0.00")]
-        edges = {(names[a], names[b]): value for (a, b), value in edges.items() if value[0]}
+    # One number is one node: no second, empty relation stands beside the payment.
     assert edges == {(A, B): (1, "20.00"), (D, A): (1, "5.00"), (B, E): (1, "3.00")}
 
 
@@ -359,12 +354,12 @@ def test_guard_a_contradicting_flag_without_a_deciding_rule_is_never_guessed(cli
     assert set(_graph_edges(client, case_id)) == {(A, B)}
 
 
-def test_d6_a_reversal_pair_counts_neither_row_and_a_refund_is_not_read_by_its_sign(client, make_case):
+def test_d6_a_reversal_pair_counts_neither_row_and_a_refund_counts_as_any_payment(client, make_case):
     """D6 (2026-12-04): an original and its reversal of one own ledger, one
     issued number and absolute amount, opposite signs, are one reversal pair:
-    both rows stay retrievable and neither counts. A negative with refund
-    wording is not read by its sign; without a balance it goes to the
-    decision channel and adds no money."""
+    both rows stay retrievable and neither counts. A refund is a payment of
+    its own (2026-12-24): the word changes neither whether the row counts nor
+    its direction, 出 as the bank's flag says."""
     case_id = make_case("Synthetic reversal pair")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "摘要", "交易流水号"]
     rows = [["2030-01-02 10:00:00", A, B, "20.00", "出", "CNY", "转账", "SYN-R1"],
@@ -374,11 +369,10 @@ def test_d6_a_reversal_pair_counts_neither_row_and_a_refund_is_not_read_by_its_s
 
     records = _records(client, case_id, view)
     assert [(records[row]["disposition"], records[row]["reason_code"]) for row in (2, 3, 4)] == [
-        ("non_transaction", "reversal_pair"), ("non_transaction", "reversal_pair"), ("unresolved", "negative_amount")]
+        ("non_transaction", "reversal_pair"), ("non_transaction", "reversal_pair"), ("imported", "transaction_valid")]
     assert records[2]["details"]["reversal_pair_row"] == "3" and records[3]["details"]["reversal_pair_row"] == "2"
-    assert json.loads(records[4]["details"]["amount_sign_question"])["candidates"] == ["in", "out"]
-    assert _money_flows(client, case_id) == []
-    assert _totals(_stats(client, case_id)) == {}
+    assert _money_flows(client, case_id) == [(A, C, "5.00")]
+    assert _totals(_stats(client, case_id)) == {"CNY": "5.00"}
 
 
 def test_guard_a_negative_between_named_payer_and_payee_has_no_own_side(client, make_case):

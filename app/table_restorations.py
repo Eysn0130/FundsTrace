@@ -240,7 +240,8 @@ class _Book:
         return None, {}
 
     def _row(self, fact, turned):
-        if fact["amount"] is None or fact.get("status_unknown") or fact["status"] == "other" and Decimal(fact["amount"]):
+        # A status nobody can read (00, N on every row) leaves the row to its flag where a balance is printed beside it.
+        if fact["amount"] is None or (fact["balance"] is None if fact.get("doubt") == "status" else fact.get("doubt")) or fact["status"] == "other" and Decimal(fact["amount"]):
             moves = ()
         else:
             # Rows an earlier step paired moved the balance too, one there and one back, and so did a reversal

@@ -146,7 +146,7 @@ REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pai
 # table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
 BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
-_ORDINARY = frozenset(("余额", "账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
+_ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
                        "balance", "ledgerbalance", "bookbalance", "closingbalance", "runningbalance",
                        "currentbalance", "accountbalance"))
@@ -794,7 +794,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
             ordered = timelines[key][1]
             rebuilt.clear()
             rebuilt[name] = ledger_sequences.rebuild(
-                ledger_sequences.Row(row["id"], *reach(row), (_signed(row),),
+                ledger_sequences.Row(row["id"], *reach(row), _moves(row),
                                      None if row["balance"] is None else Decimal(row["balance"]))
                 for row in ordered) if len(ordered) <= REBUILT_ROWS else None
         ledger = rebuilt[name]
@@ -878,7 +878,9 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
         # including a third book that writes only one of the accounts under review.
         if account_claims:
             for side in ("payer_account", "payee_account"):
-                row[side] = account_claims.get(row["raw_" + side], row[side])
+                # A blank end is the other side of a move inside the account (own_transfers).
+                if row[side]:
+                    row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
         if row["trade_time"] is None:
             undated.update((account, currency) for account in (own, row["payer_account"], row["payee_account"]))
@@ -1012,8 +1014,13 @@ def _paying(row):
     return row["self_account"] == row["payer_account"]
 
 
-def _signed(row):
-    return -Decimal(row["amount"]) if _paying(row) else Decimal(row["amount"])
+def _moves(row):
+    """What the record may move its ledger's balance by: one signed amount, or either way where a move
+    inside the account states no direction (own_transfers)."""
+    amount = Decimal(row["amount"])
+    if not row["payer_account"] and not row["payee_account"]:
+        return amount, -amount
+    return (-amount,) if _paying(row) else (amount,)
 
 
 def _chains_by_time(rows, reach, limit, closed):
@@ -1052,7 +1059,7 @@ def _chains_by_time(rows, reach, limit, closed):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) != _signed(row)):
+                                           and Decimal(row["balance"]) - Decimal(balance) not in _moves(row)):
                         break
                     balance = row["balance"]
                 else:

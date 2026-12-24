@@ -239,7 +239,7 @@ def test_each_named_header_row_bounds_the_notes_of_its_region():
                  model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
     # A remark in a posting speaks for no region; a line of its own does, for its own region only.
     assert [amount for amount, _day in _rows(plan, "table.csv")[1]] == ["5.00", "6.00", "7.00"]
-    content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), ("", "", "", "", "", "", "金额单位：万元"))
+    content = _table(UNREAD, _record("5.00", "N0", ""), UNREAD, _record("6.00", "N1", ""), ("金额单位：万元", "", "", "", "", "", ""))
     plan = _read(content, header_rows={"table.csv": [1, 3]},
                  model_columns={("table.csv", 1): CHOSEN, ("table.csv", 3): CHOSEN})
     assert "6.00" not in [amount for amount, _day in _rows(plan, "table.csv")[1]]
@@ -475,19 +475,84 @@ def test_a_yuan_written_in_the_currency_column_is_a_unit_in_either_script(cell):
     assert not table_import._names_currency(cell) and table_import._names_currency("人民币")
 
 
+@pytest.mark.parametrize("heading,booked", [
+    ("款项", ["5.00", "7.00"]), ("款项(元)", ["5.00", "7.00"]), ("款项(万元)", ["50000.00", "70000.00"]), ("款项万元", ["50000.00", "70000.00"]),
+    ("款项人民币", ["5.00", "7.00"]), ("款项：元", ["5.00", "7.00"]), ("款项-元", ["5.00", "7.00"]), ("转账元", ["5.00", "7.00"]),
+    ("款项人民币元", ["5.00", "7.00"]), ("款项(人民币)", ["5.00", "7.00"]), ("款项(本币)", ["5.00", "7.00"]), ("参加元旦款项", ["5.00", "7.00"]),
+    ("外币折人民币款项", ["5.00", "7.00"]),
+    *((heading, []) for heading in ("款项(美元)", "款项(千)", "款项(USD)", "款项美元", "款项(单位)", "美元款项", "款项(US$)", "款项($)", "款项(HK$)", "款项USD",
+                                    "款项(k)", "款项万", "万元款项", "款项亿元", "款项百万元", "款项(千美元)", "款项澳大利亚元", "款项新币元"))])
+def test_a_named_amount_column_is_read_on_the_scale_its_heading_writes(heading, booked):
+    """A unit or a currency the rules do not read holds the rows; it is never taken for yuan."""
+    head = tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED)
+    content = _table(head, _record("5.00", "N0", ""), _record("7.00", "N1", ""))
+    try:
+        plan = _read(content, header_rows={"table.csv": [1]}, model_columns={("table.csv", 1): {
+            "trade_time": (2, "manual_override"), "amount": (3, "manual_override")}})
+    except ServiceError:
+        assert not booked
+        return
+    assert [amount for amount, _day in _rows(plan, "table.csv")[1]] == booked
+
+
+def test_an_opened_heading_is_refused_above_a_second_table():
+    other = ("账号", "户名", "币种", "账户余额", "余额日期", "", "")
+    content = _table(UNREAD, _record("5.00", "N0", ""), other, (ACCOUNT, "合成", "人民币", "9.00", "2026-03-01", "", ""))
+    with pytest.raises(ServiceError):
+        _read(content, header_rows={"table.csv": [1]}, model_columns={("table.csv", 1): CHOSEN})
+
+
+@pytest.mark.parametrize("note", ["本表金额单位为万元", "金额单位：万元", "漏万，金额单位见附页"])
+def test_a_broken_postings_remark_speaks_neither_before_an_answer_nor_after(note):
+    broken = (ACCOUNT, "", "", "收入", OTHER, "N9", note)
+    content = _table(NOTED, _record("1250", "N1", ""), broken, _record("1250", "N2", ""))
+    assert _rows(_read(content), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2
+    for word, amount in (("元", "1250.00"), ("分", "12.50"), ("万元", "12500000.00")):
+        assert _rows(_read(content, units={("table.csv", 1): {3: word}}), "table.csv")[1] == [(amount, "2026-03-01")] * 2
+
+
 @pytest.mark.parametrize("note", ["本表金额单位为万元", "金额单位：万元", "漏万，金额单位见附页"])
 @pytest.mark.parametrize("word,amount", [("元", "1250.00"), ("分", "12.50"), ("万元", "12500000.00")])
 def test_the_answer_settles_the_line_it_was_asked_about(note, word, amount):
-    """A broken line holds the table for a unit question; whatever the answer is, its words do not weigh against it."""
+    """The remark of a broken line asks nothing (user ruling of 2026-12-24); whatever unit is answered, its words do
+    not weigh against it."""
     broken = (ACCOUNT, "", "", "", "", "", note)
     content = _table(NOTED, _record("1250", "N1", ""), broken, _record("1250", "N2", ""))
     held, booked = _rows(_read(content), "table.csv")
-    assert booked == [] and "unknown_unit" in held
+    assert booked == [("1250.00", "2026-03-01")] * 2 and "unknown_unit" not in held
     assert _rows(_read(content, units={("table.csv", 1): {3: word}}), "table.csv")[1] == [(amount, "2026-03-01")] * 2
 
 
-@pytest.mark.parametrize("line", [(ACCOUNT, "", "", "", "", ""), ("合计", "", "2500", "", "", "")], ids=["broken", "total"])
+@pytest.mark.parametrize("line", [(ACCOUNT, "期末余额", "", "", "", "", "金额单位：万元"), (ACCOUNT, "", "", "", "", "金额单位：万元", "")],
+                         ids=["footer", "outside the remarks"])
+def test_a_unit_no_party_wrote_must_agree_with_the_answer(line):
+    content = _table(NOTED, _record("1250", "N1", ""), line)
+    assert _rows(_read(content), "table.csv")[1] == [] == _rows(_read(content, units={("table.csv", 1): {3: "元"}}), "table.csv")[1]
+    assert _rows(_read(content, units={("table.csv", 1): {3: "万元"}}), "table.csv")[1] == [("12500000.00", "2026-03-01")]
+
+
+@pytest.mark.parametrize("line", [(ACCOUNT, "", "", "", "", ""), ("合计", "", "2500", "", "", ""), ("", "", "", "", "", "")], ids=["broken", "total", "alone"])
 def test_a_line_speaking_of_itself_holds_only_itself_answered_or_not(line):
     content = _table(NOTED, _record("1250", "N1", ""), (*line, "本笔金额以万元列示"), _record("1250", "N2", ""))
     for units in ({}, {"units": {("table.csv", 1): {3: "元"}}}):
         assert _rows(_read(content, **units), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2
+
+
+@pytest.mark.parametrize("heading", ["外币款项", "原币款项"])
+def test_a_foreign_amount_column_needs_the_currency_the_table_writes(heading):
+    head = tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED)
+    chosen = {("table.csv", 1): {"trade_time": (2, "manual_override"), "amount": (3, "manual_override")}}
+    rows = _record("5.00", "N0", ""), _record("7.00", "N1", "")
+    assert _rows(_read(_table(head, *rows), header_rows={"table.csv": [1]}, model_columns=chosen), "table.csv")[1] == []
+    plan = _read(_table((*head, "币种"), *((*row, "USD") for row in rows)), header_rows={"table.csv": [1]}, model_columns=chosen)
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("5.00", "USD"), ("7.00", "USD")]
+
+
+@pytest.mark.parametrize("heading,cells,booked", [
+    ("外币款项", ("USD", ""), ["USD"]), ("原币款项", ("", ""), []), ("折人民币款项", ("USD", "USD"), []), ("外币折人民币款项", ("USD", "CNY"), ["CNY"]),
+    ("本币款项", ("USD", ""), ["CNY"]), ("款项", ("USD", ""), ["USD", "CNY"])])
+def test_the_currency_a_chosen_heading_names_is_not_overruled_by_the_column(heading, cells, booked):
+    head = (*tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED), "币种")
+    plan = _read(_table(head, *((*_record(f"{n}.00", f"N{n}", ""), cell) for n, cell in enumerate(cells, 1))), header_rows={"table.csv": [1]},
+                 model_columns={("table.csv", 1): {"trade_time": (2, "manual_override"), "amount": (3, "manual_override")}})
+    assert [row["currency"] for row in plan["rows"]] == booked

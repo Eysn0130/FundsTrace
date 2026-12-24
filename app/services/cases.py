@@ -113,7 +113,7 @@ def account_count(case_id):
             select distinct account from (
                 select unnest([case when l.flow_id is not null then f.payer_account end,
                                case when l.flow_id is not null then f.payee_account end,
-                               case when l.flow_id is not null then f.self_account end,
+                               case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
                                f.source_counter_id]) account
                 from effective_visible_flows f left join (
                     select flow_id from source_ledger_index where case_id=?

@@ -448,12 +448,13 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
         return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive,
                                                                   preview_id=preview_id), request)
-    return _ask_columns(request, await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
+    value = await _rules_first(await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
+    return _ask_columns(request, value)
 
 
 async def _rules_first(value):
-    """Rules before any question: the import's balance-chain rule decides the columns it proves."""
-    if not value.get("ready_evidence"):
+    """Rules before any question: the heading row, the units and day orders, and the columns the original proves."""
+    if not value.get("table_summary"):
         return value
     from app.services.decisions import import_queue
 

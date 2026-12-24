@@ -9,14 +9,18 @@ calling either model. Late replies survive a commit of the same revision,
 but never a new preview, a manual mapping, a failed import or a deleted case.
 """
 from bisect import bisect_right
+import csv
 from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import time
 import logging
 import re
 from decimal import Decimal
 import threading
+import zipfile
+import zlib
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
@@ -33,7 +37,29 @@ COLUMN_PROCEDURE = "import-column"
 MAX_ITEMS = 256
 # Side attribution failed on original headings, too. Keep these roles in
 # the deterministic mapper and offer unresolved positions to the user.
+# One exception: the other party's account may be asked of a column whose heading
+# speaks of the other party and whose use the rule (F85) could not settle. The
+# program checks the whole column against the row's own account, and the answer
+# is only offered.
+PARTY_FIELD = "counter_account"
 RULE_ONLY_FIELDS = import_agreement.SHAPED
+
+
+def _rule_only(headings):
+    """The fields no question asks among these open columns."""
+    return RULE_ONLY_FIELDS - ({PARTY_FIELD} if any(map(table_import.party_account_heading, headings)) else set())
+
+
+def _party_shape(region, column):
+    """Whether a whole column holds the other parties' accounts: "fits", "misfits" or "too_few"."""
+    if not region or column in region.decided or not table_import.party_account_heading(region.headings.get(column, "")):
+        return "misfits"
+    if table_import._MODEL_COVERS[PARTY_FIELD].intersection(region.decided.values()):
+        return "misfits"
+    own = [region.cells[n] for n, role in region.decided.items() if role in ("self_account", "self_card")]
+    found = table_import.party_account_values([
+        ((text or "").strip(), {(cells[i] or "").strip() for cells in own}) for i, text in enumerate(region.cells.get(column, ()))])
+    return "too_few" if found is None else "fits" if found else "misfits"
 
 
 def _private_identity(heading, roles=()):
@@ -129,6 +155,12 @@ def _region_reasons(summary, regions, whole_file):
             continue
         if rows[index - 1] < row:
             reasons[(example["member_path"], rows[index - 1])].add(example.get("reason_code"))
+    # The examples end after the first few rows held. What each table's held
+    # rows leave open is recorded with the table, whatever its place.
+    for document in summary.get("documents", ()):
+        for question in document.get(table_import.COLUMN_QUESTIONS, ()):
+            if (key := (document["member_path"], question["header_row"])) in reasons:
+                reasons[key].add(question["reason_code"])
     if whole_file and len(reasons) == 1:
         [key] = reasons
         reasons[key] |= {code for code, n in summary.get("reason_counts", {}).items() if n}
@@ -146,14 +178,38 @@ def _open_fields(unique, reasons, present=frozenset(), *, hints=frozenset()):
     if timed and held & amounts:
         possible = set(import_columns.FIELDS) | hints
     elif held & amounts and "missing_time" in reasons:
-        possible = hints & {"trade_time"}
+        possible = {"trade_time"}
     elif _LEDGER_TIME in held and "missing_amount" in reasons:
-        possible = hints & {"amount"}
+        possible = {"amount"}
     else:
         return []
     return [field for field in import_columns.COLUMN_TARGETS
             if field in possible and not (held | present) & table_import._MODEL_COVERS[field]
             and (field not in _NEEDS or reasons & _NEEDS[field])]
+
+
+def _missing(fields):
+    """The one item a table cannot be booked without, where that is what it lacks, else None."""
+    return fields[0] if len(fields) == 1 and fields[0] in ("trade_time", "amount") else None
+
+
+def _lacks(region, field):
+    """Whether this is the one item without which the region books nothing: its column is told by what it
+    writes, and only the user, or a proof over the whole table, may place it under an unfamiliar heading."""
+    money = {"amount", "income_amt", "expense_amt"}
+    given = set(region.decided.values())
+    return (field == "trade_time" and "trade_time" not in given and bool(money & given)
+            or field == "amount" and "trade_time" in given and not money & given)
+
+
+def _written_as(field, column, cells, header):
+    """Whether an open column writes dates, or money, wherever it writes at all: what its heading does not say."""
+    texts = [text for row, found in cells.items() if row != header for cell in found if cell["column"] == column
+             and cell["value"] is not None and (text := str(cell["value"]).strip())]
+    if field == "trade_time":
+        return bool(texts) and all(table_import._time(text) is not None for text in texts)
+    return bool(texts) and not all(re.fullmatch(r"\d{8,}", text) for text in texts) and all(
+        _chain_money(text) is not None for text in texts)
 
 
 def _present_fields(summary):
@@ -293,6 +349,8 @@ def _live(case_id, import_id, revision, source_sha256=None):
 
 def _layout(case_id, import_id, preview):
     """The preview's askable regions and their open fields, from the preview and its ready manifest only."""
+    from .. import import_ready_evidence
+
     summary = preview.get("table_summary") or {}
     ready = preview.get("ready_evidence") or {}
     revision = ready.get("revision")
@@ -322,6 +380,11 @@ def _layout(case_id, import_id, preview):
             every.add((member, header))
             if member in members and not entry["document"].get("tier_parent_rows") and header < scope["source_rows"]:
                 regions.setdefault((member, header), entry)
+    for entry in manifest.get(import_ready_evidence.FURTHER, ()):
+        key = entry["scope"]["member_path"], entry["scope"]["header_row"]
+        every.add(key)
+        if key[0] in members:
+            regions.setdefault(key, entry)
     unique = _unique_fields(summary)
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
     present = _present_fields(summary)
@@ -353,10 +416,16 @@ def _layout(case_id, import_id, preview):
                               hints={field for names in hints.values() for field in names})
         if not fields:
             continue
-        askable = set(fields) - RULE_ONLY_FIELDS
+        held_back = _rule_only(labels[n - 1].removesuffix(f" [列{n}]") for n in targets)
+        askable = set(fields) - held_back
         if not askable.intersection(import_columns.FIELDS):
-            targets = [n for n in targets if askable.intersection(hints[n])]
-        open_cells.append((key, fields, targets, private))
+            # The item a table cannot be booked without is asked of any open column written as one (plan).
+            targets = [n for n in targets if askable.intersection(hints[n]) or askable == {_missing(fields)}]
+        elif not askable.intersection(set(import_columns.FIELDS) - {PARTY_FIELD}):
+            # Only the other party's account is open beside optional fields: other columns are asked for theirs alone.
+            targets = [n for n in targets if askable.intersection(hints[n])
+                       or table_import.party_account_heading(labels[n - 1].removesuffix(f" [列{n}]"))]
+        open_cells.append((key, fields, targets, private, held_back))
     return session, manifest, revision, members, regions, reserved, open_cells
 
 
@@ -395,12 +464,12 @@ def plan(case_id, import_id, preview, *, layout=None):
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     asks, skipped = [], []
     fixed = _unique_fields(preview.get("table_summary") or {})
-    for (member, header), fields, targets, private in open_cells:
+    for (member, header), fields, targets, private, held_back in open_cells:
         entry = regions[(member, header)]
         prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
         skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
-                       for field in fields if field in RULE_ONLY_FIELDS)
-        fields = tuple(field for field in fields if field not in RULE_ONLY_FIELDS)
+                       for field in fields if field in held_back)
+        fields = tuple(field for field in fields if field not in held_back)
         if not fields or not targets:
             continue
         if len(asks) >= MAX_ITEMS:
@@ -474,7 +543,9 @@ def plan(case_id, import_id, preview, *, layout=None):
             # Only extended roles require a compatible heading. In particular
             # a column of unfamiliar direction markers is still askable.
             roles = _column_roles(headings[n], profile)
-            choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles)
+            choices = tuple(field for field in fields if field == PARTY_FIELD and table_import.party_account_heading(headings[n])
+                            or field != PARTY_FIELD and field in import_columns.FIELDS or field in roles
+                            or field == _missing(fields) and _written_as(field, n, cells, header))
             if not choices:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
             elif all_status_held and set(choices) <= {"summary", "channel"}:
@@ -594,7 +665,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if (calibration.model_revision(runtime(), review.REVIEW_VERSION) != unit[2]
                 or calibration.binding(*unit) != calibrated):
             return "stale"
-        if RULE_ONLY_FIELDS.intersection(scope["fields"]):
+        if _rule_only([headings[target_column]]).intersection(scope["fields"]):
             return RULE_ONLY
         # Availability can change without a change to runtime.facts(). Bind
         # each submission independently; the queue compares the frozen copy
@@ -811,6 +882,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             region = _whole_region(case_id, import_id, scope)
             shapes[column] = ("stale" if region is None else "too_few" if not region
                               else _field_shape(field, column, region, policy))
+        elif field == PARTY_FIELD:
+            region = _whole_region(case_id, import_id, scope)
+            shapes[column] = "stale" if region is None else _party_shape(region, column) if region else "too_few"
         elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
@@ -848,7 +922,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # to retain an extra source column never resolves a standard field.
         if field == import_columns.NEW_COLUMN:
             return NEW_COLUMN_SUGGESTED
-        if field in RULE_ONLY_FIELDS:
+        if field in _rule_only([headings[column]]):
             return RULE_ONLY
         if field in import_agreement.SHAPED or field in table_import._MODEL_CONFIRM_HEADINGS:
             # Judged in `answer`; a column it did not judge is not offered.
@@ -991,7 +1065,7 @@ def _field_shape(field, column, region, profile):
     on the user's repreview, including documentary units and row conflicts.
     """
     heading = region.headings.get(column, "")
-    if (column in region.decided or field not in _column_roles(heading, profile)
+    if (column in region.decided or field not in _column_roles(heading, profile) and not _lacks(region, field)
             or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
         return "misfits"
     cells = region.cells.get(column, ())
@@ -1261,6 +1335,10 @@ def _region_ends(manifest, summary):
 RULE_ROWS = 200_000
 # And how often the upload is read again for them: a few refused tables never hold it for long.
 RULE_ATTEMPTS = 8
+# One repreview takes at most this many staged results (RepreviewRequest.column_decisions).
+RULE_BATCH = 64
+# Nor may many small tables: past this many seconds the regions not yet read are left to the questions.
+RULE_SECONDS = 20
 
 
 def _affordable(preview, regions):
@@ -1286,7 +1364,11 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
         raise
 
 
-_READING_REASONS = frozenset({"unknown_unit"})
+_READ_ERRORS = (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zlib.error,
+                zipfile.BadZipFile, import_originals.ET.ParseError)
+# What a settled reading can release: the reasons its rows are held under, and as its columns are asked about.
+_READING_REASONS = frozenset({"unknown_unit", "invalid_time"})
+_READING_QUESTIONS = frozenset({"unknown_unit", "day_month_undecided"})
 
 
 def _waits(before, after, request):
@@ -1321,24 +1403,110 @@ def automatic_after_readings(case_id, before, after):
                 and not after.get("reference_policy_available"))
 
 
+def member_rows(source, session, member_path, encoding, sheet, last, profile):
+    """{row: {column: text}} of one whole member of the opened original, or None where it cannot be read."""
+    try:
+        source.seek(0)
+        return {number: {column: text for column, (_kind, text) in cells.items()}
+                for number, cells in import_originals.iter_region_rows(
+                    source, session["suffix"], {"member_path": member_path, "encoding": encoding},
+                    {"sheet": sheet}, profile, 1, last)}
+    except (*_READ_ERRORS, ServiceError):
+        return None
+
+
+def settle_headers(case_id, import_id, preview):
+    """Rules first: the heading row of a member no heading was found in, where the whole table bears it out."""
+    from .. import import_ready_evidence, imports
+    from . import import_readings
+
+    summary = preview.get("table_summary") or {}
+    members = {member["member_path"]: member for member in summary.get("members", ()) if member.get("role") == "table"}
+    found = [document for document in summary.get("documents", ()) if document["member_path"] in members
+             and not document.get("header_rows") and any(question["reason_code"] == "unknown_table"
+                                                         for question in document.get(table_import.COLUMN_QUESTIONS, ()))]
+    if not found:
+        return preview
+    session = imports._session(case_id, import_id)
+    request = json.loads(session["request_json"] or "{}")
+    revision = (request.get(import_ready_evidence._KEY) or {}).get("revision")
+    if session["stage"] != "ready" or not revision or request.get("_table_overrides"):
+        return preview
+    profile, ordinals = imports._table_profile(session), list(members)
+    chosen, cells, started = [], 0, time.monotonic()
+    try:
+        with imports._source(session, snapshot=True) as source:
+            for document in found:
+                path, last = document["member_path"], document.get("source_rows")
+                if type(last) is not int or last < 2:
+                    continue
+                if time.monotonic() - started > RULE_SECONDS:
+                    break
+                if cells + last > RULE_ROWS:
+                    continue  # too long for this pass; the shorter ones after it still are not
+                cells += last
+                encoding, sheet = members[path]["encoding"], document.get("sheet", "")
+                rows = member_rows(source, session, path, encoding, sheet, last, profile)
+                if not rows:
+                    continue
+                opened = (header := import_readings.header_row(rows, profile)) is None
+                if opened:
+                    header = import_readings.open_header(rows, profile)
+                if header is not None:
+                    chosen.append((path, header, last, encoding, sheet, rows[header], opened))
+    except (OSError, ServiceError):
+        chosen = []
+    before = preview
+    try:
+        for start in range(0, min(len(chosen), RULE_BATCH * RULE_ATTEMPTS), RULE_BATCH):
+            receipts = []
+            for path, header, last, encoding, sheet, headings, opened in chosen[start:start + RULE_BATCH]:
+                scope = {"source_sha256": session["sha256"], "member_path": path, "header_row": header,
+                         "region_last_row": last, "preview_revision": revision}
+                position = f"{revision[:12]}:{ordinals.index(path)}:{header}:{import_readings.HEADER}"
+                _stage(case_id, import_id, revision, position, {
+                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile, opened=opened),
+                    "encoding": encoding, "sheet": sheet})
+                receipts.append(position)
+            try:
+                preview = _admit_rules(case_id, import_id, preview, revision, receipts)
+            except ServiceError:
+                if preview is before:
+                    raise
+                # The headings already taken stay; these members stay as they were read.
+                break
+            revision = (json.loads(imports._session(case_id, import_id)["request_json"] or "{}").get(
+                import_ready_evidence._KEY) or {}).get("revision")
+            if not revision:
+                break
+    finally:
+        if preview is before:
+            import_ready_evidence.forget_unrecognized(import_id)
+    if preview is before:
+        return preview
+    request = json.loads(imports._session(case_id, import_id)["request_json"] or "{}")
+    preview["automatic"] = before.get("automatic") is True and not _waits(before, preview, request)
+    return preview
+
+
 def settle_readings(case_id, import_id, preview):
     """Rules first: the unit or day order a region's balance chain singles out (`import_readings`).
 
-    A date whose day and month cannot be told apart stays open. A table whose reading the parser refuses is left out by itself:
+    A day order also needs a second witness or many places (`import_readings._day_order`). A table whose reading the parser refuses is left out by itself:
     the others are read as if each had come alone. Regions of one member under
     the same headings are one table, on one scale, and go in together."""
     from .. import imports
     from .. import import_column_decision
     from . import import_readings
 
-    left, size, found = None, None, {}
+    left, size, found, started = None, None, {}, time.monotonic()
     for _attempt in range(RULE_ATTEMPTS):
         layout = _layout(case_id, import_id, preview)
         summary = preview.get("table_summary") or {}
         documents = {document["member_path"]: document for document in summary.get("documents", ())}
         asked = {(member, question["header_row"]) for member, document in documents.items()
                  for question in document.get(table_import.COLUMN_QUESTIONS, ())
-                 if question["reason_code"] in _READING_REASONS}
+                 if question["reason_code"] in _READING_QUESTIONS}
         if layout is None or not asked:
             return preview
         session, manifest, revision, members, regions, *_rest = layout
@@ -1355,20 +1523,35 @@ def settle_readings(case_id, import_id, preview):
             # A region is read once for its answer, and again only after one of its own was taken.
             if key not in found:
                 region = (_whole_region(case_id, import_id, scope(key)) if key in asked and key in ends
-                          and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS else None)
-                found[key] = (region.headings, import_readings.settle(region, profile, held)) if region else ({}, [])
+                          and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS
+                          and (not found or time.monotonic() - started <= RULE_SECONDS) else None)
+                found[key] = (region.headings, import_readings.settle(
+                    region, profile, held, lambda factors, region=region: import_readings.booked_days(case_id, region, factors)),
+                    import_readings.leaning(region, profile, held)) if region else ({}, [], None)
+
+        def leaning(key):
+            region = (_whole_region(case_id, import_id, scope(key)) if key in regions and key in ends
+                      and time.monotonic() - started <= RULE_SECONDS else None)
+            return import_readings.leaning(region, profile, held) if region else None
+
+        _one_day_order(found, documents, leaning)
         tables = _same_tables(left, found, documents)
         left = [key for table in tables for key in table]
-        batch = tables[:size]
+        batch, count = [], 0
+        for table in tables[:size]:
+            more = sum(len(found[key][1]) for key in table)
+            if count + more <= RULE_BATCH:
+                batch.append(table)
+                count += more
         if not batch:
             return preview
         taken, positions = [key for table in batch for key in table], []
         for key in taken:
-            headings, readings = found[key]
+            headings, readings, _leaning = found[key]
             for reading, column, value in readings:
                 position = f"{revision[:12]}:{members.index(key[0])}:{key[1]}:{reading}{column}"
                 _stage(case_id, import_id, revision, position,
-                       import_readings.staged(scope(key), headings, reading, column, value))
+                       import_readings.staged(scope(key), headings, reading, column, value, profile))
                 positions.append(position)
         try:
             before, preview = preview, _admit_rules(case_id, import_id, preview, revision, positions)
@@ -1387,12 +1570,51 @@ def settle_readings(case_id, import_id, preview):
     return preview
 
 
+def _labels(documents, member, header):
+    columns = documents[member].get("region_columns", {}).get(str(header))
+    return tuple(columns if isinstance(columns, list) else documents[member]["columns"])
+
+
+def _one_day_order(found, documents, leaning):
+    """Drop each day order in `found` that another table of the source under the same headings
+    speaks against, or may: one export writes its dates one way, whichever sheet or member it fills.
+    Every such table the source has is asked, on the list of regions or not; one that cannot be read may."""
+    from . import import_readings
+
+    given = {}
+    for (member, header), (_headings, readings, _leaning) in found.items():
+        for reading, column, value in readings:
+            if reading == import_readings.DAY:
+                given.setdefault((_labels(documents, member, header), column), set()).add(value)
+    for (labels, column), values in given.items():
+        tables = [(member, header) for member, document in documents.items() for header in document.get("header_rows") or ()
+                  if _labels(documents, member, header) == labels]
+        unread = [key for key in tables if key not in found or found[key][2] is None]
+        told = [found[key][2] for key in tables if key in found and found[key][2] is not None]
+        for each in told:
+            values |= each
+        if len(values) == 1 and len(unread) <= RULE_ATTEMPTS:
+            for key in unread:
+                spoken = leaning(key)
+                if spoken is None:
+                    values |= {"dmy", "mdy"}
+                    break
+                if key in found:
+                    found[key] = (*found[key][:2], spoken)
+                values |= spoken
+        elif unread:
+            values |= {"dmy", "mdy"}
+        if len(values) > 1:
+            for key, (headings, readings, spoken) in found.items():
+                if _labels(documents, *key) == labels:
+                    found[key] = headings, [item for item in readings if item[:2] != (import_readings.DAY, column)], spoken
+
+
 def _same_tables(left, found, documents):
     """`left` in tables: regions of one member under the same headings are on one scale, so a unit
     counts only where every one of them, asked or not, was given the same. Regions with nothing found go."""
     def labels(member, header):
-        columns = documents[member].get("region_columns", {}).get(str(header))
-        return member, tuple(columns if isinstance(columns, list) else documents[member]["columns"])
+        return member, _labels(documents, member, header)
 
     tables = {}
     for key in left:
@@ -1400,7 +1622,7 @@ def _same_tables(left, found, documents):
             tables.setdefault(labels(*key), []).append(key)
     for table in list(tables):
         member = table[0]
-        units = {frozenset(item for item in found.get((member, header), ({}, []))[1] if item[0] == "unit")
+        units = {frozenset(item for item in found.get((member, header), ({}, [], None))[1] if item[0] == "unit")
                  for header in documents[member]["header_rows"] if labels(member, header) == table}
         if len(units) != 1:
             del tables[table]
@@ -1419,7 +1641,7 @@ def apply_rules(case_id, import_id, preview):
     from app import import_balance_proof
     from .. import imports
 
-    preview = settle_readings(case_id, import_id, preview)
+    preview = settle_readings(case_id, import_id, settle_headers(case_id, import_id, preview))
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview
@@ -1428,11 +1650,16 @@ def apply_rules(case_id, import_id, preview):
         return preview
     profile = imports._table_profile(session)
     ends = _region_ends(manifest, preview.get("table_summary") or {})
-    receipts = []
+    receipts, looked, started = [], False, time.monotonic()
     # Too few rows for the chain's minimum: the original is not read again.
-    eligible = [(key, fields) for key, fields, _targets, _private in open_cells
+    eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
                 if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
     for (member, header), fields in _affordable(preview, eligible):
+        # What one repreview cannot take, or takes too long to read, is left to the questions.
+        if len(receipts) + len(set(fields) & set(RULE_FIELDS)) > RULE_BATCH or (
+                looked and time.monotonic() - started > RULE_SECONDS):
+            break
+        looked = True
         last = ends[member, header]
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
@@ -1695,7 +1922,8 @@ def _terminal_positions(case_id, import_id, revision):
         manifest = json.loads(session["request_json"])[import_ready_evidence._KEY]
         # Earlier single text-file previews have exactly one member.
         fallback = 0 if session["suffix"] in {".csv", ".txt", ".tsv"} else None
-        for entry in (*manifest["regions"], *manifest.get("layout_members", ())):
+        for entry in (*manifest["regions"], *manifest.get("layout_members", ()),
+                      *manifest.get(import_ready_evidence.FURTHER, ())):
             index = entry.get("member_index", fallback)
             if type(index) is int:
                 doc = entry["document"]
@@ -1827,9 +2055,9 @@ def pending(case_id, import_id, revision):
 def _positions(layout):
     """Positions to watch, including manual-only fields."""
     count = 0
-    for _key, fields, targets, _private in layout[-1]:
-        count += len(RULE_ONLY_FIELDS.intersection(fields))
-        if set(fields) - RULE_ONLY_FIELDS:
+    for _key, fields, targets, _private, held_back in layout[-1]:
+        count += len(held_back.intersection(fields))
+        if set(fields) - held_back:
             count += len(targets)
     return count
 

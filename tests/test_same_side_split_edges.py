@@ -3,13 +3,14 @@
 E is the payer's record in an evidence folder: its endpoints resolve to typed
 entities. P is the payer's plain-table record of the same payment, on the raw
 accounts; E and P are a same-side pending pair (numbers SYN-1-23 and SYN123
-may be one). Q is the payee's ledger record 20 seconds later; C is a plain
-onward payment SYN-B-0002 → SYN-C-0003. With only the local numbers all four
+may be one). Both numbers are short, so the folder keeps nodes of its own: a full number would be one
+account in both files. Q is the payee's ledger record 20 seconds later; C is a plain
+onward payment SYN-B-02 → SYN-C-0003. With only the local numbers all four
 records count. Once the two ledgers close: E alone, P and Q one transfer by
 the two-ledger rule, C: 300 on the canvas. After the user judges
 E≡P: one payment of 100 (200 with C), met by Q through either record of the class, counted on
 one edge whichever record came first, the other edge still a connection, and
-the path SYN-A-0001 → SYN-C-0003 still found. Expected values are worked by
+the path SYN-A-01 → SYN-C-0003 still found. Expected values are worked by
 hand from these rows.
 """
 import pytest
@@ -23,12 +24,12 @@ from test_same_side_pending import _group
 
 HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号,交易流水号\n"
 FILES = {
-    "E": ("ledger.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23,SYN-XFER-01\n").encode()),
-    "P": ("payer.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN123,SYN-XFER-01\n").encode()),
+    "E": ("ledger.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-1-23,SYN-XFER-01\n").encode()),
+    "P": ("payer.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN123,SYN-XFER-01\n").encode()),
     "Q": ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额,交易流水号\n"
-                        "2026-01-02 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,600.00,SYN-XFER-01\n").encode()),
+                        "2026-01-02 10:00:20,SYN-B-02,SYN-A-01,贷,100.00,600.00,SYN-XFER-01\n").encode()),
     "C": ("onward.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额\n"
-                         "2026-01-02 11:00:00,SYN-B-0002,SYN-C-0003,借,100.00\n").encode()),
+                         "2026-01-02 11:00:00,SYN-B-02,SYN-C-0003,借,100.00\n").encode()),
 }
 # Evidence first (E has the smaller ID) and plain first (P has).
 ORDERS = ["EPQC", "PEQC"]
@@ -36,6 +37,12 @@ ORDERS = ["EPQC", "PEQC"]
 # forms keep P and E respectively, regardless of the order of imports.
 KEPT = {"plain": b"", "evidence": b"\n\n"}
 TOTAL = lambda count: [{"currency": "CNY", "amount": f"{count}00.00"}]
+
+
+def short(member):
+    """A member file whose two accounts are short numbers: every folder keeps nodes of its own for them."""
+    name, blob = member
+    return name, blob.replace(b"SYN-A-0001", b"SYN-A-01").replace(b"SYN-B-0002", b"SYN-B-02")
 
 
 def _with_balance(blob):
@@ -52,10 +59,10 @@ def _close_payment(client, cid):
     assert sorted(named[str(key)] for key in group["member_ids"]) == ["payee.csv", "payer.csv"]
     register(client, cid, ("witnesses.csv", (
         "交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
-        "2026-01-02 09:30:00,SYN-A-0001,SYN-Z-0009,借,1.00,1000.00\n"
-        "2026-01-02 10:30:00,SYN-A-0001,SYN-Z-0009,借,1.00,899.00\n"
-        "2026-01-02 09:30:00,SYN-B-0002,SYN-Z-0009,借,1.00,500.00\n"
-        "2026-01-02 10:30:00,SYN-B-0002,SYN-Z-0009,借,1.00,599.00\n").encode()))
+        "2026-01-02 09:30:00,SYN-A-01,SYN-Z-0009,借,1.00,1000.00\n"
+        "2026-01-02 10:30:00,SYN-A-01,SYN-Z-0009,借,1.00,899.00\n"
+        "2026-01-02 09:30:00,SYN-B-02,SYN-Z-0009,借,1.00,500.00\n"
+        "2026-01-02 10:30:00,SYN-B-02,SYN-Z-0009,借,1.00,599.00\n").encode()))
     stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
     assert (stats["flows"], stats["amount_total"]) == (7, "304.00")
 
@@ -99,9 +106,9 @@ def _view(client, cid):
     same_side = sorted(sorted(sorted(named[str(value)] for value in pair) for pair in group["open_pairs"])
                        for group in graph["same_side_pending"])
     mirror = sorted(sorted(named[str(value)] for value in group["member_ids"]) for group in graph["mirror_pending"])
-    paths = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-A-0001", "dst": "SYN-C-0003"})
+    paths = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-A-01", "dst": "SYN-C-0003"})
     canvas = client.post("/api/canvas/investigation/paths", json={
-        "case_id": cid, "start_account": "SYN-A-0001", "end_account": "SYN-C-0003"})
+        "case_id": cid, "start_account": "SYN-A-01", "end_account": "SYN-C-0003"})
     assert paths.status_code == 200 and canvas.status_code == 200, paths.text + canvas.text
     # Four independent 1.00 postings are in the case only. Verify both scopes.
     count = graph["transaction_count"]
@@ -240,10 +247,10 @@ LEDGER = "交易时间,本方账号,对方账号,借贷标志,交易金额,支�
 
 def _two_payees(r2, q1):
     """The folder holding E and R2, and the payee's plain row Q1; each payee record as (time, number)."""
-    folder = ("ledger.csv", (LEDGER + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n"
-                             f"2026-01-02 {r2[0]},SYN-B-0002,SYN-A-0001,贷,100.00,{r2[1]}\n").encode())
-    return {"F": folder, "Q": ("payee.csv", (LEDGER + f"2026-01-02 {q1[0]},SYN-B-0002,SYN-A-0001,贷,100.00,{q1[1]}\n").encode()),
-            "P": ("payer.csv", (LEDGER + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN123\n").encode())}
+    folder = ("ledger.csv", (LEDGER + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-1-23\n"
+                             f"2026-01-02 {r2[0]},SYN-B-02,SYN-A-01,贷,100.00,{r2[1]}\n").encode())
+    return {"F": folder, "Q": ("payee.csv", (LEDGER + f"2026-01-02 {q1[0]},SYN-B-02,SYN-A-01,贷,100.00,{q1[1]}\n").encode()),
+            "P": ("payer.csv", (LEDGER + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN123\n").encode())}
 
 
 TWO_ORDERS = ["FPQ", "QPF"]
@@ -451,10 +458,10 @@ def _recurring(days, tie=None):
         date = base + datetime.timedelta(days=25 * day)
         later = (date, "10:00:20") if day == tie else (date + datetime.timedelta(days=12), "11:00:00")
         receipt_serial = f"SYN-XFER-{day:03d}" if day == tie else f"SYN-OTHER-{day:03d}"
-        evidence.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP{day:03d},SYN-XFER-{day:03d}\n")
-        evidence.append(f"{later[0]} {later[1]},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-{day:03d},{receipt_serial}\n")
-        payer.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-P-{day:03d},SYN-XFER-{day:03d}\n")
-        payee.append(f"{date} 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-Q-{day:03d},SYN-XFER-{day:03d}\n")
+        evidence.append(f"{date} 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYNP{day:03d},SYN-XFER-{day:03d}\n")
+        evidence.append(f"{later[0]} {later[1]},SYN-B-02,SYN-A-01,贷,100.00,SYN-R-{day:03d},{receipt_serial}\n")
+        payer.append(f"{date} 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-P-{day:03d},SYN-XFER-{day:03d}\n")
+        payee.append(f"{date} 10:00:20,SYN-B-02,SYN-A-01,贷,100.00,SYN-Q-{day:03d},SYN-XFER-{day:03d}\n")
     return {"F": ("ledger.csv", "".join(evidence).encode()), "P": ("payer.csv", "".join(payer).encode()),
             "Q": ("payee.csv", "".join(payee).encode())}
 
@@ -572,11 +579,11 @@ def _crowded(count):
     head = LEDGER.replace("\n", ",余额,交易流水号\n")
     payer, payee = [head], [head]
     for index in range(count):
-        payer.append(f"2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-P-{index:03d},{9000 - 100 * index}.00,SYN-XFER-{index:03d}\n")
-        payee.append(f"2026-01-02 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-Q-{index:03d},{1000 + 100 * index}.00,SYN-XFER-{index:03d}\n")
+        payer.append(f"2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-P-{index:03d},{9000 - 100 * index}.00,SYN-XFER-{index:03d}\n")
+        payee.append(f"2026-01-02 10:00:20,SYN-B-02,SYN-A-01,贷,100.00,SYN-Q-{index:03d},{1000 + 100 * index}.00,SYN-XFER-{index:03d}\n")
     # E states the balance P_0 states: the same posting, as a same-side pair needs.
-    evidence = (head + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP000,9000.00,SYN-XFER-000\n"
-                "2026-01-15 11:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-000,500.00,SYN-OTHER-000\n")
+    evidence = (head + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYNP000,9000.00,SYN-XFER-000\n"
+                "2026-01-15 11:00:00,SYN-B-02,SYN-A-01,贷,100.00,SYN-R-000,500.00,SYN-OTHER-000\n")
     return {"F": ("ledger.csv", evidence.encode()), "P": ("payer.csv", "".join(payer).encode()),
             "Q": ("payee.csv", "".join(payee).encode())}
 

@@ -241,7 +241,9 @@ def test_one_split_heading_without_its_other_side_is_not_guessed(client, make_ca
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "入账金额"]
     rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "收", "100.00"]]
     summary = preview(client, case, lines(head, *rows))["table_summary"]
-    assert summary["accepted"] == 0 and summary["reason_counts"] == {"unknown_table": 2}
+    # The heading row is kept with the columns it names; the amount stays open and nothing is booked.
+    assert summary["accepted"] == 0 and summary["reason_counts"] == {"missing_amount": 1}
+    assert not {"amount", "income_amt", "expense_amt"} & {entry["field"] for entry in summary["mapping_evidence"]}
 
 
 def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(client, make_case):
@@ -1002,15 +1004,17 @@ def test_b1_a_footer_is_no_endpoint_evidence_on_any_carrier(client, make_case):
     assert results["alone"][3] == {"CNY": "120.00"}
 
 
-def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case):
-    # A row with the card but no account is genuine endpoint evidence (v158).
-    # First-tier account and card columns alone keep this layout under the
-    # same-class identity reading (I1), which reads the row's own identity.
+@pytest.mark.parametrize("headings,profile", [((), table_import.VOUCHER_REFERENCE_PROFILE),
+                                              (("对方卡号",), table_import.TYPED_ENDPOINT_PROFILE)], ids=["ordinary", "endpoints"])
+def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case, headings, profile):
+    # The headings choose the endpoint layout (v158): a row with the card but
+    # no account does not (F85), and counts by its card in either.
     rows = [CARD_ROWS[0], ["2024-01-06 09:00:00", "SYN-C1", "", "SYN-X2", "付", "20.00", "CNY", "转账"]]
     case = make_case()
-    view = preview(client, case, lines(CARD_HEAD, *rows, ["打印时间：2024-02-01 10:00:00"]))
+    view = preview(client, case, lines([*CARD_HEAD, *headings], *([*row, *[""] * len(headings)] for row in rows),
+                                       ["打印时间：2024-02-01 10:00:00"]))
     summary = view["table_summary"]
-    assert summary["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    assert summary["profile"] == profile and summary["accepted"] == 2
     assert summary["reason_counts"].get(table_structure_reading.FOOTER_REASON) == 1
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     again = client.post(base + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
@@ -1272,7 +1276,7 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v6",
+                "amount_sign": "amount-sign-reading-v10",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
                 "unit_statement": "unit-statement-reading-v3"}
@@ -1423,7 +1427,7 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     current = table_structure_reading.reading
 
     @contextmanager
-    def former(enabled, source_name=""):
+    def former(enabled, source_name="", fixed=None):
         with current(False, source_name):
             yield
 

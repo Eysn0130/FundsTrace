@@ -7,6 +7,7 @@ import csv
 import datetime as dt
 from decimal import Decimal
 import io
+import json
 
 from openpyxl import Workbook
 import pytest
@@ -225,7 +226,7 @@ def test_public_import_automates_new_headers_and_retains_unresolved_sources_with
     conflicting = list(valid)
     conflicting[8] = "00003"
     unknown_status = list(valid)
-    unknown_status[-1] = "02"
+    unknown_status[-1] = "09"  # A code nobody explained: the row counts and is asked about (ruling of 2026-12-24).
     content = encoded_table(headers, [valid, negative, conflicting, unknown_status])
     view = preview(client, cid, content)
     assert view["automatic"] is True
@@ -236,25 +237,27 @@ def test_public_import_automates_new_headers_and_retains_unresolved_sources_with
     # D4 (2026-12-04): -1.23 with 支出 agrees in flag and sign and reads as
     # the valid row's facts. Ruling D3 (S1) replaces F7's folding: two rows of
     # one file with the same facts and no number (their cells differ) are two
-    # payments.
-    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (2, 2)
+    # payments. Two counterparty accounts that differ, or a status code nothing
+    # explains, leave amount, direction and own account known: both count.
+    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (4, 0)
     job = complete_current(client, cid, view)
     assert job["stage"] == "done", job
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (2, 0)
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (4, 0)
     rows = database.q_raw("select payer_account,payee_account,amount,currency from flows where case_id=? order by id", [cid])
-    assert rows == [{"payer_account": B_ROW[1], "payee_account": B_ROW[3], "amount": Decimal("1.23"), "currency": "CNY"}] * 2
-    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "2.46"
+    assert rows == [{"payer_account": B_ROW[1], "payee_account": payee, "amount": Decimal("1.23"), "currency": "CNY"}
+                    for payee in (B_ROW[3], B_ROW[3], "00003", B_ROW[3])]
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "4.92"
     report = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()
     assert [record["source_row"] for record in report["items"]] == [2, 3, 4, 5]
-    assert [record["disposition"] for record in report["items"]] == ["imported", "imported", "unresolved", "unresolved"]
-    for record, issue in zip(report["items"][2:], ("conflicting_field", "unknown_status")):
-        assert_issue(record, issue)
-        assert record["flow_id"] is None
+    assert [record["disposition"] for record in report["items"]] == ["imported"] * 4
+    # Counted, and each asked about: the other account written, and the code.
+    assert json.loads(report["items"][2]["details"]["identity_conflict"])[0]["heading"] == "对手方账户号码"
+    assert json.loads(report["items"][3]["details"]["amount_sign_question"])["field"] == "status"
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
     coverage = client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]
-    assert coverage["unresolved_records"] == 2
-    assert coverage["financial_interpretation_complete"] is False
+    assert coverage["unresolved_records"] == 0
+    assert coverage["financial_interpretation_complete"] is True
     repeated = complete_current(client, cid, preview(client, cid, content, "same-source.csv"))
     assert repeated["stage"] == "done"
-    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
+    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 4)
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"] == coverage

@@ -156,7 +156,7 @@ def validate(encoded):
                 or type(proof["column_index"]) is not int or not 1 <= proof["column_index"] <= table_import.MAX_COLUMNS):
             raise ValueError("来源存款字面与记账方向不一致")
     elif (not unoriented and table_import._enum(value["source_direction"]) not in directions
-            and table_amount_sign.flag_word(table_import._enum(value["source_direction"])) != value["direction"]):
+            and table_amount_sign.flag_word(table_import._enum(value["source_direction"]), beside=True) != value["direction"]):
         # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too.
         raise ValueError("来源标注方向不一致")
     if value["source_currency"] and value["source_currency"] not in table_import._ISO_CURRENCIES:
@@ -200,6 +200,10 @@ def install_source_views(connection):
                or p.parser_version in ({_profiles(extended=True)}))""")
     connection.execute("""create table if not exists source_ledger_index (
         case_id bigint not null,flow_id bigint not null,primary key(case_id,flow_id))""")
+    # Which way the own ledger booked a move inside one account (own_transfers.py).
+    connection.execute("""create table if not exists own_transfers (
+        case_id bigint not null,flow_id bigint not null,direction varchar not null,
+        own boolean not null,primary key(case_id,flow_id))""")
     for column in ("counter_account", "counter_name", "counter_bank"):
         connection.execute(f"alter table source_ledger_index add column if not exists {column} varchar")
     # Financial deduplication can link opposing own ledgers to one flow. Keep
@@ -1257,6 +1261,8 @@ def question_counts(case_id):
         select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_STILL_SUSPECT}""",
         [case_id])[0]["n"] + db.q_raw("select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]
+    counts["own_transfer"] = db.q_raw(
+        "select count(*) n from effective_flows where case_id=? and own_transfer='unknown'", [case_id])[0]["n"]
     return counts
 
 
@@ -1274,12 +1280,16 @@ def direction_question_export_note(count, counts=None):
         suspect = (f"本案 {counts['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，"
                    "已按证明的方向计入或待判定")
         note = f"{note}；{suspect}" if note else suspect
+    if counts.get("own_transfer"):
+        own = f"本案 {counts['own_transfer']} 条本人账户内划转收付方向未能认定，未计入收支，单列待判定"
+        note = f"{note}；{own}" if note else own
     return note
 
 
 _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
                    "payer": "付款方格", "payee": "收款方格",
-                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格"}
+                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格",
+                   "currency": "币种格"}
 
 
 def direction_question_note(case_id, flow_id):
@@ -1297,15 +1307,27 @@ def direction_question_note(case_id, flow_id):
           and contains(r.details_json,'"{QUESTION}"') and {active_support_sql('p')}
         order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
-        return reversal_suspect_note(case_id, flow_id)
+        return own_transfer_note(case_id, flow_id) or reversal_suspect_note(case_id, flow_id)
     details = json.loads(rows[0]["details_json"])
     if not valid_question(details.get(QUESTION)):
         return None
     question = json.loads(details[QUESTION])
     cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
-    subject = "是否动账" if question.get("field") == "status" else "收付方向"
+    subject = {"status": "是否动账", "currency": "币种"}.get(question.get("field"), "收付方向")
     return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
+
+
+def own_transfer_note(case_id, flow_id):
+    """Why a move inside one account counts on neither side (own_transfers)."""
+    rows = db.q_raw("""select s.source_row from effective_flows f
+        left join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        where f.case_id=? and f.id=? and f.own_transfer='unknown' order by s.source_id,s.source_row limit 1""",
+                    [case_id, int(flow_id)])
+    if not rows:
+        return None
+    row = f"原第 {rows[0]['source_row']} 行：" if rows[0]["source_row"] is not None else ""
+    return f"{row}付款方与收款方是同一账户，原件的收付标志和余额定不出方向。本行是本人账户内划转，未计入收支，待判定。"
 
 
 def reversal_suspect_note(case_id, flow_id):

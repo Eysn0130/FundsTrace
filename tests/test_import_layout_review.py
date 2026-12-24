@@ -865,9 +865,12 @@ def test_trial_requires_scoped_use_code_and_definition_for_each_competing_accoun
 def test_unknown_headers_get_original_coordinates_and_only_a_read_only_trial(client, database, make_case):
     case, other = make_case("导入试算"), make_case("另一案件")
     view, url, revision = setup_review(client, case)
-    assert view["table_summary"]["accepted"] == 0 and view["ready_evidence"] is None
+    # The rule finds the heading row among headings it cannot all name; no row counts and the time column stays open.
+    assert view["table_summary"]["accepted"] == 0
+    assert [scope["header_row"] for scope in view["ready_evidence"]["scopes"]] == [1]
+    assert [column["field"] for column in view["table_summary"]["documents"][0]["open_columns"]] == ["trade_time"]
     [member] = view["layout_review"]["members"]
-    assert member == {"member_path": "table.csv", "sheet": "", "source_rows": 3, "header_rows": []}
+    assert member == {"member_path": "table.csv", "sheet": "", "source_rows": 3, "header_rows": [1]}
     before = database.q_raw("select * from import_sessions where import_id=?", [view["import_id"]])
 
     response = client.post(url, json={**revision, "member_path": "table.csv"})
@@ -898,7 +901,7 @@ def test_unknown_headers_get_original_coordinates_and_only_a_read_only_trial(cli
     prove = client.post(url.replace("layout-review", "ready-evidence") + "/verify", json={
         **revision, "field": "self_account", "claims": [{"member_path": "table.csv", "header_row": 1, "column": 2}],
     })
-    assert prove.status_code == 409
+    assert prove.status_code == 200 and prove.json()["evidence_status"] != "supported"  # the heading alone does not tell
     assert database.q_raw("select * from import_sessions where import_id=?", [view["import_id"]]) == before
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
@@ -1008,8 +1011,9 @@ def test_large_auxiliary_sheet_counts_before_trial_reopens_workbook(client, make
 
 def test_trial_does_not_apply_verified_amount_unit_to_another_physical_region(client, make_case):
     case = make_case()
-    raw = ("交易时间,本方账号,对方账号,交易金额,收付标志,备注,币种\n"
-           "2026-01-01 10:11:00,SYN-A,SYN-B,20000,出,本表交易金额正数表示本方支出，绝对值为分；负数表示本方收入。,CNY\n"
+    # The unit is the amount heading's own; what the parties wrote in 备注 is none (user ruling of 2026-12-24).
+    raw = ("交易时间,本方账号,对方账号,交易金额(分),收付标志,备注,币种\n"
+           "2026-01-01 10:11:00,SYN-A,SYN-B,20000,出,绝对值为元,CNY\n"
            "发生时点,账户载体,对手编号,货值,收付描述,留白,计量币\n"
            "2026-01-02 10:00:00,SYN-Y,SYN-X,500,出,,CNY\n").encode()
     _, url, revision = setup_review(client, case, raw)
@@ -1019,8 +1023,7 @@ def test_trial_does_not_apply_verified_amount_unit_to_another_physical_region(cl
     assert response.status_code == 200, response.text
     first, second = (r["rows"][0] for r in response.json()["regions"])
     assert first["preview"]["amount"] == "200.00"
-    assert second["preview"] is None and second["disposition"] == "unresolved"
-    assert second["reason"] == "conflicting_direction"
+    assert (second["preview"]["amount"], second["preview"]["currency"]) == ("500.00", "CNY")
 
 
 def test_trial_reads_a_blank_currency_cell_as_the_parser_does(client, make_case):

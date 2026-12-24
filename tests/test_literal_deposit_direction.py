@@ -1,4 +1,8 @@
-"""Ordinary preview, confirmation and journal for a closed CSV direction word."""
+"""Ordinary preview, confirmation and journal for a closed CSV direction word.
+
+存款 is money received wherever a direction column writes it (amount-sign reading v8); profiles v104 and v105 are
+chosen only by a source run with ``desktop_model_trial``, never by the installed application.
+"""
 import csv
 import io
 import json
@@ -29,8 +33,6 @@ def original(*, variant=None, extra_note=None):
         rows[0][5] = "本表存款表示本方支出"
     elif variant == "signed_title":
         titles[4] = "带符号交易金额"
-    elif variant == "sign_declaration":
-        rows[0][5] = "本表交易金额正数表示本方支出，绝对值为元；负数表示本方收入。"
     elif variant == "competing_direction":
         titles.append("收付方向")
         for row in rows:
@@ -85,12 +87,12 @@ def test_limited_deposit_rule_preserves_default_and_survives_confirmation_and_re
     old_case = make_case("Synthetic legacy input")
     before = preview(client, old_case, raw)
     assert before["table_summary"]["profile"] == "funds-trace-table-v69"
-    assert before["table_summary"]["accepted"] == 1
+    assert before["table_summary"]["accepted"] == 3
     enable_trial(client, monkeypatch)
     old_address = job_url(old_case, before)
     old_repeat = client.post(old_address + "/preview", json=confirm_body(before)).raise_for_status().json()
     assert old_repeat["table_summary"]["profile"] == "funds-trace-table-v69"
-    assert old_repeat["table_summary"]["accepted"] == 1
+    assert old_repeat["table_summary"]["accepted"] == 3
 
     case = make_case("Synthetic ordinary direction")
     view = preview(client, case, raw)
@@ -136,7 +138,7 @@ def test_limited_deposit_rule_preserves_default_and_survives_confirmation_and_re
 
 
 @pytest.mark.parametrize("variant", ["business_type", "no_contrast", "different_owner", "withdrawal_fee", "reversal",
-                                    "opposite_declaration", "signed_title", "sign_declaration", "competing_direction", "second_header"])
+                                    "opposite_declaration", "signed_title", "competing_direction", "second_header"])
 def test_closed_deposit_literal_declines_out_of_scope_csvs(client, make_case, monkeypatch, variant):
     enable_trial(client, monkeypatch)
     view = preview(client, make_case(), original(variant=variant)[0])
@@ -163,7 +165,7 @@ def test_source_direction_note_withholds_only_conflicting_postings(
     address = job_url(case, view)
     if withdrawal_conflicts:
         assert view["table_summary"]["profile"] == "funds-trace-table-v105"
-        assert view["table_summary"]["accepted"] == 0
+        assert view["table_summary"]["accepted"] == 2
         bad_mapping = {**view["mapping"], "direction": "交易摘要"}
         assert client.post(address + "/preview", json={"mode": view["mode"], "mapping": bad_mapping}).status_code == 422
         repeat = client.post(address + "/preview", json=confirm_body(view)).raise_for_status().json()
@@ -177,8 +179,8 @@ def test_source_direction_note_withholds_only_conflicting_postings(
     records = client.get(address + "/records").raise_for_status().json()["items"]
     assert client.get(source + "/file").content == raw
     if withdrawal_conflicts:
-        assert (receipt["ok"], records[-1]["source_row"], records[-1]["flow_id"]) == (0, 4, None)
-        assert view["table_summary"]["reason_counts"] == {"invalid_direction": 2, "conflicting_direction": 1}
+        assert (receipt["ok"], records[-1]["source_row"], records[-1]["flow_id"]) == (2, 4, None)
+        assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2, "conflicting_direction": 1}
         detail = records[-1]["details"]
         assert (records[-1]["reason_code"], records[-1]["disposition"]) == ("conflicting_direction", "unresolved")
         assert "source_ledger_evidence" not in detail and "flow_sha256" not in detail
@@ -187,18 +189,37 @@ def test_source_direction_note_withholds_only_conflicting_postings(
         review = client.get(address + "/review", params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()
         assert review["items"][0]["original"][note_column - 1]["value"] == note
         assert review["items"][-1]["original"][3]["value"] == "取款"
-        assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+        assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 2
         assert client.delete(source + "/operation", params={"expected_batch_id": receipt["batch_id"]}).status_code == 200
         assert client.get(address + "/intake").raise_for_status().json()["stage"] == "withdrawn"
         assert client.get(source + "/file").content == raw
         return
     assert view["table_summary"]["profile"] == "funds-trace-table-v69"
-    assert view["table_summary"]["reason_counts"] == {"invalid_direction": 2, "transaction_valid": 1}
-    assert receipt["ok"] == 1
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3}
+    assert receipt["ok"] == 3
     assert [(item["source_row"], item["reason_code"], bool(item["flow_id"])) for item in records] == [
-        (2, "invalid_direction", False), (3, "invalid_direction", False), (4, "transaction_valid", True)]
-    ledger = json.loads(records[-1]["details"]["source_ledger_evidence"])
-    assert (ledger["source_direction"], ledger["direction"]) == ("取款", "out")
+        (row, "transaction_valid", True) for row in (2, 3, 4)]
+    ledger = [json.loads(item["details"]["source_ledger_evidence"]) for item in records]
+    assert [(item["source_direction"], item["direction"]) for item in ledger] == [
+        ("存款", "in"), ("存款", "in"), ("取款", "out")]
+
+
+@pytest.mark.parametrize(("heading", "note"), [
+    ("方向说明", "本表存款=本方支出、取款=本方收入"),
+    ("附加材料", "本表存款：本方支出；取款：本方收入"),
+    ("交易摘要", "本表方向约定：“存款”表示本方支出，“取款”表示本方收入。"),
+    ("交易摘要", "本行存款表示本方支出"),
+    ("交易摘要", "本表交易金额正数表示本方支出，绝对值为元；负数表示本方收入。"),
+], ids=["direction-note", "unmapped-column", "summary-on-the-table", "summary-on-its-row", "summary-on-the-sign"])
+def test_what_a_cell_writes_about_the_direction_neither_holds_nor_turns_a_row(client, make_case, heading, note):
+    """User ruling of 2026-12-24: a heading says what its column holds, and no text of another column changes it."""
+    case = make_case()
+    view = preview(client, case, original(extra_note=(heading, note))[0])
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3}
+    address = job_url(case, view)
+    assert completed(client, address, {"mode": view["mode"], "mapping": view["mapping"]})["ok"] == 3
+    records = client.get(address + "/records").raise_for_status().json()["items"]
+    assert [json.loads(item["details"]["source_ledger_evidence"])["direction"] for item in records] == ["in", "in", "out"]
 
 
 @pytest.mark.parametrize("extra_note", [("方向说明", ""), ("来源标识", "手续费"), ("交易摘要", "记录当日取款业务")],
@@ -230,7 +251,7 @@ def test_conflict_on_another_table_does_not_hold_the_first_table_or_an_unrelated
     view = preview(client, case, stream.getvalue().encode())
     assert view["table_summary"]["profile"] == "funds-trace-table-v105"
     address = job_url(case, view)
-    assert completed(client, address, confirm_body(view))["ok"] == 2
+    assert completed(client, address, confirm_body(view))["ok"] == 5
     records = client.get(address + "/records").raise_for_status().json()["items"]
     by_row = {item["source_row"]: item for item in records}
     assert by_row[5]["reason_code"] == "repeated_header"
@@ -246,7 +267,7 @@ def test_conflict_on_another_table_does_not_hold_the_first_table_or_an_unrelated
     [held] = database.q_raw("select disposition,reason_code from import_records where source_id=? and source_row=7",
                             [source["source_id"]])
     assert held == {"disposition": "unresolved", "reason_code": "conflicting_direction"}
-    assert client.get(f"/api/v1/cases/{restored}/flows").raise_for_status().json()["total"] == 2
+    assert client.get(f"/api/v1/cases/{restored}/flows").raise_for_status().json()["total"] == 5
 
 
 @pytest.mark.parametrize("with_unaffected_row", [False, True], ids=["only-held-row", "separate-withdrawal"])
@@ -332,4 +353,4 @@ def test_directory_csv_does_not_select_standalone_deposit_profile(client, make_c
     enable_trial(client, monkeypatch)
     view = folder_preview(client, make_case(), [("synthetic.csv", original()[0])], scope_bank=None)
     assert view["table_summary"]["profile"].startswith("funds-trace-table-archive-")
-    assert view["table_summary"]["accepted"] <= 1
+    assert view["table_summary"]["accepted"] == 3

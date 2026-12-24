@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from fastapi import UploadFile
 import pytest
 
-from app import importer, import_preview_cache
+from app import account_identity, importer, import_preview_cache
 from app.services import imports
 from app.services.cases import ServiceError
 
@@ -141,6 +141,13 @@ def test_import_memory_error_keeps_original_and_restores_budget_before_retry(dat
     budget = lambda: database.q_raw("select current_setting('memory_limit') n")[0]["n"]
     seen = []
 
+    def returned():
+        """The budget once every borrower has returned its loan: the import returns it after it has
+        reported how it ended, and the reading of the ledgers behind it borrows once more."""
+        assert account_identity.wait_idle(60)
+        with database._loans:
+            return budget()
+
     def exhausted(*args, **kwargs):
         seen.append(budget())
         assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
@@ -150,7 +157,7 @@ def test_import_memory_error_keeps_original_and_restores_budget_before_retry(dat
         patch.setattr(imports, "_mark_mains", exhausted)
         imports.commit(str(cid), iid, body(preview))
         failed = poll(cid, iid)
-    assert seen == ["4.0 GiB"] and budget() == "1.0 GiB"
+    assert seen == ["4.0 GiB"] and returned() == "1.0 GiB"
     assert failed["stage"] == "error" and failed["error_code"] == "import_memory_limit"
     assert "内存不足" in failed["error"] and "SYN private" not in str(failed)
     assert failed["recoverable"] and failed["result"] is None
@@ -158,7 +165,7 @@ def test_import_memory_error_keeps_original_and_restores_budget_before_retry(dat
         assert database.q_raw(f"select count(*) n from {table} where case_id=?", [cid])[0]["n"] == 0
     assert imports.repreview(str(cid), iid, body(preview))["import_id"] == iid
     imports.commit(str(cid), iid, body(preview))
-    assert poll(cid, iid)["stage"] == "done" and budget() == "1.0 GiB"
+    assert poll(cid, iid)["stage"] == "done" and returned() == "1.0 GiB"
     assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
 
 
