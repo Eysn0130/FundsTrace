@@ -105,14 +105,17 @@ def test_a_repayment_written_in_both_books_counts_once(client, make_case, seed):
                 [row[0] for row in savings if row[3] == CARD], [row[0] for row in card if row[4] == REPAID]))
 
 
-def test_a_book_that_joins_both_ways_names_no_writing(client, make_case):
-    """Money held: -500, 0, -250. As a debt the two rows of one second join in the other order: 0, -500, -250."""
+@pytest.mark.parametrize("ways,amount", [("进进", 500), ("进进进出进", 200)])
+def test_a_book_that_could_join_both_ways_names_no_writing(client, make_case, ways, amount):
+    """Money held, from -1000. Read as a debt, the rows of the one second join in another order too; where one of them
+    is written twice alike, money held is left undecided rather than ruled out."""
     start = datetime(2026, 1, 10, 10)
-    card = [[start, "进", Decimal(500), OTHER, "退款"], [start, "进", Decimal(500), OTHER, "退款"],
-            [start + timedelta(days=1), "出", Decimal(250), SHOP, "消费"]]
-    case_id = make_case("两种写法都接得上")
+    card = [[start, way, Decimal(amount), OTHER, "退款" if way == "进" else "消费"] for way in ways]
+    if len(ways) == 2:
+        card.append([start + timedelta(days=1), "出", Decimal(250), SHOP, "消费"])
+    case_id = make_case(f"两种写法都接得上 {ways}")
     register(client, case_id, ("card.csv", _table(CARD, card, opening=-1000, title="信用卡账单（合成）")))
-    assert client.get("/api/stats", params={"case_id": case_id}).json()["flows"] == 3
+    assert client.get("/api/stats", params={"case_id": case_id}).json()["flows"] == len(card)
     assert balance_chain.owed_ledgers(case_id) == frozenset()
 
 

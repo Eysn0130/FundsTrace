@@ -121,7 +121,7 @@ amount (F13): offer both cent values and adopt ``movement[i]``.
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
@@ -783,12 +783,14 @@ def untimed_records(rows):
 
 
 def owed_ledgers(case_id, *, account_claims=None, same_side=None):
-    """The (account, currency) ledgers whose balances are proved to be the debt: a source names the book a credit
-    card or other liability ledger (``source_book_kind``), and every record of the ledger, from all its sources and
-    in the order of the written times, joins the next when a payment out raises the balance and a receipt lowers it.
-    The name alone proves nothing (many such books write the balance as money held, a debt being negative), nor do
-    the balances alone: a ledger that joins as money held too, a gap, a record without a time, balance or direction, or a balance a statement says is no
-    book balance leaves the ledger out, and it is read as before."""
+    """The (account, currency) ledgers whose balances are proved to be the debt.
+
+    A source names the book a credit card or other liability ledger (``source_book_kind``), and every record of the
+    ledger, from all its sources and in the order of the written times, joins the next when a payment out raises
+    the balance and a receipt lowers it. The name alone proves nothing: many such books write the balance as money
+    held, a debt being negative. Nor do the balances alone. A ledger that could join as money held too, a gap, a
+    record without a time, balance or direction, or a balance a statement says is no book balance leaves the
+    ledger out, and it is read as before."""
     from . import db
     named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
             select s.flow_id from import_records r
@@ -809,14 +811,17 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
         if key in undated or not 2 <= len(rows) <= REBUILT_ROWS or any(
                 row["balance"] is None or len(_moves(row)) > 1 or row["id"] in withheld for row in rows):
             return False
-        posted = [ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows]
-
-        def joins(liability):
-            ledger = ledger_sequences.rebuild(posted, liability=liability)
-            return len(ledger.stretches) == 1 and all(
-                proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
-        # Records of one moment may join either way round: such a ledger tells nothing of its writing.
-        return joins(True) and not joins(False)
+        # Money held needs each balance a record starts from to be the one another left, but for the first. Where
+        # that is so in any order at all, even one the clocks leave open, nothing tells the two writings apart.
+        left = Counter(Decimal(row["balance"]) for row in rows)
+        started = Counter(Decimal(row["balance"]) - _moves(row)[0] for row in rows)
+        if (started - left).total() <= 1:
+            return False
+        ledger = ledger_sequences.rebuild(
+            (ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows),
+            liability=True)
+        return len(ledger.stretches) == 1 and all(
+            proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
 
     return frozenset(key for key in named if owed(key))
 
