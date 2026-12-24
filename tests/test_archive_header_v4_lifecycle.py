@@ -359,7 +359,7 @@ def test_v4_direct_history_compares_all_ordinary_old_interpretations_not_only_on
     assert_incomplete(client, cid)
 
 
-def test_v4_history_does_not_follow_an_ordinary_bridge_to_another_archive_path(
+def test_v4_history_compares_the_same_bytes_under_another_archive_path(
         client, database, make_case, monkeypatch):
     cid = make_case("Synthetic direct archive matching without transitive closure")
     payload = csv_data([
@@ -368,7 +368,6 @@ def test_v4_history_does_not_follow_an_ordinary_bridge_to_another_archive_path(
     ])
     ordinary = preview(client, cid, payload, "standalone.csv")
     assert commit_view(client, cid, ordinary)["result"]["ok"] == 1
-    ordinary_id = case_flows(database, cid)[0]["id"]
     content_a = archive_bytes([("bank/A.csv", payload)], nested=True)
     old_a = old_ready(client, cid, payload, content_a, monkeypatch)
     old_job = commit_view(client, cid, old_a)
@@ -381,18 +380,19 @@ def test_v4_history_does_not_follow_an_ordinary_bridge_to_another_archive_path(
     frozen = source_snapshot(database, cid, current_a["import_id"])
     content_b = archive_bytes([("bank/B.csv", payload)], nested=True)
     current_b = preview(client, cid, content_b, "current-b.zip")
-    assert (current_b["table_summary"]["accepted"], current_b["table_summary"]["unresolved"]) == (1, 0)
+    # A file is known by its bytes, never by its name (ruling 2026-12-24): B is
+    # A again, and A is already registered as other money than it reads now.
+    assert (current_b["table_summary"]["accepted"], current_b["table_summary"]["unresolved"]) == (0, 1)
     job = commit_view(client, cid, current_b)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
-    record = source_records(client, cid, current_b["import_id"])[0]
-    assert (record["disposition"], int(record["flow_id"])) == ("duplicate", ordinary_id)
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
+    assert_history_conflicts(source_records(client, cid, current_b["import_id"]), [0])
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, current_a["import_id"]) == frozen
     assert_incomplete(client, cid)
 
 
 @pytest.mark.parametrize("scope", ["other-case", "other-archive-path"])
-def test_v4_history_binding_does_not_merge_different_cases_or_archive_member_paths(
+def test_v4_history_binding_joins_the_same_bytes_within_a_case_only(
         client, database, make_case, monkeypatch, scope):
     original_case = make_case("Synthetic archive physical scope")
     payload = currency_data()
@@ -403,21 +403,19 @@ def test_v4_history_binding_does_not_merge_different_cases_or_archive_member_pat
     cid = make_case("Synthetic other case") if scope == "other-case" else original_case
     path = "bank/original.csv" if scope == "other-case" else "bank/independent.csv"
     current = preview(client, cid, archive_bytes([(path, payload)], nested=True), "current.zip")
-    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (3, 0)
+    held = 0 if scope == "other-case" else 1
+    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (3 - held, held)
     job = commit_view(client, cid, current)
     if scope == "other-case":
         assert (job["result"]["ok"], job["result"]["rows_dup"]) == (3, 0)
         assert case_flows(database, original_case) == before
         assert client.get(f"/api/v1/cases/{cid}/sources/{old['import_id']}/report").status_code == 404
     else:
-        # Another member path is no physical history of the old rows. An
-        # archive record that reads as a registered flow row for row, with no
-        # record of its own archive there, joins it as a standalone table's
-        # row does (B1, same-side review of e40a2ed item 1): the CNY rows.
-        # The old profile read the third row as CNY; this one reads USD, so
-        # it is a payment of its own.
-        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 2)
-        assert case_flows(database, cid)[:3] == before and len(case_flows(database, cid)) == 4
+        # A file is known by its bytes, never by its name (ruling 2026-12-24):
+        # the CNY rows are the registered ones. The old profile read the third
+        # row as CNY and this one reads USD, so it waits, as under its own path.
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 2)
+        assert case_flows(database, cid) == before
 
 
 def test_v4_history_conflict_new_money_and_receipt_roll_back_together_after_late_failure(

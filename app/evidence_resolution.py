@@ -1682,7 +1682,7 @@ def reject_historical_overlap(case_id, plan, excluded=()):
     return copied
 
 
-def registered_copies(case_id, plan, copied=None, excluded=(), *, sources=None):
+def registered_copies(case_id, plan, copied, excluded=(), *, sources=None, known=False):
     """The flows the ``copied`` rows are already registered on, as ``(links, conflicting)``.
 
     ``links``: {record number: flow id} of each row whose very bytes and
@@ -1690,9 +1690,10 @@ def registered_copies(case_id, plan, copied=None, excluded=(), *, sources=None):
     read now: with the facts of the flow, or with those the source recorded
     when it joined a flow stated otherwise (a placeholder number, ``T`` in a
     time). ``conflicting``: the other ones, registered under other facts:
-    neither a second payment nor that one. Without ``copied`` every row is
-    asked about, and one no such source registered is in neither.
-    ``sources``: only the sources of these profiles.
+    neither a second payment nor that one. A row that sources registered as
+    different money is one of them, whichever it reads as.
+    ``sources``: only the sources of these profiles. ``known``: a row none of
+    them registered is in neither.
     """
     from . import importer, table_import
     from .import_staging import record_map
@@ -1707,12 +1708,11 @@ def registered_copies(case_id, plan, copied=None, excluded=(), *, sources=None):
                 row.get("self_account") or "", row.get("self_name") or "")
 
     for row in plan["rows"]:
-        number = row["_source_row"]
-        if copied is None or number in copied:
+        if (number := row["_source_row"]) in copied:
             record = records[number]
             key = members[record["member_path"]], record["source_row"]
             wanted[key] = [*wanted.get(key, ()), (number, facts(row, default_currency="CNY"), table_import.flow_digest(row))]
-    links, met = {}, set()
+    links, met, other = {}, set(), set()
     cursor = db.con().execute(f"""
         with wanted as materialized (
             select m.source_id,m.member_path,m.sha256 from import_members m
@@ -1739,7 +1739,10 @@ def registered_copies(case_id, plan, copied=None, excluded=(), *, sources=None):
                 stored = stored or facts(dict(zip(fields, values)))
                 if own == stored or own[1:] == stored[1:] and reading == observed:
                     links[number] = min(flow_id, links.get(number, flow_id))
-    return links, (met if copied is None else set(copied)) - links.keys()
+                elif own[1:] != stored[1:]:
+                    other.add(number)
+    links = {number: flow_id for number, flow_id in links.items() if number not in other}
+    return links, (met if known else set(copied)) - links.keys()
 
 
 # Plan key: what ``repeated_members`` found when the plan was bound to its case.

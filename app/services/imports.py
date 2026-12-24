@@ -997,23 +997,76 @@ def _join_registered_copies(plan, links):
         plan[_REGISTERED_COPIES] = sorted({*plan.get(_REGISTERED_COPIES, ()), *links})
 
 
-def _bind_same_bytes(case_id, plan, rows, stats, excluded=()):
-    """A file is known by its bytes: under another name or path each row is still the one it registered.
-
-    Evidence archives and directories compare their occurrences and scopes
-    instead (``reject_historical_overlap``, ``_bind_occurrence_history``), and
-    a single table keeps its own rules beside the same table imported alone.
-    """
-    from .import_posting_overlap import _BY_ORIGINALS
-    profile = plan["profile"]
-    archive = profile in table_archive.SUPPORTED_PROFILES
-    if not rows or profile in evidence_resolution.OCCURRENCE_PROFILES or not (
-            archive or profile in table_import.SUPPORTED_PROFILES - _BY_ORIGINALS):
-        return
-    links, conflicting = evidence_resolution.registered_copies(
-        case_id, plan, None, excluded, sources=None if archive else table_archive.SUPPORTED_PROFILES)
-    _join_registered_copies(plan, links)
+def _hold_same_bytes(plan, rows, stats, conflicting, excluded):
+    if conflicting and excluded:
+        # A replacement never turns rows that counted into held ones.
+        raise ServiceError(409, "evidence_context_overlap", _errors["evidence_context_overlap"])
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
+
+
+def _bind_repeated_members(plan, rows, stats, excluded=()):
+    """One file put twice into an archive, each name stating another ledger, is one file: the later rows wait.
+
+    A later copy that reads as the first is its repeat already
+    (``import_posting_overlap``); folders of two declared institutions keep
+    their own books.
+    """
+    from app.import_staging import record_map
+    from .import_posting_overlap import _declared
+    if plan["profile"] not in table_archive.SUPPORTED_PROFILES or not rows:
+        return
+    paths = {}
+    for member in plan["members"]:
+        if member.get("role", "table") in ("table", "transaction"):
+            paths.setdefault(member["sha256"], []).append(member["member_path"])
+    repeated = {path: digest for digest, found in paths.items() if len(found) > 1 for path in found}
+    if not repeated:
+        return
+    records, first, conflicting = record_map(plan), {}, set()
+    for row in rows:
+        record = records[row["_source_row"]]
+        if (digest := repeated.get(record["member_path"])) is None:
+            continue
+        scope = row.get("_occurrence_scope")
+        stated = (importer._posting_key(row, default_currency="CNY"), row.get("self_account") or "", row.get("self_name") or "")
+        key = digest, record["source_row"], scope if _declared(scope) else ""
+        if first.setdefault(key, stated) != stated:
+            conflicting.add(row["_source_row"])
+    _hold_same_bytes(plan, rows, stats, conflicting, excluded)
+
+
+def _bind_same_bytes(case_id, plan, rows, stats, excluded=()):
+    """A file is known by its bytes: under another name or path each row is still the one an archive registered.
+
+    A file met again under its own path, and a CSV imported alone, keep the
+    rules below this one. Evidence archives and directories compare their
+    occurrences and scopes instead (``reject_historical_overlap``,
+    ``_bind_occurrence_history``).
+    """
+    from app.import_staging import record_map
+    from .import_posting_overlap import _BY_ORIGINALS
+    profile, archives = plan["profile"], table_archive.SUPPORTED_PROFILES
+    if not rows or profile in evidence_resolution.OCCURRENCE_PROFILES or not (
+            profile in archives or profile in table_import.SUPPORTED_PROFILES - _BY_ORIGINALS):
+        return
+    members = {member["member_path"]: member["sha256"] for member in plan["members"]}
+    known = set(db.con().execute("""select distinct m.member_path,m.sha256
+        from import_members m join import_sources s using(case_id,source_id)
+        join import_source_operations op using(case_id,source_id)
+        join import_records r using(case_id,source_id,member_path)
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where m.case_id=? and op.active and m.sha256 in (select unnest(?::varchar[]))
+          and s.parser_version in (select unnest(?::varchar[])) and m.source_id not in (select unnest(?::varchar[]))""",
+        [case_id, sorted(set(members.values())), sorted(archives), sorted(excluded)]).fetchall())
+    digests = {digest for _path, digest in known}
+    renamed = {path for path, digest in members.items() if digest in digests and (path, digest) not in known}
+    if not renamed:
+        return
+    records = record_map(plan)
+    asked = {row["_source_row"] for row in rows if records[row["_source_row"]]["member_path"] in renamed}
+    links, conflicting = evidence_resolution.registered_copies(case_id, plan, asked, excluded, sources=archives, known=True)
+    _join_registered_copies(plan, links)
+    _hold_same_bytes(plan, rows, stats, conflicting, excluded)
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
@@ -1659,6 +1712,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         plan[_REGISTERED_COPIES] = sorted(links)
         plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
         _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
+    _bind_repeated_members(plan, rows, stats, excluded_sources)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)

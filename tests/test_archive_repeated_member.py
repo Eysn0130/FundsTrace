@@ -375,3 +375,46 @@ def test_a_renamed_file_joins_the_flows_its_bytes_joined(client, database, make_
     assert again["ok"] == 0 and total(database, cid) == (5, Decimal("60.00"))
     withdraw(client, cid, long)
     assert total(database, cid) == (3, Decimal("33.00"))
+
+
+FIRST, SECOND = "甲_6222020200099998888", "乙_6222020200099991111"
+
+
+@pytest.mark.parametrize("route", ["zip", "directory"])
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_one_file_under_two_account_names_counts_once_however_it_is_packed(client, database, make_case, kind, route):
+    raw = encoded(kind, [row[2:] for row in lines(3, reference=False)])
+    both = (route, [(f"{FIRST}.{kind}", raw), (f"{SECOND}.{kind}", raw)])
+    for number, order in enumerate(((both,), (both, both), (both, (route, both[1][1:])), ((route, both[1][1:]), both),
+                                    ((route, both[1][:1]), both))):
+        cid = make_case(f"Synthetic file packed under two names, {number}")
+        brought = [imported(client, cid, item) for item in order]
+        assert total(database, cid) == (3, Decimal("33.00")), number
+        for result in brought[:-1]:
+            withdraw(client, cid, result)
+        # What the last import holds of the file is there, or comes back with it.
+        imported(client, cid, order[-1])
+        assert total(database, cid) == (3, Decimal("33.00")), number
+
+
+@pytest.mark.parametrize("packed", ["one archive", "two archives"])
+def test_an_upgrade_keeps_the_rows_an_earlier_reading_counted_under_both_names(client, database, make_case, monkeypatch, packed):
+    raw = encoded("csv", [row[2:] for row in lines(3, reference=False)])
+    first, second = ((f"{name}.csv", raw) for name in (FIRST, SECOND))
+    cid = make_case("Synthetic upgrade of one file under two names")
+    with monkeypatch.context() as earlier:
+        for name in ("_bind_same_bytes", "_bind_repeated_members"):
+            earlier.setattr(imports, name, lambda *args: None)
+        for item in ((("zip", [first, second]),) if packed == "one archive" else (("zip", [first]), ("zip", [second]))):
+            imported(client, cid, item)
+    assert total(database, cid) == (6, Decimal("66.00"))
+    before = facts(database, cid)
+    for session in database.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
+        request = json.loads(session["request_json"])
+        request.pop(imports.GENERATION_KEY, None)
+        database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    database.x("update case_rereads set generation=0 where case_id=?", [cid])
+    upgrade_reread.run_pending()
+    state = client.get(f"/api/v1/cases/{cid}/reread").json()
+    assert state["needs_review"] and facts(database, cid) == before, state
+    assert not database.q_raw("select 1 from import_records where case_id=? and disposition='unresolved'", [cid])
