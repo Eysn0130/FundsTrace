@@ -125,6 +125,13 @@ def _optional_summary_groups(case_id, rows, special, scope):
     return extra
 
 
+def _standing_flows(case_id):
+    """The effective flows, and those a reversal of another file takes back: that pair rests on which records
+    are one payment (case_reversals.py), so their groups and answers stand while it does."""
+    return f"""(select case_id,id from {db.case_source_flows(case_id)}
+        union all select case_id,flow_id from case_reversals where case_id={int(case_id)} and paired and flow_id is not null)"""
+
+
 def _candidates(case_id, summary_scope=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one."""
     fields = ",".join("f." + name for name in _FACT_FIELDS)
@@ -134,7 +141,7 @@ def _candidates(case_id, summary_scope=None):
                 amount,currency,coalesce(payer_account,''),coalesce(payee_account,''),
                 coalesce(self_account,''),coalesce(self_name,''))>1)
         select f.id,{fields} from flows f join dup d on d.id=f.id
-        where f.case_id=? and f.id in (select id from {db.case_source_flows(case_id)} where case_id=? and id in (select id from dup))
+        where f.case_id=? and f.id in (select id from {_standing_flows(case_id)} where case_id=? and id in (select id from dup))
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
     for row in rows:
@@ -150,7 +157,7 @@ def _candidates(case_id, summary_scope=None):
     special = db.q_raw(f"""with coarse as materialized (
             select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
                    coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
-            from flows where case_id=? and id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+            from flows where case_id=? and id in (select id from {_standing_flows(case_id)} where case_id=?)
             qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
         flagged as (select distinct fs.flow_id from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
@@ -321,7 +328,7 @@ def _links(case_id):
               and c.member_path=cm.member_path and c.source_row=r.source_row
             where fs.case_id=? and r.disposition in ('imported','duplicate')
               and c.heading in (select unnest(?::varchar[]))
-              and fs.flow_id in (select id from {db.case_source_flows(case_id)} where case_id=?)""",
+              and fs.flow_id in (select id from {_standing_flows(case_id)} where case_id=?)""",
                                                               [case_id, headings, case_id])]
     if not linked:
         return set(), set(), {}
@@ -334,7 +341,7 @@ def _links(case_id):
               and coalesce(f.payer_account,'')=coalesce(l.payer_account,'')
               and coalesce(f.payee_account,'')=coalesce(l.payee_account,'')
               and coalesce(f.self_account,'')=coalesce(l.self_account,'')
-            where f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)""", [case_id, linked, case_id])}
+            where f.id in (select id from {_standing_flows(case_id)} where case_id=?)""", [case_id, linked, case_id])}
     rows = _rows(case_id, list(flows))
     confirmed = _confirmed(case_id, list(flows))
     own, related, scopes = defaultdict(set), defaultdict(set), defaultdict(set)
@@ -976,6 +983,86 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
+def ledger_conflicts(case_id, legs, renumbered=frozenset()):
+    """Which proposed ledger legs must not replace endpoints or decide the count.
+
+    Same-side groups already have an owner for their decisions, including unanswered
+    pairs. Never shortcut that reader by joining two of its members through a third
+    record. Independently check registered numbers even for different endpoints,
+    which are not candidates for a same-side group: not of the legs ``renumbered``, whose two
+    exports were proved one book under two numberings.
+    """
+    if not legs:
+        return set()
+    blocked, seen = set(), set()
+    for row in db.q_raw("select group_key,flow_id from same_side_group_members where case_id=?", [case_id]):
+        if (leg := legs.get(row["flow_id"])) is not None:
+            key = row["group_key"], leg
+            if key in seen:
+                blocked.add(leg)
+            seen.add(key)
+    if not db.q_raw("select 1 from source_number_cells where case_id=? and kind='issued' limit 1", [case_id]):
+        return blocked
+    # The mapped trade_no was compared by the ledger reader. These are the
+    # additional original columns, by heading and role, never row ordinals.
+    numbers = {}
+    ids = sorted(legs)
+    for start in range(0, len(ids), 4096):
+        for flow, records in _rows(case_id, ids[start:start + 4096]).items():
+            if (leg := legs[flow]) in renumbered:
+                continue
+            for record in records:
+                for key, reading in (record["issued"] or {}).items():
+                    if numbers.setdefault((leg, key), reading) != reading:
+                        blocked.add(leg)
+    return blocked
+
+
+def _with_ledger_legs(case_id, folds, apart=None):
+    """``folds`` with the records that state one leg of one ledger more than once (two exports of the
+    ledger, ``account_identity``): one payment for every reader of ``same_side_folds``, kept under the
+    record that states it most fully. A class that holds such a leg and records judged one here is one
+    class, kept under the record kept here (the user's answer or the rule), so that what was judged
+    shows as before."""
+    legs = [(row["flow_id"], row["leg"]) for row in db.q_raw(
+        "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null order by leg,flow_id",
+        [case_id])]
+    if not legs:
+        return folds
+    separated = apart and (apart.pairs or apart.cliques)
+    if not folds and not separated:
+        return legs
+    parent = {}
+
+    def find(flow_id):
+        while parent.setdefault(flow_id, flow_id) != flow_id:
+            parent[flow_id] = flow_id = parent[parent[flow_id]]
+        return flow_id
+
+    for flow_id, kept in (*folds, *legs):
+        parent[find(flow_id)] = find(kept)
+    # Two otherwise legal joins can bridge a pair or group ruled separate.
+    # Reject the conflicting ledger component as a whole, keeping the original
+    # same-side decisions and their chosen representatives intact.
+    blocked = set()
+    if separated:
+        blocked = {find(left) for left, right in apart.pairs
+                   if left in parent and right in parent and find(left) == find(right)}
+        for _, roots in apart.cliques:
+            seen = {}
+            for flow_id, original in roots.items():
+                if flow_id not in parent:
+                    continue
+                root = find(flow_id)
+                if seen.setdefault(root, original) != original:
+                    blocked.add(root)
+    kept = {}
+    for flow_id, leg in (*folds, *legs):
+        kept.setdefault(find(flow_id), leg)
+    return ([(flow, rep) for flow, rep in folds if find(flow) in blocked]
+            + [(flow, kept[find(flow)]) for flow in sorted(parent) if find(flow) not in blocked])
+
+
 def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
     groups, rows = _groups(case_id)
@@ -1006,6 +1093,7 @@ def rebuild(case_id):
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
+    folds = _with_ledger_legs(case_id, folds, apart)
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},
@@ -1576,8 +1664,14 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        rebuild(case_id)
-        mirror_pairs.rebuild(case_id)
+        from . import case_reversals
+        if case_reversals.concerned(case_id):
+            # Which records are one payment decides which original a reversal of another file takes back.
+            from . import event_resolution
+            event_resolution.rebuild(case_id)
+        else:
+            rebuild(case_id)
+            mirror_pairs.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group_key, "verdict": verdict, "analysis_revision": revision}

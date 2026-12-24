@@ -759,7 +759,7 @@ def _feedback_journals(check, paths):
                     canonical_amount is None or canonical_amount <= 0
                     or not literal_status_policy and not status_reading and details.get("reported_status") not in ("01", "1")
                     or status_reading and details.get("reported_status") and table_status.status(
-                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) != "counted"
+                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) == "not_happened"
                     or "validation_issues" in details):
                 _invalid("反馈包交易须保留正金额和明确的来源状态")
             if disposition in ("non_transaction", "auxiliary") and "canonical_amount" in details:
@@ -1736,6 +1736,9 @@ def _table_journals(check, paths):
                 if (isinstance(details, dict) and table_import.table_amount_sign.QUESTION in details
                         and not table_import.table_amount_sign.valid_question(details[table_import.table_amount_sign.QUESTION])):
                     _invalid("收付方向待决问题无效")
+                if (isinstance(details, dict) and table_import.table_amount_sign.POSTING_FIELD in details
+                        and table_import.table_amount_sign.read_posting(details[table_import.table_amount_sign.POSTING_FIELD]) is None):
+                    _invalid("冲正行所写的事实无效")
             if source_profiles[source_id] in table_archive.REFERENCE_PROFILES | table_import.SOURCE_ROLE_PROFILES:
                 detail_fields |= table_import.REFERENCE_DETAILS_FIELDS
             if source_id in reference_sources:
@@ -1766,6 +1769,7 @@ def _table_journals(check, paths):
                         8192 if source_id in measure_feedback_sources and field in ("reason","reported_measure_feedback") else
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
+                        table_import.table_amount_sign.POSTING_LIMIT if field == table_import.table_amount_sign.POSTING_FIELD else
                         8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
@@ -2821,8 +2825,17 @@ def _validate_package(content, directory):
 def import_package(content, progress=None):
     """Validate, then restore a package as one new case. ``progress(name)`` is told
     when validation, the write and the ledger rebuild begin, and
-    ``progress("done", result)`` as soon as the case is committed (case_package_jobs)."""
-    progress = progress or (lambda name, result=None: None)
+    ``progress("done", result)`` as soon as the case is committed (case_package_jobs).
+    Which numbers are one ledger is read from the restored case after that, in
+    transactions of its own (account_identity): until then the case counts each
+    record as written."""
+    result = _import_package(content, progress or (lambda name, result=None: None))
+    from . import account_identity
+    account_identity.read_now(result["case_id"])
+    return result
+
+
+def _import_package(content, progress):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
         name, paths, photos, material_groups = _validate_package(content, Path(tmp))
@@ -3058,7 +3071,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

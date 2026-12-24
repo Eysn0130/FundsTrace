@@ -92,7 +92,7 @@ def test_a_row_code_or_another_value_stays_pending_with_its_reason(client, value
     assert view["stats"]["accepted"] == 0
     assert view["stats"]["reason_counts"] == {"invalid_currency": 1}
     assert view["stats"]["bad_examples"] == [
-        {"row": "来源记录", "reason": "币种不能唯一识别，未计入资金统计", "source_row": 2}]
+        {"row": "来源记录", "reason": "币种栏的写法不能认定是哪种货币。规则未能认定币种，待判定；保留原行，未计入资金统计。", "source_row": 2}]
 
 
 @pytest.mark.parametrize("value", ["CNH", "本币", "156"])
