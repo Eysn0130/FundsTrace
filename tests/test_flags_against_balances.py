@@ -842,6 +842,43 @@ def test_halves_of_a_sum_left_out_never_turn_an_export_of_one_side(client, make_
     assert _undecided(records) == [] and {payee for _, payee, _ in _money_flows(client, case_id)} == {A if flag == "进" else B}
 
 
+# 18 postings, 9 in and 8 out after the first; the amounts out are three, one of them come in too.
+FEW_TURNED = (200, 500, -700, 500, -700, 500, -300, 1000, -200, 200, -300, 1000, -700, 500, 1000, -200, 1000, -300)
+
+
+@pytest.mark.parametrize("flag", ["in", "out"])
+@pytest.mark.parametrize("printed", ["by time", "upwards", "mixed"])
+@pytest.mark.parametrize("title", ["", "信用卡账单明细"])
+def test_one_flag_over_few_amounts_follows_balances_that_all_close(client, make_case, flag, printed, title):
+    """Every row has a time of its own and every balance closes: two amounts no agreeing row has are enough."""
+    balance, rows, owed = Decimal(20000), [], bool(title)
+    for number, move in enumerate(FEW_TURNED):
+        move = move if (flag == "in") != owed else -move
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:{number:02d}:00", A, B, f"{abs(move)}.00", FLAG[flag], f"{balance:.2f}", "CNY", ""])
+    ways = [flag, *(flag if move > 0 else OTHER[flag] for move in FEW_TURNED[1:])]
+    assert (ways[1:].count(flag), ways.count(OTHER[flag])) == (9, 8)
+    order = {"by time": range(18), "upwards": range(17, -1, -1),
+             "mixed": [*range(0, 18, 2), *range(17, 0, -2)]}[printed]
+    body = _csv([title], [HEADERS, *(rows[at] for at in order)]) if title else _csv(HEADERS, [rows[at] for at in order])
+    case_id, records = _read(client, make_case, rows, body=body)
+    assert _undecided(records) == []
+    assert _money_flows(client, case_id) == _flows(A, [(way, row[3], "") for way, row in zip(ways, rows)])
+    turned = {place + (3 if title else 2) for place, at in enumerate(order) if ways[at] != flag}
+    assert _asked(records) if title else turned <= set(_asked(records))
+
+
+@pytest.mark.parametrize("gap", ["a missing row", "one time for two"])
+def test_one_flag_over_few_amounts_with_an_open_step_counts_as_written(client, make_case, gap):
+    balance, rows = Decimal(20000), []
+    for number, move in enumerate(FEW_TURNED):
+        balance += move + 7777 * (gap == "a missing row" and number == 9)
+        rows.append([f"2030-01-{number + (gap != 'one time for two' or number != 9):02d} 09:00:00", A, B, f"{abs(move)}.00", "进",
+                     f"{balance:.2f}", "CNY", ""])
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and {payee for _, payee, _ in _money_flows(client, case_id)} == {A} and _asked(records)
+
+
 def test_a_minus_no_balance_reaches_counts_as_its_constant_flag(client, make_case):
     rows = [[*row[:4], "出", *row[5:]] for row in _book(A, ONE_FLAG)]
     rows[-2][3], rows[-2][5] = "-25.00", ""

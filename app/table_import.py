@@ -8104,10 +8104,19 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
+    # A currency nobody can read is a ledger of its own to the balances too, under the writing it is booked with.
+    unread_currency = open_currency = ""
+    if ("invalid_currency" in issues and "currency_unit_conflict" not in issues and len(set(currencies)) < 2 and has_reported_currency
+            and not required_currency and not coded_currencies and table_structure_reading.fixed_headings()):
+        unread_currency = next((text for item in currency_candidates if (text := _text(_value(row, item))) and not _no_entry(text)
+                                and _source_currency(text) not in _ISO_CURRENCIES), "")
+        # A cell that writes a scale too (人民币万元, CNY万) leaves the amount open, not the currency alone.
+        if not any(_SCALE_IN_CURRENCY.search(_enum(_value(row, item)) or "") for item in currency_candidates):
+            open_currency = unread_currency[:40]
     if reading is not None:
         _amount_sign_fact(row, candidates, notes, sign, issues, amount=amount, fields=fields,
                           # M6: a blank currency counts as CNY for the chain as for booking.
-                          currency=currency or ("" if {"invalid_currency", "currency_unit_conflict"} & set(issues) else "CNY"),
+                          currency=currency or open_currency or ("" if {"invalid_currency", "currency_unit_conflict"} & set(issues) else "CNY"),
                           declared=bool(sign_contract and not sign_contract.get("error")),
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
@@ -8117,17 +8126,13 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
         # Nothing on the row says that money moved, or which way.
         return None, "non_transaction", table_status.LIMIT_CHANGE, _typed_hold(row, candidates, amount_sign)
-    unread_currency = ""
-    if (amount_sign is not None and set(issues) == {"invalid_currency"} and amount and len(set(currencies)) < 2 and has_reported_currency
-            and not required_currency and not coded_currencies and table_structure_reading.fixed_headings()):
+    if amount_sign is None or set(issues) != {"invalid_currency"} or not amount:
+        unread_currency = ""
+    elif open_currency:
         # How its currency is written keeps no payment out (ruling of 2026-12-24): it counts, its currency open.
-        unread_currency = next((text for item in currency_candidates if (text := _text(_value(row, item))) and not _no_entry(text)
-                                and _source_currency(text) not in _ISO_CURRENCIES), "")
-        # A cell that writes a scale too (人民币万元, CNY万) leaves the amount open, not the currency alone.
-        if unread_currency and not any(_SCALE_IN_CURRENCY.search(_enum(_value(row, item)) or "") for item in currency_candidates):
-            # Kept as written, never blank: a blank one is stored as CNY.
-            issues, currency = [], unread_currency[:40]
-            notes["currency_basis"] = f"{OPEN_CURRENCY_BASIS}（原格：{unread_currency[:40]}）"
+        # Kept as written, never blank: a blank one is stored as CNY.
+        issues, currency = [], open_currency
+        notes["currency_basis"] = f"{OPEN_CURRENCY_BASIS}（原格：{open_currency}）"
     if amount_sign is not None and issues == ["invalid_currency"] and amount and len(set(currencies)) < 2:
         # Everything but the currency is written: 2+1 is asked which it is.
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(

@@ -80,3 +80,20 @@ def test_every_carrier_counts_it_alike(client, make_case):
     csv.writer(text).writerows([HEAD, *_rows("01", "01")])
     results = carried(client, make_case, "open.csv", text.getvalue().encode())
     assert all([flow[2] for flow in result[4]] == ["1.00", "2.00"] for result in results.values()), results
+
+
+@pytest.mark.parametrize("title", ["信用卡账单明细", ""])
+@pytest.mark.parametrize("flag", ["进", "出"])
+def test_an_unread_currency_reads_the_balances_as_a_known_one_does(client, make_case, title, flag):
+    """One flag on every row and a minus: the balances settle the way, whatever the currency cell says."""
+    def read(code):
+        balance, rows = 90000, []
+        for day, (amount, move) in enumerate([(300, -300), (-130, -130), (44, 44), (11, 11), (25, 25)], 1):
+            balance += move
+            rows.append([f"2030-04-{day:02d} 10:00:00", OWN, PEER, flag, f"{amount}.00", f"{balance}.00", code, "转账"])
+        case_id = make_case(f"signed {code} {flag} {title}")
+        _import(client, case_id, "a.csv", (f"{title}\n" if title else "").encode() + _csv(HEAD, rows))
+        return sorted((row["amount"], row["payer_account"], row["payee_account"]) for row in _flows(client, case_id)
+                      if not row["amount"].startswith("-"))  # 出 beside a minus waits in a plain ledger, whatever the currency
+    known = read("USD")
+    assert len(known) == (5 if title or flag == "进" else 4) and read("XYZ") == known
