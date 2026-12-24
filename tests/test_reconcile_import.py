@@ -472,6 +472,9 @@ def test_a_pair_must_go_both_ways_with_one_party():
     # 中间夹着别的行，冲正行自己没有动账的，不算两笔真实收付
     assert left_out_pairs(("进", "期初", 9, "SYN-B1", "100.00", "1.00"), ("进", "货款", 1, "SYN-B1", "110.00"), ("进", "别的", 3, "SYN-C1", "115.00", "5.00"),
                           ("进", "冲正", 2, "SYN-B1", "115.00")) == {"pair_without_words": 2, "pair_same_side": 1}
+    # 冲销行没有动账，下一行又恰好差同一金额，也不算
+    assert left_out_pairs(("进", "期初", 9, "SYN-B1", "100.00", "1.00"), ("出", "货款", 1, "SYN-B1", "90.00"), ("出", "冲销", 2, "SYN-B1", "90.00"),
+                          ("进", "别的", 3, "SYN-C1", "100.00", "5.00")) == {"pair_without_words": 2, "pair_same_side": 1}
     assert left_out_pairs(("出", "货款", 1, "SYN-B1", "90.00"), ("出", "冲销", 1, "SYN-B1", "90.00")) == {"pair_same_side": 1}     # 冲销行照抄原行标志
     assert left_out_pairs(("出", "货款", 1), ("进", "冲正", 2, "SYN-Z9")) == {"pair_party_differs": 1}
     # 冲正行的对方写成银行内部户：各配各的原交易，不拿两条冲正互相配
@@ -516,6 +519,20 @@ def test_one_account_on_both_ends_is_wrong_in_a_payer_and_payee_table():
     assert "both_ends_same_account" in codes(item, source)
     source.records[0].update(payer_account=None, payee_account=None)
     assert "both_ends_same_account" not in codes(item, source)
+
+
+def test_a_move_inside_one_account_counts_on_the_end_the_product_counts():
+    receipt = {"table_summary": {}}
+    item, plain = registered(table(PLAIN, "2026-01-02 10:00:00,SYN-A1,SYN-A1,出,10.00,90.00"))
+    row = {"record_no": 1, "member_path": item.member, "source_row": 2, "disposition": "imported", "reason_code": "transaction_valid", "flow_id": 7,
+           "trade_time": "2026-01-02T10:00:00", "trade_time_offset": None, "payer_account": "SYN-A1", "payee_account": "SYN-A1",
+           "self_account": "SYN-A1", "amount": "10.00", "balance": "90.00", "currency": "CNY", "counterparty_basis": None}
+    for payer, payee, code in (("SYN-A1", "SYN-A1", "both_ends_same_account"), ("", "", "both_ends_same_account"),
+                               ("SYN-A1", "", None), ("", "SYN-A1", "direction")):
+        def query(sql, _params):
+            return [{"id": 7, "payer_account": payer, "payee_account": payee}] if "effective_flows" in sql else [dict(row)]
+        plain.records = tool.load_source(query, 1, "s", receipt).records
+        assert codes(item, plain) == ({code} if code else set())
 
 
 def test_a_pair_in_one_table_does_not_hide_a_merge_across_files():

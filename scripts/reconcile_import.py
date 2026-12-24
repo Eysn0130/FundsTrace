@@ -56,7 +56,7 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 三种结论分开计数，未核不算通过：
 
 - 不符（wrong）：原件写得明确，产品写入的值与之不同；金额、方向、本方账号都写明却没有计入（``dropped:处置:原因码``）；
-  本方和对方登记成同一账号，收付各算一次（``both_ends_same_account``）；或原件自相矛盾、无法认定，产品却计入。
+  本方和对方登记成同一账号，计收付时又不是只算一头（``both_ends_same_account``）；或原件自相矛盾、无法认定，产品却计入。
 - 待看（review）：读得出金额但认不出本方或方向、或整行与已计入的完全相同，产品没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
   表尾合计），或线索不足以断定是产品读错。
 - 未核（unverified）：本工具认不出这一格、这一列或这种文件。
@@ -1455,7 +1455,7 @@ class Report:
 def _direction(flow):
     own = flow["self_account"] or ""
     if not own or flow["payer_account"] == flow["payee_account"]:
-        return None
+        return flow.get("counted")
     return "out" if flow["payer_account"] == own else "in" if flow["payee_account"] == own else None
 
 
@@ -1544,7 +1544,7 @@ def _compare_accounts(report, region, record, out, wrong):
     own = record["self_account"] or ""
     ends = region.columns("payer") + region.columns("payee")
     same = own and record["payer_account"] and record["payer_account"] == record["payee_account"] and (_side(out) or out.minus)
-    if same:
+    if same and not record.get("counted"):
         wrong("both_ends_same_account")     # 收付两边各算一次，方向也看不出
     for role in ("payer", "payee") if ends else ():
         cells, stored = getattr(out, role), record[f"{role}_account"] or ""
@@ -1867,14 +1867,14 @@ def _pull(number, area):
     return _side(out)
 
 
-def _moved(number, area, pull):
-    """这一行的余额确实按标志变了本行金额：与紧挨的上一行或下一行（倒排的表）同一账户比。比不出的为假。"""
+def _moved(number, area, pull, side):
+    """这一行的余额确实按标志变了本行金额：与紧挨的上一行（side 为 -1）或下一行（倒排的表，为 1）同一账户比。比不出的为假。"""
     numbers, out = area.numbers(), area._read_row(number)
     own, place = [account_text(cell.text) for cell in out.own], bisect(numbers, number) - 1
     change = {"in": out.amount, "out": -out.amount}.get(pull) if out.balance is not None else None
-    beside = [area._read_row(numbers[index]) for index in (place - 1, place + 1) if 0 <= index < len(numbers)]
-    return change is not None and any(near.balance is not None and [account_text(cell.text) for cell in near.own] == own
-                                      and out.balance - near.balance == change for near in beside)
+    near = area._read_row(numbers[place + side]) if 0 <= place + side < len(numbers) else None
+    return bool(near and change is not None and near.balance is not None and [account_text(cell.text) for cell in near.own] == own
+                and out.balance - near.balance == change)
 
 
 def _cancelled(report, member, rows):
@@ -1901,7 +1901,7 @@ def _cancelled(report, member, rows):
             if one not in left or two not in left:
                 continue
             left.difference_update((one, two))
-            if same_side and all(_moved(*rows[index], pulls[index]) for index in (one, two)):
+            if same_side and any(all(_moved(*rows[index], pulls[index], side) for index in (one, two)) for side in (-1, 1)):
                 report.add("wrong", "pair_both_moved", member, rows[one][0])
             elif same_side or differs:
                 report.add("review", "pair_same_side" if same_side else "pair_party_differs", member, rows[one][0])
@@ -2137,6 +2137,12 @@ def load_source(query, case_id, source_id, receipt):
         if isinstance(row["trade_time"], str):
             row["trade_time"] = dt.datetime.fromisoformat(row["trade_time"])
         row["source_row"] = int(row["source_row"])
+    if inside := {row["flow_id"]: row for row in records if row["payer_account"] and row["payer_account"] == row["payee_account"]}:
+        # 本账户内部的一笔：登记留着两端，产品计收付时只算一头的，按那一头核
+        for ends in query("select id, payer_account, payee_account from effective_flows where case_id=? and id in (select f.id from flows f "
+                          "where f.case_id=? and f.payer_account=f.payee_account)", [int(case_id)] * 2):
+            if ends["id"] in inside and bool(ends["payer_account"]) != bool(ends["payee_account"]):
+                inside[ends["id"]]["counted"] = "out" if ends["payer_account"] else "in"
     summary = receipt.get("table_summary") or {}
     documents = []
     for document in summary.get("documents") or ():
