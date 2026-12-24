@@ -163,13 +163,16 @@ from .cases import ServiceError
 #      withholds its row, and only by a failure it records that no other one of its row
 #      contradicts with a success (the balances settle those); a refund counts, a
 #      reversal without its original counts, a hold is told by the balances.
-REREAD_GENERATION = 36
+#  49  amount-sign-reading-v9 (37 to 48 belong to changes under way beside this one): in a
+#      column that asks 是否成功 and writes 1 or 01 for a success, 2 or 02 records none;
+#      the row is not counted unless the balances show that it moved money.
+REREAD_GENERATION = 49
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "8f786f673baba13907efcd2c6fa1014e"}
+READINGS_PINNED = {49: "00a92ceba7411918b3dd79cc9326f225"}
 
 
 def readings_digest():

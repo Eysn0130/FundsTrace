@@ -63,16 +63,18 @@ SESSION_KEY = "_amount_sign_interpretation"
 # nowhere else (_reversal_pairs). 7: no other wording of a transaction
 # withholds it or turns its sign, a blank status is no record, and a hold is
 # told by the balances (6 is the reading of card books, #480).
-VERSION = 7
+# 9: 2 or 02 in a column that asks 是否成功 and writes 1 or 01 for it records no
+# success (8 belongs to a change under way beside this one).
+VERSION = 9
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v7"
+READING = "amount-sign-reading-v9"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5", "amount-sign-reading-v7"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v7", "amount-sign-reading-v9"))
 
 
 def session_read(request):
@@ -1658,13 +1660,18 @@ def decide(facts, unlocated):
         regions[fact["path"], fact["header"]].append(fact)
     flagged = flag_outcomes(books, proven, paired)
     standing = _standing(facts, unlocated, proven)
+    # The tables of one layout in which a code for a success stands: there the other code records none (success_code).
+    answered = {fact.get("columns") for fact in facts if fact.get("success") == "yes"}
     for region, members in regions.items():
         card = _card_region(members)
         # One status code on every row tells none from another: the first that counts asks what it means.
         same_code = (len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
                      and not any((fact["path"], fact["row"]) in standing for fact in members))
         for fact in members:
-            if fact.get("doubt"):
+            if (fact.get("success") == "no" and fact.get("columns") in answered and (fact["path"], fact["row"]) not in paired
+                    and not chain_direction(fact, proven, liability=card)[0]):
+                status_final[fact["path"], fact["row"]] = "refused"
+            elif fact.get("doubt"):
                 # The row counts; the balances alone can settle its question.
                 if chain_direction(fact, proven, liability=card)[0]:
                     status_final[fact["path"], fact["row"]] = "counted"
