@@ -821,7 +821,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         low, high = start, end
         if wide:
             from .mirror_pairs import TOLERANCE, _clamped
-            low, high = min(start, _clamped(clocks[before], -TOLERANCE)), max(end, _clamped(clocks[beyond - 1], TOLERANCE))
+            low = min(start, _clamped(clocks[before], -TOLERANCE))
+            high = max(end, _clamped(max(reach(row)[1] for row in ordered[last:beyond]), TOLERANCE))
         answers[number] = (not any(row["id"] in withheld for row in rows)
                            and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
                            and not _missing_movements(key, low, high, rows, intervals, reserved))
