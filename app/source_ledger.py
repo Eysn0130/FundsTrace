@@ -1099,7 +1099,7 @@ def reversal_suspect_note(case_id, flow_id):
     reason = details.get(SUSPECT_REASON_FIELD, "")
     # An unmatched reversal has no partner row: only this row is stated.
     rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
-    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
+    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按原表写明或余额证明的方向计入（定不了的待判定）。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

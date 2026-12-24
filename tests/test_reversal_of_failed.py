@@ -66,3 +66,53 @@ def test_the_nearest_failure_answers_whichever_way_the_table_is_printed(client, 
     _, _, upwards = _read(client, make_case, rows[::-1], HEADERS)
     [back] = [record for record in upwards.values() if record["details"].get("reversal_role") == "reversal"]
     assert back["details"]["reversal_pair_row"] == "4"  # That of 09:00:20.
+
+
+SECOND = ["2030-06-01 09:00:20", A, B, "20.00", "出", "", "CNY", "SYN-LONG-8", "转账", "成功"]
+
+
+@pytest.mark.parametrize("why,back", [
+    ("its own number", {}), ("the number the text names", {"number": "SYN-LONG-9X", "text": "冲正 原交易流水号：SYN-LONG-7"})])
+@pytest.mark.parametrize("first", [False, True])
+def test_the_second_try_that_went_through_is_not_taken_back(client, make_case, first, why, back):
+    rows = _rows({"balance": ""}, {"balance": "", **back})
+    rows[0][5] = ""
+    rows.insert(1 if first else 2, [*SECOND])
+    if first:
+        rows[1][0] = "2030-06-01 08:59:00"
+    paired, flows, records = _read(client, make_case, rows, HEADERS)
+    assert paired == {5} and len(flows) == 3, why
+    assert records[3 if first else 4]["disposition"] == "imported", why
+
+
+def test_a_balance_that_returns_past_the_second_try_takes_that_one_back(client, make_case):
+    rows = _rows({}, {})  # 105.00, the first try fails, the second leaves 85.00, the reversal 105.00.
+    rows.insert(2, [*SECOND])
+    rows[2][5] = "85.00"
+    paired, _, _ = _read(client, make_case, rows, HEADERS)
+    assert paired == {4, 5}
+
+
+@pytest.mark.parametrize("why,first,paid,back,last,counted", [
+    ("the failed row opens the table and the balance rises after it", None, "105.00", "125.00", "", True),
+    ("the row above writes no balance and it rises after the failed one", "", "105.00", "125.00", "", True),
+    ("no balance on the reversal, and the next row shows that money came in", "105.00", "105.00", "", "124.00", True),
+    ("no balance on the reversal, and the next row shows that none did", "105.00", "105.00", "", "104.00", False),
+    ("no balance on the reversal, the failed payment debited and returned", "105.00", "85.00", "", "104.00", False),
+    ("a balance with nothing to compare it with", "", "", "105.00", "", True),
+    ("the failed row's own balance goes on", "", "105.00", "105.00", "", False),
+])
+def test_where_the_balances_do_not_show_that_nothing_moved_the_reversal_counts(
+        client, make_case, why, first, paid, back, last, counted):
+    rows = _rows({"balance": paid}, {"balance": back})
+    rows[-1][5] = last
+    rows = rows[1:] if first is None else [[*rows[0][:5], first, *rows[0][6:]], *rows[1:]]
+    paired, _, records = _read(client, make_case, rows, HEADERS)
+    [row] = [row for row, record in records.items() if record["details"].get("reversal_role") == "reversal"]
+    assert paired == (set() if counted else {row}), why
+    assert ("possible_reversal_pair" in records[row]["details"]) is counted, why
+
+
+def test_the_record_says_that_the_original_failed(client, make_case):
+    _, _, records = _read(client, make_case, _rows({}, {}), HEADERS)
+    assert "没有办成" in records[4]["details"]["reason"] and "没有办成" in records[4]["details"]["reversal_note"]

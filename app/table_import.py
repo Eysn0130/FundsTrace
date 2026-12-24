@@ -7034,7 +7034,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # D6: one row of a reversal pair; the pair's partner holds the other.
         return None, "non_transaction", table_amount_sign.PAIRED, {
             **notes, "financial_effect": "not_a_flow", "reversal_pair_row": str(sign["pair"]),
-            "reason": table_amount_sign.PAIRED_REASON}
+            "reason": table_amount_sign.FAILED_REASON if reversal_role and reversal_role.get("note") == table_amount_sign.FAILED_NOTE
+            else table_amount_sign.PAIRED_REASON}
     # The coded trial CSV keeps its own reading unless pass two decided the row.
     coded_native = coded_amount and not (sign is not None and sign.get("forced"))
     if sign is not None and coded_native:
@@ -7695,6 +7696,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
+        "kind_refund": table_amount_sign.refund(table_amount_sign.kind_text(book.get("type") or "")),
         # F69: the one reversal recognition and the original its text names.
         "reversal": bool(mark) or table_amount_sign.reversal(text), "offset": table_amount_sign.offset(text), "marked": bool(mark),
         "original_number": table_amount_sign.original_number(text),
@@ -11617,7 +11619,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
-    failed_facts, two_ended = [], []
+    failed_facts, two_ended, idle_numbers, row_ends = [], [], set(), {}
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
@@ -12439,7 +12441,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
                     if fact is not None and "ends" in fact:
-                        two_ended.append({**fact, "path": region[0], "row": index})
+                        fact["ends"] = row_ends.setdefault(fact["ends"], fact["ends"])
+                        two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **fact))
                     elif fact is not None:
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
@@ -12448,6 +12451,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                            # Only the ordinary balance vocabulary feeds the chain.
                                            "chain_balance": _chain_columns(candidates, headers)})
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
+                            sign_unlocated.add(region)
+                    elif actual_mode == "A" and (disposition == "unresolved" or reason == "failed_transaction"):
+                        # Its number is taken: a 冲正 that bears it takes back no other row.
+                        idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
+                        if disposition == "unresolved":
                             sign_unlocated.add(region)
                     elif disposition == "unresolved":
                         sign_unlocated.add(region)
@@ -12729,7 +12737,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         overrides = amount_sign_overrides
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts)
-            if ended := table_amount_sign.two_ended(two_ended):
+            if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
                     overrides[name] = {**overrides[name], **found}
