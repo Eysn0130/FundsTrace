@@ -31,6 +31,8 @@ BATCH_STEP_LIMIT = 10
 # the record (counterparty_value_mismatch); spellings of one number support it.
 # v12: a joint account-or-card counterparty column (账卡号) is checked by the
 # written number's shape (account_keys.identifier_shape).
+# v13: a closed own ledger that shows only credits up to the next debit keeps the whole amount until then.
+# v14: more than six records of one time chain when the ledger rebuilt from its balances closes.
 # v16: a single debit that spends the account to zero carries the whole credit,
 # and a debit whose original names no one is drawn once its share is proved.
 # v17: mixed money whose shares the ledger bounds answers with the range, without a dot.
