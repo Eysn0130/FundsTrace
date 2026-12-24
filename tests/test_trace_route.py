@@ -1023,8 +1023,8 @@ def test_forced_book_share_needs_no_payee_where_the_original_names_none(client, 
     assert queue.for_app(client.app).wait_idle(15)
     assert not runtime.seen
     # The route proves the money, never who the unnamed payee is.
-    assert db.q_raw("select business_status from trace_verifications where case_id=? and flow_id=?",
-                    [cid, int(out[0])]) in ([], [{"business_status": "pending"}])
+    assert db.q_raw("""select json_extract_string(receipt_json,'$.business_status') status from trace_verifications
+        where case_id=? and flow_id=?""", [cid, int(out[0])]) == [{"status": "pending"}]
 
 
 @pytest.mark.parametrize("first_peer,later_header", [(B, False), (C, False), (C, True)])
@@ -1358,7 +1358,8 @@ def test_ledger_without_any_counterparty_column_is_settled_by_its_balance(client
         assert "model_check" not in card
         assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor] if mixed else [anchor, *out]))
         assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
-        assert not db.q_raw("select 1 from trace_verifications where case_id=? and business_status='verified'", [cid])
+        assert not db.q_raw("""select 1 from trace_verifications where case_id=?
+            and json_extract_string(receipt_json,'$.business_status')<>'pending'""", [cid])
     source = job["result"]["source_id"]
     client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()

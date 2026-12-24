@@ -9,18 +9,19 @@ from functools import cache
 from hashlib import sha256
 import json
 import re
+import unicodedata
 from types import SimpleNamespace
 from typing import NamedTuple
 from uuid import uuid4
 
 from fastapi import HTTPException
 
-from ... import analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
+from ... import account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
 from ... import event_resolution, source_ledger, table_financial, table_import, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, registry
 
 
 POLICY = "trace-balance-route-v1"
@@ -39,10 +40,14 @@ UNVERIFIED, UNREAD, RIVAL = "peer_unverified", "peer_in_unread_column", "peer_re
 registry.register_reasons({UNVERIFIED, UNREAD, RIVAL}, kind="improvable")
 _OPEN_PEER = {UNVERIFIED: "仍须核对原单上的对方身份。", UNREAD: "原表另有一列可能写着对方，尚待识别。",
               RIVAL: "另一账本有同额反向记录，可能就是对方，尚待核对。"}
-# An unread column that writes a party, and one whose own heading says it is no party's number, or free text.
-_PARTY_HEADING = re.compile("对方|对手|对端|收款|付款|收方|付方|交易方|往来|商户|受益|汇款")
-_OTHER_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|柜员|终端|网点|机构|证件|身份证|电话|手机|时间|日期"
-                            "|摘要|备注|附言|用途|说明|留言")
+# An unread column whose heading speaks of a party, unless it says how, when, how much or why.
+_PARTY_HEADING = re.compile("对方|对手|对端|收款|付款|收方|付方|交易方|交易对象|往来|商户|受益|汇款|转入|转出|他行")
+_ASIDE_HEADING = re.compile("方式|方向|标志|标识|类型|类别|状态|金额|余额|币种|时间|日期|摘要|备注|附言|用途|说明|留言")
+# A number under these is no account's, unless the heading says account or card as well.
+_ACCOUNT_HEADING = re.compile("[账帐][号户]|卡号")
+_SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|客户|柜员|终端|网点|机构|证件|身份证|电话|手机")
+# Part of a number: masked, or its last digits only.
+_PART = re.compile(r"[0-9]{2,}\s*[*＊xX×]{2,}|[*＊xX×]{2,}\s*[0-9]{2,}|尾号\D{0,2}[0-9]{2,}")
 # How far apart two books may date one transfer, in days.
 _PEER_DAYS = 3
 
@@ -289,25 +294,40 @@ def _open_peer(row, header, line, own, *, incoming):
     if any(counterparty.given(row.get(key)) for key in (
             peer + "_account", "raw_" + peer + "_account", peer + "_card", "source_counter_account")):
         return UNVERIFIED
+
+    def names_an_account(value):
+        # What reads as one of our own numbers names no one else.
+        found = counterparty_numbers.runs(value)
+        return bool(_PART.search(unicodedata.normalize("NFKC", value)) or found and any(key not in own() for *_, key in found))
+
     for index, cell in enumerate(line):
         value = table_import._text(cell["value"]) if cell["present"] else ""
         if not counterparty.given(value):
             continue
-        if counterparty_numbers.names_other_end(cell["fields"]):
-            return UNVERIFIED
-        if cell["fields"]:
-            continue
-        heading = header[index]["value"] if index < len(header) else ""
-        if _PARTY_HEADING.search(heading) or not _OTHER_HEADING.search(heading) and counterparty_numbers.numbers_in(
-                [(index, value)], lambda _column: counterparty_numbers.TEXT_COLUMN, own()):
-            return UNREAD
+        fields = set(cell["fields"])
+        if fields & counterparty_numbers.OTHER_END:
+            # A name or a bank alone leaves the account unwritten. A bank's own number has 12 digits.
+            if (counterparty_numbers.names_other_end(fields) or names_an_account(value)
+                    and not (all("bank" in field for field in fields) and re.fullmatch("[0-9]{12}", value.strip()))):
+                return UNVERIFIED
+        elif not fields:
+            heading = header[index]["value"] if index < len(header) else ""
+            if _ASIDE_HEADING.search(heading):
+                continue
+            if _PARTY_HEADING.search(heading):
+                if account_keys.spelling_key(value) not in own():
+                    return UNREAD
+            elif ((_ACCOUNT_HEADING.search(heading) or not _SERIAL_HEADING.search(heading))
+                  and names_an_account(value)):
+                return UNREAD
 
 
 def _recorded_elsewhere(case_id, ids):
     """Whether another ledger holds a record that may be the other side of one of these rows.
 
     Same currency and amount, the opposite way, within ``_PEER_DAYS`` either way, not folded with another
-    ledger's record, and not naming someone else at its own other end."""
+    ledger's record, and not naming someone else at its own other end: another number alone may be this
+    account's card, so the holder written with it must be another too (`pair_assessed._naming_others`)."""
     clock = transaction_time.sql_clock
     # The narrow stored rows first: the effective projection is read for the few of one amount only.
     near = db.q_raw(f"""select m.id mine,f.id from flows m join flows f on f.case_id=m.case_id and f.amount=m.amount
@@ -324,10 +344,10 @@ def _recorded_elsewhere(case_id, ids):
                 on o.case_id=k.case_id and o.{key}=k.{key} and o.flow_id<>k.flow_id {status}
                 where k.case_id=? and k.flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
             mates.setdefault(row["flow_id"], []).append(row["mate"])
-    found = {row["id"]: row for row in db.q_raw("""select id,self_account,payer_account,raw_payer_account,
-            payee_account,raw_payee_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+    found = {row["id"]: row for row in db.q_raw("""select id,self_account,self_name,payer_account,raw_payer_account,payer_name,
+            payee_account,raw_payee_account,payee_name from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
         [case_id, sorted({*ids, *(row["mine"] for row in near), *(key for keys in mates.values() for key in keys)})])}
-    own = {}
+    rivals = []
     for pair in near:
         mine, row = found[pair["mine"]], found.get(pair["id"])
         if row is None or row["self_account"] == mine["self_account"]:
@@ -335,15 +355,16 @@ def _recorded_elsewhere(case_id, ids):
         if any(key in found and found[key]["self_account"] != row["self_account"] for key in mates.get(row["id"], ())):
             continue
         # The other side of what we paid is what it received, and the reverse.
-        far, near_end = ("payee", "payer") if mine["payer_account"] == mine["self_account"] else ("payer", "payee")
-        if row["self_account"] and row["self_account"] != row[far + "_account"]:
-            continue
-        if mine["id"] not in own:
-            own[mine["id"]] = counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=mine["id"]))
-        if not all(counterparty_numbers.excludes_own(row[key], own[mine["id"]])
-                   for key in (near_end + "_account", "raw_" + near_end + "_account")):
-            return True
-    return False
+        far, close = ("payee", "payer") if mine["payer_account"] == mine["self_account"] else ("payer", "payee")
+        if not row["self_account"] or row["self_account"] == row[far + "_account"]:
+            rivals.append((row, close, mine["self_account"], {mine["self_name"], mine[close + "_name"]}))
+    if not rivals:
+        return False
+    # One book: its rows share the account and its numbers.
+    own = counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=near[0]["mine"]))
+    return not all(named and all(counterparty_numbers.excludes_own(row[key], own)
+                                 for key in (close + "_account", "raw_" + close + "_account"))
+                   for named, (row, close, *_) in zip(pair_assessed._naming_others(case_id, rivals), rivals))
 
 
 def _book(case_id, revision, rows, locators):
@@ -629,12 +650,6 @@ def _closed_blocks(case_id, rows):
     return balance_chain.closed_by_time(case_id, [(account, currency, start, end)])[0]
 
 
-def _cleared(opening, credit, debit, currency):
-    """One debit pays out the earlier balance and this credit together: how much of it is this credit's is certain."""
-    text = f"入账前余额 {opening} 连同本笔 {credit}，由这笔支出 {currency} {debit} 全部付出，余额归零。"
-    return text if len(text) <= 60 else "入账前余额连同本笔，由这笔支出全部付出，余额归零。"
-
-
 def _assess(case_id, rows, verdicts, peers=None):
     """Check all competing books, original positions, posting order and individual extrema.
 
@@ -703,14 +718,14 @@ def _assess(case_id, rows, verdicts, peers=None):
     certain = joint["min"] if principal_ledger.units(joint["min"]) else None
     grade = ledger_navigation.BALANCE_PROVEN if settled else ledger_navigation.BALANCE_PARTIAL if certain else "balance_range"
     sentence = (group["judgment"] if forced
-                else _cleared(group["opening_balance"], principal_ledger.money(entries[0]["amount"]), group["observed_out"],
-                              group["currency"]) if cleared
+                else f"原有 {group['opening_balance']} 加本笔 {principal_ledger.money(entries[0]['amount'])}，由这笔支出全部付出，余额归零。"
+                if cleared
                 else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
     if open_peer:
         grade = "balance_range"
         sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
-    elif unnamed and len(sentence) <= 48:
+    elif unnamed:
         sentence += "原件未写对方账号。"
     return {"result": "destination" if settled and not open_peer else "range", "row_ids": ids[1:],
             **({"unnamed": [str(key) for key in unnamed]} if unnamed else {}),
@@ -744,23 +759,27 @@ def direct_destination(case_id, canvas_id, anchor, decision):
             "pending_reason": decision["rule"], "source_sha256": window.digest}
 
 
-def unnamed_accounts(case_id):
-    """The accounts whose traced destinations rest, or could rest, on an original that names no one.
-
-    `_recorded_elsewhere` reads every ledger there, so a batch which touches none of these accounts can still
-    change the answer."""
-    rows = db.q_raw("""select f.payee_account account,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids,
-            coalesce(f.payer_account,'')='' blank
-        from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
-        left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
-             and p.anchor_id=t.anchor_id and p.direction=t.direction
-        where t.case_id=? and t.direction='target' and t.origin='user'
-          and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""", [case_id, sorted(_PENDING)])
-    waiting = {int(key): row["account"] for row in rows if row["candidate_ids"] for key in json.loads(row["candidate_ids"])}
-    blank = db.q_raw("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
-        and coalesce(payee_account,'')=''""", [case_id, list(waiting)]) if waiting else []
-    return ({row["account"] for row in rows if row["unnamed"] or row["blank"] and row["candidate_ids"]}
-            | {waiting[row["id"]] for row in blank})
+def unnamed_reached(case_id, changed):
+    """The rows which name no one, of the steps traced here, that a changed record may answer to, in the form of
+    ``tracing.changed_records``: `_recorded_elsewhere` reads every ledger, so a change to another account can
+    decide such a step otherwise."""
+    waiting = set()
+    for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids
+            from trace_requests t left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
+                 and p.anchor_id=t.anchor_id and p.direction=t.direction
+            where t.case_id=? and t.direction='target' and t.origin='user'
+              and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""", [case_id, sorted(_PENDING)]):
+        waiting.update(map(int, json.loads(row["unnamed"] or "[]")))
+        if row["candidate_ids"]:
+            waiting.update((int(row["anchor_id"]), *map(int, json.loads(row["candidate_ids"]))))
+    # Two records folded with each other may each be as far from a third.
+    reach, moved = 2 * _PEER_DAYS, {}
+    for item in changed if waiting else ():
+        moved.setdefault(item["amount"], []).append(item["clock"])
+    return [row for row in tracing.changed_records(case_id, "id in (select unnest(?::bigint[]))", [sorted(waiting)])
+            if len(row["accounts"]) < 2 and any(clock is None or row["clock"] is None
+                                                or abs((clock.date() - row["clock"].date()).days) <= reach
+                                                for clock in moved.get(row["amount"], ()))] if moved else []
 
 
 def conditional_range(case_id, anchor_id, reason):
