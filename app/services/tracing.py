@@ -248,6 +248,9 @@ def carry(case_id):
 
     def ids(text):
         return {new for old in json.loads(text) for new in follow[int(old)]}
+
+    def unchanged(old):
+        return old in present and old not in successors or bool(follow[old]) and (old, follow[old][0]) in same
     for row in held["untracked_flows"]:
         if row["canvas_id"] in canvases:
             removed(case_id, row["canvas_id"], follow[row["flow_id"]])
@@ -261,21 +264,23 @@ def carry(case_id):
                 values (?,?,?,?,?,?,?)""",
              [*key, json.dumps(sorted(ids(row["drawn_ids"]) | {flow for item in now for flow in json.loads(item["drawn_ids"])})),
               "user" if "user" in (row["origin"], *(item["origin"] for item in now)) else "auto", row["withdrawn"]])
+    # The question of an anchor that reads otherwise is no reason to keep what its step drew (``rederive``).
+    asked = {(row["canvas_id"], row["anchor_id"], row["direction"]) for row in held["trace_requests"]
+             if row["drawn_ids"] != "[]" and not unchanged(row["anchor_id"])}
     for row in held["trace_pending"]:
-        if row["canvas_id"] in canvases and follow[row["anchor_id"]]:
+        if (row["canvas_id"] in canvases and follow[row["anchor_id"]]
+                and (row["canvas_id"], row["anchor_id"], row["direction"]) not in asked):
             db.x("""insert or ignore into trace_pending(case_id,canvas_id,anchor_id,direction,reason,candidate_ids)
                     values (?,?,?,?,?,?)""", [case_id, row["canvas_id"], follow[row["anchor_id"]][0], row["direction"],
                                               row["reason"], json.dumps(sorted(ids(row["candidate_ids"])))])
     judgments = defaultdict(list)
     for row in held["trace_judgments"]:
         if follow[row["anchor_id"]]:
-            judgments[(row["anchor_id"], row["direction"])].append(row)
-
-    def unchanged(old):
-        return old in present and old not in successors or bool(follow[old]) and (old, follow[old][0]) in same
-    for (old_anchor, direction), rows in judgments.items():
-        anchor_id = follow[old_anchor][0]
-        stands = all(row["state"] == "active" and unchanged(old_anchor) and unchanged(row["chosen_id"]) for row in rows)
+            judgments[(follow[row["anchor_id"]][0], row["direction"])].append(row)
+    for (anchor_id, direction), rows in judgments.items():
+        # Judgments of two records now one do not answer for each other.
+        stands = len({row["anchor_id"] for row in rows}) == 1 and all(
+            row["state"] == "active" and unchanged(row["anchor_id"]) and unchanged(row["chosen_id"]) for row in rows)
         db.x("delete from trace_judgments where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])
         identities = _identities(case_id, [anchor_id, *(follow[row["chosen_id"]][0] for row in rows)]) if stands else {}
         for row in rows:
@@ -756,6 +761,8 @@ def settle(case_id):
 # What answers changed since the steps were decided, by case: {"before", "after"} (generations), "changed" and
 # "moved" (``_differ``). Read and written under the writers' lock; worth nothing once the case was written otherwise.
 _reach = {}
+# The cases an answer is being followed for, under the same lock.
+_following = set()
 
 
 @contextlib.contextmanager
@@ -763,44 +770,56 @@ def following(case_id):
     """Around the whole transaction of an answer that joins or parts records of the case, by the user or a
     model: the steps it can reach are decided again once it stands.
 
-    What changed is read, not inferred: the records of the traced and main accounts, with their ends, fold
-    and event, and the cards tied to them, before and after. An answer can move records it does not name. The
-    answer never fails for its tracing: that is a transaction of its own after the commit, and until it is done
-    the case waits. Within another transaction (the decision queue) the background does it after the commit,
-    for all the answers there were meanwhile."""
+    What changed is read, not inferred: the records of the traced and main accounts, with their ends, fold,
+    event and sources, and the cards tied to them, before and after. An answer can move records it does not
+    name. The answer never fails for its tracing: all of that is outside its transaction, and until it is done
+    the case waits. Entered within a transaction (whose owner did not enter it first), it reads nothing, since a
+    failure there would undo the answer: the case waits and the background decides all of it after the commit."""
     with db._lock:
-        former, reach = _generation(case_id), _reach.get(case_id)
-        if reach is None or reach["after"] != former:
-            reach = None if needs_refresh(case_id) else {"before": former, "changed": [], "moved": set()}
-        watched = reach and watch(case_id, waiting=True)
-        nested = bool(getattr(db._transaction_state, "depth", 0))
+        former = _generation(case_id)
+        if case_id in _following:
+            yield
+            return
+        if getattr(db._transaction_state, "depth", 0):
+            yield
+            if _generation(case_id) != former:
+                refresh_later(case_id)
+            return
+        reach = watched = None
+        try:
+            reach = _reach.get(case_id)
+            if reach is None or reach["after"] != former:
+                reach = None if needs_refresh(case_id) else {"before": former, "changed": [], "moved": set()}
+            watched = reach and watch(case_id, waiting=True)
+        except Exception as error:
+            reach = None
+            _follow_failed(case_id, error)
+        _following.add(case_id)
         try:
             yield
+        except BaseException:
+            unwatch()
+            raise
+        finally:
+            _following.discard(case_id)
+        try:
             if _generation(case_id) == former:
                 return
-            if reach is None:
-                refresh_later(case_id)
-                return
-            changed, moved = _differ(case_id, watched)
+            if reach is not None:
+                changed, moved = _differ(case_id, watched)
+                reach["changed"] += changed
+                reach["moved"] |= moved
+                reach["after"] = _generation(case_id)
+                _reach[case_id] = reach
+                from . import upgrade_reread
+                # The user does not wait for the steps of a large case.
+                if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
+                    return
+            refresh_later(case_id)
         except Exception as error:
-            if nested or _generation(case_id) == former:
-                raise
             _follow_failed(case_id, error)
-            return
         finally:
             unwatch()
-        reach["changed"] += changed
-        reach["moved"] |= moved
-        reach["after"] = _generation(case_id)
-        _reach[case_id] = reach
-        if nested:
-            refresh_later(case_id)
-            return
-        try:
-            if not _catch_up(case_id, report=False):
-                refresh_later(case_id)
-        except Exception as error:
-            _follow_failed(case_id, error)
 
 
 def watch(case_id, *, waiting=False):
@@ -816,7 +835,7 @@ def watch(case_id, *, waiting=False):
               where case_id=?) r join effective_flows a on a.id=r.anchor_id where a.case_id=?""", [case_id] * 4)} - {None, ""})
     if accounts:
         db.x("create or replace temp table trace_standing as " + _STANDING.format(flows=db.case_flows(case_id)),
-             [case_id, case_id, accounts, accounts, accounts])
+             [case_id, case_id, case_id, accounts, accounts, accounts])
     return {"accounts": accounts, "cards": _cards(case_id, accounts)}
 
 
@@ -825,43 +844,52 @@ def unwatch():
         db.x("drop table if exists trace_standing")
 
 
-def _differ(case_id, watched, *, kept=False):
+# More records than this changed: their accounts are decided again whole instead of record by record.
+DIFFER_LIMIT = 5000
+
+
+def _differ(case_id, watched, *, but=None):
     """What stands otherwise since ``watch``: the changes a step may read, and the accounts whose records have other ends.
 
-    ``kept``: of the records that were there and still are; the others are the caller's."""
+    ``but``: the batch whose own records the caller follows itself, as it does those that are no more."""
     accounts = watched["accounts"]
     if not accounts:
         return [], set()
-    rows = db.q_raw(f"""with now as materialized ({_STANDING.format(flows=db.case_flows(case_id))}), moved as (
-            select id from (select * from trace_standing except select * from now)
-            union select id from (select * from now except select * from trace_standing)),
-        read as (select id,self_account,payer_account,payee_account,trade_time_utc,trade_time from trace_standing
-                where id in (select id from moved)
-            union all select id,self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar)
-                from effective_flows where case_id=? and id in (select id from moved))
-        select * from read {"where id in (select id from read group by id having count(*)>1)" if kept else ""}""",
-                    [case_id, case_id, accounts, accounts, accounts, case_id])
+    others = "" if but is None else "and id in (select id from flows where case_id=? and batch_id is distinct from ?)"
+    ends = "self_account,payer_account,payee_account"
+    db.x(f"""create or replace temp table trace_moved as with now as materialized ({_STANDING.format(flows=db.case_flows(case_id))}),
+            differ as (select * from (select * from trace_standing except select * from now) where true {others}
+                union all select * from (select * from now except select * from trace_standing) where true {others})
+        select id,{ends},trade_time_utc,trade_time,
+            count(*) over (partition by id)=2 and count(distinct struct_pack(a:=self_account,b:=payer_account,c:=payee_account)) over (partition by id)=2 ends,
+            -- What its sources say of its time and order bears on every step of its accounts.
+            count(distinct links) over (partition by id)=2 or count(*) over (partition by id)=1 sources from differ""",
+         [case_id, case_id, case_id, accounts, accounts, accounts, *([case_id, but] * 2 if but is not None else [])])
+    try:
+        whole = db.q_raw("select count(*) n from trace_moved where not sources")[0]["n"] > DIFFER_LIMIT
+        rows = [] if whole else db.q_raw(f"select {ends},trade_time_utc,trade_time from trace_moved where not sources")
+        every = {row["account"] for row in db.q_raw(f"""select distinct unnest([{ends}]) account from trace_moved
+            where sources or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)}
+        moved = {row["account"] for row in db.q_raw(f"select distinct unnest([{ends}]) account from trace_moved where ends or sources")}
+    finally:
+        with contextlib.suppress(Exception):
+            db.x("drop table trace_moved")
     from app import transaction_time
-    changed, ends = [], {}
-    for row in rows:
-        ends.setdefault(row["id"], set()).add((row["self_account"], row["payer_account"], row["payee_account"]))
-        changed.append({"accounts": {row["payer_account"], row["payee_account"], row["self_account"]} - {None, ""},
-                        "clock": transaction_time.clock(row), "own": row["self_account"],
-                        "zoned": row["trade_time_utc"] is not None})
-    # An account is another number's too, or no longer: every step of it may read otherwise.
-    changed += [{"accounts": {account}, "clock": None, "own": None, "zoned": False}
-                for account in {account for _, account in watched["cards"] ^ _cards(case_id, accounts)}]
-    return changed, {account for each in ends.values() if len(each) > 1 for row in each for account in row} - {None, ""}
+    changed = [{"accounts": {row["payer_account"], row["payee_account"], row["self_account"]} - {None, ""},
+                "clock": transaction_time.clock(row), "own": row["self_account"],
+                "zoned": row["trade_time_utc"] is not None} for row in rows]
+    # No time: every step of the account.
+    changed += [{"accounts": {account}, "clock": None, "own": None, "zoned": False} for account in sorted(every - {None, ""})]
+    return changed, moved - {None, ""}
 
 
-def follow_rest(case_id, watched):
-    """After an import or withdrawal decided again what its own records reach: what it changed in the records
-    that stay (their ends, folds and cards) is followed too, and the case is current. Returns how many
-    automatic steps it took off."""
+def follow_rest(case_id, watched, batch_id=-1):
+    """After an import (``batch_id``) or withdrawal decided again what its own records reach: what it changed in
+    the case's other records is followed too, and the case is current. Returns how many automatic steps it took off."""
     if watched is None:
         return 0
     try:
-        withdrawn = _follow(case_id, *_differ(case_id, watched, kept=True))
+        withdrawn = _follow(case_id, *_differ(case_id, watched, but=batch_id))
     finally:
         unwatch()
     settle(case_id)
@@ -895,10 +923,12 @@ def _catch_up(case_id, *, report=True):
     """Decide again the steps the answers since can reach. False when there are none known, or more waits.
 
     ``report``: the automatic steps it took off are said by the next refresh the page asks for."""
-    reach = _reach.pop(case_id, None)
-    if reach is None:
+    if case_id not in _reach:
         return False
     with db.transaction(), _redrawing(case_id):
+        reach = _reach.pop(case_id, None)
+        if reach is None:
+            return not needs_refresh(case_id)
         status = db.q_raw("select policy,stale,basis from trace_status where case_id=?", [case_id])
         if (_generation(case_id) != reach["after"] or _owes(case_id)
                 or status and (status[0]["stale"], status[0]["policy"]) != (False, TRACE_POLICY)
@@ -912,10 +942,13 @@ def _catch_up(case_id, *, report=True):
     return not waiting
 
 
-# What a step reads of a record beside its written facts: its ends, its clock, and what it is counted with.
+# What a step reads of a record beside its written facts: its ends, its clock, what it is counted with, and the
+# original rows that state it (their precision and order).
 _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
-        m.kept_id,e.event_id
+        m.kept_id,e.event_id,l.links
     from {flows} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
+    left join (select flow_id,sum(hash(source_id,source_row,disposition)) links from flow_sources
+               where case_id=? group by flow_id) l on l.flow_id=f.id
     left join event_members e on e.case_id=? and e.flow_id=f.id and e.status='confirmed'
     where f.self_account in (select unnest(?::varchar[])) or f.payer_account in (select unnest(?::varchar[]))
        or f.payee_account in (select unnest(?::varchar[]))"""
@@ -1049,7 +1082,8 @@ def refresh_later(case_id):
             with _refresh_guard:
                 _asked.discard(case_id)
             try:
-                _refresh(case_id)
+                if needs_refresh(case_id):  # Asked twice, the first pass did it.
+                    _refresh(case_id)
             except Exception as error:
                 diagnostics.record("trace_refresh_failed", error=error, case_id=case_id)
     threading.Thread(target=run, name=f"trace-refresh-{case_id}", daemon=True).start()
@@ -1103,8 +1137,11 @@ def _refresh(case_id):
             db.x("insert or ignore into trace_status(case_id,policy,stale) values (?,'',true)", [case_id])
             _withdrew(case_id, retire_uncounted(case_id))
             epoch = _epoch(case_id)
+            # The dot beside a drawn destination is decided with its step, which reads the question as it came.
             dots = sorted({(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
-                "select canvas_id,anchor_id,direction from trace_pending where case_id=?", [case_id])})
+                """select canvas_id,anchor_id,direction from trace_pending p where case_id=? and not exists(
+                   select 1 from trace_requests r where r.case_id=p.case_id and r.canvas_id=p.canvas_id
+                     and r.anchor_id=p.anchor_id and r.direction=p.direction and r.drawn_ids<>'[]')""", [case_id])})
             steps = sorted({(row["canvas_id"], row["anchor_id"], row["direction"], row["account"]) for row in db.q(
                 """select r.canvas_id,r.anchor_id,r.direction,case when r.direction='target' then a.payee_account
                    else a.payer_account end account from trace_requests r
@@ -1467,9 +1504,11 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
                      for request, anchor, account in steps]
     decisions = adopt(case_id, decisions, [request["anchor_id"] for request, _, _ in steps])
     # A restored package holds no originals: a destination its local answer drew came with the open question
-    # beside it (``packaged_pending``), and cannot be proven anew. It stays so while its records stand.
-    asked = {(row["canvas_id"], row["anchor_id"]) for row in db.q(
-        "select canvas_id,anchor_id from trace_pending where case_id=? and direction='target'", [case_id])}
+    # beside it (``packaged_pending``), and cannot be proven anew. A pass over the whole case leaves it while the
+    # question is the one that came: the same reason, no candidate it did not have. A change that reaches it does not.
+    asked = {(row["canvas_id"], row["anchor_id"]): (row["reason"], set(json.loads(row["candidate_ids"]))) for row in db.q(
+        "select canvas_id,anchor_id,reason,candidate_ids from trace_pending where case_id=? and direction='target'",
+        [case_id])} if changed is None and only is not None else {}
     paid = {row["id"]: row["payer_account"] for row in db.q(
         "select id,payer_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
         [case_id, sorted({flow for request, _, _ in steps for flow in json.loads(request["drawn_ids"])
@@ -1480,7 +1519,8 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
         automatic = request["origin"] == "auto"
         drawn = json.loads(request["drawn_ids"])
         if (drawn and direction == "target" and not automatic and (canvas_id, anchor_id) in asked
-                and decision["status"] == "pending" and decision["rule"] not in (JUDGMENT_GONE, "original_refuted")
+                and decision["status"] == "pending" and decision["rule"] == asked[canvas_id, anchor_id][0]
+                and {int(row["id"]) for row in decision["candidates"]} <= asked[canvas_id, anchor_id][1]
                 and all(paid.get(flow) == account for flow in drawn)):
             record(case_id, canvas_id, anchor_id, direction, decision, [{"id": flow} for flow in drawn])
             continue

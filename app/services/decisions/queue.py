@@ -12,6 +12,7 @@ failed one is sent again only when the user asks (`front=True`). An item the
 runtime could not serve costs no model call and is asked on its next trigger.
 """
 from collections import OrderedDict
+import contextlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -538,7 +539,8 @@ class DecisionQueue:
         # borrows write headroom first, outside the transaction, and a large case asks the models to make
         # way, which never waits for anything (this item's lease has already ended).
         try:
-            with decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id), db.transaction():
+            with (decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id),
+                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(), db.transaction()):
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
                 if not decision.wiki.valid_for(item.case_id):

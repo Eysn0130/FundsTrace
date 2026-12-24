@@ -4,18 +4,20 @@ Each test changes a synthetic case after tracing. Decided again, its canvas is t
 holds the same records and answers and was traced only then: the same records, dots and amounts.
 """
 import base64
+import contextlib
+from datetime import datetime
 from decimal import Decimal
 import io
-import time
 
 from PIL import Image
 import pytest
 
 from app import analysis_snapshot, mirror_pairs
-from app.services import tracing, upgrade_reread
+from app.services import imports, tracing, upgrade_reread
 from test_mirror_pending_groups import decide
 from test_proven_destinations import HEADER, A, B, C, D, E, graph, imported, judge, rows_by, statement, trace
 from test_same_side_pending import _maybe, _state, _upload
+from test_table_cancellations import source, transaction
 from test_upgrade_reread import revert_current, status, upgrade_amounts
 
 DAY = "2026-06-17 "
@@ -89,32 +91,25 @@ def test_a_same_pair_answer_draws_the_automatic_step_it_allows(client, database,
     assert flow(client, answered, A, B, B) in map(str, graph(client, answered)["tracked_ids"])
 
 
-def test_an_answer_reaches_the_pairs_it_does_not_name(client, database, make_case):
-    """B pays D twice to one card. The answer about the first payment ties the card to D's account, and the
-    second pair folds by rule: its step is decided again too."""
-    card = "6228480000000000917"
-    cid = make_case("SYN one card two days")
-    rows = [("2026-05-01 09:00:00", A, "进", "100.00"), ("2026-05-01 10:00:00", card, "出", "100.00"),
-            ("2026-05-20 09:00:00", A, "进", "200.00"), ("2026-05-20 10:00:00", card, "出", "200.00")]
-    book = statement(B, *rows).decode().replace(f"{card},,", f"{card},丁,").encode()
-    imported(client, cid, book, "b.csv")
-    imported(client, cid, statement(D, ("2026-05-01 10:00:50", B, "进", "100.00"), ("2026-05-20 10:00:50", B, "进", "200.00")), "d.csv")
+def test_the_owner_of_a_transaction_that_follows_the_case_has_every_answer_in_it_followed(client, database, make_case):
+    """As the decision queue writes a model's answer: entered before the transaction, the case is current right after."""
+    cid = make_case("SYN two answers at once")
+    imported(client, cid, statement(B, ("2026-05-01 09:00:00", A, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "100.00"),
+                                    ("2026-05-20 09:00:00", A, "进", "200.00"), ("2026-05-20 10:00:00", C, "出", "200.00")), "b.csv")
+    imported(client, cid, statement(C, ("2026-05-01 10:20:00", B, "进", "100.00"), ("2026-05-20 10:20:00", B, "进", "200.00")), "c.csv")
     marked(client, cid, B)
-    anchors = [flow(client, cid, A, B, B, amount) for amount in ("100.00", "200.00")]
-    assert [trace(client, cid, anchor)["decision"]["rule"] for anchor in anchors] == ["order_unknown"] * 2
-    client.post("/api/track", json={"case_id": cid, "flow_ids": [
-        int(flow(client, cid, B, card, B)), int(flow(client, cid, B, D, D))]}).raise_for_status()
-    first = flow(client, cid, B, card, B)
-    [group] = [item for item in client.get(f"/api/context/{first}", params={
-        "case_id": cid, "canvas_id": 0, "review": "true"}).json()["mirror_groups"] if first in item["member_ids"]]
-    decide(client, cid, group, "same").raise_for_status()
-    # The tied card has the numbers of the case read again too (account_identity), which leaves its steps waiting
-    # meanwhile; nobody has to ask.
-    deadline = time.monotonic() + 60
-    while (value := graph(client, cid))["trace_stale"] and time.monotonic() < deadline:
-        time.sleep(.05)
-    assert (value["trace_stale"], value["trace_pending"]) == (False, [])
-    assert int(flow(client, cid, B, card, B, "200.00")) in value["tracked_ids"]
+    groups = {}
+    for amount in ("100.00", "200.00"):
+        assert trace(client, cid, flow(client, cid, A, B, B, amount))["decision"]["rule"] == "order_unknown"
+        for group in client.get(f"/api/context/{flow(client, cid, B, C, B, amount)}", params={
+                "case_id": cid, "canvas_id": 0, "review": "true"}).json()["mirror_groups"]:
+            groups[group["group_key"]] = group["member_ids"]
+    assert len(groups) == 2
+    with tracing.following(cid), database.transaction():
+        for key, members in groups.items():
+            mirror_pairs.decide(cid, key, members, "same", analysis_snapshot.revision(cid))
+    drawn, dots, _ = canvas(client, database, cid)
+    assert (len(drawn), dots) == (4, [])
 
 
 def test_answers_within_another_transaction_are_followed_together_after_it(client, database, make_case, monkeypatch):
@@ -139,38 +134,55 @@ def test_answers_within_another_transaction_are_followed_together_after_it(clien
     assert canvas(client, database, cid)[1] == []
 
 
-def test_an_answer_stands_when_its_tracing_fails(client, database, make_case, monkeypatch):
+@pytest.mark.parametrize("name", ["watch", "_differ", "rederive"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_an_answer_stands_when_its_tracing_fails(client, database, make_case, monkeypatch, name, nested):
     cid = two_books(client, make_case, "SYN failed following")
     trace_all(client, cid)
+    [group] = client.get(f"/api/context/{flow(client, cid, B, C, B)}", params={
+        "case_id": cid, "canvas_id": 0, "review": "true"}).json()["mirror_groups"]
 
     def broken(*args, **kwargs):
         raise RuntimeError("synthetic failure")
     with monkeypatch.context() as patched:
-        patched.setattr(tracing, "rederive", broken)
+        patched.setattr(tracing, name, broken)
         patched.setattr(tracing, "refresh_later", lambda case_id: None)
-        pair(client, cid, "same")
+        with database.transaction() if nested else contextlib.nullcontext():
+            mirror_pairs.decide(cid, group["group_key"], group["member_ids"], "same", analysis_snapshot.revision(cid))
         assert database.q_raw("select verdict from mirror_decisions where case_id=?", [cid]) == [{"verdict": "same"}]
         assert graph(client, cid)["trace_stale"] is True
     client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
     assert canvas(client, database, cid)[1] == []
 
 
-def test_a_restored_destination_with_its_open_question_stays_as_it_came(client, database, make_case):
-    """A package carries what a local answer drew, with the question, and no originals to prove it again."""
+@pytest.mark.parametrize("change", ["none", "rival arrives", "rival withdrawn"])
+def test_a_restored_destination_stands_with_its_open_question_until_the_ledger_changes(client, database, make_case, change):
+    """A package carries what a local answer drew, with the question, and no originals to prove it again. That
+    holds for the question it came with: once another record competes, or no longer does, only the question is left."""
     cid = make_case("SYN restored destination")
     imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
                                     (DAY + "11:00:00", E, "出", "100.00")), "a.csv")
+    rival = lambda: imported(client, cid, statement(A, (DAY + "11:20:00", C, "出", "100.00")), "x.csv")["result"]["batch_id"]
+    batch = rival() if change == "rival withdrawn" else None
     marked(client, cid, A)
     anchor, chosen = flow(client, cid, B, A, A), flow(client, cid, A, E, A)
     trace(client, cid, anchor)
     database.x("update trace_requests set drawn_ids=? where case_id=?", [f"[{chosen}]", cid])
     database.x("insert into tracked_flows(case_id,flow_id,canvas_id) values (?,?,0)", [cid, int(chosen)])
     before = canvas(client, database, cid)
-    with database.transaction():
-        analysis_snapshot.invalidate(cid)
-    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
-    assert canvas(client, database, cid) == before
     assert len(before[0]) == 2 and len(before[1]) == 1
+    if change == "none":
+        with database.transaction():
+            analysis_snapshot.invalidate(cid)
+        client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+        assert canvas(client, database, cid) == before
+        return
+    if batch is None:
+        rival()
+    else:
+        client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    drawn, dots, _ = canvas(client, database, cid)
+    assert (len(drawn), [reason for _, _, reason in dots]) == (1, ["several_exact_amounts"])
 
 
 @pytest.mark.parametrize("withdrawn", [False, True])
@@ -230,7 +242,7 @@ def test_a_same_pair_answer_past_the_limit_waits_for_the_background(client, data
         patched.setattr(tracing, "BATCH_STEP_LIMIT", 0)
         patched.setattr(tracing, "refresh_later", asked.append)
         pair(client, traced, "same")
-        assert (graph(client, traced)["trace_stale"], asked) == (True, [traced])
+        assert (graph(client, traced)["trace_stale"], set(asked)) == (True, {traced})
     client.post("/api/track/refresh", json={"case_id": traced}).raise_for_status()
     assert canvas(client, database, traced)[1] == []
 
@@ -246,6 +258,66 @@ def test_withdrawing_one_of_two_exports_of_a_ledger_keeps_what_the_other_states(
         trace(client, cid, flow(client, cid, B, A, A))
     client.delete(f"/api/batches/{batch}", params={"case_id": both}).raise_for_status()
     assert canvas(client, database, both) == canvas(client, database, one)
+
+
+def timed(clock, *rows):
+    """A's ledger, its times written as ``clock`` does."""
+    return statement(A, *((datetime.strptime(when, "%Y-%m-%d %H:%M:%S").strftime(clock), *rest) for when, *rest in rows))
+
+
+SECOND, MINUTE = "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"
+
+
+@pytest.mark.parametrize("first, second", [(SECOND, MINUTE), (MINUTE, SECOND)])
+@pytest.mark.parametrize("withdrawn", [None, 0, 1])
+def test_records_that_stay_are_read_by_the_sources_that_stay(client, database, make_case, first, second, withdrawn):
+    """Two exports state the same records, one to the second and one to the minute. A payment out in the same
+    minute as the receipt is after it only by the seconds: the export that states them comes or goes."""
+    rows = [(DAY + "10:00:00", B, "进", "100.00"), ("2026-06-12 08:00:00", C, "进", "1.00")]
+    exports = [timed(first, *rows), timed(second, *rows)]
+    paid = statement(A, (DAY + "10:00:30", D, "出", "100.00"), ("2026-06-20 08:00:20", C, "进", "2.00"))
+    followed, fresh = make_case("SYN sources change"), make_case("SYN sources that stay")
+    imported(client, followed, paid, "paid.csv")
+    batches = [imported(client, followed, exports[0], "0.csv")["result"]["batch_id"]]
+    marked(client, followed, A)
+    trace(client, followed, flow(client, followed, B, A, A))
+    batches.append(imported(client, followed, exports[1], "1.csv")["result"]["batch_id"])
+    if withdrawn is not None:
+        client.delete(f"/api/batches/{batches[withdrawn]}", params={"case_id": followed}).raise_for_status()
+    imported(client, fresh, paid, "paid.csv")
+    for index, content in enumerate(exports):
+        if index != withdrawn:
+            imported(client, fresh, content, f"{index}.csv")
+    marked(client, fresh, A)
+    trace(client, fresh, flow(client, fresh, B, A, A))
+    assert canvas(client, database, followed) == canvas(client, database, fresh)
+
+
+def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there(client, database, make_case, monkeypatch):
+    """Two equal payments follow the receipt. The package that comes later proves the first was cancelled, so the
+    other is the destination; withdrawn, there are two again."""
+    row = lambda clock, serial, **changes: transaction(**{
+        "交易时间": f"2026-01-01 {clock}", "交易流水号": serial, "交易金额": "3.21", "交易余额": "20.00", **changes})
+    text, package = source([
+        row("09:00:00", "SYN-IN", 收付标志="进", 交易余额="23.21", 交易对手账卡号="SYN-PAYER"),
+        row("10:01:00", "SYN-REVOKE"),
+        row("10:02:00", "SYN-REVOKE", 交易金额="-3.21", 交易余额="23.21", 摘要说明="冲正"),
+        row("11:00:00", "SYN-OUT", 交易对手账卡号="SYN-OTHER")])
+    parse, cid = imports._parse, make_case("SYN cancellation comes and goes")
+    with monkeypatch.context() as pinned:
+        # A former reading of the table, which did not read the cancellation.
+        pinned.setattr(imports, "_parse", lambda *args, **kwargs: parse(*args, **{
+            **kwargs, "table_profile": "funds-trace-table-v27", "_auto_event_profile": False}))
+        imported(client, cid, text, "former.csv")
+    marked(client, cid, "SYN-OWN")
+    trace(client, cid, flow(client, cid, "SYN-PAYER", "SYN-OWN", "SYN-OWN", "3.21"))
+    before = canvas(client, database, cid)
+    assert (len(before[0]), [reason for _, _, reason in before[1]]) == (1, ["several_exact_amounts"])
+    batch = imported(client, cid, package, "proof.zip")["result"]["batch_id"]
+    drawn, dots, edges = canvas(client, database, cid)
+    assert (len(drawn), dots) == (2, []) and ("SYN-OWN", "SYN-OTHER", "3.21", 1) in edges
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    assert canvas(client, database, cid) == before
 
 
 # ---- a new reading of an original (upgrade re-read; a replaced registration shares its carry-over) ----

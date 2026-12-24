@@ -3969,7 +3969,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
                                                    [item["account"] for item in receipt.get("main_detected", [])],
                                                    owe=True, import_id=import_id)
-                    withdrawn += tracing.follow_rest(session["case_id"], watched)
+                    withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
                         receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
                     if withdrawn:
