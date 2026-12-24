@@ -270,3 +270,27 @@ def test_the_balance_rule_stops_at_its_time_when_it_settles_nothing(client, make
     preview(client, make_case(), _zip({f"{n}/明细.csv": _csv(head, *rows) for n in range(4)}), filename="合成.zip")
     import_queue.settle(client.app, 10)
     assert len(looked) == 1
+
+
+# Tables that are no ledger, as a case holds them beside its ledgers. Each keeps what it was: no heading, no question.
+OTHERS = {
+    "accounts": [["账号", "户名", "开户日期", "开户行", "币种", "余额", "状态"],
+                 *[[f"SYN-{n}", f"合成{n}", f"2020-01-0{n}", "合成支行", "CNY", f"{n}00.00", "正常"] for n in range(1, 6)]],
+    "summary": [["对方账号", "对方户名", "收付方向", "累计转入", "累计转出", "余额", "最近一次日期"],
+                *[[f"SYN-{n}", f"合成{n}", "收入", f"{n}0.00", f"{n}.00", f"{n}00.00", f"2026-01-0{n}"] for n in range(1, 6)]],
+    "notes": [["项目", "说明", "日期", "经办", "份数"], *[[f"第{n}项", "合成说明", f"2026-01-0{n}", "合成", str(n)] for n in range(1, 6)]],
+    "calls": [["本机号码", "对方号码", "呼叫类型", "开始日期", "通话秒数", "费用", "备注"],
+              *[["SYN-A", f"SYN-{n}", "主叫", f"2026-01-0{n} 10:00:00", str(n * 7), f"0.{n}0", ""] for n in range(1, 6)]],
+    "freezes": [["账号", "户名", "冻结日期", "到期日期", "冻结余额", "文书号", "状态"],
+                *[[f"SYN-{n}", "合成", f"2026-01-0{n}", f"2027-01-0{n}", f"{n}0.00", f"SYN-D{n}", "生效"] for n in range(1, 6)]]}
+
+
+@pytest.mark.parametrize("form", ["csv", "xlsx"])
+@pytest.mark.parametrize("lines", OTHERS.values(), ids=OTHERS)
+def test_a_table_that_is_no_ledger_raises_no_question_and_books_nothing(client, make_case, models, lines, form):
+    case = make_case()
+    view = preview(client, case, {"csv": _csv, "xlsx": _xlsx}[form](*lines), filename=f"合成.{form}")
+    assert import_queue.settle(client.app, 10)
+    summary = view["table_summary"]
+    assert summary["accepted"] == 0 and not summary["documents"][0]["header_rows"]
+    assert not models[0] and not db.q_raw("select 1 from import_column_decisions")

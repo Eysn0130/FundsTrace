@@ -1,4 +1,6 @@
 """The assessed whole-column check, on synthetic regions only."""
+from decimal import Decimal
+
 import pytest
 
 from app import table_import
@@ -203,3 +205,43 @@ def test_a_second_column_that_mostly_closes_stays_a_competitor_of_an_ordered_cha
     assert check("amount", 4, **_long(SHUFFLED, extra=[near])).reason == assessed.RIVAL
     far = ("计价数", lambda rows: [f"{n + 1}.50" for n, _row in enumerate(rows)])
     assert check("amount", 4, **_long(SHUFFLED, extra=[far])).supported
+
+
+def _astray(row, cell, value):
+    """A long shuffled ledger with one cell written otherwise."""
+    made = _long(SHUFFLED)
+    made["rows"][row] = tuple(value(text) if n == cell else text for n, text in enumerate(made["rows"][row]))
+    return made
+
+
+def _scaled(times):
+    return lambda text: f"{Decimal(text) * Decimal(times):f}"
+
+
+# One open step in thirty is within the share a missing row may explain. Each of these is no missing row:
+# the step closes once the cell is read another way, so the column asked about, or the one beside it, is not what it seems.
+@pytest.mark.parametrize("cell, value", [
+    (2, lambda text: {"借": "贷", "贷": "借"}[text]), (3, _scaled("0.0001")), (3, _scaled(10000)), (3, _scaled("0.01")),
+    (3, _scaled(100)), (3, _scaled("0.001")), (4, _scaled(-1))],
+    ids=["other side", "amount in 万", "amount times 万", "amount in cents", "amount times 100", "amount in 千", "balance below zero"])
+@pytest.mark.parametrize("field, column", [("balance", 5), ("amount", 4), ("direction", 3)])
+def test_a_step_that_closes_when_read_another_way_refutes_an_ordered_chain(field, column, cell, value):
+    assert not check(field, column, **_astray(15, cell, value)).supported
+
+
+@pytest.mark.parametrize("heading", ["计价数", "手续费", "入账金额", "备用栏"])
+def test_a_column_that_closes_a_step_the_asked_one_leaves_open_is_never_excluded(heading):
+    made = _astray(15, 3, lambda _text: "4321.00")
+    right = [row[3] for row in _long(SHUFFLED)["rows"]]
+    # Alone the one step stays open, as a missing row would leave it.
+    assert check("amount", 4, **made).supported
+    beside = ["1.11"] * 15 + [right[15]] + ["1.11"] * 14
+    result = check("amount", 4, rows=made["rows"], extra=[(heading, beside)])
+    assert (result.status, result.reason) == ("insufficient", assessed.RIVAL)
+    assert [item.rival for item in result.exclusions if not item.excluded] == ["column:7"]
+
+
+def test_a_flag_column_that_closes_the_open_step_is_a_competitor_too():
+    made = _astray(15, 3, lambda _text: "4321.00")
+    flags = [row[2] for row in made["rows"]]
+    assert check("direction", 3, rows=made["rows"], extra=[("另一标志", flags)]).reason == assessed.RIVAL

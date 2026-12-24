@@ -156,13 +156,18 @@ from .cases import ServiceError
 #      whose balance is proved not to move is settled without its direction or status.
 #      A broken posting's remark holds no table; (人民币) or (CNY) in a heading names a currency, no unit.
 #      A blank unit cell is yuan where its column writes nothing or yuan, and waits where it writes another unit.
-REREAD_GENERATION = 36
+#  38  table-structure-reading-v12 (F86): the time under a heading of its own is told by the whole column, a date
+#      column and a clock column make one time; a CSV that names all of a ledger but its amount or its time
+#      keeps its heading row and is asked about, instead of being kept as source rows only.
+#      A unit column headed 单位 or 计量单位 is read by its cells, one merged cell for every row it covers; a
+#      blank one beside written units takes the unit the balance chain proves for its row.
+REREAD_GENERATION = 38
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "5257e5e8bf7110a48468bddd6bda788c"}
+READINGS_PINNED = {38: "a6eef3244d9d245f80c15b21fb154afd"}
 
 
 def readings_digest():

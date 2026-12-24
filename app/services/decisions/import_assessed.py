@@ -34,8 +34,10 @@ VERSION = "import-assessed-v3"
 KIND = "assessed_column"
 WHOLE, CHAIN, ORDERED = "whole_column", "chain_closed", "chain_ordered"
 # ORDERED: rows of one instant printed in another order, and postings the file leaves out, break a true chain.
-# It takes this many steps, this share of them closing, and no step that closes with its sign turned.
+# It takes this many steps, this share of them closing, and no open step that another reading of its own cells
+# or another column of the table closes (`_ordered`, `competition`): what stays open may only be a missing row.
 _ORDERED_STEPS, _ORDERED_SHARE = 20, Decimal("0.9")
+_SCALES = tuple(Decimal(10) ** n for n in (2, 3, 4, 6, 8))
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -246,11 +248,11 @@ def _stamps(region, roles):
 
 
 def _ordered(region, roles):
-    """(steps, closing, turned) of the balance equation where the rows of one instant may stand in any order.
+    """(steps, closing rows, open rows, contradicted rows) of the balance equation where the rows of one instant may stand in any order.
 
     A row closes when the balance before it is the balance another row of the same instant leaves, or what the
-    instant before left; every balance serves one row. `turned` counts the rows that do so only with the opposite
-    sign. The instants follow the clock, or the rows where none is read. None where a row states no balance, no
+    instant before left; every balance serves one row. A row left open is contradicted where it would close with
+    the opposite sign, on another scale (元 for 万元) or with its balance on the other side of zero. The instants follow the clock, or the rows where none is read. None where a row states no balance, no
     movement or no time."""
     from . import import_queue
 
@@ -269,40 +271,50 @@ def _ordered(region, roles):
             if movement is None or after is None or stamp is None:
                 return None
             if movement:
-                entries.append((stamp, after - movement, after, movement))
+                entries.append((stamp, after - movement, after, movement, index))
         if len(entries) < 2:
             continue
         entries.sort(key=itemgetter(0))
         ways = []
         for forward in (True, False) if stamps is None else (True,):
-            closing = turned = 0
+            closing, astray, against = set(), set(), set()
             carried = Counter()
             for _stamp, block in groupby(entries if forward else entries[::-1], key=itemgetter(0)):
                 block = list(block)
-                left = Counter(after for _s, _before, after, _m in block)
+                left = Counter(entry[2] for entry in block)
                 open_rows = []
-                for _s, before, after, movement in block:
+                for _s, before, after, movement, index in block:
                     if left[before] > (before == after):
                         left[before] -= 1
-                        closing += 1
+                        closing.add(index)
                     else:
-                        open_rows.append((after, movement))
-                for after, movement in open_rows:
+                        open_rows.append((after, movement, index))
+                started = bool(carried)
+                for after, movement, index in open_rows:
                     if carried[after - movement] > 0:
                         carried[after - movement] -= 1
-                        closing += 1
-                    elif carried[after + movement] > 0 or left[after + movement] > 0:
-                        turned += 1
+                        closing.add(index)
+                        continue
+                    # The very first posting has nothing before it.
+                    others = [after + movement, -after - movement, *(after - movement * scale for scale in _SCALES),
+                              *(after - movement / scale for scale in _SCALES)]
+                    if started or len(block) > 1:
+                        astray.add(index)
+                    if any(carried[before] > 0 or left[before] > (before == after) for before in others):
+                        against.add(index)
                 carried = +left or carried
-            ways.append((len(entries) - 1, closing, turned))
-        totals.append(max(ways, key=itemgetter(1)))
-    return tuple(map(sum, zip(*totals))) if totals else None
+            ways.append((len(entries) - 1, closing, astray, against))
+        totals.append(max(ways, key=lambda way: len(way[1])))
+    if not totals:
+        return None
+    steps, *rows = zip(*totals)
+    return sum(steps), *(frozenset().union(*parts) for parts in rows)
 
 
 def _closes_ordered(read):
     """Whether what `_ordered` counted proves the columns read together."""
-    return (read is not None and read[0] >= _ORDERED_STEPS and not read[2]
-            and read[1] >= _ORDERED_SHARE * read[0])
+    return (read is not None and read[0] >= _ORDERED_STEPS and not read[3]
+            and len(read[1]) >= _ORDERED_SHARE * read[0])
 
 
 def _chain(region, roles):
@@ -348,14 +360,15 @@ def _chain(region, roles):
     return steps, True if steps and len(orders) == 1 and not unread else None
 
 
-def competition(region, field, column, profile, *, ordered=False):
+def competition(region, field, column, profile, *, ordered=None):
     """Every other physical column of the region: (column, exclusion fact or None), in column order.
 
     The set is complete by construction: it is the region's own columns less
     the asked one. A column is removed only by what the rules already decided,
     by its content, by a heading naming another subject, or by a balance chain
     it breaks. An unfamiliar heading over fitting content stays open.
-    `ordered`: the asked column itself closes only as `_ordered` reads it, so a
+    `ordered`: the rows the asked column itself leaves open where it closes only as
+    `_ordered` reads it. No column that closes one of those rows goes, and a
     money column goes only where fewer than half of its own steps close so."""
     from . import import_proofs, import_queue
 
@@ -366,7 +379,11 @@ def competition(region, field, column, profile, *, ordered=False):
         written, name = len(_written(cells)), table_import._norm(heading)
         numbers, read = {"written": written}, [n, heading, list(cells)]
         kind = None
-        if n in region.decided:
+        if ordered and n not in roles.values() and written and (
+                other := _ordered(region, {**roles, field: n})) is not None and other[1] & ordered:
+            # Whatever its heading says, it closes a step the asked column leaves open.
+            pass
+        elif n in region.decided:
             kind, read = "rival_decided", [n, region.decided[n]]
         elif import_queue._private_identity(heading):
             kind = "rival_identity"
@@ -383,9 +400,9 @@ def competition(region, field, column, profile, *, ordered=False):
             kind = "rival_other_use"
         elif field in CHAINED:
             steps, closes = _chain(region, {**roles, field: n})
-            if ordered:
-                if (read := _ordered(region, {**roles, field: n})) is not None and read[1] * 2 < read[0]:
-                    kind, numbers = "rival_chain_astray", {**numbers, "steps": read[0], "closing": read[1]}
+            if ordered is not None:
+                if ((read := _ordered(region, {**roles, field: n})) is not None and len(read[1]) * 2 < read[0]):
+                    kind, numbers = "rival_chain_astray", {**numbers, "steps": read[0], "closing": len(read[1])}
                     read = [n, heading, list(cells)]
             elif closes is False:
                 kind, numbers = "rival_chain_broken", {**numbers, "steps": steps}
@@ -417,13 +434,13 @@ def verify(region, field, column, profile):
         return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]
-    path, ordered = WHOLE, False
+    path, ordered = WHOLE, None
     if field in CHAINED:
         roles = {**_roles(region), field: column}
         steps, closes = _chain(region, roles)
-        if not closes and (ordered := _closes_ordered(counted := _ordered(region, roles))):
-            facts.append(_fact("chain_orders", region, column, {"steps": counted[0], "closing": counted[1]}, sorted(roles.items())))
-            path = ORDERED
+        if not closes and _closes_ordered(counted := _ordered(region, roles)):
+            facts.append(_fact("chain_orders", region, column, {"steps": counted[0], "closing": len(counted[1])}, sorted(roles.items())))
+            path, ordered = ORDERED, counted[2]
         elif not closes:
             return refused("refuted" if closes is False else "insufficient",
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
