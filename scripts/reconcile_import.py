@@ -62,8 +62,9 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 
 三种结论分开计数，未核不算通过：
 
-- 不符（wrong）：原件写得明确，产品写入的值与之不同；或原件自相矛盾、无法认定，产品却计入。
-- 待看（review）：本工具读得清、产品却没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
+- 不符（wrong）：原件写得明确，产品写入的值与之不同；金额、方向、本方账号都写明却没有计入（``dropped:处置:原因码``）；
+  本方和对方登记成同一账号，收付各算一次（``both_ends_same_account``）；或原件自相矛盾、无法认定，产品却计入。
+- 待看（review）：只读得清一部分、或整行与已计入的完全相同，产品没有计入的行（``held:处置:原因码``），原件自身对不上（余额断开、
   表尾合计），或线索不足以断定是产品读错。
 - 未核（unverified）：本工具认不出这一格、这一列或这种文件。
 """
@@ -1598,7 +1599,10 @@ def _compare_accounts(report, region, record, out, wrong):
         return
     side = _direction(record)
     if side is None:
-        report.add("unverified", "peer_account:side")
+        if own and out.direction and record["payer_account"] == record["payee_account"]:
+            wrong("both_ends_same_account")     # 收付两边各算一次，方向也看不出
+        else:
+            report.add("unverified", "peer_account:side")
         return
     stored = record["payee_account" if side == "out" else "payer_account"] or ""
     if stored:
@@ -1711,6 +1715,7 @@ def reconcile(tables, unread, source, kept=None):
     for record in source.records:
         if record["disposition"] == "duplicate" and record["amount"]:
             repeated[record["currency"]] += record["amount"]
+    counted = set()   # 已计入各行的整行内容，跨表累计
     serials = {}   # 流水 -> (成员, 流水号)：不同成员并成一笔而流水号不同的列为待看
     for table in tables:
         member = table.member
@@ -1723,6 +1728,8 @@ def reconcile(tables, unread, source, kept=None):
                 report.add("wrong", "table_not_registered", member)
             continue
         report.info["tables"] += 1
+        counted |= {_whole_row(table.rows[number]) for record in records
+                    if record["disposition"] == "imported" and (number := int(record["source_row"])) in table.rows}
         registered = [(int(document["header_row"]), document["columns"], document["fields"])
                       for document in documents[member] if document.get("header_row") and document.get("columns")]
         areas = regions(table, registered)
@@ -1751,7 +1758,7 @@ def reconcile(tables, unread, source, kept=None):
             if out.minus and out.settled != "book" and not out.hold:
                 report.info[f"minus_by_{out.settled}" if out.settled else "minus_undecided"] += 1
             if record["disposition"] not in {"imported", "duplicate"}:
-                _left_out(report, area, record, out, (member, number))
+                _left_out(report, area, record, out, (member, number), counted)
                 if record["reason_code"] in {"matched_cancellation", "reversal_pair"} and out.amount:
                     own = tuple(account_text(cell.text) for cell in out.own)
                     serial = _serial_of(number, area)
@@ -1982,8 +1989,13 @@ def _paid_and_returned(one, two, serial=True):
     return into.balance in ends if len(ends) == 1 else None
 
 
-def _left_out(report, region, record, out, where):
-    """没有计入的行。本工具读得清的逐行列为待看，按产品写明的处置和原因分计。"""
+def _whole_row(row):
+    return hashlib.sha256("\x1f".join(cell.text.strip() for cell in row).encode()).digest()
+
+
+def _left_out(report, region, record, out, where, counted=()):
+    """没有计入的行，按产品写明的处置和原因分计。金额、方向、本方账号都读得清的就该计入，漏了是错；
+    整行与另一笔已计入的完全相同的，以及只是读得出金额的，列为待看。"""
     reason = f"{record['disposition']}:{record['reason_code'] or ''}"
     if region.total(where[1]):
         report.info["left_out_total_line"] += 1
@@ -2000,6 +2012,8 @@ def _left_out(report, region, record, out, where):
             report.add("unverified", f"left_out_unread:{reason}")
         else:
             report.info["left_out_not_a_trade"] += 1
+    elif out.direction and _numbers(out.own) and not region.borrowed and _whole_row(region.table.rows[where[1]]) not in counted:
+        report.add("wrong", f"dropped:{reason}", *where)
     else:
         report.add("review", f"held:{reason}", *where)
 

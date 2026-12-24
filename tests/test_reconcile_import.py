@@ -204,6 +204,7 @@ def test_a_correct_registration_has_no_finding():
     ({"self_account": "SYN-B1", "payer_account": "SYN-B1", "payee_account": "SYN-A1"}, "own_account_is_peer"),
     ({"payee_account": "SYN-X9"}, "peer_account"),
     ({"payee_account": ""}, "peer_account_dropped"),
+    ({"payee_account": "SYN-A1"}, "both_ends_same_account"),
     ({"flow_id": None}, "flow_missing"),
     ({"flow_id": 3}, "merged_distinct"),
     ({"disposition": "duplicate", "flow_id": 3}, "merged_distinct"),
@@ -372,8 +373,15 @@ ROW = "2026-01-02 10:00:00,SYN-A1,SYN-B1,出,10.00,90.00"
 
 
 def test_readable_rows_left_out_are_listed_by_reason():
-    report = report_of(BOOK, disposition="unresolved", reason_code="row_width", flow_id=None)
-    assert not report.wrong and report.review == {"held:unresolved:row_width": 1}
+    left_out = {"disposition": "unresolved", "reason_code": "row_width", "flow_id": None}
+    report = report_of(BOOK, **left_out)
+    assert report.wrong == {"dropped:unresolved:row_width": 1} and not report.review     # 金额、方向、本方账号都写明
+    for unclear in (ROW.replace("SYN-A1", ""), ROW.replace("SYN-A1", "NULL")):
+        _item, source = registered(BOOK, **left_out)
+        report = tool.reconcile(tables("a.csv", table(PLAIN, unclear)), {}, source)
+        assert not any(code.startswith("dropped") for code in report.wrong) and report.review["held:unresolved:row_width"] == 1
+    for peer in ("", "NULL", "0", "支付平台/张", "SYN***1"):                               # 对方写法不影响这一笔该不该计入
+        assert report_of(table(PLAIN, ROW.replace("SYN-B1", peer)), **left_out).wrong["dropped:unresolved:row_width"] == 1
     for code in ("matched_cancellation", "reversal_pair"):
         report = report_of(BOOK, disposition="non_transaction", reason_code=code, flow_id=None)
         assert not report.review and report.info["left_out_cancelled_pair"] == 1
@@ -644,7 +652,14 @@ def test_what_the_balances_cannot_settle_is_no_give_back():
 
 def test_rows_left_out_without_anything_counted():
     report = report_of(table(PLAIN, ROW), disposition="unresolved", reason_code="x", flow_id=None)
-    assert report.review == {"held:unresolved:x": 1, "nothing_counted": 1}
+    assert report.wrong == {"dropped:unresolved:x": 1} and report.review == {"nothing_counted": 1}
+
+
+def test_a_second_copy_of_a_counted_row_may_be_left_out():
+    item, source = registered(table(PLAIN, ROW, ROW))
+    source.records[1].update(disposition="unresolved", reason_code="x", flow_id=None)
+    report = tool.reconcile([item], {}, source)
+    assert not {code for code in report.wrong if code.startswith("dropped")} and report.review["held:unresolved:x"] == 1
 
 
 def test_rows_merged_inside_one_table():
@@ -837,7 +852,7 @@ def test_the_currency_total_is_recomputed_from_the_original():
 def test_a_total_that_needs_the_rows_left_out_is_listed():
     data = table(PLAIN, ROW, "2026-01-02 11:00:00,SYN-A1,SYN-B1,出,20.00,", "合计,,,,30.00,")
     report = report_of(data, disposition="unresolved", reason_code="x", flow_id=None)
-    assert report.review == {"held:unresolved:x": 1, "total_equals_only_with_held_rows": 1}
+    assert report.wrong == {"dropped:unresolved:x": 1} and report.review == {"total_equals_only_with_held_rows": 1}
 
 
 def test_a_side_column_is_compared_with_its_own_side():
@@ -1133,7 +1148,7 @@ def test_an_amount_the_balance_scales_differently_is_listed():
 
 @pytest.mark.parametrize("header, row, changes, code", [
     (PLAIN, ROW.replace("出", "Q7"), {}, "direction:word"),
-    (PLAIN, ROW, {"payer_account": "SYN-A1", "payee_account": "SYN-A1"}, "peer_account:side"),
+    (PLAIN, ROW.replace("出", "Q7"), {"payer_account": "SYN-A1", "payee_account": "SYN-A1"}, "peer_account:side"),
     (PLAIN.replace("对方账号", "Q7"), ROW, {}, "peer_account:no_column"),
     (PLAIN.replace("本方账号", "收款人账号").replace("对方账号", "Q7"), ROW, {"self_account": ""}, "payer_account:no_column")])
 def test_what_the_original_gives_no_column_or_word_for_is_unverified(header, row, changes, code):
