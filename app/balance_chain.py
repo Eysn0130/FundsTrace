@@ -788,8 +788,8 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
     A source names the book a credit card or other liability ledger (``source_book_kind``), and every record of the
     ledger, from all its sources and in the order of the written times, joins the next when a payment out raises
     the balance and a receipt lowers it. The name alone proves nothing: many such books write the balance as money
-    held, a debt being negative. Nor do the balances alone. A ledger that could join as money held too, a gap, a
-    record without a time, balance or direction, or a balance a statement says is no book balance leaves the
+    held, a debt being negative. Nor do the balances alone. A ledger that could join as money held too, two records
+    alike in time, amount, direction and balance, a gap, a record without a time, balance or direction, or a balance a statement says is no book balance leaves the
     ledger out, and it is read as before."""
     from . import db
     named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
@@ -811,15 +811,18 @@ def owed_ledgers(case_id, *, account_claims=None, same_side=None):
         if key in undated or not 2 <= len(rows) <= REBUILT_ROWS or any(
                 row["balance"] is None or len(_moves(row)) > 1 or row["id"] in withheld for row in rows):
             return False
-        # Money held needs each balance a record starts from to be the one another left, but for the first. Where
-        # that is so in any order at all, even one the clocks leave open, nothing tells the two writings apart.
-        left = Counter(Decimal(row["balance"]) for row in rows)
-        started = Counter(Decimal(row["balance"]) - _moves(row)[0] for row in rows)
-        if (started - left).total() <= 1:
+        posted = [ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows]
+        if len({(row.start, row.end, row.moves, row.balance) for row in posted}) < len(posted):
+            return False  # one record printed twice, or two: the balances cannot say
+
+        def may_join(sign):
+            """In whatever order, each balance a record starts from is one another left, but for the first."""
+            started = Counter(row.balance - sign * row.moves[0] for row in posted)
+            return (started - Counter(row.balance for row in posted)).total() <= 1
+        # Where money held may join too, even in an order the clocks rule out, the writing is not told.
+        if may_join(1) or not may_join(-1):
             return False
-        ledger = ledger_sequences.rebuild(
-            (ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows),
-            liability=True)
+        ledger = ledger_sequences.rebuild(posted, liability=True)
         return len(ledger.stretches) == 1 and all(
             proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
 

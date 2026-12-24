@@ -119,6 +119,16 @@ def test_a_book_that_could_join_both_ways_names_no_writing(client, make_case, wa
     assert balance_chain.owed_ledgers(case_id) == frozenset()
 
 
+@pytest.mark.parametrize("balances", [(-800, -600, -600), (-800, -600, -400, -400), (-800, -800, -600)])
+def test_a_book_with_one_row_printed_twice_names_no_writing(client, make_case, balances):
+    """Money held, 200 received each time in one second: as a debt the rows seem to join once one is taken for a copy."""
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "摘要", "余额"]
+    rows = [["2026-01-10 10:00:00", CARD, OTHER, "进", "200.00", "CNY", "退款", f"{balance}.00"] for balance in balances]
+    case_id = make_case(f"重复行 {balances}")
+    register(client, case_id, ("card.csv", _csv(["信用卡账单（合成）"] + [""] * 7, [headers, *rows])))
+    assert balance_chain.owed_ledgers(case_id) == frozenset()
+
+
 @pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
 def test_a_book_that_does_not_prove_its_writing_vouches_for_nothing(client, make_case, broken):
     """The debt reading needs the name and the whole ledger. Each repayment waits as before, counted in both books."""
