@@ -513,3 +513,59 @@ def test_notes_of_records_far_apart_in_a_large_source_are_read_within_the_budget
     finally:
         connection.execute(f"set threads={threads}")
         database._set_memory_limit(connection, before)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_change_of_balance_is_answered_by_its_neighbours_as_by_its_whole_book(database, make_case, monkeypatch, seed):
+    """Every way a book blocks or states the balance before a record, against the frozen reading of all of it."""
+    import random
+    from app import table_import
+
+    draw, cid = random.Random(seed), make_case("SYN neighbours")
+    profile, read, reasons, number = max(table_import.SOURCE_LEDGER_PROFILES), [], set(), 0
+    original = source_ledger._record_pages
+
+    @contextmanager
+    def seen(case_id, ids, *, members=(), originals=()):
+        read.append(bool(members))
+        with original(case_id, ids, members=members, originals=originals) as pages:
+            yield pages
+
+    monkeypatch.setattr(source_ledger, "_record_pages", seen)
+    for turn in range(30):
+        source = f"SYN-{seed}-{turn}"
+        database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,row_kind,parser_version,mapping_json,sheet)
+            values (?,?,'SYN.csv','',1,'append','table_record',?,'{}','')""", [source, cid, profile])
+        odd, zoned, blocked, targets = draw.random() < .1, draw.random() < .15, draw.random() < .3, []
+        for member in ("SYN-0", "SYN-1"):
+            database.x("""insert into import_members(case_id,source_id,member_path,role,sha256,size_bytes,encoding,row_count)
+                values (?,?,?,'table','SYN',1,'utf-8',9)""", [cid, source, member])
+        for place in range(1, draw.randint(3, 14)):
+            number += 1
+            kind = "context" if blocked and draw.random() < .1 else draw.choice(("financial", "ledger"))
+            stamp = f"2026-01-0{draw.randint(1, 3)} 10:00:0{draw.randint(0, 3)}" + draw.choice(("", "", ".5", ".500000"))
+            stamp = "2026-01-02" if odd and draw.random() < .3 else stamp.replace(" ", draw.choice(" T"))
+            own, amount = draw.choice(('SYN-A', 'SYN-A', 'SYN-A', 'SYN"b\\')), "0.00" if kind == "ledger" else "1.00"
+            row = {**dict.fromkeys(source_ledger.FLOW_FIELDS, ""), "payer_account": own, "self_account": own, "payee_account": "SYN-Z",
+                   "amount": amount, "currency": "CNY", "balance": draw.choice((None, "5.00", "7.10", "-3.00", "5.00")),
+                   "trade_time": None if kind == "context" and draw.random() < .5 else stamp,
+                   "trade_time_utc": stamp if zoned and draw.random() < .8 else None, "trade_time_original": None, "trade_time_offset": None}
+            evidence = {"policy": source_ledger.POLICY, "kind": kind, "row": row, "signed_amount": amount, "source_currency": "CNY",
+                        "header_scope": draw.choice((1, 1, 1, 2)), "source_direction": "借", "direction": "out", "own_card": draw.choice(("", "", "", "卡\x1f1")),
+                        "reported_status": "", "issues": [], "balance_before": "4.00" if draw.random() < .05 else None}
+            validate(json.dumps(evidence))
+            database.x("insert into import_records values (?,?,?,?,?,?,'imported','',?)", [cid, source, place, draw.choice(("SYN-0", "SYN-0", "SYN-0", "SYN-1")),
+                       place, f"{source}-{place}", json.dumps({FIELD: json.dumps(evidence, ensure_ascii=False)}, ensure_ascii=False)])
+            database.x("insert into flows(id,case_id,payer_account,payee_account,self_account,amount,currency) values (?,?,?,'SYN-Z',?,?,'CNY')",
+                       [number, cid, own, own, amount])
+            database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'imported')", [cid, source, place, number])
+            if kind == "ledger":
+                targets.append(number)
+                database.x("insert into source_ledger_index(case_id,flow_id) values (?,?)", [cid, number])
+        for ids in (targets, targets[:1]):
+            answer = source_ledger.information(cid, ids)
+            assert answer == frozen_information(cid, ids), (source, ids)
+            reasons |= {item["balance_change"]["reason"] for item in answer.values()}
+    assert reasons >= {None, "balance_missing", "unlocated_source_record", "time_basis_incomparable",
+                       "posting_order_unknown", "no_preceding_source_balance", "preceding_balance_missing"}, reasons
+    assert True in read and read.count(False) > 5 * read.count(True)  # The whole book only for a clock written another way.
