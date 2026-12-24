@@ -323,14 +323,17 @@ def test_an_ordinary_ledger_that_writes_no_unit_goes_in_as_before(client, make_c
 
 
 @pytest.mark.parametrize("unit_open", [False, True])
-def test_a_reference_conflict_only_the_read_rows_show_waits_for_the_user(client, make_case, unit_open):
+def test_another_reference_in_some_rows_keeps_none_of_them_out(client, make_case, unit_open):
     renamed = UNKNOWN if unit_open else {}
     rows = [[*row, f"SYN{i:04}", f"REF{i:04}" if i >= 18 else ""]
             for i, row in enumerate(_rows(scale=100 if unit_open else 1))]
     content = "\n".join(",".join(line) for line in [
         [*[renamed.get(name, name) for name in HEAD], "交易流水号", "凭证号"], *rows]).encode() + b"\n"
     view = preview(client, make_case(), content)
-    assert view["table_summary"]["reason_counts"].get("conflicting_field") == 6 and view["automatic"] is False
+    # A second number says nothing against the money its row writes (F84, 2026-12-24): six rows used to wait.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 24}
+    # Which column names the payment is still the user's to say where its headings were read, not known.
+    assert view["automatic"] is (not unit_open)
 
 
 def test_a_new_reference_conflict_takes_back_the_automatic_import():

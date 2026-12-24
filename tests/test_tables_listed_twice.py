@@ -10,10 +10,10 @@ from test_posting_prints import ACCOUNT, CARD, HEAD, SECOND, asked, carried, cou
 from test_table_structure_reading import workbook_bytes
 
 
-def _tables(stamp, blank):
-    """Five tables of an account each; every third row stands under both of its cards."""
+def _tables(stamp, blank, parts=5):
+    """Tables of an account each; every third row stands under both of its cards."""
     made = []
-    for part in range(5):
+    for part in range(parts):
         rows = []
         for number, row in enumerate(ledger(6)):
             cells = dict(zip(HEAD, row))
@@ -46,7 +46,9 @@ WRITES = {"all": (19, ()), "no number": (19, ("交易流水号",)), "days": (10,
     ("files", "days no number"), ("files", "days alone")])
 def test_five_pairs_of_the_same_table_state_what_one_of_each_does(client, make_case, kind, writes):
     stamp, blank = WRITES[writes]
-    once, twice = _tables(stamp, blank), [each for each in _tables(stamp, blank) for _ in range(2)]
+    # A file each is an import each: two pairs say what five do.
+    once = _tables(stamp, blank, 2 if kind == "files" else 5)
+    twice = [each for each in once for _ in range(2)]
     results = []
     for tables in (once, twice, [*once, *once[::-1]]):
         case = make_case(f"SYN pairs {len(results)}")

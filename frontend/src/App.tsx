@@ -531,7 +531,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
             ref={selectedId === item.id ? currentCaseButton : undefined} aria-label={item.name} aria-pressed={selectedId === item.id}
             disabled={operationBusy} onClick={() => void chooseCase(item.id)}>
             <img className="case-glyph ui-icon" src="/static/ui-icons/folder.svg" alt="" />
-            <span className="case-label"><span>{item.name}</span><small>案件 ID {item.id}
+            <span className="case-label"><span title={item.name}>{item.name}</span><small>ID {item.id}
               {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
             </small></span>
             {caseCounts[item.id] != null && <span className="case-count">{caseCounts[item.id].toLocaleString('zh-CN')} 笔</span>}

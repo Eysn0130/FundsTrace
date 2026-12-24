@@ -40,8 +40,8 @@ def test_unit_statement_without_proof_never_writes_the_raw_amount(monkeypatch, p
     else:
         assert not {"1.50", "2.50"} & set(amounts(raw(note, layout), **options))
     monkeypatch.setattr(table_import, "_payment_table_requirement", lambda rows: (False, False))
-    if note.startswith("字段说明"):
-        # The reading without the gate books the raw figure as yuan.
+    if note.startswith("字段说明") or layout == "inline":
+        # The reading without the gate books the raw figure as yuan; a remark never sets a row's unit.
         assert "1.50" in amounts(raw(note, layout), **options)
     else:
         # The unit reader withholds these on its own as well.

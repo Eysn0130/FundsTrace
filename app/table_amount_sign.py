@@ -84,7 +84,8 @@ RECEIPT_KEY = "amount_sign"
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
                              "amount-sign-reading-v5", "amount-sign-reading-v6",
-                             "amount-sign-reading-v7", "amount-sign-reading-v9", "amount-sign-reading-v10"))
+                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
+                             "amount-sign-reading-v10"))
 
 
 def session_read(request):
@@ -1887,6 +1888,8 @@ def flag_outcomes(books, proven, paired):
         balanced = any(fact.get("balance") is not None for fact in ledger)
         paid = {fact["amount"] for fact in ledger if _plain_flag(fact) and fact["flag"] == "out"}
         notation = minus_is_out and not signs["out", "+"] and not signs["in", "-"] and verdict in {"stand", "rows", "owing", "unshown"}
+        written_minus = any(fact["flag"] == "out" and fact["sign"] == "-" and not fact["held"] and not fact.get("reversal")
+                            for fact in ledger)
         for fact in ledger:
             key = fact["path"], fact["row"]
             if key not in proved:
@@ -1901,7 +1904,9 @@ def flag_outcomes(books, proven, paired):
             elif verdict == "question" or steady and proved[key] == "in" and (not taken_back or plain["out"] > plain["in"] or fact["flag"] == "in"):
                 direction = None
             elif fact.get("reversal") and not proved[key]:
-                direction = _turned(fact["flag"]), "explicit_direction"  # It takes back what its flag names.
+                # It takes back what its flag names, unless the ledger writes every payment 出 with a minus.
+                usual = fact["flag"] == "out" and written_minus and not signs["out", "+"]
+                direction = "out" if usual else _turned(fact["flag"]), "explicit_direction"
             elif minus_is_out and not proved[key] and set(peers) == {"in"}:
                 direction = None
             elif proved[key]:
