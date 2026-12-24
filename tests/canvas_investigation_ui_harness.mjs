@@ -18,8 +18,8 @@ const sourceGraph = () => ({ nodes: [
 ], edges: [{ source: 'A', target: 'B', cnt: 2, ids: ['9007199254740993', '9007199254740994'],
   amount_totals: [{ currency: 'CNY', amount: '10000000000000000.01' }, { currency: 'USD', amount: '0.02' }] }],
 tracked_ids: ['9007199254740993', '9007199254740994'], main_accounts: ['A'] });
-const projection = (amount = '0.01') => ({ nodes: [{ account: 'A', in_cnt: 0, out_cnt: 1,
-  in_totals: [], out_totals: [{ currency: 'CNY', amount }] }, { account: 'B', in_cnt: 1, out_cnt: 0 }],
+const projection = (amount = '0.01') => ({ nodes: [{ account: 'A', name: 'Synthetic A', in_cnt: 0, out_cnt: 1,
+  in_totals: [], out_totals: [{ currency: 'CNY', amount }] }, { account: 'B', name: 'Synthetic B', in_cnt: 1, out_cnt: 0 }],
 edges: [{ source: 'A', target: 'B', cnt: 1, ids: ['9007199254740993'], amount_totals: [{ currency: 'CNY', amount }] }],
 timeline: [{ time: time1 }, { time: time2 }], summary: { amount_totals: [{ currency: 'CNY', amount }] } });
 
@@ -186,7 +186,25 @@ test('bounded display remains empty while pending or failed and only an explicit
   assert.equal(JSON.stringify(h.state.lastGraph), original);
 });
 
-test('projection merges original account metadata and leaves the complete source facts lossless', async () => {
+test('no figure of the whole canvas stays on a node, a subtotal or the undrawn count inside a window', async () => {
+  // A withdrawal outside the window: the whole canvas lists it on A, the window's own reading does not.
+  const h = fixture(), full = h.state.lastGraph;
+  full.nodes[0].terminal_subtotals = [{ kind: 'cash', direction: 'out', label: '取现', cnt: 1, amount_totals: [{ currency: 'CNY', amount: '500.00' }] }];
+  full.undrawn = { count: 2, amount_totals: [{ currency: 'CNY', amount: '16.00' }] };
+  h.state.presentation.timeWindow = { start: '', end: time1, includeUndated: true };
+  assert.equal(h.api.displayGraph(full).undrawn, null, 'an unread window shows no count of the whole canvas');
+  h.respond(0, { ...projection(), undrawn: { count: 1, amount_totals: [{ currency: 'CNY', amount: '6.00' }] } }); await flush();
+  const display = h.api.displayGraph(full);
+  assert.equal(Object.hasOwn(display.nodes[0], 'terminal_subtotals'), false);
+  assert.deepEqual(clone(display.undrawn), { count: 1, amount_totals: [{ currency: 'CNY', amount: '6.00' }] });
+  // The same inside a relation filter of that window.
+  const subset = { ...display, edges: [] };
+  h.api.scopeGraph(subset, display); h.respond(1, { nodes: projection().nodes, edges: [] }); await flush();
+  const scoped = h.api.scopeGraph(subset, display);
+  assert.equal(scoped.nodes.length, 2); assert.equal(Object.hasOwn(scoped.nodes[0], 'terminal_subtotals'), false);
+});
+
+test('projection keeps current account metadata and leaves the complete source facts lossless', async () => {
   const h = fixture(), original = JSON.stringify(h.state.lastGraph);
   h.state.presentation.timeWindow = { start: '', end: time1, includeUndated: true };
   h.api.displayGraph(h.state.lastGraph); h.respond(0, projection('9007199254740993.01')); await flush();
@@ -580,10 +598,11 @@ test('UTC preview displays selected transaction facts and replaces the initial m
   h.element('investigationEnd').value = '2026-04-05T23:59:59.999999Z';
   const checking = h.element('investigationTimePreview').click(); await flush();
   const selected = projection('9.06'); selected.timeline = [{time:'2026-04-05 16:02:03.456789+00:00'}];
-  selected.summary = {time_basis:'utc',time_incomparable_count:1,transactions:{cnt:3,total:'9.06',amount_totals:[{currency:'CNY',amount:'9.06'}]}};
+  selected.summary = {time_basis:'utc',time_incomparable_count:1,other_clock_count:2,transactions:{cnt:3,total:'9.06',amount_totals:[{currency:'CNY',amount:'9.06'}]}};
   h.respond(1, selected); await checking;
   assert.match(h.element('investigationStatus').textContent, /3 笔.*CNY 9.06/);
   assert.match(h.element('investigationStatus').textContent, /1 条未标时区记录未参与UTC比较/);
+  assert.match(h.element('investigationStatus').textContent, /2 笔时间依据不同，未参与播放/);
   assert.doesNotMatch(h.element('investigationTimeRange').textContent, /不能共同播放/);
   assert.match(h.element('investigationTimeRange').textContent, /16:02:03.456789\+00:00/);
 });
