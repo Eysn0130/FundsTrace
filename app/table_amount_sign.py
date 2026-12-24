@@ -63,17 +63,19 @@ SESSION_KEY = "_amount_sign_interpretation"
 # (flagged_books). Version 5: a row is a reversal where it says so and
 # nowhere else (_reversal_pairs). Version 6 (2026-12-24): money that came back
 # in a row writing the payment's direction again counts as it moved, where the
-# balances prove it (table_restorations).
-VERSION = 6
+# balances prove it (table_restorations). Version 7 (2026-12-24): a row that
+# writes no direction moves as its ledger printed the other way round proves,
+# and a written zero without one is a zero, not a question.
+VERSION = 7
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v6"
+READING = "amount-sign-reading-v7"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4",
-                             "amount-sign-reading-v5", "amount-sign-reading-v6"))
+                             "amount-sign-reading-v5", "amount-sign-reading-v6", "amount-sign-reading-v7"))
 
 
 def session_read(request):

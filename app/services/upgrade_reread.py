@@ -150,13 +150,17 @@ from .cases import ServiceError
 #  31  taken by a change that enters main before this one.
 #  32  amount-sign-reading-v6: money that came back in a row writing the payment's
 #      own flag counts as it moved, where the balances of its ledger prove it.
-REREAD_GENERATION = 32
+#  33 to 41  taken by changes that enter main before this one.
+#  42  amount-sign-reading-v7: a row that writes no direction, among rows of one
+#      moment printed the other way round, moves as the balances of its whole
+#      ledger prove; a written zero without a direction is a zero, not a question.
+REREAD_GENERATION = 42
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {32: "52d6688254e099755d51744afe6cc42a"}
+READINGS_PINNED = {42: "86a3e5d2b5eb0c89b1881bf846b25299"}
 
 
 def readings_digest():

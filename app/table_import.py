@@ -7483,6 +7483,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["reason"] = reason + "。" + table_amount_sign.STATUS_NOTE
     if blank_incomplete and issues and issues[0] == "unknown_status":
         notes.setdefault("reason", table_status.BLANK_REASON)
+    if reading is not None and amount == 0 and issues == ["missing_direction"]:
+        # A zero the original writes moved nothing either way: its missing direction, stated above for the
+        # observation of the source ledger, is no question (amount-sign-reading-v7). A blank or a dash is
+        # no zero (_money).
+        issues = []
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
