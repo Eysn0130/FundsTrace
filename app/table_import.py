@@ -8397,6 +8397,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
                       before, text, negative, coded, open_currency="", card=False, book, mark=False, status_columns=(),
                       declared=False, doubt=None, state=None, success=None, standing=False, limit_type=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
+    from . import counterparty
     stamp = times[0] if times else None
     status = sign["status"] if sign is not None else "other"
     card_number = _field(row, candidates, "self_card", [])
@@ -8429,7 +8430,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,
         "own": fields.get("self_account") or "", "card": card_number,
         "sub": table_amount_sign.subaccount(card_number),
-        "counter": fields.get("counter_account") or "", "counter_name": _text(fields.get("counter_name")).strip(),
+        # A placeholder (-, 0, 无) names nobody: two rows that both write one are not of one party.
+        **{key: value if counterparty.given(value, name=key == "counter_name") else "" for key, value in (
+            ("counter", fields.get("counter_account") or ""), ("counter_name", _text(fields.get("counter_name")).strip()))},
         # A currency nobody can read reads the balances under its writing (table_amount_sign.one_currency).
         "currency": currency or "", "open_currency": open_currency, "number": fields.get("trade_no") or "",
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
