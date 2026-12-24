@@ -151,13 +151,27 @@ from .cases import ServiceError
 #      (currency, unit, sign, receipt, posting); only a status or outcome column
 #      withholds its row, and only by a failure it records; a refund counts, a
 #      reversal without its original counts, a hold is told by the balances.
-REREAD_GENERATION = 34
+#  35  table-structure-reading-v11 (F84,
+#      user ruling of 2026-12-24): a heading says what its column holds and no
+#      cell changes that. Two columns of one name, bank or posting number that
+#      differ no longer withhold the row: the closest heading is read and both
+#      cells stay. 无, NULL, N/A, - and / are blank cells in status, flag,
+#      currency and amount columns; - is a flag only where the column writes +
+#      too. A two-ended row with one side blank counts with that side blank.
+#      amount-sign-reading-v8: a written flag the balances contradict counts as
+#      written, with a question, unless they prove money held; an income or
+#      expense column says its own direction; 存款 in a direction column is money
+#      received. F85: how an account is written (blank, a name, masked, all
+#      zeros, two own or two other columns that differ) never withholds a row
+#      whose amount, direction and own account or card are read, and no cell
+#      chooses the reading of a table; registered bank layouts included.
+REREAD_GENERATION = 35
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {34: "0efb08f02f886b73328f699eb4bf0f35"}
+READINGS_PINNED = {35: "c9f1604692090d5523fb251b77b37ff8"}
 
 
 def readings_digest():

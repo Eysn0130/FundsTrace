@@ -74,8 +74,8 @@ import re
 import unicodedata
 
 
-VERSION = 10
-POLICY = "table-structure-reading-v10"
+VERSION = 11
+POLICY = "table-structure-reading-v11"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -91,13 +91,16 @@ PLAN_FLAG = "_table_structure_read"
 # v8 does not take the row's own account as its counterparty (F80).
 # v9 reads the own number stated above the header whole (F81).
 # v10 reads totals by the balance and party headings of two rows (F82).
+# v11 keeps each column to what its heading says (F84): two writings of one
+# name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
+# no longer withhold a row.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            POLICY)
+            "table-structure-reading-v10", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -135,36 +138,41 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8, 9, 10)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8, 9, 10)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8, 9, 10)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8, 9, 10)
 
 
 def own_counterparty():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (8, 9, 10) or _FIXED.get()
 
 
 def whole_own_number():
-    return _ACTIVE.get() is True or _ACTIVE.get() == 9
+    return _ACTIVE.get() is True or _ACTIVE.get() in (9, 10)
 
 
 def stated_totals_and_parties():
-    """F82 reads only under the current version."""
-    return _ACTIVE.get() is True
+    """F82."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 10
+
+
+def fixed_headings():
+    """F84 and F85 (user ruling of 2026-12-24) read only under the current version, closed bank layouts included."""
+    return _FIXED.get()
 
 
 def own_identity_headings():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8, 9, 10)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -210,17 +218,24 @@ TOTAL_TEXT = "合计行，未计入资金统计；金额与本页或整表各行
 
 _ACTIVE = ContextVar("table_structure_reading", default=False)
 _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
+# F84 and F85 hold for a closed bank layout too, which keeps its own reading
+# of headers, totals and notes: a source of one records them with the
+# amount-sign reading (table_amount_sign), which reads the same layouts.
+_FIXED = ContextVar("table_fixed_headings", default=False)
 
 
 @contextmanager
-def reading(enabled, source_name=""):
-    """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name."""
-    token, named = _ACTIVE.set(enabled), _SOURCE_NAME.set(source_name or "")
+def reading(enabled, source_name="", fixed=None):
+    """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name.
+
+    ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
+    tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
+              (_FIXED, _FIXED.set(enabled is True if fixed is None else fixed)))
     try:
         yield
     finally:
-        _ACTIVE.reset(token)
-        _SOURCE_NAME.reset(named)
+        for variable, token in tokens:
+            variable.reset(token)
 
 
 def source_name():
@@ -228,13 +243,14 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-9 on replay (including archive members)."""
+    """False when off, True for current, or 2-10 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
-def pause():
-    """Stop the reading for the rest of the enclosing ``reading`` block."""
+def pause(fixed=False):
+    """Stop the reading for the rest of the enclosing ``reading`` block; ``fixed`` keeps F84 and F85."""
     _ACTIVE.set(False)
+    _FIXED.set(fixed and _FIXED.get())
 
 
 def _keyed(value):
