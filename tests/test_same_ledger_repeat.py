@@ -396,14 +396,17 @@ def test_a_confirmation_reading_other_repeats_than_its_preview_is_previewed_agai
 # A directory entry is not a managed upload the re-read reads (its state stays none).
 @pytest.mark.parametrize("carrier", ["table", "zip"])
 def test_an_upgrade_reread_writes_the_repeats_of_a_source_imported_before_the_reading(client, make_case, monkeypatch, carrier):
-    from app.services import import_posting_overlap, upgrade_reread
-    reading = import_posting_overlap._same_ledger_repeats
+    from app.services import import_posting_overlap, import_reprints, upgrade_reread
+    reading, relisted = import_posting_overlap._same_ledger_repeats, import_reprints.relisted
+    # Nor did the readings of that time know a row listed again (posting-identity-v14).
+    monkeypatch.setattr(import_reprints, "relisted", lambda *args: {})
     monkeypatch.setattr(import_posting_overlap, "_same_ledger_repeats", lambda *args, **options: None)
     case_id = make_case(f"Synthetic I7 reread {carrier}")
     _, receipt = _put(client, case_id, carrier, "SYN-L.csv", TWICE)
     assert (receipt["ok"], _paid(client, case_id)) == (4, (4, "1250.00", []))
     before = _row_facts(case_id)
     monkeypatch.setattr(import_posting_overlap, "_same_ledger_repeats", reading)
+    monkeypatch.setattr(import_reprints, "relisted", relisted)
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
     upgrade_reread.run_pending()
     state = client.get(f"/api/v1/cases/{case_id}/reread").json()
