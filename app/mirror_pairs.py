@@ -2268,12 +2268,16 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         return payer["id"] in vouched or _shares(references, payer["id"], payee["id"])
 
     timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
-    asked = [pair for pair in timed if not independent(*pair)]
-    broken = _both_broken(case_id, asked, dated, account_claims=classes.ledger_claims[1])
-    for pair in broken:
-        wait("both_ledgers_broken", pair)
-    if broken:  # A pair let go leaves two lone records.
-        gone = {payer["id"] for payer, _ in broken}
+    asked, gone = [pair for pair in timed if not independent(*pair)], set()
+    from . import mirror_doubts
+    doubted = mirror_doubts.doubted(case_id, asked, classes)
+    broken = {payer["id"] for (payer, _), lacking in
+              zip(asked, _broken(case_id, asked, dated, account_claims=classes.ledger_claims[1])) if all(lacking)}
+    for pair in asked:
+        if pair[0]["id"] in doubted | broken:
+            wait("counter_records" if pair[0]["id"] in doubted else "both_ledgers_broken", pair)
+            gone.add(pair[0]["id"])
+    if gone:  # A pair let go leaves two lone records.
         timed = [pair for pair in timed if pair[0]["id"] not in gone]
         timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
     for payer, payee in timed:
@@ -2282,7 +2286,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
 
 
 LONE_REACH = timedelta(minutes=10)
-# How far apart two ledgers may book one transfer: as far as a pending group reaches (v35).
+# How far apart two ledgers may book one transfer: as far as the three-day rule reads (RULE_DAYS), on the clock (v35).
 WHOLE_REACH = timedelta(days=3)
 
 
@@ -2769,16 +2773,25 @@ def _three_day(buckets, rules, boundary, spans=None):
     return pairs
 
 
-def _unresolved_movements(case_id):
+def _unresolved_movements(case_id, unnamed=False):
     """Index active, unposted rows which the effective ledger cannot show.
 
     A direction or amount still under review can break a balance proof
     just as a missing clock can. Use the raw account, currency and time
     interval, including the stored account digest when no row was posted.
+    ``unnamed``: a row whose own account is blank, or is none the case has a
+    ledger of, may be of any ledger of its source member.
     """
-    from . import balance_chain
-    spans = defaultdict(list)
-    with db.raw_rows("""select
+    from . import account_keys, balance_chain
+    spans, strangers = defaultdict(list), []
+    known = {balance_chain.account_key(row["raw"]): row["raw"] for row in db.q_raw(
+        f"select distinct raw_self_account raw from {db.case_flows(case_id)} where case_id=? and coalesce(raw_self_account,'')<>''",
+        [case_id])}
+    spelled = defaultdict(set)
+    for own, raw in known.items():
+        spelled[account_keys.spelling_key(raw)].add(own)
+    spelled.pop(None, None)
+    with db.raw_rows("""select r.source_id,r.member_path,
             json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
             json_extract_string(r.details_json,'$.balance_chain_row') facts,
             json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
@@ -2793,9 +2806,10 @@ def _unresolved_movements(case_id):
             own, unit = balance_chain.account_key(raw.get("self_account")), raw.get("currency") or ""
             if not own:
                 key, _ = balance_chain.pending_entry(record["facts"])
-                if not key:
-                    continue
-                own, unit = key
+                own, unit = key or (None, "")
+            # An own account no ledger bears by this spelling is the ledger another spelling of it names; one that
+            # names none, or is blank, may be any ledger of the same source member.
+            owners = {own} if own in known else spelled.get(account_keys.spelling_key(raw.get("self_account")))
             issues = data.get("issues", ())
             if "invalid_currency" in issues:
                 unit = ""
@@ -2824,7 +2838,21 @@ def _unresolved_movements(case_id):
                     high = _clamped(low, _MINUTE)
                 else:
                     high = low if low.microsecond else _clamped(low, _SECOND)
-            spans[own, unit, bool(utc)].append((low, high))
+            for owner in owners or filter(None, [own]):
+                spans[owner, unit, bool(utc)].append((low, high))
+            if not owners and unnamed:
+                strangers.append(((record["source_id"], record["member_path"]), (unit, bool(utc)), (low, high)))
+    if strangers:
+        members = defaultdict(set)
+        for row in db.q_raw(f"""select distinct r.source_id,r.member_path,f.raw_self_account raw
+                from {db.case_flows(case_id)} f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+                join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                where f.case_id=? and r.source_id in (select unnest(?::varchar[])) and coalesce(f.raw_self_account,'')<>''""",
+                            [case_id, sorted({source for (source, _), *_ in strangers})]):
+            members[row["source_id"], row["member_path"]].add(balance_chain.account_key(row["raw"]))
+        for member, scope, period in strangers:
+            for owner in members[member]:
+                spans[(owner, *scope)].append(period)
     return _movement_counts(spans)
 
 
@@ -2866,11 +2894,11 @@ def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
     return [pair for index, pair in enumerate(pairs) if closed[2 * index] and closed[2 * index + 1]]
 
 
-def _all_read(case_id, windows, closed):
+def _all_read(case_id, windows, closed, unnamed=False):
     """``closed`` of these (row, span), but False where the case holds a row of the ledger it could not enter there."""
     if not any(closed):
         return closed
-    overlaps = _unresolved_movements(case_id)
+    overlaps = _unresolved_movements(case_id, unnamed)
     result = []
     for (row, (low, high)), whole in zip(windows, closed):
         offset = row["trade_time"] - _clock(row)
@@ -2896,7 +2924,8 @@ def _swap_windows(case_id, pairs, dated, account_claims):
 
 
 def _one_whole(case_id, pairs, dated, *, account_claims=None):
-    """The pairs one of whose ledgers is proved by its balances to lack no row that would make them two transfers."""
+    """The pairs one of whose ledgers is proved by its balances to lack no row that would make them two transfers.
+    What a third ledger shows it lacks counts as far as the records its balances were carried from."""
     from . import balance_chain
     if not pairs:
         return []
@@ -2905,20 +2934,29 @@ def _one_whole(case_id, pairs, dated, *, account_claims=None):
     for side in (0, 1):
         asked = [(number, windows[2 * number + side]) for number in range(len(pairs)) if number not in whole]
         closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], *span) for _, (row, span) in asked],
-                                              index=index)
-        closed = _all_read(case_id, [window for _, window in asked], closed)
+                                              index=index, wide=True)
+        closed = _all_read(case_id, [window for _, window in asked], closed, unnamed=True)
         whole.update(number for (number, _), held in zip(asked, closed) if held)
     return [pair for number, pair in enumerate(pairs) if number in whole]
 
 
-def _both_broken(case_id, pairs, dated, *, account_claims=None):
-    """The pairs both of whose ledgers are proved by their balances to lack a row that could make them two transfers."""
+def _broken(case_id, pairs, dated, *, account_claims=None):
+    """For each pair, whether each of its two ledgers is proved by its balances to lack a row that could make the
+    two records two transfers: [(payer's, payee's)]."""
     from . import balance_chain
     if not pairs:
         return []
     windows, index = _swap_windows(case_id, pairs, dated, account_claims)
-    broken = balance_chain.broken_by_time([(row["self_account"], row["currency"], *span) for row, span in windows], index)
-    return [pair for number, pair in enumerate(pairs) if broken[2 * number] and broken[2 * number + 1]]
+    overlaps = _unresolved_movements(case_id, unnamed=True)
+
+    def unread(number, low, high):
+        row = windows[number][0]
+        offset = row["trade_time"] - _clock(row)
+        return overlaps(row["raw_self_account"], row["currency"], row["trade_time_utc"] is not None,
+                        _clamped(low, -offset), _clamped(high, -offset))
+    found = balance_chain.broken_by_time([(row["self_account"], row["currency"], *span) for row, span in windows],
+                                         index, unread)
+    return list(zip(found[::2], found[1::2]))
 
 
 def _covered(payer, payee, spans):
@@ -4826,7 +4864,7 @@ def rule_pairs(case_id, flow_ids):
         same_reference = any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items())
         basis = RULE_NAMES[row["rule"]]
         if row["rule"] == "mutual":
-            basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应"
+            basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
         elif same_reference:
             basis += "，参考号相同"
         elif same_serial and row["rule"] != "three_day":

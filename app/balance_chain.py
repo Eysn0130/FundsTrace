@@ -764,7 +764,7 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, wide=False):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -774,7 +774,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
     left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
     one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
-    ledgers, when the caller keeps it for several questions."""
+    ledgers, when the caller keeps it for several questions. ``wide``: what another ledger exposes counts as far as
+    the two outer records, whose balances carry the chain across all that lies between them, and the clocks' tolerance."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     timelines, intervals, undated, withheld, reach = index or _movement_index(
@@ -794,50 +795,80 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
         reserved = named_pairs[number // 2] if named_pairs else ()
+        if wide:
+            from .mirror_pairs import TOLERANCE, _clamped
+            start, end = min(start, _clamped(clocks[first - 1], -TOLERANCE)), max(end, _clamped(clocks[last], TOLERANCE))
         answers.append(not any(row["id"] in withheld for row in rows)
                        and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
                        and not _missing_movements(key, start, end, rows, intervals, reserved))
     return answers
 
 
-def broken_by_time(spans, index):
+def broken_by_time(spans, index, unread):
     """For each (account, currency, start, end): whether the ledger's own balances prove that it lacks a row there,
     from the nearest record before ``start`` to the nearest after ``end`` as far as the ledger goes.
 
-    They do when they follow the amounts somewhere in the span and no order of the records' written times makes them
-    follow throughout. A record with no time or no balance, two records alike, one a statement contradicts, more than
-    TIE_ORDERS records of one undecided time, or balances that never move with the amounts prove nothing.
-    ``index``: the ``_movement_index`` of these ledgers."""
+    They do when they follow the amounts somewhere, and no order at all, in or out of time, makes them follow
+    throughout. Read apart from each other are the stretches either side of what proves nothing: records of one
+    undecided time that hold one with no balance, two alike, one a statement contradicts, or more than TIE_ORDERS;
+    and a step a row the import could not enter may fill (``unread(number, low, high)``: whether span ``number``
+    has one between two times). ``index``: the ``_movement_index`` of these ledgers."""
     from bisect import bisect_left, bisect_right
     timelines, _, undated, withheld, reach = index
     answers = []
-    for account, currency, start, end in spans:
+    for number, (account, currency, start, end) in enumerate(spans):
         clocks, ordered = timelines.get((account, currency), ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
         if (account, currency) in undated or first == last:
             answers.append(False)
             continue
         first, last = max(first, 1), min(last, len(clocks) - 1)
-        rows = ordered[bisect_left(clocks, clocks[first - 1]):bisect_right(clocks, clocks[last])]
-        spelled = [reach(row) for row in rows]
-        answers.append(not any(row["id"] in withheld or row["balance"] is None for row in rows)
-                       and len({(row["trade_time"], row["amount"], row["self_account"] == row["payer_account"],
-                                 row["balance"]) for row in rows}) == len(rows)
-                       and not _tied_beyond(spelled, TIE_ORDERS)
-                       and any(_chains_by_time(rows[n:n + 2], spelled[n:n + 2], TIE_ORDERS) for n in range(len(rows) - 1))
-                       and not _chains_by_time(rows, spelled, TIE_ORDERS))
+        stretches, before = [[]], None
+        for run in _runs(ordered[bisect_left(clocks, clocks[first - 1]):bisect_right(clocks, clocks[last])], reach):
+            plain = (len(run) <= TIE_ORDERS and not any(row["id"] in withheld or row["balance"] is None for row in run)
+                     and len({(_signed(row), row["balance"]) for row in run}) == len(run))
+            if not plain or before is not None and unread(number, before, run[-1]["trade_time"]):
+                stretches.append([])
+            if plain:
+                stretches[-1] += run
+            before = run[0]["trade_time"]
+        steps = [[(row["balance"] - _signed(row), row["balance"]) for row in rows] for rows in stretches]
+        answers.append(any(set(old for old, _ in rows) & set(new for _, new in rows) for rows in steps)
+                       and not all(map(_one_path, steps)))
     return answers
 
 
-def _tied_beyond(reach, limit):
-    """Whether more than ``limit`` records, in time order, stand in one run of overlapping written times."""
-    latest, size = None, 0
-    for low, high in reach:
-        size = size + 1 if latest is not None and low <= latest else 1
-        latest = high if size == 1 else max(latest, high)
-        if size > limit:
-            return True
-    return False
+def _signed(row):
+    return -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
+
+
+def _one_path(steps):
+    """Whether steps (balance before, balance after) make one unbroken run in some order: an Eulerian path."""
+    degree, parent = defaultdict(int), {}
+
+    def root(value):
+        while parent.setdefault(value, value) != value:
+            parent[value] = value = parent[parent[value]]
+        return value
+    for old, new in steps:
+        degree[old] -= 1
+        degree[new] += 1
+        parent[root(old)] = root(new)
+    return sum(map(abs, degree.values())) <= 2 and len({root(value) for value in degree}) <= 1
+
+
+def _runs(rows, reach):
+    """The records, in time order, by runs whose written times overlap."""
+    runs, latest = [], None
+    for row in rows:
+        low, high = reach(row)
+        if latest is not None and low <= latest:
+            runs[-1].append(row)
+            latest = max(latest, high)
+        else:
+            runs.append([row])
+            latest = high
+    return runs
 
 
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):

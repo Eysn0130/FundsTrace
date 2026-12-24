@@ -23,7 +23,7 @@ from typing import NamedTuple
 import unicodedata
 
 from ... import (account_identity, account_keys, balance_chain, counterparty, db, ledger_joinings, ledger_sequences,
-                 mirror_pairs, source_ledger, table_import, transaction_time, time_precision)
+                 mirror_pairs, source_ledger, table_amount_sign, table_import, transaction_time, time_precision)
 from . import claims, counterparty_numbers, registry, unread_postings
 
 CLAIM = "PAIR-SAME-ASSESSED"
@@ -75,7 +75,8 @@ _NO_HOLDER = re.compile("清算|过渡|暂收|暂付|挂账|待处理|待划转|
 _HAN = re.compile("[一-鿿]")
 # Words that make a posting the return, the correction or somebody else's payment of another one.
 _OTHER_EVENT = re.compile(
-    "退回|退款|退汇|退票|退还|返还|冲正|冲账|冲红|红冲|冲回|冲销|冲抵|撤销|撤消|撤回|抹账|更正|调账|失败|未入账|挂账"
+    "|".join(table_amount_sign.REVERSAL_WORDS)
+    + "|退回|退款|退票|退还|返还|冲[账帐]|冲红|红冲|冲回|冲抵|撤消|撤回|抹[账帐]|更正|调[账帐]|失败|未入[账帐]|挂[账帐]"
     "|代付|代收|代发|代扣|代缴|代转|代理|代办|委托|垫付|第三方|refund|revers|chargeback|cancel|returned", re.I)
 # Cells that write a holder, a bank or a number: such a word there is part of a name.
 _NAMING = re.compile("(?:_name|_account|_card|_bank|_branch)$")

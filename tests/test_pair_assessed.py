@@ -18,10 +18,17 @@ C = "SYN-C-0003"
 
 
 @pytest.fixture(autouse=True)
-def model_path(monkeypatch):
-    """The model path alone: its simplest pairs are ones the mutual rule folds by itself (test_mirror_mutual.py)."""
+def ruled(monkeypatch):
+    """The model path alone: its simplest pairs are ones the mutual rule folds by itself (test_mirror_mutual.py).
+    Lists what that rule would have folded after the last import."""
+    real, found = mirror_mutual.folds, []
+
+    def folds(*args):
+        found[:] = real(*args)
+        return []
     monkeypatch.setattr(pair_group, "MODEL_PATH", True)
-    monkeypatch.setattr(mirror_mutual, "folds", lambda *_: [])
+    monkeypatch.setattr(mirror_mutual, "folds", folds)
+    return found
 
 
 def _books(client, make_case, paid=(), received=(), after=(), summary=("", ""), kind=("转账", "转账"),
@@ -186,7 +193,7 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
      "pair_rival_open"),
 ])
 def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
-        client, make_case, local, monkeypatch, change, reason):
+        client, make_case, local, monkeypatch, ruled, change, reason):
     cid, anchor, _ = _books(client, make_case, **change)
     before = state(client, cid)
     assert before[2] == 1
@@ -194,6 +201,8 @@ def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == reason
     assert not runtime.seen and not _decisions(cid) and state(client, cid) == before
+    # Two rows of the payer's own file that name no account could be the payment and its return the rule must know of.
+    assert not ruled or "paid" not in change
 
 
 @pytest.mark.parametrize("wide,path", [
@@ -251,7 +260,7 @@ def test_one_row_that_two_of_the_other_ledger_point_to_is_neithers(client, make_
     # Its other end blank, or booked at or just after the row that closes the balances.
     (True, _other("2041-03-12 10:30:00", B, "借", 499, "SN-R011")), (True, row("2041-03-20 11:00:00", B, A, "借", 43, 499, "SN-R011")),
     (True, row("2041-03-20 11:00:20", B, A, "借", 43, 499, "SN-R011"))])
-def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client, make_case, local, monkeypatch, wide, back):
+def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client, make_case, local, monkeypatch, ruled, wide, back):
     """A payment and its return both missing leave the balances closed. The next row that proves them closed can
     stand long after the pair: whatever the other ledger books up to it must be there."""
     cid, anchor, _ = _books(client, make_case, wide=wide, after=[back])
@@ -259,7 +268,7 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     review(client, cid, anchor)
     near = back[0] < "2041-03-06"
     assert _settled(client, cid, "pair")["reason"] == ("pair_return_open" if near else "pair_ledger_open")
-    assert not _decisions(cid)
+    assert not _decisions(cid) and not ruled
 
 
 @pytest.mark.parametrize("stamp,currency,booked,outcome", [
@@ -268,7 +277,7 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     ("2041-03-20 11:00:00", "CNY", False, "pair_ledger_open"), ("2041-03-20 11:00:20", "CNY", False, "pair_ledger_open"),
     ("10:30:00", "CNY", True, None)])
 def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
-        client, make_case, local, monkeypatch, stamp, currency, booked, outcome):
+        client, make_case, local, monkeypatch, ruled, stamp, currency, booked, outcome):
     """The payer's ledger lacks a payment and what a third account sent it: its balances still close."""
     cid = make_case("Synthetic third ledger")
     left = [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
@@ -283,6 +292,8 @@ def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
     _runtime(local, monkeypatch)
     review(client, cid, int(ours["rows"][3]["flow_id"]))
     assert _settled(client, cid, "pair")["reason"] == outcome and bool(_decisions(cid)) is (outcome is None)
+    # The mutual rule leaves it as well, and folds the pair where the ledger has the row.
+    assert bool(ruled) is (outcome is None)
 
 
 @pytest.mark.parametrize("onward,reason", [
@@ -376,7 +387,7 @@ def test_an_unread_row_of_somebody_elses_ledger_is_no_rival(client, make_case, l
     # A second transfer, back, after the first: the same order in both ledgers.
     ("10:01:12", "10:00:05", None),
 ])
-def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, local, monkeypatch, theirs, received, reason):
+def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, local, monkeypatch, ruled, theirs, received, reason):
     cid = make_case("Synthetic crossing")
     ours = register(client, cid, book("debit.csv", [
         row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
@@ -390,6 +401,8 @@ def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, loca
     _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
     review(client, cid, int(ours["rows"][3]["flow_id"]))
     assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+    # Nor does the mutual rule fold them, where the payee's balances prove a gap.
+    assert not ruled
 
 
 def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):

@@ -147,7 +147,7 @@ def _own(cells, heading, profile, issues):
     """The numbers written under the columns of the row's own account. None of a row whose cells may stand under
     other headings, nor where two columns read as that account."""
     names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
-    if not all(names) or max(cells, default=0) != len(names) or "column_count_mismatch" in issues:
+    if not all(names) or max(cells, default=0) > len(names) or "column_count_mismatch" in issues:
         return ()
     columns = table_import._candidates(names, profile)
     if any(len(columns.get(role, ())) > 1 for role in ("self_account", "self_card")):

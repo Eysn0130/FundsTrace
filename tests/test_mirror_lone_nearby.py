@@ -42,10 +42,10 @@ def test_a_pair_between_two_lone_records_waits_with_them(client, make_case):
 @pytest.mark.parametrize("transfers,expected", [
     # The same pair alone: one transfer, 5 records, 204.00.
     ([("10:00:00", "09:58:51")], (5, "104.00", 0)),
-    # A lone receipt eleven minutes away is no competitor: the pair folds, the receipt counts on its own.
-    ([("10:00:00", "09:58:51"), (None, "09:47:51")], (6, "204.00", 0)),
+    # With a lone receipt eleven minutes away the two books disagree on what went between them: the three wait (v35).
+    ([("10:00:00", "09:58:51"), (None, "09:47:51")], (7, "304.00", 1)),
 ])
-def test_a_pair_without_a_lone_record_nearby_folds(client, make_case, transfers, expected):
+def test_a_pair_folds_when_both_books_write_the_same_between_them(client, make_case, transfers, expected):
     cid = make_case("SYN pair without lone records")
     for item in _books(transfers):
         register(client, cid, item)

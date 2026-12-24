@@ -60,8 +60,6 @@ def _rules(cid):
     # Two minutes apart, and the receipt's clock half a minute ahead.
     ([P], [("10:02:00", A, 43)], 1),
     ([P], [("09:59:30", A, 43)], 1),
-    # Sixteen days on, one of the two books lacks a row: too far to be this one's counterpart.
-    ([P, ("2041-03-31 10:00:10", B, -43)], [R], 1),
 ])
 @pytest.mark.parametrize("whole", [A, B])
 def test_the_only_payment_and_receipt_are_one_transfer(client, make_case, ours, theirs, folded, whole):
@@ -112,8 +110,8 @@ def test_two_books_neither_of_them_proved_whole_keep_the_pair_waiting(client, ma
     (B, "10:00:01", (B,), 0), (B, "2041-03-17 12:00:00", (B,), 0),
     # On the other side of the pair it could not be the missing payment, or receipt, of these two.
     (A, "2041-03-17 12:00:00", (A,), 1), (B, "2041-03-13 12:00:00", (B,), 1),
-    # Further off, or missing from one book while the other is whole.
-    (A, "2041-03-10 10:00:00", (A,), 1), (A, "10:00:01", (A, B), 1),
+    # Further off; and missing from one book while the other is whole: that book is known to lack rows.
+    (A, "2041-03-10 10:00:00", (A,), 1), (A, "10:00:01", (A, B), 0),
 ])
 def test_one_book_that_lacks_no_row_is_enough(client, make_case, own, lost, whole, folded):
     around = [("2041-03-11 09:00:00", C, 4), ("2041-03-14 09:00:00", C, -5), ("10:01:30", C, 6),

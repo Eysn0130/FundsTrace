@@ -1,0 +1,152 @@
+"""What the case's other rows say against a payment and a receipt of one amount being one transfer (v35).
+
+A pays B 43 at 10:00:00 and B books 43 from A five seconds later. Each case adds rows that show the two may be of
+different transfers, and the pair waits; the last ones add business that shows nothing of the kind, and it folds.
+"""
+import pytest
+
+from app import db, mirror_mutual, mirror_pairs
+from test_cross_source_support import register
+from test_mirror_mutual import A, B, C, HEAD, LOST, NAMES, OTHER, P, R, _case, _ledger, _rules
+from test_mirror_second_review import book
+
+BOTH, ONE = (A, B), (A,)
+SETTLING = "SYN-CLEARING-01"
+NAMES[SETTLING] = "合成待清算款项"
+
+
+def _three(client, make_case, ours, theirs, third, whole=BOTH):
+    cid = _case(client, make_case, ours, theirs, whole=whole)
+    register(client, cid, book("c.csv", _ledger(C, third), head=HEAD))
+    return cid
+
+
+@pytest.mark.parametrize("whole", [BOTH, ONE, ()])
+@pytest.mark.parametrize("third", [
+    # A really paid C, who paid B. C's book writes both ends, or lacks either one, or names B or nobody.
+    [("10:00:01", A, 43), ("10:00:04", A, -43)], [("10:00:01", A, 43)], [("10:00:04", A, -43)],
+    [("10:00:01", A, 43), ("10:00:04", B, -43)], [("10:00:01", A, 43), ("10:00:04", "", -43)],
+])
+def test_a_third_book_between_the_two_keeps_them_apart(client, make_case, third, whole):
+    assert _rules(_three(client, make_case, [P], [R], third, whole)) == []
+
+
+@pytest.mark.parametrize("whole", [BOTH, ONE, ()])
+@pytest.mark.parametrize("ours,theirs", [
+    # B paid A earlier, whether the payment A has just made is booked by B later on, or came back, or neither.
+    ([P], [("2041-03-09 10:00:00", A, -43), R, ("10:40:00", A, 43)]),
+    ([P, ("16:50:00", B, 43)], [("2041-03-09 10:00:00", A, -43), R]),
+    ([P], [("2041-03-09 10:00:00", A, -43), R]), ([P], [("2041-02-20 10:00:00", A, -43), R]),
+    # The payment came back at once and was made again, whoever the return and the second payment name.
+    ([P, ("10:00:02", SETTLING, 43), ("10:00:04", B, -43)], [R]),
+    ([P, ("10:00:02", "", 43), ("10:00:04", B, -43)], [R]),
+    ([P, ("10:00:02", SETTLING, 43), ("10:00:04", SETTLING, -43)], [R]),
+    # Each book writes one out and one in, in different orders, seconds or a day apart.
+    ([P, ("10:00:15", B, 43)], [("10:00:03", A, -43), R]),
+    ([P, ("2041-03-14 10:00:00", B, 43)], [R, ("2041-03-16 10:00:00", A, -43)]),
+    # A paid another number of B's holder as well.
+    ([P, ("10:01:30", OTHER, -43, {"name": NAMES[B]})], [R]),
+])
+def test_rows_that_may_be_the_other_half_keep_the_pair_waiting(client, make_case, ours, theirs, whole):
+    assert _rules(_case(client, make_case, ours, theirs, whole=whole)) == []
+
+
+@pytest.mark.parametrize("ours,theirs,third", [
+    # A also pays C, B also gets from C, and each has it; or C's business is with others.
+    ([P, ("10:01:00", C, -43)], [R], [("10:01:04", A, 43)]),
+    ([P], [R, ("10:01:04", C, 43)], [("10:01:00", B, -43)]),
+    ([P], [R], [("10:00:03", OTHER, 43), ("10:00:30", OTHER, -43)]),
+    # An older transfer back that both books have, and one more than a month before.
+    ([("2041-03-08 10:00:00", B, 43), P], [("2041-03-08 09:59:50", A, -43), R], []),
+    ([P], [("2041-02-11 10:00:00", A, -43), R], []),
+])
+def test_other_business_of_the_amount_leaves_the_pair_folded(client, make_case, ours, theirs, third):
+    cid = _three(client, make_case, ours, theirs, third)
+    [pair] = db.q_raw("""select m.rule from mirror_pairs m join effective_flows f on f.id=m.flow_id join effective_flows k
+        on k.id=m.kept_id where m.case_id=? and m.flow_id<>m.kept_id and f.payer_account=? and f.payee_account=?""", [cid, A, B])
+    assert pair["rule"] == "120s"
+
+
+def test_a_ledger_written_out_again_under_another_card_tells_nothing(client, make_case):
+    """B's holder's file holds B's ledger twice, the second time under another card: same time, amount, balance and serial."""
+    ours, theirs = [("10:00:00", B, -43)], [("10:00:05", A, 43, {"serial": "SYNSERIAL0001"})]
+    cid = make_case("Synthetic ledger under two cards")
+    register(client, cid, book("a.csv", _ledger(A, ours, True), head=HEAD))
+    rows = _ledger(B, theirs, True)
+    register(client, cid, book("b.csv", [*rows, *([row[0], C, NAMES[C], *row[3:]] for row in rows)], head=HEAD))
+    assert mirror_mutual.RULE in _rules(cid)
+
+
+FEE = ("2041-03-13 09:00:00", C, 5), ("2041-03-13 10:00:00", C, -6)
+AFTER = ("2041-03-16 09:00:00", C, 5), ("2041-03-16 10:00:00", C, -6)
+NEAR = ("2041-03-14 09:00:00", C, 1), ("2041-03-14 10:00:00", C, 1), ("12:00:00", C, 1), ("2041-03-17 10:00:00", C, 1)
+
+
+def _pair_case(client, make_case, change=lambda rows: rows, more=lambda rows: []):
+    """Both books whole; ``change`` rewrites each book's rows, ``more`` gives a second export of it."""
+    cid = make_case("Synthetic whole ledgers")
+    for own, moves in ((A, [*FEE, *NEAR, P]), (B, [*AFTER, *NEAR, R])):
+        rows = _ledger(own, moves, True)
+        register(client, cid, book(f"{own}.csv", change(rows), head=HEAD))
+        if again := more(rows):
+            register(client, cid, book(f"{own}-2.csv", again, head=HEAD))
+    return cid
+
+
+def _written_late(rows):
+    """The 5.00 is posted before the 6.00 but written ten minutes after it."""
+    return [[row[0].replace("09:00:00", "10:10:00"), *row[1:]] if row[6] == "5.00" else row for row in rows]
+
+
+def _unread(rows):
+    """The 6.00 cannot be entered: no currency the import knows."""
+    return [[*row[:8], "未知币", *row[9:]] if row[6] == "6.00" else row for row in rows]
+
+
+@pytest.mark.parametrize("change,more", [
+    (_written_late, lambda rows: []), (_unread, lambda rows: []),
+    # A second export writes one row again, to the minute.
+    (lambda rows: rows, lambda rows: [[row[0][:16], *row[1:]] for row in rows if row[6] == "5.00"]),
+])
+def test_books_that_lack_nothing_are_not_read_as_broken(client, make_case, change, more):
+    assert _rules(_pair_case(client, make_case, change, more)) == ["120s"]
+
+
+@pytest.mark.parametrize("extra", [(), (("2041-03-13 09:00:00", C, 2, {"twice": True}),), (("2041-03-13 09:00:00", C, 2, {"blank": True}),)])
+def test_a_gap_in_both_books_is_seen_past_rows_that_prove_nothing(client, make_case, extra):
+    """A lacks this receipt's payment, B this payment's receipt; elsewhere A writes a row twice, or without its balance."""
+    around = ("2041-03-14 10:00:00", C, 1), ("09:50:00", C, 1), ("2041-03-14 11:00:00", C, 1)
+    rows = _ledger(A, [*extra, *around, ("09:44:00", B, -43, LOST), P], True)
+    if extra:
+        [at] = [n for n, row in enumerate(rows) if row[6] == "2.00"]
+        rows = [*rows[:at + 1], *rows[at:]] if "twice" in extra[0][3] else [
+            *rows[:at], [*rows[at][:7], "", *rows[at][8:]], *rows[at + 1:]]
+    cid = make_case("Synthetic gaps in both")
+    register(client, cid, book("a.csv", rows, head=HEAD))
+    register(client, cid, book("b.csv", _ledger(B, [R, ("10:09:00", C, 1), ("10:10:00", C, 1), ("10:20:00", A, 43, LOST)], True), head=HEAD))
+    assert _rules(cid) == []
+    assert mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
+
+
+@pytest.mark.parametrize("own,currency", [("", "CNY"), ("SYN A 0001", "未知币"), (A, "未知币")])
+def test_rows_the_import_could_not_enter_leave_the_book_open(client, make_case, own, currency):
+    """A's file writes an earlier payment and what came in before it, but names no own account, or spells it
+    otherwise in a currency nobody knows. Its balances close without them."""
+    rows = _ledger(A, [("08:00:00", C, 43), ("09:44:00", B, -43), P], True)
+    for row in rows:
+        if row[0].endswith(("08:00:00", "09:44:00")):
+            row[1], row[8] = own, currency
+    cid = make_case("Synthetic rows left out")
+    register(client, cid, book("a.csv", rows, head=HEAD))
+    register(client, cid, book("b.csv", _ledger(B, [R]), head=HEAD))
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("ours,sent", [
+    ([P, ("10:00:03", B, -43, LOST), ("10:30:00", C, 43, LOST)], "10:30:00"),
+    ([("2041-03-11 08:00:00", C, 43, LOST), ("09:44:00", B, -43, LOST), P], "2041-03-11 08:00:00"),
+    ([("08:00:00", C, 43, LOST), ("09:44:00", B, -43, LOST), P], "08:00:00"),
+])
+def test_what_a_third_book_shows_missing_counts_as_far_as_the_balances_reach(client, make_case, ours, sent):
+    """A lacks one 43 in and one out, so its balances close; C's book writes the one that came in."""
+    assert _rules(_three(client, make_case, ours, [R], [(sent, A, -43)], ONE)) == []
