@@ -196,11 +196,13 @@ def test_verified_answer_only_passes_claims_found_in_retrieved_originals(workspa
     proof = [_reply(docs[1], docs[1]["chunks"][0])]
     question = "登记编号 QH-RX-739 的退款申请金额是多少？"
     answer, refs, held = evidence.verified_answer(
-        folder, docs, proof, question, "《青禾补充登记.txt》记载登记金额为人民币 8600.00 元，补件代码 YS-4826。")
+        folder, docs, proof, question, "登记编号 QH-RX-739 退款申请登记的金额为人民币 8600.00 元。来源：《青禾补充登记.txt》")
     assert not held and refs == ["doc-2-1"] and "8600.00" in answer
     for wrong, reason in (("登记金额为人民币 9600.00 元。", "amount_from_other_source"),
                           ("款项已到账。", "payment_not_proven"),
-                          ("补件代码 YS-9999。", "unverified_identifier")):
+                          ("补件代码 YS-9999。", "unverified_identifier"),
+                          # True, but neither an amount nor a payment: the original is listed instead.
+                          ("登记金额为人民币 8600.00 元，补件代码 YS-4826。", "statement")):
         diagnostics = {}
         _, _, held = evidence.verified_answer(folder, docs, proof, question, wrong, diagnostics=diagnostics)
         assert held and diagnostics["guard_reason"] == reason

@@ -670,6 +670,11 @@ def _cancellation_observation(source, record, profile=PROFILE):
                        record["disposition"] == "non_transaction")
 
 
+def flow_direction(details):
+    """The side a counted row was booked on: the reading's own where it settled one, else the bank's mark."""
+    return details.get("resolved_direction") or {"进": "in", "入": "in", "出": "out"}[details["source_direction"]]
+
+
 def refresh_stats(plan):
     """Recompute the parser summary after disposition or identity binding changes."""
     records, rows = plan["records"], plan["rows"]
@@ -690,8 +695,7 @@ def refresh_stats(plan):
     for row in rows:
         currency, amount = row["currency"], row["amount"]
         currency_totals[currency] = _add_money(currency_totals.get(currency, Decimal(0)), amount)
-        details = by_number[row["_source_row"]]["details"]
-        direction = details.get("resolved_direction") or {"进": "in", "入": "in", "出": "out"}[details["source_direction"]]
+        direction = flow_direction(by_number[row["_source_row"]]["details"])
         totals = direction_totals.setdefault(currency, {"in": Decimal(0), "out": Decimal(0)})
         totals[direction] = _add_money(totals[direction], amount)
     stats = {"total": len(records) - attachments - counts["auxiliary"], "ok": len(rows),
