@@ -241,14 +241,10 @@ def _stats(case_id):
         books.require_projection(case_id)
     # Missing generations initialize the source index before any facts are read.
     revision = analysis_snapshot.revision(case_id) if db.q_raw("select 1 from cases where id=?", [case_id]) else None
-    # Accounts are counted below (account_count); the facts need only these columns.
-    result = db.q(funds_projection.cte(
-        "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
-        select
-          (select count(*) from ordinary_facts) as flows,
-          0 as accounts,
-          (select count(*) from batches where case_id = ?) as batches
-    """, [case_id, case_id])[0]
+    funds, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [case_id], unique=True)
+    # Accounts are counted below (account_count).
+    result = {"flows": fields["cnt"], "accounts": 0,
+              "batches": db.q_raw("select count(*) n from batches where case_id=?", [case_id])[0]["n"]}
     result["import_coverage"] = import_coverage(case_id)
     if revision is None:
         return result  # Preserve the legacy empty response for a missing case.
@@ -258,10 +254,8 @@ def _stats(case_id):
     if current_resolution:
         result["resolution"] = current_resolution
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-    source = "select * from effective_flows where case_id=?"
-    result["funds"] = funds_projection.summary(source, [case_id])
-    # Read apart: one combined read needs far more of the snapshot's small budget.
-    result["amount_totals"] = funds_projection.summary(source, [case_id], selected=True)["amount_totals"]
+    result["funds"] = funds
+    result["amount_totals"] = fields["amount_totals"]
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
@@ -3502,6 +3496,7 @@ buildWM();
     label:(e.label==null?'':e.label),data:e.data,labelVisible:e.labelVisible,style:edgeStyle(e.style),
     lx:finite(e.lx)?e.lx:null,ly:finite(e.ly)?e.ly:null,labelRatio:ratio(e.labelRatio),
     labelManual:e.labelManual===true,labelPlacement:e.labelPlacement==='above'?'above':e.labelPlacement==='inline'?'inline':null,
+    lane:e.type==='line'&&e.lane===1&&!(e.controlPoints&&e.controlPoints.length)?1:0,
     curvePolicy:['compact-arc','screen-right','obstacle-aware'].indexOf(e.curvePolicy)>=0?e.curvePolicy:null,
     routeManual:typeof e.routeManual==='boolean'?e.routeManual:undefined,
     routeAutoEligible:typeof e.routeAutoEligible==='boolean'?e.routeAutoEligible:undefined,
@@ -3511,6 +3506,7 @@ buildWM();
     document.getElementById('mount').style.top=top+'px';
     return Math.max(1,window.innerHeight-top);
   }
+  if(typeof labelGeometry.installStraightLanes==='function')labelGeometry.installStraightLanes(G6);
   var graph=new G6.Graph({container:'mount',width:window.innerWidth,height:graphHeight(),
     modes:{default:['drag-canvas','zoom-canvas','drag-node',
       // An edge whose records are counted on another edge names it on hover.
@@ -3613,8 +3609,11 @@ buildWM();
         var before=key&&typeof key.getPoint==='function'?point(key.getPoint(.49)):null;
         var after=key&&typeof key.getPoint==='function'?point(key.getPoint(.51)):null;
         var horizontal=before&&after&&Math.abs(after.y-before.y)<=Math.abs(after.x-before.x)*.12;
-        var above=simpleGraph&&m.routeAutoEligible!==false&&m.labelPlacement!=='inline'&&horizontal;
-        labelGeometry.placeEdge(item,{anchor:anchor,above:above,gap:4,style:m.style,visible:visible});
+        // One of two parallel straight lines carries its amount on its outer side.
+        var side=m.lane&&key&&typeof key.getPoint==='function'&&typeof labelGeometry.laneNormal==='function'
+          ?labelGeometry.laneNormal(point(key.getPoint(0)),point(key.getPoint(1)),m.lane):null;
+        var above=!side&&simpleGraph&&m.routeAutoEligible!==false&&m.labelPlacement!=='inline'&&horizontal;
+        labelGeometry.placeEdge(item,{anchor:anchor,above:above,side:side,gap:4,style:m.style,visible:visible});
       }else{
         labelGeometry.placeNode(item,{zoom:graph.getZoom?graph.getZoom():1});
         identity(item);annotation(item);
@@ -3760,14 +3759,24 @@ buildWM();
       if(initial){updateCurves(null,true,eligible);applyGeometry();}
       var proposalScene=actualScene(eligible);
       if(!proposalScene)throw new Error('missing-geometry');
+      // On opening, a relation's default curve is part of the picture: the area
+      // routes may use includes it, and the view is framed again when it grew.
+      var area=beforeScene.bounds,grown=false;
+      if(initial){
+        var drawn=proposalScene.bounds;
+        area={minX:Math.min(area.minX,drawn.minX),minY:Math.min(area.minY,drawn.minY),
+          maxX:Math.max(area.maxX,drawn.maxX),maxY:Math.max(area.maxY,drawn.maxY)};
+        grown=area.minX<beforeScene.bounds.minX||area.minY<beforeScene.bounds.minY
+          ||area.maxX>beforeScene.bounds.maxX||area.maxY>beforeScene.bounds.maxY;
+      }
       var proposal=routing.plan({nodes:proposalScene.nodes,edges:proposalScene.edges,conservative:true,
-        routingBounds:beforeScene.bounds,maxChecks:120000,maxEdges:320,maxObstacleEdges:1500,maxObstacleSegments:36000});
+        routingBounds:area,maxChecks:120000,maxEdges:320,maxObstacleEdges:1500,maxObstacleSegments:36000});
       if(proposal.stats.limited)throw new Error('quality-budget');
       proposal.routes.forEach(function(route){
         var item=proposalScene.items.get(route.id);if(!eligible.has(item))return;
         graph.updateItem(item,{type:'quadratic',curvePolicy:'obstacle-aware',controlPoints:route.controlPoints});
       });applyGeometry();
-      var afterScene=actualScene(eligible),after=measure(afterScene),box=beforeScene.bounds;
+      var afterScene=actualScene(eligible),after=measure(afterScene),box=area;
       var changed=Array.from(saved).filter(function(entry){var m=entry[0].getModel(),prior=entry[1];
         return m.curvePolicy!==prior.curvePolicy||JSON.stringify(m.controlPoints||[])!==JSON.stringify(prior.controlPoints);});
       var within=afterScene&&changed.every(function(entry){
@@ -3780,7 +3789,10 @@ buildWM();
       });
       var accepted=within&&noWorse(before,after);
       if(!accepted)restore();
-      else changed.forEach(function(entry){var frame=routeFrame(entry[0],positions);if(frame)routeFrames.set(entry[0],frame);});
+      else{
+        changed.forEach(function(entry){var frame=routeFrame(entry[0],positions);if(frame)routeFrames.set(entry[0],frame);});
+        if(grown)refit();
+      }
       graph._fundsRouteQuality={before:before,after:accepted?after:before,proposed:accepted?null:after,
         accepted:accepted,changed:accepted?changed.length:0,planner:proposal.stats,
         reason:accepted?'actual-quality-retained':'actual-quality-regression'};

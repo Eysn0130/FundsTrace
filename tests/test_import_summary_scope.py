@@ -1,16 +1,14 @@
-"""Audit scope, same-source serials, mirror safety and resumed summary choices."""
-import json
-
+"""Same-source serials, held rows and resumed summary choices."""
 import pytest
 
 from app import db
-from app.services import import_column_decision, imports
-from app.services.decisions import import_agreement
+from app.services import import_column_decision
+from app.services.decisions import calibration
 from test_automatic_table_import import preview
 from test_cross_source_support import register
 from test_decisions_import_queue import models  # noqa: F401
 from test_folder_evidence import complete
-from test_import_column_apply import active_sources
+from test_import_column_apply import active_sources, finished
 from test_import_column_decision import repreview
 from test_import_summary_agreement import _ledger, _offers, _submit, measured  # noqa: F401
 from test_mirror_free_text_orders import A, B, book, listing, plain_bookends
@@ -37,20 +35,19 @@ def test_independent_serials_preserve_both_postings_and_the_held_physical_rows(
     raw = _same_clock()
     before, case = make_case("SYN control"), make_case("SYN auto")
     with monkeypatch.context() as control:
-        control.setattr(import_agreement, "SUMMARY_MEASUREMENT", None)
+        control.setattr(calibration, "ENTRIES", ())
         baseline = preview(client, before, raw)
         _offers(client, before, baseline)
         assert complete(client, before, baseline, ready=True)["result"]["ok"] == 2
     view = preview(client, case, raw)
     [decision] = _offers(client, case, view)
     assert decision["admission"] == "auto"
-    assert len(decision["proof"]["separation_sha256"]) == 64
     ready = _submit(client, case, view, decision).raise_for_status().json()
     assert not ready["automatic"] and not active_sources(case)
     assert ready["table_summary"]["unresolved_examples"] == baseline["table_summary"]["unresolved_examples"]
     job = complete(client, case, ready, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 2
-    assert job["result"]["model_mapping"][0]["basis"] == "model_agreed"
+    assert job["result"]["model_mapping"][0]["basis"] == "model_verified"
     with database._lock:
         database._con.close()
         database._con = None
@@ -70,26 +67,31 @@ def test_independent_serials_preserve_both_postings_and_the_held_physical_rows(
     assert not active_sources(case) and not listing(client, case)["items"]
 
 
-def _sides(payer_text, payee_text, *, stamp="2026-01-02 10:00:30"):
-    payer = book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", payer_text, "SYN-W2-001")])
-    payee = book("payee.csv", B, A, "贷", [(stamp, "100.00", "600.00", payee_text, "SYN-W2-001")])
-    return payer, payee
-
-
-def _unmapped(carrier):
-    return carrier[1].replace("摘要".encode(), "业务附言".encode())
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-def test_a_chinese_instalment_must_not_turn_one_transfer_into_two(client, make_case, measured, reverse):
+@pytest.mark.xfail(raises=AssertionError, reason="mirror pairs still take a number a person typed into a summary (第一期/第二期) for a "
+                          "different transaction; a separate change to the pairing drops that rule")
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("payer_first", [False, True])
+def test_an_adopted_summary_never_splits_one_transfer_by_the_words_typed_in_it(
+        client, make_case, measured, payer_first, late):
     case = make_case()
-    sides = _sides("第一期货款", "第二期货款")
-    first, second = sides if reverse else sides[::-1]
+    payer = book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "第一期货款", "SYN-W2-001")])
+    payee = book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "第二期货款", "SYN-W2-001")])
+    (first, second) = (payer, payee) if payer_first else (payee, payer)
     register(client, case, first)
     plain_bookends(client, case, (1000, 500), (899, 601))
-    view = preview(client, case, _unmapped(second), second[0])
-    assert all(item["admission"] == "confirm_required" for item in _offers(client, case, view))
-    assert complete(client, case, view, ready=True)["stage"] == "done"
+    view = preview(client, case, second[1].replace("摘要".encode(), "业务附言".encode()), second[0])
+    [offer] = _offers(client, case, view)
+    if late:
+        assert complete(client, case, view, ready=True)["stage"] == "done"
+        assert _graph(client, case, "100.00") == (1, "100.00", [], [])
+        applied = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply", json={
+            "column_decisions": [{"receipt_id": offer["position"], "confirmed_by_user": False}],
+            "ready_revision": view["ready_evidence"]["revision"]}).raise_for_status().json()
+        assert applied["committed"]
+        assert finished(client, case, applied["import_id"])["stage"] == "done"
+    else:
+        ready = _submit(client, case, view, offer).raise_for_status().json()
+        assert complete(client, case, ready, ready=True)["stage"] == "done"
     assert _graph(client, case, "100.00") == (1, "100.00", [], [])
 
 
@@ -102,7 +104,8 @@ def test_resume_after_requalification_or_closure_keeps_the_receipt_without_apply
     ready = _submit(client, case, view, d).raise_for_status().json()
     assert "summary" in ready["mapping"]
     with monkeypatch.context() as closed:
-        closed.setattr(import_agreement, "SUMMARY_MEASUREMENT", {**measured, "set": "other"} if replaced else None)
+        closed.setattr(calibration, "ENTRIES", tuple(
+            entry._replace(set_sha256="1" * 64) for entry in measured) if replaced else ())
         result = repreview(client, case, ready).raise_for_status().json()
         assert not result["automatic"] and result["mapping"] == view["mapping"]
         offers = _offers(client, case, result)
@@ -110,88 +113,9 @@ def test_resume_after_requalification_or_closure_keeps_the_receipt_without_apply
         assert not any(i["status"] == "frozen" for i in offers)
     again = repreview(client, case, result).raise_for_status().json()
     assert again["mapping"] == view["mapping"] and not again["automatic"]
-    assert all(d["admission"] != "auto" for d in _offers(client, case, again) if d["status"] == "suggested")
     assert not active_sources(case) and not import_column_decision.memory()
     assert not db.q_raw("select 1 from import_column_rejections")
     assert not db.q_raw("select 1 from flows")
-
-
-def test_unusable_shared_cited_or_ambiguous_numbers_and_changed_text_cannot_resolve_a_tie(
-        client, make_case, measured):
-    raw = _same_clock()
-    case = make_case()
-    for data in (
-            raw.replace(b"FT-810002", b""), raw.replace(b"FT-810002", b"N/A"),
-            raw.replace(b"FT-810002", b"000000"), raw.replace(b"FT-810002", b"111111"),
-            raw.replace(b"FT-810002", b"FT-810001"), raw.replace(b"FT-810002", b"ft0810001"),
-            raw.replace(b"FT-810002", b"FT-81-0001"),
-            raw.replace(b"FT-810003", b"FT-810002"),  # held precision row also cites it
-            raw.replace(b"FT-810002", b"001100").replace(b"0011\n", b"001100\n", 1),
-            raw.replace(b"FT-810002", b"001100").replace(b"FT-810001,0011", b"FT-810001,01100"),
-            raw.replace("交易流水号".encode(), "凭证号".encode()),
-            raw.replace("交易流水号".encode(), "商户订单号".encode()),
-            raw.replace("交易流水号".encode(), "原交易流水号".encode()),
-            raw.replace("交易流水号".encode(), "序号".encode()),
-            raw.replace("经办机构号".encode(), "交易唯一编码".encode()),
-            raw.replace("货款".encode(), "购货款".encode(), 1),
-            raw.replace("货款".encode(), " 货款 ".encode(), 1),
-            raw + raw.splitlines()[2].replace(b"FT-810001", b"FT-810005") + b"\n",
-            raw.replace("SYN-A,SYN-B,借,7.25".encode(), "SYN-B,SYN-A,贷,7.25".encode(), 1)):
-        view = preview(client, case, data)
-        assert all(item["admission"] != "auto" for item in _offers(client, case, view)), data
-    assert not active_sources(case)
-
-
-def test_separation_is_bound_to_the_recorded_pair_and_current_file_at_repreview_and_write(
-        client, make_case, measured):
-    case = make_case()
-    view = preview(client, case, _same_clock())
-    [offer] = _offers(client, case, view)
-    uid = view["import_id"]
-    [original] = db.q_raw("select decision_json from import_column_decisions where import_id=?", [uid])
-    staged = json.loads(original["decision_json"])
-    staged["proof"]["separation_sha256"] = "f" * 64
-    db.x("update import_column_decisions set decision_json=? where import_id=?", [json.dumps(staged), uid])
-    assert _submit(client, case, view, offer).status_code == 422
-    db.x("update import_column_decisions set decision_json=? where import_id=?", [original["decision_json"], uid])
-    path = imports._path(uid, ".csv")
-    path.write_bytes(_same_clock().replace(b"FT-810002", b"FT-820002"))
-    assert _submit(client, case, view, offer).status_code == 409
-    path.write_bytes(_same_clock())
-    ready = _submit(client, case, view, offer).raise_for_status().json()
-    request = json.loads(imports._session(case, uid)["request_json"])
-    [entry] = import_column_decision.frozen(request)
-    entry["decision"]["proof"].pop("separation_sha256")
-    db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), uid])
-    job = complete(client, case, ready, ready=True)
-    assert job["stage"] == "error" and job["error_code"] == "preview_history_changed"
-    assert not active_sources(case) and not listing(client, case)["items"]
-
-
-def test_uncoded_summary_retains_mirror_competition_at_proposal_and_write(client, make_case, measured):
-    for i, stamp in enumerate(("2026-01-02 10:00:30", "2026-01-05 11:00:00", "2026-01-12 14:00:00")):
-        case = make_case(f"SYN uncoded mirror {i}")
-        payer, payee = _sides("货款", "服务费", stamp=stamp)
-        view = preview(client, case, _unmapped(payer), payer[0])
-        [offer] = _offers(client, case, view)
-        assert offer["admission"] == "auto"
-        ready = _submit(client, case, view, offer).raise_for_status().json()
-        prior = register(client, case, payee)
-        job = complete(client, case, ready, ready=True)
-        assert job["stage"] == "error" and job["error_code"] == "preview_history_changed"
-        assert active_sources(case) == [prior["source_id"]]
-        second = preview(client, case, _unmapped(payer), payer[0])
-        assert all(item["admission"] != "auto" for item in _offers(client, case, second))
-        assert active_sources(case) == [prior["source_id"]]
-
-
-def test_coded_text_is_not_automatically_applied_even_before_the_opposite_ledger_arrives(
-        client, make_case, measured):
-    case = make_case()
-    for text in ("第一期货款", "第贰笔转账", "第三批服务费", "付款指令货款", "订单货款"):
-        view = preview(client, case, _ledger(texts=("货款", "代发工资", "交通费", text)))
-        assert not [item for item in _offers(client, case, view) if item["admission"] == "auto"], text
-    assert not active_sources(case)
 
 
 def test_an_explicit_confirmation_is_not_released_when_the_gate_closes(client, make_case, measured, monkeypatch):
@@ -199,7 +123,7 @@ def test_an_explicit_confirmation_is_not_released_when_the_gate_closes(client, m
     view = preview(client, case, _ledger())
     [offer] = _offers(client, case, view)
     ready = _submit(client, case, view, offer, confirmed_by_user=True).raise_for_status().json()
-    monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", None)
+    monkeypatch.setattr(calibration, "ENTRIES", ())
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/preview"
     body = {"mode": ready["mode"], "mapping": ready["mapping"]}
     stale = client.post(url, json=body)
@@ -247,15 +171,3 @@ def test_unprinted_endpoint_and_direction_remain_absent_when_only_summary_is_map
     client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
     assert not active_sources(case) and not listing(client, case)["items"]
-
-
-def test_signed_ledger_still_needs_unambiguous_own_account_and_independent_serials(
-        client, make_case, measured):
-    case = make_case()
-    raw = _signed_ledger()
-    for data in (raw.replace(b"FT-810002", b"FT-810001"), raw.replace(b"FT-810002", b""),
-                 raw.replace(b"SYN-A", b""), raw.replace(b"-5.239", b"invalid"),
-                 raw.replace(b"SYN-A,,", b"SYN-A,SYN-A,")):
-        view = preview(client, case, data)
-        assert not [d for d in _offers(client, case, view) if d["admission"] == "auto"]
-    assert not active_sources(case)

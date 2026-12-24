@@ -810,7 +810,12 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
       && state.graphView.labelTimer == null && !state.graphView.zoomSettling`), 10000);
     // Use a horizontal chain so the B–C edge text clears B’s node label.
     // Leave enough room to clip A while B and C stay fully visible.
-    for (const [id, x, y] of [[ACCOUNTS[0], .15, .48], [ACCOUNTS[1], .52, .48], [ACCOUNTS[2], .79, .48]]) {
+    // The left-to-right arrangement fits a narrow canvas at a lower zoom, so
+    // the wheel below magnifies more. Keep the chain as short in proportion,
+    // or B itself would leave the frame.
+    const fitted = await evaluate(`state.graph.getZoom()`);
+    const reach = Math.min(1, 1.5 * fitted / (Math.max(appendZoom, fitted) * 1.4));
+    for (const [id, x, y] of [[ACCOUNTS[0], .15, .48], [ACCOUNTS[1], .15 + .37 * reach, .48], [ACCOUNTS[2], .15 + .64 * reach, .48]]) {
       const gesture = await evaluate(`(() => {
         const box = document.querySelector('#graphContainer').getBoundingClientRect();
         const model = state.graph.findById(${JSON.stringify(id)}).getModel();
@@ -979,6 +984,8 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     // Leave the following journeys at the same ordinary Fit reading frame.
     await clickElement(`document.querySelector('#btnFit')`);
     await graph(2,ids,undefined,{ frame: false });
+    // Fit glides the camera; names are laid out again once it rests.
+    await until(() => evaluate(`state.graphView.viewportFrame == null && state.graphView.labelTimer == null && !state.graphView.zoomSettling`), 10000);
     const restored = await evaluate(GRAPH_PROBE);
     unchanged(restored);
     for (const id of ACCOUNTS.slice(0, 3)) assertAutomaticNodeLabel(restored, id);

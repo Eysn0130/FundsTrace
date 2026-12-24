@@ -64,7 +64,7 @@ def _wiki_edit(root, before, view, page, data, resolve, targets):
         else:
             raise ValueError("历史版本不属于当前原稿和来源。")
     # Identical wording can still have a different author when restoring history.
-    current = page["content"] if target is None else view.get("page_edits", {}).get(key, {}).get("content")
+    current = page.get("body", page["content"]) if target is None else view.get("page_edits", {}).get(key, {}).get("content")
     if content == current:
         raise ValueError("页面正文没有变化。")
     edit = dict(base=base, version=page["version"] + 1, content=content, targets=targets,
