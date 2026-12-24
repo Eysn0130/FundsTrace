@@ -5853,7 +5853,7 @@ def _flags_name_foreign(rows, index, candidates, profile, headers_at=()):
             stated = table_amount_sign.compound_flag(text)
             if stated and set(stated["currencies"]) - {"CNY"}:
                 return not any((place + 1 in headers_at or row and _later_header(row, candidates, profile))
-                               and _printed_header(row) not in same and not re.match("(?:本页|本期|累计)?(?:小计|合计|总计)", _text(row[0]))
+                               and _printed_header(row) not in same and not re.match("(?:本页|本期|累计)?(?:小计|合计|总计)", next(filter(None, map(_norm, map(_text, row))), ""))
                                for place, row in enumerate(rows[index:number + 1], index))
     return False
 
@@ -12719,6 +12719,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         cn_cells, cny_codes = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
         foreign_flags = bool(sign_reading and header_no is not None) and _flags_name_foreign(
             raw_rows, header_no + 1, candidates, profile, {*sections, *stated_headers})
+        flag_header = _printed_header(raw_rows[header_no]) if header_no is not None else []
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
@@ -12884,6 +12885,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # A page may print the same two rows again: a foreign flag of the one before goes on, and only asks.
                 foreign_flags = foreign_flags or bool(sign_reading) and _flags_name_foreign(
                     raw_rows, pending_leaf, candidates, profile, {*sections, *stated_headers})
+                flag_header = _printed_header(headers)
                 source_contract = table_contracts.compile_contract(candidates)
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -12997,9 +12999,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
-                if _printed_header(former) != _printed_header(headers):
+                # A page may print again both rows of a header or the lower one alone.
+                if _printed_header(former) != _printed_header(headers) and flag_header != _printed_header(row):
                     foreign_flags = bool(sign_reading) and _flags_name_foreign(
                         raw_rows, index, candidates, profile, {*sections, *stated_headers})
+                flag_header = _printed_header(row)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None

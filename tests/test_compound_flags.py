@@ -150,7 +150,7 @@ def test_a_line_that_is_no_header_ends_no_table(line):
     assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("3.00", "USD")]
 
 
-@pytest.mark.parametrize("flag", ["冲正-美元", "待定-美元", "转账-USD", "美元", "USD-1", "冲正-韩元", "韩元", "退票-US$"])
+@pytest.mark.parametrize("flag", ["冲正-美元", "待定-美元", "转账-USD", "美元", "USD-1", "冲正-韩元", "韩元", "退票-US$", "日币", "借-加币", "借-瑞郎", "冲正-韩圜", "借-NTD"])
 def test_a_flag_of_a_currency_alone_makes_the_table_foreign_too(flag):
     plan = _parse([_row(1, "10.00", "借"), _row(2, "7.00", flag), _row(3, "3.00", "贷")])
     assert "CNY" not in [row["currency"] for row in plan["rows"]]
@@ -175,6 +175,30 @@ def test_pages_that_print_their_header_again_are_one_table(first, second, counte
     plan = table_import.parse("\n".join(lines).encode(), suffix=".csv", _amount_sign=True, _structure_reading=True)
     assert [str(row["amount"]) for row in plan["rows"]] == counted
     assert {row["currency"] for row in plan["rows"]} == ({"CNY"} if len(counted) == 3 else {"USD"})
+
+
+@pytest.mark.parametrize("flag", ["借-美元", "借-韩元"])
+@pytest.mark.parametrize("pages", [(2, 1), (1, 2), (1, 1), (2, 2)])
+def test_a_page_may_print_the_lower_row_of_a_header_alone(flag, pages):
+    head = [",本方信息,,对方信息,,,,", "交易时间,账号,户名,账号,户名,交易金额,收付标志,余额"]
+    row = lambda day, amount, flag: f"2030-06-{day:02d} 09:00:00,{A},甲,{B},乙,{amount},{flag},"
+    lines = [*head[-pages[0]:], row(1, "10.00", flag), *head[-pages[1]:], row(2, "13.00", "贷"), row(3, "12.00", "贷")]
+    plan = table_import.parse("\n".join(lines).encode(), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert "CNY" not in {row["currency"] for row in plan["rows"]}
+
+
+@pytest.mark.parametrize("word", ["日币", "加币", "葡币", "瑞郎", "韩圜", "CNH", "NTD"])
+@pytest.mark.parametrize("beside", ["借-", ""])
+def test_a_common_name_of_a_foreign_currency_is_never_yuan(word, beside):
+    rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", beside + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
+    assert not _parse(rows)["rows"]
+
+
+@pytest.mark.parametrize("word", ["元", "本币", "人民币", "人民币元"])
+def test_a_flag_of_the_own_currency_is_not_foreign(word):
+    rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", "借-" + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
+    assert [(str(row["amount"]), row["currency"]) for row in _parse(rows)["rows"]] == [
+        ("10.00", "CNY"), ("4.00", "CNY"), ("2.00", "CNY")]
 
 
 def test_words_beside_an_unread_currency_leave_the_way_open():

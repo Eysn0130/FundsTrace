@@ -558,7 +558,8 @@ _FLAG_BESIDE = frozenset(("转账", "轉賬", "转帐", "汇款", "现金", "現
                           "本行", "他行", "跨行", "同城", "异地", "网银", "柜面", "柜台"))
 _FLAG_ORDINARY = frozenset(("正常", "普通", "入账成功"))
 _FLAG_MARKED = re.compile(f"((?:已经?被?|被)?{_MARKED}(?:交易)?)")
-_FLAG_FOREIGN = re.compile(r"[^\W\d_]{0,3}(?:[元圆币镑盾铢$€£₩]|卢布|卢比)")
+_FLAG_FOREIGN = re.compile(r"[^\W\d_]{0,3}(?:[元圆圜币镑盾铢郎$€£₩]|卢布|卢比|坚戈|外汇)|港纸|CNH|NTD")
+_FLAG_OWN_CURRENCY = frozenset(("元", "圆", "本币", "本位币", "原币", "记账币", "人民币", "人民币元"))
 _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（）<>《》\[\]【】+\s]+")
 
 
@@ -575,7 +576,12 @@ def compound_flag(value):
     named = "|".join(re.escape(name) if not name.isascii() else rf"(?<![A-Z]){name}(?![A-Z])"
                      for name in sorted(names, key=len, reverse=True))
     parts = [part for part in _FLAG_PARTS.split(re.sub(f"({named})", r"|\1|", _FLAG_MARKED.sub(r"|\1|", text))) if part]
-    if len(parts) < 2 and not _format_text_names_other_currency(text):
+
+    def foreign(part):
+        return (_format_text_names_other_currency(part)
+                or part not in _FLAG_OWN_CURRENCY and bool(_FLAG_FOREIGN.fullmatch(part)))
+
+    if len(parts) < 2 and not foreign(text):
         return None
     sides, currencies, marks, known, coded = set(), set(), set(), True, False
     # A letter that is no flag (the A of A/C) is a bank's code only beside a word.
@@ -589,7 +595,7 @@ def compound_flag(value):
             marks.add(mark)
         elif part in _FLAG_ORDINARY or re.fullmatch(code, part):
             coded = True
-        elif _format_text_names_other_currency(part):
+        elif foreign(part):
             currencies.add(None)
             known &= bool(_FLAG_FOREIGN.fullmatch(part))  # No more than the currency: 韩元, US$; not 韩元未付.
         elif part not in _FLAG_BESIDE:
