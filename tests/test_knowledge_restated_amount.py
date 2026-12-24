@@ -2,8 +2,10 @@
 import pytest
 
 from app.services.knowledge import evidence
-from knowledge_fixtures import document
+from knowledge_fixtures import document, record_only
 from test_knowledge_citation_binding import _reply
+
+pytestmark = pytest.mark.usefixtures("record_only")
 
 
 SOURCE = ("青禾试点退款补充登记\n\n登记编号 QH-RX-739，原订单为 QH-0071。\n"
