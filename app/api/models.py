@@ -414,6 +414,20 @@ class ExportLimitSuspect(ContractModel):
     listed: Literal["forward", "reverse"] | None
 
 
+class QueryLimit(ContractModel):
+    """A query the bank itself says went past its limit, so the ledger here is incomplete.
+
+    Of the account, or, where the row names none, of the file. answered_from and answered_to are the days it did
+    answer for, where it says so."""
+    member_path: str
+    source_row: int
+    self_account: str | None
+    self_card: str | None
+    reason: str
+    answered_from: str | None
+    answered_to: str | None
+
+
 class DirectionAmounts(ContractModel):
     """A currency's counted money by the side of the row's own account; a side the file cannot tell is null."""
     income: Amount | None = Field(alias="in")
@@ -453,6 +467,7 @@ class TableSummary(ContractModel):
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
     export_limit_suspects: list[ExportLimitSuspect] = Field(default_factory=list, exclude_if=lambda found: not found)
+    query_limits: list[QueryLimit] = Field(default_factory=list, exclude_if=lambda found: not found)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]

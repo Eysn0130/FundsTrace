@@ -162,7 +162,7 @@ def test_a_late_answer_keeps_the_unit_the_rule_settled(client, make_case, models
     model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
     monkeypatch.setattr(calibration, "ENTRIES", tuple(calibration.Entry(
         "import", import_assessed.CLAIM, "summary__whole_column", import_assessed.question(narrowed), model,
-        0.9, None, 300, 0, "0" * 64) for narrowed in (False, True)))
+        0.8, None, 300, 0, "0" * 64) for narrowed in (False, True)))
     case = make_case()
     # The column is offered only where its cells say what the posting is for.
     view = preview(client, case, _csv(_rows(), **UNKNOWN, 摘要="业务事由").replace("合成".encode(), "货款".encode()))

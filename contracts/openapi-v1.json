@@ -11005,6 +11005,79 @@
         "title": "ProjectedCurrencyAmount",
         "type": "object"
       },
+      "QueryLimit": {
+        "additionalProperties": false,
+        "description": "A query the bank itself says went past its limit, so the ledger here is incomplete.\n\nOf the account, or, where the row names none, of the file. answered_from and answered_to are the days it did\nanswer for, where it says so.",
+        "properties": {
+          "answered_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered From"
+          },
+          "answered_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered To"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "self_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Account"
+          },
+          "self_card": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Card"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "self_account",
+          "self_card",
+          "reason",
+          "answered_from",
+          "answered_to"
+        ],
+        "title": "QueryLimit",
+        "type": "object"
+      },
       "ReportedResidenceAction": {
         "additionalProperties": false,
         "properties": {
@@ -12715,6 +12788,13 @@
           "profile": {
             "title": "Profile",
             "type": "string"
+          },
+          "query_limits": {
+            "items": {
+              "$ref": "#/components/schemas/QueryLimit"
+            },
+            "title": "Query Limits",
+            "type": "array"
           },
           "question_counts": {
             "additionalProperties": {
