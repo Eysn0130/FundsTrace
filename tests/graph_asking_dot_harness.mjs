@@ -218,6 +218,40 @@ test('questions of other domains keep no read going, and the watch ends with the
   assert.deepEqual(h.live(), []);
 });
 
+test('while the background still lists its questions the canvas waits without a blue dot, for a bounded time', async () => {
+  const h = scene();
+  let now = 1000;
+  h.context.Date = Object.assign(Object.create(Date), { now: () => now });
+  h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [] });
+  await h.run(300);
+  for (let i = 0; i < 7; i++) await h.poll();
+  assert.equal(h.fills(), [YELLOW, YELLOW, YELLOW].join(), 'no position, no blue');
+  assert.equal(h.paints(), 0);
+  assert.deepEqual(h.live(), [3000]);
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [asking] });
+  await h.poll();
+  assert.equal(h.fills(), [BLUE, YELLOW, YELLOW].join(), 'only the position given');
+  assert.deepEqual(h.live(), [1500], 'the interval starts again with the questions');
+  // Listing that never ends is given up; a later trigger waits anew.
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [] });
+  await h.poll();
+  assert.equal(h.fills(), [YELLOW, YELLOW, YELLOW].join());
+  now += 10 * 60 * 1000 + 1;
+  await h.poll();
+  assert.deepEqual(h.live(), []);
+  h.context.watchGraphAsking(); await h.run(300);
+  assert.equal(h.live().length, 1);
+  h.reply({ analysis_revision: 'r1', busy: false, pending: [] });
+  await h.poll();
+  assert.deepEqual(h.live(), [], 'an idle queue is not read again');
+  // Leaving the canvas ends the wait.
+  h.reply({ analysis_revision: 'r1', busy: true, pending: [] });
+  h.context.watchGraphAsking(); await h.run(300);
+  h.context.resetGraphAsking();
+  assert.deepEqual(h.live(), []);
+});
+
 test('a relation with several undecided steps is blue while any of them is asked; the canvas number is part of the position', async () => {
   const h = harness();
   const hits = h.context.traceDotEdgeHits([{ source: 'A', target: 'B', ids: [21, 22, 23] }, { source: 'B', target: 'C', ids: [31] },
@@ -481,7 +515,7 @@ test('the watch is wired to the events that can start or end a question, and the
   // Behaviour of the first two is asserted where the real callers run (workspace session and canvas editor harnesses).
   assert.match(slice('async function loadGraph(', '/* A case whose traced steps wait'), /refreshStaleTracing\(g, context\);\n  watchGraphAsking\(context\);\n\}/);
   const editor = readFileSync(new URL('../static/canvas-editor.js', import.meta.url), 'utf8');
-  assert.match(editor, /if \(!checks\.length\) \{[^\n]*\n[^\n]*\n      window\.watchGraphAsking\?\.\(context\);/);
+  assert.match(editor, /window\.watchGraphAsking\?\.\(context\);\n      if \(!checks\.length\) \{/);
   assert.match(slice('function closeContext() {', 'function contextTimeBound('), /mirrorJudgmentClosed\(\);\n[^\n]*\n  if \(previous && !previous\.closed && state\.graph\) watchGraphAsking\(\);\n\}/);
   assert.match(slice("graph.on('viewportchange', () => {", "graph.on('wheelzoom'"), /clearGraphHover\(\);\n    scheduleGraphAskingPulses\(\);/);
   assert.match(slice('function initGraph() {', 'if (state.graph) {'), /clearGraphAskingPulses\(\);/);

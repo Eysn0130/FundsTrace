@@ -3515,8 +3515,8 @@ function syncGraphEdgeLabel(item,outline,anchorOverride,moving=false) {
  * dot itself stays a canvas shape with its place, target and click; only its
  * colour changes, and the breathing is a ring outside the canvas. */
 const DOT_PAINT={open:{fill:'#ffb81c',stroke:'#7a4b00'},asking:{fill:'#3b9eff',stroke:'#0b4a8f'}};
-const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000;
-const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,request:null,pulseTimer:0,layer:null};
+const ASKING_PULSE_LIMIT=120, ASKING_WATCH_MS=4*60*60*1000, ASKING_READ_MS=30000, ASKING_LIST_MS=10*60*1000;
+const graphAsking={binding:'',positions:new Set(),leaving:new Set(),timer:0,attempts:0,failures:0,started:0,listing:0,request:null,pulseTimer:0,layer:null};
 function graphAskingBinding() { return `${state.caseId}:${state.canvasId||0}:${state.caseGeneration}:${state.canvasGeneration}`; }
 // Only a same-pair group and a traced step are asked in the background.
 function graphHitsAsking(hits) {
@@ -3626,7 +3626,7 @@ function watchGraphAsking(context=caseContext()) {
   if(!isCurrentCase(context))return;
   if(watch.binding!==binding) { resetGraphAsking();watch.binding=binding; }
   if(!graphHasAskableDots()) { stopGraphAsking(true);return; }
-  watch.attempts=0;watch.failures=0;watch.started=Date.now();
+  watch.attempts=0;watch.failures=0;watch.started=Date.now();watch.listing=0;
   clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),300);
 }
 async function pollGraphAsking(context) {
@@ -3658,6 +3658,11 @@ async function pollGraphAsking(context) {
   watch.request=null;watch.failures=0;
   // Import questions are queued too; they change no dot and keep no read going.
   const asked=(status.pending||[]).filter(item=>item.domain==='pair'||item.domain==='trace');
+  // Busy without a position: the background is still listing its questions. Wait for them, but not for ever.
+  const listing=!!status.busy&&!(status.pending||[]).length;
+  if(!listing) { if(watch.listing)watch.attempts=0;watch.listing=0; }
+  else watch.listing=watch.listing||Date.now();
+  const goOn=asked.length>0||listing&&Date.now()-watch.listing<=ASKING_LIST_MS;
   const next=new Set(asked.map(item=>`${item.domain} ${item.position}`));
   const ended=[...watch.positions].filter(position=>!next.has(position));
   const drawn=state.lastGraph?.analysis_revision;
@@ -3676,10 +3681,10 @@ async function pollGraphAsking(context) {
     try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next graph load reads the queue again. */ }
     if(!current())return;
     watch.leaving.clear();applyGraphAsking();
-    if(!watch.timer&&asked.length)again();
+    if(!watch.timer&&goOn)again();
     return;
   }
-  if(asked.length)again();
+  if(goOn)again();
 }
 /* An answer written in the background replaces the facts in place: the graph,
  * then the statistics, then the rows shown, each for the binding that asked.
