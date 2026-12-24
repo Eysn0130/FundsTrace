@@ -1124,10 +1124,11 @@ def _serial(number):
 
 class _Ledgers:
     """What the balances of every own ledger of the facts say about a pair in it. ``owing``: the (path, row) of
-    ledgers whose balance falls with money in, as a debt does."""
+    ledgers whose balance falls with money in, as a debt does. ``constant``: the rows of ledgers whose one flag
+    tells no direction (flagged_books)."""
 
-    def __init__(self, facts, majorities, owing=frozenset()):
-        self.majorities, self.owing = majorities, owing
+    def __init__(self, facts, majorities, owing=frozenset(), constant=frozenset()):
+        self.majorities, self.owing, self.constant = majorities, owing, constant
         self.rows, self.read, self.codes = defaultdict(list), {}, {}
         for fact in facts:
             if fact["time"]:
@@ -1199,8 +1200,10 @@ class _Ledgers:
         return amount if (way == "in") != ((fact["path"], fact["row"]) in self.owing) else -amount
 
     def way(self, fact):
-        """The way a row is read: a code or a bare amount says none, so its balance does where it can."""
-        return not fact["flag"] and not fact["column"] and self.went(fact) or _read(fact, self.majorities)
+        """The way a row is read: a code, a bare amount or a flag every row writes says none, so its balance does
+        where it can."""
+        unsaid = not fact["flag"] and not fact["column"] or (fact["path"], fact["row"]) in self.constant
+        return unsaid and self.went(fact) or _read(fact, self.majorities)
 
     def unmoved(self, original, back):
         """Whether the reversal leaves the balance the row above it left: what it took back is a row left out, not
@@ -1938,7 +1941,7 @@ def flag_outcomes(books, proven, paired):
             elif proved[key]:
                 direction = proved[key], WITNESS_BASIS if fact.get("witness") else RUNNING_BASIS
             elif len(peers) == 1 and (set(peers) == {"out"} or fact["held"] or peers["in"] >= 2):
-                direction = next(iter(peers)), PEER_BASIS
+                direction = next(iter(peers)), PEER_BASIS, *((True, CONSTANT_ROW_REASON) if verdict == "constant" else ())
             elif (not peers and not fact["held"] and fact["status"] == DECIDED and key not in contrary
                   and (notation or stated_out and fact["flag"] == "out"
                        and not proofs["out", True]["in"] and not (balanced and fact["amount"] in paid))):
@@ -2272,7 +2275,8 @@ def decide(facts, unlocated):
     # Balances that run against the flags read the flags' way round, whether as money owed or as a question.
     owing = {(fact["path"], fact["row"]) for ledger, _, verdict, against in books
              if verdict == "owing" or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
-    ledgers = _Ledgers(facts, majorities, owing)
+    constant = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict == "constant" for fact in ledger}
+    ledgers = _Ledgers(facts, majorities, owing, constant)
     never, unclear = _never_moved(facts, refused) if refused and PAIRS else ({}, set())
     held_never = {key: row for key, row in never.items() if watched_rows.get(key) or watched_rows.get((key[0], row))}
     never = {key: row for key, row in never.items() if key not in held_never}

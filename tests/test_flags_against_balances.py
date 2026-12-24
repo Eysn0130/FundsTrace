@@ -862,3 +862,21 @@ def test_a_constant_flag_over_round_sums_with_rows_left_out_is_never_silent(clie
         rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{abs(move)}.00", flag, f"{balance:.2f}", "CNY", ""])
     case_id, records = _read(client, make_case, rows)
     assert _undecided(records) == [] and len(_money_flows(client, case_id)) == len(rows) and _asked(records)
+
+
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("moves", [(300, -20, 7, -50, -3, 41, -60, 15, -11, -25, -33), (300, -20, 7, 50, -3, 41, -60, 15, 11, -25, 33)])
+@pytest.mark.parametrize("paid", [-421, 88])
+def test_a_reversal_under_a_constant_flag_still_takes_back_its_original(client, make_case, flag, moves, paid):
+    """The flag of the original says nothing here: its balance shows the way it went, and the pair counts for neither."""
+    book = [(move, "转账", number) for number, move in enumerate(moves)]
+    book += [(paid, "转账", 77), (-paid, "冲正", 77), (9, "转账", 90)]
+    balance, rows = Decimal(20000), []
+    for number, (move, memo, code) in enumerate(book):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 10:00:00", A, f"62220099{code:02d}", f"{abs(move)}.00", flag,
+                     f"{balance:.2f}", "CNY", memo, f"SN4410{code:02d}"])
+    case_id, records = _read(client, make_case, rows, body=_csv([*HEADERS, "流水号"], rows))
+    left = [row for row, item in records.items() if item["disposition"] != "imported"]
+    assert left == [len(moves) + 2, len(moves) + 3] and _undecided(records) == []
+    assert len(_money_flows(client, case_id)) == len(moves) + 1 and _asked(records)
