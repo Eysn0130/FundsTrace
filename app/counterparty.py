@@ -106,7 +106,7 @@ _CASH_WORDS = "取现|取款|存现|存款|现金"
 # Money moved between accounts, products named after cash, and a posting that says it is not cash.
 _NOT_CASH = "转账|转帐|轉賬|汇款|划转|还款|[非无]现金|现金(?:管理|分期|宝|红包|返|理财|增|添|贷)"
 # What a machine charged or an account earned is not the cash it paid out.
-_NOT_TAKEN = "费|息"
+_NOT_TAKEN = "费|費|息"
 _NOT_FEE = "报销"
 
 
@@ -117,7 +117,9 @@ def sql_terminal_kind(summary_expression, channel_expression):
         + {"cash": f" and not regexp_matches({channel},'{_NOT_CASH}')",
            "fee": f" and not regexp_matches({channel},'{_NOT_FEE}')"}.get(kind, "") + f" then '{kind}'"
         for kind, words in TERMINAL_KINDS)
-    said = f"{summary}||' '||{channel}"
-    machine = (f"when regexp_matches({channel},'{_CASH_MACHINE}') and regexp_matches({said},'{_CASH_WORDS}')"
-               f" and not regexp_matches({said},'{_NOT_CASH}|{_NOT_TAKEN}') then 'cash'")
+    said, never = f"{summary}||' '||{channel}", f"{_NOT_CASH}|{_NOT_TAKEN}"
+    # Where the machine's own column says cash, no remark changes it; else the summary must say it.
+    machine = f"when regexp_matches({channel},'{_CASH_MACHINE}') and " + " or ".join((
+        f"(regexp_matches({channel},'{_CASH_WORDS}') and not regexp_matches({channel},'{never}')",
+        f"regexp_matches({summary},'{_CASH_WORDS}') and not regexp_matches({said},'{never}'))")) + " then 'cash'"
     return f"case {cases} {machine} else 'other' end"
