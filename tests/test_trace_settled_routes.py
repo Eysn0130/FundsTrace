@@ -174,6 +174,7 @@ def test_other_rows_and_books_which_name_no_one(client, make_case, which):
     ({"extra": ("对方标识", C)}, "peer_in_unread_column"),
     ({"extra": ("对方户名/备注", "丙" + C)}, "peer_in_unread_column"),
     ({"extra": ("待核列", C)}, "peer_in_unread_column"),
+    ({"extra": ("交易渠道", "网银6222****0003")}, "peer_in_unread_column"),
 ])
 def test_a_party_written_anywhere_else_stays_open(client, make_case, local, written, reason):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
@@ -221,13 +222,16 @@ def test_a_number_written_in_any_column_is_the_party(written):
     """Whole, masked, or its last digits only; the import read the column as a name, a bank or nothing."""
     assert _reads("丙" + written, fields=["counter_name"]) == "peer_unverified"
     assert _reads("工行" + written, fields=["counter_bank"]) == "peer_unverified"
-    for heading in ("对方标识", "账号标识", "账号", "往来户", "待核列", "交易类型", "", "标识号", "渠道标识"):
+    for heading in ("对方标识", "账号标识", "账号", "往来户", "待核列", "交易类型", "", "标识号", "渠道标识", "客户信息"):
         assert _reads(written, heading=heading) == "peer_in_unread_column", heading
+    # The import reads these two as the channel, which the bank fills in, not the parties.
+    for heading in ("交易类型", "交易渠道"):
+        assert _reads("网银 " + written, fields=["channel"], heading=heading) == "peer_in_unread_column"
 
 
 @pytest.mark.parametrize("heading", [
     "对方户名/备注", "对方户名 备注", "对方户名-备注", "对方户名\n备注", "对方户名_备注", "对方户名+备注", "备注【对方账号】", "备注[对方账号]",
-    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方账号\\摘要"])
+    "摘要及对方账号", "用途:收款人", "对方账户标识", "对方户名备注", "对方账号备注", "对方姓名备注", "对方信息备注", "对方账号\\摘要"])
 def test_each_part_of_a_joint_heading_is_read(heading):
     assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
 
@@ -246,6 +250,10 @@ def test_a_free_text_column_asks_for_the_party_only_by_its_heading():
     ("2026-05-01 10:00:00", {"heading": "收款时间"}), ("2026-05-01 10:00:00", {"heading": "入账日"}), ("20260501", {"heading": "起息日"}),
     ("12,345,678.90", {"heading": "税费"}), ("10.0.10.12", {"heading": "登录地"}), ("00-1B-44-11-3A-07", {"heading": "网卡"}),
     ("202605010000123456", {"heading": "凭证号"}), ("8800123456", {"heading": "客户号"}), ("0001", {"heading": "子账户序号"}),
+    ("202605010000123456", {"heading": "参考号"}), ("202605010000123456", {"heading": "商户订单号"}),
+    ("202605010000123456", {"heading": "汇款流水号"}), ("20260501 10:00:00", {"heading": "交易时点"}),
+    ("2026-05-01", {"heading": "付款日"}), ("1000000000", {"heading": "可用额度"}), ("20.01", {"heading": "转出额"}),
+    ("网银", {"heading": "交易渠道", "fields": ["channel"]}), ("转账0102", {"heading": "交易类型", "fields": ["channel"]}),
     ("1001", {"heading": "账户类型"}), ("TX1002", {"heading": "交易代码"}), ("102100099996", {"heading": "开户行号"}),
     (A, {"heading": "收款账号"}), (A, {"heading": "待核列"}), ("无", {"heading": "对方账号"})])
 def test_what_names_no_account_is_no_party(value, where):

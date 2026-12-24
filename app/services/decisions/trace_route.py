@@ -46,14 +46,17 @@ _HEADING_PARTS = re.compile(r"[\W_及和或与]+")
 _PARTY_HEADING = re.compile("对方|对手|对端|收款|付款|收方|付方|交易方|交易对象|往来|商户|受益|汇款|转入|转出|他行")
 _ACCOUNT_HEADING = re.compile("[账帐][号户]|卡号")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言")
-_FIGURE_HEADING = re.compile("金额|余额|发生额|手续费|币种|时间|日期")
+_FIGURE_HEADING = re.compile("额(?!外)|手续费|币种|时间|日期|日$")
 _KIND_HEADING = re.compile("方式|方向|标志|标识|类型|类别|状态")
-_SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|行号|客户|柜员|终端|网点|机构|证件|身份证|电话|手机")
+# What numbers a paper, whoever it is addressed to, and what numbers anything else but an account.
+_PAPER_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号")
+_SERIAL_HEADING = re.compile("序号|编号|行号|代码|参考号|业务号|交易号|票据号|支票号|合同号|协议号|客户号|柜员|终端|网点|机构"
+                             "|证件|身份证|电话|手机")
 # "收款/付款方式": the first word shares what follows the second.
 _BARE_WAY = re.compile("收款?|付款?|转入|转出|汇款")
 # Signs that stand for digits left out, and words that say only the last ones are written.
 _MASK = re.compile(r"[*#?~•●○◎■□◆◇★☆⋯∗×]|([^\w\s]|[_xX])\s?\1|[0-9][xX][0-9]"
-                   r"|尾(?!款)|末|后.{0,2}位|[0-9]\.[0-9]+[eE]\+?[0-9]{2}")
+                   r"|尾(?!款)|末|后.{0,2}位|(?:卡号?|[账帐][号户])\W{0,2}[0-9]{3}|[0-9]\.[0-9]+[eE]\+?[0-9]{2}")
 # Whole values that are no account's: a decimal amount, a date with its time, a network address.
 _PLAIN_VALUE = re.compile(r"[-+¥]?(?:[0-9]{1,11}|[0-9]{1,3}(?:,[0-9]{3}){1,3})\.[0-9]{1,2}"
                           r"|(?:19|20)[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?(?:[ T]*[0-9]{1,2}[:时.][0-9]{2}(?:[:分.][0-9.]+秒?)?)?"
@@ -308,7 +311,7 @@ def _open_peer(row, header, line, own, *, incoming):
     def writes_a_number(value, digits):
         """Whether a cell writes a number other than our own, in ``digits`` digits however spelled, or in part."""
         text = unicodedata.normalize("NFKC", value).strip()
-        if digits > 4 and (_PLAIN_VALUE.fullmatch(text) or counterparty_numbers._dated(text)):
+        if digits > 4 and (_PLAIN_VALUE.fullmatch(text) or counterparty_numbers._dated(re.sub("[ T:]", "", text))):
             return False
         found = counterparty_numbers.runs(text)
         if any(key not in own() for *_, key in found):
@@ -329,29 +332,32 @@ def _open_peer(row, header, line, own, *, incoming):
                     and not (all("bank" in field for field in fields) and re.fullmatch("[0-9]{12}", value.strip()))):
                 return UNVERIFIED
         elif fields <= counterparty_numbers.FREE_TEXT:
-            digits = _party_digits(header[index]["value"] if index < len(header) else "", memo=bool(fields))
+            digits = _party_digits(header[index]["value"] if index < len(header) else "",
+                                   memo=not fields.isdisjoint({"summary", "remarks"}))
             if digits is not None and (writes_a_number(value, digits) if digits else account_keys.spelling_key(value) not in own()):
                 return UNREAD
 
 
 def _party_digits(heading, *, memo=False):
     """How many digits make a cell of this column the other party's number: 0 when any value names the party,
-    None when none does. ``memo``: the import read the column as free text, which only a part of its heading
-    that asks for the party or an account makes more."""
+    None when none does. ``memo``: the import read the column as a summary or remarks, which only a part of its
+    heading that asks for the party or an account makes more."""
     parts = [part for part in _HEADING_PARTS.split(heading) if part] or [""]
     if _BARE_WAY.match(parts[-1]):
         parts = [part for part in parts[:-1] if not _BARE_WAY.fullmatch(part)] + parts[-1:]
     found = []
     for part in parts:
         party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
-        if _FIGURE_HEADING.search(part) or _MEMO_HEADING.search(part) and not (account or "户名" in part or "名称" in part):
+        if (_FIGURE_HEADING.search(part) or _PAPER_HEADING.search(part) and not account
+                or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|姓名|信息", part))):
             continue
         coded = _KIND_HEADING.search(part) or _MEMO_HEADING.search(part)
+        numbered = _PAPER_HEADING.search(part) or _SERIAL_HEADING.search(part)
         if party and not coded:
             found.append(0)
-        elif party or account and not (coded or _SERIAL_HEADING.search(part)) or re.search("[账帐]号|卡号", part) and coded:
+        elif party or account and not (coded or numbered) or re.search("[账帐]号|卡号", part) and coded:
             found.append(4)
-        elif account or not (memo or _SERIAL_HEADING.search(part)):
+        elif account or not (memo or numbered):
             found.append(8)
     return min(found, default=None)
 
