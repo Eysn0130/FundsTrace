@@ -61,7 +61,11 @@ def stated(*rows, version=True):
     *((f"{number} {beside}", number) for number in (CARD, SPACED, "0200 0012 0900 1234 567") for beside in (
         "1/1", "1 / 1", "1/12", "Page 1/3", "Page 1 of 3", "1 of 3", "P1/3", "- 1 -", "3 笔", "12 笔", "3 条", "3 页", "1,280 笔",
         "张三 1/1", "人民币 1/1", "1/1 人民币", "2024-01-01 至 2024-12-31 1/3", "1/1 3 笔", "打印日期 2024-01-01 1/1")),
-    (f"{CARD} 128 笔", CARD), ("0200 0012 0900 1234 567 128 笔", "0200 0012 0900 1234 567"),
+    # Nothing of the number is taken for a page or a count.
+    ("6222 0202 0001 1113 333，128笔", "6222 0202 0001 1113 333"), ("6222 0202 0001 1113 333,100页", "6222 0202 0001 1113 333"),
+    ("Page " + SPACED, SPACED), ("1/1 page " + SPACED, SPACED), ("page 12-345678901", "12-345678901"),
+    (CARD + " - 0001 - 人民币", CARD + "-0001"), ("123456789012 - 01 - 人民币", "123456789012-01"), (CARD + " - 1 - 张三", CARD + "-1"),
+    (CARD + " Page 1", CARD), (f"{CARD} 128 笔", CARD), ("0200 0012 0900 1234 567 128 笔", "0200 0012 0900 1234 567"),
     (f"{SPACED} 2024年01月01日-2024年12月31日 第 1 页 共 10 页", SPACED), (f"【{CARD}】", CARD), (f"“{CARD}”", CARD),
     # Letters and hyphens written into the number stay in it; a number that looks like days is one.
     (CARD + "-A1", CARD + "-A1"), (CARD + "-001A", CARD + "-001A"), ("1234-5678-90AB", "1234-5678-90AB"),
@@ -81,7 +85,8 @@ def test_the_number_is_read_whole(written, value):
     f"{CARD} {OTHER}", f"{CARD}、{OTHER}", f"{CARD}/{OTHER}", f"{CARD}，{OTHER}", f"{CARD}-{OTHER}", f"{CARD} 张三 {OTHER}",
     f"{SPACED} 6222 0000 0000 0026", f"{SPACED}\n6222 0000 0000 0026", "01234 56789\n01234 56780",
     f"{CARD} {OTHER} 1/1", f"{CARD} {OTHER} 3 笔", f"{CARD} 1/1 {OTHER}", f"{CARD} 3 笔 {OTHER}", f"{SPACED} 1/1 6222 0000 0000 0026",
-    f"{SPACED} 128 笔", f"{CARD} 001/002", f"{CARD} 3/1", f"{CARD} 0018/0026", f"{CARD}/1/1",
+    f"{SPACED} 128 笔", f"{SPACED} 128 笔交易", f"{SPACED} 128 条记录", f"{SPACED} 128  笔流水", f"{SPACED} 1280 笔交易", f"{SPACED} 128 份",
+    "6222 0202 0001 1113 333，128 笔", "page 01/123456789012", f"{SPACED} 0018 of 3", f"{CARD}-1 of 3", f"{CARD} 001/002", f"{CARD} 3/1", f"{CARD} 0018/0026", f"{CARD}/1/1",
     CARD + " 1", CARD + "/1", "6222****0018", "6222 **** **** 0018", "6222XXXXXXXX0018", "6.222E+15",
     f"{SPACED} 1", f"{SPACED} 01", f"{SPACED} 2024-01", f"{SPACED} 24-01-01", f"{SPACED} 2024 01 01", f"{SPACED} 100000",
     f"01 {SPACED}", f"001 {SPACED}", f"张三2 {SPACED}", "12345678 20240101",
@@ -128,10 +133,10 @@ def test_a_number_written_over_two_cells_is_not_taken():
     assert stated(["账号：62220000", "00000018"]) == "pending" and stated(["账号", "6222 0000 0000", "0018"]) == "pending"
     assert stated(["账号：62220000", "●●●●0018"]) == "pending" and stated(["账号：" + SPACED, "001"]) == "pending"
     assert stated(["账号：6222 0000 0000", "2024"]) == "pending"
-    for after in (f"{OTHER} 1/1", f"{OTHER} 3 笔", f"/{OTHER}", f"、{OTHER}"):
+    for after in ("6222 0000 0000 0026 1/1", "6222-0000-0000-0026 1/1", f"{OTHER} 1/1", f"{OTHER} 3 笔", f"/{OTHER}", f"、{OTHER}"):
         assert stated(["账号：" + CARD, after]) == stated(["账号：", CARD, after]) == "pending", after
     assert stated(["账号：" + CARD], ["账号：20240101120000"]) == "pending"
-    for after in ("1/1", "3 笔", "1,280 笔", "第1页 共3页", "20240101", "2024-01-01", "2024-01-01 - 2024-03-31", "2024", "156", SPACED):
+    for after in ("20240101120000 1/1", "20241224153000 3 笔", "202412241530 1/1", "20240101120000 第1页", "1/1", "3 笔", "1,280 笔", "第1页 共3页", "20240101", "2024-01-01", "2024-01-01 - 2024-03-31", "2024", "156", SPACED):
         assert stated(["账号：" + CARD, after]) == CARD, after
 
 
