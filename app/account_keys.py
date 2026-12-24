@@ -11,12 +11,12 @@ so nodes, pairs and traces see one account. A spelling alone keeps its own
 form, so an ordinary number is never rewritten. The table is derived from the
 flows and card columns of the case and is rebuilt with the mirror pairs.
 
-A whole number of digits written in ordinary groups (``full_number``) is that
-number, wherever the groups end and whatever names stand beside it (maintainer
-rule, 2026-12-03). Other spellings join only when they split the number at the
-same places, or one of them is not split at all, and the names written with
-them do not conflict (review of b57bdd9): SYN-A1-23 and SYN-A12-3, or
-6222-0000-1111-22 and 6222-0000-1111-2-2, stay two accounts. Spellings of one key that do not
+Whole numbers of eight digits or more that are the same without spaces and
+hyphens are one account, wherever they are split and whatever names stand
+beside them (maintainer rule, 2026-12-03). Shorter numbers and those with
+letters join only when they split the number at the same places, or one of
+them is not split at all, and the names written with them do not conflict
+(review of b57bdd9): SYN-A1-23 and SYN-A12-3 stay two accounts. Spellings of one key that do not
 join may still be one account: ``account_spelling_matches`` links each to the
 others, so a payment and a receipt written that way wait with a yellow dot.
 """
@@ -51,15 +51,32 @@ FULL_DIGITS = 8
 
 @lru_cache(maxsize=65536)
 def full_number(value):
-    """The digits of a whole account number written plain or in ordinary groups, else ``value`` as written.
+    """The digits of a whole account number written plain or in groups, else ``value`` as written.
 
-    Ordinary groups have three digits or more, or are fours with a shorter last one. A short group
-    elsewhere may be a sequence or subaccount number of its own (6222000011112222-1), which is kept."""
+    A last group of one or two digits, unless the others are fours, may be a sequence or subaccount number
+    of its own (6222000011112222-1): alone it is kept as written."""
     key = spelling_key(value)
-    if key is None or key == value or len(key) < FULL_DIGITS or not (key.isascii() and key.isdigit()):
+    if key is None or key == value or not _whole_digits(key):
         return value
     groups = [len(group) for group in _DECORATION.split(_unwrapped(value)) if group]
-    return key if min(groups) >= 3 or set(groups[:-1]) == {4} and groups[-1] < 4 else value
+    return key if groups[-1] >= 3 or set(groups[:-1]) <= {4} else value
+
+
+def short_tails(case_id):
+    """``{spelling: number}`` for the numbers ``full_number`` keeps for their short last group although the
+    case writes their digits another way, too."""
+    found = defaultdict(set)
+    for row in db.q_raw("""with written as materialized (select distinct unnest([payer_account,payee_account,self_account]) raw from flows where case_id=?),
+                keyed as (select raw,regexp_replace(raw,'[^0-9]','','g') digits from written)
+            select raw from keyed where digits in (select digits from keyed where length(digits)>=? group by digits having count(*)>1)""",
+                        [case_id, FULL_DIGITS]):
+        if (key := spelling_key(row["raw"])) is not None and _whole_digits(key):
+            found[key].add(row["raw"])
+    return {raw: key for key, members in found.items() for raw in members if len(members) > 1 and raw != key and full_number(raw) == raw}
+
+
+def _whole_digits(key):
+    return len(key) >= FULL_DIGITS and key.isascii() and key.isdigit()
 
 
 def _splits(value):
@@ -127,15 +144,10 @@ def _spelling_readings(case_id):
     for key, members in groups.items():
         if len(members) < 2:
             continue
-        ordinary = sorted(raw for raw in members if full_number(raw) == key)
-        if any(raw != key for raw in ordinary):
-            others = {raw: names for raw, names in members.items() if raw not in ordinary}
-            clusters = [ordinary, *_clusters(others)]
-        else:
-            clusters = _clusters(members)
+        clusters = [sorted(members)] if _whole_digits(key) else _clusters(members)
         accounts = []
         for cluster in clusters:
-            account = key if len(clusters) == 1 or key in cluster or cluster == ordinary else min(cluster)
+            account = key if len(clusters) == 1 or key in cluster else min(cluster)
             account = account if len(cluster) > 1 else cluster[0]
             found.update((raw, account) for raw in cluster if raw != account)
             accounts.append(account)
