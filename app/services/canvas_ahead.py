@@ -67,7 +67,7 @@ def read(case, facts, run, sides):
             _of(found, facts, whole, others, ask)
         else:
             # The person named the other side in full: its dealings are asked of the books whatever becomes of the number.
-            parties = _parties(facts.question, others, facts)
+            parties = _parties(facts.question, others, facts)[:PARTIES]
             for name in parties:
                 ask(party=name)
         late = facts.late = monotonic() >= until
@@ -83,20 +83,20 @@ def read(case, facts, run, sides):
 
 def _parties(text, others, facts):
     named = [name for name in others if len(name) > 1 and name in text and name not in facts.own]
-    return [name for name in named if not any(name != other and name in other for other in named)][:PARTIES]
+    return [name for name in named if not any(name != other and name in other for other in named)]
 
 
 def _of(found, facts, whole, others, ask):
     from .canvas_answer import amounts_of
     text = "\n".join(clause for _, clauses in found for clause in clauses)
-    parties = _parties(text, [name for name in others if len(name) > 1 and library.named(text, name, {*others, *facts.own})], facts)
+    parties = _parties(text, [name for name in others if len(name) > 1 and library.named(text, name, {*others, *facts.own})], facts)[:PARTIES]
+    near = [name for name in _parties(text, others, facts) if name not in parties]
     amounts = list(dict.fromkeys(one for clause in library.telling(found, facts.question, whole)
                                  for one in amounts_of(clause) if one[0] > 0))[:AMOUNTS]
     if not parties:
         if not amounts:
             return
         # The same amount paid by someone else is no sign of this payment.
-        near = _parties(text, others, facts)
         facts.blocks.append(f"资料里有“{'、'.join(near)}”的字样，但认不准是不是流水里的这个对方，没有按它去查。可以点名这个对方再问。" if near else
                             "资料里写到的人或单位，在本案流水的对方里没有认出，没有按资料里的金额去查。")
         facts.documents.append(facts.blocks[-1])
@@ -107,3 +107,6 @@ def _of(found, facts, whole, others, ask):
                 ask(party=name, at_least=str(amount), at_most=str(amount), **({"currency": currency} if currency else {}))
     for name in parties:
         ask(party=name)
+    if near:
+        facts.blocks.append(f"资料里还有“{'、'.join(near)}”的字样，没有按它去查。可以点名再问。")
+        facts.documents.append(facts.blocks[-1])

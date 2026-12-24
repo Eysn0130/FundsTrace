@@ -59,7 +59,7 @@ def test_every_number_that_is_missing_is_named(ask, filed):  # noqa: F811
     "2026年3月退款有几笔？", "合成甲收到的退款有哪些？", "知识库里有什么资料？", "合同里写的价款是多少？", "付给合成丁的秘书工资多少？", "转账记录有哪些？",
     "他一共转出去多少钱？", "流水号 SYN-0009 付了多少？", "第 123 号流水是什么？", "302 号房的租金付了吗？", "你好", "谢谢",
     "本案2026年3月一共收了多少？", "本案8000元是谁付的？", "涉案 800 万元去哪了？", "备案2026年的钱有多少？", "编号 12345 的那笔钱是谁付的？",
-    "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "付给乙商贸的运输合同款有多少？", "付给乙商贸的合同款有多少？", "付给某某建材的运输合同款有多少？", "乙公司的运输合同签了多少钱？", "合成乙的合同签了多少钱？", "6210000000000012 这个账户收了多少？"])
+    "付给合成乙商贸的运输合同款有多少？", "合成丁的运输合同签了多少钱？", "付给乙商贸的运输合同款有多少？", "付给乙商贸的合同款有多少？", "付给某某建材的运输合同款有多少？", "乙公司的运输合同签了多少钱？", "合成乙的合同签了多少钱？", "乙公司的《运输合同》签了多少钱？", "采购合同签了多少钱？", "6210000000000012 这个账户收了多少？"])
 def test_where_no_one_document_is_meant_nothing_is_said_and_the_model_goes_on(ask, filed, question):  # noqa: F811
     filed(FORM, MEETING, TALK, [HEAD.replace("甲方", "运输合同\n甲方"), PRICE], ["咨询合同\n合同编号：QH-HT-22"])
     asked = looked(ask, question)
@@ -133,7 +133,7 @@ def test_a_name_within_a_longer_one_is_another_s(ask, filed):  # noqa: F811
 
 @pytest.mark.parametrize("text, is_named", [
     *((f"合成丁{one}人民币 8,000.00 元", True) for one in (
-        "尚欠", "应退还", "同意退还", "承诺归还", "归还", "本人欠", "共欠合成甲", "仍欠", "未还", "应全部退还", "应将款项全部退还合成甲", "已全部归还", "所欠合成甲", "应向本公司退还", "应退还公司", "应通过银行退还", "借到合成甲", "：", "")),
+        "尚欠", "应退还", "同意退还", "承诺归还", "归还", "本人欠", "共欠合成甲", "仍欠", "未还", "应全部退还", "应将款项全部退还合成甲", "已全部归还", "所欠合成甲", "应向本公司退还", "应退还公司", "应通过银行退还", "先生应退还", "借到合成甲", "：", "")),
     *((f"合成丁{one}借到合成甲人民币 8,000.00 元", False) for one in (
         "香公司", "未来科技公司", "收藏品公司", "借贷有限公司", "因特网服务部", "从业服务社", "退税代理公司", "应急救援公司", "国", "向阳饭店", "律师事务所", "和平饭店"))])
 def test_who_a_document_speaks_of(text, is_named):
@@ -170,7 +170,24 @@ def test_common_wordings_of_a_debt_are_read(ask, filed, line):  # noqa: F811
     assert "2026-03-19" in said and "认出" not in said and "认不准" not in said
 
 
-@pytest.mark.parametrize("question", ["运输合同和流水的金额一致吗？", "付给对方的运输合同款有多少？", "这份运输合同签了多少钱？"])
+@pytest.mark.parametrize("question", ["运输合同和流水的金额一致吗？", "付给对方的运输合同款有多少？", "这份运输合同签了多少钱？", "双方的运输合同签了多少钱？",
+    "看一下丙物流的运输合同签了多少钱", "运输合同里约定的合成丙物流的运费付了吗？"])
 def test_words_for_no_one_are_no_other_party(ask, filed, question):  # noqa: F811
     filed([HEAD.replace("甲方", "运输合同\n甲方"), PRICE])
     assert "50,000.00" in looked(ask, question).answer("")
+
+
+@pytest.mark.parametrize("line, asked_of, left", [
+    ("合成丁拖欠合成甲人民币 8,000.00 元，合成丙物流应退还合成甲人民币 500.00 元。", ["合成丙物流"], ["合成丁"]),
+    ("合成乙商贸、合成丙物流、合成丁应退还合成甲人民币 8,000.00 元。", ["合成丙物流", "合成丁"], ["合成乙商贸"])])
+def test_whoever_of_the_document_was_not_looked_for_is_named(ask, filed, line, asked_of, left):  # noqa: F811
+    filed(["退款说明\n" + line])
+    said = looked(ask, "退款说明里的钱退了吗？").answer("")
+    note = next(one for one in said.splitlines() if "没有按它去查" in one)
+    assert all(name in note for name in left) and not any(name in note for name in asked_of)
+
+
+def test_a_document_and_a_party_both_named_are_read(ask, filed):  # noqa: F811
+    filed(DEMAND)
+    for question in ("催告函里说的合成乙商贸欠的钱付了吗？", "催告函里提到的合成乙商贸付钱了吗？"):
+        assert "| 合成乙商贸 | 合成甲 | CNY |" in looked(ask, question).answer("")
