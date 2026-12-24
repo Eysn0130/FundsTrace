@@ -196,7 +196,6 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
-#      A currency cell nobody can read (01, XYZ) keeps no row out: it counts, its currency open and asked about once.
 #      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
 #  46  amount-sign-reading-v11: 冲账 is paired with the payment its balance or its
 #      number proves; of one day a reversal pairs with the one payment its balance
