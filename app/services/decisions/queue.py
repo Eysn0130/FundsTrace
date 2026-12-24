@@ -234,7 +234,7 @@ class DecisionQueue:
         if item.domain not in registry.DOMAINS:
             raise ValueError("unregistered decision domain")
         with self._cond:
-            if self._closed:
+            if self._closed or item is self._current:
                 return False
             if item.key in self._items and item.review_owner is None:
                 if front:
