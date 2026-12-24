@@ -590,8 +590,7 @@ def test_a_source_recorded_by_v1_with_the_same_facts_is_a_duplicate(client, data
 @pytest.mark.parametrize("variant", ["invalid_time", "reversal", "only_uncounted_blank"])
 def test_a_blank_currency_beside_an_uncounted_row_never_rejects_the_table(client, make_case, variant):
     # 阻断1: 出 10.00 counted, 出 20.00 not counted, a dateless 本页合计 30.00, currency cells blank:
-    # the preview reads (no 400); 1 flow CNY 10.00. 出 -20.00 冲正 has no original in the table: it counts as
-    # what its flag names taken back and is marked for 2+1 (2026-12-24): 2 flows CNY 30.00.
+    # the preview reads (no 400); 1 flow CNY 10.00. A reversal whose original is not in the table counts (2026-12-24).
     counted = row(0, "000123", "出", "10.00", "", "SYN-01", "合成消费甲")
     uncounted = row(1, "SYN-DST", "出", "20.00", "", "SYN-02", "合成消费乙")
     if variant == "invalid_time":
