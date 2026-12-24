@@ -470,3 +470,32 @@ def test_an_upgrade_leaves_rows_shared_with_a_source_it_cannot_read_again(client
     withdraw(client, cid, directory)
     left = {row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])}
     assert len(left) == 3 + 3 * other
+
+
+@pytest.mark.parametrize("beside", ["alone", "zip", "current directory"])
+@pytest.mark.parametrize("first", ["archive", "other"])
+def test_an_upgrade_leaves_rows_shared_with_a_source_out_of_its_reach(client, database, make_case, monkeypatch, first, beside):
+    raw = encoded("csv", lines(3))
+    items = {"archive": ("zip", [("甲.csv", raw), OTHER]),
+             "other": {"alone": ("甲.csv", raw), "zip": ("zip", [("甲.csv", raw)]), "current directory": ("directory", [("甲.csv", raw)])}[beside]}
+    cid = make_case("Synthetic upgrade beside an original out of reach")
+    results = {name: imported(client, cid, items[name]) for name in sorted(items, key=lambda name: name != first)}
+    other = results["other"]["import_id"]
+    before = total(database, cid)
+    database.x("update flows set summary='旧读法' where case_id=?", [cid])
+    for session in database.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
+        if beside == "current directory" and session["import_id"] == other:
+            continue
+        request = json.loads(session["request_json"])
+        request.pop(imports.GENERATION_KEY, None)
+        database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    available = imports._source_available
+    if beside != "current directory":
+        monkeypatch.setattr(imports, "_source_available", lambda row: row["import_id"] != other and available(row))
+    database.x("update case_rereads set generation=0 where case_id=?", [cid])
+    upgrade_reread.run_pending()
+    waiting = {item["source_id"] for item in client.get(f"/api/v1/cases/{cid}/reread").json()["needs_review"]}
+    assert results["archive"]["import_id"] in waiting and total(database, cid) == before
+    monkeypatch.setattr(imports, "_source_available", available)
+    withdraw(client, cid, results["other"])
+    assert total(database, cid) == before

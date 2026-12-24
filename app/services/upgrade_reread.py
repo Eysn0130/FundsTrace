@@ -1279,6 +1279,13 @@ def _sharing_sources(case_id, sources):
     return found
 
 
+def _active_originals(case_id):
+    """Every registration that stands in the case, whether or not it can be read again."""
+    return db.q_raw("""select s.source_id import_id, s.sha256, s.size_bytes from import_sources s
+                       join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active
+                       where s.case_id=?""", [case_id])
+
+
 def _held_at_write(case_id, import_id):
     """The original rows the write left for review."""
     from .imports import HELD_DISPOSITIONS
@@ -1539,7 +1546,8 @@ def _reread_pass(case_id, left):
                     _snapshot(case_id, staging)
                 # A file also registered by a source that keeps its former reading: its rows would
                 # wait beside that source's, and go with it when it is withdrawn.
-                counted = _counted_rows(case_id, [source for source in old_ids if sharing.get(source, set()) - set(old_ids)])
+                beside = _sharing_sources(case_id, _active_originals(case_id))
+                counted = _counted_rows(case_id, [source for source in old_ids if beside.get(source, set()) - set(old_ids)])
                 # An appended mapping lives in the previous snapshot directory.
                 # Complete event checks before writing into that retained tree.
                 defer_events = _withdraw_originals(
