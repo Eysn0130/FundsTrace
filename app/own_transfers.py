@@ -8,7 +8,8 @@ with no counterparty; a record that states no way, and no balance proves one,
 is neither income nor expense and keeps its account alone. ``own_transfer``
 is "out", "in" or "unknown" on the moves inside the account; a record whose
 counterparty cell bears the own number beside another party's name, or for
-cash, a fee or interest, is counted the same but keeps that reading.
+cash, a fee or interest by the bank's own columns, is counted the same but
+keeps that reading.
 
 ``own_transfers`` holds the finding per record, read from the original and the
 account keys (``ledger_key_flows``). Whatever changes a key or a source calls

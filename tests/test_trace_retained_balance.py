@@ -156,7 +156,27 @@ def test_a_transfer_to_the_accounts_own_card_is_still_a_debit(client, make_case,
     anchor = _start(client, cid, sorted(rows))
     trace(client, cid, anchor)
     imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
-    assert db.q_raw("select count(*) n from effective_flows where case_id=? and payer_account=payee_account", [cid]) == [{"n": 1}]
+    # The card is the account's own by now: the ledger booked the move out of it once (own_transfers).
+    assert db.q_raw("""select payer_account,payee_account,own_transfer from effective_flows
+        where case_id=? and own_transfer is not null""", [cid]) == [{"payer_account": A, "payee_account": "", "own_transfer": "out"}]
+    trace(client, cid, anchor)
+    step = _step(client, cid, anchor)
+    if after:  # 199.00, 249.00, then 59.00: all of it was there until the move.
+        assert step == {**_UNTIL, "until": "2026-05-19 10:30:00"}
+    else:  # 190.00 left out of 199.00, as in any debit of another amount: how much of the 100.00 went is not told.
+        assert step["rule"] == "no_exact_amount"
+        assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "no_exact_amount"}]
+
+
+def test_a_move_inside_the_account_that_states_no_way_refuses(client, make_case):
+    """A second table of the account, with no flag and no balance: the move at 10:30 may have taken money out."""
+    cid = make_case("SYN own move, no way")
+    anchor = _start(client, cid)
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor) == _UNTIL
+    imported(client, cid, ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种\n"
+                           f"2026-05-19 10:30:00,{A},{NAMES[A]},{A},{NAMES[A]},7.00,CNY\n").encode(), "ends.csv")
+    assert db.q_raw("select own_transfer from effective_flows where case_id=? and own_transfer is not null", [cid]) == [{"own_transfer": "unknown"}]
     trace(client, cid, anchor)
     assert _step(client, cid, anchor)["rule"] == "window_empty"
 

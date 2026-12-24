@@ -742,7 +742,8 @@ def _retained_until(ledger, anchor_span):
         return None
     end = debit["_clock"]
     # A transfer to the account's own number is a debit too; at the very time of the next one it takes nothing before it.
-    if any(row["payer_account"] == account for row in own[first:bisect_left(clocks, end)]):
+    # One inside the account whose way nothing states may be a debit.
+    if any(row["payer_account"] == account or row["own_transfer"] == "unknown" for row in own[first:bisect_left(clocks, end)]):
         return None
     rows = own[first:bisect_right(clocks, end)]
     written = next((row["trade_time"] for row in rows if row["id"] == anchor["id"]), None)
@@ -780,7 +781,7 @@ def _retained_until(ledger, anchor_span):
 def _own_ledger(case_id, account, currency):
     """The account's own timed records in this currency, in the order of their clocks: (clocks, records)."""
     clock = transaction_time.sql_clock()
-    rows = db.q_raw(f"""select id,payer_account,payee_account,balance,trade_time,trade_time_utc,trade_time_original,{clock} _clock
+    rows = db.q_raw(f"""select id,payer_account,payee_account,own_transfer,balance,trade_time,trade_time_utc,trade_time_original,{clock} _clock
         from {_flows(case_id, account)} where case_id=? and self_account=? and currency=? and {clock} is not null order by _clock,id""",
                     [case_id, account, currency])
     return [row["_clock"] for row in rows], rows
