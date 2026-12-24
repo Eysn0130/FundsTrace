@@ -71,14 +71,17 @@ def relisted(ledgers):
         for line in lines:
             if line.change and line.balance is not None:
                 for start, end in spans[bisect_left(reach, line.moment):bisect_right(starts, line.last or line.moment)]:
-                    beside[start, end].add((number, line.balance - line.change, line.balance))
+                    falls = line.change < 0
+                    beside[start, end, falls, "from", line.balance - line.change].add(number)
+                    beside[start, end, falls, "to", line.balance].add(number)
     found, signs = defaultdict(dict), Counter()
     for number, moments in enumerate(read):
+        own = {number}
 
-        def shared(line, start, end, number=number):
-            opened = line.balance - line.change
-            return any(other != number and (to < at) == (line.change > 0) and (at == line.balance or to == opened)
-                       for other, at, to in beside.get((start, end), ()))
+        def shared(line, start, end, own=own):
+            falls = line.change > 0
+            return any(beside.get((start, end, falls, *end_of), own) - own for end_of in (
+                ("from", line.balance), ("to", line.balance - line.change)))
 
         for repeats, told in _judged(moments, shared):
             found[told].update(repeats)

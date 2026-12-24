@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from decimal import Decimal
+from functools import lru_cache
 import datetime as dt
 import json
 
@@ -608,7 +609,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found})
     texts = {flow: _written({**prior, **{
         field: min(values) for field, values in more.get(flow, {}).items() if len(values) == 1}}, still) for flow, prior in priors.items() if flow in rows}
-    member = lambda pos: file_of(plan["records"][pos - 1]["member_path"])
+    member = lru_cache(maxsize=None)(lambda pos: file_of(plan["records"][pos - 1]["member_path"]))
     alike = defaultdict(list)
     for flow in sorted(texts):
         alike[overlap._key(priors[flow]), _facts(priors[flow])].append(flow)
