@@ -2,6 +2,9 @@
 direction, the currency and the reversal it writes out. A part of no known meaning leaves the way to the balances, and
 the row still counts where they prove it."""
 
+import io
+
+import openpyxl
 import pytest
 
 from app import table_amount_sign, table_import
@@ -187,16 +190,55 @@ def test_a_page_may_print_the_lower_row_of_a_header_alone(flag, pages):
     assert "CNY" not in {row["currency"] for row in plan["rows"]}
 
 
-@pytest.mark.parametrize("word", ["日币", "加币", "葡币", "瑞郎", "韩圜", "CNH", "NTD"])
-@pytest.mark.parametrize("beside", ["借-", ""])
+@pytest.mark.parametrize("word", ["日币", "加币", "葡币", "瑞郎", "韩圜", "CNH", "NTD", "日币现汇", "外汇户", "其他币种", "离岸人民币", "非人民币"])
+@pytest.mark.parametrize("beside", ["借-", "借", ""])
 def test_a_common_name_of_a_foreign_currency_is_never_yuan(word, beside):
     rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", beside + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
     assert not _parse(rows)["rows"]
 
 
-@pytest.mark.parametrize("word", ["元", "本币", "人民币", "人民币元"])
-def test_a_flag_of_the_own_currency_is_not_foreign(word):
-    rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", "借-" + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
+def test_a_currency_number_beside_a_direction_is_a_currency():
+    assert not _parse([_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", "借-840", "6.00")])["rows"]
+    assert table_amount_sign.compound_flag("840") is None
+    assert table_amount_sign.compound_flag("借-156")["currencies"] == ()
+
+
+@pytest.mark.parametrize("second", ["交易时间,付款方,付款方,收款方,收款方,交易金额,收付标志,余额",
+                                    "交易时间,对方,对方,本方,本方,交易金额,收付标志,余额"])
+@pytest.mark.parametrize("between", [[], [f"账号：{A},,,,,,,"]])
+def test_a_table_under_other_groups_reads_its_own_flags(second, between):
+    lower = "交易时间,账号,户名,账号,户名,交易金额,收付标志,余额"
+    row = lambda day, amount, flag: f"2030-06-{day:02d} 09:00:00,{A},甲,{B},乙,{amount},{flag},"
+    lines = ["交易时间,本方,本方,对方,对方,交易金额,收付标志,余额", lower, row(1, "11.00", "贷"), row(2, "12.00", "贷"), *between,
+             second, lower, row(3, "13.00", "借-美元"), row(4, "14.00", "贷")]
+    plan = table_import.parse("\n".join(lines).encode(), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert "14.00" not in {str(row["amount"]) for row in plan["rows"] if row["currency"] == "CNY"}
+
+
+@pytest.mark.parametrize("second", ["付款方", "本方信息", "本方"])
+def test_a_table_under_merged_headings_reads_its_own_flags(second):
+    book = openpyxl.Workbook()
+    sheet = book.active
+    row = lambda day, amount, flag: [f"2030-06-{day:02d} 09:00:00", A, "甲", B, "乙", amount, flag, None]
+    for party, rows in (("本方", [row(1, "11.00", "贷"), row(2, "12.00", "贷")]),
+                        (second, [row(3, "13.00", "借-美元"), row(4, "14.00", "贷")])):
+        at = sheet.max_row + (sheet.max_row > 1)
+        other = {"付款方": "收款方", "本方信息": "对方信息", "本方": "对方"}[party]
+        for cells in (["交易时间", party, None, other, None, "交易金额", "收付标志", "余额"],
+                      [None, "账号", "户名", "账号", "户名", None, None, None], *rows):
+            sheet.append(cells)
+        for span in ("A{0}:A{1}", "F{0}:F{1}", "G{0}:G{1}", "H{0}:H{1}", "B{0}:C{0}", "D{0}:E{0}"):
+            sheet.merge_cells(span.format(at, at + 1))
+    raw = io.BytesIO()
+    book.save(raw)
+    plan = table_import.parse(raw.getvalue(), suffix=".xlsx", _amount_sign=True, _structure_reading=True)
+    assert "14.00" not in {str(row["amount"]) for row in plan["rows"] if row["currency"] == "CNY"}
+
+
+@pytest.mark.parametrize("word", ["元", "本币", "人民币", "人民币元", "数币", "本位货币"])
+@pytest.mark.parametrize("beside", ["借-", "借"])
+def test_a_flag_of_the_own_currency_is_not_foreign(word, beside):
+    rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", beside + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
     assert [(str(row["amount"]), row["currency"]) for row in _parse(rows)["rows"]] == [
         ("10.00", "CNY"), ("4.00", "CNY"), ("2.00", "CNY")]
 

@@ -5834,28 +5834,33 @@ def _printed_header(row):
     return names
 
 
-def _flags_name_foreign(rows, index, candidates, profile, headers_at=()):
+def _flags_name_foreign(rows, index, candidates, profile, headers_at=(), known=None):
     """Whether a flag of the region under the header of row ``index`` writes a currency that is not yuan.
 
     Read to the next header, told as the reader tells one (``headers_at``: the rows the user or the source names as
-    headers); a page that prints the same header again is the same region."""
+    headers); a page that prints the same header again is the same region. ``known`` keeps, for the sheet, the rows
+    that write one, so that a header on every page reads the flags once."""
     if not index or not table_structure_reading.fixed_headings():
         return False
-    columns = {item["index"] for item in candidates.get("direction", ()) if item.get("index") is not None}
+    columns = frozenset(item["index"] for item in candidates.get("direction", ()) if item.get("index") is not None)
+    known = {} if known is None else known
+    if columns not in known:
+        known[columns] = [number for number, row in enumerate(rows) if any(
+            column < len(row or ()) and _writes_foreign(_enum(row[column])) for column in columns)]
+    first = next((number for number in known[columns] if number >= index), None)
+    if first is None:
+        return False
     # Of a header in two rows either may be printed again.
     same = [_printed_header(row) for row in rows[max(index - 2, 0):index]]
-    for number in range(index, len(rows)):
-        cells = rows[number] or ()
-        for column in columns:
-            text = _enum(cells[column]) if column < len(cells) else ""
-            if not text or len(text) > 40:
-                continue
-            stated = table_amount_sign.compound_flag(text)
-            if stated and set(stated["currencies"]) - {"CNY"}:
-                return not any((place + 1 in headers_at or row and _later_header(row, candidates, profile))
-                               and _printed_header(row) not in same and not re.match("(?:本页|本期|累计)?(?:小计|合计|总计)", next(filter(None, map(_norm, map(_text, row))), ""))
-                               for place, row in enumerate(rows[index:number + 1], index))
-    return False
+    return not any((place + 1 in headers_at or row and _later_header(row, candidates, profile))
+                   and _printed_header(row) not in same
+                   and not re.match("(?:本页|本期|累计)?(?:小计|合计|总计)", next(filter(None, map(_norm, map(_text, row))), ""))
+                   for place, row in enumerate(rows[index:first + 1], index))
+
+
+def _writes_foreign(text):
+    stated = table_amount_sign.compound_flag(text) if text and len(text) <= 40 else None
+    return bool(stated and set(stated["currencies"]) - {"CNY"})
 
 
 # What a currency cell read off a flag holds where the flag names none, or none this reader knows: no currency.
@@ -12717,8 +12722,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         # What the source writes on units is looked for in every row, also those the reading lets go of.
         cn_cells, cny_codes = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
+        foreign_rows = {}
         foreign_flags = bool(sign_reading and header_no is not None) and _flags_name_foreign(
-            raw_rows, header_no + 1, candidates, profile, {*sections, *stated_headers})
+            raw_rows, header_no + 1, candidates, profile, {*sections, *stated_headers}, foreign_rows)
         flag_header = _printed_header(raw_rows[header_no]) if header_no is not None else []
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
@@ -12884,7 +12890,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
                 # A page may print the same two rows again: a foreign flag of the one before goes on, and only asks.
                 foreign_flags = foreign_flags or bool(sign_reading) and _flags_name_foreign(
-                    raw_rows, pending_leaf, candidates, profile, {*sections, *stated_headers})
+                    raw_rows, pending_leaf, candidates, profile, {*sections, *stated_headers}, foreign_rows)
                 flag_header = _printed_header(headers)
                 source_contract = table_contracts.compile_contract(candidates)
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
@@ -12924,6 +12930,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                   and _later_header(reprinted, candidates, profile)):
                 disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
                 structure_notes["upper_header"] = {"row": index, "labels": reprinted}
+                foreign_flags = foreign_flags or bool(sign_reading) and _flags_name_foreign(
+                    raw_rows, index, candidates, profile, {*sections, *stated_headers}, foreign_rows)
             elif header_no is not None and index < header_no + 1:
                 if ambiguous_layouts:
                     disposition, reason = "unresolved", "ambiguous_region_header"
@@ -12999,10 +13007,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
-                # A page may print again both rows of a header or the lower one alone.
-                if _printed_header(former) != _printed_header(headers) and flag_header != _printed_header(row):
-                    foreign_flags = bool(sign_reading) and _flags_name_foreign(
-                        raw_rows, index, candidates, profile, {*sections, *stated_headers})
+                # A page may print again both rows of a header or the lower one alone: a foreign flag before it goes on.
+                again = _printed_header(former) == _printed_header(headers) or flag_header == _printed_header(row)
+                foreign_flags = again and foreign_flags or bool(sign_reading) and _flags_name_foreign(
+                    raw_rows, index, candidates, profile, {*sections, *stated_headers}, foreign_rows)
                 flag_header = _printed_header(row)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)

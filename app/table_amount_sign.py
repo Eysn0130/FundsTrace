@@ -558,8 +558,11 @@ _FLAG_BESIDE = frozenset(("转账", "轉賬", "转帐", "汇款", "现金", "現
                           "本行", "他行", "跨行", "同城", "异地", "网银", "柜面", "柜台"))
 _FLAG_ORDINARY = frozenset(("正常", "普通", "入账成功"))
 _FLAG_MARKED = re.compile(f"((?:已经?被?|被)?{_MARKED}(?:交易)?)")
-_FLAG_FOREIGN = re.compile(r"[^\W\d_]{0,3}(?:[元圆圜币镑盾铢郎$€£₩]|卢布|卢比|坚戈|外汇)|港纸|CNH|NTD")
-_FLAG_OWN_CURRENCY = frozenset(("元", "圆", "本币", "本位币", "原币", "记账币", "人民币", "人民币元"))
+_FLAG_FOREIGN = re.compile(  # A name of a foreign currency, or its number in ISO 4217 (156 is the yuan's).
+    r"(?:[^\W\d_]{0,3}(?:[元圆圜币镑盾铢郎$€£₩]|卢布|卢比|坚戈|外汇|令吉|第纳尔|先令|雷亚尔)|港纸|其[他它]币种|离岸|非|CNH|NTD|YEN"
+    r"|036|124|344|392|410|446|643|702|756|764|826|840|901|978)(?:现汇|现钞|[钞汇户])?")
+_FLAG_OWN_CURRENCY = re.compile(
+    r"(?:元|圆|[角分万]元?|本币|本位币|本位货币|原币|记账币|人民币元?|数币|数字货币|硬币|纸币|万元)(?:现汇|现钞|[钞汇户])?")
 _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（）<>《》\[\]【】+\s]+")
 
 
@@ -578,10 +581,11 @@ def compound_flag(value):
     parts = [part for part in _FLAG_PARTS.split(re.sub(f"({named})", r"|\1|", _FLAG_MARKED.sub(r"|\1|", text))) if part]
 
     def foreign(part):
+        name = re.sub("^(?:[借贷收付支出入进]|转[入出])(?=.)", "", part)
         return (_format_text_names_other_currency(part)
-                or part not in _FLAG_OWN_CURRENCY and bool(_FLAG_FOREIGN.fullmatch(part)))
+                or not _FLAG_OWN_CURRENCY.fullmatch(name) and bool(_FLAG_FOREIGN.fullmatch(name)))
 
-    if len(parts) < 2 and not foreign(text):
+    if len(parts) < 2 and (text.isdigit() or not foreign(text)):
         return None
     sides, currencies, marks, known, coded = set(), set(), set(), True, False
     # A letter that is no flag (the A of A/C) is a bank's code only beside a word.
@@ -593,7 +597,7 @@ def compound_flag(value):
             currencies.add(names[part] or part)
         elif mark := _FLAG_MARKED.fullmatch(part) and marked("冲正标志", part):
             marks.add(mark)
-        elif part in _FLAG_ORDINARY or re.fullmatch(code, part):
+        elif part in _FLAG_ORDINARY or re.fullmatch(code, part) and not foreign(part):
             coded = True
         elif foreign(part):
             currencies.add(None)
