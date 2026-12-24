@@ -126,22 +126,30 @@ from .cases import ServiceError
 #  27  amount-sign-reading-v5: two rows with one number and opposite directions
 #      are a reversal only where wording, a minus or the balances say so;
 #      the others count again.
-#  30  posting-identity-v11: a row whose number cells cannot be compared is one more
+#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      is read whole (written in groups, beside a name, with a currency); a part
+#      of a number, or one of several, is never registered as the own account.
+#  29  posting-statement-reading-v2: a transaction's summary, remark or purpose
+#      no longer withholds it, another row or the table (R and digits inside a
+#      number were read as a row of the table), and a number written so above
+#      the header or in a footnote no longer withholds the table.
+#  33  posting-identity-v11: a row whose number cells cannot be compared is one more
 #      print of a registered posting when own account, written second, amount,
 #      direction and balance after it are the same and either side has one such row
-#      (28 and 29 belong to changes under way beside this one).
-REREAD_GENERATION = 30
+#      (30 to 32 belong to changes under way beside this one).
+REREAD_GENERATION = 33
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "5a86f08860dcb299e5934211fabfc02b"}
+READINGS_PINNED = {33: "75d021bb59b973fc74e24b32b78da38b"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
+    from app import source_posting_scope
     from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
@@ -150,7 +158,7 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING],
+                             table_cancellations.REFERENCE_READING, source_posting_scope.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})

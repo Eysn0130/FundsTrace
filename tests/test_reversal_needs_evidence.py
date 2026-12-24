@@ -1,6 +1,7 @@
 """One number and opposite directions are no reversal (2026-12-23): wording, a minus or the balances must say so."""
 
 from decimal import Decimal
+import json
 
 import pytest
 
@@ -120,7 +121,8 @@ def test_a_minus_pairs_only_the_row_it_takes_back(client, make_case, rows, paire
     ([("出", "20.00", "85.00"), ("出", "-20.00", "105.00")], ("00", "00"), True),
     ([("出", "-20.00", "105.00"), ("出", "20.00", "85.00")], ("00", "00"), True),     # written the other way up
     ([("出", "20.00", ""), ("出", "-20.00", "")], ("00", "00"), False),               # nothing says which came first
-    ([("出", "20.00", ""), ("出", "-20.00", "")], ("00", "01"), True),
+    ([("出", "20.00", ""), ("出", "-20.00", "")], ("00", "01"), False),               # nothing says it came back
+    ([("出", "20.00", "85.00"), ("出", "-20.00", "")], ("00", "01"), False),
 ])
 def test_a_minus_takes_back_only_what_was_paid_before_it(client, make_case, rows, clocks, paired):
     found, flows = _signed(client, make_case, rows, clocks=clocks)
@@ -195,8 +197,9 @@ def test_rows_that_only_share_a_number_survive_a_case_package(client, make_case)
     assert _money_flows(client, restored) == [(A, B, "20.00"), (B, A, "20.00")]
 
 
-@pytest.mark.parametrize("number,day,paired", [("000123", "01", True), ("000123", "02", False), ("SYN-LONG-7", "02", True)])
-def test_wording_pairs_a_short_counter_only_within_its_day(client, make_case, number, day, paired):
+@pytest.mark.parametrize("number,day,paired", [("000123", "01", False), ("000123", "02", False), ("SYN-LONG-7", "02", True)])
+def test_wording_without_balances_pairs_no_short_counter(client, make_case, number, day, paired):
+    """2026-12-24: beside a counter a bank uses again every day, only the free text would speak for the pair."""
     case_id = make_case("Short counter")
     headers = [name for name in HEADERS if name != "余额"]
     view, _ = _import(client, case_id, "book.csv", _csv(headers, [
@@ -215,3 +218,96 @@ def test_two_named_parties_without_accounts_are_no_pair(client, make_case):
         ["2030-06-01 09:00:40", A, "合成乙", "20.00", "进", "105.00", "CNY", "SYN-LONG-7", "转账"]]))
     assert not [row for row in _records(client, case_id, view).values() if row["reason_code"] == "reversal_pair"]
     assert sorted(amount for *_, amount in _money_flows(client, case_id)) == ["20.00", "20.00", "5.00"]
+
+
+WORDED = [("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"), ("09:00:40", B, "20.00", "进", "105.00", "SYN-LONG-7", "冲正")]
+
+
+@pytest.mark.parametrize("why,rows,after,paired", [
+    ("the balance comes back", WORDED, "104.00", True),
+    ("the balance comes back past another posting taken back too", [
+        WORDED[0], ("09:00:10", C, "3.00", "出", "82.00", "SYN-8", "手续费"), ("09:00:20", C, "3.00", "进", "85.00", "SYN-8", "冲正"),
+        WORDED[1]], "104.00", True),
+    ("another posting between, a number of its own", [
+        WORDED[0], ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"),
+        ("09:00:40", B, "20.00", "进", "102.00", "SYN-LONG-7", "冲正")], "101.00", True),
+    ("another posting between, a number other rows bear", [
+        WORDED[0], ("09:00:20", C, "3.00", "出", "82.00", "SYN-LONG-7", "转账"),
+        ("09:00:40", B, "20.00", "进", "102.00", "SYN-LONG-7", "冲正")], "101.00", False),
+    ("another posting between, a counter for a number", [
+        ("09:00:00", B, "20.00", "出", "85.00", "000123", "转账"), ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"),
+        ("09:00:40", B, "20.00", "进", "102.00", "000123", "冲正")], "101.00", False),
+    ("no balance, a number of its own", [(*row[:4], "", *row[5:]) for row in WORDED], "104.00", True),
+    ("no balance, a counter for a number", [(*row[:4], "", "000123", row[6]) for row in WORDED], "104.00", False),
+    ("the balance says the second was paid out too", [
+        WORDED[0], ("09:00:40", B, "20.00", "进", "65.00", "SYN-LONG-7", "冲正")], "64.00", False),
+    ("the wording stands on the row that came first", [
+        ("09:00:00", B, "20.00", "进", "125.00", "000123", "冲正"), ("09:00:40", B, "20.00", "出", "105.00", "000123", "转账")], "104.00", False),
+    ("another party", [WORDED[0], ("09:00:40", C, *WORDED[1][2:])], "104.00", False),
+    ("a refund", [WORDED[0], (*WORDED[1][:6], "退款冲正")], "104.00", False),
+])
+def test_reversal_wording_only_supports_what_the_table_shows(client, make_case, why, rows, after, paired):
+    """2026-12-24: a summary is often what the parties wrote themselves, so it never takes money out alone."""
+    found, _ = _book(client, make_case, rows, after)
+    assert found >= {3, 2 + len(rows)} if paired else not found, why
+
+
+def _marks(client, make_case, rows, headers=HEADERS):
+    case_id = make_case("Reversal marks")
+    view, _ = _import(client, case_id, "book.csv", _csv(headers, rows))
+    return _records(client, case_id, view), _money_flows(client, case_id)
+
+
+def test_a_pair_only_its_wording_speaks_for_counts_and_is_asked_about(client, make_case):
+    records, flows = _marks(client, make_case, [["2030-06-01 09:00:00", A, B, "20.00", "出", "", "CNY", "000123", "转账"],
+                                                ["2030-06-01 09:00:40", A, B, "20.00", "进", "", "CNY", "000123", "冲正"]])
+    assert flows == [(A, B, "20.00"), (B, A, "20.00")]
+    noted = {row: json.loads(record["details_json"]) if "details_json" in record else record["details"] for row, record in records.items()}
+    assert [(noted[row]["possible_reversal_pair"], noted[row]["reversal_role"]) for row in (2, 3)] == [("3", "possibly_reversed"), ("2", "reversal")]
+
+
+@pytest.mark.parametrize("balances,paired", [(("", ""), True), (("110.00", "10.00"), True), (("110.00", "210.00"), False)])
+def test_a_minus_in_an_income_column_takes_back_unless_the_balance_denies_it(client, make_case, balances, paired):
+    """A payment has the other column to stand in, so the minus is no way of writing one."""
+    records, _ = _marks(client, make_case, [
+        ["2030-06-01 08:00:00", A, C, "10.00", "", "10.00" if balances[0] else "", "CNY", "SYN-0"],
+        ["2030-06-01 09:00:00", A, B, "100.00", "", balances[0], "CNY", "SYN-LONG-7"],
+        ["2030-06-01 10:00:00", A, B, "-100.00", "", balances[1], "CNY", "SYN-LONG-7"]],
+        ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "余额", "交易币种", "交易流水号"])
+    assert {row for row, record in records.items() if record["reason_code"] == "reversal_pair"} == ({3, 4} if paired else set())
+
+
+def test_a_column_that_marks_reversals_is_evidence_of_its_own(client, make_case):
+    records, flows = _marks(client, make_case, [["2030-06-01 09:00:00", A, B, "20.00", "出", "", "CNY", "000123", "转账", "否"],
+                                                ["2030-06-01 09:00:40", A, B, "20.00", "进", "", "CNY", "000123", "转账", "是"]],
+                            [*HEADERS, "是否冲正"])
+    assert not flows and {record["reason_code"] for record in records.values()} == {"reversal_pair"}
+
+
+@pytest.mark.parametrize("balances,number,paired", [
+    (("105.00", "85.00", "105.00"), "000123", True),       # back where it was
+    (("105.00", "85.00", "65.00"), "SYN-LONG-7", False),   # the balances deny it
+    (("", "", ""), "SYN-LONG-7", True),
+    (("", "", ""), "000123", False),
+])
+def test_an_original_named_in_the_text_needs_the_same_evidence(client, make_case, balances, number, paired):
+    records, flows = _marks(client, make_case, [
+        ["2030-06-01 08:00:00", A, C, "5.00", "进", balances[0], "CNY", "SYN-0", "转账"],
+        ["2030-06-01 09:00:00", A, B, "20.00", "出", balances[1], "CNY", number, "转账"],
+        ["2030-06-01 09:00:40", A, B, "20.00", "进", balances[2], "CNY", "SYN-LONG-9", f"冲正，原交易流水号：{number}"]])
+    assert {row for row, record in records.items() if record["reason_code"] == "reversal_pair"} == ({3, 4} if paired else set())
+    assert len(flows) == (1 if paired else 3)
+
+
+@pytest.mark.parametrize("text", ["转账", "冲正"])
+@pytest.mark.parametrize("cards,paired", [(("_1", "_2"), False), (("_1", "_1"), True), (("", ""), True)])
+def test_two_subaccounts_of_one_account_keep_two_balances(client, make_case, cards, paired, text):
+    """A demand deposit moved whole into a time deposit: 100.00 goes, 100.00 comes, and neither is taken back."""
+    card = "6200000000000000019"
+    records, flows = _marks(client, make_case, [
+        ["2030-06-01 08:00:00", A, card + cards[0], B, "100.00", "进", "100.00", "CNY", "SYN-LONG-1", "转账"],
+        ["2030-06-01 09:00:00", A, card + cards[0], "", "100.00", "出", "0.00", "CNY", "SYN-LONG-7", text],
+        ["2030-06-01 09:00:00", A, card + cards[1], "", "100.00", "进", "100.00", "CNY", "SYN-LONG-7", text]],
+        ["交易时间", "本方账号", "本方卡号", *HEADERS[2:]])
+    found = {row for row, record in records.items() if record["reason_code"] == "reversal_pair"}
+    assert found == ({3, 4} if paired else set())

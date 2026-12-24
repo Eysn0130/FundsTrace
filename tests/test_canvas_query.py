@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from desktop_backend import DesktopBoundary
 from test_canvas_management import create_canvas
-from test_case_database_drill import books, EXPECTED, RIVALS, SUMMARY
+from test_case_database_drill import books, RIVALS
 from test_cross_source_support import withdraw
 from test_desktop_backend import TOKEN, HEADER
 
@@ -40,7 +40,7 @@ def send(desktop, payload, status=200):
 def register(desktop, owner):
     result = send(desktop, {"method": "tools/list", **owner})
     assert [t["name"] for t in result["tools"]] == [
-        "case_db_schema", "case_db_query", "case_db_summary", "case_db_drill"]
+        "case_db_summary", "case_db_drill", "case_library_search", "case_db_query", "case_db_schema"]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in result["tools"])
     return result["grant"]
 
@@ -54,6 +54,12 @@ def call(desktop, grant, tool, status=200, **args):
     return result["content"][0]["text"]
 
 
+def located(desktop, grant):
+    """Every original of one record, by the number a query gives it."""
+    number = call(desktop, grant, "query", sql="select flow_no from ledger_rows where trade_no='SYN-P1'").splitlines()[1]
+    return call(desktop, grant, "drill", handle=number).splitlines()[1:-1]
+
+
 def test_canvas_desktop_registration(books, client, desktop, make_case):
     scope, batch = books
     cid = scope["case_id"]
@@ -64,20 +70,34 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     for change in ({"caseKey": str(cid) + "-prior"}, {"canvasId": str(other)}, {"revision": "a" * 32}):
         send(desktop, {"method": "tools/list", **owner, **change}, 409)
     grant = register(desktop, owner)
-    assert "先用" in call(desktop, grant, "query", sql=RIVALS)
+    # A follow-up question may start with the query itself.
+    assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
     assert "source_records" in call(desktop, grant, "schema")
     call(desktop, grant, "query", 400, sql=RIVALS, case_id=cid + 1)
     assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
-    summary = call(desktop, grant, "summary", **SUMMARY).splitlines()[1:-1]
-    assert [line.split(" | ", 1)[1] for line in summary] == EXPECTED
-    group = summary[1].split()[0]
+    assert "[[R1]]" in call(desktop, grant, "summary", payer="本方")
+    # The answer goes through the same grant, and what was read for one question vouches for no other.
+    shown = call(desktop, grant, "answer", text="一共 123,456.00 元。")
+    assert "| 付款方 | 收款方 | 币种 |" in shown and "123,456" not in shown
+    call(desktop, grant, "answer", 400, text=1)
+    handle = located(desktop, grant)[0].split()[0]
     fresh = register(desktop, {**owner, "generation": 2})
-    call(desktop, fresh, "schema")
-    assert "没有此下钻位置" in call(desktop, fresh, "drill", handle=group)
+    assert "没有此下钻位置" in call(desktop, fresh, "drill", handle=handle)
+    assert send(desktop, {"method": "tools/call", "grant": fresh, "params": {
+        "name": "case_db_answer", "arguments": {"text": "一共 123,456.00 元。"}}})["again"]
+    said = call(desktop, fresh, "answer", text="一共 123,456.00 元。")
+    assert said.startswith("这一问没有重新查账") and "123,456" not in said
+    apart = register(desktop, {**owner, "sessionId": str(uuid4())})
+    assert "不能当作查账结果" in call(desktop, apart, "answer", text="一共 123,456.00 元。")
     send(desktop, {"method": "revoke", "grant": grant})
     call(desktop, grant, "schema", 409)
+    slow = register(desktop, {**owner, "generation": 3})
+    call(desktop, slow, "summary", payer="本方")
     assert withdraw(client, cid, batch) == 200
+    # What was read before the books changed is not shown after, by a slow answer or by one that is late.
+    call(desktop, fresh, "answer", 409, text="")
     call(desktop, fresh, "query", 409, sql=RIVALS)
+    call(desktop, slow, "answer", 409, text="", late=True)
     send(desktop, {"method": "tools/list", **owner}, 409)
 
 
@@ -126,8 +146,7 @@ def test_dsh_local_canvas(books, client, database):
                     break
                 sleep(0.01)
             assert server.started
-            payload = dict(port=port, caseId=str(cid), owner=owner, rivals=RIVALS,
-                           summary=SUMMARY, expected=EXPECTED)
+            payload = dict(port=port, caseId=str(cid), owner=owner, rivals=RIVALS)
             subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), "desktop/harness/tests/canvas-query.mjs"],
                            input=json.dumps(payload), text=True, check=True, timeout=60,
                            env={"PATH": os.environ["PATH"], "HOME": str(database.DATA_DIR),
@@ -139,14 +158,30 @@ def test_dsh_local_canvas(books, client, database):
         assert not boundary.canvas_queries.tasks
 
 
+def test_a_question_that_read_nothing_is_answered_with_the_whole_case(books, desktop, client):
+    grant = register(desktop, binding(client, books[0]))
+    call(desktop, grant, "schema")
+    # Handed back once, then answered by the program.
+    assert call(desktop, grant, "answer", text="您指的是哪个账户？") == ""
+    shown = call(desktop, grant, "answer", text="您指的是哪个账户？")
+    assert "**本案全部往来**" in shown and "| SYN-A | SYN-B | CNY |" in shown
+
+
+def test_going_round_with_one_tool_does_not_shut_the_others(books, desktop, client):
+    grant = register(desktop, binding(client, books[0]))
+    texts = [call(desktop, grant, "summary", payer="本方") for _ in range(5)]
+    assert "已经查过" in texts[3] and texts[4].startswith("已经查够了")
+    searched = send(desktop, {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_library_search", "arguments": {"query": "SYN-HT-1"}, "question": "和合同 SYN-HT-1 对得上吗"}})
+    assert "知识库" in searched["content"][0]["text"]
+
+
 def test_verify_before_model_rechecks_revision_and_read_original(books, desktop, client, database):
     scope, copy = books
     owner = binding(client, scope)
     grant = register(desktop, owner)
     call(desktop, grant, "schema")
-    group = call(desktop, grant, "summary", **SUMMARY).splitlines()[2].split()[0]
-    rows = call(desktop, grant, "drill", handle=group)
-    handle = next(line.split()[0] for line in rows.splitlines() if "copy.csv" in line)
+    handle = next(line.split()[0] for line in located(desktop, grant) if "copy.csv" in line)
     source = json.loads(call(desktop, grant, "drill", handle=handle))["source_id"]
     assert source == copy["source_id"]
     check = {"method": "verify", "grant": grant}
@@ -164,6 +199,21 @@ def test_verify_before_model_rechecks_revision_and_read_original(books, desktop,
     send(desktop, before, 409)
 
 
+def test_questions_of_one_case_share_what_the_model_has_read(books, desktop, client, make_case):
+    from app import analysis_snapshot
+    scope, _ = books
+    cid = make_case("Synthetic other")
+    other = dict(scope, case_id=cid, analysis_revision=analysis_snapshot.revision(cid))
+
+    def prefix(of):
+        grant = register(desktop, binding(client, of))
+        return desktop.app.canvas_queries.tasks[grant].prefix
+    first = prefix(scope)
+    assert prefix(scope) is first and prefix(other) is not first
+    # Coming back starts over: the model's one sequence held the other case in between.
+    assert prefix(scope) is not first
+
+
 def test_registration_late_after_deadline_is_not_published(books, desktop, client, monkeypatch):
     from app.services import canvas_query
     scope, _ = books
@@ -175,10 +225,11 @@ def test_registration_late_after_deadline_is_not_published(books, desktop, clien
 
 
 @pytest.mark.skipif(not os.environ.get("FT_HARNESS_STAGE"), reason="Requires local DSH runtime modules")
-def test_dsh_canvas_lifecycle(tmp_path):
+@pytest.mark.parametrize("name", ["lifecycle", "inference"])
+def test_dsh_canvas_lifecycle(tmp_path, name):
     import subprocess
     from pathlib import Path
 
-    subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), "desktop/harness/tests/canvas-lifecycle.mjs"],
+    subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), f"desktop/harness/tests/canvas-{name}.mjs"],
                    check=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
                    "FT_HARNESS_STAGE": str(Path(os.environ["FT_HARNESS_STAGE"]).resolve())})

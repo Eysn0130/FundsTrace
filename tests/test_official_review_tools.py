@@ -7,7 +7,7 @@ from threading import Event, Thread
 
 import pytest
 
-from app.services import desktop_model_trial as models, official_review_host as host, official_review_wire as wire
+from app.services import desktop_model_trial as models, official_review_gateway as gateway, official_review_host as host, official_review_wire as wire
 from app.services.official_review_gateway import OfficialReviewProvider
 import test_official_review_mcp as gate
 
@@ -393,7 +393,7 @@ def test_the_model_side_count_includes_the_lent_definitions():
     tool, _ = _tool()
     with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+                                          gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
         assert provider.review_counterparty(gate.PROMPT, {}, None, (lambda: None), None, tools=(tool,)) == gate.ANSWER
     assert tool.description in seen.tokenized[0]
 
@@ -432,7 +432,8 @@ def test_a_summary_may_use_tuples_and_the_result_a_list_pair():
                                                                             "numbers": [1, 2]}
 
 
-def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
+def test_decision_thinking_is_private_and_each_turn_uses_remaining_context(monkeypatch):
+    monkeypatch.setattr(wire, "CONTEXT", 8192)  # Short of the answer limit, so each turn has less left.
     # The pinned host requests 256 as always. Only the local gate authorizes
     # thinking; neither the host nor the next model turn gets that stream.
     tool, ran = _tool()
@@ -456,7 +457,7 @@ def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
                thought + gate.says(gate.ANSWER)]
     with gate._model(replies) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(host_script, context_window=8192), wire.CHAT)
+                                          gate.Host(host_script, context_window=16384), wire.CHAT)
         result = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None,
                                              tools=(tool,), thinking=True, tool_budget=2)
     assert result == gate.ANSWER and ran == ["G1", "G2"]
@@ -480,7 +481,7 @@ def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
 @pytest.mark.parametrize("reasoning", [True, {"content": "not text"}, ["bad"]])
 def test_malformed_reasoning_never_becomes_an_answer(reasoning):
     bad = gate._stream(gate._chunk({"reasoning_content": reasoning})) + gate.says(gate.ANSWER)
-    answer, provider, _ = _review([bad], (), window=8192, thinking=True)
+    answer, provider, _ = _review([bad], (), window=16384, thinking=True)
     assert answer is None and provider.last_review_stage == "native_stream_unreadable"
     assert provider.official_review_receipt is None
 
@@ -499,7 +500,7 @@ def _investigation(reasoning, *, thinks=None):
                (_THOUGHT if final_turn else b"") + gate.says(gate.ANSWER)]
     with gate._model(replies) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+                                          gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
         provider.begin_decision()
         try:
             answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,),
@@ -561,10 +562,10 @@ def test_reasoning_on_a_turn_that_was_granted_none_is_refused():
 def test_a_long_private_stream_fits_only_the_reply_of_a_reasoning_turn():
     long = gate._stream(*[gate._chunk({"reasoning_content": "SYN" * 64})] * (models._MAX_BYTES // 256 + 1))
     assert len(long) > models._MAX_BYTES
-    answer, provider, _ = _review([long + gate.says(gate.ANSWER)], (), window=8192,
+    answer, provider, _ = _review([long + gate.says(gate.ANSWER)], (), window=16384,
                                   reasoning=wire.Reasoning(0, 2048))
     assert answer == gate.ANSWER and provider.last_review_stage == "terminal_matched"
-    answer, provider, _ = _review([long + gate.says(gate.ANSWER)], (), window=8192)
+    answer, provider, _ = _review([long + gate.says(gate.ANSWER)], (), window=16384)
     assert answer is None
 
 
@@ -576,7 +577,7 @@ def test_an_allowance_outside_the_registered_range_is_refused_before_anything_is
         wire.check_reasoning(allowance)
     with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+                                          gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
         with pytest.raises(ValueError):
             provider.review_counterparty(gate.PROMPT, {}, None, None, None, reasoning=allowance)
     assert not seen and not seen.tokenized
@@ -584,7 +585,7 @@ def test_an_allowance_outside_the_registered_range_is_refused_before_anything_is
 
 def test_fixed_reasoning_excludes_the_whole_context_mode_and_the_responses_protocol():
     for protocol, options in ((wire.CHAT, {"thinking": True}), (wire.RESPONSES, {})):
-        provider = OfficialReviewProvider({}, gate.Host(gate.Session.review, context_window=8192), protocol)
+        provider = OfficialReviewProvider({}, gate.Host(gate.Session.review, context_window=16384), protocol)
         with pytest.raises(ValueError):
             provider.review_counterparty(gate.PROMPT, {}, None, None, None, reasoning=wire.Reasoning(0, 1024),
                                          **options)
@@ -593,7 +594,7 @@ def test_fixed_reasoning_excludes_the_whole_context_mode_and_the_responses_proto
 def test_the_largest_allowance_fits_the_context_the_review_server_is_started_with():
     from app.services import model_runtime
 
-    assert models._CONTEXT + wire.REASONING_LIMIT == model_runtime.AGENT_CONTEXT
+    assert wire.CONTEXT + wire.REASONING_LIMIT == model_runtime.AGENT_CONTEXT
     assert ("--ctx-size", str(model_runtime.AGENT_CONTEXT)) in zip(
         model_runtime.PARAMETERS["recheck"], model_runtime.PARAMETERS["recheck"][1:])
 
@@ -603,7 +604,7 @@ def agent_review(runtime, replies, prompt, offers, read, fresh, binding, **kwarg
     assert kwargs["tools"] and kwargs["thinking"] is False
     assert binding and not offers and read is None
     fresh()
-    host = gate.Host(lambda session: session.review(prompt=prompt), prompt=prompt, context_window=8192)
+    host = gate.Host(lambda session: session.review(prompt=prompt), prompt=prompt, context_window=16384)
     with gate._model(replies) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host, wire.CHAT)
         answer = provider.review_counterparty(prompt, offers, read, fresh, binding, **kwargs)
@@ -628,7 +629,7 @@ def test_revocation_during_an_mcp_read_blocks_the_result_before_tokenization():
     replies = [calls(GROUP, "G1"), gate.says(gate.ANSWER)]
     with gate._model(replies) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+                                          gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
         with pytest.raises(models.ProviderError):
             provider.review_counterparty(gate.PROMPT, {}, None, check, None, tools=(tool,), thinking=True)
     assert len(seen) == len(seen.tokenized) == 1
@@ -657,7 +658,7 @@ def test_interrupted_host_does_not_wait_for_or_forward_an_unfinished_tool():
     tool, _ = _tool(run=slow_tool)
     with gate._model([calls(GROUP, "G1")]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(stop_during_tool, context_window=8192), wire.CHAT)
+                                          gate.Host(stop_during_tool, context_window=16384), wire.CHAT)
         try:
             with pytest.raises(host.ReviewEnded):
                 provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,))
@@ -693,11 +694,12 @@ def test_thinking_uses_one_absolute_budget_and_respects_shorter_grants(monkeypat
     assert call(True) == short
 
 
-def test_background_decision_shares_one_deadline_and_reports_its_actual_non_thinking_wire():
+def test_background_decision_shares_one_deadline_and_reports_its_actual_non_thinking_wire(monkeypatch):
+    monkeypatch.setattr(wire, "CONTEXT", 8192)  # Short of the answer limit, so each turn has less left.
     tool, ran = _tool()
     with gate._model([calls(GROUP, "G1"), gate.says(gate.ANSWER)]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+                                          gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
         initial = provider.deadline
         provider.begin_decision()
         deadline = provider.deadline
@@ -761,7 +763,7 @@ def test_with_little_time_left_the_review_gets_its_result_and_must_answer(monkey
     tool, ran = _tool()
     with gate._model([calls(GROUP, "G1"), gate.says(gate.ANSWER)]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
-                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+                                          gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
         provider.begin_decision()
         # Less is left than one more tool turn and the final answer need, though the tool budget allows more.
         monkeypatch.setattr(wire, "DECISION_SECONDS", wire.TURN_SECONDS + wire.FINAL_SECONDS - 30)
@@ -794,3 +796,17 @@ def test_a_target_the_domain_refuses_is_answered_with_its_line_and_counts_as_a_r
     answer, provider, _ = _review([calls(GROUP, "G1"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
                                   (tool,))
     assert (answer, provider.last_review_stage) == (None, "tool_arguments_invalid")
+
+
+@pytest.mark.parametrize("tokens, budget", [(100, 7680), (8192, 7680), (8193, 7679), (15616, 256), (15617, None)])
+def test_a_longer_window_gives_evidence_room_and_the_answer_no_more_than_before(monkeypatch, tokens, budget):
+    provider = OfficialReviewProvider({}, gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
+    provider.decision = True
+    exchange = gateway._ReviewExchange(provider, "x", {}, None, lambda: None, None)
+    monkeypatch.setattr(provider, "_request", lambda *_args, **_kwargs: {"tokens": [0] * tokens})
+    if budget is None:
+        with pytest.raises(ValueError):
+            exchange.measure("x")
+    else:
+        exchange.measure("x")
+        assert exchange.answer_budget == budget

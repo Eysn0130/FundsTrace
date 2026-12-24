@@ -1534,11 +1534,12 @@ def track_bulk(body: BulkTrackIn):
         from . import ledger_navigation
         from .services import tracing
         steps = {}
-        for f in anchors if destination is None else ():
-            acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
-            if acct in mains:
-                navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
-                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction, canvas_id=body.canvas_id))
+        with ledger_navigation.one_reading():
+            for f in anchors if destination is None else ():
+                acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
+                if acct in mains:
+                    navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
+                    steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction, canvas_id=body.canvas_id))
         steps = {key: (navigation, decision) for (key, (navigation, _)), decision
                  in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()], list(steps)))}
         for f in anchors:
@@ -1594,6 +1595,7 @@ def track_bulk(body: BulkTrackIn):
                 # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
                                         "pending" if decision is not None and decision["status"] == "pending" else
+                                        "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
                 if detail[-1]["reason"] == "pending":
                     # Where the dot is: the anchor's edge, or its own subtotal
