@@ -460,3 +460,61 @@ def test_a_unit_heading_with_the_unit_or_currency_written_after_it(heading, cell
     plan = parse(["date", "payer_account", "payee_account", "amount", heading], [
         [f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), cell] for day, cell in enumerate(cells, 1)])
     assert [str(row["amount"]) for row in plan["rows"]] == amounts
+
+
+def merged_unit_book(cells, merge=None):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["date", "payer_account", "payee_account", "amount", "金额单位"])
+    for day, cell in enumerate(cells, 1):
+        sheet.append([f"2026-01-0{day}", "SYN-A", "SYN-B", str(day), cell])
+    if merge:
+        sheet.merge_cells(merge)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("merge,amounts", [
+    ("E2:E4", ["10000.00", "20000.00", "30000.00"]), ("E2:E3", ["10000.00", "20000.00"]), (None, ["10000.00"]), ("D6:E7", ["10000.00"])])
+def test_a_merged_unit_cell_is_written_for_every_row_it_covers(merge, amounts):
+    plan = table_import.parse(merged_unit_book(["万元", None, None, None], merge), suffix=".xlsx")
+    assert [str(row["amount"]) for row in plan["rows"]] == amounts
+    told = [record["details"].get("reason") for record in plan["records"] if record["disposition"] == "accepted"]
+    assert ["合并单元格写「万元」" in (text or "") for text in told] == [False, *[True] * (len(amounts) - 1)]
+
+
+def unit_book(rows, headers=("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "金额单位", "账户余额")):
+    return parse(list(headers), [[f"2026-01-01 10:00:0{n}", "SYN-BOOK", f"SYN-P{n}", *row] for n, row in enumerate(rows, 1)])
+
+
+def booked(plan):
+    return [str(row["amount"]) for row in plan["rows"]]
+
+
+@pytest.mark.parametrize("rows,amounts", [
+    # The written row closes, so the balances are yuan: each blank row takes the one reading that closes.
+    ([("支", "3", "万元", "970000"), ("支", "120", "", "969880"), ("支", "2", "万元", "949880"), ("收", "1", "", "959880")], ["30000.00", "120.00", "20000.00", "10000.00"]),
+    # A first row nothing stands before, and a row whose balance closes under no unit, wait.
+    ([("支", "7", "", "1000000"), ("支", "3", "万元", "970000"), ("支", "5", "", "969000")], ["30000.00"]),
+    # Balances in 万元 as well: the written rows do not close, and 2 against 2 proves no yuan.
+    ([("支", "3", "万元", "97"), ("支", "2", "", "95"), ("支", "1", "万元", "94"), ("支", "4", "", "90")], ["30000.00", "10000.00"]),
+    # No written row closes.
+    ([("支", "3", "万元", "970000"), ("支", "120", "", "969880")], ["30000.00"]),
+])
+def test_a_blank_unit_is_the_one_its_balances_prove(rows, amounts):
+    plan = unit_book(rows)
+    assert booked(plan) == amounts
+    for record in plan["records"]:
+        if "单位格空白" in record["details"].get("balance_chain_basis", ""):
+            assert record["disposition"] == "accepted" and "balance_chain_original" not in record["details"]
+
+
+def test_a_balance_heading_that_writes_yuan_anchors_the_chain():
+    headers = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "金额单位", "账户余额(元)")
+    assert booked(unit_book([("支", "3", "万元", "970000"), ("支", "120", "", "969880")], headers)) == ["30000.00", "120.00"]
+
+
+def test_one_unit_column_for_amount_and_balance_proves_nothing():
+    headers = ("交易时间", "本方账号", "对方账号", "收付方向", "交易金额", "单位", "账户余额")
+    assert booked(unit_book([("支", "3", "万元", "97"), ("支", "2", "", "95"), ("支", "1", "万元", "94")], headers)) == ["30000.00", "10000.00"]
