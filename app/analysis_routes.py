@@ -11,7 +11,6 @@ from . import analytics, db, evidence_resolution, analysis_snapshot, event_resol
 from .money import money_decimal, wire_money
 
 router = APIRouter(prefix="/api/analysis", tags=["analysis"])
-analytics.set_db(db.q_raw)
 
 
 class RunIn(BaseModel):

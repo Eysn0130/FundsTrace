@@ -53,37 +53,49 @@ def test_an_unknown_counterparty_heading_leaves_the_owner_known(client, make_cas
     assert all((row["b"] if row["amount"] == 100 else row["a"]) == OWN for row in rows)
 
 
+# The heading alone says whose account a column holds (F84, user ruling of 2026-12-24): no value of a column whose
+# heading nobody knows, and no further column, takes the owner back or keeps a row out. That column names no party.
+
+def booked(client, make_case, content, rows=8):
+    case, view = book(client, make_case, content)
+    assert view["table_summary"]["accepted"] == rows and not view["mapping"].get("counter_account")
+    assert complete(client, case, view, ready=bool(view.get("ready_evidence")), timeout=60)["stage"] == "done"
+    flows = db.q_raw("select payer_account a, payee_account b, self_account own, amount from flows where case_id=? order by trade_time, id", [case])
+    assert all((row["b"], row["a"]) == (row["own"], "") if row["amount"] >= 100 else (row["a"], row["b"]) == (row["own"], "")
+               for row in flows)
+    return view, [row["own"] for row in flows]
+
+
 @pytest.mark.parametrize("peer, own", [
     (lambda i: OWN, lambda i: OWN),
     (lambda i: [OWN, account(1)][i % 2], lambda i: [account(1), OWN][i % 2])], ids=["same", "trading places"])
-def test_a_query_account_repeated_or_swapped_names_no_owner(client, make_case, peer, own):
-    _case, view = book(client, make_case, feedback("template", "列七", peer=peer, own=own))
-    assert view["table_summary"]["accepted"] == 0
+def test_a_query_account_repeated_or_swapped_is_the_own_one_still(client, make_case, peer, own):
+    _view, owners = booked(client, make_case, feedback("template", "列七", peer=peer, own=own))
+    assert sorted(owners) == sorted(own(i) for i in range(8))
 
 
-@pytest.mark.parametrize("extra, owner", [(("支付账号", account), "支付账号"), (("账号", account), "账号"), (("用户号", account), None)])
-def test_another_account_beside_it_keeps_the_former_reading(client, make_case, extra, owner):
+@pytest.mark.parametrize("extra, owner", [(("支付账号", account), "支付账号"), (("账号", account), "查询帐号"), (("用户号", account), None)])
+def test_another_account_beside_it(client, make_case, extra, owner):
+    """The query account goes before a bare 账号 (_IDENTITY_TIERS); a payment account before both."""
     _case, view = book(client, make_case, feedback("template", "列七", extra=extra))
     assert view["mapping"].get("self_account") == owner
 
 
-def test_a_row_of_a_merchant_is_not_filled_from_the_query_account(client, make_case):
-    _case, view = book(client, make_case, feedback("template", "列七", shop=lambda i: "合成商户" if i == 3 else ""))
-    assert view["table_summary"]["accepted"] == 7
+def test_a_row_of_a_merchant_counts_like_the_others(client, make_case):
+    booked(client, make_case, feedback("template", "列七", shop=lambda i: "合成商户" if i == 3 else ""))
 
 
-def test_a_payment_statement_with_an_unknown_counterparty_keeps_its_guard(client, make_case):
+def test_a_payment_statement_with_an_unknown_counterparty_counts(client, make_case):
     head = ["查询账号", "交易时间", "交易金额", "收付标志", "列七", "商户名称", "交易状态"]
     row = [OWN, "2025-01-03 10:12:13", "100.10", "收", account(1), "合成商户", "成功"]
-    _case, view = book(client, make_case, lines(head, row))
-    assert view["table_summary"]["accepted"] == 0
+    assert booked(client, make_case, lines(head, row), rows=1)[1] == [OWN]
 
 
 @pytest.mark.parametrize("write", [
     lambda text: f"{text[:4]} {text[4:8]} {text[8:12]} {text[12:]}", lambda text: f"{text}-01", lambda text: f"{text[:6]}******{text[12:]}"],
     ids=["spaced", "sub-account", "masked"])
-def test_one_account_on_both_sides_however_written_names_no_owner(client, make_case, write):
+def test_one_account_under_both_headings_however_written(client, make_case, write):
     """The query account in one row stands under the unknown heading in another."""
-    _case, view = book(client, make_case, feedback(
+    _view, owners = booked(client, make_case, feedback(
         "template", "列七", peer=lambda i: write(OWN) if i == 5 else account(i), own=lambda i: account(3) if i == 5 else OWN))
-    assert view["table_summary"]["accepted"] == 0
+    assert owners.count(OWN) == 7 and account(3) in owners

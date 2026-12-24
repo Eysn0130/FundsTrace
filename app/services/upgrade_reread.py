@@ -196,6 +196,8 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
+#      A currency cell nobody can read (01, XYZ) keeps no row out: it counts, its currency open and asked about once.
+#      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
 #  46  table-structure-reading-v13 (37 to 45 belong to changes under way beside this
 #      one). F87: a total that names the date or page it closes, or how many rows and
 #      how much (7月份合计, 第1页小计, 合计(3笔)), is read as 合计 is, also in a name
@@ -210,7 +212,7 @@ REREAD_GENERATION = 46
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {46: "f2d70c0a8c69686bab423ab11e336a86"}
+READINGS_PINNED = {46: "24a1e35289d834716397d2ba22dc7729"}
 
 
 def readings_digest():

@@ -7,6 +7,7 @@ including a two-row header. F19: footer lines are notes, not pending rows.
 All data is synthetic; expected values are computed by hand from the rows.
 """
 from app.case_packages import LATEST_FORMAT
+import csv
 import io
 from pathlib import Path
 import json
@@ -1622,3 +1623,21 @@ def test_a_counterparty_card_above_the_header_is_never_the_own_card(client, make
     _job, flows, _stats = committed(client, case, view)
     assert {row["self_account"] for row in flows} == {"6230000000000101"}
     assert "6222000011112223" not in {row["self_display_account"] for row in flows}
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_every_carrier_reads_the_units_of_a_later_table_alike(client, make_case, suffix):
+    """A container lets its rows go as they are read, but keeps each header: the 万元 below the second one was
+    booked as yuan in an archive and in a folder."""
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额"]
+    rows = [[*head, ""], ["2026-01-05 10:00:00", "SYN-OWN-1", "SYN-PEER-1", "进", "100.00", "100.00", ""],
+            [*head, "单位"], ["2026-01-06 10:00:00", "SYN-OWN-2", "SYN-PEER-1", "进", "50.00", "50.00", "万元"],
+            ["2026-01-07 10:00:00", "SYN-OWN-2", "SYN-PEER-1", "出", "5.00", "45.00", "万元"]]
+    if suffix == "csv":
+        text = io.StringIO()
+        csv.writer(text).writerows(rows)
+        payload = text.getvalue().encode()
+    else:
+        payload = workbook_bytes([("Synthetic", rows)])
+    for carrier, (*_rest, flows) in carried(client, make_case, "units." + suffix, payload).items():
+        assert sorted(float(flow[2]) for flow in flows) == [100, 50000, 500000], carrier
