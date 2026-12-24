@@ -129,7 +129,8 @@ RUNS = [
 
 
 def tree(sql):
-    return duckdb.execute("select json_serialize_sql(?)", [sql]).fetchone()[0]
+    with duckdb.connect() as con:
+        return con.execute("select json_serialize_sql(?)", [sql]).fetchone()[0]
 
 
 @pytest.mark.parametrize("sql", MIXED)

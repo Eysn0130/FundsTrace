@@ -733,6 +733,21 @@ for (const canvas of [0, 7]) test(`managed case with canvas ${canvas} queries on
   assert.deepEqual(f.lifecycleCalls, canvas ? ['snapshot', 'restore'] : ['restore']);
 });
 
+test('a case chosen while the workbench is opening opens once it is ready, also when the opening settled on another canvas', async () => {
+  for (const [settle, ok] of [[state => { state.canvasId = 7; state.canvasGeneration += 1; }, true], [() => {}, true],
+    [state => { state.caseGeneration += 1; }, false], [null, false]]) {
+    const f = lifecycleHarness({ canvas: 0 }), startup = {}; startup.promise = new Promise(resolve => { startup.resolve = resolve; });
+    f.network(async params => ({ page: Number(params.get('page')), size: 50, total: 1, rows: [flow(1)] }));
+    f.state.firstScreen = { context: f.context.caseContext(), startup: startup.promise };
+    const opening = f.context.openManagedCase(2, f.context.caseContext());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.caseId, 1, 'nothing changes before the opening ends');
+    if (settle) settle(f.state);
+    delete f.state.firstScreen; startup.resolve(settle !== null);
+    assert.equal(await opening, ok); assert.equal(f.state.caseId, ok ? 2 : 1);
+  }
+});
+
 test('a real malformed saved snapshot still leaves current-case rows visible and reports the restore warning', async () => {
   const f = lifecycleHarness({ canvas: 7 }), snapshot = { nodes: {} };
   f.state.lastGraph = {}; f.context.resetGraphView = () => {};
