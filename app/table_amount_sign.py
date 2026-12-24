@@ -938,7 +938,18 @@ class _Ledgers:
             falls = (sum((one["time"] > two["time"]) - (one["time"] < two["time"]) for one, two in zip(rows, rows[1:]))
                      or self.follows(rows[::-1]) - self.follows(rows))
             rows.sort(key=lambda fact: (self.moment(fact), -fact["row"] if falls > 0 else fact["row"]))
+            self.turn(rows)
             self.line.update({(fact["path"], fact["row"]): index for index, fact in enumerate(rows)})
+
+    def turn(self, rows):
+        """Rows of one moment that a page prints against its order: turned where every balance then follows."""
+        start = 0
+        for _, run in groupby(list(rows), key=self.moment):
+            run = list(run)
+            end, before = start + len(run), rows[max(start - 1, 0):start]
+            if len(run) > 1 and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]]):
+                rows[start:end] = run[::-1]
+            start = end
 
     def moment(self, fact):
         day = fact["time"][:10]
@@ -1025,18 +1036,18 @@ class _Ledgers:
             original[key] == back[key] for key in ("flag", "sign", "balance"))
 
     def kept(self, original, back):
-        """Whether the row after a reversal that repeats its original goes on from that balance, though the original
-        moved it and the rows between do not make up for it: nothing came back."""
-        before = self.above(original)
-        if (not self.repeats(original, back) or before is None
-                or before + self.change(original, self.way(original)) != self.balance(original)):
+        """Whether nothing came back by a reversal that repeats its original: from the last balance before the two to
+        the first after them, the rows between leave the original's money moved."""
+        if not self.repeats(original, back):
             return False
         rows, first, last = self.rows[_book(back)], self.place(original), self.place(back)
-        later = next((fact for fact in islice(rows, last + 1, None) if self.ordinary(fact) and self.balance(fact) is not None), None)
-        if later is None or self.balance(later) - self.change(later, self.way(later)) != self.balance(back):
+        start = next((place for place in range(first - 1, -1, -1) if self.balance(rows[place]) is not None), None)
+        end = next((place for place in range(last + 1, len(rows))
+                    if self.ordinary(rows[place]) and self.balance(rows[place]) is not None), None)
+        if start is None or end is None:
             return False
-        between = [fact for fact in rows[first + 1:last] if self.ordinary(fact)]
-        return before + sum(self.change(fact, self.way(fact)) for fact in between) != self.balance(back)
+        moved = sum(self.change(fact, self.way(fact)) for fact in rows[start + 1:end + 1] if self.ordinary(fact) and fact is not original)
+        return self.balance(rows[end]) - self.balance(rows[start]) - moved == self.change(original, self.way(original))
 
     def went(self, fact):
         """The way a row went by its balance, or None."""

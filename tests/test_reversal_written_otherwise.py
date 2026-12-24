@@ -64,3 +64,24 @@ def test_each_printing_of_a_table_keeps_its_own_pair(client, make_case):
                                        ("冲账失败", False), ("转账", False), ("", False)])
 def test_what_says_an_offset(text, said):
     assert table_amount_sign.offset(text) is said and not table_amount_sign.reversal(text)
+
+
+def test_a_row_printed_twice_is_one_original_to_a_reversal_that_names_another_party(client, make_case):
+    rows = [[f"2030-06-01 {clock}", A, other, amount, flag, balance, "CNY", "", text]
+            for clock, other, amount, flag, balance, text in (
+                ("08:00:00", C, "5.00", "进", "105.00", "转账"), ("09:00:00", B, "20.00", "出", "85.00", "转账"),
+                ("09:10:00", C, "20.00", "进", "105.00", "红字冲正"), ("23:00:00", C, "1.00", "出", "104.00", "转账"))]
+    paired, _, records = _read(client, make_case, rows * 2)
+    assert {row: int(records[row]["details"]["reversal_pair_row"]) for row in paired} == {3: 4, 4: 3, 7: 8, 8: 7}
+
+
+def test_a_payment_and_its_offset_of_one_moment_printed_the_other_way_round(client, make_case):
+    # Newest first but for each pair: 105.00 -> 85.00 -> 105.00 twice, the payment printed below its 冲账.
+    rows = [[f"2030-06-01 {clock}", A, B, amount, flag, balance, "CNY", number, text]
+            for clock, amount, flag, balance, number, text in (
+                ("09:00:00", "5.00", "进", "105.00", "SYN-1", "转账"),
+                ("09:10:00", "20.00", "进", "105.00", "SYN-2", "冲账"), ("09:10:00", "20.00", "出", "85.00", "SYN-3", "转账"),
+                ("09:20:00", "20.00", "进", "105.00", "SYN-4", "冲账"), ("09:20:00", "20.00", "出", "85.00", "SYN-5", "转账"),
+                ("09:30:00", "1.00", "出", "104.00", "SYN-6", "转账"))]
+    paired, _, records = _read(client, make_case, rows)
+    assert {row: int(records[row]["details"]["reversal_pair_row"]) for row in paired} == {3: 4, 4: 3, 5: 6, 6: 5}
