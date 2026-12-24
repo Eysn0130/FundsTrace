@@ -2,6 +2,7 @@
 import builtins
 import csv
 import io
+import json
 
 import pytest
 
@@ -175,9 +176,10 @@ def test_quote_aware_csv_and_other_readers_keep_their_rules(monkeypatch):
     ordinary = {"suffix": ".csv", "_auto_event_profile": True, "_retain_physical_csv": True,
                 "_ordinary_source_posting": True, "_structure_reading": True}
     plan = table_import.parse(stream.getvalue().encode(), **ordinary)
-    # Only the last record, short of a column that is written above, is undecided (F84).
-    assert len(plan["rows"]) == 2
-    assert [record["reason_code"] for record in plan["records"] if record["source_row"] == 4] == ["row_width"]
+    # The last record, short of a column that is written above, counts with its question: the balances do not go on (F84).
+    assert len(plan["rows"]) == 3
+    assert [json.loads(record["details"]["cut_tail_question"])["doubts"] for record in plan["records"]
+            if record["source_row"] == 4] == [["balance"]]
     monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
     plan = table_import.parse(stream.getvalue().encode(), **ordinary)
     assert plan["profile"] == table_import.CSV_REPORTED_DIRECTION_ROWS_PROFILE and not plan["rows"]
