@@ -2,7 +2,7 @@
 
 ``effective_flows`` and ``effective_visible_flows`` are views over every rule that decides which records count
 and whose they are. Preparing such a statement takes 0.1 to 0.2 seconds whatever the case holds, and the canvas
-issues ten: a case of twenty records opened in a second and a half. Inside its private read snapshot the case's
+issues nine: a case of twenty records opened in a second and a half. Inside its private read snapshot the case's
 rows are read once into temporary tables of the views' own names, which that connection finds first; the
 statements stay as they are. The tables hold the snapshot's rows and go with its connection: nothing is written
 to the case, shared with another reader or kept for the next one.
@@ -42,7 +42,9 @@ def lay_out(case_id):
 
 
 def selected(source, params):
-    """``(sql, params)`` reading the same records as ``source``, which is computed once where the case is laid out."""
+    """``(sql, params)`` reading the same records as ``source``, which is computed once where the case is laid out.
+
+    Facts have been read by now, so want of memory here fails the read, as it does in the statements it stands for."""
     kept = db.snapshot_tables()
     if "effective_flows" not in kept:
         return source, params

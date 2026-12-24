@@ -43,6 +43,18 @@ def test_one_case_reads_as_the_whole_filtered(database, make_case):
         assert same and count == 2 and _laid_out(cid)
 
 
+def test_a_record_of_the_ledger_alone_is_seen_and_not_counted(database, make_case):
+    cid = make_case("SYN seen only")
+    database.x("""insert into flows(case_id,trade_time,payer_account,payee_account,self_account,amount,currency)
+        values (?,timestamp '2026-01-01 09:00:00','SYN-A','SYN-B','SYN-A',10,'CNY'),
+               (?,timestamp '2026-01-01 10:00:00','SYN-A','SYN-B','SYN-A',0,'CNY')""", [cid, cid])
+    analysis_snapshot.revision(cid)  # The first one rebuilds the index stated here.
+    database.x("insert into source_ledger_index(case_id,flow_id) select case_id,id from flows where case_id=? and amount=0", [cid])
+    seen, counted = (database.q_raw(f"select count(*) n from {view} where case_id=?", [cid])[0]["n"]
+                     for view in ("effective_visible_flows", "effective_flows"))
+    assert (seen, counted) == (2, 1) and _laid_out(cid)
+
+
 def test_each_case_keeps_its_own_table_and_feedback_cancellations(database, make_case, flow_row):
     """Both cases hold a table cancellation pair and a feedback cancellation: the
     macro reads each case as the filtered views do, with both exclusions in force."""
@@ -108,7 +120,8 @@ def test_a_small_canvas_resolves_its_case_once_and_draws_the_same(database, canv
     """Every statement of the canvas prepared the whole rule again: ten times 0.15 seconds for three records."""
     cid, read = canvas
     with monkeypatch.context() as larger:
-        larger.setattr(case_book, "MOST_RECORDS", 0)
+        larger.setattr(case_book, "MOST_RECORDS", 2)  # The case holds three.
+        larger.setattr(database, "snapshot_table", lambda *read: pytest.fail("a larger case is not copied"))
         views = read()
     assert {edge["total"] for edge in views["edges"]} == {"10.00", "20.00"}
     kept, held = [], database.snapshot_table
@@ -123,13 +136,25 @@ def test_a_small_canvas_resolves_its_case_once_and_draws_the_same(database, canv
 
 def test_a_canvas_without_memory_for_the_tables_reads_the_views(database, canvas, monkeypatch):
     import duckdb
-    _, read = canvas
-    expected, held = read(), database.snapshot_table
+    cid, read = canvas
+    held, restart, left = database.snapshot_table, database.restart_snapshot, []
 
     def short(name, *read):
-        if name == "effective_flows":
-            raise duckdb.OutOfMemoryException("synthetic")
-        return held(name, *read)
+        if name != "effective_flows":
+            return held(name, *read)
+        # As the engine leaves it: the transaction is aborted. A write is committed before the next one starts.
+        with pytest.raises(duckdb.Error):
+            database._read_state.connection.execute("select error('synthetic')")
+        writer = database._connect(database.DB_PATH)
+        writer.execute("update flows set amount=30 where case_id=? and payer_account='B'", [cid])
+        writer.close()
+        raise duckdb.OutOfMemoryException("synthetic")
+
+    def restarted():
+        restart()
+        left.append((database.snapshot_tables(), database.q_raw("select table_name from duckdb_tables() where temporary")))
 
     monkeypatch.setattr(database, "snapshot_table", short)
-    assert read() == expected
+    monkeypatch.setattr(database, "restart_snapshot", restarted)
+    assert {edge["total"] for edge in read()["edges"]} == {"20.00", "30.00"}
+    assert left == [({}, [])]

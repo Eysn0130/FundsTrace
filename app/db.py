@@ -194,7 +194,7 @@ def snapshot_tables():
 
 
 def restart_snapshot():
-    """Leave a failed snapshot for a new one, without the tables kept in it. Only before anything was read of it."""
+    """Leave a failed snapshot for a new one, without the tables kept in it. Only before any fact was read of it."""
     reader = _read_state.connection
     reader.execute("rollback")
     reader.execute("begin transaction read only")

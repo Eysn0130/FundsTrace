@@ -62,10 +62,10 @@ def case_read_snapshot(case_id, *, book=False):
                 revision(case_id)
             yield
             return
-        if book:
-            from . import case_book
-            case_book.lay_out(case_id)
         if db.q_raw("select 1 from analysis_state where case_id=?", [case_id]):
+            if book:
+                from . import case_book
+                case_book.lay_out(case_id)
             yield
             return
     # Leave private-reader admission before waiting for initialization writes.
