@@ -191,7 +191,19 @@ _ENDS = tuple(f"{side}_{what}" for side in ("counter", "payer", "payee") for wha
 _CLOCK = re.compile(r"[0-9]{1,2}[:时][0-5][0-9]|[0-9]{14}")
 _LABEL = re.compile("^[一-鿿]{0,6}(?:时间|日期|期间|人|员|单位|机构|网点|柜员号?|账号|户名|编号|验证码|余额|总额|合计|发生额)[:：]?$")
 _SUMMED = re.compile("(?:总额|總額|总计|总数|合计|小计|累计|发生额|余额|过次页|承前页)$")
-_DATE_WORDS = re.compile("[年月日号时点分秒上下午早晚星期周]")
+_DATE_WORDS = re.compile("[年月日号时点分秒上下午早晚星期周一二三四五六]")
+# A cell that says nothing but what the source itself adds below its rows, without its spaces (本月合计, 过次页, 期末余额,
+# 第1页, 制表人：合成甲).
+_FOOT = re.compile(
+    "(?:(?:[0-9]{4}年)?(?:[0-9]{1,2}月)?份?)(?:借方|贷方|收入|支出|转入|转出|[本当上][页月日年期季周]|全[部月年]|本表|账户|人民币|交易)*"
+    "(?:合计|总计|小计|累计|共计|发生额|总额|总金额|总数)(?:金额|笔数|借方|贷方|收入|支出|人民币|元)*:?|"
+    "(?:承前|承上|接上|过次|转次|转下|接下)[页頁]:?|"
+    "(?:[期日月年][初末终]|[上本当][期日月年]|昨日)(?:账户|可用|账面)?(?:余额|结余|结存):?|"
+    "(?:第[0-9]+页)?[,/;]?(?:共[0-9]+页)?(?<=页)")
+# These can also be what a posting says of itself (经办:甲).
+_PRINTED = re.compile(
+    "(?:制表|复核|审核|经办|打印|制单|填表|导出|操作)(?:(?:人员?|员|日期|时间|机构|网点|单位):?|(?:人员?|员|日期|时间|机构|网点|单位)?:.*)")
+_NAMES = ("counter_name", "payer_name", "payee_name")
 _NO_TIME = re.compile("[\\W_]*(?:同前?|见前?|无|不详|未知|未提供|未填|暂缺|缺失|空白?|待[补查])[\\W_]*")  # after _DATE_WORDS: 同上 is 同
 
 
@@ -238,12 +250,22 @@ def line_kind(row, candidates, column=None):
     if not others:
         return "note"
     times = cells("trade_time", "time_part")
-    if any(reading.total_cell(text(cell)) or reading.running_total_cell(text(cell)) for cell in others):
-        # Dated and with its amount it can also be a payment to someone called 合计.
-        paid = any(source._time(cell) is not None for cell in times) and any(map(money, cells(*_MOVEMENT)))
-        return "unclear" if paid else "footer"
     linked = any(map(number, cells("trade_no", *_ENDS)))
     side = any(map(flag, cells("direction"))) or any(map(money, cells("income_amt", "expense_amt")))
+    paid = any(source._time(cell) is not None for cell in times) and any(map(money, cells(*_MOVEMENT)))
+    # Dated and with its amount, a row can also be a payment to someone called 合计; to an account called so (期末余额)
+    # where it also writes a balance and which way the money went.
+    known = paid and any(map(money, cells("balance"))) and (
+        side or any(re.search("^[-+(]|-$", text(cell)) for cell in cells(*_MOVEMENT)))
+    parties = {item["index"] for field in (*_NAMES, *(_ENDS if known else ())) for item in candidates.get(field, ())
+               if "index" in item} if paid else ()
+    shaped = side and (linked or any(map(number, cells("self_account", "self_card")))) and (
+        any(source._time(cell) is not None for cell in times) or any(map(money, cells(*_MOVEMENT))))
+    if not (paid and side and linked) and any(
+            reading.total_cell(said) or reading.running_total_cell(said) or _FOOT.fullmatch(re.sub(r"\s", "", said))
+            or not shaped and _PRINTED.fullmatch(re.sub(r"\s", "", said))
+            for index, cell in enumerate(row) if index != column and index not in parties and (said := text(cell))):
+        return "footer"
     if not (linked and side) and (words := {word for cell in times if re.search("[一-鿿]", word := _DATE_WORDS.sub("", text(cell)))}):
         # 过次页, 期末余额, 打印日期: a label stands where the time belongs; 同上 and 未知 are no label.
         return "unclear" if all(map(_NO_TIME.fullmatch, words)) else "footer"
@@ -299,10 +321,10 @@ def outweighed(row, column, candidates, headings):
     if unit_statement_reading.version() < 3 or column in unit_places(candidates, headings):
         return False
     value, kind = source._raw(row[column]), line_kind(row, candidates, column)
-    if kind in {"posting", "broken"} or isinstance(value, str) and (_statement(value) or ("",))[0] in {"本行", "本笔"}:
+    if kind == "posting" or isinstance(value, str) and (_statement(value) or ("",))[0] in {"本行", "本笔"}:
         return True
     from .sheet_statements import parties_words
-    return kind == "unclear" and parties_words(headings, column, source._text(row[column]))
+    return kind in {"broken", "unclear"} and parties_words(headings, column, source._text(row[column]))
 
 
 def currency_headings(candidates):
@@ -767,7 +789,7 @@ _UNIT_NOTE_HEADERS = frozenset(("单位说明", "计量说明", "币额说明", 
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
-    from .sheet_statements import payment_words
+    from .sheet_statements import parties_words, payment_words
 
     if first is None:
         return {}
@@ -870,7 +892,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         # amount, currency or unit column, or a column named for the unit, states one, and a remark never does.
         kind = (line_kind(rows[pos - 1], maps[region], col - 1) if unit_statement_reading.version() >= 3 and pos > region
                 and col - 1 not in unit_places(maps[region], rows[region - 1]) else None)
-        if kind == "posting" or kind and kind != "footer" and spoken(pos, col):
+        if kind == "posting" or kind == "note" and spoken(pos, col) or kind in {"broken", "unclear"} and spoken(pos, col) and (
+                parties_words(rows[region - 1], col - 1, source._text(rows[pos - 1][col - 1]))):
             continue
         if kind in {"broken", "unclear", "footer"}:
             # Neither a posting nor a line of its own: its words scale nothing, and hold the table for

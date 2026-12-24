@@ -172,7 +172,7 @@ def test_a_success_beside_a_failure_is_settled_by_the_balances(one, two):
 
 
 @pytest.mark.parametrize("one,two", [("失败", ""), ("失败", "失败"), ("失败", "-"), ("失败", "正常"), ("失败", "已处理"), ("失败", "已完成"),
-                                     ("失败", "受理成功"), ("失败", "处理中"), ("失败", "请求成功"), ("失败", "77"), ("失败", "未拒付")])
+                                     ("失败", "受理成功"), ("失败", "处理中"), ("失败", "请求成功"), ("失败", "处理成功"), ("失败", "77"), ("失败", "未拒付")])
 def test_a_failure_that_no_success_contradicts_stands(one, two):
     assert both(one, two, ("500", "470")) == both(two, one, ("500", "470")) == both(one, two, ("", "")) == "AfA"
 

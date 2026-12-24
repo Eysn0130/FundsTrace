@@ -407,3 +407,41 @@ def test_books_under_the_same_heading_lend_each_other_no_unit(first, between, se
                      *(row(n, "SYN-OTHER", unit) for n, unit in enumerate(second, 3)), "")).encode()
     written = {f"{n}0000.00" for n, unit in enumerate((*first, *second), 1) if unit}
     assert set(amounts(raw)) <= written
+
+
+# Review of 4e2dd09c: a dated footer, and a unit outside the remarks of a broken line, were read as yuan.
+STATEMENT = "交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,账户余额,交易状态,交易网点,摘要,备注"
+
+
+def statement(line, **more):
+    plain = ["2026-07-01 10:00:00,SYN-BOOK1,SYN-PEER1,合成乙,入,500.00,1500.00,成功,,货款,",
+             "2026-07-02 10:00:00,SYN-BOOK1,SYN-PEER1,合成乙,出,100.00,1400.00,成功,,货款,"]
+    return amounts("\n".join((STATEMENT, *plain, line, "")).encode(), **more)
+
+
+@pytest.mark.parametrize("own", ["", "SYN-BOOK1"])
+@pytest.mark.parametrize("amount,balance", [("600.00", ""), ("", "1400.00"), ("", "")])
+@pytest.mark.parametrize("label", ["合计", "本页合计", "本月合计", "本期合计", "总计", "小计", "累计", "过次页", "承前页", "期末余额",
+                                   "期初余额", "第1页", "第1页/共3页", "制表人", "制表人：合成甲", "打印日期"])
+def test_a_dated_footer_holds_the_table_for_its_unit(label, amount, balance, own):
+    assert statement(f"2026-07-31,{own},,,,{amount},{balance},,,{label},金额单位：万元") == []
+
+
+@pytest.mark.parametrize("place", ["交易网点", "备注"])
+@pytest.mark.parametrize("cells", [
+    {"本方账号": "SYN-BOOK1", "对方账号": "SYN-PEER1", "收付标志": "出"},
+    {"交易时间": "2026-07-03 10:00:00", "本方账号": "SYN-BOOK1", "对方账号": "SYN-PEER1"},
+    {"对方账号": "SYN-PEER1", "交易金额": "20.00"},
+    {"交易时间": "2026-07-03", "交易金额": "20"},
+    {"交易时间": "2026-07-03", "本方账号": "SYN-BOOK1"}], ids=["no time", "no amount", "no side", "bare", "account"])
+def test_a_line_that_is_no_whole_posting_holds_the_table_by_a_unit_outside_its_remark(cells, place):
+    line = ",".join({**cells, place: "金额单位：万元"}.get(name, "") for name in STATEMENT.split(","))
+    read = statement(line)
+    if len(cells) == 2 and "20" in cells.values():
+        place = "交易网点"  # a date and a bare count may be a footer: whatever cell writes the unit is asked about
+    assert read == [] if place == "交易网点" else read[:2] == ["500.00", "100.00"]
+
+
+def test_a_payment_to_someone_called_total_holds_nothing():
+    read = statement("2026-07-03 10:00:00,SYN-BOOK1,SYN-PEER2,合计,出,20.00,1380.00,成功,,货款,金额单位：万元")
+    assert read == ["500.00", "100.00", "20.00"]
