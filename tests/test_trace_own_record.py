@@ -173,3 +173,19 @@ def test_the_first_own_ledger_of_an_account_and_its_withdrawal_reach_every_step(
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     settled(client, cid)
     assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), paid} and graph(client, cid)["trace_pending"] == []
+
+
+def test_the_review_shows_the_records_around_the_own_ledgers_one(client, make_case):
+    """What A paid before the money arrived is no candidate for where it went, whichever record the canvas keeps."""
+    from test_trace_review import review
+    rows = [*LATE[:3], ("2026-05-19 10:40:00", C, "出", "60.00", "40.00"), ("2026-05-19 11:00:00", E, "进", "7.00", "47.00")]
+    cid, [theirs], [ours] = _case(client, make_case, *rows)
+    db.x("delete from mirror_pairs where case_id=?", [cid])
+    _fold(cid, [theirs], [ours], "three_day")
+    shown = []
+    for flow in (theirs, ours):
+        trace(client, cid, str(flow["id"]))
+        targets = review(client, cid, str(flow["id"]))["suggestions"]["targets"]
+        shown.append([(item["account"], item["ids"]) for item in targets])
+    assert shown[0] == shown[1]
+    assert [account for account, _ in shown[0]] == [C]
