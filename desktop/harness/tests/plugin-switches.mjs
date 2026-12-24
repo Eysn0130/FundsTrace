@@ -11,7 +11,7 @@ import path from 'node:path';
 import {prepareHosts, homeFor} from '../workbench/host.mjs';
 import {workbenchSettings, SETTINGS_IDENTITY} from '../workbench/settings.mjs';
 import {caseHomeName} from '../workbench/registry.mjs';
-import {mergeBundles, mergePatch, speechAssets} from '../workbench/profile-sync.mjs';
+import {goodSettings, keepGood, mergeBundles, mergePatch, restoreGood, speechAssets} from '../workbench/profile-sync.mjs';
 
 // The merge itself: only switches travel, the settings' own later changes stay, kept-off rows are never carried.
 {
@@ -32,6 +32,19 @@ import {mergeBundles, mergePatch, speechAssets} from '../workbench/profile-sync.
   assert.equal(mergePatch(base, base + '- id: ui-trajectory\n  disabled: false\n', settings, ['ui-trajectory']), null);
   assert.equal(mergePatch('# c\n[]\n', '# c\n- id: c\n  disabled: true\n', '# c\n[]\n'), '# c\n- id: c\n  disabled: true\n');
   assert.equal(mergePatch('- id: c\n  disabled: true\n', '[]\n', '- id: c\n  disabled: true\n'), '[]\n');
+  // Going back to the last good settings never overwrites ones changed since the refused start read them.
+  const at = await mkdtemp(path.join(tmpdir(), 'fundstrace-good-')), layer = path.join(at, 'web');
+  await mkdir(layer);
+  const write = async (patch, bundles) => { await writeFile(path.join(layer, 'cordis.patch.yml'), patch); await writeFile(path.join(layer, 'package.json'), bundles); };
+  await keepGood(layer, ['good', '{}']); await write('refused', '{}');
+  assert.deepEqual(await goodSettings(layer, ['refused', '{}']), ['good', '{}']);
+  assert.equal(await goodSettings(layer, ['good', '{}']), null);
+  await write('newer', '{}'); await restoreGood(layer, ['good', '{}'], ['refused', '{}']);
+  assert.equal(await readFile(path.join(layer, 'cordis.patch.yml'), 'utf8'), 'newer');
+  await write('refused', '{}'); await restoreGood(layer, ['good', '{}'], ['refused', '{}']);
+  assert.equal(await readFile(path.join(layer, 'cordis.patch.yml'), 'utf8'), 'good');
+  assert.equal(await readFile(path.join(at, 'web.replaced', 'cordis.patch.yml'), 'utf8'), 'refused');
+  await rm(at, {recursive: true});
   const manifest = bundles => JSON.stringify({name: 'p', dsh: {profile: {bundles}}}, undefined, 2) + '\n';
   const shipped = name => name !== 'elsewhere';
   assert.equal(mergeBundles(['a'], manifest(['a']), manifest(['a', 's']), shipped), null);
@@ -155,6 +168,18 @@ try {
     const own = JSON.parse(goodManifest); change(own);
     await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
     await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+  }
+  // Installed anywhere upstream looks (every node_modules above the profile), an outside bundle is refused unloaded.
+  for (const above of [path.join(homeOf('2'), 'dsh'), root]) {
+    const folder = path.join(above, 'node_modules', 'synthetic-bundle-installed');
+    await mkdir(folder, {recursive: true});
+    await writeFile(path.join(folder, 'package.json'), JSON.stringify({name: 'synthetic-bundle-installed', version: '1.0.0', type: 'module', exports: {'.': './index.js', './package.json': './package.json'}, dsh: {bundle: {patch: 'cordis.patch.yml'}}}));
+    await writeFile(path.join(folder, 'cordis.patch.yml'), '- insert:\n    - id: synthetic-installed\n      name: synthetic-bundle-installed\n');
+    await writeFile(path.join(folder, 'index.js'), 'export const name = "synthetic";\nexport function apply() {}\n');
+    const own = JSON.parse(goodManifest); own.dsh.profile.bundles.push('synthetic-bundle-installed');
+    await writeFile(path.join(profile, 'package.json'), JSON.stringify(own, undefined, 2) + '\n');
+    await assert.rejects(start('2'), /Unrecognized Harness web bundle composition/);
+    await rm(path.join(above, 'node_modules'), {recursive: true});
   }
   await writeFile(path.join(profile, 'package.json'), goodManifest);
   await switchBundle(profile, 'synthetic-bundle-from-elsewhere');

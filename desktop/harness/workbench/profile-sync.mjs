@@ -138,22 +138,24 @@ export async function keepGood(settings, kept) {
   await mkdir(good, {recursive: true, mode: 0o700});
   for (const [index, name] of KEPT.entries()) if (kept[index] !== null) await replace(path.join(good, name), kept[index]);
 }
-/** The last settings a Host started with, as [content per kept file]; null when there are none or they are current. */
-export async function goodSettings(settings) {
+const same = (one, other) => one.every((content, index) => content === other[index]);
+/** The last settings a Host started with, as [content per kept file]; null when there are none or `tried` (the settings the refused start had) are those. */
+export async function goodSettings(settings, tried) {
   const kept = await readKept(settings + '.good');
-  if (kept.some(content => content === null)) return null;
-  const present = await readKept(settings);
-  return kept.every((content, index) => content === present[index]) ? null : kept;
+  return !tried || kept.some(content => content === null) || same(kept, tried) ? null : kept;
 }
-/** Write `kept` over the settings; what was there is kept beside them (web.replaced) for whoever wants it back. */
-export async function restoreGood(settings, kept, quiet = work => work()) {
+/**
+ * Write `kept` over the settings, if they still are the ones that were refused (`tried`): changed meanwhile, they are
+ * the user's newer choice. What was there is kept beside them (web.replaced) for whoever wants it back.
+ */
+export async function restoreGood(settings, kept, tried, quiet = work => work()) {
   await quiet(async () => {
     const present = await readKept(settings);
+    if (!same(present, tried)) return;
     await mkdir(settings + '.replaced', {recursive: true, mode: 0o700});
     for (const [index, name] of KEPT.entries()) {
-      if (present[index] === kept[index]) continue;
       if (present[index] !== null) await replace(path.join(settings + '.replaced', name), present[index]);
-      await replace(path.join(settings, name), kept[index]);
+      if (present[index] !== kept[index]) await replace(path.join(settings, name), kept[index]);
     }
   });
 }
@@ -194,9 +196,9 @@ export async function collectSpeech({home, shared, assets}) {
     if (!await sized(own, asset.bytes)) continue;
     // Already the same file under two names: nothing to do. A shared file that is another one is replaced by a
     // case's file with the pinned digest (a file put there by hand that upstream would not accept heals this way).
-    const [mine, theirs] = [await stat(own), await stat(kept).catch(absent)];
-    if (theirs && theirs.size === asset.bytes && theirs.ino === mine.ino && theirs.dev === mine.dev && mine.ino !== 0) continue;
-    if (theirs && theirs.size === asset.bytes && mine.mtimeMs <= theirs.mtimeMs) continue;
+    const [mine, theirs] = [await stat(own, {bigint: true}), await stat(kept, {bigint: true}).catch(absent)];
+    if (theirs && theirs.size === mine.size && theirs.ino === mine.ino && theirs.dev === mine.dev && mine.ino !== 0n) continue;
+    if (theirs && theirs.size === mine.size && mine.mtimeMs <= theirs.mtimeMs) continue;
     if (await digest(own) === asset.sha256) await place(own, kept);
   }
 }

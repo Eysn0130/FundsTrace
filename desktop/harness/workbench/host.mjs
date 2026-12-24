@@ -166,6 +166,14 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   const optional=new Set(OPTIONAL_BUNDLES.filter(name=>name!=='@deepseek-ai/dsh-cua-mcp'));
   const inRuntime=name=>typeof name==='string' && /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name) && !name.includes('..')
     && lstat(path.join(runtimeDir,'node_modules',...name.split('/'),'package.json')).then(info=>info.isFile(),()=>false);
+  const installed=async (name,profileDir)=>{
+    for (const anchor of [fromRuntime.resolve('@deepseek-ai/dsh/package.json'),path.join(profileDir,'package.json')]) {
+      for (const folder of createRequire(anchor).resolve.paths(name) ?? []) {
+        if (await lstat(path.join(folder,name,'package.json')).then(()=>true,error=>!['ENOENT','ENOTDIR'].includes(error?.code))) return true;
+      }
+    }
+    return false;
+  };
   const shipped=async name=>optional.has(name) && await inRuntime(name);
   const readable=async patch=>{
     const {parseEntryYaml}=await import(pathToFileURL(fromRuntime.resolve('@deepseek-ai/cordis-plugin-include')).href);
@@ -348,13 +356,14 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const pristine=async()=>{
       // Reached only when the user's bundles changed the default dump. What may differ is upstream's own optional
       // bundles from this runtime: a package of the profile's own, or any other package of the runtime named as a
-      // bundle, is refused as before. (A name found nowhere is skipped by upstream and changes nothing.)
+      // bundle, is refused as before. (A name found
+      // nowhere is skipped by upstream and changes nothing; it is looked for where upstream would, at every level.)
       const profileDir=path.join(home,'dsh','profiles','web');
       const manifest=JSON.parse(await readFile(path.join(profileDir,'package.json'),'utf8'));
       if (Object.keys(manifest.dependencies ?? {}).length || await lstat(path.join(profileDir,'node_modules')).then(()=>true,()=>false)) throw Error('Unrecognized Harness web bundle composition');
       for (const name of manifest.dsh?.profile?.bundles ?? []) {
         if (['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'].includes(name) || await shipped(name)) continue;
-        if (typeof name!=='string' || await inRuntime(name) || !/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name)) throw Error('Unrecognized Harness web bundle composition');
+        if (typeof name!=='string' || !/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name) || await installed(name,profileDir)) throw Error('Unrecognized Harness web bundle composition');
       }
       const fresh=path.join(home,'composition-pristine');
       await rm(fresh,{recursive:true,force:true});
@@ -436,7 +445,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       try { if (copiedKeys) await dropKeys(home); } finally { release(); }
       // Refused while composing or starting on these settings, and not cancelled or out of time: the settings may be why.
       if (composing && !signal?.aborted && !['TimeoutError','AbortError'].includes(error?.name) && !error?.killed && error?.code!=='ETIMEDOUT') {
-        try { error.settingsStage=true; } catch {}
+        try { error.settingsStage=true; error.startedWith=startedWith; } catch {}
       }
       throw error;
     }
@@ -449,12 +458,12 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     catch (error) {
       if (!error?.settingsStage || (request.role ?? 'case')!=='case' || request.signal?.aborted || !settingsProfile) throw error;
       const settings=await settingsProfile().catch(()=>null);
-      const kept=settings && await goodSettings(settings).catch(()=>null);
+      const kept=settings && await goodSettings(settings,error.startedWith).catch(()=>null);
       if (!kept) throw error;
       let host;
       try { host=await startOnce(request,kept); } catch { throw error; }
       console.warn('[agent-workbench] settings went back to the last ones a case started with:',String(error?.message).slice(0,200));
-      await inTurn(()=>quietly('settings restore',()=>restoreGood(settings,kept,settingsQuiet)));
+      await inTurn(()=>quietly('settings restore',()=>restoreGood(settings,kept,error.startedWith,settingsQuiet)));
       return host;
     }
   };
