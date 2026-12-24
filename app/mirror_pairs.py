@@ -86,7 +86,9 @@ from .table_import import _ISO_CURRENCIES
 # v42: 120-second pairs at regular intervals, each of which may hold the receipt of the transfer before, wait unless
 # one book is whole around them all (_shifted).
 # v43: so do same-day pairs.
-POLICY = "ledger-mirror-pairs-v43"
+# v44: a payment and a receipt of one time that name each other under a number of their own fold on that number, whatever
+# their balances leave open (mirror_same_number).
+POLICY = "ledger-mirror-pairs-v44"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2064,10 +2066,22 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     positions = _posting_positions(case_id, rows)
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
+    from . import mirror_same_number
+    disputed = {row_id for pair in told for row_id in pair}
+    numbered = mirror_same_number.pairs(
+        case_id, rows, dated, classes, lambda row: not (row["in_conflict"] or row["id"] in reversals or row["id"] in disputed
+                                                        or spanning[row["cls"]] > 1), references)
+    taken = {row["id"] for pair in numbered for row in pair}
+    rows = [row for row in rows if row["id"] not in taken]
+    for pair in numbered:
+        _record_order(proof_order, *pair, dated)
+        if census is not None:
+            census.append(("serial", *pair, 1, True))
     by_key = defaultdict(list)
     for row in rows:
         by_key[key(row)].append(row)
-    result, found, unclosed = [], [], []
+    result = [("120s", *((row["cls"], _clock(row)) for row in pair)) for pair in numbered]
+    found, unclosed = [], []
     vouched = set()   # payers whose pair a card proof or a verified bank posting witnesses
     weak_numbers, isolated = {}, []
     for _, members in sorted(by_key.items(), key=_key_order):
