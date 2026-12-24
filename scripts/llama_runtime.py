@@ -82,6 +82,10 @@ def unresolved(files):
     missing = {}
     for name, data in files.items():
         for imported in pe_imports(data) or []:
+            # Only the optional backend can depend on the installed GPU
+            # driver's loader. CPU startup must work without this DLL.
+            if name == "funds-trace-vulkan.dll" and imported == "vulkan-1.dll":
+                continue
             if (imported not in staged and imported not in SYSTEM_DLLS
                     and not imported.startswith(("api-ms-win-", "ext-ms-win-"))):
                 missing.setdefault(name, []).append(imported)

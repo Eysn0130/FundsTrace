@@ -33,7 +33,7 @@ def _chunked(body, *, complete=True):
 
 @contextmanager
 def _model(replies, firsts=None):
-    host = Host(lambda session: session.review(prompt=host.prompt), context_window=8192)
+    host = Host(lambda session: session.review(prompt=host.prompt), context_window=16384)
     with gate._model(replies) as (port, seen):
         endpoints = {**(firsts or {}), gate.MODEL: ("127.0.0.1", port)}
         yield gateway.OfficialReviewProvider(endpoints, host, wire.CHAT), seen
@@ -282,7 +282,7 @@ def test_only_a_complete_bounded_resubmission_can_be_handed_in(reply, stage, rea
     with _model([calls(GROUP, "G1"), _FINAL, reply]) as (provider, seen):
         result = _investigate(provider)
     assert len(seen) == 3 and "tools" not in seen[-1]
-    assert seen[-1]["max_tokens"] == 8192 - 512 - len(seen.tokenized[-1]) // 2
+    assert seen[-1]["max_tokens"] == min(16384 - 512 - len(seen.tokenized[-1]) // 2, 7680)
     assert (provider.last_review_stage, result.reason) == (stage, reason)
     assert result.counts["review_early_answer"] == 1 and result.partial == (1, 1)
     assert review.refused_answer(provider) is (reason == "investigation_reply_invalid")
