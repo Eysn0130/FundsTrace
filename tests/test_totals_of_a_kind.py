@@ -62,6 +62,11 @@ def test_a_total_may_be_its_months():
     assert outcome([june, *ROWS, total("6月份货款合计", "120.00", time="2026-08-01 00:00:00")], False) == "asked"
 
 
+def test_a_balance_that_never_moves_proves_nothing():
+    rows = [["2026-07-01 10:00:00", "出", "50.00", "0.00", PEER, ""], ["2026-07-04 10:00:00", "出", "3.00", "0.00", PEER, ""]]
+    assert outcome([rows[0], total("货款合计", "50.00", "0.00", PEER), rows[1]]) == "asked"
+
+
 def test_words_that_do_not_end_in_a_total_are_a_payers():
     assert outcome([*ROWS, total("合计转入说明", "120.00", "885.00"), NEXT]) == "counted"
 

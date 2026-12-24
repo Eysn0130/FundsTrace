@@ -89,3 +89,23 @@ def test_an_earlier_reading_keeps_what_it_read():
     text = "\n".join(",".join(row) for row in ([*TOP, "", "", "", ""], HEAD, *ONE, ["账号：" + SECOND, *[""] * 5], *TWO))
     plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=12)
     assert {row["self_account"] for row in plan["rows"]} == {FIRST}
+
+
+@pytest.mark.parametrize("line", [
+    ["", "", "", "", "", "账号：" + THIRD], ["", "", "", "", "", "卡号：" + THIRD + " 货款"], ["", "", "", "", "账号：" + THIRD, ""],
+    ["", "出", "7.00", "", "", "账号：" + THIRD], ["", "", "", "", THIRD, ""], ["", "", "", "", "", "户名：丁"], ["", "", "", "", "", "转其他账户"],
+    ["回单编号", "2026070100012345"], ["证件号码：", "110101199001011234"], ["2026070100012345"],
+    ["户名：*甲"], ["户名：甲(个人)"], ["账号：6200********0001", "户名：甲"]])
+def test_an_entrys_own_words_and_other_numbers_begin_no_statement(line):
+    assert owners(TOP, HEAD, *ONE, line, *TWO) == of("1", "1")
+    assert owners(TOP, HEAD, line, *ONE, *TWO) == of("1", "1")
+
+
+def test_a_holder_first_named_between_the_rows_is_the_accounts():
+    top = ["账号：" + FIRST]
+    assert owners(top, HEAD, *ONE, ["客户姓名：甲"], *TWO) == of("1", "1")
+    assert owners(top, HEAD, ["客户姓名：甲"], *ONE, ["客户姓名：乙"], *TWO) == of("1")
+
+
+def test_a_card_right_below_the_heading_is_the_accounts():
+    assert owners(TOP, HEAD, ["卡号：" + SECOND], *ONE, *TWO) == of("1", "1")

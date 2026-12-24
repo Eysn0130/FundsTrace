@@ -3152,7 +3152,8 @@ def _kind_total(row, candidates, sums, previous=None, order=None, below=lambda: 
     if moves is True:
         return None
     match = _total_match(stated, _KIND_SUMS)
-    balance = any(_text(_value(row, item)) for item in candidates.get("balance", ()))
+    # A balance that stays is evidence only where the rows above show it to move with them.
+    balance = any((order or {}).get(way) for way in ("forward", "reverse")) and any(_text(_value(row, item)) for item in candidates.get("balance", ()))
     names = (any(_names_one(field, _text(_value(row, item))) for field in (
         "counter_account", "counter_card", "counter_name", "trade_no", "self_account", "self_card")
                  for item in candidates.get(field, ())) or _names_two_ends(row, candidates))
@@ -4346,44 +4347,121 @@ def _account_said(lines, candidates, profile, headers):
     return stated, held is not None
 
 
-def _segment_account(block, current, candidates, profile, headers, strict):
+_LEDGER_FIELDS = ("trade_time", "time_part", "direction", "currency", *_MONEY_COLUMNS, "self_account", "self_card", "self_name")
+_OTHER_CODE = re.compile(r"(?<![账帐卡戶户])[号码]:?")
+
+
+def _title_cells(texts, candidates):
+    """(the cells of a line that may be a statement's own, the other written ones) (F89).
+
+    A line of a statement begins at the left or stands in the ledger's own columns. What the
+    party, summary and remaining columns hold is an entry's text run on, written by whoever paid.
+    """
+    entry_text = {item["index"] for field, items in candidates.items() if field not in _LEDGER_FIELDS
+                  for item in items if isinstance(item, dict) and item.get("index") is not None}
+    own = {0} - entry_text | {item["index"] for field in _LEDGER_FIELDS for item in candidates.get(field, ())}
+    return ([text for index, text in enumerate(texts) if text and index in own],
+            [text for index, text in enumerate(texts) if text and index not in own])
+
+
+def _other_number(texts, digits):
+    """Whether a cell is wholly an account-shaped number other than ``digits``: none behind the name of
+    another number (回单编号), and none that begins with a date."""
+    before = ""
+    for text in texts:
+        cell = unicodedata.normalize("NFKC", text)
+        if re.fullmatch(r"[\d\s\-]{12,}", cell) and not _OTHER_CODE.search(_compact_text(before)[-2:]):
+            if any(number != digits and not _date_digits(number[:8]) for number in _account_shapes([text])):
+                return True
+        before = text if text else before
+    return False
+
+
+def _shows_number(masked, digits):
+    """Whether a masked number may be ``digits``: what it shows stands at both ends of it."""
+    shown = re.split(r"[*xX]+", re.sub(r"[\s\-]", "", unicodedata.normalize("NFKC", masked)))
+    return (len(shown) > 1 and len("".join(shown)) >= 4 and digits.startswith(shown[0]) and digits.endswith(shown[-1])
+            and len("".join(shown)) <= len(digits))
+
+
+def _same_holder(first, second):
+    """Whether two writings may name one holder: a remark in brackets left out, masked letters open."""
+    first, second = (re.sub(r"\(.*?\)", "", name) for name in (first, second))
+    if first == second:
+        return True
+    for masked, name in ((first, second), (second, first)):
+        if "*" in masked and re.fullmatch(".*".join(map(re.escape, re.split(r"\*+", masked))), name):
+            return True
+    return False
+
+
+def _segment_account(block, current, known, candidates, profile, headers, strict, begun):
     """(whose the entries below ``block`` are, whether those above it are nobody's that can be told) (F89).
 
     ``block`` holds the lines since the last entry. Whose: an account, None when another's that cannot be told, or _GOES_ON.
     An amount beside another account's number or name may be the total of the rows above it.
-
     Only a line that writes 账号：… or 卡号：… begins another account's rows. A line that names another
-    holder, or is wholly another number, ends this one's; ``strict`` as _own_account_goes_on reads lines.
+    holder than ``known``, or is wholly another number, ends this one's; ``strict`` as _own_account_goes_on
+    reads lines. Before any entry (``begun``) a card beside the account stated above is that account's.
     """
-    lines, another, closed = [], False, False
+    lines, another, closed, digits = [], False, False, _account_digits(current)
     for number, texts in block:
-        looked, entry, _total = _line_cells(texts, candidates)
+        looked, entry, total = _line_cells(texts, candidates)
+        titled, beside = _title_cells(texts, candidates)
+        # Cells keep their places, so that a source is cited by them.
+        own = [text if text in titled else "" for text in texts]
+        inside = any(_account_said([(number, own)], candidates, profile, headers))
         stated, held = _account_said([(number, texts)], candidates, profile, headers)
+        if (stated or held) and not inside and (not titled or entry and not total):
+            # An entry's own text: its payer's words, whatever they name.
+            stated, held, texts = None, False, own
+        elif stated and not inside:
+            stated, held = None, True
+            texts = own
+            another = True
         if stated and current and table_structure_reading.same_own_number(stated["cell"]["value"], current["cell"]["value"]):
             # The rows below the last line that says so are the same account's.
             lines, another = [], False
+        elif held and current and (numbers := _masked_numbers(texts)) and all(_shows_number(shown, digits) for shown in numbers):
+            lines, another = [], False
         elif not entry:
-            lines.append((number, texts))
+            if titled:
+                lines.append((number, texts))
         elif stated or held or strict and current and _speaks_of_another(looked, current):
             lines, another, closed = [], True, True
     stated, held = _account_said(lines, candidates, profile, headers)
-    digits = _account_digits(stated or current)
-    named = {_party_name_key(cell["value"]) for cell in table_structure_reading.stated_names([texts for _, texts in lines], _text)}
-    bare = any(_account_shapes([text]) - {digits} for _, texts in lines for text in texts
-               if re.fullmatch(r"[\d\s\-]{12,}", unicodedata.normalize("NFKC", text)))
+    named = [_party_name_key(cell["value"]) for cell in table_structure_reading.stated_names([texts for _, texts in lines], _text)]
+    bare = any(_other_number(texts, _account_digits(stated) or digits) for _, texts in lines)
     if stated:
         rows = [texts for _, texts in lines]
+        if (current and not begun and not closed and "self_card" not in stated["candidates"]
+                and {stated["candidates"]["self_account"][0]["identity_kind"],
+                     current["candidates"]["self_account"][0]["identity_kind"]} == {"card", "account"}
+                and all(any(_same_holder(name, other) for other in known) for name in named)):
+            return _GOES_ON, False
         foreign = _preamble_withholds_cny(rows) or any(_preamble_foreign_currency(rows))
-        return None if bare or foreign or len(named) > 1 else stated, closed
+        several = any(not _same_holder(name, named[0]) for name in named)
+        return None if bare or foreign or several or another and not closed else stated, closed
     if held or another or current and bare:
         return None, closed
     if current:
-        own = {_party_name_key(item["source_component"]) for item in current["candidates"].get("self_name", ())}
-        if named - own or any(_OTHER_HOLDER.search(text) for _, texts in lines for text in texts):
+        if known and any(not any(_same_holder(name, other) for other in known) for name in named) or any(
+                _OTHER_HOLDER.search(text) for _, texts in lines for text in _title_cells(texts, candidates)[0]):
             return None, False
+        known.update(named)
         if strict and any(_speaks_of_another(_line_cells(texts, candidates)[0], current) for _, texts in block):
             return None, False
     return _GOES_ON, False
+
+
+def _masked_numbers(texts):
+    """The masked numbers written in a line's cells."""
+    return [found for text in texts for found in re.findall(r"[\d*xX][\d*xX\s\-]{3,}", unicodedata.normalize("NFKC", text))
+            if re.search(r"\d", found) and re.search(r"[*xX]{2,}", found)]
+
+
+def _known_names(account):
+    return {_party_name_key(item["source_component"]) for item in (account or {"candidates": {}})["candidates"].get("self_name", ())}
 
 
 def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(), strict=False, included=None):
@@ -4400,9 +4478,10 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         bare.pop("self_name", None)
     heading, times = [_text(cell) for cell in rows[header_no]], candidates.get("trade_time", ())
     top, current, start, block, found, holders = stated, stated, 0, list(above), {}, {}
-    entries = labelled = 0
+    entries, labelled, known = 0, 0, _known_names(stated)
 
     def says(lines):
+        # Lines of details stand in any column.
         return any(any(_account_said([line], bare, profile, headers)) for line in lines)
 
     for number, row in enumerate(rows[header_no + 1:], header_no + 2):
@@ -4417,7 +4496,7 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         entries += 1
         if block:
             labelled += entries > 1 and says(block)
-            account, closed = _segment_account(block, current, bare, profile, headers, strict)
+            account, closed = _segment_account(block, current, known, bare, profile, headers, strict, entries > 1)
             if closed and entries > 1:
                 if start:
                     found[start] = None
@@ -4425,6 +4504,7 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
                     stated = None
             if account is not _GOES_ON:
                 current = found[number] = account
+                known = _known_names(account)
                 start = number
             block = []
         if strict:
@@ -4432,7 +4512,7 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
                 _party_name_key(text) for item in candidates.get("self_name", ())
                 if (text := _text(_value(row, item))) and not _no_entry(text))
     if entries and block:
-        below, closed = _segment_account(block, current, bare, profile, headers, strict)
+        below, closed = _segment_account(block, current, known, bare, profile, headers, strict, True)
         if closed:
             # The last account's own total: the rows above it are not the one's stated before.
             if start:
@@ -13123,6 +13203,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # F89: the rows from here on are the account's that the lines above state, or nobody's that can be told.
                 own_account = own_segments[index]
                 page_sums, previous_entry = page_sums.carried(), None
+                page_sums.months = {}
                 if own_account:
                     statement_own, actual_mode = own_account, "B"
                     for line, note, _texts in lines_since:
