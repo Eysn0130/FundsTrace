@@ -3,7 +3,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, localcontext
-from functools import cache
+from functools import cache, lru_cache
 import hashlib
 import json
 import os
@@ -77,6 +77,15 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     if len(encoded.encode("utf-8")) > MAX_BYTES:
         raise ValueError("来源记账语义超出单条处理范围")
     return encoded
+
+
+@lru_cache(4096)
+def states_direction(text, direction):
+    """Whether a flag as written says that its row moved so: the one test of the table reading and of validate()."""
+    from . import table_amount_sign, table_import
+    word = table_import._enum(text)
+    return (word in (table_import._IN if direction == "in" else table_import._OUT)
+            or direction in (table_amount_sign.flag_word(word, beside=True), table_amount_sign.coded_direction(text)))
 
 
 def validate(encoded):
@@ -156,8 +165,8 @@ def validate(encoded):
                 or type(proof["column_index"]) is not int or not 1 <= proof["column_index"] <= table_import.MAX_COLUMNS):
             raise ValueError("来源存款字面与记账方向不一致")
     elif (not unoriented and table_import._enum(value["source_direction"]) not in directions
-            and table_amount_sign.flag_word(table_import._enum(value["source_direction"]), beside=True) != value["direction"]):
-        # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too.
+            and not states_direction(value["source_direction"], value["direction"])):
+        # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too, and so does a bank's code.
         raise ValueError("来源标注方向不一致")
     if value["source_currency"] and value["source_currency"] not in table_import._ISO_CURRENCIES:
         raise ValueError("来源币种无效")
@@ -495,6 +504,45 @@ def install_visible_view(connection, projection_sql):
     connection.execute("create or replace view source_visible_flows as" + source_visible_sql())
     connection.execute("create or replace view effective_visible_flows as " + with_counter_sql(
         projection_sql.replace("from source_effective_flows f", "from source_visible_flows f")))
+
+
+def open_currency_twins_sql(case=None):
+    """(case_id, flow_id, kept_id): a posting whose currency nobody can read (01) that another original of the case
+    prints with its currency named: one posting, read as the original that names it.
+
+    The same own account, transaction number, moment, amount, balance and way, out of no common original, and a
+    number or a clock to tell it by: two accounts of one number may open with the same sum on one day. Several alike
+    are matched one to one, and nothing is where the others name two currencies. Read from the records as they
+    stand, whichever came first, so that withdrawing the one that names it brings the other back."""
+    from .principal_ledger import KNOWN_CURRENCIES
+    known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
+    chosen = f"and case_id={case}" if case is not None else ""
+    facts = ("case_id,self_account own,coalesce(trade_no,'') number,coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,"
+             "amount,balance,self_account=payer_account paid")
+    keys = "case_id,own,number,moment,zoned,amount,balance,paid"
+    return f"""
+        with open_prints as materialized (
+          select *,row_number() over (partition by {keys} order by id) nth from (select id,{facts} from flows
+            where upper(trim(coalesce(currency,''))) not in {known} and trim(coalesce(currency,''))<>'' and amount>0
+              and balance is not null and coalesce(self_account,'')<>'' and trade_time is not null
+              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen})
+        ), named_prints as materialized (
+          select n.*,row_number() over (partition by {keys},currency order by id) nth from (select id,currency,{facts} from flows
+            where currency in {known} and exists (select 1 from open_prints) {chosen}) n
+          semi join open_prints o using({keys})
+        ), print_pairs as materialized (
+          select o.case_id,o.id flow_id,n.id kept_id,n.currency from open_prints o join named_prints n using({keys},nth)
+        ), print_origins as materialized (
+          -- Each side by its own flow first: joined by source, every record of one would meet every record of it.
+          select p.case_id,p.flow_id,p.kept_id,a.source_id from print_pairs p
+          join flow_sources a on a.case_id=p.case_id and a.flow_id=p.flow_id
+        ), one_original as materialized (
+          select distinct p.case_id,p.flow_id,p.kept_id from print_origins p
+          join flow_sources b on b.case_id=p.case_id and b.flow_id=p.kept_id and b.source_id=p.source_id
+        )
+        select case_id,flow_id,min(kept_id) kept_id from print_pairs p
+        anti join one_original s using(case_id,flow_id,kept_id)
+        group by case_id,flow_id having count(distinct currency)=1"""
 
 
 def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows"):

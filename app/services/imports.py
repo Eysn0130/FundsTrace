@@ -3721,6 +3721,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # A replaced registration leaves the case waiting (upgrade_reread.hold_replacement).
         watched = None if defer_events or request.get(REREAD_REPLACES_KEY) else completing.enter_context(
             tracing.importing(session["case_id"]))
+        mains, newly_main = None, set()
         with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
                 session["case_id"], limit, incoming=processed_total)) as con, canvases:
             current = _session(session["case_id"], import_id, session["surface"])
@@ -3936,6 +3937,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
             if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+                mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 # Provenance/write fidelity and the durable receipt summary are
@@ -3959,6 +3961,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+            if mains is not None:
+                newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
             if previous_reading := request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY):
                 # The new reading of a registered original keeps its batch and number;
@@ -4014,8 +4018,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
                     withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                    withdrawn += tracing.mains_marked(session["case_id"], newly_main)
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
-                                                   [item["account"] for item in receipt.get("main_detected", [])],
+                                                   [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main],
                                                    owe=True, import_id=import_id)
                     withdrawn += tracing.follow_rest(session["case_id"], watched, int(receipt["batch_id"]))
                     if traced["skipped"] is not None:
@@ -4041,7 +4046,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 try:
                     with db.transaction():
                         tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
-                                           [item["account"] for item in receipt.get("main_detected", [])])
+                                           [*(item["account"] for item in receipt.get("main_detected", [])), *newly_main])
                 except Exception as marking:
                     if (getattr(db._transaction_state, "depth", 0)
                             and getattr(db._transaction_state, "rollback_only", False)):

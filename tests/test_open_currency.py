@@ -81,3 +81,193 @@ def test_every_carrier_counts_it_alike(client, make_case):
     csv.writer(text).writerows([HEAD, *_rows("02", "02")])
     results = carried(client, make_case, "open.csv", text.getvalue().encode())
     assert all([flow[2] for flow in result[4]] == ["1.00", "2.00"] for result in results.values()), results
+
+
+NAMED = [*HEAD, "交易流水号"]
+
+
+def _print(case_id, client, name, codes, extra=()):
+    rows = [[*row, f"SYN-NO-{at}"] for at, row in enumerate(_rows(*codes))]
+    return _import(client, case_id, name, _csv(NAMED, [*rows, *extra]))[0]
+
+
+def _effective(database, case_id):
+    return sorted((format(row["amount"], ".2f"), row["currency"]) for row in database.q_raw(
+        "select amount,currency from effective_flows where case_id=?", [case_id]))
+
+
+@pytest.mark.parametrize("order", ["code first", "named first"])
+def test_two_originals_of_one_ledger_count_once_whichever_names_the_currency(client, database, make_case, order):
+    """One export writes 01 and another 人民币: each posting counts once, as the one that names it; withdrawn, the
+    other counts again with its currency open."""
+    case_id = make_case(f"two prints {order}")
+    names = [("code.csv", ["01"] * 3), ("named.csv", ["人民币"] * 4)]
+    views = {name: _print(case_id, client, name, codes) for name, codes in (names if order == "code first" else names[::-1])}
+    assert _effective(database, case_id) == [(f"{n}.00", "CNY") for n in range(1, 5)]
+    profile = client.get(f"/api/accounts/{OWN}/profile", params={"case_id": case_id}).json()
+    assert [(item["currency"], item["amount"]) for item in profile["in_totals"]] == [("CNY", "10.00")]
+    [batch] = database.q_raw("select id from batches where case_id=? and filename='named.csv'", [case_id])
+    gone = client.delete(f"/api/batches/{batch['id']}", params={"case_id": case_id})
+    assert gone.status_code == 200, gone.text
+    assert _effective(database, case_id) == [(f"{n}.00", "01") for n in range(1, 4)]
+
+
+def test_postings_that_differ_are_never_taken_for_one(client, database, make_case):
+    """Another balance, or the same sum opening two accounts of one number on one day without a number or a clock."""
+    case_id = make_case("not one posting")
+    _print(case_id, client, "code.csv", ["01"])
+    other = _rows("人民币")
+    other[0][5] = "9.00"
+    _import(client, case_id, "named.csv", _csv(NAMED, [[*other[0], "SYN-NO-0"]]))
+    assert _effective(database, case_id) == [("1.00", "01"), ("1.00", "CNY")]
+    day = make_case("one day")
+    for name, code in (("a.csv", "01"), ("b.csv", "美元")):
+        _import(client, day, name, _csv(HEAD, [["2030-04-01", OWN, PEER, "进", "5.00", "5.00", code, "开户"]]))
+    assert _effective(database, day) == [("5.00", "01"), ("5.00", "USD")]
+
+
+@pytest.mark.parametrize("carrier", ["csv", "zip"])
+def test_a_case_holding_open_currencies_is_packed_and_restored(client, database, make_case, carrier):
+    import io
+    import zipfile
+    case_id = make_case(f"packed {carrier}")
+    raw = _csv(HEAD, _rows("01", "本外币", "人民币"))
+    if carrier == "zip":
+        box = io.BytesIO()
+        with zipfile.ZipFile(box, "w") as archive:
+            archive.writestr("a.csv", raw)
+        raw = box.getvalue()
+    _import(client, case_id, f"a.{carrier}", raw)
+    before = _effective(database, case_id)
+    assert len(before) == 3
+    package = client.get(f"/api/cases/{case_id}/export")
+    assert package.status_code == 200, package.text
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    assert _effective(database, restored.json()["case_id"]) == before
+
+
+def test_a_reversal_pairs_and_a_sign_is_read_as_with_a_known_currency(client, database, make_case):
+    rows = [["2030-04-01 08:00:00", OWN, PEER, "进", "1000.00", "1000.00", "", "转账"],
+            ["2030-04-01 09:00:00", OWN, PEER, "出", "100.00", "900.00", "", "转账"],
+            ["2030-04-01 09:10:00", OWN, PEER, "进", "100.00", "1000.00", "", "冲正"],
+            ["2030-04-01 10:00:00", OWN, PEER, "出", "30.00", "970.00", "", "转账"]]
+    found = {}
+    for code in ("CNY", "01"):
+        case_id = make_case(f"reversal {code}")
+        _import(client, case_id, "a.csv", _csv(HEAD, [[*row[:6], code, row[7]] for row in rows]))
+        found[code] = [amount for amount, _ in _effective(database, case_id)]
+    assert found["01"] == found["CNY"] == ["1000.00", "30.00"]
+    # No flag at all: the sign and the balances tell the way.
+    head, flat = [name for name in HEAD if name != "收付标志"], {}
+    for code in ("CNY", "01"):
+        case_id = make_case(f"signs {code}")
+        body = [[row[0], row[1], row[2], ("-" if row[3] == "出" else "") + row[4], row[5], code, "转账"] for row in rows]
+        _import(client, case_id, "a.csv", _csv(head, body))
+        flat[code] = [(row["payer_account"], row["amount"]) for row in _flows(client, case_id)]
+    assert flat["01"] == flat["CNY"] and len(flat["01"]) == 4
+
+
+@pytest.mark.parametrize("second", ["币种名称", "货币名称", "交易币种", "币别"])
+def test_another_column_of_the_row_that_names_the_currency_decides(client, database, make_case, second):
+    case_id = make_case(f"beside {second}")
+    rows = [[*row, name] for row, name in zip(_rows("01", "01", "14", "01"), ("人民币", "人民币", "美元", ""))]
+    view, _ = _import(client, case_id, "a.csv", _csv([*HEAD, second], rows))
+    assert _effective(database, case_id) == [("1.00", "CNY"), ("2.00", "CNY"), ("3.00", "USD"), ("4.00", "01")]
+
+
+def test_a_money_heading_names_the_currency_of_the_code(client, database, make_case):
+    case_id = make_case("heading names it")
+    head = [f"{name}(人民币)" if name in ("交易金额", "余额") else name for name in HEAD]
+    _import(client, case_id, "a.csv", _csv(head, _rows("01", "01")))
+    assert _effective(database, case_id) == [("1.00", "CNY"), ("2.00", "CNY")]
+
+
+def test_a_ledger_with_an_open_row_is_not_told_complete(client, make_case):
+    from datetime import datetime
+
+    from app import principal_ledger
+    case_id = make_case("not complete")
+    rows = _rows("人民币", "01", "人民币")
+    rows[1][5] = ""  # No balance tells what the code stands for.
+    _import(client, case_id, "a.csv", _csv(HEAD, rows))
+    read = principal_ledger.read(case_id, OWN, "CNY", datetime(2030, 4, 1), datetime(2030, 4, 2))
+    assert "currency_evidence_unknown" in read["reasons"], read
+    assert principal_ledger.read(case_id, OWN, "01", datetime(2030, 4, 1), datetime(2030, 4, 2))["status"] == "unknown"
+
+
+@pytest.mark.parametrize("cell", ["人民币W", "CNY K", "CNYK", "wan"])
+def test_a_scale_by_a_letter_leaves_the_amount_open(client, make_case, cell):
+    case_id = make_case(f"letter {cell}")
+    _import(client, case_id, "a.csv", _csv(HEAD, _rows(cell)))
+    assert not _flows(client, case_id)
+
+
+def test_a_code_of_digits_is_no_scale_and_one_code_is_one_spelling(client, database, make_case):
+    case_id = make_case("digits")
+    view, _ = _import(client, case_id, "a.csv", _csv(HEAD, _rows("0001", "xyz", "ＸＹＺ")))
+    assert _effective(database, case_id) == [("1.00", "0001"), ("2.00", "XYZ"), ("3.00", "XYZ")]
+    assert sum("amount_sign_question" in record["details"] for record in _records(client, case_id, view).values()) == 2
+
+
+
+@pytest.mark.parametrize("title", ["信用卡账单明细", ""])
+@pytest.mark.parametrize("flag", ["进", "出"])
+def test_an_unread_currency_reads_the_balances_as_a_known_one_does(client, make_case, title, flag):
+    """One flag on every row and a minus: the balances settle the way, whatever the currency cell says."""
+    def read(code):
+        balance, rows = 90000, []
+        for day, (amount, move) in enumerate([(300, -300), (-130, -130), (44, 44), (11, 11), (25, 25)], 1):
+            balance += move
+            rows.append([f"2030-04-{day:02d} 10:00:00", OWN, PEER, flag, f"{amount}.00", f"{balance}.00", code, "转账"])
+        case_id = make_case(f"signed {code} {flag} {title}")
+        _import(client, case_id, "a.csv", (f"{title}\n" if title else "").encode() + _csv(HEAD, rows))
+        return sorted((row["amount"], row["payer_account"], row["payee_account"]) for row in _flows(client, case_id)
+                      if not row["amount"].startswith("-"))  # 出 beside a minus waits in a plain ledger, whatever the currency
+    known = read("USD")
+    assert len(known) == (5 if title or flag == "进" else 4) and read("XYZ") == known
+
+
+def test_an_unread_currency_between_yuan_rows_proves_nothing_by_itself(client, make_case):
+    """One balance runs through both currencies: the unread rows alone would close by chance."""
+    moves = [(5000, "CNY"), (-300, "外币"), (700, "CNY"), (800, "CNY"), (-750, "外币"), (-120, "外币"), (400, "CNY"), (-90, "外币")]
+    balance, rows = 20000, []
+    for day, (move, code) in enumerate(moves, 1):
+        balance += move
+        rows.append([f"2030-04-{day:02d} 10:00:00", OWN, PEER, "进" if move > 0 else "出", f"{move}.00", f"{balance}.00", code, "转账"])
+    case_id = make_case("open mixed")
+    _import(client, case_id, "a.csv", _csv(HEAD, rows))
+    read = sorted((row["amount"], row["payer_account"] == OWN, row["currency"]) for row in _flows(client, case_id))
+    assert read == sorted((f"{abs(move)}.00", move < 0, code) for move, code in moves)
+
+
+def test_signed_amounts_of_two_currencies_in_one_table_all_count(client, make_case):
+    """No flag column, some rows in yuan and some under a code: every row keeps its own sign."""
+    head, moves = [name for name in HEAD if name != "收付标志"], [(500, "CNY"), (-30, "01"), (70, "CNY"), (-20, "01"), (-10, "CNY")]
+    found = {}
+    for code in ("USD", "01"):
+        balance, rows = 1000, []
+        for hour, (move, written) in enumerate(moves, 8):
+            balance += move
+            rows.append([f"2030-04-01 {hour:02d}:00:00", OWN, PEER, f"{move}.00", f"{balance}.00", code if written == "01" else written, "转账"])
+        case_id = make_case(f"two signed {code}")
+        _import(client, case_id, "a.csv", _csv(head, rows))
+        found[code] = sorted((row["amount"], row["payer_account"] == OWN) for row in _flows(client, case_id))
+    print(found)
+    assert found["01"] == sorted((f"{abs(move)}.00", move < 0) for move, _ in moves), found
+
+
+@pytest.mark.parametrize("booked,code,expected", [
+    (None, "01", "01"), ("", "01", "01"), ("人民币", "01", "CNY"), ("美元", "01", "USD"), (None, "USD", "CNY"), ("本外币", "01", None)])
+def test_a_booked_amount_without_a_stated_currency_keeps_the_open_one(client, database, make_case, booked, code, expected):
+    """入账金额 beside a currency nobody can read is no yuan unless the table says so."""
+    case_id = make_case(f"booked {booked} {code}")
+    head = [*HEAD, "入账金额", *(["入账币种"] if booked is not None else [])]
+    row = ["2030-04-01 09:00:00", OWN, PEER, "进", "5.00", "", code, "转账", "35.00", *([booked] if booked is not None else [])]
+    view, _ = _import(client, case_id, "a.csv", _csv(head, [row]))
+    found = _effective(database, case_id)
+    assert found == [("35.00", expected)] if expected else ("CNY" not in [currency for _, currency in found] and len(found) == 1), found
+    [record] = _records(client, case_id, view).values()
+    if expected == "01":
+        assert "01" in record["details"]["currency_basis"]
+    assert ("amount_sign_question" in record["details"]) == (expected in ("01", None))

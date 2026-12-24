@@ -482,9 +482,9 @@ def _straddles_start(case_id, account, currency, start):
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.trade_time_utc is null and f.trade_time=?
           and (f.self_account=? or s.entity_id=?)
-          and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
+          and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
           and not exists(select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id and ss.kept_id<>f.id)
-        limit ?""", [case_id, minute, account, account, currency, list(principal_ledger.UNKNOWN_CURRENCIES),
+        limit ?""", [case_id, minute, account, account, currency, list(principal_ledger.KNOWN_CURRENCIES),
                      principal_ledger.MAX_LEDGER_ROWS + 1])
     return len(rows) > principal_ledger.MAX_LEDGER_ROWS or bool(
         time_precision.whole_minutes(case_id, {row["id"]: minute for row in rows}))

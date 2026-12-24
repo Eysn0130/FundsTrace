@@ -1,4 +1,4 @@
-"""F87 (table-structure-reading-v13): what a bank's own system exports without explaining it.
+"""F87 (table-structure-reading-v14): what a bank's own system exports without explaining it.
 
 原币金额 as the only amount, a timestamp written 2020-01-02-03.04.05.123456, the
 domestic currency code 001 and the transaction status I or A. All data is

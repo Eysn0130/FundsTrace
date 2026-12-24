@@ -207,6 +207,7 @@ def read_snapshot():
             if reader is not None:
                 _read_state.after = after
                 _read_state.connection = reader
+                _read_state.tables = {}
                 try:
                     yield True
                 finally:
@@ -219,6 +220,30 @@ def read_snapshot():
     # The unsupported path must not wait for the writer while holding admission.
     with _lock:
         yield False
+
+
+def snapshot_table(name, sql, params=None):
+    """Keep the rows of a SELECT for the rest of this private read snapshot, under a name its connection finds
+    before the same name in the database (``case_book``)."""
+    reader = _read_state.connection
+    statements = reader.extract_statements(sql)
+    if len(statements) != 1 or str(statements[0].type) != "StatementType.SELECT":
+        raise RuntimeError("Only one SELECT is allowed in a read snapshot")
+    reader.execute(f'create temp table "{name}" as ' + sql, params or [])
+    _read_state.tables[name] = (sql, list(params or []))
+
+
+def snapshot_tables():
+    """What this thread's read snapshot keeps: ``{name: (sql, params)}``."""
+    return _read_state.tables if in_read_snapshot() else {}
+
+
+def restart_snapshot():
+    """Leave a failed snapshot for a new one, without the tables kept in it. Only before any fact was read of it."""
+    reader = _read_state.connection
+    reader.execute("rollback")
+    reader.execute("begin transaction read only")
+    _read_state.tables = {}
 
 
 class TransactionRollbackError(RuntimeError):
@@ -1274,6 +1299,9 @@ alter table case_rereads add column if not exists forced boolean default false;
 -- the revert point), and the file mapping the case's flows back to those before this generation.
 alter table case_rereads add column if not exists restore_due boolean default false;
 alter table case_rereads add column if not exists mapping_file varchar;
+-- The revision the re-read's own write issued. write_revision moves on with what is derived from the case
+-- as that write left it (upgrade_reread.same_write). A revert may name either.
+alter table case_rereads add column if not exists issued_revision varchar;
 -- Revision folders no longer needed, deleted after the commit that released
 -- them and again at the next start: never found by scanning.
 create table if not exists reread_folder_gc (
@@ -1470,11 +1498,26 @@ def con():
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
                 source_ledger.install_source_views(candidate)
-                def source_effective_sql(case=None, rows="flows"):
+                def source_effective_sql(case=None, rows="flows", *, cancellations=True):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
                     every lookup started from that case's rows (the same rows as filtering the whole);
-                    ``rows``: the relation of the records wanted, when not all of them (scoped_flows)."""
+                    ``rows``: the relation of the records wanted, when not all of them (scoped_flows).
+
+                    Without ``cancellations``, those of a case holding no import record of the disposition
+                    'cancelled'. Every cancelled flow below is derived from one (a02_roots, table_cancel_proofs
+                    and feedback_proofs all start there): such a case has none, and need not look."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    nonfinancial = f"""nonfinancial as materialized (
+                      select l.case_id,l.flow_id from source_ledger_index l join {rows} f
+                        on l.case_id=f.case_id and l.flow_id=f.id
+                      where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
+                    )
+                    select f.* from {rows} f
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    anti join ({source_ledger.open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id"""
+                    chosen = f"where f.case_id={case}" if case is not None else ""
+                    if not cancellations:
+                        return f"with {nonfinancial} {chosen}"
                     return f"""with recursive {table_cancellation_links.ctes(case=case)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
@@ -1550,19 +1593,15 @@ def con():
                     ), feedback_cancelled_flows as materialized (
                       select f.case_id,f.id from {rows} f join feedback_links p
                         on p.case_id=f.case_id and p.flow_id=f.id and (p.any_currency or p.currency=f.currency)
-                    ), nonfinancial as materialized (
-                      select l.case_id,l.flow_id from source_ledger_index l join {rows} f
-                        on l.case_id=f.case_id and l.flow_id=f.id
-                      where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
-                    )
-                    select f.* from {rows} f
-                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    ), {nonfinancial}
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
-                    {"where f.case_id=" + case if case is not None else ""}"""
+                    {chosen}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, source_effective_sql("cid")))
+                candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
+                                  + scoped_flows.qualified(candidate, source_effective_sql("cid", cancellations=False)))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1697,6 +1736,14 @@ def con():
                     raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
                 candidate.execute("create or replace macro case_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, case_projection))
+                # All that is seen of a case whose source-effective records the reader already has (case_book).
+                seen = source_ledger.source_visible_sql("(select * from flows where case_id=cid)",
+                                                        effective="(select cid case_id,unnest(effective::bigint[]) id)")
+                text = "from case_source_effective_flows(cid) f"
+                if case_projection.count(text) != 1:
+                    raise RuntimeError("case_visible_flows: the case projection no longer reads its records once")
+                candidate.execute("create or replace macro case_visible_flows(cid,effective) as table " + scoped_flows.qualified(
+                    candidate, source_ledger.with_counter_sql(case_projection.replace(text, f"from ({seen}) f"))))
                 source_ledger.install_visible_view(candidate, effective_projection)
                 scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as

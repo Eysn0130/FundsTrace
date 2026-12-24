@@ -1,11 +1,14 @@
 """A grant-local route from a checked observation selection to its exact group, supports and original."""
 from collections import OrderedDict
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
 
+import duckdb
+
 from .. import analysis_snapshot, principal_ledger, table_financial
-from . import case_database as database, imports, trace_review
+from . import case_database as database, case_database_check as check, imports, trace_review
 from .cases import ServiceError
 from .decisions import evidence, import_identity
 
@@ -58,17 +61,28 @@ def _has_subquery(expr):
     return isinstance(expr, dict) and (expr.get("class") == "SUBQUERY" or any(map(_has_subquery, expr.values())))
 
 
+@contextmanager
+def _chosen(connection, checked):
+    """The flows a checked selection names, as `chosen_flows`."""
+    _selection(checked)
+    connection.register("chosen_flows", check.execute(connection, checked, "select flow_no from (select 1)").df())
+    try:
+        yield
+    finally:
+        with suppress(duckdb.Error):  # What went wrong before is what is told. The next selection takes its place.
+            connection.unregister("chosen_flows")
+
+
 def _read(snap, page, limit):
     if page.by not in GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
     # never parsed from the short display or retyped by the model.
-    with database.checked_read(snap, page.sql) as checked:
-        _selection(checked)
-        params = [checked.tree]
+    with database.checked_read(snap, page.sql) as checked, _chosen(snap.connection, checked):
+        params = []
         selection = """with chosen as (
             select l.*, exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
-            from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
+            from ledger_rows l semi join chosen_flows f on f.flow_no=l.flow_no
         ) """
         if page.group is None:
             # Counterparties are listed largest first within a currency and way, so the first page answers "who most".
@@ -81,16 +95,16 @@ def _read(snap, page, limit):
                 group by flow_no
             )
             select {page.by},count(*) observations,
-                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and count(amount)=count(*) then sum(amount) end observed,
+                case when upper(trim(currency)) in (select unnest(?::varchar[])) and count(amount)=count(*) then sum(amount) end observed,
                 count(distinct fact_key) transactions,
-                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and
+                case when upper(trim(currency)) in (select unnest(?::varchar[])) and
                     count(*) filter (where fact_key is not null and
                        (fact_currency is distinct from currency or fact_amount is null))=0
                     then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
                 sum(n) supports,count(*) filter (where pending) pending,
                 count(*) filter (where fact_key is null) excluded
             from ranked join supports using(flow_no) group by {page.by} order by {order}"""
-            params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
+            params.extend([list(principal_ledger.KNOWN_CURRENCIES)] * 2)
         else:
             predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(",") if key) or "true"
             sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,
@@ -101,6 +115,8 @@ def _read(snap, page, limit):
                 where s.disposition in ('imported','duplicate') and {predicate}
                 order by l.flow_no,s.source_id,s.record_no"""
             params.extend(page.group)
+            if snap.unread:
+                snap.clocks([row[0] for row in snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset]).fetchall()])
         cursor = snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset])
         return [d[0] for d in cursor.description], cursor.fetchall()
 

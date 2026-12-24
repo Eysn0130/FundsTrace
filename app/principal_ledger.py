@@ -11,12 +11,15 @@ from itertools import groupby
 import json
 
 from . import db, time_precision, transaction_time
+from .table_import import _ISO_CURRENCIES
 
+# A currency is known when it is one of these. Anything else a source wrote (01, 本外币, nothing) may be the one
+# asked about: a list of ways to say "unknown" would take a code nobody can read for another currency.
+KNOWN_CURRENCIES = tuple(sorted(_ISO_CURRENCIES))
 MAX_LEDGER_ROWS = 100_000
 MAX_WITNESS_CELLS = 500_000
 POLICY = "source-evidence-book-ledger-v4"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
-UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "null", "nan")
 # Parameters: start, end, start, start. An unqualified midnight on the start
 # day may be a date-only entry posted inside the interval; callers that can
 # read its source evidence drop the ones proved to be a time of day.
@@ -109,6 +112,10 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     return result
 
 
+def unknown_currency(text):
+    return (text or "").strip().upper() not in _ISO_CURRENCIES
+
+
 def read(case_id, account, currency, start, end):
     """Require a resolved accounting identity whenever typed evidence exists.
 
@@ -119,13 +126,13 @@ def read(case_id, account, currency, start, end):
     own entries can be excluded by evidence, they conservatively block the same
     currency/interval, including when the selected account itself is resolved.
     """
-    if currency.strip().casefold() in UNKNOWN_CURRENCIES:
+    if unknown_currency(currency):
         return {"status": "unknown", "reasons": ["currency_evidence_unknown"], "rows": []}
     kinds = db.q_raw("""select bool_or(f.trade_time_utc is not null) zoned,
         bool_or(f.trade_time_utc is null and f.trade_time is not null) bare from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
-        where f.case_id=? and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
-          and (f.self_account=? or s.entity_id=?)""", [case_id, currency, list(UNKNOWN_CURRENCIES), account, account])[0]
+        where f.case_id=? and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
+          and (f.self_account=? or s.entity_id=?)""", [case_id, currency, list(KNOWN_CURRENCIES), account, account])[0]
     if kinds["zoned"] and kinds["bare"]:
         return {"status": "unknown", "reasons": ["mixed_time_basis"], "rows": []}
     if kinds["zoned"] and (start.tzinfo is None or end.tzinfo is None):
@@ -186,10 +193,10 @@ def read(case_id, account, currency, start, end):
     # filtering it away cannot establish that all competing entries were read.
     if db.q_raw("""select 1 from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
-        where f.case_id=? and lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[]))
+        where f.case_id=? and upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[]))
           and """ + _WINDOW + """
           and (f.self_account=? or s.entity_id=?) limit 1""",
-        [case_id,list(UNKNOWN_CURRENCIES),*window,account,account]):
+        [case_id,list(KNOWN_CURRENCIES),*window,account,account]):
         reasons.append("currency_evidence_unknown")
     # When the last observed posting has only a possible date, an exact
     # midnight query would omit currency gaps later on the same source day.
@@ -209,11 +216,11 @@ def read(case_id, account, currency, start, end):
         join flows f on f.case_id=s.case_id and f.id=s.flow_id
         left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id
         where s.case_id=? and s.role='self'
-          and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
+          and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
           and """ + _WINDOW + """
           and (s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
                or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))
-        limit 1""", [case_id,currency,list(UNKNOWN_CURRENCIES),*window]):
+        limit 1""", [case_id,currency,list(KNOWN_CURRENCIES),*window]):
         reasons.append("account_ledger_identity_unknown")
     # Cancelled originals may exist only in the journal, with no flow_id or
     # reliable interval/account binding. Do not silently remove their history.

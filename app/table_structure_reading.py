@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v13).
+"""Ordinary statement structures read by rule (table-structure-reading-v14).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -90,8 +90,8 @@ import re
 import unicodedata
 
 
-VERSION = 13
-POLICY = "table-structure-reading-v13"
+VERSION = 14
+POLICY = "table-structure-reading-v14"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -111,7 +111,8 @@ PLAN_FLAG = "_table_structure_read"
 # v12 keeps each column to what its heading says (F84): two writings of one
 # name, bank or number, a mark for no entry (无, NULL, -) and a side left blank
 # no longer withhold a row.
-# v13 reads a last record whose blank tail was cut, role headings beside split
+# v13 counts a row whose currency nobody can read, that currency open as written.
+# v14 reads a last record whose blank tail was cut, role headings beside split
 # amounts, the counterparty's two accounts and a time written twice (F86);
 # 原币金额 as the only amount, 2020-01-02-03.04.05.123456, the domestic currency
 # code 001 cell by cell, the unexplained status I or A and the flags I and O (F87).
@@ -123,7 +124,8 @@ _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 12)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
-            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12", POLICY)
+            "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
+            "table-structure-reading-v13", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then

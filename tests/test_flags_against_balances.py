@@ -793,3 +793,290 @@ def test_minus_payments_beside_balances_printed_before_each_posting_are_payments
             row[3] = "-" + row[3]
     case_id, _ = _read(client, make_case, rows)
     assert _money_flows(client, case_id) == _flows(A, movements)
+
+
+ONE_FLAG = [("in", "300.00", ""), ("out", "20.00", ""), ("in", "7.00", ""), ("out", "50.00", ""), ("out", "3.00", ""), ("in", "41.00", ""),
+            ("out", "60.00", ""), ("in", "15.00", ""), ("out", "11.00", ""), ("in", "80.00", ""),
+            ("out", "25.00", ""), ("in", "9.00", "")]
+
+
+@pytest.mark.parametrize("flag", ["in", "out"])
+@pytest.mark.parametrize("missing", [(), (4,)])
+def test_a_flag_that_never_changes_leaves_the_direction_to_the_balances(client, make_case, flag, missing):
+    """Every row says 进 while the balance rises and falls by the rows' own amounts: the proved rows follow it, the
+    others count as written with a question, and none is held."""
+    rows = [[*row[:4], FLAG[flag], *row[5:]] for row in _book(A, ONE_FLAG)]
+    for place in missing:
+        rows[place][5] = ""
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == []
+    # The first row has no balance before it, a blank one and the row below it have none on one side.
+    unproved = {0, *missing, *(place + 1 for place in missing)}
+    read = [(flag if place in unproved else way, amount, text) for place, (way, amount, text) in enumerate(ONE_FLAG)]
+    assert _money_flows(client, case_id) == _flows(A, read)
+    # Nothing tells a deposit from a debt here, whose rows would all be the other way: each row turned asks.
+    turned = {place for place, (way, _, _) in enumerate(ONE_FLAG) if way != flag and place not in unproved}
+    assert set(_asked(records)) == {place + 2 for place in unproved | turned}
+
+
+def test_one_flag_in_an_export_of_one_side_stands(client, make_case):
+    """The payments out are left out: the balances of the rest close with nothing, and 进 is what they are."""
+    rows = [row for row in _book(A, ONE_FLAG * 2) if row[4] == "进"]
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and {payee for _, payee, _ in _money_flows(client, case_id)} == {A}
+
+
+@pytest.mark.parametrize("flag,moves", [
+    # Wages in two halves, moved on whole each month: the payment out of both is not in the export, the interest is.
+    ("进", [step for month in range(9) for step in (5000, -10000, 5000, *((8.25 + month,) if month % 3 == 2 else ()))]),
+    # Each sum comes in whole, unseen, and goes out in two halves.
+    ("出", [step for amount in (100, 230, 310, 470, 590, 610, 730) for step in (2 * amount, -amount, -amount)])])
+def test_halves_of_a_sum_left_out_never_turn_an_export_of_one_side(client, make_case, flag, moves):
+    balance, rows = Decimal(20000), []
+    for number, move in enumerate(moves):
+        balance += Decimal(str(move))
+        if (move > 0) == (flag == "进"):
+            rows.append([f"{datetime(2030, 1, 1, 9) + timedelta(days=9 * number):%Y-%m-%d %H:%M:%S}", A, B, f"{abs(move):.2f}", flag,
+                         f"{balance:.2f}", "CNY", "结息" if move % 1 else ""])
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and {payee for _, payee, _ in _money_flows(client, case_id)} == {A if flag == "进" else B}
+
+
+# 18 postings, 9 in and 8 out after the first; the amounts out are three, one of them come in too.
+FEW_TURNED = (200, 500, -700, 500, -700, 500, -300, 1000, -200, 200, -300, 1000, -700, 500, 1000, -200, 1000, -300)
+
+
+@pytest.mark.parametrize("flag", ["in", "out"])
+@pytest.mark.parametrize("printed", ["by time", "upwards", "mixed"])
+@pytest.mark.parametrize("title", ["", "信用卡账单明细"])
+def test_one_flag_over_few_amounts_follows_balances_that_all_close(client, make_case, flag, printed, title):
+    """Every row has a time of its own and every balance closes: two amounts no agreeing row has are enough."""
+    balance, rows, owed = Decimal(20000), [], bool(title)
+    for number, move in enumerate(FEW_TURNED):
+        move = move if (flag == "in") != owed else -move
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:{number:02d}:00", A, B, f"{abs(move)}.00", FLAG[flag], f"{balance:.2f}", "CNY", ""])
+    ways = [flag, *(flag if move > 0 else OTHER[flag] for move in FEW_TURNED[1:])]
+    assert (ways[1:].count(flag), ways.count(OTHER[flag])) == (9, 8)
+    order = {"by time": range(18), "upwards": range(17, -1, -1),
+             "mixed": [*range(0, 18, 2), *range(17, 0, -2)]}[printed]
+    body = _csv([title], [HEADERS, *(rows[at] for at in order)]) if title else _csv(HEADERS, [rows[at] for at in order])
+    case_id, records = _read(client, make_case, rows, body=body)
+    assert _undecided(records) == []
+    assert _money_flows(client, case_id) == _flows(A, [(way, row[3], "") for way, row in zip(ways, rows)])
+    turned = {place + (3 if title else 2) for place, at in enumerate(order) if ways[at] != flag}
+    assert _asked(records) if title else turned <= set(_asked(records))
+
+
+def test_two_rows_against_one_flag_do_not_turn_an_export_of_one_side(client, make_case):
+    """Two payments of twice the next sum are left out, and every balance still closes."""
+    balance, rows = Decimal(20000), []
+    for number, move in enumerate((5000, 8000, -300, 6000, -150, 7000)):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{abs(move)}.00", "进", f"{balance:.2f}", "CNY", ""])
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and {payee for _, payee, _ in _money_flows(client, case_id)} == {A} and _asked(records)
+
+
+@pytest.mark.parametrize("gap", ["a missing row", "one time for two"])
+def test_one_flag_over_few_amounts_with_an_open_step_counts_as_written(client, make_case, gap):
+    balance, rows = Decimal(20000), []
+    for number, move in enumerate(FEW_TURNED):
+        balance += move + 7777 * (gap == "a missing row" and number == 9)
+        rows.append([f"2030-01-{number + (gap != 'one time for two' or number != 9):02d} 09:00:00", A, B, f"{abs(move)}.00", "进",
+                     f"{balance:.2f}", "CNY", ""])
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and {payee for _, payee, _ in _money_flows(client, case_id)} == {A} and _asked(records)
+
+
+def test_a_minus_no_balance_reaches_counts_as_its_constant_flag(client, make_case):
+    rows = [[*row[:4], "出", *row[5:]] for row in _book(A, ONE_FLAG)]
+    rows[-2][3], rows[-2][5] = "-25.00", ""
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and (A, B, "25.00") in _money_flows(client, case_id) and len(rows) in _asked(records)
+
+
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("moves,gaps", [
+    ([500, -200, 200, -100, 100, -500, 500, -200, -200, 100, -100, -500, 200, 500, -100, 500, -500, -200], {7, 10, 13, 17}),
+    # Read upwards the sums close too, so hardly a row proves its direction.
+    ([500, -200, 200, 100, -100, 500, -500, 200, -300, 100, -200, 500, 300, -300, -100, 200, -500, 100], {8, 10, 14, 16}),
+])
+def test_a_constant_flag_over_round_sums_with_rows_left_out_is_never_silent(client, make_case, flag, moves, gaps):
+    """The same few sums both ways, and rows whose balances close with nothing: as written, and asked about."""
+    balance, rows = Decimal(20000), []
+    for number, move in enumerate(moves):
+        balance += move + 7777 * (number in gaps)
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{abs(move)}.00", flag, f"{balance:.2f}", "CNY", ""])
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and len(_money_flows(client, case_id)) == len(rows) and _asked(records)
+
+
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("moves", [(300, -20, 7, -50, -3, 41, -60, 15, -11, -25, -33), (300, -20, 7, 50, -3, 41, -60, 15, 11, -25, 33)])
+@pytest.mark.parametrize("paid", [-421, 88])
+def test_a_reversal_under_a_constant_flag_still_takes_back_its_original(client, make_case, flag, moves, paid):
+    """The flag of the original says nothing here: its balance shows the way it went, and the pair counts for neither."""
+    book = [(move, "转账", number) for number, move in enumerate(moves)]
+    book += [(paid, "转账", 77), (-paid, "冲正", 77), (9, "转账", 90)]
+    balance, rows = Decimal(20000), []
+    for number, (move, memo, code) in enumerate(book):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 10:00:00", A, f"62220099{code:02d}", f"{abs(move)}.00", flag,
+                     f"{balance:.2f}", "CNY", memo, f"SN4410{code:02d}"])
+    case_id, records = _read(client, make_case, rows, body=_csv([*HEADERS, "流水号"], rows))
+    left = [row for row, item in records.items() if item["disposition"] != "imported"]
+    assert left == [len(moves) + 2, len(moves) + 3] and _undecided(records) == []
+    assert len(_money_flows(client, case_id)) == len(moves) + 1 and _asked(records)
+
+
+@pytest.mark.parametrize("flag", ["in", "out"])
+@pytest.mark.parametrize("title,words,read", [
+    ("信用卡账单明细", ("", ""), "owed"), ("贷记卡交易明细", ("", ""), "owed"), ("信用卡账单明细", ("还款", "消费"), "owed"),
+    # Words of a summary name no debt: the flags stand, and every row against them is asked about.
+    ("", ("还款", "消费"), "flag"), ("", ("", ""), "held")])
+def test_a_constant_flag_in_a_debt_is_never_quietly_read_as_a_deposit(client, make_case, flag, title, words, read):
+    moves = [(way, amount, words[way == "out"]) for way, amount, _ in ONE_FLAG]
+    rows = [[*row[:4], FLAG[flag], *row[5:]] for row in _book(A, moves, start="5000.00", owed=True)]
+    case_id, records = _read(client, make_case, rows, body=_csv([title], [HEADERS, *rows]) if title else None)
+    first = 3 if title else 2
+    # The first row has no balance before it.
+    ways = [flag, *({"owed": way, "flag": flag, "held": OTHER[way]}[read] for way, _, _ in moves[1:])]
+    assert _undecided(records) == []
+    assert _money_flows(client, case_id) == _flows(A, [(way, amount, text) for way, (_, amount, text) in zip(ways, moves)])
+    asked = set(_asked(records))
+    if read == "owed":
+        turned = next(place for place, way in enumerate(ways) if way != flag)
+        assert asked == {first, first + turned}
+    else:
+        # The last row closes the page: read upwards it proves nothing, and only a turned row is asked there.
+        wrong = {place for place, (way, _, _) in enumerate(moves) if 0 < place < len(moves) - (read == "flag") and OTHER[way] != flag}
+        assert wrong <= {row - first for row in asked}
+
+
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("note", ["信用卡自动还款：已开通", "关联信用卡：无", "客服：信用卡请拨打热线", "自动还款：未开通"])
+def test_a_note_about_a_card_titles_no_debt(client, make_case, flag, note):
+    """A deposit whose page mentions a card is no card's bill: the flags stand, and each row against them is asked."""
+    rows = [[*row[:4], flag, *row[5:]] for row in _book(A, ONE_FLAG, start="5000.00")]
+    case_id, records = _read(client, make_case, rows, body=_csv(["活期账户交易明细"], [[note], HEADERS, *rows]))
+    ways = {payer == A for payer, _, _ in _money_flows(client, case_id)}
+    asked = {row - 4 for row in _asked(records)}
+    wrong = {place for place, (way, _, _) in enumerate(ONE_FLAG) if 0 < place < len(ONE_FLAG) - 1 and FLAG[way] != flag}
+    assert _undecided(records) == [] and wrong <= asked and ways
+
+
+@pytest.mark.parametrize("flag,moves,minus", [
+    # A month of purchases with one repayment, written 进 throughout, or repayments with one purchase, all 出.
+    ("进", (300, 57, -200, 41, 60, 11, 25, 130, 19), False), ("出", (-300, -57, 200, -41, -60, -11, -25, -130, -19), False),
+    # The money back is written with a minus.
+    ("进", (300, 57, -200, 41, 60, -15, 11, 25, -9, 130, 19), True), ("出", (300, 57, -200, 41, 60, -15, 11, 25, -9, 130, 19), True)])
+def test_a_card_titled_bill_with_one_flag_reads_its_balance_as_owed(client, make_case, flag, moves, minus):
+    balance, rows, true = Decimal(5000), [], []
+    for number, move in enumerate(moves):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{move if minus else abs(move)}.00", flag, f"{balance:.2f}", "CNY", ""])
+        true.append(("out" if move > 0 else "in", f"{abs(move)}.00", ""))
+    # The first row has no balance before it.
+    true[0] = ("in" if flag == "进" else "out", *true[0][1:])
+    case_id, records = _read(client, make_case, rows, body=_csv(["信用卡账单明细"], [HEADERS, *rows]))
+    assert _undecided(records) == [] and _money_flows(client, case_id) == _flows(A, true)
+    assert _asked(records) or flag == "出" and minus
+
+
+def test_purchases_alone_flagged_in_on_a_card_are_asked_about(client, make_case):
+    rows = [[*row[:4], "进", *row[5:]] for row in _book(A, [("out", f"{n}.00", "") for n in (30, 57, 41, 60, 11)], start="5000.00", owed=True)]
+    case_id, records = _read(client, make_case, rows, body=_csv(["信用卡账单明细"], [HEADERS, *rows]))
+    assert _undecided(records) == [] and len(_money_flows(client, case_id)) == len(rows) and _asked(records)
+
+
+@pytest.mark.parametrize("title,flag,moves", [
+    # Fourteen purchases rightly 出 and one repayment, or the other way round, on a card's bill.
+    ("信用卡账单明细", "出", (300, 57, 41, -200, 60, 11, 25, 130, 19, 72, 88, 14, 9, 33, 47)),
+    ("信用卡账单明细", "进", (-300, -57, -41, 200, -60, -11, -25, -130, -19, -72, -88, -14, -9, -33, -47)),
+    # A title no reader takes for a card's bill, or none: one row alone falls where the flag says 进.
+    ("信用卡历史账单查询结果", "进", (300, 57, 41, -200, 60, 11, 25, 130, 19, 72, 88)),
+    ("", "进", (300, 57, 41, -200, 60, 11, 25, 130, 19, 72, 88)), ("", "出", (-300, -57, -41, 200, -60, -11, -25, -130, -19))])
+def test_one_row_against_a_constant_flag_is_never_silent(client, make_case, title, flag, moves):
+    balance, rows = Decimal(5000), []
+    for number, move in enumerate(moves):
+        balance += move
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{abs(move)}.00", flag, f"{balance:.2f}", "CNY", ""])
+    case_id, records = _read(client, make_case, rows, body=_csv([title], [HEADERS, *rows]) if title else None)
+    assert _undecided(records) == [] and _asked(records) == [3 + 3 if title else 3 + 2]
+    assert len(_money_flows(client, case_id)) == len(rows)
+
+
+@pytest.mark.parametrize("word", ["退款", "退货", "冲正"])
+@pytest.mark.parametrize("title", ["", "信用卡账单明细"])
+def test_a_refund_the_constant_flag_reads_the_wrong_way_is_asked_about(client, make_case, title, word):
+    """Purchases and one refund, all written 出: the refund counts as written, the balance says it came back."""
+    balance, rows = Decimal(9000), []
+    for number, amount in enumerate((300, 57, 41, 60, 11, 25, 130, 19, 72, 88)):
+        back = number == 4
+        balance += amount if back != bool(title) else -amount
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{amount}.00", "出", f"{balance:.2f}", "CNY", word if back else "消费"])
+    case_id, records = _read(client, make_case, rows, body=_csv([title], [HEADERS, *rows]) if title else None)
+    assert _undecided(records) == [] and len(_money_flows(client, case_id)) == len(rows)
+    # A reversal in a deposit is read by its balance, so nothing is left to ask.
+    read = word == "冲正" and not title
+    assert ((B, A, "11.00") in _money_flows(client, case_id)) == read
+    assert _asked(records) == ([] if read else [6 + bool(title)])
+
+
+@pytest.mark.parametrize("flag,amounts,balances,asked", [
+    # Both balances that can be compared run against the flag, whichever way the page is read.
+    ("进", (100, 200, 300), (5000, 4800, 4500), True), ("出", (100, 200, 300), (5000, 5200, 5500), True),
+    # From the last row back to the first every balance follows the flag: the order printed, not the flag.
+    ("进", (100, 100, 300), (5000, 4900, 4800), False), ("出", (100, 100, 300), (5000, 5100, 5200), False),
+    # One of them does not.
+    ("进", (100, 100, 300), (5000, 4900, 4600), True)])
+@pytest.mark.parametrize("clock", ["", " 09:00:00"])
+def test_three_rows_against_their_flag_are_asked_about_unless_printed_latest_first(
+        client, make_case, flag, amounts, balances, asked, clock):
+    rows = [[f"2030-01-{number + 1:02d}{clock}", A, B, f"{amount}.00", flag, f"{balance}.00", "CNY", ""]
+            for number, (amount, balance) in enumerate(zip(amounts, balances))]
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and _money_flows(client, case_id) == _flows(
+        A, [("in" if flag == "进" else "out", f"{amount}.00", "") for amount in amounts])
+    assert bool(_asked(records)) == asked
+
+
+@pytest.mark.parametrize("word", ["退款", "退货"])
+@pytest.mark.parametrize("flag", ["进", "出"])
+def test_a_refund_its_own_two_balances_prove_keeps_their_direction(client, make_case, flag, word):
+    headers = [*HEADERS[:5], "交易前账面余额", "交易后账面余额", *HEADERS[6:]]
+    balance, rows, sign = Decimal(9000), [], 1 if flag == "进" else -1
+    for number, amount in enumerate((300, 57, 41, 60, 11, 25, 130, 19, 72, 88, 31, 44)):
+        before, balance = balance, balance + (-sign if number == 4 else sign) * amount
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{amount}.00", flag, f"{before:.2f}", f"{balance:.2f}", "CNY",
+                     word if number == 4 else "转账"])
+    case_id, records = _read(client, make_case, rows, body=_csv(headers, rows))
+    back = (A, B, "11.00") if flag == "进" else (B, A, "11.00")
+    assert _undecided(records) == [] and back in _money_flows(client, case_id)
+
+
+@pytest.mark.parametrize("flag,way", [("出", "out"), ("进", "in")])
+def test_a_card_titled_bill_with_a_row_without_a_time_is_read(client, make_case, flag, way):
+    moves = [(way, f"{amount}.00", "") for amount in (300, 57, 41, 60, 11, 25, 130, 19)]
+    rows = _book(A, moves, start="5000.00", owed=True)
+    assert {row[4] for row in rows} == {flag}
+    rows[4][0] = ""
+    case_id, records = _read(client, make_case, rows, body=_csv(["信用卡账单明细"], [HEADERS, *rows]))
+    # The row without a time waits or counts as before; the others are read.
+    assert set(_flows(A, moves[:4] + moves[5:])) <= set(_money_flows(client, case_id)) <= set(_flows(A, moves))
+
+
+@pytest.mark.parametrize("word", ["冲正", "撤销"])
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("both", [False, True])
+def test_a_reversal_in_a_loan_with_one_flag_keeps_the_direction_of_its_balance(client, make_case, flag, word, both):
+    headers = [*HEADERS[:5], "交易前账面余额", "交易后账面余额", *HEADERS[6:]] if both else HEADERS
+    balance, rows, sign = Decimal(9000), [], 1 if flag == "出" else -1
+    for number, amount in enumerate((300, 57, 41, 60, 11, 25, 130, 19)):
+        before, balance = balance, balance + (-sign if number == 4 else sign) * amount
+        rows.append([f"2030-01-{number + 1:02d} 10:00:00", A, B, f"{amount}.00", flag, *([f"{before:.2f}"] if both else []),
+                     f"{balance:.2f}", "CNY", word if number == 4 else "转账"])
+    case_id, records = _read(client, make_case, rows, body=_csv(["贷款账户交易明细"], [headers, *rows]))
+    back = (B, A, "11.00") if flag == "出" else (A, B, "11.00")
+    assert _undecided(records) == [] and back in _money_flows(client, case_id) and len(_money_flows(client, case_id)) == len(rows)

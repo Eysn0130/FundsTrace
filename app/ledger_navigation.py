@@ -24,7 +24,7 @@ def _ordered_group(group, account, metadata):
     if any(row.get("self_account") != account for row in group):
         return None
     currencies = {row.get("currency") or "" for row in group}
-    if len(currencies) != 1 or next(iter(currencies)).strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if len(currencies) != 1 or principal_ledger.unknown_currency(next(iter(currencies))):
         return None
     ordered = principal_ledger.source_order([{**row, "id": str(row["id"])} for row in group], metadata)
     by_id = {str(row["id"]): row for row in group}
@@ -219,7 +219,7 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
         return {"rows": [], "status": "unknown", "reasons": ["mixed_time_basis"]}
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     currency = anchor.get("currency") or ""
-    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if principal_ledger.unknown_currency(currency):
         return {"rows": [], "status": "unknown", "reasons": ["currency_evidence_unknown"]}
     if not anchor.get("trade_time"):
         return {"rows": [], "status": "unknown", "reasons": ["anchor_time_unknown"]}
@@ -439,7 +439,7 @@ def _proven(case_id, account, anchor, direction):
         return {"status": "pending", "rule": rule, "rows": [], "candidates": list(candidates)}
     before = direction == "source"
     currency = anchor.get("currency") or ""
-    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
+    if principal_ledger.unknown_currency(currency) or transaction_time.clock(anchor) is None:
         return pending("order_unknown")
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)

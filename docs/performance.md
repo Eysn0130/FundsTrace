@@ -577,7 +577,7 @@ npm --prefix desktop test
 
 另按每案记下程序版本、输入行和结果的摘要，都没变就不重算；导入、撤回、改映射、改资料表和恢复案件包之后当场重算并更新摘要。
 
-合成案件，160 万笔、300 个账号、账户认定 214 万条、本人划转 1.25 万笔，云端 4 核 Linux，不写临时文件。占用为该步引擎内存，不含可随时让出的库页面：
+合成案件，160 万笔、300 个账号、账户认定 203 万条、本人划转 1.25 万笔，云端 4 核 Linux，不写临时文件。占用为该步引擎内存，不含可随时让出的库页面：
 
 | 项目 | 修改前 | 修改后 |
 | --- | ---: | ---: |
@@ -586,7 +586,7 @@ npm --prefix desktop test
 | 整案认定一次 | — | 约 5 秒 |
 | 数据没变时每次开库 | 整案认定一次 | 约 1 秒 |
 
-本人划转达 20 万笔时，最高占用 1.3 GB，1.4 GiB 预算可算完。一张表 160 万行全属一个账号时仍要整张读，1.2 GiB 不够，2 GiB 够。未在 Windows 实机上量。复核用 `.venv/bin/python scripts/test.py tests/test_own_account_transfers.py -k "small_budget or finding_reads or every_change or opening_finds"`。
+本人划转达 20 万笔时，最高占用 1.3 GB，1.4 GiB 预算可算完。一张表 160 万行全属一个账号时仍要整张读，1.2 GiB 不够，2 GiB 够。未在 Windows 实机上量。复核用 `.venv/bin/python scripts/test.py tests/test_own_account_transfers.py -k "small_budget or accounts_of_the_case_twice or finding_reads or every_change or opening_finds"`。
 
 ## 案件主库的内存与临时文件
 
@@ -608,7 +608,7 @@ npm --prefix desktop test
 
 在 macOS arm64、Python 3.11 的独立进程中，DuckDB 2.0.1 默认创建的格式 69 文件被 1.5.6 拒读。产品连接使用 `storage_compatibility_version=v1.5.0`，合成案件由 1.5.6 建立，2.0.1 追加并执行 checkpoint，随后 1.5.6 和 2.0.1 分别重开，金额上界、0.01 元、空余额和账号前导零均一致。此项只验证同一套应用代码下的文件兼容性，未覆盖旧客户端的业务语义、未结算 WAL 或安装版降级。
 
-## 2026-12-24：导入暂存改用 Rust（默认关）
+## 2026-12-24：导入暂存改用 Rust
 
 导入时，每行的明细和解析结果先编码、压缩，写进本次操作的临时文件，用到时再读回。这部分改由 [Rust 模块](../native/README.md)办理，结果由 Python 版定义。2026-11 的原型有一层中间表示，修正一次后仍比 Python 慢约 6.7%；这次直接读写 Python 对象。
 
@@ -626,9 +626,9 @@ npm --prefix desktop test
 内存没有下降：10 万行的预览峰值两边都是 1.42 GB，提交峰值 1.26 与 1.23 GB；2 万行的差别在两轮之间的波动以内。Rust 压出的临时文件大两成左右，随数据变化，用完即删；单次导入的临时空间上限（8 GiB）因此会早一点触到。
 
 - 对拍：`FUNDS_TRACE_NATIVE=1 .venv/bin/python -m pytest tests/test_native_staging.py`。编码逐字节相同，读回的值、类型、键序和正负零相同，损坏的文本和载荷报同样的错。另以三个种子各跑约 50 秒，约 460 万段随机改坏的文本，结果和报错全部相同。限制地址空间模拟内存不足，两种实现都报内存不足，进程不退出。
-- 未验证：Windows 实机和真件案。核对前默认关。
+- 未验证：真件案的完整导入。
 
-## 2026-12-24：读取 XLSX 改用 Rust（默认关）
+## 2026-12-24：读取 XLSX 改用 Rust
 
 XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍定义每个值。表里没写范围时，openpyxl 打开文件还会为查范围把整张表多读一遍，用 Rust 时改在读行时一并核对。
 
@@ -647,4 +647,4 @@ XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍�
 
 - 对拍：`FUNDS_TRACE_NATIVE=1 .venv/bin/python -m pytest tests/test_native_xlsx.py`。逐格比较值、类型、数字格式、公式结果和报错。另以六个种子各跑约 45 秒，约 2.8 万本随机改坏的工作簿，修正一处（表格范围写坏时应报错）后结果和报错全部相同。
 - 授权主机上用 `scripts/compare_workbooks.py` 逐格比过真件，零差异，工作表都由 Rust 读完。
-- 未验证：Windows 实机。核对前默认关。
+- Windows 验收机上用安装包以两种实现各导入一遍：6 万行 XLSX、五本合成流水和三组 PDF 逐笔比，不同 0 条；6 万行导入由 159 秒降到 123 秒。此后默认开。没试旧版 XLS、损坏文件和更大的表，前两项由合成用例核对。

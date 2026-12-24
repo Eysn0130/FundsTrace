@@ -196,16 +196,23 @@ from .cases import ServiceError
 #      (amount-sign-reading-v10): the row is not counted unless the balances show that it
 #      moved money. Where no such code stands, only a balance that repeats the one before
 #      it leaves the row out.
-#      A currency cell nobody can read (02, XYZ) keeps no row out: it counts, its currency open and asked about once.
 #      A later header's 单位 column reads alike in an archive, a folder and a file of its own.
-#  43  unit-statement-reading-v4: the currency the lines above and below the
+#  46  amount-sign-reading-v11: 冲账 is paired with the payment its balance or its
+#      number proves; of one day a reversal pairs with the one payment its balance
+#      returns past though the two name the party differently. (37 to 45 are taken by
+#      changes that enter main beside this one.)
+#  47  amount-sign-reading-v12: an account whose every row writes one same flag while its balances rise and fall
+#      is read by the balances that prove a row; its other rows count as written, with a question.
+#  48  table-structure-reading-v13 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
+#      counts, its currency open as written; another currency column or the money heading of the row names it.
+#  49  unit-statement-reading-v4: the currency the lines above and below the
 #      transactions state is read however its label is spaced (币　种：美元) or
 #      written beside the own number (账号：6222… USD). A blank currency cell is
 #      that currency, one that names another is held; a currency named without
 #      saying whose it is holds the rows and asks (currency_question); a table without
 #      a currency column counts its rows in no currency and asks once. A currency
 #      column writing 01 or 001 and nothing else is CNY.
-#      table-structure-reading-v13 (F86): a last record whose blank tail was cut no longer
+#      table-structure-reading-v14 (F86): a last record whose blank tail was cut no longer
 #      leaves the whole table out; 客户帐号 and alike are the own account beside split
 #      amounts too; 对方交易账号 names the counterparty, 对方记账账号 where that is blank;
 #      a time written to the minute and to the second counts by the latter.
@@ -217,13 +224,13 @@ from .cases import ServiceError
 #      where its clock does not (20240105., 5).
 #      A counterparty number named twice in one heading, or as the payee or payer
 #      beside an own account, is the counterparty's.
-REREAD_GENERATION = 43
+REREAD_GENERATION = 49
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {43: "5f1321af17d5d5ba45526d9689cc8d97"}
+READINGS_PINNED = {49: "de1cefa63269a3f8882cd469d8d966af"}
 
 
 def readings_digest():
@@ -1530,10 +1537,11 @@ def reread_case(case_id):
             if appending:
                 summary = _combined(json.loads(previous["summary_json"]), summary)
             analysis_snapshot.invalidate(case_id)
+            issued = analysis_snapshot.revision(case_id)
             if previous.get("snapshot_dir") and not appending:
                 _queue_folder(previous["snapshot_dir"])
             _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(directory), staging_dir=None,
-                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
+                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=issued, issued_revision=issued,
                  progress_done=len(sources), attempts=0, forced=False, restore_due=False, mapping_file=mapping,
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
                  **({} if appending else {"code_identity": imports.code_identity()}))
@@ -2009,7 +2017,9 @@ def revert(case_id, *, expected_revision):
             raise ServiceError(409, "reread_revert_unavailable", NOTHING_TO_REVERT)
         # Reapplying the same generation and appending a restored original
         # both issue a fresh write revision, even with the same snapshot.
-        if not expected_revision or expected_revision != row.get("write_revision"):
+        # What the case's ledgers were read to be since (same_write) is no new revision to the user, and
+        # this very request may have waited for that read: the one the re-read issued still names it.
+        if not expected_revision or expected_revision not in (row.get("write_revision"), row.get("issued_revision")):
             raise ServiceError(409, "reread_revision_changed", "重读修订已变化，请刷新导入记录并重新确认。")
         if reason := _blocked(case_id, row):
             raise ServiceError(409, "reread_revert_blocked", reason)
