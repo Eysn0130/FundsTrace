@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const models = require('../models.cjs');
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function fixture(initial) {
@@ -62,6 +63,20 @@ test('the rail entry stays hidden outside the desktop or once every model is rea
   assert.equal(h.panel.popoverOpen, false, 'a finished download closes its open panel');
   h.emit(null); assert.equal(h.view.hidden, true);
   assert.deepEqual(h.calls, [], 'rendering never starts a download');
+});
+
+test('the panel lists what is downloaded and how much in all', async () => {
+  const files = models.loadManifest().files.map(({ name, bytes }) => ({ name, bytes }));
+  const h = fixture({ ...base, files }); await flush();
+  const list = h.part('funds-model-files');
+  assert.equal(h.part('funds-model-status').textContent, '未下载');
+  assert.deepEqual(list.children.map(child => child.textContent), [
+    'd1-2B-Q4_K_M', '1.10 GB', 'vllm-d3-nano-Q8_0', '2.55 GB', 'Qwen3.5-9B-Q4_K_M', '5.68 GB',
+    'Qwen3-Embedding-0.6B-Q8_0', '0.64 GB', '合计', '9.97 GB']);
+  h.emit({ ...base, files, phase: 'error', errorCode: 'ENOSPC' });
+  assert.equal(h.part('funds-model-status').textContent, '磁盘空间不足');
+  assert.equal(list.hidden, false, 'with the size still in view');
+  h.emit({ phase: 'unsupported' }); assert.equal(list.hidden, true);
 });
 
 test('progress, pause, continue, offline import and the automatic switch use only the fixed bridge actions', async () => {
