@@ -12,10 +12,10 @@ from types import SimpleNamespace
 from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs,
                  table_import, time_precision, transaction_time)
 from .. import trace_review
-from . import calibration, card_queue, claims, evidence_pair, investigate, pair_assessed, pending_clock, registry
+from . import calibration, card_queue, claims, evidence_pair, investigate, pair_assessed, pending_clock, procedures, registry
 from .evidence import Unavailable
 
-POLICY = "mirror-group-correspondence-v4"
+POLICY = "mirror-group-correspondence-v5"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
 # Whether a model's answer may be adopted here. One payment and one receipt have a check of their own
@@ -237,33 +237,6 @@ def _proof(case_id, group, pair, originals):
             "basis": "closed_ledgers_forced_pair", "witnesses": sorted([s, n] for s, n, _ in sources.values())}
 
 
-_POSTING_FIELDS = frozenset({
-    "self_account", "counter_account", "self_card", "counter_card", "payer_account", "payee_account",
-    "trade_time", "time_part", "direction", "amount", "income_amt", "expense_amt", "currency", "balance",
-    "trade_no", "voucher_reference", "summary", "remark", "status", "transaction_type", "posting_order",
-})
-
-
-def _compact(records, originals, payer_ids, anchor):
-    """Keep all competing postings. Share only identical physical column layouts of the same member."""
-    keys, tables, rows = {}, {}, {}
-    for index, record in enumerate(records, 1):
-        flow = int(record.id)
-        loc, cells, raw = originals[flow]
-        selected = [triple for triple, cell in zip(raw, cells)
-                    if _POSTING_FIELDS.intersection(cell["fields"]) or
-                    (record.trade_no and triple[2] and triple[2].strip() == record.trade_no)]
-        headings = tuple((column, heading) for column, heading, _ in selected)
-        key = (loc["source_id"], loc["member_path"], loc["header_scope"], headings)
-        table = keys.setdefault(key, len(keys) + 1)
-        tables[table] = {"成员": loc["member_path"], "工作表": loc["sheet"],
-                         "表头行": int(loc["header_scope"]), "列号和表头": headings}
-        rows[f"R{index}"] = [table, loc["source_row"], "付" if flow in payer_ids else "收",
-                             [value for _, _, value in selected]]
-    return {"锚点": anchor, "表": tables, "账簿原行": rows,
-            "行格式": "表号、原行、账本侧别、按该表所列顺序的原值。仅列交易相关列，缺格为 null。"}
-
-
 _QUESTION = ("哪条对侧原行和锚点是同一笔账面收付？R 后数字与工具的记录号一致。核对双方账号、原时刻、币种、金额、"
              "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。")
 
@@ -301,7 +274,8 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
         if (len(members) != 2 or not MODEL_PATH) and pending_clock.over_budget(case_id):
             return unavailable("input_over_budget")
         try:
-            records = evidence_pair.load(case_id, members, neighbours=False).records
+            loaded = evidence_pair.load(case_id, members, neighbours=False)
+            records = loaded.records
         except Unavailable:
             return unavailable(_MISSING)
         originals = evidence_pair.originals(case_id, records)
@@ -309,15 +283,12 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
             return unavailable(_MISSING)
         # One payment and one receipt make one question, whichever of the two was opened.
         [anchor_id] = group.payer_ids if len(members) == 2 and len(group.payer_ids) == 1 else [opened]
-        materials, options, targets = {}, {}, {}
+        options, targets = {}, {}
         for index, record in enumerate(records, 1):
             flow = int(record.id)
-            entry, _, raw = originals[flow]
+            entry = originals[flow][0]
             alias = f"R{index}"
             side = "付方账本" if flow in group.payer_ids else "收方账本"
-            materials[alias] = {"侧别": side, "文件": entry["filename"], "成员": entry["member_path"],
-                                "工作表": entry["sheet"], "表头行": int(entry["header_scope"]),
-                                "原行": entry["source_row"], "列号、表头、原值": raw}
             if flow == anchor_id:
                 anchor = alias
                 continue
@@ -329,6 +300,16 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
         if not targets:
             # In the background the position must end with a reason, or it would be asked for ever.
             return unavailable("pair_shape_unsupported") if owner is None else None
+        dossier, rows, asked = None, (), None
+        if MODEL_PATH:
+            choices, _ = card_queue._offer("", options)
+            try:
+                dossier, rows = evidence_pair.dossier(case_id, loaded, int(anchor[1:]) - 1, choices)
+            except Unavailable:
+                return unavailable(_MISSING)
+            if dossier.over:
+                return unavailable("input_over_budget")
+            asked = evidence_pair.inquiry(dossier, anchor, choices, card_queue._ABSTAIN)
         scope = {"case_id": case_id, "analysis_revision": revision, "policy": mirror_pairs.POLICY,
                  "member_ids": members, "group_key": key}
         source = mirror_pairs._model_revision(case_id)
@@ -384,17 +365,14 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
                                       member_ids=folded[0]["member_ids"])
         return True
 
-    packet = {"锚点": anchor, "账簿原行": materials}
-    _, over_budget = card_queue._offer(card_queue._json(packet), options)
-    if over_budget:
-        packet = _compact(records, originals, group.payer_ids, anchor)
+    tools = {name: evidence_pair.TOOLS[name] for name in evidence_pair.REVIEW_TOOLS}
     return card_queue._schedule(
-        app, "pair", position, body, revision, source, POLICY, packet, _QUESTION,
-        options, evidence_pair.TOOLS,
-        {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS},
+        app, "pair", position, body, revision, source, POLICY, dossier, _QUESTION, options, tools,
+        {name: evidence_pair.schema(name, len(members)) for name in tools},
         scope, verify, publish, check_only=check_only, review_owner=owner, validate=validate,
-        versions=(evidence_pair.VERSION, investigate.VERSION, pair_assessed.VERSION), precheck=True,
-        model_path=MODEL_PATH, pending_reason=reason)
+        versions=(evidence_pair.DOSSIER, evidence_pair.VERSION, investigate.VERSION, investigate.VERDICT,
+                  procedures.DELIVERY, procedures.digest(evidence_pair.PROCEDURE), pair_assessed.VERSION),
+        inquiry=asked, rows=rows, precheck=True, model_path=MODEL_PATH, pending_reason=reason)
 
 
 def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
