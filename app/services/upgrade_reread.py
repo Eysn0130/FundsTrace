@@ -131,6 +131,7 @@ from .cases import ServiceError
 #      owed keeps its flags, and where two materials or the postings disagree the
 #      flags stand and the rows carry a question. Material that arrives, or is
 #      withdrawn, later marks the ledgers it reads otherwise (account_materials_changed).
+#      A card statement's summary no longer says a direction: the sign does.
 REREAD_GENERATION = 32
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
@@ -318,23 +319,29 @@ def _needs_reading(request, source):
             or read_otherwise(_recorded_readings(source["source_readings"]), source["source_parser"]))
 
 
-def account_materials_changed(case_id):
+def account_materials_changed(case_id, written=None):
     """When an import or a withdrawal is written: mark the originals whose ledgers the case's
     account materials now read otherwise (account_kinds.stale); whether to call ``start_marked``.
 
     The case shows the read as waiting from here on. It keeps its generation, and
     its revert while nothing else was written since. A case whose user went back
     to the earlier reading waits for the user; an original mapped by hand is
-    listed for review, as after an upgrade. The import stands whatever happens
-    here: every later one, and every start, looks again.
+    listed for review, as after an upgrade. ``written`` reports the import done in
+    the same transaction. It stands whatever happens here: every later import and
+    every start (``_mark_due``) looks again.
     """
     try:
         with db.transaction():
+            if written:
+                written()
             if queued := _mark_stale_kinds(case_id):
                 _show_due(case_id)
         return queued
     except Exception as error:  # noqa: BLE001 - never the import's own failure
         diagnostics.record("account_kinds_reread_failed", error=error)
+        if written:
+            with db.transaction():
+                written()
         return False
 
 
@@ -1714,6 +1721,11 @@ def _mark_due():
     """Before the first screen: the cases this start will re-read show as pending at once. A case
     this generation already read, to be read again for originals that came back, keeps its state
     (and its revert): it is marked apart (review M-1)."""
+    from .. import account_kinds
+    for row in db.q_raw("""select distinct s.case_id from import_sessions s
+            join import_source_operations o on o.case_id=s.case_id and o.source_id=s.import_id and o.active
+            where s.stage='done' and contains(s.request_json,?) order by 1""", [f'"{account_kinds.REQUEST_KEY}"']):
+        account_materials_changed(row["case_id"])  # A stop may have come before a withdrawal could look.
     with db.transaction():
         for case_id in _due():
             _show_due(case_id)

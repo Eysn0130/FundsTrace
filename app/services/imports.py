@@ -468,7 +468,7 @@ def _parse(source, mode=None, mapping=None, *, account_materials=None, **options
     """
     kinds = account_materials or {}
     if options.get("table_profile") in table_archive.SUPPORTED_PROFILES and options.get("suffix") == ".zip":
-        kinds = account_kinds.merged(kinds, account_kinds.stated_in_archive(source, table_archive.MAX_EXPANDED_BYTES))
+        kinds = account_kinds.merged(kinds, account_kinds.stated_in_archive(source))
     for again in (False, True):
         with account_kinds.reading(kinds) as read:
             parsed = _parse_source(source, mode, mapping, **options)
@@ -4022,12 +4022,18 @@ def _run(import_id, prepared=None, *, defer_events=False):
                             and getattr(db._transaction_state, "rollback_only", False)):
                         raise
                     diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
-        # A re-read marks what its own originals changed when all of them are written (upgrade_reread._drain).
-        reread = not request.get(UPGRADE_REREAD_KEY) and upgrade_reread.account_materials_changed(session["case_id"])
         # Report completion only after the data commit has returned.
-        with db.transaction():
+        def report():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
                       and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+        # With it, the ledgers the case's account materials read otherwise since: this import's own too, whose
+        # preview may be older than a material. A re-read marks them when all its originals are written.
+        reread = False
+        if request.get(UPGRADE_REREAD_KEY):
+            with db.transaction():
+                report()
+        else:
+            reread = upgrade_reread.account_materials_changed(session["case_id"], report)
         with _unreported_lock:
             _unreported.pop(import_id, None)
         completing.close()

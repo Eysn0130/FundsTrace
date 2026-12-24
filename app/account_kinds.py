@@ -35,10 +35,10 @@ BASIS_FIELD = "account_kind_basis"
 REQUEST_KEY = "_account_kinds"
 POLICY = "account-kinds-v1"
 
-_ACCOUNT = frozenset(("账号", "交易账号", "开户账号", "银行账号", "客户账号", "账户号", "账户号码", "账号或卡号",
+_ACCOUNT = frozenset(("账号", "本方账号", "查询账号", "交易账号", "开户账号", "银行账号", "客户账号", "账户号", "账户号码", "账号或卡号",
                       "账号/卡号", "账卡号", "账户或卡号"))
 _CHILD = frozenset(("子账户账号", "子账号", "子账户号"))
-_CARD = frozenset(("卡号", "银行卡号", "交易卡号", "账号对应卡号"))
+_CARD = frozenset(("卡号", "本方卡号", "查询卡号", "银行卡号", "交易卡号", "账号对应卡号"))
 _KIND = frozenset(("账户类型", "账户类别", "账户性质", "账户种类", "账号类型", "账号类别", "卡种", "卡种类", "卡类型",
                    "卡类别", "卡片类型", "卡片种类", "银行卡类型", "银行卡种类", "存款种类", "存款类型",
                    "子账户类别", "子账户类型"))
@@ -172,14 +172,15 @@ def merged(*parts):
 def lookup(kinds, own, card=""):
     """(kind, citation) of a ledger's own account, else of its card; (None, "") when nothing is stated.
 
-    A card may carry several accounts, so beside an account the material does
-    not list it can say money is owed, never that this account holds money.
+    A card may carry several accounts of different kinds, so beside an account
+    the material does not list it can only say money is owed. Where the own
+    account is written as the card's number, the card is the account.
     """
     if not kinds:
         return None, ""
     if roles := kinds.get(spelling_key(own) or ""):
         return tuple(roles.get("account") or roles["card"])
-    if (roles := kinds.get(spelling_key(card) or "")) and roles.get("card") and roles["card"][0] != HELD:
+    if (roles := kinds.get(spelling_key(card) or "")) and roles.get("card") and roles["card"][0] == OWED:
         return tuple(roles["card"])
     return None, ""
 
@@ -254,34 +255,35 @@ def stale(request, kinds):
         _matters(kind, lookup(kinds, own, card)[0], turns) for own, card, kind, turns in receipt["asked"])
 
 
-def stated_in_archive(source, limit):
+# A look ahead reads no member larger than this: no list of accounts is.
+_AHEAD_BYTES = 16 * 1024 * 1024
+
+
+def stated_in_archive(source):
     """The kinds the CSV account materials of a ZIP state, read before its ledgers.
 
-    A look ahead that saves a large archive its second parse: nested ZIPs
-    included, a member's header first and only a material whole. What it does
-    not read (a workbook, a damaged member) is left to the parse, which finds
-    every material and reads the ledgers again where one of them matters.
+    A look ahead that saves a large archive its second parse, nested ZIPs
+    included. What it does not read (a workbook, a large or damaged member) is
+    left to the parse, which finds every material and reads the ledgers again
+    where one of them matters.
     """
-    kinds, left = {}, [limit]
+    kinds = {}
 
     def visit(stream, prefix, depth):
         with zipfile.ZipFile(stream) as archive:
             for info in archive.infolist():
                 name = info.orig_filename
                 suffix = name.rsplit(".", 1)[-1].lower()
-                if info.is_dir() or info.flag_bits & 1 or suffix not in ("csv", "txt", "tsv", "zip"):
+                if (info.is_dir() or info.flag_bits & 1 or info.file_size > _AHEAD_BYTES
+                        or suffix not in ("csv", "txt", "tsv", "zip")):
                     continue
                 path = f"{prefix}/{name}" if prefix else name
                 with archive.open(info) as member:
                     head = member.read(8192)
-                    nested = suffix == "zip" and depth < 4
-                    if not nested and (suffix == "zip" or not _rows(head, whole=False)):
+                    if suffix != "zip" and not _rows(head, whole=False) or suffix == "zip" and depth >= 4:
                         continue
-                    payload = head + member.read(max(left[0], 0))
-                left[0] -= len(payload)
-                if left[0] < 0:
-                    return
-                if nested:
+                    payload = head + member.read(_AHEAD_BYTES)
+                if suffix == "zip":
                     visit(io.BytesIO(payload), path, depth + 1)
                     continue
                 headers, *rows = _rows(payload) or [[]]

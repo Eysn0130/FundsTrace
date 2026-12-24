@@ -25,7 +25,7 @@ def test_x28_a_signed_card_statement_reads_purchases_out_and_returns_in(client, 
     assert job["result"]["ok"] == 2
     assert _money_flows(client, case_id) == [(CARD, SHOP, "75.00"), (SHOP, CARD, "15.00")]
     records = [item for row, item in _records(client, case_id, view).items() if row in (3, 4)]
-    assert {item["details"]["direction_basis"] for item in records} == {"source_card_action"}
+    assert {item["details"]["direction_basis"] for item in records} == {"source_card_sign"}
     # The liability book is marked for the balance chain (deposit books only).
     assert {item["details"].get("source_book_kind") for item in records} == {"liability"}
     from test_mirror_pending_groups import export_import
@@ -64,20 +64,46 @@ def test_a_debit_ledger_without_card_markers_keeps_the_deposit_reading(client, m
                                           for key in item["details"]}
 
 
-def test_a_card_action_against_its_sign_follows_the_reversed_chain_or_the_channel(client, make_case):
-    case_id = make_case("F53 card conflict")
-    rows = [["信用卡账单（合成）", "", "", "", "", "", ""],
-            ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", "余额"],
-            ["2026-01-05 10:00:00", CARD, SHOP, "75.00", "CNY", "消费", "75.00"],
-            # 消费 written negative: the action and the sign disagree. The card
-            # balance (owed) fell by 20, so the card account received 20.
-            ["2026-01-05 11:00:00", CARD, SHOP, "-20.00", "CNY", "消费", "55.00"],
-            ["2026-01-05 12:00:00", CARD, SHOP, "-5.00", "CNY", "消费", ""]]
-    view, job = _import(client, case_id, "card-conflict.csv", _csv(rows[0], rows[1:]))
-    records = _records(client, case_id, view)
-    assert records[4]["details"]["direction_basis"] == "source_running_balance"
-    assert (records[5]["disposition"], "amount_sign_question" in records[5]["details"]) == ("unresolved", True)
-    assert _money_flows(client, case_id) == [(CARD, SHOP, "75.00"), (SHOP, CARD, "20.00")]
+def _statement(client, make_case, name, rows, balance=False):
+    case_id = make_case(name)
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", *(["余额"] if balance else [])]
+    body = [["信用卡账单（合成）", *[""] * (len(headers) - 1)], headers,
+            *([f"2026-01-{day:02} 10:00:00", CARD, SHOP, row[0], "CNY", *row[1:]] for day, row in enumerate(rows, 5))]
+    view, _ = _import(client, case_id, "card.csv", _csv(body[0], body[1:]))
+    return _money_flows(client, case_id), _records(client, case_id, view)
+
+
+def test_a_summary_never_turns_a_card_sign(client, make_case):
+    """User ruling of 2026-12-24: the parties write the summary, so the sign stands against 消费.
+
+    The balance owed fell by 20 beside -20.00, which proves what a minus is in
+    this book: money received. The last row has no balance and reads the same.
+    """
+    flows, records = _statement(client, make_case, "F53 card conflict", [
+        ("75.00", "消费", "75.00"), ("-20.00", "消费", "55.00"), ("-5.00", "消费", "")], balance=True)
+    assert flows == [(CARD, SHOP, "75.00"), (SHOP, CARD, "20.00"), (SHOP, CARD, "5.00")]
+    assert records[5]["details"]["direction_basis"] == "source_card_sign"
+
+
+def test_a_summary_alone_states_no_direction(client, make_case):
+    """No flag and no minus anywhere: 消费 and 还款 are only words, and every row waits for a decision."""
+    flows, records = _statement(client, make_case, "F53 words alone", [("75.00", "消费"), ("40.00", "还款"), ("6.00", "消费")])
+    assert flows == []
+    assert all(records[row]["disposition"] == "unresolved" and "amount_sign_question" in records[row]["details"]
+               for row in (3, 4, 5))
+
+
+def test_a_card_that_writes_payments_minus_waits_or_follows_its_balances(client, make_case):
+    """Payments minus and repayments plus, against the usual notation: undecided on the words, decided by the balances."""
+    rows = [("-75.00", "消费"), ("-30.00", "消费"), ("100.00", "还款"), ("-12.00", "消费")]
+    flows, records = _statement(client, make_case, "F53 deposit signs", rows)
+    assert flows == []
+    assert all("amount_sign_question" in records[row]["details"] for row in (3, 4, 5, 6))
+    owed = ["75.00", "105.00", "5.00", "17.00"]
+    for name, balances in (("owed", owed), ("below zero", [f"-{value}" for value in owed])):
+        flows, _ = _statement(client, make_case, f"F53 {name}", [(*row, value) for row, value in zip(rows, balances)], balance=True)
+        # The first row has no balance before it: the notation the other three prove reads it too.
+        assert flows == sorted([(CARD, SHOP, "75.00"), (CARD, SHOP, "30.00"), (SHOP, CARD, "100.00"), (CARD, SHOP, "12.00")])
 
 
 def test_x06_a_usd_purchase_booked_in_cny_counts_once_in_cny(client, make_case):

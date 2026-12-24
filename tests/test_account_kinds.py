@@ -14,6 +14,7 @@ import pytest
 from app import account_kinds
 from app.services import upgrade_reread
 from app.table_archive import AUXILIARY_SCHEMAS
+from test_api_v1 import poll
 from test_cross_source_support import cold_reopen
 from test_flags_against_balances import HEADERS, SAVINGS, _book, _flows
 from test_signed_amount_direction import A, B, C, _csv, _import, _money_flows, _records, _xlsx
@@ -257,3 +258,124 @@ def test_a_case_package_carries_what_its_material_states(client, make_case):
     # A further statement of the card is read by the material that came with the package.
     _import(client, copy, "more.csv", _csv(HEADERS, _book(A, PLAIN, owed=True, day=20)))
     assert len(_money_flows(client, copy)) == 2 * len(PLAIN)
+
+
+SHOPPING = [("out", "20.00", "转账"), ("out", "50.00", "转账"), ("in", "70.00", "转账"), ("out", "3.00", "转账"),
+            ("in", "9.00", "转账"), ("out", "4.50", "转账")]
+
+
+def _below(rows):
+    """The same debt written as a negative balance: a payment lowers it."""
+    return [[*row[:5], f"-{row[5]}" if row[5] and not row[5].startswith("-") else row[5].lstrip("-"), *row[6:]] for row in rows]
+
+
+def _signed(rows):
+    """One signed amount and no flag: 负为付出、正为收入."""
+    return [[*row[:3], ("-" if row[4] == "出" else "") + row[3], *row[5:]] for row in rows]
+
+
+@pytest.mark.parametrize("kind", [None, "信用卡"])
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("balance", ["below", "none"])
+def test_a_debt_written_below_zero_or_without_a_balance_counts_as_written(client, make_case, kind, flagged, balance):
+    case_id = make_case("SYN kinds below")
+    if kind:
+        _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, kind))))
+    rows = _below(_book(A, SHOPPING, owed=True)) if balance == "below" else _book(A, SHOPPING, balances=False)
+    headers = HEADERS if flagged else [name for name in HEADERS if name != "收付标志"]
+    view, _ = _import(client, case_id, "flags.csv", _csv(headers, rows if flagged else _signed(rows)))
+    assert _money_flows(client, case_id) == sorted(_flows(A, SHOPPING))
+    assert not _questions(_records(client, case_id, view))
+
+
+def test_signs_that_run_with_a_positive_balance_on_a_card_count_as_written_and_ask(client, make_case):
+    """The amount's sign reads as a deposit's and so does the balance: money owed, or paid in advance? By the sign, and asked."""
+    case_id = make_case("SYN kinds signs")
+    _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "信用卡"))))
+    headers = [name for name in HEADERS if name != "收付标志"]
+    view, _ = _import(client, case_id, "flags.csv", _csv(headers, _signed(_book(A, SHOPPING))))
+    assert _money_flows(client, case_id) == sorted(_flows(A, SHOPPING))
+    records = _records(client, case_id, view)
+    assert len(_questions(records)) >= 3 and {item["disposition"] for item in records.values()} <= {"accepted", "imported"}
+
+
+def test_a_balance_alone_says_no_direction_on_a_card(client, make_case):
+    """Neither flag nor sign: a rising balance is money received, or money owed."""
+    case_id = make_case("SYN kinds unsigned")
+    _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "信用卡"))))
+    headers = [name for name in HEADERS if name != "收付标志"]
+    _import(client, case_id, "flags.csv", _csv(headers, [[*row[:4], *row[5:]] for row in _book(A, SHOPPING)]))
+    assert _money_flows(client, case_id) == []
+
+
+@pytest.mark.parametrize("told", ["material", "title", "neither"])
+@pytest.mark.parametrize("below", [True, False])
+def test_a_purchase_taken_back_pairs_however_the_debt_is_written(client, make_case, told, below):
+    case_id = make_case(f"SYN kinds back {told}")
+    if told == "material":
+        _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "信用卡"))))
+    movements = [*SHOPPING, ("out", "88.00", "消费"), ("in", "88.00", "消费冲正")]
+    rows = _book(A, movements, owed=True)
+    rows = _below(rows) if below else rows
+    body = (_csv(["信用卡账户明细", *[""] * 7], [HEADERS, *rows]) if told == "title" else _csv(HEADERS, rows))
+    _import(client, case_id, "flags.csv", body)
+    # Without anything that names the card, a debt written above zero leaves its flags undecided, as before.
+    assert _money_flows(client, case_id) == ([] if told == "neither" and not below else sorted(_flows(A, SHOPPING)))
+
+
+def _preview(client, case_id, body):
+    response = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": ("flags.csv", body)})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _confirm(client, case_id, view):
+    base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    client.post(base + "/commit", json=body).raise_for_status()
+    assert poll(client, case_id, view["import_id"])["stage"] == "done"
+    _settled(client, case_id)
+
+
+@pytest.mark.parametrize("before", [None, "活期"])
+def test_a_material_that_arrives_between_a_preview_and_its_commit_is_read(client, make_case, before):
+    case_id = make_case("SYN kinds between")
+    if before:
+        _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, before))))
+    view = _preview(client, case_id, _csv(HEADERS, _book(A, PLAIN, owed=True)))
+    _import(client, case_id, "账户信息2.csv", _csv(MATERIAL, _material((A, CARD_A, "信用卡"))))
+    _confirm(client, case_id, view)
+    assert _money_flows(client, case_id) == sorted(_flows(A, PLAIN))
+
+
+def test_a_material_withdrawn_between_a_preview_and_its_commit_is_not_read(client, make_case):
+    case_id = make_case("SYN kinds between withdrawn")
+    _, job = _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "活期"))))
+    view = _preview(client, case_id, _csv(HEADERS, _book(A, PLAIN, wrong=True)))
+    response = client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": case_id})
+    assert response.status_code == 200, response.text
+    _confirm(client, case_id, view)
+    assert _money_flows(client, case_id) == []
+
+
+def test_a_start_looks_again_where_a_withdrawal_could_not(client, make_case, monkeypatch):
+    case_id = make_case("SYN kinds start")
+    with monkeypatch.context() as stopped:
+        stopped.setattr(upgrade_reread, "_mark_stale_kinds", lambda case_id: False)
+        _import(client, case_id, "flags.csv", _csv(HEADERS, _book(A, PLAIN, owed=True)))
+        _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material((A, CARD_A, "贷记卡"))))
+    assert _money_flows(client, case_id) == []
+    upgrade_reread.start_background()
+    _settled(client, case_id)
+    assert _money_flows(client, case_id) == sorted(_flows(A, PLAIN))
+
+
+def test_two_kinds_under_one_card_say_nothing_of_an_account_the_material_does_not_list(client, make_case):
+    case_id = make_case("SYN kinds shared card")
+    _import(client, case_id, "账户信息.csv", _csv(MATERIAL, _material(("0000SYNY", CARD_A, "信用卡"), ("0000SYNZ", CARD_A, "借记卡"))))
+    rows = [[*row, CARD_A] for row in _book(A, SAVINGS, wrong=True)]
+    view, _ = _import(client, case_id, "flags.csv", _csv([*HEADERS, "本方卡号"], rows))
+    assert _money_flows(client, case_id) == sorted(_flows(A, SAVINGS))
+    assert not _questions(_records(client, case_id, view))
