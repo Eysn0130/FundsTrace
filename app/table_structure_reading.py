@@ -597,15 +597,15 @@ def same_own_number(first, second):
     return first == second or whole_own_number() and _number_key(first) == _number_key(second)
 
 
-def joined_own_number(text):
-    """``text`` normalized, with each own number read whole in it written without its groups (F81)."""
+def split_own_number(text):
+    """(before, number, after) of the first own number read whole in ``text``, normalized; else (text, "", "") (F81)."""
     plain = _INVISIBLE.sub("", _DASHES.sub("-", unicodedata.normalize("NFKC", text)))
     for kind in ("account", "query"):
         for cell in _stated_numbers([[text]], str, kind):
-            if cell["whole"]:
-                key = _number_key(cell["value"])
-                plain = re.sub(r"[\s\-]*".join(map(re.escape, key)), key, plain)
-    return plain
+            key = _number_key(cell["value"])
+            if cell["whole"] and (written := re.search(r"[\s\-]*".join(map(re.escape, key)), plain)):
+                return plain[:written.start()], key, plain[written.end():]
+    return plain, "", ""
 
 
 def _number_key(value):

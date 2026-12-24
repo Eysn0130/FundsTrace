@@ -204,7 +204,9 @@ DASHED = "6222-0000-0000-0018"
 @pytest.mark.parametrize("cut", [3, 7, 8])
 @pytest.mark.parametrize("first,later", [(SPACED, DASHED), (DASHED, CARD), (SPACED + "/CNY", SPACED), (CARD, DASHED + "（人民币）"),
                                          (CARD + "-RMB", SPACED), (SPACED, DASHED.replace("-", "–")), (CARD, CARD + "人民币户"),
-                                         (CARD, "CNY " + CARD), (CARD, CARD + "【CNY】")])
+                                         (CARD, "CNY " + CARD), (CARD, CARD + "【CNY】"),
+                                         (CARD + "/CNY 户名：张三", CARD + " 户名：张三"), (SPACED, CARD + "（人民币） 张三"),
+                                         ("1234-56-789012", "123456789012")])
 def test_a_page_that_writes_the_number_otherwise_stays_in_the_book(client, make_case, first, later, cut):
     """A short last page alone cannot show its flags are wrong; the whole book does."""
     from test_flags_against_balances import HEADERS, SAVINGS, _book, _flows, _read
@@ -212,13 +214,14 @@ def test_a_page_that_writes_the_number_otherwise_stays_in_the_book(client, make_
 
     own = HEADERS.index("本方账号")
     drop = lambda row: [cell for index, cell in enumerate(row) if index != own]
+    number = re.search("[0-9][0-9 –-]+[0-9]", first)[0]
     rows = [drop(row) for row in _book(CARD, SAVINGS, wrong=True)]
     head = ",".join(drop(HEADERS)) + "\n"
     pages = "".join(f"账号：{written}\n{head}" + "".join(",".join(row) + "\n" for row in page)
                     for written, page in ((first, rows[:cut]), (later, rows[cut:])))
     case, _ = _read(client, make_case, None, body=pages.encode())
     [own_number] = own_accounts(client.get(f"/api/v1/cases/{case}/flows?page_size=100").json()["items"])
-    assert re.sub("[ -]", "", own_number) == CARD
+    assert re.sub("[ –-]", "", own_number) == re.sub("[ –-]", "", number)
     assert _money_flows(client, case) == _flows(own_number, SAVINGS)
 
 
@@ -227,13 +230,17 @@ def test_titles_join_one_number_and_no_two():
 
     def one(*texts):
         return len(titles(["账号：" + text for text in texts], whole=True)) == 1
-    assert one(SPACED, DASHED, CARD, CARD + "/CNY", SPACED + " RMB", DASHED + "(人民币)")
-    for other in (OTHER, CARD + "/USD", CARD + "（美元）", CARD + "人民币定期", CARD + " 张三", CARD + "1"):
-        assert not one(CARD, other), other
-    assert one(SPACED, *("6222{0}0000{0}0000{0}0018".format(dash) for dash in "‐–−－"), CARD + "人民币户", "CNY " + CARD, CARD + "【CNY】")
+    assert one(SPACED, DASHED, *(DASHED.replace("-", dash) for dash in "‐–−－"), CARD, CARD + "/CNY", SPACED + " RMB",
+               DASHED + "(人民币)", CARD + "人民币户", "CNY " + CARD, CARD + "【CNY】", CARD + " 张三", CARD + "/CNY 户名：张三",
+               CARD + "（人民币） 开户行：合成支行", CARD + "/CNY 2024-01-01至2024-01-31", CARD + " 第1页 共3页")
     assert one("1234-56-789012", "123456789012") and not one("1234-56-789012", "1234-57-789012")
-    # Dates still go before the dashes do, and earlier readings compare titles as written.
-    assert len(titles([f"账号：{CARD} 2024-01-01-2024-01-31", f"账号：{DASHED} 2024-02-01-2024-02-29"], whole=True)) == 1
+    for other in (OTHER, CARD + "/USD", CARD + "/USD 户名：张三", CARD + "（美元）", CARD + "（港币）", "USD " + CARD, CARD + "人民币定期",
+                  CARD + " 活期", CARD + "1", CARD + "-1", CARD + " 客户号：123456"):
+        assert not one(CARD, other), other
+    assert not one(CARD + "/USD", CARD + "/HKD") and not one(CARD + " 活期", CARD + " 定期")
+    assert titles(["户名：张三 账号：" + SPACED], whole=True) == titles(["账号：" + CARD], whole=True)
+    assert titles(["贷款明细 账号：" + SPACED], whole=True) != titles(["账号：" + CARD], whole=True)
+    # Earlier readings compare titles as written.
     assert len(titles(["账号：" + SPACED, "账号：" + DASHED])) == 2
 
 

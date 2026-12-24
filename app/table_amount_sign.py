@@ -44,7 +44,7 @@ from decimal import Decimal
 import json
 import re
 
-from .table_structure_reading import joined_own_number
+from .table_structure_reading import split_own_number
 
 POLICY = "amount-sign-direction-v1"
 # Session-level reading version, as the currency and duplicate readings are
@@ -394,25 +394,32 @@ _PAID_BY = re.compile("(?:扣款|还款|付款|划款|代扣|转出|转入|约�
 _PAID_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?=扣款|还款|付款|划款|代扣)")
 
 
-# The yuan a page may or may not write beside an account number.
-_GROUPING = re.compile("(?<=[0-9*])-(?=[0-9*])")
-_YUAN_BESIDE = re.compile(r"(?<=[0-9*])[-_/(\[【,、;:#]*(?:CNY|RMB|人民币)户?[)\]】]?(?![A-Za-z\u4e00-\u9fff])"
-                          r"|(?<![A-Za-z\u4e00-\u9fff])(?:CNY|RMB|人民币)[-_/:]?(?=[0-9*])", re.IGNORECASE)
+# Beside an account number read whole, only another currency, a kind of deposit or debt, or further digits
+# name another table: a page may or may not write the yuan, the holder or the branch again.
+_YUAN = r"(?:CNY|RMB|人民币)"
+_HOLDER = re.compile(r"(?:户名|姓名|(?:账户|帐户|客户|户主)名称)\s*:\s*[^\s,;|/()]*[\s,;|/()]*")
+_APART = re.compile(r"[0-9*]+|[A-Za-z$€£]+|[一-龥]{0,3}[元币圆金汇钞]|定期|活期|通知|理财|保证|贷|信用|透支|借记|基金|证券"
+                    "|一本通|积分|零存|整存|大额|存单|钱包|结构|冻结")
+
+
+def _named(text):
+    """What one title cell names, under readings that read an own number whole."""
+    before, number, after = split_own_number(text)
+    if not number:
+        return _PAGE.sub("", before)
+    before = re.sub(_YUAN + r"户?[\s\-_/:]*$", "", _HOLDER.sub("", before), flags=re.IGNORECASE)
+    after = re.sub(_YUAN, " ", _PAGE.sub(" ", _HOLDER.sub(" ", after)), flags=re.IGNORECASE)
+    return _PAGE.sub("", before), number, *sorted(set(_APART.findall(after.upper())))
 
 
 def titles(cells, *, whole=False):
-    """The cells that name a table or its account, as a title above a header does.
+    """What names a table or its account, as a title above a header does.
 
-    whole: an own number is read whole (table-structure-reading-v9), and one
-    written otherwise on a later page names the same table; a foreign currency
-    beside it still names another.
+    whole: an own number is read whole (table-structure-reading-v9), so a later
+    page that writes it otherwise names the same table (_named).
     """
-    named = [text for text in cells
-             if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())]
-    if not whole:
-        return {_PAGE.sub("", text) for text in named}
-    # The number is joined before the dates go: 1234-56-78 may be its groups.
-    return {_YUAN_BESIDE.sub("", _GROUPING.sub("", _PAGE.sub("", joined_own_number(text)))) for text in named}
+    return {_named(text) if whole else _PAGE.sub("", text) for text in cells
+            if isinstance(text, str) and _TITLE.search(text) and not _FOOT.search(text.strip())}
 
 
 _FLAG_NOTE = re.compile(r"^(?P<main>[^()（）]+)[(（](?P<note>[^()（）]+)[)）]$")
