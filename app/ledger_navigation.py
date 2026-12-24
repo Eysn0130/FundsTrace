@@ -1059,21 +1059,21 @@ def undone_between(case_id, account, currency, low, high):
 
 
 def zone_unread(case_id, account, anchor):
-    """Whether a file with a record any ledger states of the account, or with the anchor, may state a time zone that no
-    import read into its times (``trace_group_evidence.zoned_members``), and one of the two is a bare time: the anchor,
-    its window and what bars it are placed by the clocks of all of them, and by such a one nothing is. The headings are
-    kept with the import: a case restored from a package has none to read."""
+    """Whether a file with a record any ledger states of the account, the anchor's among them, may state a time zone
+    that no import read into its times (``trace_group_evidence.zoned_members``), and one of the two is a bare time: the
+    anchor, its window and what bars it are placed by the clocks of all of them, and by such a one nothing is. The
+    headings are kept with the import: a case restored from a package has none to read."""
     from .services import trace_group_evidence
-    zoned = _once(("zones", case_id), lambda: trace_group_evidence.zoned_members(case_id))
-    if not zoned:
-        return False
-    found = db.q_raw(f"""select distinct s.source_id,r.member_path from {_flows(case_id, account, ids=[anchor["id"]])} f
-        join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
-        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-        where f.case_id=? and (f.self_account=? or f.payer_account=? or f.payee_account=? or f.id=?)
-          and (f.trade_time_utc is null or ?)""",
-                     [case_id, account, account, account, anchor["id"], anchor.get("trade_time_utc") is None])
-    return any({(row["source_id"], row["member_path"]), (row["source_id"], None)} & zoned for row in found)
+    zoned, bare = _once(("zones", case_id), lambda: trace_group_evidence.zoned_members(case_id)), anchor.get("trade_time_utc") is None
+
+    def read():
+        found = db.q_raw(f"""select distinct s.source_id,r.member_path from {_flows(case_id, account)} f
+            join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where f.case_id=? and (f.self_account=? or f.payer_account=? or f.payee_account=?)
+              and (f.trade_time_utc is null or ?)""", [case_id, account, account, account, bare])
+        return any({(row["source_id"], row["member_path"]), (row["source_id"], None)} & zoned for row in found)
+    return bool(zoned) and _once(("zone unread", case_id, account, bare), read)
 
 
 def _untimed(case_id, account, currency, amount=None):

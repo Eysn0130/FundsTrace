@@ -1800,7 +1800,6 @@ def _journal_changes(case_id, batch_id):
     invalidate a route even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
         return []
-    from .trace_group_evidence import zoned_members
     change = {"clock": None, "own": None, "zoned": False}
     found = [{**change, "accounts": accounts}] if (accounts := _statement_accounts(case_id, batch_id)) else []
     if db.q_raw("""select 1 from import_records r join import_source_operations o
@@ -1808,16 +1807,6 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         found += _on_whole_ledgers(case_id)
-    # Times written beside a zone nobody read place no record of the ledgers they are in (ledger_navigation.zone_unread).
-    if (zoned := {source for source, _ in zoned_members(case_id)}) and db.q_raw("""select 1 from import_source_operations
-            where case_id=? and batch_id=? and source_id in (select unnest(?::varchar[])) limit 1""", [case_id, batch_id, sorted(zoned)]):
-        traced = [row["account"] for row in db.q_raw("""select case when t.direction='target' then f.payee_account else f.payer_account end account
-            from trace_requests t join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id where t.case_id=?""", [case_id])]
-        if len(traced) > BATCH_STEP_LIMIT:
-            mark_stale(case_id)
-            refresh_later(case_id)
-        else:
-            found.append({**change, "accounts": set(traced)})
     return found
 
 
