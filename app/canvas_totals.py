@@ -1,7 +1,7 @@
 """What accounts paid each other, as a canvas states it on the relations between them.
 
 The canvas and every other place that states such a figure read it here, so they cannot differ: ``records``
-chooses the records and ``funds_projection.graph_summaries``, the canvas's own sum, adds them up.
+chooses the records and ``funds_projection`` adds them up, by the same facts for every one of them.
 """
 from collections import defaultdict
 from decimal import Decimal, localcontext
@@ -51,7 +51,7 @@ def relation_totals(case_id, account, counterparty, direction, **selection):
             select id from named union select q.flow_id from payments p join payments q on q.payment=p.payment
                 where p.flow_id in (select id from named)""", [case_id, case_id, *params, payers, payees])]
         source, params = _among(source, params, involved)
-        found = {pair: figures for pair, figures in _relations(source, params, currency, sorted({*payers, *payees})).items()
+        found = {pair: figures for pair, figures in funds_projection.relation_summaries(source, params, currency=currency).items()
                  if pair[0] in payers and pair[1] in payees}
         undecided = _undecided(case_id, source, params, currency)
         [groups] = funds_projection.undecided_among(case_id, [[fact for pair in found for fact in undecided.get(pair, ())]])
@@ -75,7 +75,7 @@ def all_relation_totals(case_id, *, canvas_id=None, start=None, end=None, includ
     with db.read_lock():
         source, params, currency = _selected(case_id, canvas_id=canvas_id, start=start, end=end,
                                              include_undated=include_undated, currency=currency, flow_ids=flow_ids)
-        found = _relations(source, params, currency)
+        found = funds_projection.relation_summaries(source, params, currency=currency)
         undecided = _undecided(case_id, source, params, currency)
         groups = dict(zip(undecided, funds_projection.undecided_among(case_id, list(undecided.values()))))
     return [{"payer": payer, "payee": payee, **_together([figures]), "undecided_groups": groups.get((payer, payee), 0)}
@@ -98,23 +98,6 @@ def _selected(case_id, *, canvas_id=None, start=None, end=None, include_undated=
     return source, params, currency
 
 
-def _relations(source, params, currency, accounts=None):
-    """``{(payer, payee): {cnt, amount_totals}}`` of a selection, from the canvas's own sum."""
-    _, ledger = funds_projection.graph_summaries(source, params, accounts=accounts)
-    relations = defaultdict(list)
-    for (kind, payer, payee), figures in ledger.items():
-        if kind == 0:
-            relations[payer or None, payee or None].append(figures)
-    relations = {pair: _together(figures) for pair, figures in relations.items()}
-    if currency is None:
-        return relations
-    counts = {(row["payer"], row["payee"]): row["n"] for row in db.q_raw(funds_projection.cte(source) + """
-        select nullif(payer_account,'') payer,nullif(payee_account,'') payee,count(*) n
-        from ordinary_facts where coalesce(currency,'')=? group by 1,2""", [*params, currency])}
-    return {pair: {"cnt": counts[pair], "amount_totals": [item for item in figures["amount_totals"] if item["currency"] == currency]}
-            for pair, figures in relations.items() if pair in counts}
-
-
 def _undecided(case_id, source, params, currency):
     """``{(payer, payee): facts}``, a fact as its records, for the records in groups nobody has decided."""
     from . import same_side_pairs
@@ -125,15 +108,15 @@ def _undecided(case_id, source, params, currency):
     if not waiting:
         return {}
     facts = defaultdict(lambda: defaultdict(list))
-    for row in db.q_raw(funds_projection.cte(source) + """, placed as (
+    for row in db.q_raw(funds_projection.totals_cte(source) + """, placed as (
             select id,coalesce(fact_currency,'') currency,first_value(id) over w fact,
                 first_value(payer_account) over w payer,first_value(payee_account) over w payee
-            from _funds_ranked window w as (partition by fact_event_id,
+            from (select * from _funds_ranked where observation_count>1 or id in (select unnest(?::bigint[]))) window w as (partition by fact_event_id,
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end
                 order by _funds_rank rows between unbounded preceding and unbounded following))
             select id,fact,nullif(payer,'') payer,nullif(payee,'') payee from placed
             where id in (select unnest(?::bigint[])) and (?::varchar is null or currency=?)""",
-            [*params, sorted(waiting), currency, currency]):
+            [*params, sorted(waiting), sorted(waiting), currency, currency]):
         facts[row["payer"], row["payee"]][row["fact"]].append(row["id"])
     return {pair: list(records.values()) for pair, records in facts.items()}
 

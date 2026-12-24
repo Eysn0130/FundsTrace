@@ -392,7 +392,7 @@ def test_every_sum_equals_the_canvas_relation_by_relation(client, make_case, see
             graph = client.get("/api/graph", params={"case_id": cid}).json()
             shown = {(edge["source"], edge["target"]): (edge["cnt"], reference.money(edge["amount_totals"])) for edge in graph["edges"] if edge["cnt"]}
             got, total = defaultdict(lambda: [0, {}]), [0, defaultdict(int)]
-            for one in canvas_sums.edges(snap, chosen):
+            for one in canvas_sums.edges(snap, *(("flow_no in (select unnest(?::bigint[]))", [chosen]) if chosen else ())):
                 cents = None if one.amount is None else int(one.amount * 100)
                 total[0] += one.count
                 total[1][one.currency] += cents
@@ -511,8 +511,171 @@ def test_odd_and_missing_currencies_and_amounts_are_the_canvass_too(client, two)
         for one in edges:
             got[one.payer, one.payee, one.currency] = None if one.amount is None else f"{one.amount:.2f}"
         assert got == want and sum(one.count for one in edges) == sum(edge["cnt"] for edge in graph["edges"])
-        labelled = canvas_sums.edges(snap, [row["id"] for row in rows], ["x"] * len(rows))
+        labelled = canvas_sums.edges(snap, label="month")
         assert {(one.payer, one.payee, one.currency, one.count, one.amount) for one in labelled} == {
             (one.payer, one.payee, one.currency, one.count, one.amount) for one in edges}
     finally:
         snap.close()
+
+
+def test_no_sum_is_taken_from_the_ends_of_an_earlier_revision(client, two):
+    track(db, two, effective(db, two))
+    before = case_database.snapshot(two)
+    assert sum(one.count for one in canvas_sums.edges(before)) == 8
+    [group] = client.get("/api/graph", params={"case_id": two}).json()["mirror_pending"]
+    assert decide(client, two, group, "same").status_code == 200
+    for read in (lambda: canvas_sums.edges(before), lambda: canvas_sums.undecided(before, [(1,), (2,)])):
+        with pytest.raises(canvas_sums.Moved):
+            read()
+    after = case_database.snapshot(two)
+    assert after is not before and before.closed and sum(one.count for one in canvas_sums.edges(after)) == 7
+
+
+@pytest.mark.parametrize("seed, proof", [(3, False), (4, True)])
+def test_a_case_kept_as_a_large_one_answers_the_same(client, make_case, monkeypatch, seed, proof):
+    """From a file, with the written clocks read only when they are asked for."""
+    _, files = generate(seed, proof=proof, size=40)
+    cid = make_case(f"Synthetic large {seed}")
+    accepted(client, cid, files, scope_bank=None)
+    given = ({}, {"payer": "本方"}, {"by": "对方"}, {"by": "月份"}, {"clock_from": "09:00", "clock_to": "18:00"}, {"order": "金额从大到小", "limit": 5})
+
+    def read(large):
+        monkeypatch.setattr(case_database, "LARGE", large)
+        case_database.release(cid)
+        said = [asker(cid)(**one) for one in given]
+        snap = case_database.snapshot(cid)
+        assert (snap.store, snap.unread) == (("file", True) if not large else ("memory", False))
+        # A statement of the model's own reads them all.
+        clocks = case_database.query(snap, "select * from source_records order by source_id, record_no").text
+        assert not snap.unread
+        tables = {table: snap.connection.execute(f"select * from {table}").fetchall() for table in (
+            *case_database.TABLES, "flow_sides", "parties", "party_numbers", "sided_rows")}
+        return said, clocks, tables
+
+    try:
+        small, large = read(200_000), read(0)
+        assert small == large
+        assert any(row[-1] for row in small[2]["source_records"])
+        folder, path = db.DATA_DIR / "case-query", case_database.snapshot(cid).path
+        case_database.release(cid)
+        assert not [one for one in folder.iterdir() if one.name.startswith(path.name) or one.suffix == ".parts"]
+    finally:
+        case_database.release(cid)
+
+
+def test_what_takes_more_memory_than_there_is_gets_no_sum_and_says_so(two, monkeypatch):
+    import duckdb
+    ask = asker(two, "全案一共多少钱？")
+
+    def short(*_, **__):
+        raise duckdb.OutOfMemoryException("synthetic")
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_sums, "edges", short)
+        assert ask().startswith("查询超出内存上限") and not ask.facts.blocks
+    assert canvas_answer.answer(ask.facts, "一共 136,000.00 元。") == (
+        "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。可以按时间、对方或金额缩小范围再问。")
+    ask(payer="林合成", payee="周测试")
+    shown = canvas_answer.answer(ask.facts, "")
+    assert "136,000.00" in shown and "另有一次查询涉及的流水太多" in shown and "以上不含那次的结果" in shown
+
+
+def test_a_case_too_large_to_be_read_is_said_to_be_and_not_tried_again(two, monkeypatch):
+    import duckdb
+    tries = []
+
+    def short(*_):
+        tries.append(1)
+        raise duckdb.OutOfMemoryException("synthetic")
+    case_database.release(two)
+    ask = asker(two, "林合成付给周测试一共多少钱？")
+    with monkeypatch.context() as patch:
+        patch.setattr(case_database, "_load", short)
+        for _ in range(3):
+            assert "没有读成" in ask(payer="林合成", payee="周测试")
+        assert review.pair(two, analysis_snapshot.revision(two), ask.facts) == ()
+    assert tries == [1]
+    assert canvas_answer.answer(ask.facts, "一共 136,000.00 元。").startswith("这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。")
+
+
+@pytest.mark.parametrize("kind", ["InterruptException", "OutOfMemoryException"])
+def test_the_two_the_question_names_are_said_not_to_be_summed_when_looking_them_up_fails(two, client, desktop, monkeypatch, kind):  # noqa: F811
+    import duckdb
+    from app.services import canvas_pairs
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "林合成付给周测试一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_):
+        raise getattr(duckdb, kind)("synthetic")
+    asked("case_db_summary", payer="林合成", payee="丁测试")
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_pairs, "plain", short)
+        shown = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+    assert "36,000.00" in shown and "136,000.00" not in shown
+    assert "两方之间的合计，这次没有算出来，以上结果不能代替" in shown
+    # Looked up after all, the sum is there and nothing is said to be missing.
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "136,000.00" in shown and "没有算出来" not in shown
+
+
+def test_a_sum_that_failed_is_told_of_at_the_time_limit_and_no_more_once_it_was_read(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "全案一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_, **__):
+        raise duckdb.InterruptException("synthetic")
+    assert asked("case_db_answer", text="", late=True) == ""
+    with monkeypatch.context() as patch:
+        patch.setattr(canvas_sums, "edges", short)
+        asked("case_db_summary")
+        assert "没有算出来，这里不给数" in asked("case_db_answer", text="一共 1.00 元。", late=True)
+    asked("case_db_summary")
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "本案全部往来" in shown and "没有算出来" not in shown
+
+
+def test_a_case_that_could_not_be_read_is_said_so_once(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def short(*_):
+        raise duckdb.OutOfMemoryException("synthetic")
+    case_database.release(two)
+    monkeypatch.setattr(case_database, "_load", short)
+    ask = {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_db_answer", "arguments": {"text": "一共 1.00 元。"}, "question": "林合成付给周测试一共多少钱？"}}
+    shown = send(desktop, ask)["content"][0]["text"] or send(desktop, ask)["content"][0]["text"]
+    assert shown.count("没有算出来") == 1 and "1.00" not in shown
+
+
+def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, desktop, monkeypatch):  # noqa: F811
+    import duckdb
+    from app.services import canvas_ahead, case_database_check
+    monkeypatch.setattr(canvas_ahead, "read", lambda *_: False)
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+
+    def asked(name, **given):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": name, "arguments": given, "question": "全案一共多少钱？"}})["content"][0]["text"]
+
+    def short(*_, **__):
+        raise duckdb.InterruptException("synthetic")
+    sql = "select count(*) from ledger_rows"
+    with monkeypatch.context() as patch:
+        patch.setattr(case_database_check, "execute", short)
+        assert "已中止" in asked("case_db_query", sql=sql)
+    asked("case_db_summary")
+    shown = asked("case_db_answer", text="[[R1]]")
+    assert "本案全部往来" in shown and "没有算出来，以上不含那次的结果" in shown
+    asked("case_db_query", sql=sql)
+    assert "没有算出来" not in asked("case_db_answer", text="[[R1]]")
