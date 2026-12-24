@@ -16,7 +16,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | `GET /cases/{case_id}/sources/{source_id}/file` | 无 | 本案已登记的原始上传文件；附件流，`Cache-Control: no-store` |
 | `GET /cases/{case_id}/imports` | `limit=100`，1～200 | `ImportSessionList`，按创建时间、ID 倒序的最近会话与持久回执 |
 | `GET`／`POST /cases/{case_id}/imports/selections`，`POST .../selections/{entry_id}/sessions`，`DELETE .../selections/{entry_id}` | `ImportIntakeRequest`（`group_id`、按顺序的 `entries`）；`ImportIntakeBinding`（`import_ids`、`automatic`） | `ImportIntakeList`；登记一次选择的清单、绑定导入会话、移除条目；GET 只列未导完的条目（`state` 为 `missing`、`partial` 或 `working`） |
-| `PUT .../selections/{entry_id}/files/{ordinal}`，`POST .../selections/{entry_id}/preview`，`DELETE .../selections/{entry_id}/files` | 原文件字节（`application/octet-stream`）；预览无请求体 | `ImportIntakeStored`；`ImportPreview`；`ImportIntakeList`。暂存一份原文件供停止后自动接着导，空间不足返回 507 `import_staging_unavailable`（界面退回直接上传）；前序未导完返回 409 `import_intake_wait`；见[导入生命周期](import-lifecycle.md#暂存原文件与自动接着导) |
+| `PUT .../selections/{entry_id}/files/{ordinal}`，`POST .../selections/{entry_id}/preview`，`DELETE .../imports/selections/files` | 原文件字节（`application/octet-stream`）；预览无请求体 | `ImportIntakeStored`；`ImportPreview`；`ImportIntakeList`。暂存一份原文件供停止后自动接着导，空间不足返回 507 `import_staging_unavailable`（界面退回直接上传）；前序未导完返回 409 `import_intake_wait`，前序须重选返回 409 `import_intake_held`；见[导入生命周期](import-lifecycle.md#暂存原文件与自动接着导) |
 | `POST /cases/{case_id}/imports/cleanup` | `CleanupRequest`，`dry_run=true` | `CleanupResult`；默认预览，`false` 执行本案到期文件清理 |
 | `POST /cases/{case_id}/imports/preview` | multipart `file` | `ImportPreview`，模式、列映射、统计、前 8 行及本方账号候选 |
 | `POST /cases/{case_id}/imports/{import_id}/preview` | `RepreviewRequest`，`mode/mapping` | `ImportPreview` |

@@ -452,7 +452,12 @@ export function createImportWorkflow(options) {
             if (!current(item, token)) return;
             if (kept) {
               try { value = await previewKept(item, token, previewId); item.binding = { done: true }; }
-              catch (failure) { if (failure?.code !== 'import_intake_not_staged' || !selected.length) throw failure; }
+              catch (failure) {
+                if (!current(item, token)) return;
+                // Without a file of its own in this window, or stopped by the user, it is not read another way.
+                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 ? failure.message : OWED_MESSAGE); continue; }
+                if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
+              }
             }
             value ??= prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
               : await options.client.preview(selected[0], lifetime.signal, ...progress));
@@ -497,6 +502,20 @@ export function createImportWorkflow(options) {
   // listed and never got as far as a preview.
   const awaitsFile = row => row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
   let owedLoaded = Promise.resolve();
+  // One window is at the selections of a case at a time: it holds this from its first selection, or from going
+  // on, until it closes. A second window opened on the same case only lists what is unfinished. Where the
+  // browser has no such lock, only what a process that ended left behind is gone on with.
+  let turn;
+  function goingOn() {
+    const locks = options.locks ?? globalThis.navigator?.locks;
+    if (!locks?.request) return Promise.resolve(null);
+    return turn ??= new Promise(resolve => {
+      locks.request(`funds-import-go-on:${options.target.caseId}`, { ifAvailable: true }, lock => {
+        resolve(!!lock);
+        return lock && new Promise(release => lifetime.signal.addEventListener('abort', release, { once: true }));
+      }).catch(() => resolve(false));
+    });
+  }
   function loadOwed() {
     const client = selections();
     if (!client) return owedLoaded;
@@ -504,17 +523,20 @@ export function createImportWorkflow(options) {
       try {
         const owed = await client.pending(lifetime.signal);
         if (!alive() || owed.case_id !== options.target.caseId) return;
-        // An entry whose bytes were kept goes on by itself, in its place. Behind one that must be chosen again the
-        // rest of that selection waits to be chosen too: what a later file books depends on the earlier ones.
-        const held = new Set();
-        const lines = owed.items.filter(entry => ['missing', 'partial'].includes(entry.state) && !items.some(item => item.entry?.entry_id === entry.entry_id))
-          .map(entry => {
-            const goesOn = entry.state === 'missing' && entry.staged && !!client.preview && !!client.forget && !held.has(entry.group_id);
-            if (!goesOn) held.add(entry.group_id);
-            return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
-              error: entry.state === 'partial' ? PARTIAL_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
-              materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
-          });
+        // An entry whose bytes were kept goes on by itself, in its place, when a process that ended left it. Behind
+        // one that must be chosen again every later file of the case waits to be chosen too: what a later file
+        // books depends on the earlier ones.
+        const unfinished = owed.items.filter(entry => ['missing', 'partial'].includes(entry.state) && !items.some(item => item.entry?.entry_id === entry.entry_id));
+        const mine = !!client.preview && !!client.forget && unfinished.some(entry => entry.staged) ? await goingOn() : false;
+        if (!alive()) return;
+        let held = false;
+        const lines = unfinished.map(entry => {
+          const goesOn = (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged && !held;
+          if (!goesOn && !(entry.state === 'missing' && entry.import_ids.length)) held = true;
+          return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
+            error: entry.state === 'partial' ? PARTIAL_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
+            materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
+        });
         if (!lines.length) return;
         items = [...lines, ...items];
         if (selectedId === null) selectedId = lines[0].id;
@@ -525,6 +547,7 @@ export function createImportWorkflow(options) {
   async function listSelection(accepted, materialGroupId) {
     const client = selections();
     await owedLoaded;
+    if (client.store) await goingOn();
     // A file chosen again takes the place, batch and order its first selection gave it.
     const again = [], fresh = [], taken = new Set();
     for (const item of accepted) {
@@ -576,7 +599,7 @@ export function createImportWorkflow(options) {
             if (item.phase === 'skipped' || item.stoppedByUser) return false;
             await client.store(entry.entry_id, ordinal, file, lifetime.signal);
           }
-          if (item.phase === 'skipped' || item.stoppedByUser) { forgetStopped(); return false; }
+          if (item.phase === 'skipped' || item.stoppedByUser) return false;
           return true;
         } catch { return false; }
       });
@@ -586,10 +609,17 @@ export function createImportWorkflow(options) {
   // the lines stay to be chosen again.
   function forgetStopped() {
     const client = selections();
-    if (!client?.forget) return;
-    for (const entry of new Set(items.filter(item => item.entry && (item.phase === 'skipped' || item.stoppedByUser)).map(item => item.entry))) {
-      void client.forget(entry.entry_id, lifetime.signal).catch(() => {});
+    if (client?.forget && items.some(item => item.entry && (item.phase === 'skipped' || item.stoppedByUser))) void client.forget().catch(() => {});
+  }
+  // A file that cannot go on from its copy and has no file in this window waits to be chosen again, and so does
+  // every kept file behind it: none is imported past it.
+  function awaitChoice(item, message = OWED_MESSAGE) {
+    for (const row of items.slice(items.indexOf(item))) {
+      if (row !== item && !(row.kept && row.phase === 'queued')) continue;
+      row.kept = false;
+      Object.assign(row, { phase: 'failed', owed: true, error: row === item ? message : OWED_MESSAGE });
     }
+    publish();
   }
   async function previewKept(item, token, previewId) {
     // The service takes the files of one case in the order they were chosen: while an earlier one is still being
@@ -597,9 +627,9 @@ export function createImportWorkflow(options) {
     for (;;) {
       try { return await selections().preview(item.entry.entry_id, lifetime.signal, ...(previewId ? [previewId] : [])); }
       catch (failure) {
-        if (failure?.code !== 'import_intake_wait' || !current(item, token)) throw failure;
+        if (!['import_intake_wait', 'preview_busy'].includes(failure?.code) || !current(item, token) || item.stoppedByUser) throw failure;
         await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));
-        if (!current(item, token)) throw failure;
+        if (!current(item, token) || item.stoppedByUser) throw failure;
       }
     }
   }
@@ -628,7 +658,7 @@ export function createImportWorkflow(options) {
       const ordered = selections() ? await listSelection(accepted, materialGroupId) : accepted;
       if (!alive() || token !== intake) return;
       // Lines still owed stay in the list until their file is chosen again or they are removed.
-      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed), ...ordered];
+      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed || item.kept), ...ordered];
       if (!append || selectedId === null || !items.some(item => item.id === selectedId)) selectedId = ordered[0].id;
       keepCopies(ordered);
       // A fresh selection authorizes those files only. Previously skipped files stay skipped.
@@ -871,8 +901,8 @@ export function createImportWorkflow(options) {
     snapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     // What was not committed when the user stopped waits for the user from then on, in this window and the next.
-    stop: () => { for (const item of items) if (item.entry && ['queued', 'uploading', 'previewing', 'ready'].includes(item.phase)) item.stoppedByUser = true;
-      stop(); forgetStopped(); },
+    stop: message => { for (const item of items) if (item.entry && ['queued', 'uploading', 'previewing', 'ready'].includes(item.phase)) item.stoppedByUser = true;
+      message === undefined ? stop() : stop(message); forgetStopped(); },
     start, query, reviewReference, withdraw, dispose, confirmColumns,
     reviewMapping: id => prepareReplacement(id, { manual_review: true }),
     repreview: id => repreview(id),

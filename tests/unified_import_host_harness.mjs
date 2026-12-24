@@ -24,7 +24,7 @@ function harness(url = 'http://synthetic.test/?case_id=1', loader, ports = {}) {
     setTimeout: (callback, delay) => { ports.delays?.push(delay); Promise.resolve().then(callback); return 0; },
     reconcileReread: binding => ports.refresh?.(binding), localStorage: ports.localStorage };
   vm.runInNewContext(source, sandbox);
-  return { api: window.FundsUnifiedImport, mounted, elements, requests, warnings, listeners, observe(value) { window.FundsImportWorkflow.observeExternal = value; },
+  return { api: window.FundsUnifiedImport, state: sandbox.state, mounted, elements, requests, warnings, listeners, observe(value) { window.FundsImportWorkflow.observeExternal = value; },
     replacement: () => replacement, switchCase(value) { context = value; listeners.get('funds:feedback-binding')?.(); } };
 }
 
@@ -266,7 +266,7 @@ for (const second of ['answers', 'fails']) {
 }
 
 test('files whose copies were kept are not asked for again: the import opens and goes on', async () => {
-  const kept = (name, position) => ({ ...entry(name), position, staged: true });
+  const kept = (name, position) => ({ ...entry(name), position, staged: true, interrupted: true });
   const h = harness(undefined, undefined, owedPorts([], () => [kept('b.csv', 1), kept('c.csv', 2)]));
   await h.api.restore(); await turns();
   assert.deepEqual(h.warnings, ['上次没有导完的 2 项正在接着导入。']);
@@ -274,8 +274,29 @@ test('files whose copies were kept are not asked for again: the import opens and
 });
 
 test('behind a file that must be chosen again the kept ones of its selection are asked for too', async () => {
-  const kept = (name, position, group = 'f'.repeat(32)) => ({ ...entry(name), position, staged: true, group_id: group });
+  const kept = (name, position, group = 'f'.repeat(32)) => ({ ...entry(name), position, staged: true, interrupted: true, group_id: group });
   const h = harness(undefined, undefined, owedPorts([], () => [{ ...entry('b.csv'), position: 1 }, kept('c.csv', 2), kept('x.csv', 0, 'a'.repeat(32))]));
   await h.api.restore(); await turns();
-  assert.deepEqual(h.warnings, ['上次有 2 项没有导完，请重新选择。']);
+  assert.deepEqual(h.warnings, ['上次有 3 项没有导完，请重新选择。']);
+});
+
+test('files another window of this process listed are not gone on with from here', async () => {
+  const h = harness(undefined, undefined, owedPorts([], () => [{ ...entry('b.csv'), staged: true, interrupted: false }]));
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, ['上次有 1 项没有导完，请重新选择。']);
+});
+
+test('going on waits for the case to be editable, and a case left meanwhile is gone on with when it is entered again', async () => {
+  const kept = (name, position) => ({ ...entry(name), position, staged: true, interrupted: true });
+  const h = harness(undefined, undefined, owedPorts([], id => id === '1' ? [kept('b.csv', 1)] : []));
+  h.state.cases.push({ id: 2, name: '合成案件二' });
+  h.state.graphLoading = true;
+  void h.api.restore(); await turns();
+  assert.equal(h.mounted.length, 0);
+  assert.deepEqual(h.warnings, []);
+  h.switchCase({ caseId: 2, generation: 2 }); await turns();
+  h.state.graphLoading = false;
+  h.switchCase({ caseId: 1, generation: 3 }); await turns(); await turns();
+  assert.deepEqual(h.warnings, ['上次没有导完的 1 项正在接着导入。']);
+  assert.equal(h.mounted.length, 1);
 });

@@ -358,29 +358,41 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         try:
             for name, path in kept:
                 opened.append(SimpleNamespace(filename=name, file=open(path, "rb")))
-        except OSError:
-            await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
-            raise cases.ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择") from None
-        try:
             value = await (directory_upload(case_id, request, opened) if entry["directory"] else upload(case_id, request, opened[0]))
-        except cases.ServiceError as failure:
-            if failure.status == 400:
-                await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
-            raise
+        finally:
+            for file in opened:
+                file.file.close()
+    except cases.ServiceError as failure:
+        # Not a statement: the copy is given up. Busy: it is asked for again in a moment.
+        await run_in_threadpool(import_intake_queue.refused if failure.status == 400 else import_intake_queue.unclaim, case_id, entry_id)
+        raise
+    except OSError:
+        await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+        raise cases.ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择") from None
+    except Exception:
+        # A copy the reading fails on is not tried by itself a second time.
+        await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+        raise
+    except BaseException:
+        import_intake_queue.unclaim(case_id, entry_id)  # the page went away; the copy stays for the next opening
+        raise
+    made = [value["import_id"], *(batch["import_id"] for batch in value.get("next_batches") or [])]
+    try:
+        await run_in_threadpool(import_intake_queue.bind, case_id, entry_id, made, value.get("automatic") is True)
+    except BaseException:
+        # Removed or committed meanwhile: a preview the list does not point at is not left to be confirmed.
+        await run_in_threadpool(imports._discard_ready, made)
+        raise
     finally:
-        for file in opened:
-            file.file.close()
-    await run_in_threadpool(import_intake_queue.bind, case_id, entry_id,
-                            [value["import_id"], *(batch["import_id"] for batch in value.get("next_batches") or [])],
-                            value.get("automatic") is True)
+        await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
     return value
 
 
-@router.delete("/cases/{case_id}/imports/selections/{entry_id}/files", response_model=ImportIntakeList,
+@router.delete("/cases/{case_id}/imports/selections/files", response_model=ImportIntakeList,
                operation_id="v1_import_selection_forget")
-def intake_forget(case_id: CaseId, entry_id: IntakeEntryId):
-    """The files the user stopped are not gone on with by themselves: their copies are given up, the lines stay."""
-    return import_intake_queue.forget(case_id, entry_id)
+def intake_forget(case_id: CaseId):
+    """Nothing the user stopped is gone on with by itself: the copies are given up, the lines stay."""
+    return import_intake_queue.forget(case_id)
 
 
 @router.delete("/cases/{case_id}/imports/selections/{entry_id}", response_model=ImportIntakeList,

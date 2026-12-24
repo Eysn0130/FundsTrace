@@ -117,8 +117,9 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     bind: (entryId, body, signal) => write(signal, combined => bindSelection(caseId, entryId, body, combined)),
     remove: (entryId, signal) => write(signal, combined => removeSelection(caseId, entryId, combined)),
     ...(transport.storeSelectionFile && transport.previewSelection && transport.forgetSelectionFiles ? {
-      forget: (entryId: string, signal?: AbortSignal) => write(signal, combined => transport.forgetSelectionFiles!(caseId, entryId, combined)),
-      store: (entryId: string, ordinal: number, file: Blob, signal?: AbortSignal) => write(signal, combined => transport.storeSelectionFile!(caseId, entryId, ordinal, file, combined)),
+      // Giving copies up and keeping them change nothing of the case: neither waits for it to be editable.
+      forget: () => transport.forgetSelectionFiles!(caseId),
+      store: (entryId: string, ordinal: number, file: Blob, signal?: AbortSignal) => run(signal, combined => transport.storeSelectionFile!(caseId, entryId, ordinal, file, combined)),
       preview: (entryId: string, signal?: AbortSignal, previewId?: string) => write(signal, combined => previewId
         ? transport.previewSelection!(caseId, entryId, combined, previewId) : transport.previewSelection!(caseId, entryId, combined)),
     } : {}),

@@ -18,7 +18,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import threading
 import uuid
+
+from starlette.concurrency import run_in_threadpool
 
 from app import db
 from . import imports
@@ -31,6 +34,11 @@ MAX_FILES = 1000
 # because its import then writes the retained original and its working files as well.
 STAGED_LIMIT = 2 * 1024 ** 3
 FREE_RESERVE = 1024 ** 3
+
+
+_listed_here = set()  # entries this process listed: another window's running selection, not one a stop left behind
+_incoming = {}  # copies being written by this process: temporary path -> size
+_guard = threading.Lock()
 
 
 def _root(create=False):
@@ -55,26 +63,35 @@ def _drop(entry_id):
     shutil.rmtree(_kept(entry_id), ignore_errors=True)
 
 
-def sweep():
-    """At start and after a removal: no copy outlives the entry that still needs it."""
+def sweep(startup=False):
+    """At start and after a removal: no copy outlives the entry that still needs it. A copy whose preview was
+    begun by a process that then ended is given up at start, like a commit that is redone only once."""
     root = _root()
-    if not root.exists():
+    if not root.is_dir():
         return
+    # Under the write lock from the reading to the deleting: a copy being settled meanwhile is not taken for stale.
     with db.transaction():
         needed = {row["entry_id"] for row in db.q_raw(
             "select distinct f.entry_id from import_intake_files f join import_intake_entries e on e.entry_id=f.entry_id "
-            "where f.stored and e.state<>'removed'")}
+            "where f.stored and e.state='listed'")}
         for cid in {row["case_id"] for row in db.q_raw("select distinct case_id from import_intake_files where stored")}:
             needed -= {item["entry_id"] for item in _view(cid, "true", [], finished=True)["items"] if item["state"] != "missing"}
+        if startup:
+            needed -= {entry_id for entry_id in needed if (root / entry_id / "claimed").exists()}
         for row in db.q_raw("select distinct entry_id from import_intake_files where stored"):
             if row["entry_id"] not in needed:
                 db.x("update import_intake_files set stored=false where entry_id=?", [row["entry_id"]])
-    for folder in root.iterdir():
-        if folder.name not in needed:
-            shutil.rmtree(folder, ignore_errors=True)
-        else:
-            for part in folder.glob("*.part"):
-                part.unlink(missing_ok=True)
+        with _guard:
+            writing = {Path(path).name for path in _incoming}
+        for item in root.iterdir():
+            try:
+                if item.is_dir() and not item.is_symlink():
+                    if item.name not in needed:
+                        shutil.rmtree(item, ignore_errors=True)
+                elif item.name not in writing:
+                    item.unlink()
+            except OSError:
+                pass  # left for the next sweep; a start is never refused over it
 
 
 def _missing():
@@ -112,6 +129,7 @@ def record(case_id, group_id, entries):
                 db.x("insert into import_intake_files(entry_id,case_id,ordinal,relative_name,size_bytes,modified_ms) "
                      "values (?,?,?,?,?,?)",
                      [entry_id, cid, ordinal, file["relative_name"], int(file["size_bytes"]), file.get("modified_ms")])
+            _listed_here.add(entry_id)
         positions = [entry["position"] for entry in entries]
         return _view(cid, f"group_id=? and position in ({','.join('?' * len(positions))})", [group_id, *positions], finished=True)
 
@@ -221,7 +239,9 @@ def _view(cid, where, params, *, finished):
                       "name": entry["name"], "directory": bool(entry["directory"]), "state": state,
                       "import_ids": [row["import_id"] for row in sessions],
                       # A copy of every file is kept: the entry can go on without being chosen again.
-                      "staged": state == "missing" and bool(files) and all(file["stored"] for file in files),
+                      "staged": state == "missing" and entry["state"] == "listed" and bool(files) and all(file["stored"] for file in files),
+                      # Left by a process that ended, not listed by a window that is still at it.
+                      "interrupted": entry["entry_id"] not in _listed_here,
                       "files": [{"relative_name": file["relative_name"], "size_bytes": file["size_bytes"],
                                  **({} if file["modified_ms"] is None else {"modified_ms": file["modified_ms"]})}
                                 for file in files]})
@@ -232,88 +252,171 @@ def _unavailable():
     return ServiceError(507, "import_staging_unavailable", "暂存空间不足，文件将直接读取")
 
 
-async def store(case_id, entry_id, ordinal, chunks):
-    """Keep one listed file's bytes. Refused, never forced, when room is short: the import then reads the file
-    directly as it always did, and only the automatic continuation after a stop is lost for it."""
+def _waiting(cid, entry_id):
+    """The entry, still listed and with nothing committed or previewed from it, and its file rows."""
+    entry = _entry(cid, entry_id)
+    mine = _view(cid, "e.entry_id=?", [entry_id], finished=True)["items"]
+    if not mine or mine[0]["state"] != "missing":
+        raise ServiceError(409, "import_intake_committed", "这个文件已经开始导入，请从导入记录核对")
+    return entry, mine[0]
+
+
+def _admit(case_id, entry_id, ordinal):
     with db.transaction():
         cid = int(imports._cid(case_id))
-        _entry(cid, entry_id)
-        rows = db.q_raw("select size_bytes,stored from import_intake_files where entry_id=? and ordinal=?", [entry_id, ordinal])
+        entry, _mine = _waiting(cid, entry_id)
+        if entry["state"] != "listed":
+            raise _unavailable()  # stopped by the user: it is read directly when chosen again, and not gone on with
+        rows = db.q_raw("select size_bytes from import_intake_files where entry_id=? and ordinal=?", [entry_id, ordinal])
         if not rows:
             raise _missing()
         size = rows[0]["size_bytes"]
-        if rows[0]["stored"] and _kept(entry_id, ordinal).is_file():
-            return {"case_id": str(cid), "entry_id": entry_id, "ordinal": ordinal, "stored": True}
         _release(cid)
         held = db.q_raw("select coalesce(sum(size_bytes),0) n from import_intake_files where stored")[0]["n"]
-    folder = _root(create=True) / entry_id
-    if size > imports._max_upload or held + size > STAGED_LIMIT or shutil.disk_usage(_root()).free < 3 * size + FREE_RESERVE:
-        raise _unavailable()
-    folder.mkdir(exist_ok=True)
-    target, partial = _kept(entry_id, ordinal), folder / f"{int(ordinal)}.part"
-    digest, written = hashlib.sha256(), 0
+        root = _root(create=True)
+        with _guard:
+            if size > imports._max_upload or held + sum(_incoming.values()) + size > STAGED_LIMIT \
+                    or shutil.disk_usage(root).free < 3 * size + FREE_RESERVE:
+                raise _unavailable()
+            partial = root / f"incoming-{uuid.uuid4().hex}"
+            _incoming[str(partial)] = size
+        return cid, size, partial
+
+
+def _settle(cid, entry_id, ordinal, size, partial, file, written, digest):
     try:
-        with open(partial, "wb") as file:
-            async for block in chunks:
-                written += len(block)
-                if written > size:
-                    break
-                digest.update(block)
-                file.write(block)
-            file.flush()
-            os.fsync(file.fileno())
+        file.flush()
+        os.fsync(file.fileno())
+        file.close()
         if written != size:
             # Not the file that was listed: it changed, or the transfer was cut short.
             raise ServiceError(409, "import_intake_file_changed", "文件在选定后发生了变化，请重新选择")
-        os.replace(partial, target)
+        # The copy takes its place and is recorded in one step under the write lock: neither a sweep, nor a stop,
+        # nor a second copy of the same file can come between the two.
+        with db.transaction():
+            entry, _mine = _waiting(cid, entry_id)
+            if entry["state"] != "listed":
+                raise _unavailable()
+            target = _kept(entry_id, ordinal)
+            target.parent.mkdir(exist_ok=True)
+            os.replace(partial, target)  # the bytes chosen last are the ones kept
+            (target.parent / "claimed").unlink(missing_ok=True)
+            db.x("update import_intake_files set stored=true,sha256=? where entry_id=? and ordinal=?", [digest, entry_id, ordinal])
     except OSError:
+        raise _unavailable() from None
+    finally:
+        _discard(partial, file)
+
+
+def _discard(partial, file):
+    try:
+        file.close()
+    except OSError:
+        pass
+    try:
         partial.unlink(missing_ok=True)
+    except OSError:
+        pass
+    with _guard:
+        _incoming.pop(str(partial), None)
+
+
+async def store(case_id, entry_id, ordinal, chunks):
+    """Keep one listed file's bytes. Refused, never forced, when room is short: the import then reads the file
+    directly as it always did, and only the automatic continuation after a stop is lost for it."""
+    cid, size, partial = await run_in_threadpool(_admit, case_id, entry_id, ordinal)
+    digest, written, file = hashlib.sha256(), 0, None
+    try:
+        file = await run_in_threadpool(open, partial, "wb")
+        async for block in chunks:
+            written += len(block)
+            if written > size:
+                break
+            digest.update(block)
+            await run_in_threadpool(file.write, block)
+    except OSError:
+        await run_in_threadpool(_discard, partial, file) if file else _incoming.pop(str(partial), None)
         raise _unavailable() from None
     except BaseException:
-        partial.unlink(missing_ok=True)
+        if file:
+            _discard(partial, file)
+        else:
+            _incoming.pop(str(partial), None)
         raise
-    with db.transaction():
-        if not db.q_raw("select 1 from import_intake_entries where entry_id=? and case_id=? and state<>'removed'", [entry_id, cid]):
-            target.unlink(missing_ok=True)
-            raise _missing()
-        db.x("update import_intake_files set stored=true,sha256=? where entry_id=? and ordinal=?", [digest.hexdigest(), entry_id, ordinal])
+    await run_in_threadpool(_settle, cid, entry_id, ordinal, size, partial, file, written, digest.hexdigest())
     return {"case_id": str(cid), "entry_id": entry_id, "ordinal": ordinal, "stored": True}
+
+
+def _digest(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def claim(case_id, entry_id):
     """The kept files of an entry whose turn has come, or the reason it must wait.
 
-    Imports of one case are committed in the order they were chosen: a later
-    file is not even previewed while an earlier commit of the case is running
-    (the start-up redo included), because what a preview holds back and what a
-    commit counts as a duplicate both depend on what was booked before it.
+    Imports of one case are committed in the order they were chosen, across
+    selections too: a later file is not even previewed while an earlier
+    commit of the case is running (the start-up redo included) or an earlier
+    file still waits, because what a preview holds back and what a commit
+    counts as a duplicate both depend on what was booked before it.
     """
     with db.transaction():
         cid = int(imports._cid(case_id))
-        entry = _entry(cid, entry_id)
-        view = _view(cid, "group_id=?", [entry["group_id"]], finished=True)["items"]
-        mine = next(item for item in view if item["entry_id"] == entry_id)
-        if mine["state"] != "missing":
-            raise ServiceError(409, "import_intake_committed", "这个文件已经开始导入，请从导入记录核对")
+        entry, mine = _waiting(cid, entry_id)
         if not mine["staged"]:
             raise ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择")
-        if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]) or any(
-                item["state"] == "working" or item["state"] == "missing" and item["staged"] and not item["import_ids"]
-                for item in view if item["position"] < mine["position"]):
+        if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_intake_wait", "前一个文件尚未导完")
-        return entry, [(file["relative_name"], _kept(entry_id, ordinal)) for ordinal, file in enumerate(mine["files"])]
+        for item in _view(cid, "true", [], finished=False)["items"]:
+            if item["entry_id"] == entry_id:
+                break
+            if item["state"] == "working" or item["state"] == "missing" and item["staged"] and not item["import_ids"]:
+                raise ServiceError(409, "import_intake_wait", "前一个文件尚未导完")
+            if item["state"] == "missing" and not item["import_ids"]:
+                # An earlier file has to be chosen again first; this one is not gone on with past it.
+                raise ServiceError(409, "import_intake_held", "排在前面的文件需要先重新选择")
+        files = db.q_raw("select ordinal,relative_name,sha256 from import_intake_files where entry_id=? order by ordinal", [entry_id])
+    kept = [(file["relative_name"], _kept(entry_id, file["ordinal"])) for file in files]
+    try:
+        intact = all(_digest(path) == file["sha256"] for (_name, path), file in zip(kept, files))
+        if intact:
+            (_kept(entry_id) / "claimed").touch()
+    except OSError:
+        intact = False
+    if not intact:
+        refused(case_id, entry_id)
+        raise ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择")
+    return entry, kept
 
 
-def forget(case_id, entry_id):
-    """Give up an entry's kept copy at the user's word; the entry stays listed, to be chosen again."""
+def unclaim(case_id, entry_id):
+    """The preview begun from the copy came to an end in this process: the copy may be previewed from again."""
+    imports._cid(case_id)
+    try:
+        (_kept(entry_id) / "claimed").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def forget(case_id):
+    """The user stopped: nothing of this case that is not committed yet is gone on with by itself. The copies
+    are given up and the entries stay listed, to be chosen again."""
     with db.transaction():
         cid = int(imports._cid(case_id))
-        _entry(cid, entry_id)
-        _drop(entry_id)
+        for item in _view(cid, "true", [], finished=False)["items"]:
+            if item["state"] == "missing":
+                db.x("update import_intake_entries set state='stopped' where entry_id=? and state='listed'", [item["entry_id"]])
+                _drop(item["entry_id"])
         return _view(cid, "true", [], finished=False)
 
 
 def refused(case_id, entry_id):
     """The kept copy could not be read as a statement: the entry stays listed, to be chosen again or removed."""
     with db.transaction():
-        _drop(entry_id)
+        cid = int(imports._cid(case_id))
+        if db.q_raw("select 1 from import_intake_entries where entry_id=? and case_id=?", [entry_id, cid]):
+            _drop(entry_id)

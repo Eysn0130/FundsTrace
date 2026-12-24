@@ -9,6 +9,7 @@ from app import db
 from app.services import import_intake_queue as queue, imports
 from app.services.cases import ServiceError
 import asyncio
+import hashlib
 import time
 from types import SimpleNamespace
 import io
@@ -356,11 +357,129 @@ def test_wherever_the_process_is_stopped_the_case_ends_as_one_run_would_have_lef
     assert dup(case) == dup(once) == [0, 1, 2]
 
 
-def test_a_file_the_user_stopped_keeps_its_line_but_not_its_copy(client, case):
+def test_what_the_user_stopped_keeps_its_line_but_is_not_kept_a_copy_of_again(client, case):
+    a, b = _csv("A", "1.00"), _csv("B", "2.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a), ("b.csv", b)))["items"]
+    _keep(case, listed[0], a)
+    answer = client.delete(f"/api/v1/cases/{case}/imports/selections/files")
+    assert answer.status_code == 200, answer.text
+    assert [(item["name"], item["state"], item["staged"]) for item in answer.json()["items"]] == [
+        ("a.csv", "missing", False), ("b.csv", "missing", False)]
+    assert not (queue._root() / listed[0]["entry_id"]).exists()
+    # A copy that was still on its way when the user stopped is refused: chosen again, the file is read directly.
+    with pytest.raises(ServiceError) as refused:
+        _keep(case, listed[1], b)
+    assert refused.value.code == "import_staging_unavailable"
+    assert not queue.pending(case)["items"][1]["staged"] and not any(queue._root().iterdir())
+
+
+def test_a_file_chosen_again_with_other_bytes_of_the_same_size_is_imported_as_chosen_last(client, case):
+    first, last = _csv("A", "1.00"), _csv("A", "9.00")
+    assert len(first) == len(last)
+    listed = queue.record(case, GROUP, _sized(("a.csv", first)))["items"]
+    _keep(case, listed[0], first)
+    _keep(case, listed[0], last)
+    _over_v1(client, case, listed[0])
+    assert {row["amount"].rstrip("0").rstrip(".") for row in _flows(case)} == {"9"}
+
+
+def test_two_copies_of_one_file_arriving_together_leave_one_whole_copy(case):
+    data = _csv("A", "1.00") * 4000
+    other = bytes(reversed(data))
+    listed = queue.record(case, GROUP, _sized(("a.csv", data)))["items"]
+
+    async def both():
+        await asyncio.gather(queue.store(case, listed[0]["entry_id"], 0, _blocks(data, 4096)),
+                             queue.store(case, listed[0]["entry_id"], 0, _blocks(other, 4096)))
+    asyncio.run(both())
+    kept = (queue._root() / listed[0]["entry_id"] / "0").read_bytes()
+    assert kept in (data, other)
+    [row] = db.q_raw("select sha256,stored from import_intake_files where entry_id=?", [listed[0]["entry_id"]])
+    assert row["stored"] and row["sha256"] == hashlib.sha256(kept).hexdigest()
+    assert [item.name for item in queue._root().iterdir()] == [listed[0]["entry_id"]], "no temporary file is left"
+
+
+def test_a_copy_that_is_not_the_bytes_recorded_is_not_previewed_from(client, case):
     a = _csv("A", "1.00")
     listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
     _keep(case, listed[0], a)
-    answer = client.delete(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/files")
-    assert answer.status_code == 200, answer.text
-    assert [(item["name"], item["state"], item["staged"]) for item in answer.json()["items"]] == [("a.csv", "missing", False)]
-    assert not (queue._root() / listed[0]["entry_id"]).exists()
+    (queue._root() / listed[0]["entry_id"] / "0").write_bytes(_csv("A", "9.00"))
+    answer = client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview")
+    assert (answer.status_code, answer.json()["error"]["code"]) == (409, "import_intake_not_staged")
+    assert _flows(case) == [] and not (queue._root() / listed[0]["entry_id"]).exists()
+
+
+def test_a_copy_is_given_up_as_soon_as_its_commit_began(client, case):
+    a, b = _csv("A", "1.00"), _csv("B", "2.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a), ("b.csv", b)))["items"]
+    for entry, data in zip(listed, (a, b)):
+        _keep(case, entry, data)
+    _over_v1(client, case, listed[0])
+    assert [item.name for item in queue._root().iterdir()] == [listed[1]["entry_id"]]
+
+
+def test_files_of_a_case_keep_their_order_across_selections(client, case):
+    a, b = _csv("A", "1.00"), _csv("B", "2.00")
+    [first] = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    [second] = queue.record(case, "0" * 31 + "2", _sized(("b.csv", b)))["items"]
+    _keep(case, second, b)
+    # a has to be chosen again: b is not gone on with past it.
+    held = client.post(f"/api/v1/cases/{case}/imports/selections/{second['entry_id']}/preview")
+    assert (held.status_code, held.json()["error"]["code"]) == (409, "import_intake_held")
+    _keep(case, first, a)
+    waits = client.post(f"/api/v1/cases/{case}/imports/selections/{second['entry_id']}/preview")
+    assert (waits.status_code, waits.json()["error"]["code"]) == (409, "import_intake_wait")
+    _over_v1(client, case, first)
+    _over_v1(client, case, second)
+    assert queue.pending(case)["items"] == []
+
+
+def test_a_copy_whose_preview_a_process_did_not_survive_is_not_tried_by_itself_again(client, case, monkeypatch):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    queue.claim(case, listed[0]["entry_id"])  # the process ends inside the reading
+    queue.sweep(startup=True)
+    assert [(item["state"], item["staged"]) for item in queue.pending(case)["items"]] == [("missing", False)]
+    assert not any(queue._root().iterdir())
+
+
+def test_a_reading_that_fails_gives_the_copy_up_and_one_that_is_busy_keeps_it(client, case, monkeypatch):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    url = f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview"
+    real = imports.upload
+
+    async def busy(*args, **kwargs):
+        raise ServiceError(409, "preview_busy", "合成占用")
+    monkeypatch.setattr(imports, "upload", busy)
+    assert client.post(url).json()["error"]["code"] == "preview_busy"
+    assert queue.pending(case)["items"][0]["staged"] and not (queue._root() / listed[0]["entry_id"] / "claimed").exists()
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("synthetic")
+    monkeypatch.setattr(imports, "upload", broken)
+    assert client.post(url).status_code == 500
+    monkeypatch.setattr(imports, "upload", real)
+    assert not queue.pending(case)["items"][0]["staged"]
+    assert client.post(url).json()["error"]["code"] == "import_intake_not_staged"
+
+
+def test_clearing_copies_never_fails_over_one_it_cannot_remove(case, monkeypatch):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    _keep(case, listed[0], a)
+    stray = queue._root() / "incoming-stray"
+    stray.write_bytes(b"x")
+    monkeypatch.setattr(type(stray), "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(PermissionError("in use")))
+    queue.sweep(startup=True)
+    assert queue.pending(case)["items"][0]["staged"]
+
+
+def test_only_what_an_ended_process_left_is_marked_as_interrupted(case):
+    a = _csv("A", "1.00")
+    listed = queue.record(case, GROUP, _sized(("a.csv", a)))["items"]
+    assert [item["interrupted"] for item in queue.pending(case)["items"]] == [False]
+    queue._listed_here.discard(listed[0]["entry_id"])  # as after a restart
+    assert [item["interrupted"] for item in queue.pending(case)["items"]] == [True]

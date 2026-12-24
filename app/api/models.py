@@ -1379,6 +1379,7 @@ class ImportIntakeEntry(ContractModel):
     state: Literal["missing", "working", "partial", "settled"]
     import_ids: list[str]
     staged: bool = False
+    interrupted: bool = False
     files: list[ImportIntakeFile]
 
 
