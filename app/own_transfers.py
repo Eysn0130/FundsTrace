@@ -146,8 +146,8 @@ def refresh(connection, case_id=None):
     return changed
 
 
-def unstated(case_id, account=None):
-    """The records found here (of one ``account``'s own ledger) whose way no original states: the balances tell it, or
+def unstated(case_id, flow_ids=None):
+    """The records found here (among ``flow_ids``, when given) whose way no original states: the balances tell it, or
     nothing does."""
     from . import db
     return {int(row["flow_id"]) for row in db.q_raw(f"""select m.flow_id from own_transfers m
@@ -158,7 +158,8 @@ def unstated(case_id, account=None):
           and not exists (select 1 from flow_sources s join import_records r
               on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
               where s.case_id=m.case_id and s.flow_id=m.flow_id and {_STATED} is not null)
-          {"" if account is None else "and f.self_account=?"}""", [case_id, *([] if account is None else [account])])}
+          {"" if flow_ids is None else "and m.flow_id in (select unnest(?::bigint[]))"}""",
+                                                   [case_id, *([] if flow_ids is None else [sorted(flow_ids)])])}
 
 
 # The balances of the original decide where nothing states the way, and only where a run of rows proves them:

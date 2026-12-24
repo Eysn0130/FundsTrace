@@ -1089,3 +1089,27 @@ def test_a_receipt_written_with_a_minus_among_such_payments_is_still_told_by_the
     clues = [item["evidence"] for item in review(client, cid, found[B, A, "100.00"], x=5)["suggestions"]["targets"] if item["account"] == D]
     assert clues and all(clue["conditional_group_share"] is None and "全部来自" not in clue["judgment"] for clue in clues)
     assert _step(client, cid, found[B, A, "100.00"])["proof"]["grade"] == "amount_match"
+
+
+def test_a_direction_the_balances_gave_is_known_under_the_account_the_case_joins(client, make_case):
+    """Two files write one account in two ways: which of its records were told is asked of the joined account."""
+    from app import balance_chain
+    cid = make_case("SYN told and joined")
+    imported(client, cid, _dated_book(("2026-06-19 09:00:00", E, "进", "3.00", "8.00"), ("2026-06-19 10:00:00", E, "出", "1.00", "7.00"),
+                                      ("2026-06-19 11:00:00", E, "出", "1.00", "6.00")), "plain.csv")
+    apart = "-".join(A[at:at + 4] for at in range(0, len(A), 4))
+    imported(client, cid, _dated_book(
+        ("2026-05-19 07:00:00", E, "进", "30.00", "30.00"), ("2026-05-19 08:00:00", E, "出", "30.00", "0.00"),
+        ("2026-05-19 09:00:00", B, "进", "100.00", "100.00"), ("2026-05-19 10:00:00", C, "进", "-30.00", "70.00"),
+        ("2026-05-19 11:00:00", D, "出", "70.00", "0.00"), ("2026-05-19 12:00:00", E, "进", "5.00", "5.00")).replace(A.encode(), apart.encode()), "a.csv")
+    packed = client.get(f"/api/cases/{cid}/export").content
+    restored = client.post("/api/cases/import", files={"file": ("told.fundcase", packed)}).json()["case_id"]
+    for case_id in (cid, restored):
+        [account] = {row["self_account"] for row in db.q_raw("select self_account from effective_flows where case_id=?", [case_id])}
+        assert len({row["self_account"] for row in db.q_raw("select self_account from flows where case_id=?", [case_id])}) == 2
+        client.post("/api/main-accounts", json={"case_id": case_id, "account": account}).raise_for_status()
+        [told] = balance_chain.read_from_balances(case_id)
+        assert ledger_navigation._told(case_id, account) == {told}
+        [anchor] = db.q_raw("select id from effective_flows where case_id=? and amount=100", [case_id])
+        trace(client, case_id, anchor["id"])
+        assert _step(client, case_id, anchor["id"])["proof"]["grade"] == "amount_match"

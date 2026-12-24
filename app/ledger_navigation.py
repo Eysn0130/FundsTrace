@@ -784,7 +784,9 @@ def _told(case_id, account):
     minus = "starts_with(coalesce(json_extract_string(r.details_json,'$.source_signed_amount'),''),'-')"
 
     def read():
-        told = balance_chain.read_from_balances(case_id, account)
+        # The account's own records as the case knows it, whatever each original writes.
+        told = balance_chain.read_from_balances(case_id, [row["id"] for row in db.q_raw(
+            f"select id from {_flows(case_id, account)} where case_id=? and self_account=?", [case_id, account])])
         flagged = db.q_raw(f"""select s.flow_id id,r.source_id,r.member_path from flow_sources s join import_records r
                 on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
             where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {minus}
@@ -792,7 +794,7 @@ def _told(case_id, account):
                            [case_id, sorted(told)]) if told else []
         if not flagged:
             return told
-        written = db.q_raw(f"""with book as (select f.id,f.self_account,r.source_id,r.member_path,f.payer_account=f.self_account paid,{minus} minus
+        written = db.q_raw(f"""with book as (select f.id,f.self_account,r.source_id,r.member_path,coalesce(f.payer_account=f.self_account,false) paid,{minus} minus
                 from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
                 join flows f on f.case_id=s.case_id and f.id=s.flow_id
                 where r.case_id=? and r.source_id in (select unnest(?::varchar[])) and f.self_account in (f.payer_account,f.payee_account))
