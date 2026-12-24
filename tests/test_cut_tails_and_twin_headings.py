@@ -144,6 +144,9 @@ def test_a_cut_table_is_read_as_the_table_it_was_cut_from(case):
     if case == "misaligned_tail":
         # A cell is missing in its middle: neither table books that record.
         assert (reasons.pop(), expected.pop()) == ((5, "row_width"), (5, "invalid_direction"))
+    if case == "shifted_name":
+        # The row above holds name and account the other way round: which cell is the last one's account is left open.
+        assert (flows[-1].pop("payee_account"), booked_rows[-1].pop("payee_account")) == ("", "0000024")
     assert reasons == expected and flows == booked_rows
 
 

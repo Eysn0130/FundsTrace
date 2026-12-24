@@ -1876,7 +1876,7 @@ _SCALE_IN_CURRENCY = re.compile(r"[万萬千仟百佰亿億兆分角厘]|thousan
 OPEN_CURRENCY = "_open_currency"  # the writing itself, kept off the record
 CURRENCY_REASON = "币种栏的写法不能认定是哪种货币"
 # The code 01 or 001, which alone says nothing, where its row's yuan amount proves it (_domestic_cells).
-YUAN_AMOUNT_CNY_BASIS = "原表币种栏本行写01或001，同表人民币金额或余额与本行的相等，按人民币计"
+YUAN_AMOUNT_CNY_BASIS = "原表币种栏本行写01或001，同表的人民币金额、余额或币种名称证明，按人民币计"
 # A blank currency cell below a line that writes one foreign currency with the own account (_block_currencies).
 BLOCK_CURRENCY_BASIS = "原表币种栏本行为空，按本段账号处写明的币种计"
 # Bases of a CNY cell that yields to what a blank cell yields to.
@@ -8060,11 +8060,12 @@ _OTHER_BALANCE = re.compile(r"可用|冻结|上[日期次笔]|交易前|期初|�
 _YUAN_LABEL = re.compile(r"(?:币[种别]|标[志识]|日期?|时间|行名?|[账帐卡]号|(?<!金)户名?|名称?|代码)$")
 
 
-def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=()):
+def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=(), named_codes=()):
     """(proved, asked): the (row, column index) of each currency cell written 01 or 001 (F87).
 
     The code alone says nothing. A yuan amount or balance equal to the row's own
     proves it is the yuan's; without one the row counts with its currency open.
+    So does the currency's name in another column, wherever the code is written (``named_codes``).
     One proved row proves the code for the column, unless the column writes CNY
     another way too (156, 人民币). One that differs, or a yuan balance that differs from the row's balance,
     denies it.
@@ -8126,7 +8127,7 @@ def _domestic_cells(rows, header_no, candidates, proved_codes={}, open_codes=())
             # Proved on one and denied on none it means the yuan throughout.
             shown = {_text(rows[number - 1][column]) for number, place in proved if place == column}
             for place, code in plain.items():
-                (proved if code in shown and code not in denied and not otherwise else asked).add(place)
+                (proved if code not in denied and ((column, code) in named_codes or code in shown and not otherwise) else asked).add(place)
     return proved, asked
 
 
@@ -8142,19 +8143,32 @@ def _cn_candidates(candidates, number, cells, codes={}):
         for item in candidates["currency"]]}
 
 
+def _beside_payments(rows):
+    """The rows of a sheet that are no dated payment: a date beside a code under 资金收付标志, or beside amounts."""
+    flag = None
+    for row in filter(None, rows):
+        texts = [_text(cell) for cell in row]
+        flag = next((column for column, text in enumerate(texts) if _norm(text) == table_amount_sign.REPORT_FLAG), flag)
+        coded = flag is not None and flag < len(texts) and re.fullmatch(r"\d{1,3}", texts[flag])
+        if not (coded or sum(bool(re.fullmatch(r"[-+]?[\d,]+(?:\.\d+)?", text)) for text in texts) > 2 or any(
+                re.fullmatch(r"[-+]?[\d,]*\.\d\d", text) for text in texts)) or not any(
+                _time(cell) is not None for cell in row if _cell_present(cell)):
+            yield row
+
+
 def _coded_cny(rows, header_no, candidates):
     """({column: a bank's own number for a currency (001) that the table proves is CNY}, the (column, 01 or 001)
-    it shows as another currency or names in words not read) of one region.
+    it shows as another currency or names in words not read, those it shows as CNY beside other numbers) of one region.
 
     The number itself says nothing. It is CNY where every row that writes it and names its currency in another
     column names CNY, or where the balances of one own account run on without a break between a row that
     writes it and a row that writes CNY. One row the other way leaves it open, as two numbers in one column do.
     """
     if header_no is None or not table_structure_reading.fixed_headings():
-        return {}, set()
+        return {}, set(), set()
     heads, bound = rows[header_no] or (), {item["index"] for item in candidates.get("currency", ())
                                            if "index" in item and not item.get("coded_bank_csv")}
-    against = set()
+    against, named_cny = set(), set()
     names = {column for column, head in enumerate(heads) if column in bound or _currency_heading(_text(head))}
     found = {}
     for column in bound:
@@ -8202,9 +8216,11 @@ def _coded_cny(rows, header_no, candidates):
                         text == code and any(unread(_text(cells[other])) for other in names - {column} if other < len(cells))
                         for cells, text in body):
                     against.add((column, code))
+                elif shown_of(code):
+                    named_cny.add((column, code))
         if len(codes) == 1 and shown_of(code := codes.pop()) == {"CNY"}:
             found[column] = code
-    return found, against
+    return found, against, named_cny
 
 
 def _day_month_candidates(candidates, row, member, headers, orders, proofs, stated=None):
@@ -9101,7 +9117,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         else:
             issues.append("missing_identity")
     elif mode == "A" and table_structure_reading.exported_codes() and not any(
-            fields.get(name) for name in ("payer_account", "payee_account", "self_account", "self_card")):
+            fields.get(name) and not _identity_placeholder(fields[name])
+            for name in ("payer_account", "payee_account", "self_account", "self_card")):
         # Names alone are nobody's account: the payment would stand on none.
         issues.append("missing_identity")
     elif not fields["self_account"] and (mode == "B" or not table_structure_reading.fixed_headings() and any(
@@ -13881,9 +13898,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text for sheet in sheets for row in sheet["rows"] if row
         if table_amount_sign.names_letter(text := " ".join(filter(None, map(_text, row))))
         and not any(_time(cell) is not None for cell in row if _cell_present(cell)))
-    codes_turned = exported_codes and table_amount_sign.turns_report_codes(
-        " ".join(filter(None, map(_text, row))) for sheet in sheets for row in sheet["rows"] if row
-        if not any(_time(cell) is not None for cell in row if _cell_present(cell)))
+    codes_turned = exported_codes and any(
+        isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
+        for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "收付" in str(cell)) and table_amount_sign.turns_report_codes(
+        list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
     for sheet in sheets:
         raw_rows = sheet["rows"]
         sign_off = sign_receipt = False
@@ -14075,8 +14093,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         # What the source writes on units is looked for in every row, also those the reading lets go of.
-        cn_cells, (cny_codes, open_codes) = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
-        code_proved, code_asked = _domestic_cells(raw_rows, header_no, candidates, cny_codes, open_codes)
+        cn_cells, (cny_codes, open_codes, named_codes) = _cn_cells(raw_rows, header_no, candidates), _coded_cny(raw_rows, header_no, candidates)
+        code_proved, code_asked = _domestic_cells(raw_rows, header_no, candidates, cny_codes, open_codes, named_codes)
         cn_cells = (cn_cells | code_proved) - code_asked
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(

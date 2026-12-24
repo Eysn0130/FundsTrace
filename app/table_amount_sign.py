@@ -524,16 +524,19 @@ def report_codes(values):
     return bool(found) and found <= set(REPORT_CODES)
 
 
-def turns_report_codes(texts):
-    """Whether the notes may say of 01 or 02 anything but received and paid.
+def turns_report_codes(rows):
+    """Whether the notes among these rows may say of 01 or 02 anything but received and paid.
 
-    What says 01 received and 02 paid is taken out, and so are dates and the number of a page, a branch or an
+    What says 01 received and 02 paid is taken out, and so are dates and the number of a page, a teller or an
     attachment. A code still standing there then speaks against it: in a note whatever stands beside it, in a row that
-    writes an amount or an account only beside a word that names a side."""
-    for text in texts:
+    writes an amount or a number of its own only within a cell of words or beside a word that names a side."""
+    def left(text):
         text = _TWO_SIDED.sub(" ", unicodedata.normalize("NFKC", text))
-        rest = _NUMBERED.sub(" ", _CODES_RIGHT.sub(" ", _DATED.sub(" ", text)))
-        if _CODE.search(rest) and (not _FIGURES.search(rest) or _ANY_SIDE.search(_NO_SIDES.sub(" ", rest))):
+        return _NUMBERED.sub(" ", _CODES_RIGHT.sub(" ", _DATED.sub(" ", text)))
+    for cells in rows:
+        rest = left(" ".join(cells))
+        if _CODE.search(rest) and (not any(_FIGURE.fullmatch(cell.strip()) for cell in cells) or _ANY_SIDE.search(_NO_SIDES.sub(" ", rest))
+                                   or any(_CODE.search(left(cell)) for cell in cells if re.search(r"[^\W\d_]", cell))):
             return True
         # A single figure is a code only beside nothing but a side (1-付), or where 1 and 2 are both given a meaning.
         if _FIGURE_TURNED.search(rest) or {found[1] for found in _FIGURE_MEANS.finditer(rest)} == {"1", "2"}:
@@ -555,12 +558,14 @@ _LETTERS_FIRST = re.compile(rf"{_LETTER % 'I'}[\s、,/]*{_LETTER % 'O'}{_SAYS}{_
 _WORDS_FIRST = re.compile(rf"{_SAID_IN}[\s\-:=(]*{_LETTER % 'I'}|{_SAID_OUT}[\s\-:=(]*{_LETTER % 'O'}", re.I)
 _ANY_LETTER, _ANY_SIDE = re.compile(_LETTER % "[IO]", re.I), re.compile(f"{_SAID_IN}|{_SAID_OUT}", re.I)
 _LINK = r"(?:\s|[\-:=.、—–~>)\]】\"'“”]|分别|表示|代表|为|是|指)*(?:资金|款项)?"
-_CODES_RIGHT = re.compile(rf"(?<![\d.])[(\[【]?0?1\s*[、,/和及]\s*0?2(?!\d){_LINK}{_SAID_IN}\s*[、,/和及]\s*{_SAID_OUT}"
-                          rf"|(?<![\d.])[(\[【]?0?1(?!\d){_LINK}{_SAID_IN}|(?<![\d.])[(\[【]?0?2(?!\d){_LINK}{_SAID_OUT}", re.I)
-_DATED = re.compile(r"\d{4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}日?|月)?|\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?")
-_NUMBERED = re.compile(r"(?:柜员|机构|网点|支行|附件|附表|报表|编号|序号|批次|客户号|第|共)号?\s*[:：]?\s*0*[12](?!\d)|0*[12]\s*[页行笔条张份日号个户次]")
-_CODE = re.compile(r"(?<![\d.])0{1,3}[12](?![\d%]|[.,]\d)")
-_FIGURES = re.compile(r"\d{6}|\d\.\d\d(?!\d)")
+# Nothing but the side: 收费, 付息 and 转入他行 say something else.
+_WHOLE = r"(?:[款到方出入类项]|资金|金额)*(?![^\W\d_])"
+_CODES_RIGHT = re.compile(rf"(?<![\d.])[(\[【]?0?1\s*[、,/和及]\s*0?2(?!\d){_LINK}{_SAID_IN}\s*[、,/和及]\s*{_SAID_OUT}{_WHOLE}"
+                          rf"|(?<![\d.])[(\[【]?0?1(?!\d){_LINK}{_SAID_IN}{_WHOLE}|(?<![\d.])[(\[【]?0?2(?!\d){_LINK}{_SAID_OUT}{_WHOLE}", re.I)
+_DATED = re.compile(r"\d{4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}日?|月)?(?:\s*\d{1,2}:\d{2}(?!\d))?|\d{1,2}:\d{2}:\d{2}|\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?")
+_NUMBERED = re.compile(r"(?:柜员|机构|网点|附件|附表|第)号?\s*[:：]?\s*0*[12](?!\d)|共\s*0*[12]\s*[页笔条张份]")
+_CODE = re.compile(r"(?:(?<!\d)(?<!\d\.)|(?<=\d\.)(?=\d+\s*[^\W\d_元万]))0{1,3}[12](?![\d%]|[.,]\d)")
+_FIGURE = re.compile(r"\d{6,}|[-+]?[\d,]*\.\d\d")
 _NO_SIDES = re.compile(r"支行|[借贷]记卡|信用卡|存款账户|存[单折]|贷款")
 _FIGURE_TURNED = re.compile(rf"(?<![\d.A-Za-z])(?<!\d,)[12](?![\d%]|[.,]\d){_LINK}(?:{_SAID_IN}|{_SAID_OUT})(?!\w)"
                             rf"|(?:{_SAID_IN}|{_SAID_OUT})\s*[-:=(]\s*[12](?![\d%]|[.,]\d)", re.I)

@@ -182,12 +182,19 @@ def test_the_code_proved_on_one_row_is_the_yuan_throughout():
     assert _money(_codes(("001", "10.00", "10.00"), ("001", "20.00", ""))) == [("CNY", "10.00", "out"), ("CNY", "20.00", "out")]
 
 
+def test_the_name_of_the_currency_proves_the_code_beside_other_numbers():
+    plan = _codes(("01", "10.00", "人民币"), ("14", "20.00", "美元"), ("01", "30.00", "人民币"), beside="币种名称")
+    assert [(row["currency"], str(row["amount"])) for row in plan["rows"] if row["amount"] != 20] == [("CNY", "10.00"), ("CNY", "30.00")]
+    plan = _codes(("01", "10.00", "人民币"), ("14", "20.00", "美元"), ("01", "30.00", "美元"), beside="币种名称")
+    assert not [row for row in plan["rows"] if row["currency"] == "CNY"]
+
+
 @pytest.mark.parametrize("ends", [("付方帐户编号", "收方帐户编号"), ("付款账号", "收款账号")])
 def test_a_payment_on_nobody_s_account_is_not_counted(ends):
     known = ends[0] == "付款账号"
     head = ["交易时间", *ends, "付款人名称", "收款人名称", "交易金额", "币种"]
     row = ["2024-01-03 10:00:00", OWN, OTHER, "甲", "乙", "10.00", "人民币"]
-    blank = [row[0], "", "", *row[3:]]
+    blank = [row[0], "", "-", *row[3:]]
     plan = _read(head, row, blank)
     assert len(plan["rows"]) == known and _held(plan) == [(line, "missing_identity") for line in ((3,) if known else (2, 3))]
 
@@ -565,12 +572,12 @@ def test_the_original_amount_beside_the_name_of_its_currency():
 REPORT = ["交易日期", "账号", "户名", "资金收付标志", "交易金额", "交易金额折人民币", "交易金额折美元", "币种", "交易对手账号", "涉外收支交易分类与代码"]
 
 
-def _report(*codes, head=REPORT, note=None, undated=None):
+def _report(*codes, head=REPORT, note=None, undated=None, above=()):
     rows = [["20240105", OWN, "甲", code, f"{place}0.00", f"{place}0.00", "1.40", "CNY", OTHER, "", ""][:len(head)]
             for place, code in enumerate(codes, 1)]
     if undated:
         rows.append(["", OWN, "甲", undated, "1.00", "1.00", "0.10", "CNY", OTHER, ""])
-    plan = _read(head, *rows, *([[note, *[""] * (len(head) - 1)]] if note else []))
+    plan = _read(*([[*above, *[""] * (len(head) - len(above))]] if above else []), head, *rows, *([[note, *[""] * (len(head) - 1)]] if note else []))
     return [("in" if row["payee_account"] == OWN else "out", str(row["amount"])) for row in plan["rows"]]
 
 
@@ -588,7 +595,9 @@ def test_a_transaction_report_writes_01_received_and_02_paid():
                                   "01-减少 02-增加", "01=OUT 02=IN", "01-Debit，02-Credit", "01-提现，02-充值", "01:消费 02:退款",
                                   "01 withdrawal 02 deposit", "01:paid 02:received", "01：负 02：正", "付01收02", "付款用01，收款用02", "01.付 02.收", "1=负，2=正",
                                   "（01）付 （02）收", "01→付 02→收", "01/付 02/收", "付、收分别为01、02", "01/02 付/收", "01、02依次为付、收", "付款方：01 收款方：02",
-                                  "付款时填01，收款时填02", "支出类01 收入类02", "01:客户付款", "1付出 2收到", "付款标志为01，收款标志为02", "提现:01 充值:02"])
+                                  "付款时填01，收款时填02", "支出类01 收入类02", "01:客户付款", "1付出 2收到", "付款标志为01，收款标志为02", "提现:01 充值:02",
+                                  "01 行内付款 02 行内收款", "01个人付款 02个人收款", "01号付款 02号收款", "编号01付款 编号02收款", "客服电话95588123 01-提现 02-充值",
+                                  "说明：1.01表示付款 2.02表示收款", "01:02=付:收", "01-收费 02-付息"])
 def test_a_source_that_says_otherwise_of_the_codes_is_not_read_so(note):
     assert _report("02", "01", note=note) == []
 
@@ -600,11 +609,18 @@ def test_a_number_that_is_no_code_leaves_the_codes_as_the_report_means_them(note
     assert _report("02", "01", note=note) == [("out", "10.00"), ("in", "20.00")]
 
 
+@pytest.mark.parametrize("cells", [["导出日期", "20240105", "01-消费 02-退款"], ["报告编号", "20240105001", "说明", "01-消费 02-退款"],
+                                   ["代码", "01", "含义", "行内付款"]])
+def test_a_note_in_cells_beside_a_date_or_a_number_is_a_note(cells):
+    assert _report("02", "01", above=cells) == [] and _report("02", "01", above=[*cells[:-1], "合成"] if cells[0] != "代码" else ["合成"]) != []
+
+
 def test_codes_listed_one_to_a_row_are_read_together():
-    turns = table_amount_sign.turns_report_codes
+    def turns(rows):
+        return table_amount_sign.turns_report_codes([row.split("|") for row in rows])
     assert turns(["01 提现", "02 充值"]) and turns(["01 付", "02 收"])
     assert turns(["代码 01 含义 付款", "代码 02 含义 收款"]) and turns(["01 02", "付 收"]) and turns([OWN + " 01付 02收"])
-    assert not turns(["01 收", "02 付"]) and not turns(["合计 01 人民币 3.00", "合计 02 人民币 4.00"]) and not turns(["1 甲 个人存款账户"])
+    assert not turns(["01 收", "02 付"]) and not turns(["合计|01|人民币|3.00", "合计|02|人民币|4.00"]) and not turns(["1 甲 个人存款账户"])
 
 
 @pytest.mark.parametrize("codes, options", [
