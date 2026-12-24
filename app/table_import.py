@@ -27,7 +27,7 @@ import re
 import unicodedata
 import zipfile
 
-from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
+from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import direction_totals, import_progress, money
 from .table_mapping import (
@@ -1776,6 +1776,7 @@ _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items
 # F83: read only where the region names the item no other way.
 _LATE_FIELDS = {_norm(word): field for field, words in LATE_SYNONYMS.items() for word in words}
 _LATER_FIELDS = {_norm(word): field for field, words in LATER_SYNONYMS.items() for word in words}
+_ENDPOINT_ACCOUNTS = {_norm(word): field for field, words in ENDPOINT_ACCOUNT_SYNONYMS.items() for word in words}
 _ORIGINAL_AMOUNTS = {_norm(word): field for field, words in ORIGINAL_AMOUNT_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
 # F79: each split heading with a suffix of its own side, and of the other side (never read).
@@ -2935,7 +2936,9 @@ _OTHER_MONEY = re.compile(r"币|(?:入账|记账|发生|换算|清算|结算|到
 _NO_MONEY = re.compile(r"余额|日期|时间|[账帐卡]号|行$|汇率|牌价|方式")
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name"),
-               "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",)}
+               "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
+               "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
+               "currency": ("currency",)}
 
 
 def _late_headings(headers, profile, found):
@@ -2947,20 +2950,22 @@ def _late_headings(headers, profile, found):
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
     late = {}
     fields = {**_LATE_FIELDS, **_LATER_FIELDS} if table_structure_reading.cut_tails_and_twin_headings() else _LATE_FIELDS
-    if table_structure_reading.exported_codes() and found.get("currency"):
-        fields = {**fields, **_ORIGINAL_AMOUNTS}
+    if table_structure_reading.exported_codes():
+        fields = {**fields, **_ENDPOINT_ACCOUNTS}
+        if found.get("currency") or any(_ENDPOINT_ACCOUNTS.get(_header_parts(header, profile)[0]) == "currency" for header in headers):
+            fields = {**fields, **_ORIGINAL_AMOUNTS}
     for index, header in enumerate(headers):
         base, factor, unit = _header_parts(header, profile)
         if index not in placed and (field := fields.get(base)):
             late.setdefault(field, []).append((index, base, factor, unit))
-    for field, columns in late.items():
+    for field, columns in sorted(late.items(), key=lambda entry: entry[0] != "currency"):  # 原币金额 needs the currency column found
         if (len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field])
                 or field == "balance" and not table_structure_reading.fixed_headings()):
             continue
         [(index, base, factor, unit)] = columns
-        if base in _ORIGINAL_AMOUNTS and any(
+        if base in _ORIGINAL_AMOUNTS and (not found.get("currency") or any(
                 place not in {index, *(item.get("index") for item in found["currency"])} and not _NO_MONEY.search(_text(header))
-                and _OTHER_MONEY.search(_norm(_text(header))) for place, header in enumerate(headers)):
+                and _OTHER_MONEY.search(_norm(_text(header))) for place, header in enumerate(headers))):
             continue
         if (base == "实付金额" or base in _ORIGINAL_AMOUNTS) and any(place != index and _MONEY_WORD.search(_text(header))
                                   for place, header in enumerate(headers)):
@@ -4937,6 +4942,80 @@ def _may_have_moved(row, entries, headings, last_told, flags, money, sides, *, e
     return not all(fits(number, number) for number in range(len(row)))
 
 
+_SHIFT_REASON = "本行内容与表头错开一列（开头多一个空格子，时间和金额都落在右边一列），不能确定各格属于哪一列，未计入，待判定。"
+
+
+def _cut_blanks(row, headings, full, entries, candidates, *, ended):
+    """{column: why its cell is not taken} of a last record that lost only cells no record above writes, or None.
+
+    Its last cell stands in a column written above, and no column beyond is: so what it lost is its blank end, for
+    with a cell missing further left the last one would stand a column short of that. That alone does not tell where
+    something new is written at the end, so every cell must also be such as its column holds: none in a column no
+    record writes, none missing among those that every record writes of what counts, an own account written above.
+    A last cell shorter than those above it, where the file breaks off, may not be whole and is not taken; a time,
+    an amount or a balance must be known whole."""
+    width, end = len(headings), len(row) - 1
+    above = [[other[column].strip() for other in entries] for column in range(width)]
+    # Beside two columns of amounts a blank side may be the cell missing: _may_have_moved asks more there.
+    if candidates.get("income_amt") or candidates.get("expense_amt") or not row[end].strip() or any(
+            other[column].strip() for other in full for column in range(len(row), width)):
+        return None
+
+    def columns(*fields):
+        return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
+    numeric = {"decimal", "digits", "number"}
+    parties, selves, times = columns("counter_account", "counter_card"), columns("self_account", "self_card"), columns("trade_time", "time_part")
+    amounts, balances = columns("amount"), columns("balance")
+    # What the account was booked with replaces the amount: only where both are the same is it known whole and in place.
+    booked = {column for column, heading in enumerate(headings) if _norm(heading) in BOOKED_AMOUNT_HEADINGS}
+    statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]}
+    whole = {len(text) for text in above[end]}
+    for column, cell in enumerate(map(str.strip, row)):
+        kind, written = _cell_kind(cell), {_cell_kind(text) for text in above[column]}
+        if kind == "blank":
+            if column in balances and written != {"blank"} or "blank" not in written and (
+                    column in columns(*_ENTRY_FIELDS) | statuses | booked or _TELLS_HOW_TO_TAKE.search(headings[column])):
+                return None
+            continue
+        written.discard("blank")
+        if not written or written <= numeric and kind not in numeric or kind == "decimal" and kind not in written:
+            return None
+        if (column in times and kind not in written or column in amounts and kind not in written or column in balances and kind not in numeric
+                or column in booked and not any(_same_number(cell, row[place]) for place in amounts - {column} if place <= end)
+                or column in selves and cell not in above[column] and not (column == end and len(cell) in whole)
+                or column in columns("direction") and cell not in above[column] and not table_amount_sign.flag_word(_enum(cell))
+                or column in columns("currency") and cell not in above[column] and _source_currency(cell) not in _ISO_CURRENCIES):
+            return None
+    if not any(column <= end and _written_amount(row[column]) for column in amounts) or any(
+            _same_number(row[column], row[balance]) for column in amounts for balance in balances if max(column, balance) <= end):
+        return None
+    text = row[end].strip()
+    if not ended:
+        if end in amounts | balances | times:
+            return {} if _whole_last_cell(row, end, [other[:len(row)] for other in entries], candidates, joined="") else None
+        if len(text) < min(whole - {0}) or end in parties and any(other != text and other.startswith(text) for other in above[end]):
+            return {end: "cut"}
+    # A number of a column further right may stand in the account's place, unless it is as long as those written there.
+    if end in parties and len(text) not in whole and any(_NUMBER_HEADING.search(heading) for heading in headings[len(row):]):
+        return {end: "moved"}
+    return {}
+
+
+def _shifted(row, candidates):
+    """Whether the cells of a row stand one column right of their headings: its first cell is blank, and its time
+    and its amount are read there and not under their own."""
+    def cell(item, step):
+        return _text(row[item["index"] + step]) if item["index"] + step < len(row) else ""
+
+    days = [item for item in candidates.get("trade_time", ()) if "index" in item]
+    amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ()) if "index" in item]
+    numbers = {"decimal", "digits"}
+    return bool(table_structure_reading.exported_codes() and row and not _text(row[0]) and days and amounts
+                and _time(cell(days[0], 0)) is None and _time(cell(days[0], 1)) is not None
+                and not any(_cell_kind(cell(item, 0)) in numbers for item in amounts)
+                and any(_cell_kind(cell(item, 1)) in numbers for item in amounts))
+
+
 def _cut_tail(rows, start, last, candidates, *, ended):
     """(blank cells lost, {column: why its account is not taken}, doubts) of ``last``, the last transaction record (F86).
 
@@ -4981,6 +5060,11 @@ def _cut_tail(rows, start, last, candidates, *, ended):
                and any(_cell_kind(other[column]) in numeric for column in money)]
     if not entries:
         return 0, {}, ()
+    if table_structure_reading.exported_codes() and (
+            blanks := _cut_blanks(row, rows[start], full, entries, candidates, ended=ended)) is not None:
+        balances = [column for column in columns(("balance",)) if column < len(row)]
+        joins = _balance_joins(entries[-1], row, money, balances) if balances else ""
+        return width - len(row), blanks, (*(("balance",) if balances and not joins else ()), *(("cell",) if blanks else ()))
     above = [other[:len(row)] for other in entries]
     kinds = [[_cell_kind(cell) for cell in other] for other in above]
     row_kinds = [_cell_kind(cell) for cell in row]
@@ -8230,11 +8314,33 @@ def _without_twins(row, candidates):
                              + (added if field == "trade_time" else []) for field in ("trade_time", "time_part")}}
 
 
-# What may stand where a clock belongs and is none (5, 0, 25:61, 10203045): figures and their marks, or no figure at all.
-_NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[^\d]{1,12}")
+# What may stand where a clock belongs and is none (5, 0, 25:61): figures and their marks, or a word for nothing written.
+# Any other word (小计, 已冲正) says what the row is.
+_NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
 # A day written whole, then a clock not read.
 _DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})[ T.]+[\d:：.]{1,8}")
 _MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
+
+
+def _hundredth_clocks(candidates, rows, header_no):
+    """``candidates`` with each clock column of eight figures marked that its cells show to be HHMMSScc: every one
+    reads so, none is its row's day, and one starts with no year."""
+    if not table_structure_reading.exported_codes():
+        return candidates
+    marked = {}
+    days = [item for item in candidates.get("trade_time", ()) if _norm(item.get("source_name", "")) not in _CLOCK_HEADERS]
+    for field in ("trade_time", "time_part"):
+        for item in candidates.get(field, ()):
+            if item in days or item.get("time_format") or "index" not in item:
+                continue
+            cells = [(text, row) for row in rows[header_no:] if row and re.fullmatch(r"\d{8}", text := _text(_value(row, item)))]
+            if (days and cells and all(table_financial.clock(text[:6]) for text, _row in cells)
+                    and any(not re.match("19|20", text) for text, _row in cells)
+                    and not any(_time(_value(row, day)) == _time(text) is not None for text, row in cells for day in days)):
+                marked[id(item)] = True
+    return candidates if not marked else {**candidates, **{
+        field: [{**item, "hundredths": True} if id(item) in marked else item for item in candidates[field]]
+        for field in ("trade_time", "time_part") if field in candidates}}
 
 
 def _certain_times(row, candidates):
@@ -8264,9 +8370,9 @@ def _certain_times(row, candidates):
                 if (item.get("time_format") or not text or not _NO_CLOCK.fullmatch(text) or table_financial.clock(text) or _plain_clock(text)
                         or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
                     continue
-                other = _time(text)
-                # Eight figures are another day near this one, or a clock to the hundredth: 10203045.
-                if other is None or _date_only(text) and abs((other.date() - day).days) > 366 and table_financial.clock(text[:6]):
+                # Eight figures are a day, unless the column shows them to be clocks to the hundredth (10203045); an amount
+                # to the cent is no clock of this row but a cell moved here.
+                if item.get("hundredths") if re.fullmatch(r"\d{8}", text) else not (_time(text) or re.fullmatch(r"\d+\.\d\d", text)):
                     gone.add((field, item.get("index")))
     left = [(field, item, _text(_value(row, item))) for field in fields for item in kept[field]
             if (field, item.get("index")) not in gone and not item.get("time_format")]
@@ -8726,6 +8832,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             direction_values.append("in")
         elif value in _OUT:
             direction_values.append("out")
+        elif value and amount_sign is not None and amount_sign.get("report_codes"):
+            direction_values.append(table_amount_sign.REPORT_CODES[table_amount_sign.letter_code(value)])
+            _sign_used(amount_sign, "flag_word")
         elif (value and amount_sign is not None and table_structure_reading.exported_codes()
               and table_amount_sign.letter_code(value) in table_amount_sign.LETTERS):
             letter = table_amount_sign.LETTERS[table_amount_sign.letter_code(value)]
@@ -9396,8 +9505,15 @@ def _lists_codes(row):
         _time(cell) is not None for cell in row if _cell_present(cell))
 
 
-def _paired_letters(raw_rows, header, candidates, headers, cache, path, current):
-    """Whether the flag column writes both I and O and nothing else on the timed rows, up to a header that moves the column."""
+def _report_layout(headers, candidates):
+    """Whether the region is a suspicious-transaction report's own, its flag under that report's heading."""
+    flags = [item["index"] for item in candidates.get("direction", ()) if "index" in item]
+    return (len(flags) == 1 and flags[0] < len(headers) and _norm(_text(headers[flags[0]])) == table_amount_sign.REPORT_FLAG
+            and not candidates.get("balance") and table_amount_sign.REPORT_FIELDS <= {_norm(_text(header)) for header in headers})
+
+
+def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current):
+    """Whether ``told`` of the flags of the timed rows, up to a header that moves their column."""
     columns = tuple(item["index"] for item in candidates.get("direction", ()) if "index" in item)
     key = path, columns, tuple(map(_text, headers))
     if key not in cache:
@@ -9412,7 +9528,7 @@ def _paired_letters(raw_rows, header, candidates, headers, cache, path, current)
                 flags = [text for index in columns if index < len(cells) and (text := _text(cells[index])) and text not in names]
                 if flags and any(_time(_value(cells, item)) is not None for item in candidates.get("trade_time", ())):
                     yield from flags
-        cache[key] = bool(columns) and table_amount_sign.paired_letters(written())
+        cache[key] = bool(columns) and told(written())
     return cache[key]
 
 
@@ -13693,7 +13809,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
-    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters = [], set(), set(), {}, {}, {}
+    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags = [], set(), set(), {}, {}, {}, {}
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
@@ -13710,6 +13826,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text for sheet in sheets for row in sheet["rows"] if row
         if table_amount_sign.names_letter(text := " ".join(filter(None, map(_text, row))))
         and not any(_time(cell) is not None for cell in row if _cell_present(cell)))
+    codes_turned = exported_codes and any(
+        table_amount_sign.turns_report_codes(" ".join(filter(None, map(_text, row)))) for sheet in sheets for row in sheet["rows"] if row
+        if not any(_time(cell) is not None for cell in row if _cell_present(cell)))
     for sheet in sheets:
         raw_rows = sheet["rows"]
         sign_off = sign_receipt = False
@@ -13828,6 +13947,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         unit_words, merged_units = {}, {}
         if header_no is not None:
             candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows, profile, unit_words)
+            candidates = _hundredth_clocks(candidates, raw_rows, header_no + 1)
             merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         # The question of each line that keeps rows from CNY, by its number.
@@ -14176,6 +14296,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
+                candidates = _hundredth_clocks(candidates, raw_rows, index)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
                 if late_own_yields and (bare := _without_late_own(candidates)) is not None:
@@ -14246,7 +14367,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          f"表头有 {len(headers)} 格，不能唯一并回，原文可查，待核后办理。")
                 if profile in CSV_DIRECT_ORIGINAL_PROFILES:
                     details["reason"] = f"本行有 {len(row)} 个实有原格，原表头有 {len(headers)} 格。缺哪列待核，按原位置保存。"
-                if lost_cells == 0:
+                if _shifted(row, candidates):
+                    details["reason"] = _SHIFT_REASON
+                    details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
+                        {"cells": len(row), "columns": len(headers), "shift": 1}, sort_keys=True, separators=(",", ":"))
+                elif lost_cells == 0:
                     details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
                         {"cells": len(row), "columns": len(headers)}, sort_keys=True, separators=(",", ":"))
             elif region_error:
@@ -14301,13 +14426,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         for item in row_money_candidates["currency"]]}
                 if untaken:
                     # A counterparty account that may be cut short or another number: kept as written, given to nobody.
-                    structure_notes["counterparty"] = "；".join(
-                        f"文件在第 {column + 1} 列结束，对方账号可能没写完，待核，未采用" if why == "cut"
+                    party = {item.get("index") for field in ("counter_account", "counter_card") for item in candidates.get(field, ())}
+                    structure_notes["counterparty" if party & set(untaken) else "last_cell"] = "；".join(
+                        f"文件在第 {column + 1} 列结束，{'对方账号' if column in party else '这一格'}可能没写完，待核，未采用" if why == "cut"
                         else f"本行缺格，第 {column + 1} 列的号码可能是右边移来的，不能确定是对方账号，待核，未采用"
                         for column, why in sorted(untaken.items()))
                     row_money_candidates = {**row_money_candidates, **{
-                        field: [item for item in row_money_candidates.get(field, ()) if item.get("index") not in untaken]
-                        for field in ("counter_account", "counter_card") if field in row_money_candidates}}
+                        field: [item for item in items if item.get("index") not in untaken]
+                        for field, items in row_money_candidates.items()
+                        if any(item.get("index") in untaken for item in items)}}
                 if block_lines and _writes_entry([_text(cell) for cell in row], candidates):
                     if stated := _block_currencies([cells for _number, cells in block_lines]):
                         # A later block replaces what the lines above the first header state.
@@ -14390,8 +14517,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "plus_written": _plus_written(
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, plus_written, sheet["path"], row),
-                                 "letters": exported_codes and not letters_turned and _paired_letters(
-                                     raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                 "report_codes": exported_codes and not codes_turned and _report_layout(headers, candidates) and _flags_all(
+                                     table_amount_sign.report_codes, raw_rows,
+                                     document["header_rows"][-1] if document["header_rows"] else 0,
+                                     candidates, headers, report_flags, sheet["path"], row),
+                                 "letters": exported_codes and not letters_turned and _flags_all(
+                                     table_amount_sign.paired_letters, raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_letters, sheet["path"], row),
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
@@ -14466,6 +14597,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The last row lost cells at its end and something that would vouch for it: counted and asked about.
                     details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
                         {"cells": len(row) - lost_cells, "columns": len(headers), "doubts": doubts}, sort_keys=True, separators=(",", ":"))
+                if structure and result is None and disposition == "unresolved" and _shifted(row, candidates):
+                    parsed_details.update(reason=_SHIFT_REASON)
+                    details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
+                        {"cells": len(row), "columns": len(headers), "shift": 1}, sort_keys=True, separators=(",", ":"))
                 if structure and result is not None and (posted := next((
                         item for item in candidates.get("trade_time", ())
                         if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
@@ -14579,7 +14714,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     currency_reason = None
                 booked = (_booked_amount(row, headers, row_candidates, declared_account_currency if in_block else "")
                           if sign_reading and result is not None and not currency_reason else None)
-                if booked and _block_currency_read() and (not booked[1] or block_currency and in_block and booked[1] != block_currency):
+                if open_currency and booked:
+                    if open_currency := booked[2] or not booked[1]:
+                        # No currency is written for the booked amount either: CNY would only be its default.
+                        booked = (booked[0], "", False)
+                    else:
+                        parsed_details.pop(unit_statement_reading.CURRENCY_QUESTION_FIELD, None)
+                        parsed_details.pop("reason", None)
+                if booked and not open_currency and _block_currency_read() and (not booked[1] or block_currency and in_block and booked[1] != block_currency):
                     question = currency_questions.get(block_line if booked[1] else preamble_blank_row)
                     currency_reason = "账号处写明的币种与本行入账币种不一致或不明，金额待核。"
                 if (not currency_reason and result is not None and (
@@ -14614,7 +14756,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     sign_used.add("booked_amount")
                     parsed_details.update(source_transaction_amount=format(result["amount"], ".2f"),
                                           source_transaction_currency=result["currency"],
-                                          currency_basis=BOOKED_CURRENCY_BASIS)
+                                          currency_basis=UNBOUND_CURRENCY_BASIS if open_currency else BOOKED_CURRENCY_BASIS)
                     result = {**result, "amount": amount_value, "currency": currency_value}
                     parsed_details["flow_sha256"] = flow_digest(result)
                     parsed_details.pop("source_ledger_evidence", None)

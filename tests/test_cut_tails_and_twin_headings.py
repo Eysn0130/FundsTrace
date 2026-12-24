@@ -900,3 +900,62 @@ def test_a_package_carries_the_reading(client, make_case):
     response = client.post("/api/cases/import", files={"file": ("合成.fundcase", pack)})
     assert response.status_code == 200, response.text
     assert client.get(f"/api/v1/cases/{response.json()['case_id']}/flows").json()["total"] == 4
+
+
+OTHER_PARTY = "20010000000000000034"
+FEEDBACK = ["查询账号", "查询卡号", "借贷标志", "币种", "交易金额", "交易余额", "交易时间", "交易对方账号", "交易对方卡号", "交易是否成功"]
+QUERIED = "6222000000000019"
+
+
+def _fed(day, flag, amount, balance, party, *end):
+    return [OWN, QUERIED, flag, "人民币", amount, balance, f"2024-01-0{day} 10:00:00", party, "", "成功", *end]
+
+
+BLANK_ENDS = {   # what is lost is blank in every row above, and the file ends without a line end
+    "a teller number, newest first": (
+        [*FEEDBACK, "交易柜员号", "交易渠道", "备注"],
+        [_fed(5, "出", "50.00", "850.00", PARTY, "1000011", "", ""), _fed(4, "出", "100.00", "900.00", PARTY, "1000012", "", "")],
+        _fed(3, "进", "1000.00", "1000.00", OTHER_PARTY, "1000013"), []),
+    "whether it succeeded, oldest first": (
+        [*FEEDBACK, "对方IP", "MAC"], [_fed(3, "进", "1000.00", "1000.00", PARTY, "", ""), _fed(4, "出", "100.00", "900.00", PARTY, "", "")],
+        _fed(5, "出", "50.00", "850.00", OTHER_PARTY), []),
+    "a card of the owner, no balance going on": (
+        [*FEEDBACK, "本方卡号", "", ""], [_fed(3, "进", "1000.00", "7.00", PARTY, QUERIED, "", ""), _fed(4, "出", "100.00", "5.00", "", QUERIED, "", "")],
+        _fed(5, "出", "50.00", "3.00", PARTY, "6222000000000027"), ["balance"]),
+    "a note and columns without a name": (
+        [*WHOLE, "备注", "", ""], [["2024-01-03", OWN, "贷", "1000.00", "1000.00", "AB01", "", ""], ["2024-01-04", OWN, "借", "100.00", "900.00", "AB02", "", ""]],
+        ["2024-01-05", OWN, "借", "50.00", "999.00", "AB03"], ["balance"]),
+    "a summary shorter than some": (
+        [*WHOLE, "摘要", "交易备注"], [["2024-01-03", OWN, "贷", "1000.00", "1000.00", "转账汇入一二三四", ""], ["2024-01-04", OWN, "借", "100.00", "900.00", "消费", ""]],
+        ["2024-01-05", OWN, "借", "50.00", "850.00", "费用"], [])}
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+@pytest.mark.parametrize("case", BLANK_ENDS)
+def test_a_last_record_that_lost_only_its_blank_end_is_counted(case, end):
+    head, rows, last, doubts = BLANK_ENDS[case]
+    record, booked_row = _last_record(head, rows, last, end)
+    assert record["disposition"] == "accepted" and str(booked_row["amount"]) in last
+    if "交易对方账号" in head:
+        assert last[7] in {booked_row["payer_account"], booked_row["payee_account"]}
+    assert json.loads(record["details"].get("cut_tail_question", "{}")).get("doubts", []) == doubts
+
+
+def test_a_last_cell_shorter_than_those_above_is_left_blank_and_asked_about():
+    rows = [[*_fed(3, "进", "1000.00", "1000.00", PARTY, "本人转账", "")], [*_fed(4, "出", "100.00", "900.00", PARTY, "消费支出", "")]]
+    for last, field, place in ((_fed(5, "出", "50.00", "850.00", PARTY, "费"), "summary", 11), (_fed(5, "出", "50.00", "850.00", PARTY[:9])[:8], "payee_account", 8)):
+        above = rows if place == 11 else [[*row[:8], "", "", "", ""] for row in rows]
+        record, booked_row = _last_record([*FEEDBACK, "摘要", "备注"], above, last, "")
+        assert (str(booked_row["amount"]), booked_row[field]) == ("50.00", "")
+        assert json.loads(record["details"]["cut_tail_question"])["doubts"] == ["cell"]
+        assert f"文件在第 {place} 列结束" in json.dumps(record["details"], ensure_ascii=False)
+
+
+def test_rows_that_stand_a_column_right_of_their_headings_are_held_and_told_so():
+    head = ["客户号", "客户名称", "账号", "交易日期", "交易时间", "借贷标志", "现转", "交易金额", "账户余额", "对手账号", "", ""]
+    row = ["", "", "合成甲", OWN, "20240105", "102030", "借", "转", "10.00", "90.00", PARTY]
+    plan = table_import.parse(tsv(head, [*row, ""], [*row, ""], row, end=""), suffix=".tsv", _structure_reading=True, _amount_sign=True,
+                              _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True)
+    held_rows = [record for record in plan["records"] if record["disposition"] == "unresolved"]
+    assert plan["rows"] == [] and [record["source_row"] for record in held_rows] == [2, 3, 4]
+    assert all("与表头错开一列" in record["details"]["reason"] and json.loads(record["details"]["cut_tail_question"])["shift"] == 1 for record in held_rows)

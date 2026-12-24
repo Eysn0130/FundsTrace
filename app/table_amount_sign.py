@@ -510,6 +510,28 @@ def paired_letters(values):
     return found == set(LETTERS)
 
 
+# A suspicious-transaction report writes 资金收付标志 as 01 received, 02 paid: 《银行业金融机构反洗钱现场检查数据接口规范
+# （试行）》, table 15 (tb_sus_report), field TSDR「01：收；02：付」. Told by its heading beside the other fields of that table.
+REPORT_CODES = {"01": "in", "02": "out"}
+REPORT_FLAG = "资金收付标志"
+REPORT_FIELDS = frozenset({"交易金额折人民币", "交易金额折美元", "涉外收支交易分类与代码"})
+_MEANS = r"[^\w]*(?:表示|代表|为|是)?[^\w]*"
+_CODES_RIGHT = re.compile(rf"(?<!\d)01{_MEANS}(?:收入?|进|贷)方?款?|(?<!\d)02{_MEANS}(?:付|支出?|出|借)方?款?")
+_CODES_TURNED = re.compile(rf"(?<!\d)01{_MEANS}[付支出借]|(?<!\d)02{_MEANS}[收入进贷]"
+                           rf"|(?:付|支出?|出|借)方?款?{_MEANS}01(?!\d)|(?:收入?|进|贷)方?款?{_MEANS}02(?!\d)")
+
+
+def report_codes(values):
+    """Whether a flag column writes 01 and 02 as that report does, and, blanks apart, nothing else."""
+    found = {value for value in map(letter_code, values) if value}
+    return bool(found) and found <= set(REPORT_CODES)
+
+
+def turns_report_codes(text):
+    """Whether a note gives 01 or 02 the other side."""
+    return bool(_CODES_TURNED.search(_CODES_RIGHT.sub(" ", unicodedata.normalize("NFKC", text))))
+
+
 def letter_code(value):
     """A flag as a code: without spaces, small and in half width."""
     return unicodedata.normalize("NFKC", re.sub(r"\s+", "", value or "")).lower()

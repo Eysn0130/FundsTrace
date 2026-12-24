@@ -100,6 +100,12 @@ LATER_SYNONYMS = {
 
 # 自 table-structure-reading-v13（F87）起，另有币种列、又没有别的金额列时才读的写法。
 ORIGINAL_AMOUNT_SYNONYMS = {"amount": ["原币金额"]}
+# 同上起读：账户两字写在中间的付款、收款账号；币种列的另一写法，只在本表没有别的币种列时读。
+ENDPOINT_ACCOUNT_SYNONYMS = {
+    "payer_account": ["付款账户账号", "付款账户卡号", "付款方账户账号", "付款人账户账号"],
+    "payee_account": ["收款账户账号", "收款账户卡号", "收款方账户账号", "收款人账户账号"],
+    "currency": ["货币名称"],
+}
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；

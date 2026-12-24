@@ -440,10 +440,31 @@ def test_a_dot_after_the_day_is_no_part_of_it(heading, day):
     assert _stamps([heading], day) == ["2024-01-05 00:00:00"]
 
 
-@pytest.mark.parametrize("clock", ["5", "0", "24", "9:3", "25:61", "不详", "10203045", "20121015", "20240105"])
+@pytest.mark.parametrize("clock", ["5", "0", "24", "9:3", "25:61", "不详", "—", "无", "10203045", "20240105"])
 def test_a_clock_nobody_reads_leaves_the_day(clock):
     """The day counts, the clock is not guessed."""
     assert _stamps(["交易日期", "交易时间"], "2024-01-05", clock) == ["2024-01-05 00:00:00"]
+
+
+@pytest.mark.parametrize("word", ["合计", "小计", "承前页", "期初", "作废", "失败", "已冲正", "次日", "30.00"])
+def test_a_word_that_tells_what_the_row_is_leaves_it_held(word):
+    assert _stamps(["交易日期", "交易时间"], "2024-01-05", word) == ["invalid_time"]
+
+
+def _clocks(*pairs):
+    plan = _read(["交易日期", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额"],
+                 *([day, clock, OWN, OTHER, "出", "10.00"] for day, clock in pairs))
+    return [str(row["trade_time"])[:10] for row in plan["rows"]], [record["reason_code"] for record in plan["records"]
+                                                                  if record["disposition"] == "unresolved"]
+
+
+def test_eight_figures_are_a_clock_to_the_hundredth_only_as_the_column_shows():
+    assert _clocks(("20240105", "10203045"), ("20240106", "20121015")) == (["2024-01-05", "2024-01-06"], [])
+    # Another day, however far off, or no day at all is not passed over.
+    assert _clocks(("20240107", "20220107")) == ([], ["conflicting_time"])
+    assert _clocks(("20240229", "20240230"))[0] == []
+    # A column that also writes its rows' days holds days.
+    assert _clocks(("20240105", "20240105"), ("20240106", "10203045")) == (["2024-01-05"], ["invalid_time"])
 
 
 @pytest.mark.parametrize("stamp", ["2024-01-05 5", "2024-01-05 25:61", "20240105 7"])
@@ -472,3 +493,42 @@ def test_a_time_to_the_second_goes_before_the_same_to_the_minute(heads):
 def test_a_minute_beside_its_seconds_and_the_day():
     assert _stamps(["交易日期", "交易时间", "交易时分秒"], "2024-01-05", "10:20", "10:20:30") == ["2024-01-05 10:20:30"]
     assert _stamps(["交易日期", "交易时间", "交易时分秒"], "2024-01-05", "10:21", "10:20:30") == ["conflicting_time"]
+
+
+@pytest.mark.parametrize("payer, payee", [("付款账户账号", "收款账户账号"), ("付款账户卡号", "收款账户卡号"), ("付款方账户账号", "收款方账户账号")])
+def test_the_accounts_of_payer_and_payee_are_read(payer, payee):
+    [row] = _read(["交易时间", payer, "付款账户户名", payee, "收款账户户名", "交易金额"],
+                  ["2024-01-05 10:00:00", OWN, "甲", OTHER, "乙", "10.00"])["rows"]
+    assert (row["payer_account"], row["payer_name"], row["payee_account"], row["payee_name"]) == (OWN, "甲", OTHER, "乙")
+
+
+def test_the_original_amount_beside_the_name_of_its_currency():
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "原币金额", "货币名称"]
+    [row] = _read(head, ["2024-01-05 10:00:00", OWN, OTHER, "出", "10.00", "人民币元"])["rows"]
+    assert (str(row["amount"]), row["currency"]) == ("10.00", "CNY")
+    [row] = _read(head, ["2024-01-05 10:00:00", OWN, OTHER, "出", "10.00", "美元"])["rows"]
+    assert row["currency"] == "USD"
+
+
+REPORT = ["交易日期", "账号", "户名", "资金收付标志", "交易金额", "交易金额折人民币", "交易金额折美元", "币种", "交易对手账号", "涉外收支交易分类与代码"]
+
+
+def _report(*codes, head=REPORT, note=None):
+    rows = [["20240105", OWN, "甲", code, f"{place}0.00", f"{place}0.00", "1.40", "CNY", OTHER, "", ""][:len(head)]
+            for place, code in enumerate(codes, 1)]
+    plan = _read(head, *rows, *([[note, *[""] * (len(head) - 1)]] if note else []))
+    return [("in" if row["payee_account"] == OWN else "out", str(row["amount"])) for row in plan["rows"]]
+
+
+def test_a_transaction_report_writes_01_received_and_02_paid():
+    """《银行业金融机构反洗钱现场检查数据接口规范（试行）》, table 15, field TSDR."""
+    assert _report("02", "01", "01") == [("out", "10.00"), ("in", "20.00"), ("in", "30.00")]
+    assert _report("01") == [("in", "10.00")]
+    assert _report("02", "01", note="资金收付标志：01-收，02-付") == [("out", "10.00"), ("in", "20.00")]
+
+
+@pytest.mark.parametrize("codes, options", [
+    (("02", "01"), {"head": REPORT[:-1]}), (("02", "01"), {"head": [name.replace("资金收付", "收付") for name in REPORT]}),
+    (("02", "03"), {}), (("1", "2"), {}), (("02", "01"), {"note": "01付 02收"}), (("02", "01"), {"head": [*REPORT, "余额"]})])
+def test_the_codes_of_any_other_table_are_not_read_so(codes, options):
+    assert _report(*codes, **options) == []

@@ -46,7 +46,7 @@ def _metadata(case_id, ids):
 
 def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     """Read currency gaps from active source links, including historical tables."""
-    from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS
+    from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS, UNBOUND_CURRENCY_BASIS
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
     if zoned:
@@ -68,9 +68,10 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
              or (? and f.trade_time=date_trunc('day',?::timestamp))
              or coalesce(f.trade_time_utc,f.trade_time) is null)))
           and op.active is distinct from false and r.disposition in ('imported','duplicate')
-          and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?)""",
+          and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?,?)""",
         [case_id, list(ids), has_window, account, account, zoned, scan_start, end, has_window and not zoned, start,
-         "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS])
+         "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS,
+         UNBOUND_CURRENCY_BASIS])
     if not has_window or not gaps:
         return gaps
     # A stored CNY fallback can also compete with a non-CNY ledger. Read

@@ -714,7 +714,7 @@ def test_any_foreign_name_on_another_sheet_withholds_cny(client, make_case, note
 def test_any_foreign_name_in_another_file_withholds_cny(client, make_case):
     cid = make_case("Synthetic file note")
     _import_all(client, cid, "bundle.zip", _zip([("说明.csv", "本账户为英镑账户\n"), ("交易明细.csv", LEDGER_TEXT)]))
-    assert funds(client, cid) == (0, [])
+    assert funds(client, cid) == _open(1, "1.03")
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
@@ -1055,5 +1055,23 @@ def test_a_ready_under_currency_6_cannot_commit_an_aligned_foreign_block(client,
     current = client.post(base + "/preview", json={"mode": ready["mode"], "mapping": ready["mapping"]})
     assert current.status_code == 200, current.text
     job = complete(client, cid, current.json())
-    assert job["stage"] == "done" and job["result"]["ok"] == 0, job
-    assert funds(client, cid)[0] == 0
+    assert job["stage"] == "done" and job["result"]["ok"] == 2, job
+    count, [total] = funds(client, cid)
+    assert (count, total["currency"]) == (2, "")
+
+
+def test_a_booked_amount_brings_no_yuan_to_a_row_whose_currency_is_open(client, make_case):
+    """CNY, the default of a booked amount without a currency, is no evidence; a currency written for it is."""
+    def booked(name, heads, cells):
+        cid = make_case(f"Synthetic open booked {name}")
+        source = register(client, cid, ("plain.csv", f"账户：美元、港币\n{HEAD},入账金额{heads}\n{ROW},12.00{cells}\n".encode()))
+        [row] = [row for row in source["rows"].values() if row["disposition"] == "imported"]
+        return funds(client, cid), row["details"]
+    held, details = booked("alone", "", "")
+    assert held == (1, [{"currency": "", "amount": "12.00"}])
+    assert details["reason"] == OPEN_REASON and "currency_question" in details
+    held, details = booked("blank", ",入账币种", ",")
+    assert held == (1, [{"currency": "", "amount": "12.00"}]) and "currency_question" in details
+    held, details = booked("written", ",入账币种", ",HKD")
+    assert held == (1, [{"currency": "HKD", "amount": "12.00"}])
+    assert "币种待定" not in (details.get("reason") or "") and "currency_question" not in details
