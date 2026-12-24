@@ -7,7 +7,7 @@ import pytest
 from app import db
 from app.services.decisions import queue, registry
 from test_product_card_queue import local  # noqa: F401
-from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, rows_by, statement, trace
 from test_trace_proof_grades import ledger
 from test_trace_review import review
 from test_trace_route import _own_only_book, _register_payee, _reopen, model_path  # noqa: F401
@@ -433,9 +433,10 @@ def test_a_bounded_step_opened_while_off_the_canvas_comes_back_with_its_dot(clie
 
 @pytest.mark.parametrize("opening", [900, -100], ids=["bounded", "settled"])
 @pytest.mark.parametrize("payer", [A, "6222000000000088"], ids=["own ledger", "ledgers of others"])
-def test_records_judged_one_or_apart_decide_the_step_again(client, make_case, payer, opening):
+def test_records_judged_one_or_apart_decide_the_step_again(client, make_case, monkeypatch, payer, opening):
     """The receipt of 20.01 may be who the unnamed debit paid, until it is judged one with a payment of its own."""
     from app.services import tracing
+    monkeypatch.setitem(NAMES, payer, NAMES[A])     # another account of the same holder may be this one's card
     rows = [("2026-05-01 09:00:00", B, "进", "100.03"), (OUT[0], C, "出", "20.01"), (OUT[1], D, "出", "30.02"),
             ("2026-05-02 09:00:00", B, "进", "5.00")]
     payment = [("2026-05-02 10:00:00", E, "出", "20.01")]
