@@ -27,6 +27,7 @@ REFUSED = {"proof_failed", "pair_text_objects", "pair_ledger_open", "pair_shape_
 # The modes that wait for one reason that no remark states: the payment's local number stands on an equal receipt
 # of months before too, so the rules cannot tell which one it names (number_outside_window). That receipt is outside
 # the pending group and outside its closed books; it adds one record of 43.00 to every total of these modes.
+# The remarks below still matter: the closure proof of two records reads that each names the other (_reciprocal).
 NUMBERED_ELSEWHERE = {"linked", "forced", "forced-empty", "conflict", "extended", "one-edge-missing", "zoned"}
 
 
@@ -105,6 +106,7 @@ def _refresh(client, cid, anchor, opened):
 def test_ordinary_card_cites_two_original_rows_and_user_can_override(client, database, make_case, local, monkeypatch):
     cid, anchor, peer, _ = _books(client, make_case)
     assert state(client, cid) == (7, "133.00", 1)
+    assert mirror_pairs.unproven_reasons(cid) == {"number_outside_window": 1}
     runtime = _runtime(local, monkeypatch)
     opened = review(client, cid, anchor)
     check = opened["review"]["model_check"]
@@ -186,7 +188,7 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
     if mode == "forced-empty":
         assert "SYN-SLIP" in runtime.seen[0][1] and "SYN-LOG" in runtime.seen[0][1]
     if accepted:
-        # Two debits, two credits, four one-unit bookends. Only the first
+        # Two debits, two credits, four one-unit bookends, the distant receipt. Only the first
         # pair was proposed. The other one is now isolated and folds by rule.
         assert before == (9, "219.00", 1) and state(client, cid) == (7, "133.00", 0)
         assert len(db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])) == 1
