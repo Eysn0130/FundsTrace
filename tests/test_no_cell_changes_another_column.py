@@ -105,6 +105,17 @@ def test_no_word_the_reader_knows_changes_a_row_from_a_text_column(number, layou
     assert not wrong, (len(wrong), wrong[:20])
 
 
+@pytest.mark.parametrize("column", ["交易类型", "摘要", "备注"])
+def test_no_word_leaves_a_row_out_of_a_table_without_balances(column):
+    """Nothing but the flag and the sum says there whether money moved: 圈存, 解冻扣费 and 冻结 count as any other word."""
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易是否成功", column]
+    plain = ["2024-01-05 09:00:00", "SYN-OWN-1", "SYN-PEER-1", "出", "100.00", "成功", ""]
+    [usual] = read(head, [plain])
+    words = [*("校园卡圈存", "电子钱包圈存", "解冻扣费", "圈存", "冻结", "解冻", "止付", "额度调整"), *reader_words()]
+    rows = [[f"2024-01-05 {n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}", *plain[1:-1], word] for n, word in enumerate(words)]
+    assert not [(word, found) for word, found in zip(words, read(head, rows), strict=True) if found != usual]
+
+
 @pytest.mark.parametrize("column", ["备注", "摘要", "交易类型", "对方户名"])
 def test_no_word_changes_a_short_table_from_one_cell(column):
     """A rule that needs most rows of a table to agree is met in a table of three rows."""

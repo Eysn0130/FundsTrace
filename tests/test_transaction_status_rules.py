@@ -245,14 +245,14 @@ def test_a_hold_word_is_settled_by_the_balances_in_whatever_column_it_stands(cli
         assert [row for row in records if "amount_sign_question" in records[row]["details"]] == [2], heading
 
 
-def test_without_balances_only_the_banks_type_of_a_row_makes_it_a_hold(client, make_case):
-    """A type cell that is nothing but 冻结 is what the bank says of the row; the same word in the
-    summary leaves the row counted with a question, and a word that denies it asks nothing."""
+def test_without_balances_a_flagged_row_counts_and_only_the_banks_type_asks(client, make_case):
+    """The flag and the sum say that money moved. A type cell that is nothing but 冻结 asks 2+1; the
+    same word in the summary, or in a longer type, says nothing of it (rulings of 2026-12-24)."""
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易类型", "摘要"]
     for number, (kind, summary, reason, asked) in enumerate((
-            ("冻结", "货款", "limit_change", False), ("转账", "冻结", "transaction_valid", True),
+            ("冻结", "货款", "transaction_valid", True), ("转账", "冻结", "transaction_valid", False),
             ("并未冻结", "货款", "transaction_valid", False), ("转账", "无冻结措施", "transaction_valid", False),
-            ("冻结手续费", "", "transaction_valid", True), ("转账", "司法扣划", "transaction_valid", False))):
+            ("冻结手续费", "", "transaction_valid", False), ("转账", "司法扣划", "transaction_valid", False))):
         case_id = make_case(f"Hold without balance {number}")
         view, job = _import(client, case_id, "hold.csv", _csv(headers, [
             ["2026-01-05 09:00:00", OWN, PEER, "5.00", "出", "CNY", kind, summary]]))

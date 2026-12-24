@@ -33,9 +33,12 @@ balance chain, then the decision channel (2+1), then the yellow dot.
   alone) are settled by the balances, in whatever column the word stands: a
   balance that moved by the row's amount makes it a payment, one that stood
   still a limit change (not counted, not on the graph, not pending). Where the
-  balances cannot tell, the row counts with a question for 2+1. Only in a
-  table without a balance column does the bank's own type column settle it: a
-  cell that is nothing but such a type (limit_label) is no payment. 预授权完成,
+  balances cannot tell, the row counts with a question for 2+1. A table
+  without a balance column counts the row its flag or its sum's column gives a
+  direction, whatever its words say; only where the bank's own type column
+  holds nothing but such a type (limit_label) does it also ask 2+1. A row of
+  that type without any direction, or in a table of payer and payee, is no
+  payment, 圈存 excepted, which also loads a card from the account. 预授权完成,
   解冻转支付, 扣款, 扣划 (冻结扣划), 划转 and 消费 are payments; 未冻结 and
   无冻结 name no hold.
 """
@@ -85,10 +88,11 @@ PAYMENT_ACTIONS = ("预授权完成", "解冻转支付", "扣款", "扣划", "�
 HOLD_ACTIONS = ("预授权冻结", "预授权解冻", "预授权撤销", "撤销冻结", "冻结", "止付", "圈存", "解冻")
 UNCLEAR_ACTIONS = ("预授权",)
 _NO_HOLD = re.compile("(?:没有|并未|未|无|没|非|不)(?:被|曾|有|做)?(?:预授权)?(?:冻结|止付|圈存|解冻|预授权)")
-# A type that is a hold and nothing more: whose or how much of it, its end or its undoing. 冻结资金转入 and
-# 圈存转账 name something else.
+# A type that is a hold and nothing more: whose or how much of it, its end or its undoing; so is a new limit
+# (额度调整). 冻结资金转入 and 圈存转账 name something else.
 _HOLD_TYPE = re.compile("(?:司法|公安|法院|有权机关|行政|柜面|系统|自动|人工|紧急|临时|轮候|继续|续|部分|全部|全额|额度|资金|金额|账户|帐户|"
-                        "存款|余额|消费|银联|解除|撤销|取消|预授权)*(?:冻结|解冻|止付|圈存|预授权)(?:解除|撤销|取消|登记|交易)?")
+                        "存款|余额|消费|银联|解除|撤销|取消|预授权)*(?:冻结|解冻|止付|圈存|预授权)(?:解除|撤销|取消|登记|交易)?|"
+                        "(?:临时|永久|固定|授信|信用|消费|透支|取现|综合)*额度(?:调整|调增|调减|调升|调降|调高|调低|变更|变动)|调额")
 LIMIT_CHANGE = "limit_change"
 INSTRUCTION = "instruction_receipt"
 LIMIT_REASON = "额度变动（冻结、解冻、止付等），余额未变，不是收付"
@@ -173,8 +177,13 @@ def _failed(value):
 
 
 def limit_label(text):
-    """Whether a cell of the bank's own type column is a hold and nothing else (司法冻结, 预授权撤销)."""
-    return bool(_HOLD_TYPE.fullmatch(text or ""))
+    """Whether a cell of the bank's own type column is a hold and nothing else (司法冻结, 预授权撤销).
+
+    "limit" where the type says that no money moves, "load" for 圈存, which may
+    also be a payment out of the account into a card, else None."""
+    if not _HOLD_TYPE.fullmatch(text or ""):
+        return None
+    return "load" if "圈存" in text else "limit"
 
 
 def action(text):

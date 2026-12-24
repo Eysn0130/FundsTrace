@@ -6861,7 +6861,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     status_candidates = candidates.get("status", [])
     # D1/F4/F49 (2026-12-04): what a status or a business action states is
     # read directly; an unclear one goes to the balance chain, then 2+1.
-    status_override, doubt, state = None, None, None
+    status_override, doubt, state, hold_type = None, None, None, None
     if amount_sign is not None:
         status_override = amount_sign.get("status_override")
         if status_override == "void":
@@ -6887,9 +6887,13 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # (user ruling of 2026-12-24): the row counts, unless the balances
         # around it show that it moved nothing (table_amount_sign.decide);
         # where they cannot tell, it counts with a question for 2+1.
+        hold_type = next(filter(None, map(table_status.limit_label, ((amount_sign.get("book") or {}).get("type") or "").split())), None)
         if status_override != "counted":
-            doubt = "status" if status_reading == "unknown" else "hold" if action_reading in {"hold", "unclear"} else None
-            if doubt == "status" and action_reading not in {"hold", "unclear"} and all(
+            # Without a balance column no word in a summary or a remark raises
+            # the question, only the bank's own type of the row.
+            held = hold_type or amount_sign.get("balances") and action_reading in {"hold", "unclear"}
+            doubt = "status" if status_reading == "unknown" else "hold" if held else None
+            if doubt == "status" and not held and all(
                     not cell[1] or table_status.code(cell[1]) for cell in cells):
                 state = "|".join(cell[1] for cell in cells)
         if (action_reading in {"hold", "unclear"} or status_reading is not None
@@ -6905,10 +6909,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if status_reading == "instruction":
             return None, "non_transaction", table_status.INSTRUCTION, {
                 "financial_effect": "not_a_flow", "reason": table_status.INSTRUCTION_REASON}
-        if action_reading in {"hold", "unclear"} and not amount_sign.get("balances") and any(
-                map(table_status.limit_label, ((amount_sign.get("book") or {}).get("type") or "").split())):
-            # The bank's own type of the row is a hold, and the table has no
-            # balance that could show a payment.
+        if hold_type == "limit" and mode != "B" and not amount_sign.get("balances"):
+            # The bank's own type of the row is a hold, and the table has
+            # neither a balance nor a direction that says money moved.
             return None, "non_transaction", table_status.LIMIT_CHANGE, {
                 "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
         if status_reading is not None and cells or status_candidates:
@@ -7608,8 +7611,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
                           mark=reading.get("mark", False),
-                          doubt=doubt, state=state, standing=status_override == "pending",
+                          doubt=doubt, state=state, standing=status_override == "pending", limit_type=bool(hold_type),
                           status_columns=reading.get("status_columns", ()))
+    if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
+        # Nothing on the row says that money moved, or which way.
+        return None, "non_transaction", table_status.LIMIT_CHANGE, {
+            "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -7794,7 +7801,7 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
                       before, text, negative, coded, card=False, book, mark=False, status_columns=(),
-                      declared=False, doubt=None, state=None, standing=False):
+                      declared=False, doubt=None, state=None, standing=False, limit_type=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
     status = sign["status"] if sign is not None else "other"
@@ -7821,7 +7828,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state,
-        "limit_type": any(map(table_status.limit_label, (book.get("type") or "").split())),
+        "limit_type": limit_type,
         "unworded": sign.get("unworded") if sign else None,
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,
         "own": fields.get("self_account") or "", "card": (card_number := _field(row, candidates, "self_card", [])),

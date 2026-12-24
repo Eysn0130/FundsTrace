@@ -104,12 +104,42 @@ def test_a_status_that_cannot_be_read_waits_only_where_nothing_moved():
     assert (read(hours(still)), read(hours(moved))) == ("A??A", "AAAA")
 
 
-@pytest.mark.parametrize("kind,held", [("冻结", True), ("司法冻结", True), ("预授权撤销", True), ("冻结资金转入", False), ("圈存转账", False),
+def asked(rows, head=HEAD):
+    """The places of the rows that count with a question."""
+    raw = io.StringIO()
+    csv.writer(raw).writerows([head, *rows])
+    plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True,
+                              _amount_sign=True, _structure_reading=True)
+    return [place for place, record in enumerate(plan["records"]) if "amount_sign_question" in record["details"]]
+
+
+@pytest.mark.parametrize("kind,asks", [("冻结", True), ("司法冻结", True), ("预授权撤销", True), ("圈存", True), ("额度调整", True), ("临时额度调高", True),
+                                       ("冻结资金转入", False), ("圈存转账", False), ("校园卡圈存", False), ("解冻扣费", False),
                                        ("未冻结", False), ("转账", False)])
-def test_without_a_balance_column_only_the_banks_whole_type_makes_a_hold(kind, held):
+def test_without_a_balance_column_a_flag_and_a_sum_count_whatever_the_words(kind, asks):
+    """Coordinator's ruling of 2026-12-24: money loaded on a campus card was left out for the word 圈存.
+    Only the bank's whole type is worth a question."""
     head = [name for name in HEAD if name != "账户余额"]
     rows = [cells[:5] + cells[6:] for cells in hours([row("", "进", "500", ""), row("", "出", "100", "", kind), row("", "出", "30", "", note=kind)])]
-    assert read(rows, head) == ("AxA" if held else "AAA")
+    assert (read(rows, head), asked(rows, head)) == ("AAA", [1] if asks else [])
+
+
+@pytest.mark.parametrize("words", ["校园卡圈存", "电子钱包圈存", "解冻扣费", "圈存", "冻结", "额度调整"])
+@pytest.mark.parametrize("column", ["交易类型", "备注"])
+def test_a_load_or_a_release_fee_is_a_payment_by_its_balance_and_only_a_still_balance_is_not(words, column):
+    moved = [row("", "进", "500", "500"), row("", "出", "100", "400"), row("", "出", "30", "370")]
+    still = [row("", "进", "500", "500"), row("", "出", "100", "500"), row("", "出", "30", "470")]
+    for rows in (moved, still):
+        rows[1][HEAD.index(column)] = words
+    limit = words != "额度调整" or column == "交易类型"
+    assert (read(hours(moved)), asked(hours(moved))) == ("AAA", [])
+    assert read(hours(still)) == ("AxA" if limit else "AAA")
+
+
+def test_a_type_that_is_a_hold_beside_no_direction_is_no_payment():
+    head = [name for name in HEAD if name != "账户余额"]
+    rows = [cells[:5] + cells[6:] for cells in hours([row("", "进", "500", ""), row("", "", "100", "", "冻结"), row("", "", "30", "", "额度调整")])]
+    assert read(rows, head) == "Axx"
 
 
 def test_no_payment_of_a_whole_ledger_is_ever_read_as_a_limit_change():
