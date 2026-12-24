@@ -124,18 +124,59 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-REREAD_GENERATION = 26
+#  27  amount-sign-reading-v5: a row is a reversal where its summary, remark,
+#      kind or mark column says 冲正, 撤销, 冲销 or 抹账 and nowhere else; rows
+#      left out for one number, a minus or their balances count again, and so
+#      do remittances returned (退汇).
+#  28  table-structure-reading-v9 (F81): the own number stated above the header
+#      is read whole (written in groups, beside a name, with a currency); a part
+#      of a number, or one of several, is never registered as the own account.
+#  29  posting-statement-reading-v2: a transaction's summary, remark or purpose
+#      no longer withholds it, another row or the table (R and digits inside a
+#      number were read as a row of the table), and a number written so above
+#      the header or in a footnote no longer withholds the table.
+#  30  unit-statement-reading-v3: no
+#      wording in a remark, summary or name of a transaction row sets the unit of an
+#      amount or holds the row or the table; headings, amount, unit and currency cells
+#      and text outside the transactions do.
+#      A currency cell written CN is CNY where its column writes CNY too and
+#      nothing else.
+#      table-structure-reading-v10 (F82): a row that states a total (收入合计,
+#      本页合计 ...) and moves no balance is not counted, a dated one included;
+#      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
+#      the plain 账号, 户名 and 开户行 below it to that party.
+#      Newest first, a total is told from a payment by the balances also where
+#      every flag of its ledger stands against them; one above every posting is held.
+#      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
+#  31  taken by a change that enters main before this one.
+#  32  amount-sign-reading-v6: money that came back in a row writing the payment's
+#      own flag counts as it moved, where the balances of its ledger prove it.
+#  33 to 44  taken by changes that enter main before this one.
+#  45  amount-sign-reading-v8: 冲账 is paired with the payment its balance or its
+#      number proves; of one day a reversal pairs with the one payment its balance
+#      returns past though the two name the party differently.
+#  46 to 49  taken by changes that enter main before this one.
+#  50  amount-sign-reading-v11: a 冲正 whose original the table says failed counts
+#      nowhere; a table that writes payer and payee pairs its 冲正 as well; 退款 in a
+#      summary or remark no longer decides the direction of a minus.
+#  51  amount-sign-reading-v13: a 冲正 takes back no payment where a row whose status
+#      leaves it open may be its original, or where its text names the number of
+#      another row; both count and the 冲正 is marked. 出 beside a minus that no
+#      balance reaches still counts as paid, and is marked where the ledger writes
+#      as many payments without a minus or paid the same amount.
+REREAD_GENERATION = 51
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {26: "d08819699d05c102bf86a8863d07d03a"}
+READINGS_PINNED = {51: "59908492820897c0e786718bf04558f8"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
+    from app import source_posting_scope
     from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
@@ -144,7 +185,7 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING],
+                             table_cancellations.REFERENCE_READING, source_posting_scope.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})

@@ -1243,6 +1243,14 @@ def question_counts(case_id):
         select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
         [case_id])[0]["n"]
+    # Counted by 出 and a minus alone: no reversal, but maybe money back.
+    from .table_amount_sign import MINUS_REASON, SUSPECT_REASON_FIELD
+    counts["possible_return"] = db.q_raw(f"""
+        select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"')
+          and json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}')=? and {active_support_sql('p')}""",
+        [case_id, MINUS_REASON])[0]["n"] if counts["possible_reversal"] else 0
+    counts["possible_reversal"] -= counts["possible_return"]
     return counts
 
 
@@ -1259,6 +1267,9 @@ def direction_question_export_note(count, counts=None):
     if counts.get("possible_reversal"):
         suspect = (f"本案 {counts['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，"
                    "已按证明的方向计入或待判定")
+        note = f"{note}；{suspect}" if note else suspect
+    if counts.get("possible_return"):
+        suspect = f"本案 {counts['possible_return']} 条“出”加负号的记录可能是退回的款项，没有余额可证，已照标志计为付出"
         note = f"{note}；{suspect}" if note else suspect
     return note
 
@@ -1307,7 +1318,7 @@ def reversal_suspect_note(case_id, flow_id):
     reason = details.get(SUSPECT_REASON_FIELD, "")
     # An unmatched reversal has no partner row: only this row is stated.
     rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
-    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
+    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按原表写明或余额证明的方向计入（定不了的待判定）。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

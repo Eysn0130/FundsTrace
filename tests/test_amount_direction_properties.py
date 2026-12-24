@@ -83,6 +83,12 @@ def _oracle(layout, combo):
     # Card action words (利息, 消费) never make a debit ledger a card ledger
     # (review B1); only reversal and refund wording holds a negative.
     held = sign == "-" and wording in {"reversal", "refund"}
+    if wording == "reversal" and flag:
+        # Its original is not in the table: it moves as its balance says, else by its flag, which a minus turns.
+        return (chain, "chain") if chain else (flag if sign == "+" else "in" if flag == "out" else "out", "flag")
+    if wording == "refund" and sign == "-" and flag == "out" and not chain:
+        # 退款 in a summary decides no direction (ruling of 2026-12-24): 出 and its minus agree (maintainer, 2026-12-04).
+        return "out", "flag"
     if sign == "+" and flag:
         # A written direction stands (step 2, item 6): a row left out explains the one balance against it.
         return flag, "flag"
