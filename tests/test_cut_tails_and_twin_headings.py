@@ -1349,16 +1349,33 @@ def test_a_day_that_writes_no_leading_nought_is_whole(cells):
 
 
 @pytest.mark.parametrize("text,above,cut", [
-    ("9:30:15", ["14:05:06", "11:00:00"], False), ("93015", ["140506", "110000"], False), ("20240105 93015", ["20240105 140506"], False),
+    ("2024/10/9", ["2024/10/12", "2024/10/11"], False), ("2024年10月9日", ["2024年10月11日"], False), ("2024/11/1", ["2024/10/30", "2024/10/31"], False),
+    ("2024/10/1", ["2024/10/13", "2024/10/14"], True), ("2024/10/1", ["2024/10/13", "2024/10/12"], False), ("930", ["1405", "1100"], False),
+    ("1/5/202", ["1/4/2024"], True), ("10:0", ["9:30", "9:31"], True), ("9:30:15", ["14:05:06", "11:00:00"], False), ("93015", ["140506", "110000"], False), ("20240105 93015", ["20240105 140506"], False),
     ("0930", ["140506", "110000"], True), ("2024-01-1", ["2024-01-13", "2024-01-14"], True), ("2024-01-15 10:0", ["2024-01-13 10:00:00"], True),
     ("2024-01-15 10:00:0", ["2024-01-13 10:00:00"], True), ("2024011", ["20240113", "20240114"], True), ("2024-01-15", ["2024-01-13 10:00:00", "2024-01-14"], False)])
 def test_what_shows_that_a_day_is_cut(text, above, cut):
     assert table_import._day_cut(text, above) is cut
 
 
-@pytest.mark.parametrize("head", ["账户序号", "卡序号", "账务流水号", "交易账务流水号", "账单编号", "收款账户序号", "对方账户名称", "收款账户开户行"])
+@pytest.mark.parametrize("head", ["账户序号", "卡序号", "子账号", "账务流水号", "交易账务流水号", "账单编号", "收款账户序号", "对方账户名称", "收款账户开户行"])
 def test_a_serial_that_begins_another_is_whole(head):
     row, asked = _open_end(["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号", head],
                            [[f"2024-01-0{day} 10:00:00", OWN, "贷", "10.00", left, "20010000000000000026", cell]
                             for day, left, cell in ((3, "110.00", "12"), (4, "120.00", "11"), (5, "130.00", "1"))])
     assert row and not asked
+
+
+@pytest.mark.parametrize("rows,kept", [
+    ([["借", "1300", "300"], ["借", "1500", "200"], ["借", "2000", "5"]], False),
+    ([["借", "1300", "300"], ["借", "1500", "200"], ["贷", "500", "1000"], ["借", "620", "120"], ["借", "1120", "5"]], False),
+    ([["借", "1300.00", "300.00"], ["借", "1500.00", "200.00"], ["贷", "500.00", "1000.00"], ["借", "620.00", "120.00"], ["借", "1120.00", "500"]], True)])
+def test_a_balance_of_what_is_owed_moves_against_the_flag(rows, kept):
+    row, asked = _open_end(["交易时间", "本方账号", "收付标志", "余额", "交易金额"],
+                           [[f"2024-01-0{day} 10:00:00", OWN, *cells] for day, cells in enumerate(rows, 1)])
+    assert (bool(row), asked) == (kept, not kept)
+    turned = [[flag, moved, left] for flag, left, moved in rows]
+    turned[-1] = ["借", "500", "20" if len(rows) == 3 else "112"]
+    row, asked = _open_end(["交易时间", "本方账号", "收付标志", "交易金额", "余额"],
+                           [[f"2024-01-0{day} 10:00:00", OWN, *cells] for day, cells in enumerate(turned, 1)])
+    assert row["balance"] is None and asked

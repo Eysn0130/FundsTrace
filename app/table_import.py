@@ -4863,17 +4863,30 @@ _OTHER_SIDE = re.compile(r"对方|对手|对端|收款|付款|收方|付方")
 
 
 def _day_cut(text, above):
-    """Whether a day or an hour lacks its end: fewer parts than every one above, or a last part cut short of the width all write."""
+    """Whether a day or an hour shows that it lacks its end: fewer parts than every one above, or a last part cut short."""
     parts, others = re.findall("[0-9]+", text), [found for other in above if (found := re.findall("[0-9]+", other))]
     if not parts or not others or len(parts) != (least := min(map(len, others))):
         return bool(parts and others) and len(parts) < least
-    end, widths = parts[-1], {len(other[len(parts) - 1]) for other in others}
-    if len(widths) != 1 or len(end) >= (width := min(widths)) or len(parts) > 6:
+    end, place, widths = parts[-1], len(parts) - 1, {len(other[len(parts) - 1]) for other in others}
+    dated = len(parts[0]) == 4 and place > 0
+    if len(widths) != 1 or len(end) >= (width := min(widths)) or dated and place > 5:
         return False
-    if width == 2:
-        return not any(len(part) == 1 for other in (*others, parts[:-1]) for part in other)   # Else it writes no leading nought.
-    whole = end.zfill(6)
-    return not (width == 6 and len(end) == 5 and end[0] != "0" and whole[:2] < "24" and whole[2:4] < "60" and whole[4:] < "60")
+    if width != 2:
+        # An hour written as one number may leave out its leading nought.
+        whole = end.zfill(width)
+        return not (width in {4, 6} and len(end) == width - 1 and end[0] != "0" and (not place or len(parts[0]) == 8 and place == 1)
+                    and whole[:2] < "24" and all(whole[at:at + 2] < "60" for at in range(2, width, 2)))
+    day, hour = dated and place == 2, dated and place == 3 or not dated and not place
+    if not day and not hour:   # A minute or a second is written in two, unless the column shows otherwise.
+        return not any(len(part) == 1 for other in others for part in other[4 if dated else 1:])
+    if end in "3456789"[not hour:]:
+        return False   # No two digits begin so.
+    if any(len(part) == 2 and part[0] == "0" for other in (*others, parts[:-1]) for part in (other[1:3] if day else other[place:place + 1])):
+        return True
+    days = [tuple(map(int, other[:3])) for other in others]
+    ways = {later > earlier for earlier, later in pairwise(days) if later != earlier}
+    mine = tuple(map(int, parts))
+    return day and len(ways) == 1 and mine != days[-1] and (mine > days[-1]) not in ways
 
 
 def _broken_off(rows, start, last, candidates):
@@ -4931,16 +4944,22 @@ def _broken_off(rows, start, last, candidates):
             ledgers.setdefault(tuple(other[place].strip() for place in keys), []).append(other)
         mine = ledgers.get(tuple(row[place].strip() for place in keys), [])
         # Oldest first a balance moves by its own row, newest first by the row above; some rows fit either, a few stand out of order.
-        fits = [found for ledger in ledgers.values() for earlier, later in pairwise(ledger) if (way := step(earlier, later)) and (
-            found := {name for name, seen in (("old", way in moved(later)), ("new", -way in moved(earlier))) if seen})]
-        votes = {name: sum(name in found for found in fits) for name in ("old", "new")}
-        order, made = {name for name, count in votes.items() if count == max(votes.values())}, []
+        # A balance of what is owed moves against the flag.
+        votes = dict.fromkeys(((name, side) for side in (1, -1) for name in ("old", "new")), 0)
+        for ledger in ledgers.values():
+            for earlier, later in pairwise(ledger):
+                if way := step(earlier, later):
+                    for name, side in votes:
+                        votes[name, side] += way * side in moved(later) if name == "old" else -way * side in moved(earlier)
+        best = [key for key, count in votes.items() if count == max(votes.values())]
+        order, made = [key for key in best if key[1] > 0] or best, []
         if mine and column in balances:
             before = number(mine[-1], column)[0]
             if before is not None and len(balances) == 1:
-                made = [*(before + way for way in moved(row) if "old" in order), *(before - way for way in moved(mine[-1]) if "new" in order)]
-        elif mine and "old" in order and (way := step(mine[-1], row)) and (
-                not (told := moved(row)) or any(part * way >= 0 for part in told)):
+                made = [before + side * way if name == "old" else before - side * way
+                        for name, side in order for way in moved(row if name == "old" else mine[-1])]
+        elif mine and (way := step(mine[-1], row)) and any(
+                name == "old" and (not (told := moved(row)) or any(part * side * way >= 0 for part in told)) for name, side in order):
             made = [abs(way)]
         if value is not None and (value in made or column in money and abs(value) in made):
             return ""
@@ -4956,7 +4975,8 @@ def _broken_off(rows, start, last, candidates):
         return "hold" if _day_cut(text, above) else ""
     name = _norm(rows[start][column])
     other = column in others or column not in owns and bool(_OTHER_SIDE.search(name))
-    if (column in others or column in owns or _ACCOUNT_NUMBER.fullmatch(name)) and any(value != text and value.startswith(text) for value in above):
+    if (column in others or column in owns or _ACCOUNT_NUMBER.fullmatch(name)) and any(
+            value != text and value.startswith(text) and (len(value) > 7 or column in others or column in owns) for value in above):
         return "cell" if other else "hold"
     return ""
 
