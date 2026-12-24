@@ -1909,13 +1909,14 @@ def flagged_books(facts):
         # A minus beside 出 that lowers the balance speaks for the flags too, unless the balance is a debt.
         minus = any(fact["flag"] == "out" and fact.get("flagged_negative") and not fact["held"]
                     and moved.get(fact["row"]) == {"out"} for fact in ledger)
-        whole = _one_flag_closes(ledger, moved)
-        if same and against and not whole:
+        # Where the clock leaves nothing open, "constant" below reads by it alone, however the rows are printed.
+        whole, clocked = _one_flag_closes(ledger, moved), against
+        if same and against:
             # Where some flags hold, a posting order the clock does not follow is likelier than a flag
             # written wrong: the row printed beside it must be against it too.
             printed = _movements(ledger, clocks=False)
             doubted = {row for row in against if printed.get(row) != moved[row]}
-            against -= doubted
+            against = against - doubted
             doubtful = len(against | doubted) > same and len(doubted) >= 3
         else:
             doubtful = False
@@ -1956,8 +1957,9 @@ def flagged_books(facts):
             verdict = "mostly" if turnable else "question"
         if doubtful and verdict == "stand":
             verdict = "question"
-        if not doubtful and solvent and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1:
-            contrary, agreeing, ready = against, same >= 3, verdict in {"rows", "question"} and meaning in {None, "held"}
+        if (whole or not doubtful) and solvent and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1:
+            contrary, agreeing = clocked if whole else against, same >= 3
+            ready = verdict in {"rows", "question", *(("stand",) if whole else ())} and meaning in {None, "held"}
             if _titled_debt(ledger, meaning):
                 # The balance of a debt rises with money out: what moves with the flag is what stands against it. The
                 # title has told what the balance is, so one row that moves the other way shows the flag idle.
