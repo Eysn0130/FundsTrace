@@ -1299,6 +1299,9 @@ alter table case_rereads add column if not exists forced boolean default false;
 -- the revert point), and the file mapping the case's flows back to those before this generation.
 alter table case_rereads add column if not exists restore_due boolean default false;
 alter table case_rereads add column if not exists mapping_file varchar;
+-- The revision the re-read's own write issued. write_revision moves on with what is derived from the case
+-- as that write left it (upgrade_reread.same_write). A revert may name either.
+alter table case_rereads add column if not exists issued_revision varchar;
 -- Revision folders no longer needed, deleted after the commit that released
 -- them and again at the next start: never found by scanning.
 create table if not exists reread_folder_gc (

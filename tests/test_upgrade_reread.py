@@ -2146,6 +2146,33 @@ def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
     assert facts(database, cid) == before
 
 
+def test_a_revert_shown_before_the_ledgers_were_read_still_reverts(client, database, make_case, monkeypatch):
+    """The background reading of which numbers are one ledger moves the revision and writes nothing of the user's: a
+    revert confirmed before it is taken (2026-12-24: it was refused as changed). Any other write still refuses it."""
+    from app import account_identity, analysis_snapshot
+    monkeypatch.setattr(account_identity, "read_later", lambda *a, **kw: None)
+    cid = make_case("SYN revert beside the ledger reading")
+    load(client, cid, HEADER + ROWS)
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    shown = status(client, cid)["revert_revision"]
+    for _ in range(2):
+        with database.transaction(), upgrade_reread.same_write(cid):
+            analysis_snapshot.invalidate(cid, refresh_source_index=False)
+    moved = status(client, cid)["revert_revision"]
+    assert moved and moved != shown
+    ask = lambda revision: client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": revision})
+    assert ask("0" * 32).status_code == 409
+    with database.transaction():
+        held = analysis_snapshot.revision(cid)
+        analysis_snapshot.invalidate(cid)
+    assert ask(shown).status_code == ask(moved).status_code == 409
+    database.x("update case_rereads set write_revision=? where case_id=?", [analysis_snapshot.revision(cid), cid])
+    assert held == moved and ask(shown).status_code == 200
+    assert facts(database, cid) == before
+
+
 @pytest.mark.parametrize("marked", [False, True])
 def test_replacement_withdrawals_share_one_rebuild_only_without_canvas_state(
         client, database, make_case, monkeypatch, marked):

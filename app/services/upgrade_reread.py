@@ -1514,10 +1514,11 @@ def reread_case(case_id):
             if appending:
                 summary = _combined(json.loads(previous["summary_json"]), summary)
             analysis_snapshot.invalidate(case_id)
+            issued = analysis_snapshot.revision(case_id)
             if previous.get("snapshot_dir") and not appending:
                 _queue_folder(previous["snapshot_dir"])
             _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(directory), staging_dir=None,
-                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
+                 summary_json=json.dumps(summary, ensure_ascii=False), write_revision=issued, issued_revision=issued,
                  progress_done=len(sources), attempts=0, forced=False, restore_due=False, mapping_file=mapping,
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
                  **({} if appending else {"code_identity": imports.code_identity()}))
@@ -1993,7 +1994,9 @@ def revert(case_id, *, expected_revision):
             raise ServiceError(409, "reread_revert_unavailable", NOTHING_TO_REVERT)
         # Reapplying the same generation and appending a restored original
         # both issue a fresh write revision, even with the same snapshot.
-        if not expected_revision or expected_revision != row.get("write_revision"):
+        # What the case's ledgers were read to be since (same_write) is no new revision to the user, and
+        # this very request may have waited for that read: the one the re-read issued still names it.
+        if not expected_revision or expected_revision not in (row.get("write_revision"), row.get("issued_revision")):
             raise ServiceError(409, "reread_revision_changed", "重读修订已变化，请刷新导入记录并重新确认。")
         if reason := _blocked(case_id, row):
             raise ServiceError(409, "reread_revert_blocked", reason)
