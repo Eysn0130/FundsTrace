@@ -329,11 +329,21 @@ def test_a_broken_balance_chain_holds_the_original(change):
     assert_whole_hold(broken(change), "整份待核")
 
 
-def test_a_side_the_balance_disproves_is_read_by_the_balance():
-    items = entries(24)
+def test_a_side_the_balance_disproves_holds_the_original():
     raw = broken(lambda rows: rows[9].__setitem__(8, rows[9][8].translate(str.maketrans("+-", "-+"))))
-    # The ordinary import settles the side by the closed balance chain, as it does for a workbook.
-    assert flows(plan_of(raw)) == expected(items)
+    assert_whole_hold(raw, "相反")
+
+
+def test_a_missing_row_that_leaves_the_next_amount_with_the_other_sign_holds_the_original():
+    items, balance = [], 100_000
+    for index, change in enumerate([5_000, -3_000, 1_000, -2_000, 7_700, -900, 4_400, -1_250]):
+        balance += change
+        items.append((dt.datetime(2024, 1, 2 + index, 9), change, balance))
+    ledger, rows = plain_list(items)
+    # Without the 20.00 paid, the balance after +10.00 seems to have fallen by 10.00.
+    moved = [*items[:2], (items[3][0], -2_000, items[2][2] - 3_000), (items[2][0].replace(day=6), 1_000, items[3][2]), *items[4:]]
+    ledger, rows = plain_list(moved)
+    assert_whole_hold(ledger.raw([*rows[:2], *rows[3:]]), "相反")
 
 
 def test_a_wrong_subtotal_holds_the_original():
@@ -483,7 +493,9 @@ def test_an_account_printed_in_groups_is_one_number(number):
 
 @pytest.mark.parametrize("statement, right, own", [
     ("账号：6222 0202 0001 1112", "1", "6222020200011112"), ("账号：622202 0200011112222", "第1页", CARD),
-    (f"账号：{CARD} 1/1", "起止日期：2024-01-01 至 2024-12-31", CARD), ("客户号：123456789 账号：NRA0200011119999", "", "NRA0200011119999"),
+    ("账号：622202 0200 0111 12222", "2024-01-01 至 2024-12-31", CARD), ("账号：62220202 00011112222", "1", CARD),
+    ("账号：6222 0202 0001 1112 2024-01-01 至 2024-12-31", "", "6222020200011112"), ("账号：6222 0202 0001 1112 3 笔", "", "6222020200011112"),
+    ("账号：622202-0200011112222", "", CARD), (f"账号：{CARD} 1/1", "起止日期：2024-01-01 至 2024-12-31", CARD), ("客户号：123456789 账号：NRA0200011119999", "", "NRA0200011119999"),
     ("账号：11-014901040012345", "", "11-014901040012345")])
 def test_the_stated_account_is_the_whole_number_and_nothing_beside_it(statement, right, own):
     items = entries(6)
@@ -509,6 +521,44 @@ def test_a_second_ledger_begins_at_its_own_statement(closing, own, currency):
     plan = plan_of(document([page]))
     assert [row["self_account"] for row in plan["rows"] if row["self_account"] != CARD] == [own] * 4 * (currency == "人民币")
     assert len([row for row in plan["rows"] if row["self_account"] == CARD]) <= 5 * (currency == "人民币")
+
+
+def test_an_account_whose_end_is_unclear_holds_the_original():
+    ledger, rows = plain_list(entries(6))
+    ledger.head = [[(100, "账号：6222 0202 0001 1112 0001"), (420, "币种：人民币")]]
+    assert_whole_hold(ledger.raw(rows), "账号分组不清")
+
+
+@pytest.mark.parametrize("statement", ["币　种：美元", "币 种：USD", f"账号：{CARD} 美元", "美元活期明细"])
+def test_a_foreign_ledger_is_never_counted_in_yuan(statement):
+    items = entries(6)
+    ledger, rows = plain_list(items)
+    ledger.head = [[(20, "户名：测试甲"), (100, f"账号：{CARD}")], [(20, statement)]]
+    assert not plan_of(ledger.raw(rows))["rows"]
+
+
+@pytest.mark.parametrize("remark", ["往来", "备注：货款"])
+def test_the_first_of_two_ledgers_keeps_its_rows_wherever_the_date_stands(remark):
+    """Whole amounts, the date behind a remark and a voucher number."""
+    items = [(time, change * 100) for time, change, _b in entries(9)]
+    columns = [("摘要", 20, 80, "left"), ("凭证号", 85, 130, "left"), ("交易日期", 135, 195, "left"), ("支出金额", 200, 270, "right"),
+               ("收入金额", 275, 345, "right"), ("对方账号", 350, 450, "left")]
+
+    def block(some):
+        whole = lambda cents: str(cents // 100)
+        rows = [[remark, f"{index:04d}", f"{time:%Y-%m-%d}", whole(-change) if change < 0 else "", whole(change) if change > 0 else "", OTHER]
+                for index, (time, change) in enumerate(some, 1)]
+        return [*rows, ["合计", "", "", whole(sum(-change for _t, change in some if change < 0)), whole(sum(change for _t, change in some if change > 0)), ""]]
+
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (200, "币种：人民币")]])
+    page, = ledger.pages(block(items[:5]))
+    page.text(20, 180, f"账号：{ACCOUNT}", 8).text(200, 180, "币种：人民币", 8)
+    y = ledger._row(page, 193, ledger.titles)
+    for row in block(items[5:]):
+        y = ledger._row(page, y, row)
+    plan = plan_of(document([page]))
+    assert [item[:2] for item in flows(plan)] == [(time.replace(hour=0, minute=0, second=0), change) for time, change in items]
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 5 + [ACCOUNT] * 4
 
 
 def test_a_printing_number_that_changes_by_page_starts_no_ledger():
@@ -545,6 +595,19 @@ def test_no_row_above_the_first_heading_goes_aside_as_a_statement(remark, unit):
     assert_whole_hold(document(pages), "没有读进表格")
 
 
+@pytest.mark.parametrize("valign", ["top", "middle", "bottom"])
+def test_rows_on_several_lines_above_the_first_heading_hold_the_original(valign):
+    items = entries(12)
+    columns = [("交易时间", 20, 80, "left"), ("摘要", 85, 150, "left"), ("交易金额", 155, 230, "right"), ("账户余额", 235, 310, "right"),
+               ("对方账号", 320, 390, "left")]
+    rows = [[f"{time:%Y-%m-%d}\n{time:%H:%M:%S}", "财付通:转账", money(change, "+"), money(balance), f"{OTHER[:12]}\n{OTHER[12:]}"]
+            for time, change, balance in items]
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (200, "币种：人民币")]], per_page=2, valign=valign)
+    pages = ledger.pages(rows)
+    without(pages[0], ledger.titles)
+    assert_whole_hold(document(pages), "没有读进表格")
+
+
 @pytest.mark.parametrize("strips", [3, 10])
 def test_a_scanned_page_cut_into_strips_holds_the_original(strips):
     ledger, rows = plain_list(entries(30), per_page=10)
@@ -553,6 +616,15 @@ def test_a_scanned_page_cut_into_strips_holds_the_original(strips):
     for index in range(strips):
         pages[2].image(0, index * 570 / strips, 842, (index + 1) * 570 / strips)
     assert_whole_hold(document(pages), "第 3 页主要是图片")
+
+
+def test_the_paper_of_every_page_is_no_scan():
+    ledger, rows = plain_list(entries(30), per_page=10)
+    pages = ledger.pages(rows)
+    for page in pages:
+        for index in range(8):
+            page.image(0, index * 595 / 8, 842, (index + 1) * 595 / 8)
+    assert flows(plan_of(document(pages))) == expected(entries(30))
 
 
 def test_a_picture_below_the_rows_holds_the_original():
@@ -606,8 +678,9 @@ def test_a_total_row_under_any_usual_name_is_no_row(name):
 def test_a_printing_time_under_the_table_is_no_row():
     items = entries(8)
     ledger, rows = plain_list(items)
-    ledger.foot = [[(20, "2024-03-31 10:00:00 打印")]]
-    assert flows(plan_of(ledger.raw(rows))) == expected(items)
+    for foot in ("2024-03-31 10:00:00 打印", "2024-12-31 10:00:00 柜员 00123", "起止日期 2024-01-01 至 2024-12-31 共 8 笔"):
+        ledger.foot = [[(20, foot)]]
+        assert flows(plan_of(ledger.raw(rows))) == expected(items), foot
 
 
 def test_ledger_text_that_is_not_read_holds_the_original():
@@ -632,6 +705,10 @@ def test_ledger_text_that_is_not_read_holds_the_original():
             for column, cell in zip(ledger.columns, row):
                 page.text(column[1] + 2, 330 + 14 * index, cell.replace("\n", ""), 8, matrix=(1, lean, -lean, 1))
         assert_whole_hold(document([page]), "没有读入")
+    # Whole amounts say no less.
+    page, = ledger.pages(rows)
+    page.text(20, 560, f"{items[0][0]:%Y-%m-%d} 转存 1234 100000", 8, mode=3)
+    assert_whole_hold(document([page]), "没有读入")
     # A margin note or a watermark that states no row does not.
     page, = ledger.pages(rows)
     page.text(830, 560, "本回单 1 式 2 份，仅供核对", 8, matrix=(0, 1, -1, 0))
@@ -647,13 +724,20 @@ def test_rows_after_the_last_balance_are_not_proved_by_it():
 
 
 @pytest.mark.parametrize("foot", ["第{}页，共{}页", "{}/{}", "Page {} of {}", "共{1}页 第{0}页", "第{}/{}页", "页码：{}/{}", "页次 {}/{}",
-                                  "总页数：{1} 当前页：{0}", "Page: {}/{}", "打印日期:2024-12-31 {}/{}"])
+                                  "总页数：{1} 当前页：{0}", "Page: {}/{}", "{}/{}页", "{} of {}",
+                                  "第{}頁/共{}頁", "页数：{}/{}", "当前页/总页数：{}/{}", "Page {} / Total {}", "第{}张/共{}张", "本页余额 1,000.00  第{}页/共{}页", "打印日期:2024-12-31 {}/{}"])
 def test_fewer_pages_than_the_original_names_hold_it(foot):
     ledger, rows = plain_list(entries(30), per_page=10)
     ledger.foot = lambda number, count: [[(600, foot.format(number, count))]]
     pages = ledger.pages(rows)
     assert flows(plan_of(document(pages))) == expected(entries(30))
     assert_whole_hold(document(pages[:2]), "写明共 3 页")
+
+
+def test_a_page_total_said_once_counts_for_the_rest():
+    ledger, rows = plain_list(entries(30), per_page=10)
+    ledger.foot = lambda number, count: [[(600, "第1页 共3页" if number == 1 else f"第{number}页")]]
+    assert_whole_hold(document(ledger.pages(rows)[:2]), "写明共 3 页")
 
 
 WITHOUT_FONTS = """

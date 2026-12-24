@@ -22,9 +22,9 @@ standard input and is never written to disk. ``pages`` yields one dictionary a p
     and form fields or notes that hold a value outside the page's own text.
 ``unseen``
     Strings the machine cannot place because it has no font for their characters.
-``stray``
-    Whether characters left out of the runs (invisible, off the page, or at another
-    angle than the text) state both a date and an amount, as a ledger row does.
+``aside``
+    The lines left out of the runs, as text: invisible, off the page, or at another
+    angle than the text.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -43,6 +43,7 @@ MAX_PAGES = 5000
 MAX_PAGE_CHARACTERS = 60_000
 MAX_PAGE_BYTES = 16 * 1024 * 1024
 MAX_PAGE_RULES = 12_000
+MAX_ASIDE_LINES = 2_000
 MEMORY_BYTES = 2 * 1024 * 1024 * 1024
 IDLE_SECONDS = 90
 TOTAL_SECONDS = 45 * 60
@@ -54,8 +55,6 @@ STALLED = "PDF 读取超时，未导入，请拆分后重试"
 UNAVAILABLE = "PDF 读取组件无法启动，未导入"
 CANCELLED = "已取消读取 PDF"
 _MESSAGES = {"password": PASSWORD, "damaged": DAMAGED, "large": TOO_LARGE, "unavailable": UNAVAILABLE}
-_DATED = re.compile(r"(?:19|20)\d{2}(?:[-/.年]\d{1,2}[-/.月]\d{1,2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))")
-_PRICED = re.compile(r"\d\.\d{2}(?!\d)")
 _cancelled = ContextVar("pdf_cancelled", default=None)
 
 
@@ -95,14 +94,22 @@ def _apply(matrix, x, y):
 
 
 def _spoken(glyphs):
-    """Characters as text, apart where the page leaves a gap or begins another line."""
-    text, end = [], None
+    """Characters as lines of text, apart where the page leaves a gap."""
+    lines, end = [], None
     for char, x, y, width, size, angle, *_rest in glyphs:
-        if end is not None and math.dist(end, (x, y)) > 0.3 * size:
-            text.append(" ")
-        text.append(char)
-        end = x + width * math.cos(math.radians(angle)), y + width * math.sin(math.radians(angle))
-    return "".join(text)
+        turn = math.radians(angle)
+        if end is not None:
+            right, down = x - end[0], y - end[1]
+            along, across = right * math.cos(turn) + down * math.sin(turn), down * math.cos(turn) - right * math.sin(turn)
+            if angle != end[2] or abs(across) > 0.5 * size:
+                end = None
+            elif abs(along) > 0.3 * size:
+                lines[-1].append(" ")
+        if end is None:
+            lines.append([])
+        lines[-1].append(char)
+        end = x + width * math.cos(turn), y + width * math.sin(turn), angle
+    return list(filter(None, ("".join(line).strip()[:400] for line in lines)))
 
 
 class _Reader:
@@ -148,7 +155,7 @@ class _Reader:
                     "pictures": pictures, "shapes": shapes,
                     "unmapped": unmapped, "hidden": hidden, "unseen": unseen,
                     "turned": sum(count for angle, count in votes.items() if angle != turn),
-                    "stray": any(_DATED.search(text) and _PRICED.search(text) for text in map(_spoken, (aside, lost))),
+                    "aside": [*_spoken(aside), *_spoken(lost)][:MAX_ASIDE_LINES],
                     "fields": self._fields(page)}
         finally:
             page.close()

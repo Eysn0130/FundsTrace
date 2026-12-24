@@ -297,6 +297,24 @@ def _carried(table, rows, columns):
             raise _Mismatch(f"第 {note['page']} 页的「{note['text'][:40]}」与上一笔余额不相等")
 
 
+def _signs(rows):
+    """Hold a table where a sign or flag that means one side elsewhere is given the other by its balance.
+
+    A workbook's row may be read by its balance. On a page a line that was not read, or is not there,
+    leaves the same trace: -20.00 gone from above +10.00 looks like 10.00 paid.
+    """
+    sides = defaultdict(lambda: ([], []))
+    for row in rows:
+        if row.flow is not None and row.signed and row.kind:
+            sides[row.kind][row.signed > 0].append(row)
+    if len(sides) < 2:
+        return
+    for groups in sides.values():
+        few, many = sorted(groups, key=len)
+        if few and (len(few) == 1 or 5 * len(few) <= len(many)):
+            raise _Mismatch(f"{few[0].place}写的正负或借贷与余额变化相反，可能有流水没有读到")
+
+
 def _check(table, rows):
     """Prove one table's rows; raises when the page contradicts them."""
     columns = _columns(table)
@@ -345,6 +363,7 @@ def _check(table, rows):
             order = next(iter(chained.values()))
             if order[0] is rows[0]:
                 _carried(table, rows, columns)
+    _signs(rows)
     _totals(table, rows, columns)
     # The first row of a chain has no balance above it. It stands when its amount
     # is written exactly like rows the chain proved.
@@ -394,9 +413,16 @@ def settle(plan, result):
     for table, rows in tables:
         planned = [row for row in rows if row.flow is not None]
         own = {_plain(account) for row in planned if (account := row.flow.get("self_account"))}
-        if (table["accounts"] and not {"self_account", "self_card"} & set(table["fields"])
-                and not own <= {_plain(account) for account in table["accounts"]}):
-            whole.append("读出的本方账号与表头上方写明的账号不一致")
+        if not {"self_account", "self_card"} & set(table["fields"]):
+            stated = {_plain(account) for account in table["accounts"]}
+            # Without a label known here, a number the ordinary reading cut at a blank still goes on behind it.
+            runs = {_plain(run) for cells in table["rows"][:table["header"]] for cell in cells if cell
+                    for run in re.findall(r"[A-Za-z]{0,6}[\d*][\d* -]*", cell)}
+            if stated and not own <= stated or not stated and any(run != account and run.startswith(account) for run in runs for account in own):
+                whole.append("读出的本方账号与表头上方写明的账号不一致")
+                continue
+        if table["currency"] and "currency" not in table["fields"] and any(row.flow.get("currency") == "CNY" for row in planned):
+            whole.append(f"表头上方写明的币种是{table['currency']}，不能按人民币计")
             continue
         try:
             if planned:
