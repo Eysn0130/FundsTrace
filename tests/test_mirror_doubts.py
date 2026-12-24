@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import balance_chain, db, mirror_mutual, mirror_pairs
+from app import balance_chain, db, mirror_doubts, mirror_mutual, mirror_pairs
 from test_cross_source_support import register
 from test_mirror_mutual import A, B, C, HEAD, LOST, NAMES, OTHER, P, R, _case, _ledger, _rules, _stamp
 from test_mirror_second_review import book
@@ -218,3 +218,18 @@ def test_a_move_inside_the_account_that_states_no_direction_proves_no_gap(direct
     index = {(A, "CNY"): ([row["trade_time"] for row in rows], rows)}, {}, set(), set(), lambda row: (row["trade_time"],) * 2
     spans = [(A, "CNY", rows[1]["trade_time"], rows[2]["trade_time"])]
     assert balance_chain.broken_by_time(spans, index, lambda *_: False) == [broken]
+
+
+@pytest.mark.parametrize("theirs,doubted", [([("2041-03-14 09:00:05", A, 43), R], False), ([R], True)])
+def test_another_payment_judged_one_is_read_once_through_the_record_that_names_the_payee(client, make_case, theirs, doubted):
+    """A's book writes the day before's payment twice, naming B or nobody; the user keeps the one that names nobody.
+    B has its receipt, or lacks it."""
+    cid = _case(client, make_case, [("2041-03-14 09:00:00", B, -43), ("2041-03-14 09:00:00", "", -43), P], theirs, whole=BOTH)
+    rows = db.q_raw("""select *,'unqualified' basis from effective_flows where case_id=? and amount=43 order by trade_time""", [cid])
+    ours = [row for row in rows if row["self_account"] == A]
+    named, blank = sorted(ours[:2], key=lambda row: row["payee_account"] != B)
+    assert (named["payee_account"], blank["payee_account"] or "") == (B, "")
+    payer, payee = ours[2], [row for row in rows if row["self_account"] == B][-1]
+    classes = mirror_pairs._Classes(cid)
+    classes.kept, classes.members = {named["id"]: blank["id"]}, {blank["id"]: {named["id"], blank["id"]}}
+    assert mirror_doubts.doubted(cid, [[(payer, payee)]], classes) == ({payer["id"]} if doubted else set())

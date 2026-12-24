@@ -25,12 +25,12 @@ def doubted(case_id, groups, classes):
     pairs = [pair for group in groups for pair in group]
     if not pairs:
         return set()
-    books, names = _books(case_id, pairs, classes)
+    books, names, joint = _books(case_id, pairs, classes)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair})
     found = set()
     for group in groups:
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
-        around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names,
+        around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
                           (min(clocks), max(clocks))) for pair in group)
         if any(one.third_book() or one.out_of_step() or one.older_return() or one.paid_again()
                or one.other_card() or one.beside_ends(extents) for one in around):
@@ -48,7 +48,8 @@ def _extents(case_id, accounts):
 
 def _books(case_id, pairs, classes):
     """({(account, amount, currency, basis): [row]} of every row written in or naming an account of the pairs,
-    {own account: the names its book bears}). ``dated``: the row writes no time of day."""
+    {own account: the names its book bears}, the keys under which stands a record of a payment judged one of several).
+    ``dated``: the row writes no time of day."""
     source, params = mirror_relations.comparison_source(classes.books, case_id)
     wanted = sorted({(row["self_account"], str(row["amount"]), row["currency"]) for pair in pairs for row in pair})
     accounts, amounts, currencies = map(list, zip(*wanted))
@@ -62,15 +63,18 @@ def _books(case_id, pairs, classes):
               and w.account in (f.self_account,f.payer_account,f.payee_account))""",
                     [accounts, amounts, currencies, *params, case_id])
     days = mirror_pairs._precision(case_id, rows)
-    books, names = defaultdict(list), defaultdict(set)
+    books, names, joint = defaultdict(list), defaultdict(set), set()
     for row in sorted(rows, key=lambda row: (row["clock"], row["id"])):
         own = row["self_account"]
         names[own].add(row["payer_name"] if own == row["payer_account"] else row["payee_name"])
         row["dated"], row["reach"] = row["id"] in days, mirror_pairs._reach(row, days)
         row["cls"] = classes.rep(row["id"]) if row["id"] in classes.kept or row["id"] in classes.members else None
         for account in {own, row["payer_account"], row["payee_account"]}:
-            books[account, row["amount"], row["currency"], row["basis"]].append(row)
-    return books, {own: written - {None, ""} for own, written in names.items()}
+            key = account, row["amount"], row["currency"], row["basis"]
+            books[key].append(row)
+            if row["cls"] is not None:
+                joint.add(key)
+    return books, {own: written - {None, ""} for own, written in names.items()}, joint
 
 
 def _paying(row):
@@ -91,12 +95,12 @@ def _meet(row, other):
 class _Around:
     """The rows of the pair's amount and currency in its two books, and in others that name one of the two."""
 
-    def __init__(self, payer, payee, books, names, span):
+    def __init__(self, payer, payee, books, names, joint, span):
         self.payer, self.payee, self.names = payer, payee, names
         self.ends = payer["self_account"], payee["self_account"]
         self.low, self.high = span  # of every record of the pair's group
-        self.every = [self._once(books.get((account, payer["amount"], payer["currency"], payer["basis"]), []))
-                      for account in self.ends]
+        keys = [(account, payer["amount"], payer["currency"], payer["basis"]) for account in self.ends]
+        self.every = [self._once(books[key]) if key in joint else books.get(key, []) for key in keys]
 
     def _once(self, rows):
         """The rows with one record of each payment judged one: the pair's own, whichever record was kept, else one
@@ -107,7 +111,7 @@ class _Around:
                 order = (row["id"] not in (self.payer["id"], self.payee["id"]), not self._between(row),
                          row["self_account"] not in self.ends, row["id"] != row["cls"], row["id"])
                 chosen[row["cls"]] = min(chosen.get(row["cls"], order), order)
-        return [row for row in rows if row["cls"] is None or chosen[row["cls"]][-1] == row["id"]] if chosen else rows
+        return [row for row in rows if row["cls"] is None or chosen[row["cls"]][-1] == row["id"]]
 
     def _within(self, side, before, after=None):
         rows, clock = self.every[side], lambda row: row["clock"]
