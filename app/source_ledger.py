@@ -1021,7 +1021,7 @@ def question_counts(case_id):
     direction, a two-ended orientation, or whether a row moved money."""
     from .table_amount_sign import QUESTION
     from .table_cancellation_links import active_support_sql
-    counts = {"direction": 0, "orientation": 0, "status": 0, "possible_reversal": 0}
+    counts = {"direction": 0, "orientation": 0, "status": 0, "possible_reversal": 0, "taken_back": 0}
     for row in db.q_raw(f"""
             select json_extract_string(json_extract_string(r.details_json,'$.{QUESTION}'),'$.field') field,
                    count(*) n
@@ -1030,11 +1030,15 @@ def question_counts(case_id):
               and {active_support_sql('p')} group by 1""", [case_id]):
         if row["field"] in counts:
             counts[row["field"]] += row["n"]
-    from .table_amount_sign import SUSPECT_FIELD
-    counts["possible_reversal"] = db.q_raw(f"""
-        select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+    from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK
+    found = db.q_raw(f"""
+        select count(*) n, count(*) filter (where starts_with(
+                json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}'),'{TAKEN_BACK}')) taken
+        from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
-        [case_id])[0]["n"]
+        [case_id])[0]
+    counts["taken_back"] = found["taken"]
+    counts["possible_reversal"] = found["n"] - found["taken"]
     return counts
 
 
@@ -1052,6 +1056,9 @@ def direction_question_export_note(count, counts=None):
         suspect = (f"本案 {counts['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，"
                    "已按证明的方向计入或待判定")
         note = f"{note}；{suspect}" if note else suspect
+    if counts.get("taken_back"):
+        taken = f"本案 {counts['taken_back']} 条负数记录没有余额可核，已按退回计入"
+        note = f"{note}；{taken}" if note else taken
     return note
 
 
@@ -1085,7 +1092,7 @@ def direction_question_note(case_id, flow_id):
 
 def reversal_suspect_note(case_id, flow_id):
     """The note a possible reversal pair's dot opens: the row and why."""
-    from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD
+    from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK
     from .table_cancellation_links import active_support_sql
     rows = db.q_raw(f"""
         select r.source_row,r.details_json from flow_sources fs
@@ -1097,6 +1104,8 @@ def reversal_suspect_note(case_id, flow_id):
         return None
     details = json.loads(rows[0]["details_json"])
     reason = details.get(SUSPECT_REASON_FIELD, "")
+    if reason.startswith(TAKEN_BACK):
+        return f"原第 {rows[0]['source_row']} 行：{reason}。原表没有写冲正，请核对。"
     # An unmatched reversal has no partner row: only this row is stated.
     rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
     return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"

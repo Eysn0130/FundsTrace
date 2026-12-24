@@ -554,21 +554,42 @@ def _all(**cells):
     return lambda facts: [fact.update(cells) for fact in facts]
 
 
-@pytest.mark.parametrize("why,rows,after,options", [
-    ("nothing before it", [_row("2030-04-01 09:00:00", C, "5.00", "", "100.00")], None, {"pads": []}),
-    ("nothing after it", [_row("09:01:00", C, "20.00", "", "140.00"), _row("09:01:00", B, "20.00", "进", "120.00")], None, {}),
+@pytest.mark.parametrize("why,rows,after,options,expected", [
+    ("nothing before it", [_row("2030-04-01 09:00:00", C, "5.00", "", "100.00")], None, {"pads": []}, {1: None}),
+    ("nothing after it", [_row("09:01:00", C, "20.00", "", "140.00"), _row("09:01:00", B, "20.00", "进", "120.00")], None, {}, {1: None}),
     ("a ledger with many rows missing", [*(_row(f"0{n}:00:00", D, "7.00", "出", f"{300 + 40 * n}.00") for n in range(1, 7)),
-                                         _row("08:00:00", D, "1.00", "出", "100.00"), *TURNED], 115, {}),
-    ("a posting missing beside it", [_row("09:00:00", B, "40.00", "", "55.00"), _row("09:00:00", C, "5.00", "", "95.00")], 75, {}),
-    ("the money owed on a card", TURNED, 115, {"change": _all(card_ledger=True)}),
-    ("a row of no known account", [*TURNED, _row("11:00:00", D, "40.00", "进", "", own="")], 115, {}),
-    ("a row that could not be read", TURNED, 115, {"unlocated": {("table.csv", 1)}}),
-    ("a minus its words speak against", [TURNED[0], _row("09:00:00", B, "-20.00", "", "120.00", text="退款")], 115, {}),
+                                         _row("08:00:00", D, "1.00", "出", "100.00"), *TURNED], 115, {}, {8: "out", 9: None}),
+    ("a posting missing beside it", [_row("09:00:00", B, "40.00", "", "55.00"), _row("09:00:00", C, "5.00", "", "95.00")], 75, {}, {1: "out", 2: None}),
+    ("the money owed on a card", TURNED, 115, {"change": _all(card_ledger=True)}, {1: "in", 2: None}),
+    ("a row of no known account", [*TURNED, _row("11:00:00", D, "40.00", "进", "", own="")], 115, {}, {1: "out", 2: None}),
+    ("a row that could not be read", TURNED, 115, {"unlocated": {("table.csv", 1)}}, {1: None, 2: None}),
+    ("a minus its words speak against", [TURNED[0], _row("09:00:00", B, "-20.00", "", "120.00", text="退款")], 115, {}, {1: "out", 2: None}),
     ("a code used both ways", [_row("08:10:00", D, "3.00", "", "103.00"), _row("08:20:00", D, "3.00", "", "100.00"), *TURNED], 115, 
-     {"change": lambda facts: [fact.update(code="7") for fact in facts if not fact["flag"]]}),
+     {"change": lambda facts: [fact.update(code="7") for fact in facts if not fact["flag"]]}, dict.fromkeys((1, 2, 3, 4))),
 ])
-def test_a_row_without_a_direction_waits_where_the_ledger_has_no_one_place_for_it(why, rows, after, options):
-    assert None in _unsaid(rows, after, **options).values(), why
+def test_a_row_without_a_direction_waits_where_the_ledger_has_no_one_place_for_it(why, rows, after, options, expected):
+    assert _unsaid(rows, after, **options) == expected, why
+
+
+def test_a_print_of_a_reversed_row_is_not_read_apart_from_its_copy():
+    """The second print is one row of a pair: the pair stands, and the first print is read as before."""
+    rows = [*TURNED, _row("10:00:00", D, "1.00", "出", "114.00", LONG + "3")]
+    rows[0] = _row("09:00:00", C, "5.00", "", "115.00", LONG + "1")
+    pairs, flows, _ = _read(100, *rows, *rows, _row("11:00:00", C, "5.00", "进", "119.00", LONG + "1", "冲正"), after=119)
+    assert pairs == {4: 7, 7: 4} and 4 not in flows and flows[2] == flows[5] == BACK
+
+
+@pytest.mark.parametrize("flags", [0, 1, 3])
+def test_a_debt_that_hardly_writes_a_direction_is_not_read_as_money_held(flags):
+    """5.00 paid, then 20.00 repaid, printed the other way round. The few flags all run against the balances."""
+    def owed(rows):
+        return [[*row[:4], "", f"{1000 - Decimal(row[5]):.2f}", *row[6:]] for row in rows]
+    pads = owed([[row[0].replace("2030-05", f"2029-{month:02d}"), *row[1:]] for month in range(1, 9) for row in _pads(100)])
+    for n in range(flags):
+        pads[10 + 7 * n][4] = "进" if n % 2 else "出"
+    facts = _facts([*pads, *owed(TURNED), *owed(_tail(115))])
+    read = (table_amount_sign.decide(facts, set()) or {}).get("direction", {})
+    assert read.get(("table.csv", len(pads) + 3), ("question",))[0] == "question"    # the 20.00
 
 
 def test_no_row_without_a_direction_is_read_against_how_it_moved():

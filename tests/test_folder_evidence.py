@@ -667,7 +667,7 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
         ledger_controls = [
             (10, "invalid_direction", "unknown", "unknown", None),
             (11, "invalid_direction", "unknown", "no_movement", "0.00"),
-            (12, "cancellation_action_unproven", "in", "unknown", None),
+            (12, "negative_amount", "in", "unknown", None),    # it names no reversal, so it is refused as none
         ]
         for source_row, reason, direction, _, _ in ledger_controls:
             record = records[source_row]

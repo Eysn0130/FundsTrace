@@ -7025,7 +7025,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     reversal_role = reading.get("role") if reading is not None else None
     if reversal_role:
         # F69: the one reversal recognition, written where the direction is.
-        notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
+        if reversal_role["role"]:
+            notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
         if reversal_role.get("note"):
             notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
     if sign is not None and sign["status"] == table_amount_sign.PAIRED:
@@ -7449,8 +7450,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # direction, and it and the row beside it say so.
         partner, why = reversal_role["suspect"]
         notes[table_amount_sign.SUSPECT_FIELD] = "" if partner is None else str(partner)
-        notes[table_amount_sign.SUSPECT_REASON_FIELD] = (f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
-                                                         if partner is not None else f"可能为冲正，未能证明：{why}")
+        notes[table_amount_sign.SUSPECT_REASON_FIELD] = (
+            why + (f"，按退回第 {partner} 行计入" if partner is not None else "，按退回计入") if reversal_role["role"] is None else
+            f"可能为冲正对（与第 {partner} 行），未能证明：{why}" if partner is not None else f"可能为冲正，未能证明：{why}")
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK

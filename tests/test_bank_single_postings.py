@@ -365,9 +365,9 @@ def test_empty_direction_and_empty_status_remains_unadmitted_and_traceable(clien
     first = next(row for row in records if row["source_row"] == 2)
     # One blank status rule (2026-12-04): the 交易是否成功 column is blank
     # throughout, so it is not provided and the rows count as usual. The row
-    # without a direction stays unadmitted for that reason and the singles
-    # hold, as in the status-1 unknown_direction case above.
-    assert first["reason_code"] == "missing_direction"
+    # without a direction writes 0: no money moved, so it is a zero and no
+    # question (2026-12-24), and the singles hold.
+    assert first["reason_code"] == "zero_amount"
     assert_exact(client, cid)
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == raw
 
