@@ -5472,6 +5472,14 @@ def _value(row, candidate):
     return row[candidate["index"]] if candidate["index"] < len(row) else ""
 
 
+def _sign_words(row, candidates):
+    """The summary and type cells the amount-sign reading takes its words from."""
+    cells = ((_norm(item.get("source_name", "")), _text(_value(row, item)))
+             for field in ("summary", "channel") for item in candidates.get(field, ()))
+    return "；".join(text for heading, cell in cells
+                    if (text := table_amount_sign.kind_text(cell) if heading in table_amount_sign.KIND_HEADINGS else cell))
+
+
 def _field(row, candidates, name, issues, *, normalize=None):
     values = []
     for candidate in candidates.get(name, []):
@@ -7003,16 +7011,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     sign, sign_position, sign_text = None, len(issues), ""
     sign_negative = split_negative or amount is not None and amount < 0
     if reading is not None and income is None and expense is None and amount is not None and amount != 0:
-        sign_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
-                             for item in candidates.get(field, ()) if _text(_value(row, item)))
+        sign_text = _sign_words(row, candidates)
         sign = table_amount_sign.classify(negative=amount < 0, flag=direction, signed=signed,
                                           sign_direction=sign_direction, off=reading["off"],
                                           text=sign_text, coded=coded_amount, mark=reading.get("mark", False))
         if sign is not None and flag_code is not None:
             sign["code"] = flag_code
     elif reading is not None and split_direction and (income is not None or expense is not None):
-        sign_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
-                             for item in candidates.get(field, ()) if _text(_value(row, item)))
+        sign_text = _sign_words(row, candidates)
         sign = table_amount_sign.classify_columns(flag=direction, column="income" if income not in (None, 0) else "expense",
                                                   negative=split_negative, mark=reading.get("mark", False))
     sign = table_amount_sign.overridden(sign, reading.get("override") if reading is not None else None)
@@ -7438,11 +7444,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
-    if reading is not None and (reading.get("suspect") or reversal_role and reversal_role.get("suspect")):
-        # Review H1: the strict pairing refused this row's pair; it is counted
-        # by its proven direction and both rows say so. F69: so is a reversal
-        # whose original is not found and the row beside it.
-        partner, why = reading.get("suspect") or reversal_role["suspect"]
+    if reversal_role and reversal_role.get("suspect"):
+        # F69: a reversal whose original is not found counts by its proven
+        # direction, and it and the row beside it say so.
+        partner, why = reversal_role["suspect"]
         notes[table_amount_sign.SUSPECT_FIELD] = "" if partner is None else str(partner)
         notes[table_amount_sign.SUSPECT_REASON_FIELD] = (f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
                                                          if partner is not None else f"可能为冲正，未能证明：{why}")
@@ -7682,7 +7687,6 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
         # F69: the one reversal recognition and the original its text names.
         "reversal": bool(mark) or table_amount_sign.reversal(text), "marked": bool(mark),
-        "strong_reversal": bool(mark) or table_amount_sign.strong_reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "card_ledger": card, "code": sign.get("code") if sign else None,
@@ -12169,7 +12173,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, status_filled, sheet["path"], row),
                                  "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
-                                 "suspect": (amount_sign_overrides or {}).get("suspect", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                  "mark": any(table_amount_sign.marked(_text(row[column]))
@@ -12703,19 +12706,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
             fallback = overrides.pop("fallback", None) if overrides else None
-            candidates = overrides.pop("candidates", None) if overrides else None
             held_marks = overrides.pop("held_marks", None) if overrides else None
             rescue = overrides.pop("rescue", None) if overrides else None
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).
                 overrides = {"direction": {}, "status": {}, "marks": {}}
-            if fallback or candidates or held_marks or rescue or any(fact.get("strict") for fact in sign_facts):
+            if fallback or held_marks or rescue or any(fact.get("strict") for fact in sign_facts):
                 # B3: the strict pairing reads its held rows first; the rows it
                 # leaves unpaired take these decisions (table_cancellations.resolve_strict).
                 fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"],
                                      "marks": overrides.get("marks", {})},
-                            "extra": fallback or {}, "candidates": candidates or {}, "marks": held_marks or {},
+                            "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks")):
                 plan["rows"].clear()
