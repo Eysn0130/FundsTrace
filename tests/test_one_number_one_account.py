@@ -119,14 +119,27 @@ def test_a_card_of_two_ledgers_is_not_the_one_that_carries_its_number(client, ma
     assert {row["payee_account"] for row in rows} == {LEFT}
 
 
-def test_a_case_imported_before_joins_when_it_opens(client, database, make_case, monkeypatch):
+BANKS = {"unwritten": (None, None), "differ": (("合成银行", "样例银行"), ("合成银行股份有限公司", "样例银行"))}
+
+
+@pytest.mark.parametrize("written", BANKS)
+def test_a_case_imported_before_joins_when_it_opens(client, database, make_case, monkeypatch, written):
     from app import analysis_snapshot, evidence_resolution
 
-    cid = make_case("SYN split before")
+    cid = make_case("SYN split before " + written)
     with monkeypatch.context() as earlier:
         earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
-        CARRIERS["folders"](client, cid, _book("a.csv", LEFT, 2), _book("b.csv", RIGHT, 3))
+        CARRIERS["folders"](client, cid, _book("a.csv", LEFT, 2, banks=BANKS[written][0]),
+                            _book("b.csv", RIGHT, 3, banks=BANKS[written][1]))
         assert len(_facts(client, cid)[0]) == 4
+    own = [row["entity_id"] for row in database.q_raw(
+        "select distinct entity_id from resolved_endpoints where case_id=? and role='self'", [cid])]
+    assert len(own) == 2
+    for turn, node in enumerate(own):
+        # Both halves were marked; the documents noted on them differ and neither is chosen.
+        database.x("insert into main_accounts(case_id,account,name) values (?,?,'SYN')", [cid, node])
+        database.x("insert into focus_nodes(case_id,account) values (?,?)", [cid, node])
+        database.x("insert into account_ids(case_id,account,id_no) values (?,?,?)", [cid, node, f"SYN-DOC-{turn}"])
     database.x("update resolution_projection_versions set card_version='endpoint-cards-v7-counterparty-placeholders' where case_id=?", [cid])
     old = analysis_snapshot.revision(cid)
     with database._lock:
@@ -137,3 +150,75 @@ def test_a_case_imported_before_joins_when_it_opens(client, database, make_case,
     assert analysis_snapshot.revision(cid) != old
     assert _facts(client, cid) == ([OWN, LEFT, RIGHT], 0, [{"currency": "CNY", "amount": "214.02"}],
                                    [(OWN, LEFT, 2, "107.01"), (OWN, RIGHT, 2, "107.01")])
+    for table in ("main_accounts", "focus_nodes"):
+        assert database.q_raw(f"select account from {table} where case_id=?", [cid]) == [{"account": OWN}]
+    documents = database.q_raw("select account,id_no from account_ids where case_id=?", [cid])
+    assert {row["id_no"] for row in documents} == {"SYN-DOC-0", "SYN-DOC-1"} and OWN in {row["account"] for row in documents}
+
+
+def _event(name, own, name_own, bank, other, name_other, other_bank, way, amount="100.00", scope="SYN-I,SYN-C,SYN-B,SYN-R1", clock="02 10:00:00"):
+    head = "交易时间,本方账号,本方户名,本方开户银行,对方账号,对方户名,对方开户银行,借贷标志,交易金额,交易币种,参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号"
+    row = f"2026-01-{clock},{own},{name_own},{bank},{other},{name_other},{other_bank},{way},{amount},CNY,{scope}"
+    return name, f"{head}\n{row}\n".encode()
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+def test_another_writing_of_the_bank_leaves_a_confirmed_event(client, database, make_case, monkeypatch, reopened):
+    from app import evidence_resolution
+
+    cid = make_case(f"SYN event {reopened}")
+    with monkeypatch.context() as earlier:
+        if reopened:
+            earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
+        name, book = _event("b.csv", LEFT, "乙", "样例银行", OWN, "甲", "合成银行", "贷")
+        near = _event("", LEFT, "乙", "样例银行", OWN, "甲", "合成银行", "贷", scope=",,,", clock="02 10:00:30")[1]
+        _folder(client, cid, _event("a.csv", OWN, "甲", "合成银行", LEFT, "乙", "样例银行", "借"),
+                (name, book + near.splitlines(keepends=True)[1]))
+        _folder(client, cid, _event("c.csv", RIGHT, "丙", "另一银行", OWN, "甲", "合成银行股份有限公司", "借", "5.00", ",,,", "09 10:00:00"))
+    if reopened:
+        database.x("update resolution_projection_versions set card_version='' where case_id=?", [cid])
+        evidence_resolution.ensure_card_projection()
+    track_all(client, cid)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["funds"]["confirmed_event_count"] == 1
+    assert stats["amount_totals"] == [{"currency": "CNY", "amount": "205.00"}]
+
+
+@pytest.mark.parametrize("heading", ["account_or_card", "card"])
+def test_a_card_of_one_account_is_that_account_whatever_bank_text(client, make_case, heading):
+    from test_folder_evidence import accepted, account, table, transaction
+
+    cid, card = make_case("SYN card of one account " + heading), "6222000000000099"
+    banks = ["Synthetic bank", "Synthetic bank branch", ""]
+    if heading == "card":
+        head = "交易时间,本方账号,本方户名,对方卡号,对方户名,对方开户银行,借贷标志,交易金额,交易币种"
+        tx = (head + "\n" + "".join(f"2026-01-0{turn + 2} 10:00:00,{RIGHT},丙,{card},甲,{bank},借,10.25,CNY\n"
+                                    for turn, bank in enumerate(banks))).encode()
+    else:
+        tx = table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": card, "对手开户银行": bank,
+                                                  "交易流水号": f"SYN-T{turn}"}) for turn, bank in enumerate(banks)])
+    accepted(client, cid, [("tx.csv", tx), ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    assert _facts(client, cid)[3] == [(RIGHT, OWN, 3, "30.75")]
+
+
+def test_a_real_counterparty_beside_the_own_card_is_kept(client, make_case):
+    card = "6222000000000099"
+    blob = ("交易时间,本方账号,本方卡号,本方户名,对方账号,对方卡号,对方户名,借贷标志,交易金额,交易币种\n"
+            f"2026-01-02 10:00:00,{OWN},{card},甲,{LEFT},{card},乙,借,100.01,CNY\n").encode()
+    for load in (register, _folder):
+        cid = make_case("SYN own card beside " + load.__name__)
+        load(client, cid, ("a.csv", blob))
+        [row] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+        assert (row["payer_account"], row["payee_account"]) == (OWN, LEFT)
+
+
+def test_a_declared_subaccount_is_one_whatever_bank_text(client, make_case):
+    from test_folder_evidence import accepted, table, transaction
+
+    cid, child = make_case("SYN child bank text"), "622200000000001801"
+    rows = [transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": child, "对手开户银行": bank, "交易流水号": f"SYN-T{turn}"})
+            for turn, bank in enumerate(["Synthetic bank", "Synthetic bank branch", ""])]
+    accepted(client, cid, [("tx.csv", table("transaction", rows)), ("sub.csv", table("subaccount", [
+        {"银行名称": "Synthetic bank", "开户账号": OWN, "子账户账号": child}]))])
+    nodes, _, _, edges = _facts(client, cid)
+    assert len(nodes) == 2 and child not in nodes and [edge[2] for edge in edges] == [3]
