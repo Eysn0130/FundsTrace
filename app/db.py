@@ -900,6 +900,12 @@ create table if not exists mirror_pairs (
     peer_id bigint not null, rule varchar not null,
     primary key (case_id,flow_id)
 );
+-- Records folded by count alone (rule mutual_group): as many payments as receipts, which is whose unknown.
+-- Derived with mirror_pairs, never packaged.
+create table if not exists mirror_fold_groups (
+    case_id integer not null, flow_id bigint not null, group_key varchar not null,
+    primary key (case_id, flow_id)
+);
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );

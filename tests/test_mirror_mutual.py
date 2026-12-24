@@ -73,8 +73,6 @@ def test_the_only_payment_and_receipt_are_one_transfer(client, make_case, ours, 
     ([P], [R, ("2041-03-02 10:00:00", A, 43)]),
     # As many of each, and one of them far from its own.
     ([P, ("2041-03-20 10:00:00", B, -43)], [R, ("2041-03-20 10:02:01", A, 43)]),
-    # Either receipt may follow either payment.
-    ([P, ("10:01:00", B, -43)], [R, ("10:01:05", A, 43)]),
     # A row of the amount whose other end is blank, masked, or bears the peer's name under another number.
     ([P, ("2041-03-17 10:00:00", "", -43)], [R]),
     ([P], [R, ("2041-03-17 10:00:00", "", 43)]),
@@ -162,11 +160,13 @@ def test_books_cut_at_either_end_of_a_chain_do_not_lose_a_transfer(client, make_
     assert rules == ([] if lag < gap or len(whole) < 2 else ["120s"] * count)
 
 
-@pytest.mark.parametrize("gap,lag,folded", [(130, 100, 6), (170, 60, 6), (86400, 5, 6), (172800, 5, 6), (110, 5, 0)])
+@pytest.mark.parametrize("gap,lag,rule", [
+    (130, 100, mirror_mutual.RULE), (170, 60, mirror_mutual.RULE), (86400, 5, mirror_mutual.RULE),
+    (172800, 5, mirror_mutual.RULE), (110, 5, mirror_mutual.GROUP_RULE)])
 @pytest.mark.parametrize("whole", [(A,), (B,)])
-def test_a_chain_one_book_is_whole_around_folds(client, make_case, gap, lag, folded, whole):
-    """Unless the clocks let a payment exchange its receipt (110 seconds apart)."""
-    assert _rules(_chain(client, make_case, 6, gap, lag, whole, False)) == [mirror_mutual.RULE] * folded
+def test_a_chain_one_book_is_whole_around_folds(client, make_case, gap, lag, rule, whole):
+    """As a group where the clocks let a payment exchange its receipt (110 seconds apart)."""
+    assert _rules(_chain(client, make_case, 6, gap, lag, whole, False)) == [rule] * 6
 
 
 EARLY = [("2041-03-12 09:00:00", OTHER, -43), ("2041-03-12 09:00:00", C, 43)]
