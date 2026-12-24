@@ -83,8 +83,8 @@ def test_multi_step_write_cannot_revive_a_deleted_case(client, database, make_ca
     entered, proceed = threading.Event(), threading.Event()
     # Pause the writer after its case check while the transaction lock is held.
     checked = main._canvas_name
-    def pause(connection, body):
-        name = checked(connection, body)
+    def pause(body):
+        name = checked(body)
         entered.set()
         assert proceed.wait(5)
         return name

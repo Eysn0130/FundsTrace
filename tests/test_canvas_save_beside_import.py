@@ -132,3 +132,54 @@ def test_a_save_waits_for_any_other_write_and_when_memory_is_short_beside_an_imp
         asked.join(30)
         assert answers[0].status_code == 200, answers[0].text
     assert sorted(_canvases(client, cid).values()) == ["画布False", "画布True"]
+
+
+def test_a_new_reading_of_an_original_keeps_canvases_to_itself(client, database, make_case, monkeypatch):
+    """It rewrites the canvases that show the replaced rows, so nothing is saved beside it."""
+    import test_upgrade_reread as reread
+    from app.services import upgrade_reread
+    allowed = []
+    rebuild = event_resolution.rebuild
+    monkeypatch.setattr(event_resolution, "rebuild", lambda *args, **options: (
+        allowed.append(database._canvases_beside > 0), rebuild(*args, **options))[1])
+    cid = make_case("syn-new-reading")
+    reread.load(client, cid, reread.HEADER + reread.ROWS,
+                mapping=lambda mapping: {k: v for k, v in mapping.items() if k != "currency"})
+    assert allowed == [True] and database._canvases_beside == 0
+    reread.upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    [item] = reread.status(client, cid)["needs_review"]
+    view = client.post(f"/api/v1/cases/{cid}/reread/sources/{item['source_id']}/preview").raise_for_status().json()
+    submission = {"mode": view["mode"], "mapping": view["mapping"]}
+    if review := view.get("ready_evidence") or view.get("layout_review"):
+        submission["ready_revision"] = review["revision"]
+    allowed.clear()
+    base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    client.post(base + "/commit", json=submission).raise_for_status()
+    assert reread.poll(client, cid, view["import_id"])["stage"] == "done"
+    assert allowed and not any(allowed)
+
+
+def test_saves_beside_one_import_are_bounded_and_outlive_its_failure(client, database, rebuilding, monkeypatch):
+    cid, started, finish = rebuilding
+    monkeypatch.setattr(database, "CANVASES_BESIDE", 1000)
+    paused = event_resolution.rebuild
+
+    def failing(*args, **options):
+        paused(*args, **options)
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(event_resolution, "rebuild", failing)
+    writer, done = _answer(lambda: _import_more(client, cid))
+    assert started.wait(30)
+    first, saved = _answer(lambda: _save(client, cid, name="一", snapshot={"n": "x" * 600}))
+    first.join(30)
+    assert saved[0].status_code == 200
+    second, later = _answer(lambda: _save(client, cid, name="二", snapshot={"n": "x" * 600}))
+    second.join(1)
+    assert second.is_alive()
+    finish.set()
+    writer.join(60)
+    second.join(60)
+    assert done == ["error"] and later[0].status_code == 200 and database._canvases_beside == 0
+    assert sorted(_canvases(client, cid).values()) == ["一", "二"]
