@@ -565,3 +565,21 @@ def test_the_room_for_copies_is_what_the_engine_still_holds_free(client, make_ca
         assert before - ledger_navigation._copy_room() > 20000 * 200
         db.con().execute("drop table temp.syn_room")
         assert before - ledger_navigation._copy_room() > 20000 * 200
+
+
+@pytest.mark.parametrize("rows,clock", [
+    ([("00:00:10", E, "出", "1.00", "99.00"), ("00:00:30", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "99.00")],
+     "2026-05-18 23:59:30"),
+    ([("23:57:00", B, "进", "100.00", "199.00"), ("23:59:00", D, "出", "100.00", "99.00"), ("23:59:30", C, "进", "1.00", "100.00")],
+     "2026-05-20 00:00:30")], ids=["day_before", "day_after"])
+def test_a_move_that_states_no_way_across_midnight_reaches_the_step(client, make_case, rows, clock):
+    cid = make_case("SYN own move, no way, midnight")
+    anchor = _start(client, cid, rows)
+    trace(client, cid, anchor)
+    assert len(graph(client, cid)["tracked_ids"]) == 2
+    batch = imported(client, cid, _no_way(clock, "100.00"), "ends.csv")
+    canvas = graph(client, cid)
+    assert canvas["tracked_ids"] == [int(anchor)] and [item["reason"] for item in canvas["trace_pending"]] == ["order_unknown"]
+    client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    canvas = graph(client, cid)
+    assert len(canvas["tracked_ids"]) == 2 and canvas["trace_pending"] == []
