@@ -53,6 +53,8 @@ _SUBJECT_OUTCOME = re.compile(
 _CONTINUATIONS = (",", "，", "、")
 _CLAUSE_BOUNDARIES = original._STOPS | set(_CONTINUATIONS)
 _STRONG_STATUS = {"成功", "交易成功", "success", "succeeded"}
+# Further headings under which ordinary_posting_review looks for what is said of a posting.
+_ADDITIONAL_NOTES = frozenset(("附注", "资金说明", "金额说明", "交易效力说明"))
 
 
 def _subject(token, current_row):
