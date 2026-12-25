@@ -19,6 +19,9 @@ POLICY = "source-ledger-observations-v1"
 UNORIENTED_POLICY = "source-ledger-unoriented-v1"
 SOURCE_OBSERVATION_POLICY = "source-ledger-unoriented-v2"
 FIELD = "source_ledger_evidence"
+# The own account and card a row writes, where it keeps no snapshot (own_card).
+OWN_CARD_FIELD = "own_card_beside"
+OWN_CARD_BYTES = 1024
 MAX_BYTES = 8 * 1024 * 1024
 _COMMIT_CHUNK = 128
 FLOW_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name",
@@ -76,6 +79,28 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     encoded = _json(result)
     if len(encoded.encode("utf-8")) > MAX_BYTES:
         raise ValueError("来源记账语义超出单条处理范围")
+    return encoded
+
+
+def own_card(account, card):
+    """The own card of a row that keeps no snapshot, such as one whose income and expense stand in two columns.
+
+    A cell that writes none ("--", 无) or more than a number names no card.
+    """
+    encoded = _json({"account": account, "card": card})
+    try:
+        return validate_own_card(encoded)
+    except ValueError:
+        return None
+
+
+def validate_own_card(encoded):
+    """Validate the package boundary before using a persisted own card."""
+    from . import counterparty
+    value = json.loads(encoded) if isinstance(encoded, str) and len(encoded.encode("utf-8")) <= OWN_CARD_BYTES else None
+    if (not isinstance(value, dict) or set(value) != {"account", "card"}
+            or not all(counterparty.given(item) for item in value.values()) or value["account"] == value["card"]):
+        raise ValueError("来源本方卡号无效")
     return encoded
 
 
@@ -156,7 +181,7 @@ def validate(encoded):
                 or type(proof["column_index"]) is not int or not 1 <= proof["column_index"] <= table_import.MAX_COLUMNS):
             raise ValueError("来源存款字面与记账方向不一致")
     elif (not unoriented and table_import._enum(value["source_direction"]) not in directions
-            and table_amount_sign.flag_word(table_import._enum(value["source_direction"])) != value["direction"]):
+            and table_amount_sign.flag_word(table_import._enum(value["source_direction"]), beside=True) != value["direction"]):
         # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too.
         raise ValueError("来源标注方向不一致")
     if value["source_currency"] and value["source_currency"] not in table_import._ISO_CURRENCIES:
@@ -255,8 +280,9 @@ def install_source_views(connection):
     # A card a table states beside its own account, and beside no other
     # account, is that account's card (F34): flows naming the card are read on
     # the account. A card stated beside two accounts names neither (a binding,
-    # F48). Sources with typed endpoints keep their own card relations
-    # (evidence_resolution), so their rows state no alias here.
+    # F48).
+    # A case with typed sources judges each number once for every table
+    # (card_accounts, evidence_resolution), so its rows are read there.
     # A user's "same" answer about a payment to such a number and the receipt
     # on an own account states the alias too (mirror_card_aliases, F34 ruling
     # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
@@ -281,10 +307,11 @@ def install_source_views(connection):
 
 # The texts of the views over cards and visible records. Each takes the relations it reads by name, so that one
 # text serves both the view over every record and scoped_flows, which gives it the few records asked for.
-def card_bindings_sql(flows="flows", cards="flow_source_cards", endpoints="resolved_endpoints"):
+def card_bindings_sql(flows="flows", cards="flow_source_cards", judged="card_accounts"):
     return f"""
-        select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from (select * from {cards} where (case_id,flow_id) not in (select case_id,flow_id from {endpoints})) c
+        select case_id,card,account from {judged}
+        union all select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
+        from (select * from {cards} where case_id not in (select case_id from resolution_state)) c
         join {flows} f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
@@ -458,9 +485,11 @@ def refresh_index(connection, case_id=None, source_id=None):
 
 def refresh_cards(connection, case_id=None, source_id=None):
     """Keep source-owned card aliases independently of financial deduplication."""
+    from .table_cancellation_links import active_support_sql
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from flow_source_cards" + scope, parameters)
+    stating = None
     for source_case, record_source, record_nos in _source_record_pages(connection, case_id, source_id):
         connection.execute("""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
             with _card_inputs as materialized (
@@ -485,6 +514,30 @@ def refresh_cards(connection, case_id=None, source_id=None):
             on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
+        # The rows without a snapshot; the record they book says which end is their own. Most sources have none.
+        if stating is None or stating[0] != (source_case, record_source):
+            stating = (source_case, record_source), connection.execute(f"""select 1 from import_records
+                where case_id=? and source_id=? and contains(details_json,'"{OWN_CARD_FIELD}"') limit 1""",
+                [source_case, record_source]).fetchone()
+        if stating[1] is None:
+            continue
+        connection.execute(f"""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
+            with stated as materialized (
+                select r.record_no,json_extract_string(r.details_json,'$.{OWN_CARD_FIELD}') own from import_records r
+                where r.case_id=? and r.source_id=? and r.record_no between ?::bigint and ?::bigint
+                  and contains(r.details_json,'"{OWN_CARD_FIELD}"')
+                  and exists(select 1 from import_sources p where p.case_id=r.case_id and p.source_id=r.source_id
+                             and {active_support_sql('p')})
+            ), written as materialized (
+                select f.flow_id,json_extract_string(s.own,'$.account') own_account,json_extract_string(s.own,'$.card') own_card
+                from stated s join flow_sources f on f.source_row=s.record_no
+                where f.case_id=? and f.source_id=? and f.source_row between ?::bigint and ?::bigint)
+            select distinct f.case_id,f.id,case w.own_account when f.payer_account then 'payer'
+                when f.payee_account then 'payee' else 'self' end,w.own_account,w.own_card
+            from written w join flows f on f.id=w.flow_id and f.case_id=? and f.self_account=w.own_account
+            on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
+            [source_case, record_source, record_nos[0], record_nos[-1],
+             source_case, record_source, record_nos[0], record_nos[-1], source_case])
 
 
 def install_visible_view(connection, projection_sql):
@@ -1301,7 +1354,8 @@ def direction_question_export_note(count, counts=None):
 
 _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
                    "payer": "付款方格", "payee": "收款方格",
-                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格"}
+                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格",
+                   "currency": "币种格"}
 
 
 def direction_question_note(case_id, flow_id):
@@ -1323,7 +1377,7 @@ def direction_question_note(case_id, flow_id):
     question = json.loads(details[QUESTION])
     cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
-    subject = "是否动账" if question.get("field") == "status" else "收付方向"
+    subject = {"status": "是否动账", "currency": "币种"}.get(question.get("field"), "收付方向")
     return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
 
 

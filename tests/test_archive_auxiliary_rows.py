@@ -79,23 +79,24 @@ def test_public_auxiliary_width_dispositions_and_original_cells(client, database
         ("SYN-A", 123456, "000SYN-A", "000SYN-B", Decimal("90071992547409.93"), "CNY"),
         ("SYN-B", 654321, "000SYN-C", "000SYN-A", Decimal("2.03"), "USD")]
     records = client.get(base + "/records").json()["items"]
-    assert len(records) == 10
+    assert len(records) == 9
     auxiliary = [row for row in records if row["member_path"] in {"freeze.csv", "manifest.csv"}]
     assert [(row["member_path"], row["source_row"], row["disposition"], row["reason_code"]) for row in auxiliary] == [
-        ("freeze.csv", 2, "unresolved", "column_count_mismatch"),
-        ("freeze.csv", 3, "unresolved", "column_count_mismatch"),
-        ("freeze.csv", 4, "unresolved", "column_count_mismatch"),
+        # Freeze and feedback material is no posting, however many cells its line has (F84).
+        ("freeze.csv", 2, "auxiliary", "auxiliary_table"),
+        ("freeze.csv", 3, "auxiliary", "auxiliary_table"),
+        ("freeze.csv", 4, "auxiliary", "auxiliary_table"),
         ("freeze.csv", 5, "auxiliary", "auxiliary_table"),
-        ("manifest.csv", 2, "unresolved", "column_count_mismatch"),
+        ("manifest.csv", 2, "auxiliary", "auxiliary_table"),
         ("manifest.csv", 3, "auxiliary", "auxiliary_table")]
     for row in auxiliary:
         assert row["flow_id"] is None
-        if row["disposition"] == "unresolved":
-            assert row["details"]["financial_effect"] == "undetermined"
-            assert "resolution_evidence" not in row["details"]
-    unknown = [row for row in records if row["member_path"] == "unknown-rights.csv"]
-    assert len(unknown) == 2 and all(row["disposition"] == "unresolved" and row["reason_code"] == "unknown_table" for row in unknown)
-    assert all("resolution_evidence" not in row["details"] and row["flow_id"] is None for row in unknown)
+        assert row["details"]["financial_effect"] == "not_a_flow"
+        if row["source_row"] < (5 if row["member_path"] == "freeze.csv" else 3):
+            # Its cells are shown as written and never read by column.
+            assert "列数与表头不同" in row["details"]["reason"] and "resolution_evidence" not in row["details"]
+    [rights] = [row for row in records if row["member_path"] == "unknown-rights.csv"]
+    assert (rights["disposition"], rights["details"]["source_role"], rights["flow_id"]) == ("auxiliary", "priority", None)
     for path, expected_rows in [("freeze.csv", [FREEZE_ROW[:-1], [*FREEZE_ROW, ""], ["合成孤立行", ""], FREEZE_ROW]),
                                 ("manifest.csv", [[*MANIFEST_ROW, ""], MANIFEST_ROW])]:
         response = client.get(base + "/review", params={"member_path": path})
@@ -107,7 +108,8 @@ def test_public_auxiliary_width_dispositions_and_original_cells(client, database
     assert outer.status_code == 200 and outer.content == payload
     assert hashlib.sha256(outer.content).digest() == hashlib.sha256(payload).digest()
     coverage = client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]
-    assert not coverage["financial_interpretation_complete"]
+    # Nothing is left that could be a posting not counted.
+    assert coverage["financial_interpretation_complete"]
 
 
 @pytest.mark.parametrize("old,new", PROFILE_PAIRS)
@@ -237,7 +239,7 @@ def test_damaged_financial_members_are_listed_and_written_only_on_commit(client,
         {"member_path": "ledger.csv", "role": "attachment", "encoding": "binary", "row_count": 1}]
     assert database.q_raw("""select member_path,source_row,disposition,reason_code from import_records
         where case_id=? order by member_path,source_row""", [cid]) == [
-        {"member_path": "freeze.csv", "source_row": 2, "disposition": "unresolved", "reason_code": "column_count_mismatch"},
+        {"member_path": "freeze.csv", "source_row": 2, "disposition": "auxiliary", "reason_code": "auxiliary_table"},
         {"member_path": "ledger.csv", "source_row": 1, "disposition": "unresolved", "reason_code": "intake_member_unreadable"}]
 
 
@@ -278,3 +280,77 @@ def test_auxiliary_unresolved_rows_reopen_package_repeat_withdraw_and_rollback(c
     assert database.q_raw("select trade_no,amount,trade_time from flows where case_id=? order by trade_no", [cid]) == facts
     assert client.delete(f"/api/batches/{repeated['result']['batch_id']}", params={"case_id": cid}).status_code == 200
     assert database.q_raw("select count(*) n from flows where case_id=?", [cid]) == [{"n": 0}]
+
+
+def test_uneven_material_travels_in_a_package_and_accounts_stay_held(client, database, make_case):
+    """F84 covers freeze, feedback and rights material; a client's or an account's uneven line stays held."""
+    from app import feedback_import
+
+    clients = list(feedback_import.SCHEMAS["client"])
+    payload = archive([("ledger.csv", csv_bytes([TX_HEADER, *TX_ROWS])),
+                       ("rights.csv", csv_bytes([RIGHTS_HEADER, ["合成主体", *([""] * 12)], ["合成主体", *([""] * 11)]])),
+                       ("manifest.csv", csv_bytes([MANIFEST_HEADER, [*MANIFEST_ROW, ""], ["续行", "合成"]])),
+                       ("client.csv", csv_bytes([clients, ["合成"] * (len(clients) + 1)]))])
+    cid = make_case("合成附表案")
+    view = preview(client, cid, payload)
+    assert complete(client, cid, view)["result"]["ok"] == 2
+    query = """select member_path,source_row,disposition from import_records where case_id=? and member_path<>'ledger.csv'
+               order by member_path,source_row"""
+    stored = [tuple(row.values()) for row in database.q_raw(query, [cid])]
+    assert stored == [("client.csv", 1, "unresolved"), ("manifest.csv", 2, "auxiliary"), ("manifest.csv", 3, "auxiliary"),
+                      ("rights.csv", 2, "auxiliary"), ("rights.csv", 3, "auxiliary")]
+    restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+    assert [tuple(row.values()) for row in database.q_raw(query, [restored])] == stored
+
+
+@pytest.mark.parametrize("change", [lambda row: row[:-1], lambda row: ["", *row], lambda row: [*row, "合成"]],
+                         ids=["one short", "shifted", "one over"])
+@pytest.mark.parametrize("extra", [[], ["冻结金额", "反馈结果", "权利类型", "权利金额"]], ids=["ledger", "ledger with material words"])
+def test_a_ledger_line_of_another_width_is_never_material(client, database, make_case, change, extra):
+    """Only a header that names nothing but such material makes it so (F84), never the count of cells."""
+    head, rows = [*TX_HEADER, *extra], [[*row, *("合成" for _ in extra)] for row in TX_ROWS]
+    broken = change([*TX_ROWS[1][:0], "SYN-C", *TX_ROWS[1][1:], *("合成" for _ in extra)])
+    cid = make_case("合成坏行案")
+    view = preview(client, cid, archive([("ledger.csv", csv_bytes([head, rows[0], broken, rows[1]])),
+                                         ("freeze.csv", csv_bytes([FREEZE_HEADER, FREEZE_ROW[:-1]]))]))
+    job = complete(client, cid, view)
+    assert job["stage"] == "done"
+    stored = database.q_raw("""select source_row,disposition from import_records where case_id=? and member_path='ledger.csv'
+                               and disposition in ('auxiliary','non_transaction')""", [cid])
+    assert stored == []
+    held = database.q_raw("""select count(*) n from import_records where case_id=? and member_path='ledger.csv'
+                             and disposition='unresolved'""", [cid])
+    assert held[0]["n"] >= 1
+    assert not client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["financial_interpretation_complete"]
+
+
+@pytest.mark.parametrize("change", [False, True], ids=["same bytes", "material line added"])
+def test_a_package_with_uneven_material_is_booked_once(client, database, make_case, change):
+    cid = make_case("合成附表重复案")
+    seen = []
+    for extra in ([], [FREEZE_ROW[:-1]] if change else []):
+        view = preview(client, cid, archive([("ledger.csv", csv_bytes([TX_HEADER, *TX_ROWS])),
+                                             ("freeze.csv", csv_bytes([FREEZE_HEADER, FREEZE_ROW[:-1], *extra]))]))
+        assert complete(client, cid, view)["stage"] == "done"
+        seen.append(database.q_raw("select count(*) n, sum(amount) s from flows where case_id=?", [cid])[0])
+    assert seen[0] == seen[1] and seen[0]["n"] == len(TX_ROWS)
+
+
+@pytest.mark.parametrize("head,line", [(FREEZE_HEADER, FREEZE_ROW), (RIGHTS_HEADER, ["合成主体", *([""] * 11)]), (MANIFEST_HEADER, MANIFEST_ROW)],
+                         ids=["freeze", "rights", "feedback"])
+@pytest.mark.parametrize("headed", [True, False], ids=["its own heading", "lines only"])
+def test_postings_below_such_material_stay_held(client, database, make_case, head, line, headed):
+    """Material ends at another table's heading or at a posting; nothing below is written off as material (F84)."""
+    rows = [[*row[:2], "6222000099990001", "6222000088880002", *row[4:]] for row in TX_ROWS]
+    cid = make_case("合成资料后附流水案")
+    view = preview(client, cid, archive([("ledger.csv", csv_bytes([TX_HEADER, *TX_ROWS])),
+                                         ("material.csv", csv_bytes([head, line, *([TX_HEADER] if headed else []), *rows]))]))
+    assert complete(client, cid, view)["stage"] == "done"
+    stored = database.q_raw("""select source_row,disposition from import_records where case_id=? and member_path='material.csv'
+                               order by source_row""", [cid])
+    below = {row["source_row"]: row["disposition"] for row in stored if row["source_row"] > 2}
+    # With its own heading of another width the whole member stays held, as one record.
+    last = 2 + headed + len(rows)
+    assert ([below[number] for number in (last - 1, last)] if not headed else [row["disposition"] for row in stored]) == (
+        ["unresolved"] * (2 if not headed else len(stored))) and stored
+    assert not client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["financial_interpretation_complete"]
