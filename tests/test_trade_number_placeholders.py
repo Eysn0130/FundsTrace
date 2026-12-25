@@ -124,8 +124,8 @@ def test_a_case_whose_placeholder_rows_were_joined_restores_from_its_own_package
 
 # H2 of the review of 2ef1f6a: the old guard on alternate column readings compares the reference
 # cell and the transaction number as stated numbers only. "-" beside "—" states no number on
-# either side, as two blanks do: the later row is held for review, not recorded as a duplicate
-# unproved (formerly "-" and "—" read as two different numbers and the row became a duplicate).
+# either side, as two blanks do: every cell both files write is alike, so the row is that row again,
+# in either order (ruling of 2026-12-24).
 SUMMED = ["摘要", "备注"]
 
 
@@ -148,13 +148,10 @@ def test_placeholder_spellings_never_prove_two_rows_apart_under_the_old_guard(cl
         files.reverse()
     case_id = make_case(f"Synthetic summed placeholders {carrier} {order} {first!r} {second!r}")
     _carry(client, case_id, carrier, files)
-    held = ("unresolved", "conflicting_field")
-    if order == "forward":
-        assert _paid(client, case_id) == (1, "100.00", [])
-        assert _records(case_id) == [("imported", "transaction_valid"), held, held]
-    else:
-        assert _paid(client, case_id) == (2, "200.00", [1])
-        assert _records(case_id) == [("imported", "transaction_valid"), ("imported", "transaction_valid"), held]
+    # One row twice (every cell both files write is alike) counts once, the numbered one beside it counts and is asked.
+    assert _paid(client, case_id) == (2, "200.00", [1])
+    assert [disposition for disposition, _ in _records(case_id)] == (
+        ["imported", "duplicate", "imported"] if order == "forward" else ["imported", "imported", "duplicate"])
     _, restored = export_import(client, case_id)
     assert _paid(client, restored) == _paid(client, case_id)
 
@@ -191,9 +188,10 @@ def test_one_upload_of_two_text_variants_reads_like_two_uploads(client, make_cas
     files = [("SYN-A.csv", _texts(numbers)), ("SYN-B.csv", later)]
     case_id = make_case(f"Synthetic text variants {carrier} {numbers!r} {extra}")
     _carry(client, case_id, carrier, files)
-    # Rows with no real number and only another summary (no column read otherwise): two payments in
-    # every carrier, as across two uploads (nothing suggests one row).
-    expected, held = ((6, "120.00", []), 0) if not extra and not numbers[0] else ((3, "60.00", []), 3)
+    # Rows with no real number and only another summary: nothing proves them one, each counts and is asked beside the
+    # other, in every carrier. Beside a column more they are one payment by rule: only the numbered are held.
+    expected, held = ((6, "120.00", [1, 1, 1]), 0) if not extra and not numbers[0] else (
+        (3, "60.00", []), 3 if numbers[0].startswith("SYN") else 0)
     assert _paid(client, case_id) == expected
     assert _records(case_id).count(("unresolved", "conflicting_field")) == held
     _, restored = export_import(client, case_id)

@@ -193,9 +193,10 @@ def _commit_text(client, cid, name, text):
 def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_reading(client, with_trade_no, extra):
     """The same two transactions, then again with an extra remark column: the
     outcome measured on the former reading (99d0198) is kept. Under 备注 the
-    second file's rows are held as conflicting fields (a known limitation of
-    the former reading too); 备注1 is no summary heading, so they are
-    duplicates. Nothing is booked twice either way."""
+    summary of the second file reads otherwise: with a transaction number its
+    rows are held beside the first's, without one nothing proves them one
+    payment, so they count and are asked (ruling of 2026-12-24). 备注1 is no
+    summary heading, so they are duplicates."""
     cid = _case(client, f"Synthetic remark dedup {with_trade_no} {extra}")
     head = ("交易流水号," if with_trade_no else "") + "交易时间,付款账号,收款账号,交易金额,摘要"
     rows = lambda remark: "".join((f"{number}," if with_trade_no else "") + f"{clock},SYN-A,SYN-B,{amount},{summary}"
@@ -204,7 +205,10 @@ def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_readin
     first = _commit_text(client, cid, "first.csv", f"{head}\n{rows(False)}")
     second = _commit_text(client, cid, "second.csv", f"{head},{extra}\n{rows(True)}")
     assert (first["ok"], first["rows_dup"]) == (2, 0)
-    if extra == "备注":
+    if extra == "备注" and not with_trade_no:
+        from app import same_side_pairs
+        assert (second["ok"], second["rows_dup"], same_side_pairs.undecided_count(cid)) == (2, 0, 2)
+    elif extra == "备注":
         assert (second["ok"], second["rows_dup"]) == (0, 0)
         assert second["table_summary"]["reason_counts"] == {"conflicting_field": 2}
     else:

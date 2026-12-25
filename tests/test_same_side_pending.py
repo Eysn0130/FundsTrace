@@ -1263,8 +1263,13 @@ def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_a
     # of the coordinator's later ruling: the same number unproved, or a missing or possibly different
     # one, is a payment of its own with a dot (``unproved`` or ``possible``). On 27b3468 (1, 0, 1) for
     # "same" (the later row held, no dot) and (2, 0, 0) for "possible" (no dot); before that (1, 0, 1).
-    # Since posting-identity-v14 the bank rows, one transaction number and one balance in one second, are one.
-    assert (count, same_side_pairs.undecided_count(case_id), held) == ((2, 1, 0) if kind == "direct" else (1, 0, 0))
+    # Since posting-identity-v14 the bank rows, one transaction number and one balance in one second, are one. The two
+    # tables of payers and payees that write both ends whole, the second and the amount alike are one payment too, by
+    # rule (2026-12-24): two rows, counted once, nothing asked. A number one of them alone writes proves nothing: asked.
+    assert (count, same_side_pairs.undecided_count(case_id), held) == (
+        (1, 0, 0) if kind == "bank39" else (2, 0, 0) if variant == "same" else (2, 1, 0))
+    folded = database.q_raw("select count(distinct kept_id) n from same_side_folds where case_id=?", [case_id])[0]["n"]
+    assert folded == (kind == "direct" and variant == "same")
 
 
 @pytest.mark.parametrize("variant", ["same", "possible"])

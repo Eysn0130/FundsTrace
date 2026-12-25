@@ -331,7 +331,7 @@ def test_equal_facts_from_different_csv_bytes_support_one_observation_by_their_o
     assert sorted(supporting_sources(client, cid, old_flow["id"])) == sorted([first["import_id"], view["import_id"]])
 
 
-def test_equal_facts_from_different_csv_bytes_without_an_exclusive_number_stay_pending(
+def test_equal_facts_from_different_csv_bytes_without_an_exclusive_number_are_one_posting(
         client, database, make_case):
     cid = make_case("Synthetic different bytes without a number")
     payload = csv_bytes([transaction("", "", "1.23")])
@@ -339,10 +339,10 @@ def test_equal_facts_from_different_csv_bytes_without_an_exclusive_number_stay_p
     first, _ = ingest(client, cid, payload, "standalone.csv")
     old_flow = case_flows(database, cid)[0]
     view, result = ingest(client, cid, archive_bytes([("bank/same-fields.csv", changed)]), "different-bytes.zip")
-    # Neither a byte identity nor a transaction number proves these rows are
-    # one posting or two: no merge, no second 1.23.
-    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 0)
-    assert_pending(source_records(client, cid, view["import_id"])[0])
+    # Every cell of the row is alike, its balance and second included: the other export's row is this one again
+    # (ruling of 2026-12-24), and there is no second 1.23.
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 1)
+    assert source_records(client, cid, view["import_id"])[0]["disposition"] == "duplicate"
     assert case_flows(database, cid) == [old_flow]
     assert supporting_sources(client, cid, old_flow["id"]) == [first["import_id"]]
 
@@ -453,20 +453,13 @@ def test_equal_sha_and_position_with_advanced_mapping_cannot_reuse_changed_full_
     after = case_flows(database, cid)
     records = source_records(client, cid, current["import_id"])
     assert len(records) == 1 and records[0]["source_row"] == 2
-    # One physical row cannot be two payments. Frozen v3 used to add its own
-    # interpretation as a second 1.23 beside the registered one; it now stays
-    # pending like the v4 assessment, each with its own recorded basis.
-    assert (second["result"]["ok"], second["result"]["rows_dup"]) == (0, 0)
+    # One physical row cannot be two payments. The summary moves no money (ruling of 2026-12-24), so either
+    # profile finds the registered 1.23 again and neither leaves a gap.
+    assert (second["result"]["ok"], second["result"]["rows_dup"]) == (0, 1)
     assert after == before
-    assert (records[0]["disposition"], records[0]["reason_code"], records[0]["flow_id"]) == (
-        "unresolved", "conflicting_field", None)
-    assert records[0]["details"]["counterparty_basis"] == (
-        import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3"
-        else table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
-    assert records[0]["details"]["financial_effect"] == "undetermined"
-    assert "conflicting_field" in records[0]["details"]["validation_issues"].split(",")
+    assert (records[0]["disposition"], records[0]["flow_id"]) == ("duplicate", str(before[0]["id"]))
     gap = coverage(client, cid)
-    assert gap["unresolved_records"] > 0 and gap["financial_interpretation_complete"] is False
+    assert gap["unresolved_records"] == 0 and gap["financial_interpretation_complete"] is True
     assert source_snapshot(database, cid, view["import_id"]) == frozen
     assert receipt(client, cid, view["import_id"]) == first["result"]
 
@@ -504,15 +497,21 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
     after = case_flows(database, cid)
     records = source_records(client, cid, view["import_id"])
     assert len(records) == 1 and records[0]["source_row"] == 2
-    # The posting guard compares the clock, amount, currency and both
-    # endpoints. A stored fact changed outside them leaves the registered flow
-    # comparable to this same physical row, which frozen v3 used to add as a
-    # second 1.23; it now stays pending like the v4 assessment.
-    comparable = field not in {"trade_time", "payer_account", "payee_account", "amount", "currency"}
+    # The clock, amount, currency and the account's own side say which money moved: a stored fact changed there leaves
+    # nothing for frozen v3 to compare with. The number, the balance and the own account are what proves one payment,
+    # so a conflict there waits. Every other fact is what one bank prints and another leaves out: the row, with the
+    # number, second and balance of the registered payment, is that payment again (ruling of 2026-12-24).
+    comparable = field not in {"trade_time", "payer_account", "amount", "currency"}
+    proves = field in {"trade_no", "balance", "self_account"}
     if archive_profile == "funds-trace-table-archive-v3" and not comparable:
         assert (second["result"]["ok"], second["result"]["rows_dup"]) == (1, 0)
         assert len(after) == 2 and after[0] == before[0]
         assert int(records[0]["flow_id"]) != old_id
+    elif comparable and not proves:
+        assert (second["result"]["ok"], second["result"]["rows_dup"]) == (0, 1)
+        assert after == before
+        assert (records[0]["disposition"], int(records[0]["flow_id"])) == ("duplicate", old_id)
+        assert coverage(client, cid)["unresolved_records"] == 0
     else:
         assert (second["result"]["ok"], second["result"]["rows_dup"]) == (0, 0)
         assert after == before

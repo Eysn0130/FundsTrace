@@ -23,8 +23,8 @@ def _records(client, case_id, view):
     return client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
 
 
-# H2: every sheet of one workbook is one file. Two sheets each holding one equal row are two payments,
-# not one aligned across the sheets as if they were two files (27b3468: 1 and 2).
+# H2: every sheet of one workbook is one file. A sheet alike cell by cell with another is that sheet again and counts
+# once (ruling of 2026-12-24); equal rows of sheets that differ prove nothing: each counts, and they are asked.
 def _workbook(*sheets):
     book = openpyxl.Workbook()
     first = True
@@ -43,8 +43,8 @@ def _workbook(*sheets):
 
 
 @pytest.mark.parametrize("carrier", ["table", "directory"])
-@pytest.mark.parametrize("sheets,payments", [((1, 1), 2), ((2, 1), 3)], ids=["one-and-one", "two-and-one"])
-def test_rows_on_the_sheets_of_one_workbook_are_rows_of_one_file(client, make_case, carrier, sheets, payments):
+@pytest.mark.parametrize("sheets,payments,asked", [((1, 1), 1, []), ((2, 1), 3, [2])], ids=["one-and-one", "two-and-one"])
+def test_rows_on_the_sheets_of_one_workbook_are_rows_of_one_file(client, make_case, carrier, sheets, payments, asked):
     """A workbook in a ZIP is refused as a member type not adapted yet, so the archive carrier is the
     directory entry."""
     case_id = make_case(f"Synthetic workbook {carrier} {sheets}")
@@ -53,7 +53,7 @@ def test_rows_on_the_sheets_of_one_workbook_are_rows_of_one_file(client, make_ca
         accepted(client, case_id, [("SYN-W.xlsx", blob)], scope_bank=None)
     else:
         _upload(client, case_id, "SYN-W.xlsx", blob)
-    assert _paid(client, case_id) == (payments, f"{payments}00.00", [])
+    assert _paid(client, case_id) == (payments, f"{payments}00.00", asked)
 
 
 # H3/M3: a cell no heading names (a blank heading, or a later column of a repeated heading) that holds
@@ -168,11 +168,8 @@ def test_a_respelled_time_beside_a_repeated_remark_reads_alike_in_every_carrier(
     case_id = make_case(f"Synthetic respelled remark {carrier}")
     _load(client, case_id, carrier, [("SYN-T.csv", _respelled_remark("T", "SYN-a")),
                                      ("SYN-S.csv", _respelled_remark(" ", "SYN-a"))])
-    # One payment in every carrier. Two members of one archive or directory meet as two archive
-    # uploads do (review of ec995dc, medium 1): the later member's row is held under the guard on
-    # alternate column readings, where two tables record it as a duplicate (F62).
-    assert (_paid(client, case_id), database_held(client, case_id)) == (
-        (1, "100.00", []), 0 if carrier == "table" else 1)
+    # One payment in every carrier, the later row a duplicate of the first.
+    assert (_paid(client, case_id), database_held(client, case_id)) == ((1, "100.00", []), 0)
 
 
 # Review of df74368, L1: the same respelling beside a column with no heading. Its text is compared:
@@ -380,7 +377,7 @@ BALANCE_CASES = {
     "A-middle": (_ledger(REPRINT, REPRINT, ("1.00", "97.77", "2026-01-01 10:05:00", {})), (2, 1, 0)),
     "B-end": (_ledger(("2.00", "100.00", "2026-01-01 09:55:00", {}), REPRINT, REPRINT), (2, 0, 1)),
     "C-other-segment": (_ledger(REPRINT, REPRINT, ("1.00", "49.00", "2026-01-01 10:05:00", {"交易账号": "SYN-OWN-2"})),
-                        (2, 0, 1)),
+                        (3, 0, 0)),  # Nothing proves the two one posting: both count, and are asked.
 }
 
 
@@ -433,12 +430,9 @@ def _said_pending_has_a_dot(client, case_id):
 @pytest.mark.parametrize("files,expected", [
     ((("SYN-DA.csv", DA), ("SYN-DB.csv", DB)), {"*": (1, "100.00", [])}),
     ((("SYN-DB.csv", DB), ("SYN-DA.csv", DA)), {"*": (1, "100.00", [])}),
-    # Across two uploads (two tables or two archives) the guard holds the later row (hotfix #162: an
-    # extra column read into the summary must never book the same rows twice; #165 reading v7 makes the
-    # table read the second 备注 into the summary too); within one upload the alignment decides.
-    # Review of ec995dc, medium 1: two members of one archive or directory meet as two uploads do,
-    # so one container holds the later row too (formerly 2 payments, no dot).
-    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"*": (1, "100.00", [])}),
+    # No number, no balance, and the text differs: nothing proves the two one payment, so both count and are asked
+    # (ruling of 2026-12-24), alike in every carrier.
+    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"*": (2, "200.00", [1])}),
 ], ids=["da-db", "db-da", "da-dz"])
 def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, make_case, carrier, files, expected):
     from app import db
@@ -447,18 +441,13 @@ def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, ma
     assert _paid(client, case_id) == expected.get(carrier, expected["*"])
     assert _said_pending_has_a_dot(client, case_id)
     if files[1][1] is not DZ:
-        # M1 of the review of 97af85f, a known limitation (F62): the same text read twice is one
-        # payment in every carrier, but how the second row is recorded follows the carrier. The
-        # number join (by_numbers) answers only when the later row comes in an ordinary table;
-        # between two archives, or two members of one archive or directory (review of ec995dc,
-        # medium 1: members meet as uploads do), the guard on alternate column readings holds it for
-        # review. The amount is the same either way.
+        # The same text read twice is one payment, and the second row its duplicate, in every carrier.
         records = db.q_raw("""select r.disposition, r.reason_code from import_records r
             join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
             where r.case_id=? order by o.batch_id, r.record_no""", [case_id])
         assert [(row["disposition"], row["reason_code"]) for row in records] == [
             ("imported", "transaction_valid"),
-            ("duplicate", "transaction_valid") if carrier == "table" else ("unresolved", "conflicting_field")]
+            ("duplicate", "transaction_valid")]
 
 
 def test_a_repeated_heading_export_after_a_package_reads_as_in_the_case(client, make_case):
