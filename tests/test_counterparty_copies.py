@@ -11,6 +11,8 @@ HEAD = ["交易时间", "本方账号", "对方账号", "对方户名", "交易�
 OWN, B, C, D = "6222000000000101", "6222000000000202", "6222000000000303", "6222000000000404"
 PARTIES = {"blank": ("", ""), "C": (C, "合成丙"), "C's name": ("", "合成丙"), "C's number": (C, ""), "C spaced": ("6222 0000 0000 0303", "合成丙"),
            "C masked": ("622200******0303", "合成丙"), "C's CNY ledger": (C + "CNY1", "合成丙"), "C cut short": (C[-4:], "合成丙"), "another number": ("6214000000000009", "合成丙"),
+           "a card, masked name": ("6214000000000009", "合成*"), "a card, longer name": ("6214000000000009", "合成丙公司"), "C's masked name": ("", "合*丙"),
+           "C's name in full width": ("", "合成丙（北京）"), "C's name in half width": ("", "合成丙 (北京)"), "the own number": (OWN, "合成丙"),
            "C under another name": (C, "合成丙有限公司"), "D": (D, "合成丁"), "D's name": ("", "合成丁")}
 
 
@@ -45,7 +47,14 @@ CASES = {
     "a number cut short": (("C cut short", "C"), (C, "合成丙", False)),
     "a currency's suffix": (("C's CNY ledger", "C"), (C, "合成丙", False)),
     "two writings of its holder": (("C", "C under another name"), (C, "合成丙有限公司", False)),
-    "two whole numbers of one name": (("C", "another number"), ("", "", True)),
+    "two whole numbers of one name": (("C", "another number"), (C, "合成丙", False)),
+    "two whole numbers of one name and a blank": (("blank", "C", "another number"), (C, "合成丙", False)),
+    "two whole numbers, one name masked": (("C", "a card, masked name"), ("", "", True)),
+    "two whole numbers, one name longer": (("C", "a card, longer name"), ("", "", True)),
+    "two whole numbers, one without a name": (("C's number", "another number"), ("", "", True)),
+    "a masked name of the holder": (("C", "C's masked name"), (C, "合成丙", False)),
+    "one name in two widths": (("C's name in full width", "C's name in half width"), ("", "合成丙 (北京)", False)),
+    "the own number and a name": (("blank", "the own number"), ("", "合成丙", False)),
     "two parties": (("blank", "C", "D"), ("", "", True)),
     "two parties and no blank": (("C", "D"), ("", "", True)),
     "two names": (("C's name", "D's name"), ("", "", True)),
@@ -127,13 +136,126 @@ def test_the_party_named_by_a_copy_proves_no_pair_by_itself(client, make_case):
     assert (total["cnt"], total["total"]) == (2, "100.00")
 
 
-def test_a_long_ledger_is_read_within_a_small_memory(client, make_case):
-    """Every row of one long export repeated by another that names nobody: streamed, never held as rows."""
+CARD_HEAD = [*HEAD[:2], "对方账号", "对方卡号", *HEAD[3:]]
+ACCOUNT, CARD = "110000000000303", "6217000000000303"
+
+
+def cards(account, card, name="合成丙", number="SYN-88", time="2026-03-01 11:00:00"):
+    return CARD_HEAD, [["2026-03-01 10:00:00", OWN, B, "", "合成乙", "100.00", "收", "CNY", "SYN-87", "1000.00"],
+                       [time, OWN, account, card, name, "50.00", "支", "CNY", number, "950.00"]]
+
+
+def orders(client, make_case, prints):
+    """Every order of these prints, in one case each."""
+    for order in permutations(prints):
+        case = int(make_case(f"SYN {order}"))
+        yield case, {key: load(client, case, upload) for key, upload in zip(order, carried("csv", [prints[key] for key in order]))}
+
+
+def test_the_card_and_the_account_one_row_writes_are_one_party(client, make_case):
+    # Whatever the card's file calls the holder.
+    for case, _ in orders(client, make_case, {"both": cards(ACCOUNT, CARD), "card": cards("", CARD, "合成丙公司")}):
+        assert party(case) == (ACCOUNT, "合成丙公司", False)
+
+
+def test_an_account_and_a_card_of_one_name_are_drawn_on_the_account(client, make_case):
+    from app.services import account_suggestions, accounts, main_accounts
+    for case, receipts in orders(client, make_case, {"account": cards(ACCOUNT, ""), "card": cards("", CARD)}):
+        assert party(case) == (ACCOUNT, "合成丙", False)
+        # The payment is found by either number, and its note states both.
+        for number in (ACCOUNT, CARD):
+            assert [item["account"] for item in account_suggestions.suggest_accounts(case, number)["items"]] == [ACCOUNT]
+            assert [item["account"] for item in accounts.list_registry(case, q=number)["items"]] == [ACCOUNT]
+            assert [item["account"] for item in main_accounts.main_account_candidates(case, number)["items"]] == [ACCOUNT]
+        [flow] = db.q_raw("select id from flows where case_id=? and amount=50", [case])
+        assert CARD in (note := source_ledger.direction_question_note(case, flow["id"])) and ACCOUNT in note
+        # Nothing else is joined by it.
+        assert not db.q_raw("select 1 from card_account_aliases where case_id=?", [case])
+        # Only the card is left once the other file is withdrawn, and nothing to look up under the account.
+        _withdraw(client, case, receipts["account"])
+        assert party(case) == (CARD, "合成丙", False)
+        assert not account_suggestions.suggest_accounts(case, ACCOUNT)["items"]
+
+
+@pytest.mark.parametrize("more,asked", [
+    # The case names somebody else at one of the numbers.
+    ([["2026-03-05 09:00:00", B, "6214000000000009", "合成戊", "7.00", "支", "CNY", "SYN-501", "93.00"]], True),
+    ([["2026-03-05 09:00:00", B, "6214 0000 0000 0009", "合成戊", "7.00", "支", "CNY", "SYN-501", "93.00"]], True),
+    # Both are ledgers of the case, which it does not read as one.
+    ([["2026-03-05 09:00:00", C, "", "", "7.00", "支", "CNY", "SYN-501", "93.00"],
+      ["2026-03-06 09:00:00", "6214000000000009", "", "", "8.00", "支", "CNY", "SYN-601", "42.00"]], True),
+    # One of them is: that is the one drawn.
+    ([["2026-03-06 09:00:00", "6214000000000009", "", "", "8.00", "支", "CNY", "SYN-601", "42.00"]], False),
+], ids=["another holder", "another holder, number in groups", "two ledgers", "one ledger"])
+def test_one_name_is_one_payee_only_where_the_case_does_not_say_otherwise(client, make_case, more, asked):
+    prints = {"C": print_of("C"), "other": print_of("another number"), "more": (HEAD, more)}
+    for case, _ in list(orders(client, make_case, prints))[::2]:
+        [row] = db.q_raw("select id,payee_account from effective_flows where case_id=? and amount=50", [case])
+        assert (row["payee_account"] or "", bool(source_ledger.reversal_suspects(case, [row["id"]]))) == (
+            ("", True) if asked else ("6214000000000009", False))
+
+
+def test_a_payment_the_own_side_does_not_prove_one_is_not_joined_by_the_name(client, make_case):
+    """Without the balance after them, two rows of one number and one holder that name two accounts stay two payments."""
+    def unproved(party):
+        head, rows = print_of(party)
+        return head, [[*row[:-1], ""] for row in rows]
+    for case, _ in orders(client, make_case, {"C": unproved("C"), "other": unproved("another number")}):
+        assert {row["payee_account"] for row in db.q_raw("select payee_account from effective_flows where case_id=? and amount=50", [case])} == {
+            C, "6214000000000009"}
+        assert not db.q_raw("select 1 from counterparty_copies where case_id=?", [case])
+
+
+def test_a_holder_too_long_for_the_journal_is_read_in_every_order(client, make_case):
+    name = "合成有限责任公司" * 14
+    head = [*HEAD, "摘要"]
+    prints = {key: (head, [["2026-03-01 11:00:00", OWN, account, holder, "50.00", "支", "CNY", "SYN-88", "950.00", text]])
+              for key, account, holder, text in (("blank", "", "", ""), ("named", C, name, "货款"))}
+    for case, _ in orders(client, make_case, prints):
+        [row] = db.q_raw("select payee_account,payee_name from effective_flows where case_id=?", [case])
+        assert (row["payee_account"], row["payee_name"]) == (C, name)
+
+
+TYPED = {"blank": ("", ""), "C": (C, "合成丙"), "D": (D, "合成丁"), "masked": ("622200******0303", "合成丙"), "one name": ("6214000000000009", "合成丙")}
+
+
+@pytest.mark.parametrize("prints,expected", [
+    (("blank", "C"), (C, False)), (("C", "D"), ("", True)), (("masked", "C"), (C, False)), (("C", "one name"), (C, False)),
+    (("C", "plain D"), ("", True)), (("blank", "plain D"), (D, False)), (("masked", "plain C"), (C, False))],
+    ids=["blank, C", "C, D", "masked, C", "C, one name", "C, plain D", "blank, plain D", "masked, plain C"])
+def test_a_folder_that_types_its_numbers_draws_the_same_party(client, make_case, prints, expected):
+    """The accounts of a folder are read by its own registers: an open question is drawn to neither, a named party to its number."""
+    import test_folder_evidence as folder
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方户名", "交易金额", "收付标志", "币种", "交易流水号", "交易余额"]
+    for order in permutations(prints):
+        case, receipts = int(make_case(f"SYN typed {order}")), []
+        for place, key in enumerate(order):
+            account, name = TYPED[key.removeprefix("plain ")]
+            if key.startswith("plain "):
+                [upload] = carried("csv", [(head, [["2026-01-01 10:00:00", "SYN-A", "SYN-C1", account, name, "10.25", "出", "CNY", "SYN-T1", "100.00"]])])
+                receipts.append(load(client, case, upload))
+            else:
+                row = folder.transaction(**{"交易对手账卡号": account, "对手户名": name, "对手开户银行": ""})
+                receipts.append(folder.accepted(client, case, [(f"transactions{place}.csv", folder.table("transaction", [row])),
+                                                              (f"accounts{place}.csv", folder.table("account", [folder.account()]))])[1])
+
+        def read():
+            [row] = db.q_raw("select id,payee_account from effective_flows where case_id=?", [case])
+            [total] = canvas_totals.all_relation_totals(case)
+            assert (total["payee"] or "", total["total"]) == (row["payee_account"] or "", "10.25")
+            return row["payee_account"] or "", bool(source_ledger.reversal_suspects(case, [row["id"]]))
+        assert read() == expected, order
+
+
+@pytest.mark.parametrize("booked", ["'',''", "'1100000'||(10000000+i%5000),'合成'||i%5000", "'1100000'||(10000000+i%5000),'另一人'||i%5000"],
+                         ids=["the other blank", "the other its account", "another holder"])
+def test_a_long_ledger_is_read_within_a_small_memory(client, make_case, tmp_path, booked):
+    """Every row of one long export repeated by another that writes another party: streamed, never held as rows."""
     case, count = int(make_case("SYN long")), 60_000
     details = ("""json_object('reason',repeat('x',600),'table_structure_basis',
-        cast(json_object('duplicate_support',json_object('party',json_array('62170000'||i,'合成'||i))) as varchar))""")
-    db.x("""insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,payee_name,amount,currency,self_account)
-        select 9000000+i,?,1,i::varchar,timestamp '2026-01-01',?,'','',1,'CNY',? from range(?) t(i)""", [case, OWN, OWN, count])
+        cast(json_object('duplicate_support',json_object('party',json_array('6217000'||(10000000+i%5000),'合成'||i%5000))) as varchar))""")
+    db.x(f"""insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,payee_name,amount,currency,self_account)
+        select 9000000+i,?,1,i::varchar,timestamp '2026-01-01',?,{booked},1,'CNY',? from range(?) t(i)""", [case, OWN, OWN, count])
     for source, disposition, text in (("a", "imported", "'{}'"), ("b", "duplicate", details)):
         db.x("insert into import_source_operations(case_id,source_id,active) values (?,?,true)", [case, source])
         db.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) select ?,?,i+1,9000000+i,? from range(?) t(i)",
@@ -141,11 +263,14 @@ def test_a_long_ledger_is_read_within_a_small_memory(client, make_case):
         db.x(f"""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
             select ?,?,i+1,'m',i+1,?||i,?,'',{text} from range(?) t(i)""", [case, source, source, disposition, count])
     limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
-    db.x("set memory_limit='200MB'")
+    # The case itself lies in memory here: the reading gets a little beside it, and the disk a stored case has.
+    db.x(f"set temp_directory='{tmp_path}'")
+    held = db.q_raw("select sum(memory_usage_bytes)::bigint n from duckdb_memory()")[0]["n"]
+    db.x(f"set memory_limit='{held // 1_000_000 + 110}MB'")
     try:
         with db.import_transaction():  # As an import reads them: joins in their declared order.
             assert counterparty_copies.refresh(case)
             assert not counterparty_copies.refresh(case)
-            assert db.q_raw("select count(*) n from counterparty_copies where case_id=? and account<>''", [case])[0]["n"] == count
+            assert db.q_raw("select count(*) n from counterparty_copies where case_id=? and (held is not null)=?", [case, "另一人" in booked])[0]["n"] == count
     finally:
         db.x(f"set memory_limit='{limit}'")

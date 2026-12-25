@@ -13,13 +13,25 @@ other pair. Where the prints name different parties none is chosen: the end is b
 record is asked about (``source_ledger.reversal_suspects``).
 """
 import json
+import re
+import unicodedata
+from functools import lru_cache
 
 from . import counterparty, db
 
 SCHEMA = """create table if not exists counterparty_copies (
     case_id integer not null, flow_id bigint not null, side varchar not null, account varchar not null, name varchar not null,
-    source_id varchar not null, record_no bigint not null, held varchar, primary key (case_id, flow_id))"""
-_COLUMNS = "case_id,flow_id,side,account,name,source_id,record_no,held"
+    source_id varchar not null, record_no bigint not null, held varchar, others varchar, primary key (case_id, flow_id))"""
+_COLUMNS = "case_id,flow_id,side,account,name,source_id,record_no,held,others"
+
+
+# The numbers that a print writes for a party drawn under another: a search for one finds the party's node.
+OTHER_NUMBERS = """create or replace view counterparty_other_numbers as
+    select distinct n.case_id,coalesce(l.ledger,a.account,s.account,n.account) account,n.other from (
+        select case_id,account,unnest(from_json(others,'["VARCHAR"]')) other from counterparty_copies where others is not null) n
+    left join account_spellings s on s.case_id=n.case_id and s.raw=n.account
+    left join card_account_aliases a on a.case_id=n.case_id and a.card=coalesce(s.account,n.account)
+    left join standing_ledger_identities l on l.case_id=n.case_id and l.member=coalesce(a.account,s.account,n.account)"""
 
 
 def filled(rows):
@@ -30,24 +42,35 @@ def filled(rows):
         left join counterparty_copies n on n.case_id=f.case_id and n.flow_id=f.id)"""
 
 
+_DECORATION = re.compile(r"[\s-]")
+
+
+def _number(cell):
+    """The SQL reading of a number without the separators a table may write in it."""
+    return f"regexp_replace(trim({cell}),'[\\s-]','','g')"
+
+
 def refresh(case_id):
     """Store the parties the case's active prints name; True when they changed. In the caller's transaction."""
-    from .services.import_reprints import PARTY
+    from .services.import_reprints import ALSO_STATES, PARTY
     from .table_structure_reading import DETAIL_FIELD
     con = db.con()
     # The journal is read once, for the rows that write another party than their posting. The links and the
     # postings, as large, are streamed past what was found.
     con.execute(f"""create or replace temp table _party_told as
-        select source_id,record_no,json_extract_string(support,'$[0]') account,json_extract_string(support,'$[1]') "name" from (
+        select source_id,record_no,json_extract_string(support,'$.{PARTY}[0]') account,json_extract_string(support,'$.{PARTY}[1]') "name",
+            json_array_length(support,'$.{PARTY}')=0 blanks_only,json_extract(support,'$.{ALSO_STATES}') also from (
             select r.source_id,r.record_no,json_extract(json_extract_string(r.details_json,'$.{DETAIL_FIELD}'),
-                '$.duplicate_support.{PARTY}') support from import_records r
+                '$.duplicate_support') support from import_records r
             where r.case_id=? and r.disposition='duplicate' and contains(r.details_json,'\\"{PARTY}\\"')
               and r.source_id in (select source_id from import_source_operations where case_id=? and active))
-        where support is not null""", [case_id, case_id])
+        where json_extract(support,'$.{PARTY}') is not null""", [case_id, case_id])
+    # A file goes by its place among the active ones, not by its long name.
+    con.execute("""create or replace temp table _party_sources as
+        select source_id,(row_number() over (order by source_id))::integer source from import_source_operations where case_id=? and active""", [case_id])
     con.execute("""create or replace temp table _party_links as
-        select l.flow_id,l.source_id,l.source_row record_no from flow_sources l
-        where l.case_id=$case and l.source_id in (select source_id from import_source_operations where case_id=$case and active)
-          and l.flow_id in (select k.flow_id from flow_sources k join _party_told t on t.source_id=k.source_id and t.record_no=k.source_row
+        select l.flow_id,s.source,l.source_row record_no from flow_sources l join _party_sources s on s.source_id=l.source_id
+        where l.case_id=$case and l.flow_id in (select k.flow_id from flow_sources k join _party_told t on t.source_id=k.source_id and t.record_no=k.source_row
                             where k.case_id=$case)""", {"case": case_id})
     con.execute("""create or replace temp table _party_booked as
         select f.id flow_id,f.self_account own,case when f.payer_account=f.self_account then 'payee' else 'payer' end side,
@@ -57,81 +80,231 @@ def refresh(case_id):
           and (f.payer_account=f.self_account)<>(coalesce(f.payee_account,'')=f.self_account)""", {"case": case_id})
     # Every active row of these postings with the party it writes: its own, else the one booked.
     given = lambda cell, **kind: f"case when {counterparty.sql_given(cell, **kind)} then trim({cell}) else '' end"
+    also = lambda field: f"case when t.blanks_only then json_extract_string(t.also,'$.'||b.side||'_{field}') end"
     con.execute(f"""create or replace temp table _party_prints as
-        select l.flow_id,b.side,b.own,l.source_id,l.record_no,{given('coalesce(t.account,b.account)')} account,
-            {given('coalesce(t."name",b."name")', name=True)} "name"
-        from _party_links l join _party_booked b on b.flow_id=l.flow_id
-        left join _party_told t on t.source_id=l.source_id and t.record_no=l.record_no""")
+        select flow_id,side,own,source,record_no,{given('account')} account,{given('"name"', name=True)} "name" from (
+            select l.flow_id,b.side,b.own,l.source,l.record_no,coalesce(t.account,{also('account')},b.account) account,
+                coalesce(t."name",{also('name')},b."name") "name"
+            from _party_links l join _party_booked b on b.flow_id=l.flow_id
+            left join (select s.source,o.* from _party_told o join _party_sources s on s.source_id=o.source_id) t
+              on t.source=l.source and t.record_no=l.record_no)""")
     # One party is taken here, whatever the number of records: one number, or none, and a holder no row contradicts.
     # The longest writing of its holder names it.
     con.execute("""create or replace temp table _party_found as
-        select $case::integer case_id,flow_id,max(side) side,max(account) account,
-            coalesce(arg_max("name",row(length("name"),"name")),'') "name",
-            arg_min(source_id,row(account='',-length("name"),source_id,record_no)) source_id,
-            arg_min(record_no,row(account='',-length("name"),source_id,record_no)) record_no,null::varchar held
+        select flow_id,max(side) side,max(account) account,coalesce(arg_max("name",row(length("name"),"name")),'') "name",
+            null::varchar held,null::varchar others,false apart
         from _party_prints group by flow_id
-        having count(distinct nullif(account,''))<=1 and not bool_or(account=own)
-          and (count(distinct nullif("name",''))<=1 or not bool_or(account='' and "name"<>''))""", {"case": case_id})
-    rows = {}
-    for row in db.q_raw("""select * from _party_prints anti join _party_found using (flow_id)
-            order by flow_id,account='',-length("name"),account,"name",source_id,record_no"""):
-        rows.setdefault(row["flow_id"], []).append(row)
-    if rows:
-        # The cards the case reads as an account, and the numbers proved one ledger.
-        linked = {row["number"]: row["account"] for row in db.q_raw("""select card number,account from card_account_aliases where case_id=?
-            union all select member,ledger from standing_ledger_identities where case_id=?""", [case_id, case_id])}
-        told = [(case_id, flow_id, *_party(prints, linked)) for flow_id, prints in rows.items()]
-        con.execute(f"insert into _party_found select {','.join('unnest(?)' for _ in told[0])}", [list(column) for column in zip(*told)])
+        having coalesce(min(nullif(account,''))=max(account),true) and not bool_or(account=own)
+          and (coalesce(min(nullif("name",''))=max("name"),true) or not bool_or(account='' and "name"<>''))""")
+    _judge(con, case_id)
+    # An end named by none of the prints, or by another of them, is not the one the typed evidence of the posting names.
+    con.execute("""delete from resolved_endpoints e using _party_found n where e.case_id=? and e.flow_id=n.flow_id and e.role=n.side
+        and (n.held is not null or e.entity_id='' and n.account<>'' or e.reason='conflicting_source_context'
+            or n.apart and n.account not in (e.entity_id,e.endpoint_account,e.endpoint_card))""", [case_id])
     # A party booked as the prints name it needs no row.
-    con.execute("""delete from _party_found n using _party_booked b where b.flow_id=n.flow_id and n.held is null
+    con.execute("""delete from _party_found n using _party_booked b where b.flow_id=n.flow_id and n.held is null and n.others is null
         and n.account=trim(b.account) and n."name"=trim(b."name")""")
+    # The row that states each of them: the one with the number, then the fullest name, then the first.
+    con.execute("""create or replace temp table _party_named as
+        select ?::integer case_id,n.flow_id,n.side,n.account,n."name",s.source_id,p.record_no,n.held,n.others from _party_found n
+        join (select q.flow_id,min_by(row(q.source,q.record_no),row(q.account<>f.account,-length(q."name"),q.source,q.record_no)) place
+              from _party_prints q join _party_found f on f.flow_id=q.flow_id group by q.flow_id) c on c.flow_id=n.flow_id
+        join _party_prints p on p.flow_id=n.flow_id and p.source=c.place[1] and p.record_no=c.place[2]
+        join _party_sources s on s.source=p.source""", [case_id])
     stored = f"select {_COLUMNS} from counterparty_copies where case_id=?"
-    changed = bool(db.q_raw(f"""select 1 from ((select {_COLUMNS} from _party_found except {stored})
-        union all ({stored} except select {_COLUMNS} from _party_found)) limit 1""", [case_id, case_id]))
+    changed = bool(db.q_raw(f"""select 1 from ((select {_COLUMNS} from _party_named except {stored})
+        union all ({stored} except select {_COLUMNS} from _party_named)) limit 1""", [case_id, case_id]))
     if changed:
         con.execute("delete from counterparty_copies where case_id=?", [case_id])
-        con.execute(f"insert into counterparty_copies({_COLUMNS}) select {_COLUMNS} from _party_found")
-    for table in ("told", "links", "booked", "prints", "found"):
+        con.execute(f"insert into counterparty_copies({_COLUMNS}) select {_COLUMNS} from _party_named")
+    for table in ("told", "sources", "links", "booked", "prints", "found", "named"):
         con.execute(f"drop table _party_{table}")
     return changed
 
 
-def _party(prints, linked):
-    """``(side, account, name, source, record, held)`` of a posting whose prints write its party in more than one way.
+# Ways in which the prints of a posting may differ that are judged at a time. Postings that differ alike are judged once.
+WAYS_TOGETHER = 20_000
+
+
+def _judge(con, case_id):
+    """Add to ``_party_found`` the postings whose prints write the party in more than one way."""
+    if not con.execute("select 1 from _party_prints anti join _party_found using (flow_id) limit 1").fetchone():
+        return
+    # What each posting's rows write is sorted before it is put together: a set per posting costs a kilobyte each.
+    con.execute("""create or replace temp table _party_cells as
+        select flow_id,list(cell order by cell) cells from (
+            select distinct l.flow_id,[coalesce(c.account_value,''),coalesce(c.card_value,'')] cell
+            from import_identity_cells c join _party_sources s on s.source_id=c.source_id
+            join _party_links l on l.source=s.source and l.record_no=c.record_no
+            where c.case_id=? and c.side='counter' and (coalesce(c.account_value,'')<>'' or coalesce(c.card_value,'')<>'')
+              and l.flow_id not in (select flow_id from _party_found)) group by flow_id""", [case_id])
+    con.execute("""create or replace temp table _party_ways as
+        with told as (
+            select flow_id,side,own,list(print order by print) prints from (
+                select distinct flow_id,side,own,[account,"name"] print from _party_prints anti join _party_found using (flow_id))
+            group by flow_id,side,own)
+        select t.flow_id,t.side,to_json([[[t.own]],t.prints,coalesce(c.cells,[])])::varchar way
+        from told t left join _party_cells c on c.flow_id=t.flow_id""")
+    con.execute("drop table _party_cells")
+    con.execute("create or replace temp table _party_way as select way,row_number() over (order by way)-1 place from (select distinct way from _party_ways)")
+    con.execute("create or replace temp table _party_placed as select w.flow_id,w.side,k.place from _party_ways w join _party_way k on k.way=w.way")
+    con.execute("drop table _party_ways")
+    linked = _case(con, case_id)
+    con.execute("""create or replace temp table _party_ruled (
+        place bigint,account varchar,"name" varchar,held varchar,others varchar,apart boolean)""")
+    for start in range(0, con.execute("select count(*) from _party_way").fetchone()[0], WAYS_TOGETHER):
+        span = [start, start + WAYS_TOGETHER]
+        ways = [(place, *json.loads(way)) for way, place in con.execute("select way,place from _party_way where place>=? and place<?", span).fetchall()]
+        numbers = {_DECORATION.sub("", account.strip()) for _, _, prints, _ in ways for account, _ in prints if account}
+        holders = {}
+        for number, name in con.execute("""select h.number,h."name" from _party_holders h join (select unnest(?::varchar[]) number) n
+                on n.number=h.number""", [list(numbers)]).fetchall():
+            holders.setdefault(number, set()).add(name)
+        ruled = [(place, *_party(own, prints, cells, linked, holders)) for place, own, prints, cells in ways]
+        con.execute("delete from _party_ruled")
+        con.execute(f"insert into _party_ruled select {','.join('unnest(?)' for _ in ruled[0])}", [list(column) for column in zip(*ruled)])
+        con.execute("""insert into _party_found
+            select w.flow_id,w.side,r.account,r."name",r.held,r.others,r.apart from _party_placed w join _party_ruled r on r.place=w.place""")
+    for table in ("way", "placed", "ruled", "holders"):
+        con.execute(f"drop table _party_{table}")
+
+
+def _case(con, case_id):
+    """The account the case reads a number as. ``_party_holders`` gets, of the numbers that stand beside another one,
+    the holders the case's records name, and null where the number is an own account of the case."""
+    linked = dict(con.execute("""select card,account from card_account_aliases where case_id=?
+        union all select member,ledger from standing_ledger_identities where case_id=?""", [case_id, case_id]).fetchall())
+    con.execute(f"""create or replace temp table _party_numbers as
+        select distinct {_number('p.account')} number from _party_prints p join (
+            select w.flow_id from _party_placed w join _party_prints q on q.flow_id=w.flow_id
+            group by w.flow_id having min(nullif(q.account,''))<>max(q.account)) d on d.flow_id=p.flow_id where p.account<>''""")
+    named = lambda table, account, name, more="": f"""select {_number(account)} number,trim({name}) "name" from {table}
+        where {account} is not null and {_number(account)} in (select number from _party_numbers){more}"""
+    ends = " union ".join(named("flows", f"{end}_account", f"{end}_name", " and case_id=$case") for end in ("payer", "payee", "self"))
+    con.execute(f"""create or replace temp table _party_holders as
+        select number,"name" from ({ends}
+            union {named("_party_prints", "account", '"name"')}
+            union {named("effective_main_accounts", "account", '"name"', " and case_id=$case")}
+            union {named("(select account_number,unnest(json_extract_string(details_json,'$.names[*]')) held from resolution_entities where case_id=$case)",
+                         "account_number", "held")})
+        where {counterparty.sql_given('"name"', name=True)}
+        union all select distinct {_number('a')},null from (
+            select distinct self_account a from flows where case_id=$case union select distinct own_card from flow_source_cards where case_id=$case)
+            where {_number('a')} in (select number from _party_numbers)""", {"case": case_id})
+    con.execute("drop table _party_numbers")
+    return linked
+
+
+@lru_cache(maxsize=65536)
+def _spelled(account):
+    from .account_keys import spelling_key
+    return spelling_key(account)
+
+
+@lru_cache(maxsize=65536)
+def _written(account):
+    """A number as it is compared: without separators and a currency's suffix."""
+    from .account_keys import currency_ledger
+    return (currency_ledger(account) or (None, None))[1] or _spelled(account) or account
+
+
+@lru_cache(maxsize=65536)
+def _fold(name):
+    """A holder as two tables are compared by it: full and half width characters and spaces are one writing."""
+    return "".join(unicodedata.normalize("NFKC", name).split())
+
+
+def _hidden(name):
+    return "*" in name or "×" in name
+
+
+def _one_holder(names):
+    """Whether these writings can be one holder's: one name, whatever its width and spaces, and what a mask leaves of it."""
+    from .posting_prints import _masked
+    full, hidden = {name for name in names if not _hidden(name)}, {name for name in names if _hidden(name)}
+    return len(full) <= 1 and all(_masked(mask, name) for mask in hidden for name in full or hidden - {mask})
+
+
+def _like_card(number):
+    """A number written as the cards of the country are: 16 to 19 digits from 62 with their check digit."""
+    if not (16 <= len(number) <= 19 and number.startswith("62") and number.isascii() and number.isdigit()):
+        return False
+    return sum(sum(divmod(int(digit) * (1 + place % 2), 10)) for place, digit in enumerate(reversed(number))) % 10 == 0
+
+
+def _party(own, prints, cells, linked, holders_of):
+    """``(account, name, held, others, apart)`` of a posting whose prints write its party in more than one way.
 
     One number is one party, whatever the rows call its holder, under several spellings, with a currency's suffix,
-    masked or cut short: the whole one is taken. Two whole numbers are one party only where the case already reads
-    them as one account (``linked``): one holder's name proves nothing, two people can share it. A row that names
-    only a holder must name the one the numbered rows do."""
-    from .account_keys import FULL_DIGITS, currency_ledger, partial_number, spelling_key
+    masked or cut short: the whole one is taken. So are the account and the card that one row writes for this end,
+    and numbers the case already reads as one account (``linked``).
+
+    The copies of one posting are proved by the own account's side, and it has one payee: two whole numbers that they
+    write under one and the same full name are that payee's, for this posting alone. Not where the case gives one of
+    the numbers another holder, or where two are own accounts of the case. A row that names only a holder must name
+    the one the numbered rows do. ``others``: the numbers not drawn."""
+    from .account_keys import FULL_DIGITS, partial_number
+    [[own]] = own
+
+    written = _written
+    def owned(number):
+        """Whether it is an own account of the case."""
+        return None in holders_of.get(number, ())
+
+    keyed = {}
 
     def key(account):
-        number = (currency_ledger(account) or (None, None))[1] or spelling_key(account) or account
-        return linked.get(number, linked.get(account, number))
+        if account not in keyed:
+            keyed[account] = linked.get(written(account), linked.get(account, written(account)))
+        return keyed[account]
 
     def part_of(account):
         """Whether a whole number may be the one ``account`` writes in part, or None where it writes all of it."""
         if part := partial_number(account):
             return part[2]
-        short = spelling_key(account) or ""
+        short = _spelled(account) or ""
         return (lambda whole: whole.startswith(short) or whole.endswith(short)) if 4 <= len(short) < FULL_DIGITS and short.isdigit() else None
 
     # A number equal to the own one names nobody.
-    numbered = [row for row in prints if row["account"] and key(row["account"]) != key(row["own"])]
-    partial = {row["account"]: part_of(row["account"]) for row in numbered}
-    whole = {(currency_ledger(row["account"]) or (None, None))[1] or spelling_key(row["account"]) or row["account"]
-             for row in numbered if partial[row["account"]] is None}
-    told = [row for row in numbered if partial[row["account"]] is None or not any(map(partial[row["account"]], whole))]
-    accounts, holders = {key(row["account"]) for row in told}, {row["name"] for row in numbered if row["name"]}
-    loose = {row["name"] for row in prints if row["name"]} - holders
-    if len(accounts) > 1 or (loose if holders else len(loose) > 1):
-        parties = sorted({(row["account"], row["name"]) for row in prints if row["account"] or row["name"]})
-        return prints[0]["side"], "", "", prints[0]["source_id"], prints[0]["record_no"], json.dumps(parties, ensure_ascii=False)
-    ranked = sorted(told, key=lambda row: (row["account"] != key(row["account"]), len(row["account"]), row["account"], -len(row["name"]), row["name"],
-                                           row["source_id"], row["record_no"]))
-    first = (ranked or [row for row in prints if row["name"]] or prints)[0]
-    name = max(holders or loose or {""}, key=lambda text: (len(text), text))
-    return first["side"], first["account"] if ranked else "", name, first["source_id"], first["record_no"], None
+    numbered = [(account, name) for account, name in prints if account and key(account) != key(own)]
+    partial = {account: part_of(account) for account, _ in numbered}
+    whole = {written(account) for account, _ in numbered if partial[account] is None}
+    told = [(account, name) for account, name in numbered if partial[account] is None or not any(map(partial[account], whole))]
+    keys = {key(account) for account, _ in told}
+    holders = {_fold(name) for _, name in numbered if name}
+    loose = {_fold(name) for _, name in prints if name} - holders
+
+    def one_payee():
+        apart = {number: number for number in keys}
+        for account, card in cells:  # what one row writes for this end
+            if account and card and key(account) in apart and key(card) in apart:
+                left, right = apart[key(account)], apart[key(card)]
+                apart = {number: left if root == right else root for number, root in apart.items()}
+        if len(set(apart.values())) <= 1:
+            return True
+        named = [{_fold(name) for account, name in told if name and key(account) == number} for number in keys]
+        names = set().union(*named)
+        if not all(named) or len(names) != 1 or _hidden(next(iter(names))):
+            return False
+        elsewhere = {_fold(name) for number in {written(account) for account, _ in told} | keys for name in holders_of.get(number, ()) if name}
+        return _one_holder(names | elsewhere) and sum(
+            any(map(owned, (number, *(written(account) for account, _ in told if key(account) == number)))) for number in keys) <= 1
+
+    if len(keys) > 1 and not one_payee() or not (any(_one_holder({name, *loose}) for name in holders) if holders else _one_holder(loose)):
+        return "", "", json.dumps(sorted(map(list, {(account, name) for account, name in prints if account or name})), ensure_ascii=False), None, True
+    accounts, cards = {key(account) for account, _ in cells if account}, {key(card) for _, card in cells if card}
+
+    def rank(entry):
+        account, name = entry
+        number = key(account)
+        return (not (owned(number) or owned(written(account))), number not in accounts, number in cards, _like_card(number), len(number), number,
+                account != number, len(account), account, -len(name), name)
+
+    drawn = min(told, key=rank)[0] if told else ""
+    names = {name for _, name in numbered if name} | {name for _, name in prints if name and (not holders or _fold(name) in loose)}
+    name = max(names or {""}, key=lambda text: (not _hidden(text), len(text), text))
+    others = sorted({account for account, _ in told if key(account) != key(drawn)})
+    return drawn, name, None, json.dumps(others) if others else None, len({account for account, _ in numbered}) > 1
 
 
 def held_flows(case_id, flow_ids=None):
@@ -143,7 +316,7 @@ def held_flows(case_id, flow_ids=None):
 
 def note(case_id, flow_id):
     """Where the other party of this record is read from, or which ones its prints name."""
-    rows = db.q_raw("""select n.account,n.name,n.held,s.filename,coalesce(r.source_row,n.record_no) source_row,
+    rows = db.q_raw("""select n.account,n.name,n.held,n.others,s.filename,coalesce(r.source_row,n.record_no) source_row,
             case when i.account_value=n.account then i.account_column when i.card_value=n.account then i.card_column
                 when i.joined_value<>'' and n.account<>'' then i.joined_column end at_column
         from counterparty_copies n join import_sources s on s.case_id=n.case_id and s.source_id=n.source_id
@@ -158,4 +331,5 @@ def note(case_id, flow_id):
         return f"同一笔的几份原件写的对方不是同一个（{parties}），定不出是哪一个。本行金额和方向照常计入，对方待判定。"
     cell = f"第 {row['at_column']} 列" if row["at_column"] else ""
     party = " ".join(filter(None, (row["account"], row["name"])))
-    return f"对方「{party}」取自这一笔的原件 {row['filename']} 第 {row['source_row']} 行{cell}。"
+    others = f"这一笔的另一份原件写的对方号码是 {'、'.join(json.loads(row['others']))}，户名相同。" if row["others"] else ""
+    return f"对方「{party}」取自这一笔的原件 {row['filename']} 第 {row['source_row']} 行{cell}。{others}"

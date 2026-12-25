@@ -177,11 +177,12 @@ def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_e
               or contains(lower(coalesce(m.name,'')), ?)
               or exists (select 1 from flow_names n where n.account=a.account and contains(lower(n.name), ?))
               or exists (select 1 from own_card_names oc where oc.account=a.account and contains(lower(array_to_string(oc.cards,' ')), ?))
+              or exists (select 1 from counterparty_other_numbers o where o.case_id=? and o.account=a.account and contains(lower(o.other),?))
               or exists (select 1 from resolution_entities e where e.case_id=? and e.entity_id=a.account and
                 (contains(lower(e.account_number),?) or contains(lower(e.display_account),?)
                 or contains(lower(array_to_string(json_extract_string(e.details_json,'$.cards[*]'),' ')),?)
                 or contains(lower(array_to_string(json_extract_string(e.details_json,'$.names[*]'),' ')),?)))"""
-            params += [keyword] * 5 + [cid] + [keyword] * 4
+            params += [keyword] * 5 + [cid, keyword, cid] + [keyword] * 4
         query = _FLOW_ACCOUNTS + ", registry as (" + _metadata(source_sql) + predicate + ") "
         if sort != "account":
             accounts = [row["account"] for row in db.q_raw(query + "select account from registry", params)]

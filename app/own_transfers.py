@@ -22,7 +22,7 @@ case's journals take about a minute to read again.
 """
 from collections import defaultdict
 
-from . import counterparty
+from . import counterparty, counterparty_copies
 
 # What one row's journal states: the way the import read it (table_import.OWN_ACCOUNT_DIRECTION_FIELD), a typed
 # posting's direction, or the flag of a fixed bank format.
@@ -165,7 +165,7 @@ def _find(connection, case_id=None):
         _by_balance(connection)
     if connection.execute("select 1 from _own_moves limit 1").fetchone():
         # The names of each record, the way it is settled to have gone.
-        connection.execute("""create or replace temp table _own_settled as
+        connection.execute(f"""create or replace temp table _own_settled as
             with ways as (
                 select case_id,flow_id,case when count(distinct direction)=1 then min(direction) end direction
                 from _own_ways group by case_id,flow_id
@@ -184,7 +184,7 @@ def _find(connection, case_id=None):
             )
                 select m.case_id,m.flow_id,m.account,coalesce(m.direction,'unknown') direction,f.summary,f.channel,
                     trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')) other_name
-                from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id""")
+                from {counterparty_copies.filled("flows")} f join settled m on m.case_id=f.case_id and m.flow_id=f.id""")
         # The names the case's records give each of these accounts: that there are any, and those a record above bears.
         connection.execute(f"""create or replace temp table _own_holders as
             select distinct n.case_id,n.said.account account,m.other_name as name from (

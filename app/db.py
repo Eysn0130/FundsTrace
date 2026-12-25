@@ -1827,6 +1827,7 @@ def con():
                 candidate.execute("create or replace macro case_visible_flows(cid,effective) as table " + scoped_flows.qualified(
                     candidate, source_ledger.with_counter_sql(case_projection.replace(text, f"from ({seen}) f"))))
                 source_ledger.install_visible_view(candidate, effective_projection)
+                candidate.execute(counterparty_copies.OTHER_NUMBERS)
                 scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (

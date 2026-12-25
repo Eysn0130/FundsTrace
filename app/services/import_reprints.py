@@ -588,7 +588,10 @@ def adopt(plan, by_position, pos, facts, note):
             basis["duplicate_support"][OWN_NAME] = row.get("self_name") or ""
         counter = {"payer": "payee", "payee": "payer"}.get(_own_side(facts))
         if counter and taken.keys() & {counter + "_account", counter + "_name"}:
-            basis["duplicate_support"][PARTY] = [row.get(counter + "_account") or "", row.get(counter + "_name") or ""]
+            # Nothing but blanks filled: ALSO_STATES holds what the row writes.
+            ends = {counter + "_account", counter + "_name"}
+            basis["duplicate_support"][PARTY] = [] if taken.keys() & ends <= (parties or {}).keys() else [
+                row.get(counter + "_account") or "", row.get(counter + "_name") or ""]
         text = table.table_structure_reading.detail(basis)
         if len(text.encode("utf-8")) > 1024 and basis["duplicate_support"].pop(PARTY, None):
             text = table.table_structure_reading.detail(basis)
