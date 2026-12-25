@@ -531,6 +531,19 @@ def test_a_first_row_is_not_paid_because_rows_written_like_it_are(newest, change
 
 
 @pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize("changes", [
+    [800000, -3000, -1250, -9900, -4500, 1990, -700, -8800], [5000, -3000, 1000, -2000, 7700, -900, 4400, -1250],
+    [800000, -3000, -1250, -9900, -4500, -700, -8800]])
+def test_a_first_row_received_under_a_column_of_minuses_is_never_silent(newest, changes):
+    items = chained(changes, start=1_000_000)
+    ledger, rows = signed_book(items)
+    for row in rows:
+        row[1] = "-" + row[1].lstrip("+-")
+    counted = [record for record in plan_of(ledger.raw(rows[::-1] if newest else rows))["records"] if record["disposition"] == "accepted"]
+    assert "amount_sign_question" in counted[-1 if newest else 0]["details"]
+
+
+@pytest.mark.parametrize("newest", [False, True])
 def test_a_lone_plus_below_does_not_make_a_plain_first_payment_come_in(newest):
     items = chained([-50000, -3000, 1990, -1250, -9900, -4500, -8800, -700], start=1_000_000)
     ledger, rows = signed_book(items)

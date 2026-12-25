@@ -787,3 +787,9 @@ def test_classes_that_agree_or_a_flag_leave_nothing_to_ask():
     assert asking(read(PLAIN, plain(("消费", "-30.00"), ("转账", "100.00"), ("转账", "-5.00")))) == []
     assert asking(read([*PLAIN[:3], "收付标志", "交易金额"], plain(("出", "30.00"), ("进", "100.00"), ("出", "5.00")))) == []
     assert asking(read([*PLAIN[:3], "收入金额", "支出金额"], plain(("", "30.00"), ("100.00", ""), ("", "5.00")))) == []
+
+
+@NEWEST
+def test_a_column_that_writes_every_amount_with_a_minus_tells_no_first_row(newest):
+    book = [("", way, -abs(way)) for way in (800000, -3000, -1250, -9900, -4500)]
+    assert [row[-1] for row in first_rows(book, newest=newest)] == ["direction", None, None, None, None]

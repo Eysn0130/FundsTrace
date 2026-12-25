@@ -3016,12 +3016,13 @@ def decide(facts, unlocated):
         firm = _agreed(signs) == "in" and signs["in"] >= 3
         denying = _agreed(signs) == "out" and signs["out"] >= 3
         # Two rows whose balances show a minus as paid, and none that shows otherwise, let the signs speak for the
-        # rows no balance reaches: a ledger's first, and the first after a break (2026-12-24). So do the bank's own
+        # rows no balance reaches: a ledger's first, and the first after a break (2026-12-24). A column that writes
+        # every amount with a minus tells nothing by it, as a flag that never changes does not. So do the bank's own
         # classes that agree, a minus among them (two beside balances that prove too little), and two balances around a row without one that no class denies.
         minuses, classes = [fact for fact in others if fact["sign"] == "-"], _kinds_say(others)
         gaps = _shown_apart(members, alone) if both and not signs else None
         vouched = not signs["out"] and (
-            _plus_shown(minuses, placed)["in"] >= 2 or _agreed(classes) == "in" and _kinds_say(minuses)["in"] > balanced
+            _plus_shown(minuses, placed)["in"] >= 2 and len(minuses) < len(others) or _agreed(classes) == "in" and _kinds_say(minuses)["in"] > balanced
             or gaps == "in" and not classes["out"])
         shown[region] = signs, vouched, placed, owed, balanced
 
