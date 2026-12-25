@@ -7,10 +7,13 @@ import base64
 import datetime
 from decimal import Decimal, InvalidOperation
 import re
+import subprocess
 from types import MappingProxyType
 import unicodedata
 from xml.etree import ElementTree
 from zipfile import ZipFile
+
+from app import originals
 
 from .engine import verify
 
@@ -166,13 +169,20 @@ def spreadsheet_values(data, sheet):
             if cell.get("t", "n") == "n"}
 
 
-def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=None):
+def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=None, pages=None, blank=None):
+    """`pages` limits a PDF to a range of page numbers. Pages without words are then listed in `blank`, not refused."""
     def scan(index, image):
         from .local_ocr import recognize
         if index not in scans:
             if isinstance(scans, MappingProxyType):
                 raise ValueError("Missing stored OCR text")
-            scans[index] = recognize(image())
+            try:
+                scans[index] = recognize(image())
+            except (ValueError, OSError, subprocess.SubprocessError):
+                if blank is None:
+                    raise
+                blank.append(int(index))
+                scans[index] = ""
         return scans[index]
 
     validate(name, data)
@@ -265,9 +275,9 @@ def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=No
         from .pdf_extras import extras, struck_out
         gone, doubtful = [], []
         with pdfium.PdfDocument(data) as pdf:
-            if not 1 <= len(pdf) <= MAX_PAGES:
+            if pages is None and not 1 <= len(pdf) <= MAX_PAGES:
                 raise ValueError("Trial PDF page count")
-            for i in range(len(pdf)):
+            for i in range(len(pdf)) if pages is None else (number - 1 for number in pages):
                 with closing(pdf[i]) as page, closing(page.get_textpage()) as textpage:
                     text = textpage.get_text_range()
                     scanned = not text.strip() or "\ufffd" in text
@@ -284,7 +294,7 @@ def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=No
                     elif text:
                         yield (f"第 {i+1} 页", text, *aside)
             if reader > 1:
-                yield from extras(pdf, scans, unread, doubtful)
+                yield from extras(pdf, scans, unread, doubtful, pages)
                 yield from gone
 
 
@@ -406,6 +416,7 @@ def save_original(folder, sha, data):
     if not target.exists():
         with target.open("xb") as f:
             f.write(data)
+        originals.keep(target)
     verify(target, sha)
 
 

@@ -72,6 +72,16 @@ it('never labels an unconfirmed or rolled-back archive as completed', () => {
     view.unmount();
   }
 });
+it('names the direction words a file waits for, on the sheet they stand in', () => {
+  const item = workbook(), documents = item.preview!.table_summary!.documents!;
+  item.phase = 'ready';
+  documents[1] = { ...documents[1], direction_values: [{ header_row: 1, column: 4, values: [
+    { value: '甲', rows: 3, waiting: 3, direction: null }, { value: '乙', rows: 1, waiting: 0, direction: null }] }] };
+  const [root] = buildImportTree([item]);
+  expect(importState(item, root).label).toBe('收支含义待指定：甲');
+  expect(importState(item, root.children.find(node => node.memberPaths.includes(String(documents[1].member_path)))).label).toBe('收支含义待指定：甲');
+  expect(importState(item, root.children.find(node => node.memberPaths.includes(String(documents[0].member_path)))).label).toBe('待确认');
+});
 it('does not count a folder named like an Excel file as one physical workbook', () => {
   const item = workbook(true), summary = item.preview!.table_summary!;
   const documents = [1,2].map(n => ({ member_path: `evidence.xlsx/file${n}.csv`, sheet: '', columns: [] }));

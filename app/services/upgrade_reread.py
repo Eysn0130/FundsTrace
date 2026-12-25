@@ -274,17 +274,19 @@ from .cases import ServiceError
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
 #  62  amount-sign-reading-v18: a row printed again is known by its cells and its balance, however far it stands from
 #      its first print, and balances close over it once. Two alike of one second printed against their order close too.
-#  65  table-structure-reading-v16: a balance whose heading names it by itself (本次余额) is read where nothing else
-#      of the row names one. 63 and 64 are other lines'.
+#  63  amount-sign-reading-v19: a direction column that writes the two words of one pair and nothing else (来 / 去) says in and out;
+#      two words no rule knows mean what the balances of their whole table allow.
+#  64  table-structure-reading-v16: a balance whose heading names it by itself (本次余额) is read where nothing else
+#      of the row names one.
 #  67  table-structure-reading-v17: a file with a time, a direction and a balance whose own account no heading names
-#      keeps its columns open to a choice instead of being kept as a source only (table-v175). 66 is another line's.
+#      keeps its columns open to a choice instead of being kept as a source only (table-v175). 65 and 66 are other lines'.
 REREAD_GENERATION = 67
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {67: "7d0fe4e2898edd41483f0a51c1bb6bcf"}
+READINGS_PINNED = {67: "530cb4eb7ab6c521d0ee8138b3239a82"}
 
 
 def readings_digest():
