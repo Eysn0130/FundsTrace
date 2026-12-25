@@ -320,8 +320,8 @@ def test_typed_endpoint_imports_still_fold(client, database, make_case, with_ref
         "select resolution_policy from effective_flows where case_id=?", [cid])}
     # Full cross-ledger declarations and established identities prove an event.
     assert policies == {"typed-account-evidence-v1"}
-    if not with_reference:
-        assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 0)
+    if not with_reference:  # One number of their own, one second, each naming the other: one transfer (v44).
+        assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
         return
     assert stats(client, cid) == ({"lower": 1, "upper": 1}, [{"currency": "CNY", "amount": "100.00"}], 0)
 

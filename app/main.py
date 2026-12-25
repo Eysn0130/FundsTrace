@@ -639,7 +639,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             if row.get("mirror_role") is None:
                 row.pop("mirror_role", None)
                 row.pop("mirror_peer_id", None)
-            else:
+            elif row["mirror_peer_id"] is not None:
                 row["mirror_peer_id"] = str(row["mirror_peer_id"])
             # Same-side fields likewise only on a payment judged one with
             # two or more of its records listed.
@@ -3334,7 +3334,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
               + ([("同侧待认定", same_side_note)] if same_side_note else [])
               + ([("原行待判定", question_note)] if question_note else [])
               + ([("解析修订", current_resolution["revision"]),
-                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
+                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内、同流水号或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
     fname = f"追踪流水_案件{case_id}.xlsx"
     return Response(
         buf.getvalue(),

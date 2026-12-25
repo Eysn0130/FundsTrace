@@ -153,3 +153,28 @@ def test_missing_records_that_cancel_out_leave_the_ledger_closed():
     assert not closes(ends[0], [step for step in whole if step != (+50, 153)], ends[1])
     assert not closes(ends[0], [step for step in whole if step != (-50, 103)], ends[1])
     assert closes(ends[0], [step for step in whole if abs(step[0]) != 50], ends[1])
+
+
+def test_a_span_reaching_its_neighbours_closes_only_with_every_row_there():
+    """Up to, and without, the records next to it, as the second reading asks: a row written to the second just before
+    is not inside. Without one row between them the span never closes, though some of the outer rows share a time."""
+    rng, instant, whole, lost = random.Random(21), timedelta(microseconds=1), 0, 0
+    for _ in range(4000):
+        balance, stamp, rows = 100, at(10), []
+        for _ in range(rng.randint(5, 14)):
+            stamp += timedelta(seconds=rng.choice([0, 1, 20, 70, 3600]))
+            amount = rng.choice([1, 2, 3, 5, -1, -2, -3, -5])
+            balance += amount
+            rows.append((stamp, amount, balance))
+        inner = [row for row in rows if rows[0][0] < row[0] < rows[-1][0]]
+        if not inner:
+            continue
+        gone = rng.choice(inner)
+        if sum(row[0] == gone[0] for row in rows) > 1:
+            continue
+        low = max(row[0] for row in rows if row[0] < gone[0]) + instant
+        high = min(row[0] for row in rows if row[0] > gone[0]) - instant
+        whole += asked(rows, (low, high))[0]
+        lost += 1
+        assert not asked([row for row in rows if row is not gone], (low, high))[0], (gone, rows)
+    assert whole > .8 * lost > 0
