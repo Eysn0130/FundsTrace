@@ -6,7 +6,7 @@ import json
 import os
 import sys
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 
 import duckdb
 
@@ -560,6 +560,23 @@ def single_thread_transaction():
                     c.execute("set threads=?", [threads])
 
 
+def _rollback(connection):
+    """End the open transaction, also while ``interrupt`` ends this thread's statements: a rollback it
+    ends leaves the transaction aborted on the shared connection, and every later statement of any
+    thread would fail."""
+    interrupted = False
+    while True:
+        try:
+            connection.execute("rollback")
+            return
+        except duckdb.InterruptException:
+            interrupted = True
+        except duckdb.TransactionException:
+            if interrupted:
+                return  # The one that was ended had already rolled back.
+            raise
+
+
 @contextmanager
 def transaction():
     """Hold the shared connection lock for one atomic, reentrant operation.
@@ -574,7 +591,13 @@ def transaction():
         state = _transaction_state
         outermost = getattr(state, "depth", 0) == 0
         if outermost:
-            c.execute("begin transaction")
+            try:
+                c.execute("begin transaction")
+            except duckdb.InterruptException:
+                # Ended after it began, or before: either way nothing stays open.
+                with suppress(duckdb.TransactionException):
+                    _rollback(c)
+                raise
             state.after = after
             state.rollback_only = False
         state.depth = getattr(state, "depth", 0) + 1
@@ -590,7 +613,7 @@ def transaction():
             if outermost:
                 try:
                     if state.rollback_only:
-                        c.execute("rollback")
+                        _rollback(c)
                         if not body_failed:
                             raise TransactionRollbackError(
                                 "Transaction is rollback-only because a nested operation failed"
@@ -599,10 +622,8 @@ def transaction():
                         try:
                             c.execute("commit")
                         except BaseException:
-                            try:
-                                c.execute("rollback")
-                            except Exception:
-                                pass
+                            with suppress(Exception):
+                                _rollback(c)
                             raise
                 finally:
                     state.rollback_only = False
