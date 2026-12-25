@@ -58,19 +58,19 @@ def _ledger(flags):
     balance, lines = 1000, ["交易时间,交易金额,进出,账号,附言,余额"]
     for n, flag in enumerate(flags):
         amount = 10 + n
-        balance += amount if flag == "来" else -amount
+        balance += amount if flag == "1" else -amount
         lines.append(f"2026-01-{n + 1:02d} 10:00:00,{amount}.00,{flag},SYN-A,普通附言{n},{balance}.00")
     return ("\n".join(lines) + "\n").encode()
 
 
 def test_a_value_first_met_far_below_is_shown_with_its_amount_and_balances(client, make_case):
     case = make_case()
-    view = preview(client, case, _ledger(["来"] * 15 + ["去", "来"]))
+    view = preview(client, case, _ledger(["1"] * 15 + ["2", "1"]))
     asks, _skipped = import_queue.plan(case, view["import_id"], view)
     [(columns, scope)] = [(columns, scope) for _p, key, columns, scope, _h in asks if key[2] == "C3"]
     assert scope["fields"] == ("direction",) and scope["sample_rows"] == [2, 3, 4, 16, 17, 18]
     text = import_queue._question(3, columns, scope["fields"], 1, scope["sample_rows"], unread=scope["unread"]).text
-    assert 'R16C3="来" R17C3="去" R18C3="来"' in text
+    assert 'R16C3="1" R17C3="2" R18C3="1"' in text
     assert 'R16C6="1255.00" R17C6="1230.00" R18C6="1256.00"' in text and 'R17C2="25.00"' in text
     assert "普通附言" not in text and shown_text.MARK in text
     # Another question of the same table keeps its first rows.
