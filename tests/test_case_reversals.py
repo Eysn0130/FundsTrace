@@ -469,6 +469,24 @@ def test_a_payment_two_files_of_one_upload_print_counts_once_where_one_currency_
     assert seen[0] == seen[1] and seen[2] == seen[3]
 
 
+@pytest.mark.parametrize("way", ["zip", "xlsx", "apart"])
+@pytest.mark.parametrize("names", list(itertools.permutations("abc")))
+def test_a_posting_of_several_files_is_judged_beside_the_rows_of_each(client, make_case, way, names):
+    """One file holds the payment alone, one beside another of that moment: a print without currency, balance and number
+    may be either, whichever file comes first. In a file that also prints the payment it is a row of its own."""
+    other = _changed(PAID, 余额="17900.00", 交易流水号="N9")
+    open_ = _changed(PAID, 币种="SYN-UNREAD", 余额="", 交易流水号="")
+    for case, files, counted in (("several", ([PAID], [PAID, other], [open_]), 3),
+                                 ("beside its print", ([PAID], [PAID, _changed(PAID, 币种="SYN-UNREAD")], AFTER), 2)):
+        cid, named = make_case(f"{case} {way}"), dict(sorted(zip(names, files)))
+        if way == "apart":
+            _load(client, cid, **named)
+        else:
+            name, raw = _pack(way, named)
+            _import(client, cid, name, raw)
+        assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted
+
+
 def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
     from app import analysis_snapshot, same_side_pairs
     from app.services import case_database

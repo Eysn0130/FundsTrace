@@ -580,12 +580,15 @@ def open_currency_twins_sql(case=None):
              "coalesce(f.payer_name,'') payer,coalesce(f.payee_name,'') payee,coalesce(f.summary,'') said")
     keys = "case_id,own,moment,zoned,amount,paid"
     spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
-    placed = f"""select *,row_number() over (partition by {keys},balance,number,named,origin order by id) nth,
-            count(*) over (partition by {keys},balance,named,origin)=1 alone,
-            count(*) over (partition by {keys},named,origin)=1 single
-          from (select p.*,o.origin from"""
-    printed = """(select case_id,flow_id,min((source_id,member_path)) origin from print_files group by all) o
-            on o.case_id=p.case_id and o.flow_id=p.id)"""
+    records = f"(select * from import_records where case_id={case})" if case is not None else "import_records"
+    # A posting printed in several files is judged beside the rows of each of them: alone where it is so in all.
+    placed = f"""select * exclude(source_id,member_path,nth,alone,single),max(nth) nth,bool_and(alone) alone,bool_and(single) single
+          from (select *,row_number() over (partition by {keys},balance,number,named,source_id,member_path order by id) nth,
+            count(*) over (partition by {keys},balance,named,source_id,member_path)=1 alone,
+            count(*) over (partition by {keys},named,source_id,member_path)=1 single
+          from (select p.*,o.source_id,o.member_path from"""
+    printed = """(select distinct * from print_files) o
+            on o.case_id=p.case_id and o.flow_id=p.id)) group by all"""
     # Each file of an upload, each table of a workbook is an original of its own. The files come by the flows' own
     # links, never by source: every record of one would meet every record of it. The records stream past the links.
     return f"""
@@ -603,7 +606,7 @@ def open_currency_twins_sql(case=None):
           semi join (select case_id,id from open_rows union all select case_id,id from named_rows) p
             on p.case_id=l.case_id and p.id=l.flow_id
         ), print_files as materialized (
-          select l.case_id,l.flow_id,l.source_id,coalesce(r.member_path,'') member_path from import_records r
+          select l.case_id,l.flow_id,l.source_id,coalesce(r.member_path,'') member_path from {records} r
           right join print_links l on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
         ), open_prints as materialized (
           {placed} open_rows p left join {printed}
