@@ -1310,6 +1310,123 @@ def _serial_conflict(left, right, issued):
     return any(a[leg] != b[leg] for leg in a.keys() & b.keys())
 
 
+def _pairs_off():
+    """``{case}``'s records of the payments and the 冲正 that one file pairs off, each with what its row writes."""
+    from . import table_amount_sign as sign
+    from .table_cancellation_links import active_support_sql
+    return f"""select r.source_id,r.member_path,r.source_row,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
+            json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner
+        from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where r.case_id=? and r.reason_code in ('{sign.PAIRED}','matched_cancellation') and r.disposition<>'removed'
+          and contains(r.details_json,'"{sign.POSTING_FIELD}"') and {active_support_sql('p')}"""
+
+
+def _taken_back(case_id):
+    """``{key: Counter of legs}``: the payments and the 冲正 that one file pairs off, by the ledger they stand in.
+
+    No flow states them, though the export prints them: another export that ends at the payment, or leaves the 冲正
+    out, still states the payment. They are no evidence that two exports are one ledger (one batch paid and taken
+    back stands alike on every payee's), only that such a payment is no row the first one lacks (``_unless_printed``)."""
+    from . import table_amount_sign as sign
+    rows = _query(_pairs_off(), [case_id])
+    # A 冲正 of a payment that failed has no other half here: its balance may show nothing of it.
+    halves = {(row["source_id"], row["member_path"], str(row["source_row"])) for row in rows}
+    printed = {}
+    for row in rows:
+        posting = sign.read_posting(row["posting"] or "")
+        if (posting is None or (row["source_id"], row["member_path"], str(row["partner"])) not in halves
+                or not posting["own"] or not posting["time"] or not posting["amount"]):
+            continue
+        # Without a flag the way a sign reads is the table's, which the row does not say.
+        way = 0 if posting["flag"] is None else 1 if sign._read({**posting, "column": None}, {}) == "in" else -1
+        leg = Leg(posting["number"].strip() or None, balance_chain.clock(datetime.fromisoformat(posting["time"])), way,
+                  Decimal(posting["amount"]), None if posting["balance"] is None else Decimal(posting["balance"]),
+                  posting["currency"] or "CNY", posting["counter"] if counterparty.given(posting["counter"]) else "")
+        printed.setdefault(posting["own"], {}).setdefault((row["source_id"], row["member_path"]), Counter())[leg] += 1
+    found = {}
+    # One writing (a masked number) may be of two ledgers, and a file that states no flow under it does not say whose it is.
+    for row in printed and _query(f"""select o.raw_k,list(distinct o.k) ks,list(distinct fs.source_id) sources from ({_OWN}) o
+            join flow_sources fs on fs.case_id=? and fs.flow_id=o.id
+            where o.raw_k in (select unnest(?::varchar[])) group by o.raw_k""", [case_id, case_id, sorted(printed)]):
+        if len(row["ks"]) == 1:
+            for (source, _), legs in printed[row["raw_k"]].items():
+                if source in row["sources"]:
+                    # A row that several files print is one.
+                    found[row["ks"][0]] = found.get(row["ks"][0], Counter()) | legs
+    return found
+
+
+def _unless_printed(ours, theirs, printed):
+    """``ours`` without the legs ``theirs`` lacks only because its export pairs them off (``printed``): the same
+    moment, amount and balance, and nothing else written differently. The money may not have stayed here: no row
+    that this export alone holds goes on from the balance they left or comes to the one before them, and the export
+    ends with them or goes on from the balance before them. The rows of one moment are read together, whatever order
+    they are printed in, each currency by itself. Without a balance none is left out."""
+    if not printed:
+        return ours
+    lacking = Counter(leg.posting() for leg in ours) - Counter(leg.posting() for leg in theirs)
+    slots = {}
+    for leg in printed.elements():
+        slots.setdefault((leg.clock, leg.amount, leg.balance, leg.currency), []).append(leg)
+    kept, gone = [], []
+    for leg in ours:
+        posting = leg.posting()
+        slot = slots.get((leg.clock, leg.amount, leg.balance, leg.currency), []) if leg.balance is not None and lacking[posting] else []
+        same = next((row for row in slot if row.direction in (0, leg.direction)
+                     and (_serial(row) == _serial(leg) or not (_serial(row) and _serial(leg)))
+                     and (row.counter.strip() == leg.counter.strip() or not (row.counter.strip() and leg.counter.strip()))), None)
+        if same is None:
+            kept.append(leg)
+        else:
+            slot.remove(same)
+            lacking[posting] -= 1
+            gone.append(leg)
+    if not gone:
+        return ours
+    # Money a row of this export alone brought or went on with was not taken back here.
+    starts, ends, moments = {}, {}, {}
+    for leg in kept:
+        if leg.balance is not None:
+            moments.setdefault(leg.currency, {}).setdefault(leg.clock[1], set()).add(_before(leg))
+            if lacking[leg.posting()]:
+                starts.setdefault((leg.currency, _before(leg)), []).append(leg.clock[1])
+                ends.setdefault((leg.currency, leg.balance), []).append(leg.clock[1])
+
+    def touched(leg):
+        unit, at = leg.currency, leg.clock[1]
+        return (any(stamp >= at for stamp in starts.get((unit, leg.balance), ()))
+                or any(stamp <= at for stamp in ends.get((unit, _before(leg)), ())))
+    # Those that run into one another were taken back together or not at all.
+    runs = []
+    for leg in sorted(gone, key=lambda leg: (leg.currency, leg.clock)):
+        if runs and runs[-1][-1].currency == leg.currency and runs[-1][-1].balance == _before(leg):
+            runs[-1].append(leg)
+        else:
+            runs.append([leg])
+    for run in runs:
+        times = moments.get(run[0].currency, {})
+        after = min((stamp for stamp in times if stamp > run[-1].clock[1]), default=None)
+        beside = {start for stamp in {leg.clock[1] for leg in run} for start in times.get(stamp, ())}
+        if any(map(touched, run)) or after is not None and _before(run[0]) not in beside | times[after]:
+            kept.extend(run)
+    return kept
+
+
+def _as_compared(ours, theirs, printed):
+    """The legs two exports are compared by, each without what the other lacks only because it pairs it off
+    (``printed``: what each prints and pairs off). Where each states money alone that came and went, the two are
+    compared as they state them: a row left out would hide what ``_passed_through`` tells two accounts by."""
+    less = _unless_printed(ours, theirs, printed[1]), _unless_printed(theirs, ours, printed[0])
+    if len(less[0]) == len(ours) and len(less[1]) == len(theirs):
+        return ours, theirs
+    for unit in {leg.currency for leg in ours}:
+        sides = [Counter(leg.posting() for leg in side if leg.currency == unit) for side in (ours, theirs)]
+        alike = sides[0] & sides[1]
+        if alike and _passed_through(list(alike), [list((side - alike).elements()) for side in sides]):
+            return ours, theirs
+    return less
+
+
 def _joined(case_id, withheld):
     """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)])``:
     the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
@@ -1431,7 +1548,8 @@ def _joined(case_id, withheld):
             # A short overlap is inconclusive, not a waiver of contrary evidence.
             reason, verdict = apart(left, right), None
             if reason in (None, "number_differs"):
-                verdict = copies(legs.get(left, ()), legs.get(right, ()), sourced=True)
+                ours, theirs = legs.get(left, ()), legs.get(right, ())
+                verdict = copies(*_as_compared(ours, theirs, (taken.get(left), taken.get(right))), sourced=True)
                 if verdict.renumbered:
                     reason = apart(left, right, renumbered=True)
             if reason:
@@ -1548,6 +1666,7 @@ def _joined(case_id, withheld):
         and dir is not null""", [case_id, keys])}
     minutes = time_precision.whole_minutes(case_id, whole)
     del whole
+    taken = _taken_back(case_id)
     # One pass reads the records of every coinciding key, a component at a time.
     with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
             join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
@@ -2195,7 +2314,13 @@ def _print(case_id):
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
         [case_id, case_id, case_id, case_id, sorted(_covered_balances(case_id)), case_id])
-    return f"{rows[0]['records']}:{rows[0]['digest']}"
+    # What a file pairs off speaks for a joined pair too (``_taken_back``).
+    [taken] = db.q_raw(f"""with taken as ({_pairs_off()})
+        select count(*) records,sum(hash(source_id,member_path,source_row,posting,partner)::hugeint) digest from taken
+        where json_extract_string(posting,'$.own') in (select raw_self_account from ledger_book_flows where case_id=?
+            and self_account in (select member from ledger_identities where case_id=?
+                union select ledger from ledger_identities where case_id=?))""", [case_id] * 4)
+    return f"{rows[0]['records']}:{rows[0]['digest']}" + (f":{taken['records']}:{taken['digest']}" if taken["records"] else "")
 
 
 # A case is read after each write that changes its records, in a transaction of its own: the
