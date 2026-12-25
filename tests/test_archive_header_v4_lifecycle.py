@@ -901,6 +901,8 @@ def held_under_v4(client, database, cid, content, monkeypatch):
     """Commit 币种：全部 as currency interpretation 4 read it: every row pending."""
     with monkeypatch.context() as v4:
         v4.setattr(table_import, "_permitted_currency_value", lambda value: table_import._cny_words(value) is True)
+        # Interpretation 4 held such rows; since unit-statement-reading-v4 they count in no currency.
+        v4.setattr(table_import, "_block_currency_read", lambda: False)
         view = preview(client, cid, content, "held.zip")
         assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 2)
         job = commit_view(client, cid, view)
