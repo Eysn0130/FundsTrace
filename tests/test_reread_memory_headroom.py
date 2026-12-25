@@ -11,6 +11,7 @@ records no second (cleanup) failure. Synthetic statements only.
 import io
 import json
 import threading
+import time
 
 import pytest
 
@@ -560,7 +561,12 @@ def test_a_large_original_is_read_without_the_models_on_a_small_computer(client,
     monkeypatch.setattr(imports.import_preview_cache, "take", lambda _key: None)  # the confirmed import reads it anew
     cid = make_case("Synthetic large original")
     load(client, cid, HEADER + ROWS)
-    assert len(seen) >= 2 and set(seen) == {large} and held == []
+    assert len(seen) >= 2 and set(seen) == {large}
+    for _ in range(200):  # given back last, after the import has said it is done
+        if not held:
+            break
+        time.sleep(0.05)
+    assert held == []
 
 
 def test_a_reading_that_fails_gives_the_models_back(client, make_case, monkeypatch, reading):
@@ -585,8 +591,8 @@ def test_the_unpacked_size_of_an_original_is_read_from_its_member_list():
     with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("a.csv", b"0" * 5000)
         archive.writestr("b.xlsx", b"0" * 300)
-    packed.seek(0)
-    assert imports._unpacked_size(packed, ".zip") == 8000 and packed.tell() == 0
+    # A workbook under another name is measured as what it is.
+    assert {imports._unpacked_size(packed, suffix) for suffix in (".zip", ".xls", "")} == {8000} and packed.tell() == 0
     assert imports._unpacked_size(io.BytesIO(b"0" * 70), ".csv") == 70
     assert imports._unpacked_size(io.BytesIO(b"0" * 70), ".rar") == 700
 

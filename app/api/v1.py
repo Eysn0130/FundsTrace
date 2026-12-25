@@ -458,8 +458,12 @@ async def _rules_first(value):
         return value
     from app.services.decisions import import_queue
 
+    def apply():
+        with imports.retained_without_models(value["import_id"]):
+            return import_queue.apply_rules(value["case_id"], value["import_id"], value)
+
     try:
-        return await run_in_threadpool(import_queue.apply_rules, value["case_id"], value["import_id"], value)
+        return await run_in_threadpool(apply)
     except cases.ServiceError as refused:
         # The preview moved on or the proof no longer holds: the rules' preview stands as read.
         logging.getLogger(__name__).info("import rule not applied: %s", refused.code)

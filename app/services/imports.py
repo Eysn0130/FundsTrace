@@ -398,20 +398,18 @@ def _retire_source_grants(session):
 # (upgrade_reread.SMALL_COMPUTER_ROWS) is seldom smaller.
 LARGE_READING_BYTES = 16 * 1024 * 1024
 # A packed member's own unpacked size is not listed; tables pack to about a tenth.
-_PACKED = {".zip", ".xlsx", ".rar", ".7z"}
+_PACKED = {".zip", ".xlsx", ".xlsm", ".docx", ".rar", ".7z"}
 
 
 def _unpacked_size(source, suffix):
     """About how many bytes an original unpacks to, from its size and its member list. Reads no member."""
     size = _upload_size(source)
-    if suffix not in _PACKED:
-        return size
-    try:
+    try:  # Whatever its name: a workbook saved as .xls is read as what it is.
         with zipfile.ZipFile(source) as archive:
             return sum(info.file_size * (10 if Path(info.filename).suffix.lower() in _PACKED else 1)
                        for info in archive.infolist())
     except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
-        return size * 10  # RAR, 7z, or damaged: the reader says so.
+        return size * 10 if suffix in _PACKED else size
     finally:
         source.seek(0)
 
@@ -422,7 +420,7 @@ def _read_without_models(source, suffix):
     return db.models_away("import_reading") if large else nullcontext()
 
 
-def _retained_without_models(import_id):
+def retained_without_models(import_id):
     """``_read_without_models`` for a session's retained original; one that is missing is refused by its reader."""
     if not db._relief_always:
         return nullcontext()
@@ -3115,7 +3113,7 @@ def _before_reference_rule(source, session, request, proof):
 
 def _repreview(case_id, import_id, *args, **options):
     """``_read_again``; a large original is read without the local models on a small computer."""
-    with _retained_without_models(import_id):
+    with retained_without_models(import_id):
         return _read_again(case_id, import_id, *args, **options)
 
 
@@ -3929,7 +3927,7 @@ def _require_previewed_pdfs(request, plan):
 
 def _parse_committed(session, request):
     """``_read_committed``; a large original is read without the local models on a small computer."""
-    with _retained_without_models(session["import_id"]):
+    with retained_without_models(session["import_id"]):
         return _read_committed(session, request)
 
 
@@ -4056,7 +4054,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
         if parsed is None:
             # Until the write has ended: what was read stays in memory for it.
-            completing.enter_context(_retained_without_models(import_id))
+            completing.enter_context(retained_without_models(import_id))
             parsed = _parse_committed(session, request)
         _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
