@@ -118,6 +118,7 @@ TURNED_BOOK_REASON = "本表正负号的含义与余额变动相反，原表没�
 SIGN_DOUBT_REASON = "金额正负号与本行余额变动相反，本表其余各行余额证明负为付出、正为收入，已按正负号计入"
 RAISED_SIGN_REASON = "金额正负号与本行余额变动相反，本表正负号的含义没有别的行可证明，已按余额变动计入"
 UNSEEN_REASON = "本行没有上一笔余额可核（账本最早一笔，或余额在此断开），原表也没有写明收付；暂按本表其余各行正负号的含义计入"
+UNPROVED_REASON = "本表没有一行能由余额核出正负号的含义，原表也没有写明收付；暂按负为付出、正为收入计入"
 OWN_KIND_REASON = "交易类型写的收付与本表其余各行正负号的含义不同，本行没有上一笔余额可核；已按本行的交易类型计入"
 APART_REASON = "本表余额有缺格，隔行的两个余额与正负号的含义相反，看不出是写法不同还是欠款账，已按负为付出、正为收入计入"
 COLUMN_REASON = "收入／支出列内正负各半，无法按该列多数认定方向"
@@ -2285,12 +2286,19 @@ def _kinds_say(rows):
                    if fact.get("kind_way") and not fact.get("reversal"))
 
 
-def _denied_apart(members, alone):
-    """Whether two balances around a row without one deny the signs of an account: the later moved by the opposite
-    of the signed sum of the rows after the earlier. A row without an account stands in the one account of its
+def _earliest(rows):
+    """The first posting of some rows by time; of one moment, by the order the table prints them in."""
+    times = [fact["time"] or "" for fact in sorted(rows, key=lambda fact: fact["row"])]
+    newest = times[0] > times[-1]
+    return min(rows, key=lambda fact: (fact["time"] or "", -fact["row"] if newest else fact["row"]))
+
+
+def _shown_apart(members, alone):
+    """What two balances around a row without one show a plus to mean: "out" where the later moved by the opposite
+    of the signed sum of the rows after the earlier, "in" where it moved by the sum itself and none denies it, or None. A row without an account stands in the one account of its
     table. Too little to read a sign by, it raises a question alone; rows of one moment have no order to add in."""
     owns = {fact["own"] for fact in members if fact["own"]}
-    ledgers = defaultdict(list)
+    ledgers, borne = defaultdict(list), None
     for fact in members:
         if fact["status"] != "other" and (fact["own"] or len(owns) == 1):
             ledgers[fact["own"] or next(iter(owns)), fact["currency"]].append(fact)
@@ -2311,9 +2319,11 @@ def _denied_apart(members, alone):
             if fact.get("balance") is not None and fact.get("chain_balance"):
                 balance = Decimal(fact["balance"])
                 if total and last - balance == total:
-                    return True
+                    return "out"
+                if total and balance - last == total:
+                    borne = "in"
                 last, total = balance, Decimal(0)
-    return False
+    return borne
 
 
 def _plus_means(rows, chain, owed=False):
@@ -2610,15 +2620,24 @@ def decide(facts, unlocated):
         # Two rows whose balances show a minus as paid, and none that shows otherwise, let the signs speak for the
         # rows no balance reaches: a ledger's first, and the first after a break. Else the others cannot (2026-12-24).
         vouched = not signs["out"] and _plus_shown([fact for fact in others if fact["sign"] == "-"], placed)["in"] >= 2
-        unlinked = set()
-
-        def unseen(fact):
-            """The question of a row no balance reaches; one stands for all rows of a ledger that write no balance."""
-            if fact.get("balance") is None:
-                if _ledger(fact) in unlinked:
-                    return None
-                unlinked.add(_ledger(fact))
-            return UNSEEN_REASON
+        # The rows no balance reaches, by ledger. Of those that write no balance the earliest asks for all.
+        unlinked = defaultdict(list)
+        for fact in others:
+            if not placed[fact["row"]][0]:
+                unlinked[_ledger(fact)].append(fact)
+        gaps = _shown_apart(members, alone) if both and not signs else None
+        silent = {_earliest(blank)["row"] for rows in unlinked.values()
+                  if (blank := [fact for fact in rows if fact.get("balance") is None])}
+        if signs:
+            unseen = {fact["row"]: UNSEEN_REASON for rows in unlinked.values() for fact in rows
+                      if fact.get("balance") is not None or fact["row"] in silent}
+        else:
+            # Balances that prove no row leave the signs to the convention (D4): one question stands for the table,
+            # unless two balances around a blank one show what a plus means, or two postings the bank classes as
+            # paid bear a minus and none says otherwise.
+            typed_out = _kinds_say([fact for fact in others if fact["sign"] == "-"])["in"] >= 2 and not _kinds_say(others)["out"]
+            waiting = [fact for rows in unlinked.values() for fact in rows if meant[fact["row"]] == "in" and not fact.get("kind_way")]
+            unseen = {_earliest(waiting)["row"]: UNPROVED_REASON} if balanced and waiting and not typed_out and not gaps else {}
 
         apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(others) else set()
         table_way = {meant[fact["row"]] for fact in others} if both else set()
@@ -2637,9 +2656,8 @@ def decide(facts, unlocated):
         if positive and any(fact["positive_candidate"] and chain.get(fact["row"], (None,))[0] == "out"
                             and fact["row"] not in apart for fact in members):
             positive = False
-        if both and not signs and _denied_apart(members, alone) and (
-                first := next((fact for fact in others if fact["own"] and meant[fact["row"]] == "in"), None)):
-            asked[region[0], first["row"]] = APART_REASON
+        if both and not signs and gaps == "out" and (first := [fact for fact in others if fact["own"] and meant[fact["row"]] == "in"]):
+            asked[region[0], _earliest(first)["row"]] = APART_REASON
         if (positive and all(fact.get("action_word") == "还款" for fact in negatives)
                 and not any(chain[fact["row"]][0] for fact in members if fact["row"] in chain)):
             # Nothing but repayments is negative: the signs count as written,
@@ -2705,7 +2723,7 @@ def decide(facts, unlocated):
                     # What a plus means here was read off the balances of other rows: the row's own class goes before
                     # it, and a row that writes none asks.
                     outcomes[key] = ("direction", kind or way, KIND_BASIS, False,
-                                     ask if kind == way else OWN_KIND_REASON if kind else unseen(fact) or ask)
+                                     ask if kind == way else OWN_KIND_REASON if kind else unseen.get(fact["row"]) or ask)
                 elif way:
                     outcomes[key] = ("direction", way, SIGN_BASIS if plus == "in" and both else KIND_BASIS, False,
                                      (TURNED_KIND_REASON if plus == "out" else KIND_REASON) if kind and kind != way else ask)
@@ -2722,8 +2740,8 @@ def decide(facts, unlocated):
                     continue
                 if not direction and kind and kind != written:
                     asked[key] = KIND_REASON
-                elif not seen and signs and not vouched and not kind and (reason := unseen(fact)):
-                    asked[key] = reason
+                elif not seen and not vouched and not kind and fact["row"] in unseen:
+                    asked[key] = unseen[fact["row"]]
             if fact["column"]:
                 majority = majorities.get((fact["path"], fact["header"], fact["column"]))
                 reading = _read(fact, majorities)

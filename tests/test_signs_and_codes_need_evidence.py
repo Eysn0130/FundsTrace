@@ -561,10 +561,11 @@ def test_two_balances_around_a_blank_one_raise_a_question_and_turn_nothing(place
     rows[1][place] = ""
     found = read([*PLAIN, "余额"], rows)
     assert [row[-1] for row in found if row[0] in {"in", "out"}].count("direction") == 1
-    # A deposit that runs up the page within one day adds in no known order: it counts as it did.
+    # A deposit that runs up the page within one day adds in no known order: it counts as it did, and as nothing
+    # shows what a plus means the table asks once (2026-12-24).
     held = [["2024-01-05", "SYN-OWN", "SYN-PEER", "转账", amount, balance]
             for amount, balance in (("100.00", "5170.00"), ("-30.00", ""), ("100.00", "5100.00"))]
-    assert [(row[0], row[-1]) for row in read([*PLAIN, "余额"], held)] == [("in", None), ("out", None), ("in", None)]
+    assert [(row[0], row[-1]) for row in read([*PLAIN, "余额"], held)] == [("in", "direction"), ("out", None), ("in", None)]
 
 
 def test_sparse_balances_of_money_owed_never_turn_the_classes_of_a_card():
@@ -720,3 +721,23 @@ def test_each_account_of_a_table_has_a_first_row_of_its_own():
             rows.append([f"2024-01-{len(rows) + 1:02d} 10:00:00", own, "SYN-PEER", "", f"{written / 100:.2f}", f"{held[own] / 100:.2f}"])
     found = read([*PLAIN, "余额"], rows)
     assert [place for place, row in enumerate(found) if row[-1]] == [0, 7]
+
+
+@pytest.mark.parametrize("newest", (False, True))
+def test_a_first_row_without_a_balance_asks_for_the_rows_of_its_account_that_write_none(newest):
+    held, rows = 1_000_000, []
+    for day, (_, moved, written) in enumerate((*MIXED, ("消费", -810, 810)), 1):
+        held += moved
+        rows.append([f"2024-01-{day:02d} 10:00:00", "SYN-OWN", "SYN-PEER", "", f"{written / 100:.2f}", "" if day in (1, 5) else f"{held / 100:.2f}"])
+    found = read([*PLAIN, "余额"], rows[::-1] if newest else rows)
+    found = found[::-1] if newest else found
+    assert found[0][1:] == ("8000.00", "CNY", "direction") and found[4][-1] is None
+
+
+@pytest.mark.parametrize("newest", (False, True))
+def test_balances_that_prove_no_row_leave_one_question_on_the_earliest(newest):
+    apart = [("30.00", "500.00"), ("45.00", "99.00"), ("8000.00", "13000.00"), ("-19.90", "700.00")]
+    for owns in (["SYN-A", "SYN-B", "SYN-C", "SYN-D"], ["SYN-OWN"] * 4):
+        rows = [[f"2024-01-{day:02d} 10:00:00", own, "SYN-PEER", "", *cells] for day, (own, cells) in enumerate(zip(owns, apart), 1)]
+        found = read([*PLAIN, "余额"], rows[::-1] if newest else rows)
+        assert [row[-1] for row in (found[::-1] if newest else found)] == ["direction", None, None, None]
