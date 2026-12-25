@@ -30,6 +30,12 @@ test('an answered step says what was answered, takes it back and lets another be
   assert.equal(shown({ open: false, row_ids: [] }, 'target'), '已认定去向不明[open:撤回认定]');
 });
 
+test('a step whose other party was judged says so, names no record as chosen, and can be taken back', () => {
+  const answer = { open: false, party: true, mark: 'judged:1,2' };
+  assert.equal(shown(answer, 'target'), '对方按原句判断[open:撤回认定]');
+  assert.equal(shown(answer, 'target', ['1']), '');
+});
+
 test('a step that asks nothing has no buttons', () => {
   assert.equal(shown(undefined, 'target'), '');
   assert.equal(shown(undefined, 'target', ['1']), '');

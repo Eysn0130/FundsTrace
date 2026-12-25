@@ -4,7 +4,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from . import counterparty_numbers
+from . import counterparty_numbers, party_text
 
 _SUFFIX = "(?:股份有限公司|有限责任公司|有限公司|（(?:有限|普通|特殊普通)合伙）|\\((?:有限|普通|特殊普通)合伙\\))"
 _COMPANY = re.compile(f"[一-鿿A-Za-z0-9（）()·&]{{2,60}}?{_SUFFIX}")
@@ -31,15 +31,22 @@ _SEPARATORS = re.compile("[，。、；：！？,.;:!?\\s/|—“”\"']+")
 
 # Somebody stands between, or the payment went another way than first meant: no name in such a cell is asked about.
 _BETWEEN = re.compile("见证|担保|介绍|联系人|报备|备案|经手|经办|转交|转付|代收|代付|代缴|代扣|代办|代理|代领|委托|垫|改付|改由|改汇|另付|另行|再到"
-                      "|他方|别家|别人|他人|第三方|取消|退货|退出|退款|退回|冲正|撤销|作废|欠|原订|原定|原收款|原付款|停用|注销")
+                      "|他方|别家|别人|他人|第三方|取消|退货|退出|退款|退回|冲正|撤销|作废|欠|原订|原定|原收款|原付款|停用|注销"
+                      "|居间|中介|中间人|牵线|授权|指示|指定|安排|让|帮忙|过手|受托|本应|本该|先付|后转|再转|转到|未收|没收|没有收|拒收|暂收|尚未|未付|没付|误|冒充|疑似")
+# An organisation the cutting does not know by its ending: whoever is named beside it may not be the only one.
+_ORGANISED = re.compile("店|厂|经营部|门市|中心|合作社|事务所|商行|超市|工作室|学校|医院|公司|集团|银行|支行|分行|餐厅|农场|基地|协会|委员会|政府")
+# No name ends so: the word belongs to what the sentence says next ("张三未收到").
+_NOT_LAST = re.compile("[未没拒暂不无仍还尚已曾能可会让使叫被把将说称安授误]$")
+_NOT_INSIDE = re.compile("打到|打给|打入|误|冒充|疑似|安排|让|指示|授权|要求|确认|的")
 _FOR = re.compile("(?:代|替|代表|经|经由|通过)$")
 
 
 def between(value, mention):
-    """Whether the cell speaks of a payment somebody handles for another, or of one that did not come about so."""
+    """Whether the cell holds one of the listed words for a payment somebody handles for another, or one that did not
+    come about so, or an organisation besides the one marked. That it holds none proves nothing of the sentence."""
     text = unicodedata.normalize("NFKC", value)
     said = text[:mention.start] + "\n" + text[mention.end:]
-    return bool(_BETWEEN.search(said) or _FOR.search(text[:mention.start]))
+    return bool(_BETWEEN.search(said) or _ORGANISED.search(said) or _FOR.search(text[:mention.start]))
 
 
 class Mention(NamedTuple):
@@ -64,6 +71,8 @@ def mentions(value):
         start += len(lead[0]) if (lead := _LEAD.match(text, start, match.end() - 4)) else 0
         name = text[start:match.end()]
         if len(re.sub(_SUFFIX, "", name)) >= 2 and name.count("(") == name.count(")"):
+            if _NOT_INSIDE.search(name) or not party_text.is_name(name):
+                return []  # Where the name begins is not certain.
             taken.append((start, match.end()))
             found.append(Mention("company", start, match.end()))
     for low, high in _between(text, taken):
@@ -96,7 +105,7 @@ def _people(text, following):
             for size in (1, 2) if surname else ():
                 end = start + surname.end() + size
                 if end <= len(clause) and re.fullmatch("[一-鿿]+", clause[start:end]) and not _NO_NAME.search(
-                        clause[start:end]) and _AFTER.match(clause[end:] or (
+                        clause[start:end]) and not _NOT_LAST.search(clause[start:end]) and _AFTER.match(clause[end:] or (
                         text[clause_end:clause_end + 1] or following)):
                     yield base + start, base + end
         at = piece.end() if piece else len(text)

@@ -62,6 +62,12 @@ def may_be_another(name):
     return bool(_ANOTHER.search(_narrow(name)))
 
 
+def is_name(name):
+    """Whether the text can be one complete company name and nothing besides."""
+    return not (_SENTENCE.search(name) or may_be_another(name) or len(_TRADE.sub("", re.sub(_SUFFIX, "", name))) < 2
+                or len(re.findall("公司|合伙", name)) > 1 or name.count("(") != name.count(")") or counterparty_numbers.runs(name))
+
+
 def is_other_number(heading, before, number):
     """Whether a number is shaped as a telephone, a bank's own or a dated one, and nothing calls it an account."""
     return bool(_OTHER_NUMBER.fullmatch(re.sub("[ -]", "", _narrow(number))) and not _NUMBERED.search(_plain(heading + before)))
@@ -80,8 +86,7 @@ def read(heading, value, way):
     if not found:
         return None
     name, number = found["a"] or found["d"], found["b"] or found["c"]
-    if name and (_SENTENCE.search(name) or may_be_another(name) or len(_TRADE.sub("", re.sub(_SUFFIX, "", name))) < 2 or len(re.findall("公司|合伙", name)) > 1 or name.count("(") != name.count(")")
-                 or counterparty_numbers.runs(name)):
+    if name and not is_name(name):
         return None
     if number and is_other_number(heading, text[:found.start("b" if found["b"] else "c")], number):
         return None

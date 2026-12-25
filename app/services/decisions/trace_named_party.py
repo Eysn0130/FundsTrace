@@ -4,14 +4,15 @@ The balances already prove every amount of the step. Open is one thing: whether 
 运费", "应…要求货款付其本户") is whom the money went to or came from. A model may judge that. It names no name, number or
 amount of its own: the program cuts the name out of the cell, and the answer is only yes, no or not sure.
 
-The check rests nothing on the answer. It reads the originals again and proves by itself that the name stands there
-complete, is not the account's own holder or number, is no ledger of the case without the other side, stands beside no
-word for somebody in between, and that every amount closes by the balances. What remains is the meaning of the sentence:
-that part is judged, never proven, and both the claim (``ASSESSED``) and the sentence shown say so."""
+The check rests nothing on the answer. It reads the originals again and proves by itself that every amount closes by the
+balances, that the marked text stands in its cell, that it is not the account's own holder or number nor a ledger of the
+case, and that no listed word for somebody in between stands beside it. What the sentence means is judged, never proven:
+that the marked text is the whole name, that nobody stands between, that this is the other party. The claim
+(``ASSESSED``), the step (``party_basis``) and the sentence shown say so."""
 from hashlib import sha256
 from typing import NamedTuple
 
-from ... import db
+from ... import analysis_snapshot, db
 from ..cases import ServiceError
 from . import claims, evidence, registry, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
 
@@ -23,8 +24,8 @@ OPTIONS = {"YES": "标出的就是这笔钱的实际对方", "NO": "标出的不
 QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是谁。标出的名称或号码写在原表的对方栏里，"
             "按整句原意判断：它是不是这笔钱的实际对方？方向为支出时，对方是实际收到这笔钱的人；方向为收入时，是实际付出这笔钱的人。"
             "经手、代办、见证、介绍、转交的人，或原定后来改了的人，都不是。只看原句写明的意思，不猜。不能确定选 DEFER。")
-claims.register_kinds({"trace_step_amounts", "trace_name_in_cell", "trace_name_not_own", "trace_no_go_between"})
-registry.register_reasons({"named_party_unavailable", "named_party_not_single"}, kind="improvable")
+claims.register_kinds({"trace_step_amounts", "trace_text_in_cell", "trace_name_not_own", "trace_no_listed_word"})
+registry.register_reasons({"named_party_unavailable", "named_party_not_single", "named_party_taken_back"}, kind="improvable")
 
 
 class Prepared(NamedTuple):
@@ -53,6 +54,9 @@ def _prepare(case_id, anchor_id, revision):
     if len(unread) != 1 or unread[0] not in window.asked:
         return Prepared("named_party_not_single")
     named = window.asked[unread[0]]
+    from .. import tracing
+    if tracing.party_refused(case_id, trace_route.judgment_of(named)):
+        return Prepared("named_party_taken_back")
     # With the name taken as the party, nothing else may be open.
     settled = trace_route.rule_result(case_id, trace_route.with_judged(window, trace_route.judgment_of(named)))
     if (not settled or settled.get("open_peer") or settled["row_ids"] != result["row_ids"]
@@ -89,8 +93,8 @@ def prepare(case_id, anchor_id, revision):
 
 
 def verify(case_id, anchor_id, revision, digest, choice):
-    """Check an answer against freshly read originals. Proven: the amounts, the name in its cell, that it is not the
-    account itself, that no go-between is spoken of. Judged: that the sentence means the other party."""
+    """Check an answer against freshly read originals. Proven: the amounts, the marked text in its cell, that it is not
+    the account itself, that no listed word stands beside it. Judged: that the sentence means the other party."""
     fresh = prepare(case_id, anchor_id, revision)
     if fresh.reason:
         return claims.Verified("insufficient", CLAIM, reason=fresh.reason)
@@ -101,23 +105,26 @@ def verify(case_id, anchor_id, revision, digest, choice):
     [cell] = fresh.dossier.refs.values()
     proved = lambda kind, places, **numbers: claims.Fact(kind, places, numbers, digest)
     own = proved("trace_name_not_own", (cell,), names=1)
-    between = proved("trace_no_go_between", (cell,), cells=1)
     return claims.Verified(
         "supported", CLAIM, path="named_in_sentence", scope_digest=digest,
         facts=(proved("trace_step_amounts", fresh.places, records=len(fresh.places)),
-               proved("trace_name_in_cell", (cell,), names=1), own, between),
-        exclusions=(claims.Exclusion("own:self", own), claims.Exclusion("between:other", between)))
+               proved("trace_text_in_cell", (cell,), names=1), own, proved("trace_no_listed_word", (cell,), cells=1)),
+        exclusions=(claims.Exclusion("own:self", own),))
 
 
-def publish(case_id, canvas_id, anchor_id, revision, digest, pending_reason):
+def publish(case_id, canvas_id, anchor_id, revision, digest, ticket):
     """Write an adopted YES back, within the caller's transaction: the same reading once more, then the step's answer.
-    The amounts of the receipt are the rule's; the judgment adds where the name stands and nothing else."""
+    The amounts of the receipt are the rule's; the judgment adds where the name stands and nothing else.
+
+    ``ticket`` is that of the open step the question was asked for (``trace_route._tickets``): an answer of the user, a
+    step taken off or a canvas deleted meanwhile leaves nothing to write."""
     from .. import tracing
+    held = trace_route._tickets(case_id, canvas_id, [int(anchor_id)], analysis_snapshot.revision(case_id)).get(int(anchor_id))
+    if not held or held["ticket"] != ticket:
+        return False
     fresh = prepare(case_id, anchor_id, revision)
     if fresh.reason or fresh.digest != digest:
         return False
-    if tracing.taken_back(case_id, canvas_id, anchor_id) == trace_route.judgment_of(fresh.named):
-        return False  # The user took this very judgment back.
-    receipt = {**fresh.result, "policy": trace_route.POLICY, "analysis_revision": revision, "pending_reason": pending_reason,
+    receipt = {**fresh.result, "policy": trace_route.POLICY, "analysis_revision": revision, "pending_reason": held["reason"],
                "source_sha256": fresh.window.digest, "judged": trace_route.judgment_of(fresh.named)}
     return tracing.publish_route(case_id, canvas_id, int(anchor_id), receipt, fresh.window.verdicts)
