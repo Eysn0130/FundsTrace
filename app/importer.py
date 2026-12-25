@@ -866,20 +866,25 @@ def _ledger_key(books, r, default_currency=""):
     book already holds where it writes both ends whole; a book's row that
     meets a stored one that declares none is kept with its own account, and
     the statistics read the two as one payment, whatever came first
-    (``same_side_pairs._two_ended``).
+    (``same_side_pairs._two_ended``). One that names an own side that is
+    neither end stands in no book of an end and keeps the former reuse.
     ``books`` holds the own accounts of each posting key in arrival order: the
     one string of the usual single ledger, or a tuple once a second appears.
     """
     from . import account_keys
     facts, own = _posting_key(r, default_currency), r.get("self_account") or ""
+    elsewhere = own not in ("", r.get("payer_account"), r.get("payee_account"))
     if own not in (r.get("payer_account"), r.get("payee_account")):
         own = ""
     known = books.get(facts)
     if known is None:
         books[facts] = own
+        if elsewhere:
+            books["elsewhere", facts] = True
     elif own != known and (type(known) is str or own not in known):
         first = known if type(known) is str else known[0]
-        if not own and all(map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
+        if (not own or ("elsewhere", facts) in books) and all(
+                map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
             own = first
         else:
             books[facts] = (known, own) if type(known) is str else (*known, own)
@@ -918,7 +923,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v11+unmapped-source-reference-v5",
                                                   "posting-identity-v12+unmapped-source-reference-v5",
                                                   "posting-identity-v13+unmapped-source-reference-v5",
-                                                  "posting-identity-v14+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v14+unmapped-source-reference-v5",
+                                                  "posting-identity-v15+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -1381,11 +1387,10 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                        unnest(?::varchar[]) wanted_payee_account
                 ) wanted on (coalesce(flows.trade_no,'')=wanted.wanted_trade_no
                   -- A blank or placeholder number meets stored blank and
-                  -- placeholder numbers (F77). A placeholder never holds a
-                  -- digit (is_placeholder reads NFKC text: a digit there is
-                  -- alphanumeric), so a stored number with an ASCII digit is
-                  -- never one: the history stays bounded (review of 80d22fda).
-                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[0-9]'))
+                  -- placeholder numbers (F77). A placeholder holds no
+                  -- digit but zeros (is_placeholder), so a stored number with
+                  -- another ASCII digit is never one: the history stays bounded (review of 80d22fda).
+                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[1-9]'))
                   and coalesce(flows.payer_account,'')=wanted.wanted_payer_account
                   and coalesce(flows.payee_account,'')=wanted.wanted_payee_account
                 where case_id = ? {trial_guard}

@@ -71,7 +71,8 @@ def test_physical_gaps_and_blanks_survive_filtering_before_both_requests(client,
         state = json.loads(text)["state"]
         assert all(token not in state for token in ("SYN-", "R1C4", "R1C5", "R1C6", "未命名列"))
         assert 'R1C2表头="交易金额（分）" 样值 R2C2="00125"' in state
-        assert 'R1C7表头="摘要" 样值 R2C7="普通摘要"' in state
+        # A remark is no evidence of another column's use: it is named, never shown.
+        assert 'R1C7表头="摘要" 样值 R2C7=〔有文字，未展示〕' in state and "普通摘要" not in state
         assert 'R1C8表头=null 样值 R2C8=null R4C8="" R5C8=" 00017 "' in state
     result = staged(client, case, view).raise_for_status().json()
     assert [(d["field"], d["column"]) for d in result["decisions"]] == [("direction", 3)]
@@ -125,9 +126,10 @@ def _wide(private="对手单位名称"):
     headers = ["交易时间", "交易金额", "标记", "账号", "对端名称", "摘要",
                *(f"附项{n}" for n in range(7, 42)), " 原参照 ", private]
     lines = [",".join(headers)]
+    # Figures of sixty digits: a cell with words would be one short marker and fill no budget.
     for i, flag in enumerate(("J", "D", "J"), 1):
         lines.append(",".join([f"2026-01-01 10:0{i}:00", f"{i}.00", flag, "SYN-A", "SYN-X", "普通摘要",
-                               *[str(i) * 80] * 35, f" 000{i}-" + "参" * 90 + " ", "SYN-Y"]))
+                               *[str(i) * 60] * 35, f" 000{i}-" + "9" * 40 + " ", "SYN-Y"]))
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -162,8 +164,9 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
     assert "原参照" not in provider.blind and "原参照" not in repr(provider.turns[0])
     assert all(value not in provider.blind + repr(provider.turns) for value in ("SYN-A", "SYN-X", "SYN-Y"))
     [reply] = [message for message in provider.turns[1]["messages"] if message["role"] == "tool"]
+    # The omitted column is read back as written: leading zeros and the blanks around a value stay.
     assert reply["content"] == '参照 R1C42表头=" 原参照 " 样值 ' + " ".join(
-        f'R{i+1}C42=" 000{i}-' + "参" * 90 + ' "' for i in range(1, 4))
+        f'R{i+1}C42=" 000{i}-' + "9" * 40 + ' "' for i in range(1, 4))
     [receipt] = provider.official_review_receipt["tool_calls"]
     assert receipt["target"] == {"column": 42} and receipt["mcp_method"] == "tools/call"
     assert [place[1:] for place in receipt["summary"]["cited"]] == [[i, 42] for i in range(1, 5)]
@@ -213,7 +216,7 @@ def test_same_visible_question_retries_after_a_grant_or_version_change(client, m
 def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(client, make_case, models):
     seen, _ = models
     data = ("交易时间,交易金额,标记,账号,对端名称\n"
-            ",,,,SYN-FIRST\n"
+            ",,,,SYN-FIRST1\n"
             "2026-01-01 10:00:00,1.00,J,SYN-A,SYN-X\n"
             "2026-01-01 10:01:00,2.00,J,SYN-A,SYN-X\n"
             "2026-01-01 10:02:00,3.00,D,SYN-A,SYN-X\n").encode()
@@ -223,7 +226,7 @@ def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(
     for _, text in seen:
         state = json.loads(text)["state"]
         assert "SYN-" not in state and "对端名称" not in state
-        assert 'R2C3="" R3C3="J" R4C3="J"' in state and "R5C3" not in state
+        assert 'R2C3="" R3C3="J" R4C3="J"' in state and 'R5C3="D"' in state
 
 
 @pytest.mark.parametrize("extra", [False, True])

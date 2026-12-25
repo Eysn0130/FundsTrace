@@ -57,7 +57,7 @@ places = pytest.mark.parametrize("path,member", PLACES, ids=["alone", "archive",
 
 @places
 def test_an_admitted_column_fills_an_open_field(path, member):
-    content = _table((*HEAD, "本次余额"), (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1", "99.50"))
+    content = _table((*HEAD, "当前余额"), (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1", "99.50"))
     assert [row["balance"] for row in _read(content, path=path)["rows"] if str(row["amount"]) == "12.50"] == [None]
     chosen = lambda basis: {(member, 1): {"balance": (7, basis)}}
     with pytest.raises(ServiceError):
@@ -375,10 +375,10 @@ def test_an_archive_member_read_again_for_its_reversals_keeps_its_own_answer(mon
     def member(ours):
         lines = [transaction(**{"交易金额": "100", "交易余额": "10000"}),
                  transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "1000", "交易余额": "9000",
-                                "交易流水号": "SYN-PAIR"}),
+                                "交易流水号": "SYN-PAIR1"}),
                  # The reversal names another number: the pairing leaves it and the member is read again.
                  transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-1000", "交易余额": "10000",
-                                "摘要说明": "冲正", "交易流水号": "SYN-Q"})]
+                                "摘要说明": "冲正", "交易流水号": "SYN-Q1"})]
         return _table(COLUMNS, *[[line[name] for name in COLUMNS] for line in lines[:3 if ours else 1]])
     parse, again = table_import.parse, []
 

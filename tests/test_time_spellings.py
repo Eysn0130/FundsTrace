@@ -339,7 +339,7 @@ def test_the_frozen_legacy_feedback_profiles_keep_their_time_reading():
 def test_the_legacy_feedback_package_reads_the_time_spellings(client):
     cid = _case(client, "Synthetic legacy package times")
     rows = [transaction(**{"交易流水号": f"SYN-L{n}", "交易时间": cell}) for n, (cell, _) in enumerate(LEGACY_TIMES)]
-    rows.append(transaction(**{"交易流水号": "SYN-LX", "交易时间": "2024-01-05 09:05:03+0800"}))
+    rows.append(transaction(**{"交易流水号": "SYN-LX1", "交易时间": "2024-01-05 09:05:03+0800"}))
     view = package_preview(client, cid, archive(rows))
     assert view["feedback"]["reason_counts"]["transaction_valid"] == len(LEGACY_TIMES)
     assert view["feedback"]["reason_counts"]["invalid_time"] == 1

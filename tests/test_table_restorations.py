@@ -510,7 +510,7 @@ def test_a_complete_32_column_table_reads_its_words_alike(client, make_case, car
     from test_review_direction_fixes import _raw_flows, _strict_import, _strict_pair_rows
     from test_table_cancellations import source, transaction
     rows = _strict_pair_rows(**{"摘要说明": words})
-    rows[1] = transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PAIR",
+    rows[1] = transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PAIR1",
                              "摘要说明": original})
     body, package = source(rows, path="table.csv")
     case_id = make_case(f"Restorations {carrier}")

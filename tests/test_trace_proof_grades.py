@@ -219,7 +219,7 @@ def test_other_ledger_round_trip_refutes_apparent_full_contribution(client, make
     [original] = _review(client, cid, anchor)["suggestions"]["targets"]
     assert original["evidence"]["conditional_group_share"] == {"min": "100.00", "max": "100.00"}
     imported(client, cid, statement(C, ("2026-05-01 09:40:00", A, "进", "100.00"),
-                                   ("2026-05-01 10:10:00", A, "出", "100.00")), "SYN-other.csv")
+                                   ("2026-05-01 10:10:00", A, "出", "100.00")), "SYN-other1.csv")
     current = _review(client, cid, anchor)
     assert current["review"]["trace_steps"][0]["status"] == "pending"
     target = rows_by(client, cid)[(A, D, "100.00")]

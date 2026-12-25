@@ -25,9 +25,10 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
-from itertools import accumulate, product
+from itertools import accumulate, combinations, product
 from math import prod
 from typing import NamedTuple
+import hashlib
 import re
 import unicodedata
 
@@ -350,15 +351,76 @@ def _masked(left, right):
                for mask, name in ((left, right), (right, left)))
 
 
+def joined(rows):
+    """What the rows told to be one posting write between them: what the first leaves blank, as the others that say it
+    say it."""
+    first, *others = rows
+    said, empty = dict(first), (None, "", ())
+    for field in ("number", "digits", "account", "name", "balance"):
+        if said[field] in empty:
+            values = {row[field] for row in others if row[field] not in empty}
+            if len(values) == 1:
+                [said[field]] = values
+    said["texts"] = tuple(text or next(filter(None, (row["texts"][at] for row in others)), "") for at, text in enumerate(first["texts"]))
+    return said
+
+
+def named_apart(one, other):
+    """Whether two rows name two counterparties: by account, or by name where one of them writes no account."""
+    return bool(one["account"] and other["account"] and one["account"] != other["account"]
+                or not (one["account"] and other["account"]) and one["name"] and other["name"] and one["name"] != other["name"]
+                and not _masked(one["name"], other["name"]))
+
+
+def agree_all(row, rows):
+    """``agree`` of a row and a posting that several rows state: with all of them, and with what they say together.
+
+    One of them may prove the row that posting. None that writes otherwise may stand in the way: a cell the first
+    of them leaves blank, a shorter summary or a masked name would else join two rows that differ. Where number and
+    balance have joined rows that name two counterparties already, the one they name tells nothing any more.
+    """
+    if len(rows) == 1:
+        return agree(row, rows[0])
+    every = [joined(rows), *rows]
+    if any(row["digits"] and one["digits"] and row["digits"] != one["digits"]
+           or None not in (row["balance"], one["balance"]) and row["balance"] != one["balance"] for one in every):
+        return None
+    reasons = [agree(row, one) for one in every]
+    for proof in ("posting", "number", "balance"):
+        if proof in reasons:
+            if proof != "posting" and any(named_apart(row, one) for one in every) and not any(
+                    named_apart(one, other) for one, other in combinations(rows, 2)):
+                return None
+            return proof
+    return None if None in reasons else "text" if "text" in reasons else "blank"
+
+
+# In front of a summary kept as the digests of its parts: too long to keep, and still told from another one.
+DIGESTED = "sha256:"
+
+
+def digested(summary):
+    """The digests of the parts of a summary, one that is digested already as it is."""
+    if summary.startswith(DIGESTED) or not summary.strip():
+        return summary
+    parts = {part.strip() for part in summary.split("；")} - {""}
+    if len(parts) > 8:    # Too many to keep one by one: the whole of them is one.
+        parts = {"；".join(sorted(parts))}
+    return DIGESTED + "；" + "；".join(sorted(hashlib.sha256(part.encode()).hexdigest()[:16] for part in parts))
+
+
 def agree(one, other):
     """Whether nothing that both rows write differs: "posting" when they share a transaction number and the balance
     after the posting, "number" or "balance" when they share one of them, "blank" when only cells that one of them leaves blank tell them apart,
-    "text" when a remark or a summary does as well, None when they differ. Both dicts hold ``number``, ``digits``
+    "text" when a channel or a bank's name does as well, None when they differ. Both dicts hold ``number``, ``digits``
     (the number without the leading zeros a kind of file drops), ``balance``, ``account``, ``name`` and ``texts``.
 
     A text tells no postings apart, and beside a shared number or balance a name does not either: both are written
     in many ways. Beside both of them not even another account does (ruling of 2026-12-24, 07:50). Rows that share neither have to be one
     second's to be told by a "text", and numbers that only leading zeros tell apart prove nothing by themselves.
+    Without a number or a balance two summaries that both rows write leave them unlike, and nothing proves them one:
+    both count and are asked (ruling of 2026-12-25). It is not the summary that proves a second posting. One that adds
+    the text of a further column (``；``) to the other's is not unlike it.
     """
     def apart(left, right):
         return bool(left and right and left != right)
@@ -373,9 +435,16 @@ def agree(one, other):
     named = apart(one["name"], other["name"]) and not _masked(one["name"], other["name"])
     if apart(one["account"], other["account"]) or not (one["account"] and other["account"]) and named:
         return None
-    if number or balance:
+    # An account paid out ends at zero after any payment: that balance alone names none.
+    if number or balance and balances[0]:
         return "number" if number else "balance"
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
     if one["number"] or other["number"] or named:
+        return None
+    summaries = one["texts"][0], other["texts"][0]
+    if any(text.startswith(DIGESTED) for text in summaries):
+        summaries = tuple(map(digested, summaries))
+    said, heard = ({part.strip() for part in text.split("；")} - {""} for text in summaries)
+    if not (said <= heard or heard <= said):
         return None
     return "text" if any(map(apart, one["texts"], other["texts"])) else "blank"

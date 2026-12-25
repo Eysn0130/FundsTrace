@@ -95,7 +95,7 @@ def test_db_replay_equals_list_across_repeats_late_conflict_unscoped_and_withdra
     assert_replay_agrees(database, cid, monkeypatch)
     _, auxiliary = accepted(client, cid, [("account.csv", table("account", [account()]))])
     assert_replay_agrees(database, cid, monkeypatch)
-    accepted(client, cid, [("unscoped.csv", table("transaction", [transaction(**{"交易流水号": "SYN-UNSCOPED"})]))], scope_bank=None)
+    accepted(client, cid, [("unscoped.csv", table("transaction", [transaction(**{"交易流水号": "SYN-UNSCOPED1"})]))], scope_bank=None)
     assert_replay_agrees(database, cid, monkeypatch)
     _, conflict = accepted(client, cid, [("conflict.csv", table("account", [account(number="SYN-OTHER")]))])
     assert_replay_agrees(database, cid, monkeypatch)
@@ -108,7 +108,7 @@ def test_db_replay_equals_list_across_repeats_late_conflict_unscoped_and_withdra
 def trial_replay_source(version):
     native = table("transaction", [transaction(**{
         "交易账号": "SYN-NEUTRAL-A", "交易卡号": "000SYN-NEUTRAL-CARD", "交易时间": "2046-04-14 08:00:00",
-        "收付标志": "", "交易流水号": "SYN-NEUTRAL-ROW", "交易对手账卡号": "SYN-NEUTRAL-PEER",
+        "收付标志": "", "交易流水号": "SYN-NEUTRAL-ROW1", "交易对手账卡号": "SYN-NEUTRAL-PEER",
     })]).decode("utf-8-sig")
     if version == 99:
         return "direction.csv", ("交易时间,本方账号,对方账号,交易金额,进出标志,交易币种\n"

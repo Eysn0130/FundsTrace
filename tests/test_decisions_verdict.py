@@ -192,10 +192,20 @@ def test_the_last_turns_text_answer_is_read_by_the_final_answers_rules():
 def test_an_answer_written_early_is_counted_apart_from_one_handed_in_at_once():
     early = {"final_round_constrained": True, "tool_refused": 1, "verdict_refused": 0,
              "native_turns": [{}, {"tools_withdrawn": True, "withdrawn_because": "early_answer"}]}
-    assert investigate._paths(early) == {"review_tool_refused": 1, "review_verdict_refused": 0,
+    quiet = {"review_tool_withheld": 0, "review_tool_unavailable": 0, "review_tool_repeated": 0,
+             "review_window_withdrawn": 0, "review_repeat_withdrawn": 0}
+    assert investigate._paths(early) == {"review_tool_refused": 1, "review_verdict_refused": 0, **quiet,
                                          "review_early_answer": 1, "review_final_constrained": 0}
     assert investigate._paths({"terminal_tool": True, "native_turns": [{}, {"synthetic": True}]}) == {
-        "review_tool_refused": 0, "review_verdict_refused": 0, "review_early_answer": 0, "review_final_constrained": 0}
+        "review_tool_refused": 0, "review_verdict_refused": 0, **quiet, "review_early_answer": 0,
+        "review_final_constrained": 0}
+    # The tools withdrawn for the window or for a call asked again and again: the answer came under the schema.
+    full = {"final_round_constrained": True, "tool_withheld": 1, "tool_unavailable": 2, "tool_repeated": 2,
+            "native_turns": [{}, {"withdrawn_because": "window"}, {"withdrawn_because": "repeat"}]}
+    assert investigate._paths(full) == {
+        "review_tool_refused": 0, "review_verdict_refused": 0, "review_tool_withheld": 1,
+        "review_tool_unavailable": 2, "review_tool_repeated": 2, "review_window_withdrawn": 1,
+        "review_repeat_withdrawn": 1, "review_early_answer": 0, "review_final_constrained": 1}
 
 
 def test_a_text_answer_is_not_read_when_the_final_answer_tool_is_lent():
