@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import stat
 import threading
+import time
 import tempfile
 import uuid
 import zipfile
@@ -28,7 +29,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
@@ -66,6 +67,8 @@ _BATCH = "_upload_batch_v1"
 # How a file, or each archive member, was read (biff, ooxml, html, spreadsheetml, docx, text).
 _READING = "_reading"
 _MEMBER_READINGS = "_member_readings"
+_PDF_MEMBERS = table_archive.PDF_MEMBERS_KEY
+PDF_INTERRUPTED = "pdf_read_interrupted"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 # Set on a frozen commit request when startup redoes it once (maintainer decision P6).
 _RESUMED_AFTER_RESTART = "_resumed_after_restart"
@@ -132,6 +135,7 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
+           "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -140,6 +144,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            pdf_tables.REPREVIEW: pdf_tables.REPREVIEW_MESSAGE,
+           PDF_INTERRUPTED: "有 PDF 这次没有读完或读出的结果与预览时不同，本次未写入任何资金。请重新预览后再确认。",
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
@@ -728,7 +733,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
     frame, _sheet, _mode, _mapping, rows, stats = parsed
     plan = frame.attrs.get("feedback_plan")
     if case_id is not None:
-        evidence_resolution.reject_historical_overlap(case_id, plan)
+        evidence_resolution.reject_historical_overlap(case_id, plan, excluded)
     if (case_id is None or plan is None
             or not (rows or plan.get("cancelled_rows"))):
         return
@@ -903,6 +908,23 @@ def _remember_history_admission(request, plan):
     request[_HISTORY_ADMISSION] = _history_admission(plan)
 
 
+def _repeated_beside(plan, rows, conflicting):
+    """The rows left in ``rows`` that state the same money as a ``conflicting`` row of their own file.
+
+    With that row gone nothing would show such a row for the repeated line it
+    may be, and it would count as a payment of its own.
+    """
+    from app.import_staging import record_map
+    records = record_map(plan)
+
+    def stated(row):
+        return (records[row["_source_row"]]["member_path"], importer._posting_key(row, default_currency="CNY"),
+                row.get("self_account") or "", row.get("self_name") or "")
+
+    held = {stated(row) for row in rows if row["_source_row"] in conflicting}
+    return {row["_source_row"] for row in rows if row["_source_row"] not in conflicting and stated(row) in held}
+
+
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
                              reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计", named=None):
     """Hold rows as unresolved; ``named`` gives some their own (reason code, text) instead of conflicting_field."""
@@ -911,8 +933,15 @@ def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_impo
         # A row an earlier structure reading registered as the same money is
         # that flow again (F75): only its text or balance differs.
         conflicting = {number for number in conflicting if number not in linked}
+    if copies := plan.get(_REGISTERED_COPIES):
+        # Read as its registered row is, whatever its flow states in another file's words.
+        conflicting = set(conflicting).difference(copies)
     if not conflicting:
         return
+    from . import import_posting_overlap
+    if basis != import_posting_overlap.BASIS:  # Those holds were judged with every row in view.
+        beside = _repeated_beside(plan, rows, conflicting).difference(plan.get(_REGISTERED_COPIES) or (), linked)
+        conflicting = {*conflicting, *beside} if beside else conflicting
     _note_history_admission(plan, conflicting, basis, rows)
     for number in conflicting:
         code, text = (named or {}).get(number, ("conflicting_field", reason))
@@ -950,6 +979,111 @@ def _ordinary_csv_member(profile, source, member):
     """The same closed text-CSV eligibility used by D01, never an Excel alias."""
     from app.table_cancellation_links import ordinary_csv_member
     return ordinary_csv_member(profile, source, member)
+
+
+def _beside_registered_copies(case_id, plan, conflicting, excluded):
+    """``conflicting`` without the rows an active source registered from these bytes with this very reading.
+
+    Such a source joined a flow stated in another file's words (``T`` in a
+    time): the file imported again joins it alike, instead of waiting.
+    """
+    if not conflicting:
+        return conflicting
+    links, conflicting = evidence_resolution.registered_copies(case_id, plan, set(conflicting), excluded)
+    _join_registered_copies(plan, links)
+    return conflicting
+
+
+def _join_registered_copies(plan, links):
+    if links:
+        plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
+        plan[_REGISTERED_COPIES] = sorted({*plan.get(_REGISTERED_COPIES, ()), *links})
+
+
+def _counted_in(case_id, plan, numbers, sources):
+    """Whether any of these rows, by its own path and physical row, is registered money of ``sources``."""
+    from app.import_staging import record_map
+    records = record_map(plan)
+    places = {(records[number]["member_path"], records[number]["source_row"]) for number in numbers}
+    cursor = db.con().execute("""select r.member_path,r.source_row from import_records r
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=? and r.source_id in (select unnest(?::varchar[]))""", [case_id, sorted(sources)])
+    while batch := cursor.fetchmany(1024):
+        if not places.isdisjoint(batch):
+            return True
+    return False
+
+
+def _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed):
+    if conflicting and excluded and not reviewed and _counted_in(case_id, plan, conflicting, excluded):
+        # An upgrade by itself never turns rows that counted into held ones; the user's own new preview shows them.
+        raise ServiceError(409, "evidence_context_overlap", _errors["evidence_context_overlap"])
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
+
+
+def _bind_repeated_members(case_id, plan, rows, stats, excluded=(), reviewed=False):
+    """One file put twice into an archive, each name stating another ledger, is one file: the later rows wait.
+
+    A later copy that reads as the first is its repeat already
+    (``import_posting_overlap``); folders of two declared institutions keep
+    their own books.
+    """
+    from app.import_staging import record_map
+    from .import_posting_overlap import _declared
+    if plan["profile"] not in table_archive.SUPPORTED_PROFILES or not rows:
+        return
+    paths = {}
+    for member in plan["members"]:
+        if member.get("role", "table") in ("table", "transaction"):
+            paths.setdefault(member["sha256"], []).append(member["member_path"])
+    repeated = {path: digest for digest, found in paths.items() if len(found) > 1 for path in found}
+    if not repeated:
+        return
+    records, first, conflicting = record_map(plan), {}, set()
+    for row in rows:
+        record = records[row["_source_row"]]
+        if (digest := repeated.get(record["member_path"])) is None:
+            continue
+        scope = row.get("_occurrence_scope")
+        stated = (importer._posting_key(row, default_currency="CNY"), row.get("self_account") or "", row.get("self_name") or "")
+        key = digest, record["source_row"], scope if _declared(scope) else ""
+        if first.setdefault(key, stated) != stated:
+            conflicting.add(row["_source_row"])
+    _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
+
+
+def _bind_same_bytes(case_id, plan, rows, stats, excluded=(), reviewed=False):
+    """A file is known by its bytes: under another name or path each row is still the one an archive registered.
+
+    A file met again under its own path, and a CSV imported alone, keep the
+    rules below this one. Evidence archives and directories compare their
+    occurrences and scopes instead (``reject_historical_overlap``,
+    ``_bind_occurrence_history``).
+    """
+    from app.import_staging import record_map
+    from .import_posting_overlap import _BY_ORIGINALS
+    profile, archives = plan["profile"], table_archive.SUPPORTED_PROFILES
+    if not rows or profile in evidence_resolution.OCCURRENCE_PROFILES or not (
+            profile in archives or profile in table_import.SUPPORTED_PROFILES - _BY_ORIGINALS):
+        return
+    members = {member["member_path"]: member["sha256"] for member in plan["members"]}
+    known = set(db.con().execute("""select distinct m.member_path,m.sha256
+        from import_members m join import_sources s using(case_id,source_id)
+        join import_source_operations op using(case_id,source_id)
+        join import_records r using(case_id,source_id,member_path)
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where m.case_id=? and op.active and m.sha256 in (select unnest(?::varchar[]))
+          and s.parser_version in (select unnest(?::varchar[])) and m.source_id not in (select unnest(?::varchar[]))""",
+        [case_id, sorted(set(members.values())), sorted(archives), sorted(excluded)]).fetchall())
+    digests = {digest for _path, digest in known}
+    renamed = {path for path, digest in members.items() if digest in digests and (path, digest) not in known}
+    if not renamed:
+        return
+    records = record_map(plan)
+    asked = {row["_source_row"] for row in rows if records[row["_source_row"]]["member_path"] in renamed}
+    links, conflicting = evidence_resolution.registered_copies(case_id, plan, asked, excluded, sources=archives, known=True)
+    _join_registered_copies(plan, links)
+    _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
@@ -1055,6 +1189,7 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
                 or physical in exact and exact[physical] != value
                 or bridged in bridge and bridge[bridged] != value):
             conflicting.add(number)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
@@ -1066,7 +1201,7 @@ READING_HISTORY_LINKS = "_reading_history_links"
 def _reading_facts(row):
     """The money facts a structure reading must agree on: time, amount, currency and both accounts."""
     from .import_posting_overlap import _key
-    return _key({**row, "currency": row.get("currency") or "CNY"})
+    return _key({**row, "currency": importer._currency_or(row.get("currency"), "CNY")})
 
 
 def _local_reading_sources(case_id, sources):
@@ -1143,7 +1278,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     additions = store.mapping() if store is not None else {}
     sources = set()
     descriptions = structure.description_regions(plan)
-    excluded_regions = descriptions | {
+    excluded_regions = set(descriptions) | {
         (entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
         if entry.get("basis") == "manual_override"}
     headers = {d["member_path"]: d.get("header_rows", ()) for d in plan["documents"]} if excluded_regions else {}
@@ -1299,7 +1434,8 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
         if facts is not None and (importer._row_key(row, default_currency="CNY"), row.get("self_account") or "",
                                   row.get("self_name") or "") not in facts:
             conflicting.add(row["_source_row"])
-    _table_history_conflicts(plan, rows, stats, conflicting)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
 def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
@@ -1346,6 +1482,7 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
             if row is not None and importer._row_key(dict(zip(fields, facts))) != importer._row_key(row, default_currency="CNY"):
                 conflicting.add(row["_source_row"])
         batch = cursor.fetchmany(1024)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 
@@ -1504,13 +1641,13 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
 
 
 def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
-                     preview_changes=None, check_repeat_v2=False):
+                     preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
     store = plan.get("_plan_store") if plan is not None else None
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
-        matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources)
+        matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources, reviewed=reviewed)
         if (case_id is not None and plan is not None
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
@@ -1577,7 +1714,11 @@ def _remember_posting_overlap(request, plan):
         request[same_ledger_repeat.SESSION_KEY] = same_ledger_repeat.shown(plan)
 
 
-def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=()):
+# Plan key: the rows of this upload written as the registered rows they repeat byte for byte.
+_REGISTERED_COPIES = "_registered_copies"
+
+
+def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(), reviewed=False):
     """Bind cancellation evidence to every stored interpretation of its original.
 
     A physical source occurrence can have several historical mappings. None of
@@ -1591,17 +1732,29 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         plan["_trial_occurrence_links"] = links
     else:
         plan.pop("_trial_occurrence_links", None)
-    evidence_resolution.reject_historical_overlap(case_id, plan)
+    copied = evidence_resolution.reject_historical_overlap(case_id, plan, excluded_sources)
+    plan.pop(_REGISTERED_COPIES, None)
+    if copied:
+        # A file this case already imported adds nothing; the other files go on.
+        links, conflicting = evidence_resolution.registered_copies(case_id, plan, copied, excluded_sources)
+        _join_registered_copies(plan, links)
+        _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded_sources, reviewed)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
+    plan.pop(evidence_resolution.MEMBER_REPEATS, None)
     if matched:
+        if repeats := evidence_resolution.repeated_members(case_id, plan, excluded_sources):
+            plan[evidence_resolution.MEMBER_REPEATS] = repeats
         # A row an earlier structure reading registered differently names
         # its own remedy (withdraw the old source), ahead of the generic hold.
         _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
+        _bind_same_bytes(case_id, plan, rows, stats, excluded_sources, reviewed)
         _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+    # After the case's own history: the copy it registered stands, wherever it lies in the archive.
+    _bind_repeated_members(case_id, plan, rows, stats, excluded_sources, reviewed)
     if plan["profile"] in table_import.SUPPORTED_PROFILES:
         _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources)
         return matched
@@ -1766,6 +1919,10 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
+            **({"member_repeats": [{"member_path": path, "filename": name, **({"archive": archive} if archive else {}),
+                                    "source_member": member}
+                                   for path, (name, archive, member) in sorted(plan[evidence_resolution.MEMBER_REPEATS].items())]}
+               if plan.get(evidence_resolution.MEMBER_REPEATS) else {}),
             **({"documents_kept": kept} if kept else {}),
             **({"question_counts": question_counts} if question_counts else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
@@ -2090,10 +2247,10 @@ async def _admit_preview(waiting, admitted):
     cancelled, leaves the queue without running. admitted[0] turns true in the
     same step that takes the slot; the caller releases it in its own finally,
     also when this function fails afterwards. Previews only wait behind one
-    another or a redo: while an upgrade re-read holds the slot, one is refused
-    at once (``_redo_preview``).
+    another or a redo: an upgrade re-read that holds the slot is asked to give it
+    up, and one is refused when it does not (``_redo_preview``).
     """
-    ticket = object()
+    ticket, asked_at = object(), None
     with _preview_queue_lock:
         _preview_queue.append(ticket)
     disconnected = asyncio.Event()
@@ -2108,8 +2265,13 @@ async def _admit_preview(waiting, admitted):
     try:
         while True:
             with _preview_queue_lock:
-                if (refusal := _redo_busy[0]) is not None:
-                    raise ServiceError(409, "preview_busy", refusal)
+                refusal, gives_way = _redo_holder[0]
+                if refusal is not None:
+                    # The re-read gives the slot up when it can; asked again until it does.
+                    asked_at = asked_at or time.monotonic()
+                    if gives_way is None or time.monotonic() - asked_at > GIVE_WAY_LIMIT:
+                        raise ServiceError(409, "preview_busy", refusal)
+                    gives_way.set()
                 if _preview_queue[0] is ticket and _preview_lock.acquire(blocking=False):
                     admitted[0] = True
                     _preview_queue.pop(0)
@@ -2417,8 +2579,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                     or evidence_resolution.declared_auxiliary_family(source))
                 readings = table_archive.leaf_readings(source)
                 archive_profile = table_archive.evidence_profile(source)
-                if archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings and ".xls" in readings:
-                    # A member read as BIFF by its bytes, whatever its name, needs the XLS-capable reading.
+                if (archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings
+                        and (".xls" in readings or ".pdf" in readings and not intake_trial)):
+                    # A member read as BIFF by its bytes, whatever its name, or as a PDF needs the XLS-capable reading.
                     archive_profile = table_archive.BANK_SOURCE_XLS_PROFILE
             # A table archive with members beyond the CSV-only reading (XLS,
             # XLSX, text, attachments) is read like a directory.
@@ -2538,8 +2701,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_PDF_MEMBER_OBSERVATIONS] = True
         if member_isolation:
             request[_MEMBER_ISOLATION] = member_isolation
-            if readings := (parsed[0].attrs.get("table_plan") or {}).get("_member_readings"):
-                request[_MEMBER_READINGS] = readings
+            _remember_member_readings(request, parsed)
         if reading:
             request[_READING] = reading
         if batch is not None:
@@ -2556,7 +2718,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _bind_feedback_plan(cid, parsed, replacing)
                 # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
                 ordinary = surface == "v1" and not (books or financial_scope or replacing or review_of or redo_probe_of)
-                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing,
+                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing, reviewed=review_of is not None,
                                  preview_changes=preview_changes if ordinary and pure_stamp is not None else None)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
@@ -2716,7 +2878,7 @@ def _directory_preview_sync(cancelled, case_id, files, surface, intake_trial=Fal
                         if size > table_archive.MAX_MEMBER_BYTES or total > _max_upload:
                             raise ServiceError(400, "file_too_large", "目录原件累计超过300MB或单文件超过256MB，请分包上传")
                         target.write(block)
-        return _upload_sync(cancelled, case_id, source, "目录原件.zip", surface, True, intake_trial, trial_members=intake_trial)
+        return _upload_sync(cancelled, case_id, source, _DIRECTORY_ORIGINAL, surface, True, intake_trial, trial_members=intake_trial)
 
 
 async def upload_directory(case_id, files, *, surface="v1", intake_trial=False, receive=None, preview_id=None):
@@ -2891,7 +3053,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
                 raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
-            import_column_decision.supersede(request)
+            # A stated layout or edited columns name every column anew: nothing earlier is kept.
+            named = getattr(body, "mapping", None) if column_edits is None else None
+            earlier = json.loads(session["mapping_json"] or "{}") if named else {}
+            import_column_decision.supersede(request, {
+                field for field, column in (named or {}).items() if earlier.get(field) == column})
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
             released = import_column_decision.release_unqualified(request)
@@ -3019,6 +3185,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
         refresh_tab_bank_role = table_import.needs_tab_counter_bank_refresh(columns, profile)
         if refresh_tab_bank_role:
             profile = table_import.COUNTER_BANK_NAME_TAB_PROFILE
+        refresh_pdf_members = False
         with _source(session, snapshot=True) as source:
             try:
                 refresh_endpoints = _old_reported_endpoint_scope(session, profile) and (
@@ -3032,6 +3199,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(422, "invalid_table_file", str(exc)) from exc
             if refresh_endpoints:
                 profile = refresh_endpoints
+            if (profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and request.get(_MEMBER_ISOLATION)
+                    and not request.keys() & {_INTAKE_KEY, _PDF_MEMBER_OBSERVATIONS}
+                    and ".pdf" in (table_archive.leaf_readings(source) or ())):
+                # Previewed when a PDF in an archive was only kept, not read.
+                profile, refresh_pdf_members = table_archive.BANK_SOURCE_XLS_PROFILE, True
             source.seek(0)
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
             overrides = bool(layout) or is_table and (_table_overrides(session) or body.mode != session["mode"]
@@ -3103,7 +3275,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
             _bind_feedback_plan(session["case_id"], parsed, replacing)
-            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing)
+            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing, reviewed=True)
             if reference_trial is not None:
                 selected_facts = _reference_non_number_facts(parsed[4])
                 additions = selected_facts.keys() - prior_facts.keys()
@@ -3145,6 +3317,10 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 request[READINGS_KEY] = _current_readings()
+                if request.get(_MEMBER_ISOLATION):
+                    _remember_member_readings(request, parsed)
+                if str(request.get(_READING, "")).startswith("pdf-"):
+                    request[_READING] = pdf_tables.READING
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -3157,7 +3333,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 if (previous_ordinary_money or previous_generic_archive or refresh_endpoints or refresh_direct_endpoints or refresh_bank_workbook
                         or refresh_tab_bank_role or refresh_short_header or refresh_source_scope or refresh_direction_book
                         or refresh_reported_header or refresh_reported_marker or refresh_account_feedback
-                        or refresh_account_listing):
+                        or refresh_account_listing or refresh_pdf_members):
                     request["_table_profile"] = parsed[0].attrs["table_plan"]["profile"]
                 if previous_ordinary_money and surface == "v1":
                     request[_REFRESHED_MONEY_READY] = True
@@ -3350,9 +3526,13 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 # Structure reading v2 (F75) marks a counted row that reads like a total its
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
-_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
+_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
+    table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
+    table_structure_reading.TAIL_QUESTION_FIELD}
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
+# Unit-statement reading v4 asks which currency a heading line leaves open.
+_READING_DETAILS[unit_statement_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {unit_statement_reading.CURRENCY_QUESTION_FIELD}
 # I1 (H3): the columns a row's own identity came from, its marks, and its own
 # card (in the source-ledger observation) are compared too.
 _READING_DETAILS[identity_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
@@ -3538,6 +3718,30 @@ def _refuse_same_ledger_repeats(request, plan, import_id):
         _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
 
 
+def _remember_member_readings(request, parsed):
+    """How this preview read each member; an earlier preview's record goes."""
+    plan = parsed[0].attrs.get("table_plan") or {}
+    for key in (_MEMBER_READINGS, _PDF_MEMBERS):
+        request.pop(key, None)
+        if plan.get(key):
+            request[key] = plan[key]
+
+
+def pdf_cut_short(request):
+    """Whether a preview left a PDF member out because it was not read to its end this time."""
+    return bool(pdf_glyphs.PASSING & {*(request.get(_PDF_MEMBERS) or {}).values()})
+
+
+def _require_previewed_pdfs(request, plan):
+    """Refuse to write where a PDF member is not read as the preview showed it."""
+    before, now = request.get(_PDF_MEMBERS) or {}, (plan or {}).get(_PDF_MEMBERS) or {}
+    if now == before and table_archive.PDF_MEMBER_KEPT not in now.values():
+        return
+    kept = table_archive.PDF_MEMBER_KEPT in now.values() or before.keys() != now.keys()
+    code = pdf_tables.REPREVIEW if kept else PDF_INTERRUPTED
+    raise ServiceError(409, code, _errors[code])
+
+
 def _parse_committed(session, request):
     """Read a committed session's retained original as its frozen request states."""
     from . import ordinary_posting_review as posting_owner
@@ -3650,7 +3854,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if financial_scope:
             posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
-        if str(request.get(_READING, "")).startswith("pdf-") and request[_READING] != pdf_tables.READING:
+        if any(str(reading).startswith("pdf-") and reading != pdf_tables.READING
+               for reading in (request.get(_READING), *(request.get(_MEMBER_READINGS) or {}).values())):
             raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
@@ -3663,6 +3868,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
         table_plan = _frame.attrs.get("table_plan")
+        _require_previewed_pdfs(request, table_plan)
         if import_column_decision.frozen(request):
             # The receipt names only column uses this task actually read.
             import_column_decision.check_applied(request, table_plan)
@@ -3747,7 +3953,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             from .import_posting_overlap import HOLD
             table_digests = _bind_table_plan(
                 session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
-                commit=True, excluded_sources=replaced_sources,
+                commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
@@ -4067,7 +4273,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # Let its owner roll back and record the reason before issuing more SQL.
         if (getattr(db._transaction_state, "depth", 0)
                 and (getattr(db._transaction_state, "rollback_only", False)
-                     or isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)))):
+                     or isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException, db.duckdb.InterruptException,
+                                           foreground.GaveWay)))):
             raise
         code = ("import_memory_limit" if isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)) else
                 "import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
@@ -4237,6 +4444,8 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
         return True
     if _stored_direction_alternatives(stored) or not _ordinary_direction_alternatives(session, stored, profile):
         return False
+    if table_structure_reading.reads_exported_codes(_reading_options(session, stored)["structure_reading"]):
+        return False  # Its own preview read 收入/支出 as the flag's column where the cells said so (F91).
     if table_import.stored_direction_alternative_labels(columns, profile)[0]:
         return True
     members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
@@ -4564,7 +4773,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request[key] = source_roles
             if stored.get(_PDF_MEMBER_OBSERVATIONS) is True:
                 request[_PDF_MEMBER_OBSERVATIONS] = True
-            for key in (_MEMBER_ISOLATION, _MEMBER_READINGS, _READING, _BATCH):
+            for key in (_MEMBER_ISOLATION, _MEMBER_READINGS, _PDF_MEMBERS, _READING, _BATCH):
                 if key in stored:
                     request[key] = stored[key]
             if stored.get(_NARRATIVE_DECISIONS) is True:
@@ -4734,7 +4943,7 @@ def progress(case_id, import_id):
                 percent = entry["rows"].percent if own else None
                 summarizing = own and entry["rows"].summarizing
                 waiting = (entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
-                           and _redo_busy[0] is None)
+                           and _redo_holder[0][0] is None)
             if error.code != "import_not_found" or rows is None:
                 raise
             # Queued behind a startup redo of an interrupted import, the preview says so.
@@ -5819,7 +6028,7 @@ def recover_staged_uploads():
 
 
 # The name a folder preview gives the original it registers.
-_DIRECTORY_ORIGINAL = "目录原件.zip"
+_DIRECTORY_ORIGINAL = table_archive.DIRECTORY_ORIGINAL
 # The interrupted import a redo's own preview of the retained original belongs to.
 _REDO_PROBE_OF = "_redo_probe_of"
 # Transaction-local revocation target, never a submitted column revision.
@@ -5829,27 +6038,32 @@ _REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
 _redo_previewing = threading.Event()
 
 
-# While an upgrade re-read holds the preview slot: the message a preview is refused with.
-_redo_busy = [None]
+# While an upgrade re-read holds the preview slot: the message a preview is refused with, and the
+# event that asks the re-read to give the slot up (None: it reads its case to the end). One value,
+# replaced whole: a preview reads it without the slot.
+_redo_holder = [(None, None)]
+# How long a preview waits for the slot to be given up before it is refused.
+GIVE_WAY_LIMIT = 15.0
 
 
 @contextlib.contextmanager
-def _redo_preview(busy=None):
+def _redo_preview(busy=None, gives_way=None):
     """The single preview slot, held by a redo of an interrupted import (F45) or an upgrade re-read.
 
     A preview waits its turn behind a redo (F43, ``REDO_WAIT_MESSAGE``). An
     upgrade re-read passes ``busy``: while it holds the slot, a preview
-    arriving or waiting is refused at once with that message (409
-    preview_busy), never queued behind it (P5).
+    arriving or waiting is refused with that message (409 preview_busy), never
+    queued behind it (P5): at once, or after ``GIVE_WAY_LIMIT`` when the event
+    ``gives_way``, set by the preview, did not end the re-read's own reading.
     """
     with _preview_lock:
-        _redo_busy[0] = busy
+        _redo_holder[0] = busy, gives_way
         _redo_previewing.set()
         try:
             yield
         finally:
             _redo_previewing.clear()
-            _redo_busy[0] = None
+            _redo_holder[0] = None, None
 
 
 @contextlib.contextmanager
@@ -5859,7 +6073,7 @@ def _naming_redo_preview():
         yield
     except ServiceError as error:
         if error.code == "preview_busy" and _redo_previewing.is_set():
-            raise ServiceError(409, "preview_busy", _redo_busy[0] or _REDO_BUSY) from None
+            raise ServiceError(409, "preview_busy", _redo_holder[0][0] or _REDO_BUSY) from None
         raise
 
 
@@ -5964,6 +6178,11 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                 raise _NotRedone()
             # The interrupted session takes the new preview's state, as a preview again by the user would.
             taken = {key: value for key, value in json.loads(new["request_json"] or "{}").items() if key != _REDO_PROBE_OF}
+            confirmed, now_read = frozen.get(_PDF_MEMBERS) or {}, taken.get(_PDF_MEMBERS) or {}
+            if pdf_cut_short(taken) or any(reading.startswith("pdf-") and not now_read.get(path, "").startswith("pdf-")
+                                           for path, reading in confirmed.items()):
+                # The user confirmed more than this preview read.
+                raise ServiceError(409, PDF_INTERRUPTED, _errors[PDF_INTERRUPTED])
             if replaced:
                 # A failed check rolls this temporary manifest back before
                 # deferred revocation runs. Match the original acceptance.
@@ -5994,7 +6213,7 @@ def _commit_after_update(case_id, import_id, surface, frozen):
         return _leave_interrupted(import_id)
     except ServiceError as error:
         code = _replacement_read_error(frozen, error.code)
-        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed"):
+        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed", PDF_INTERRUPTED):
             return _leave_interrupted(import_id, code or error.code)
         return _leave_interrupted(import_id)
     finally:

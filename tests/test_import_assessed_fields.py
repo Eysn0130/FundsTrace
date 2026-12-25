@@ -23,8 +23,12 @@ CASES = {"balance": ("本次余额", 6, "balance__chain_closed"),
          "expense_amt": ("本次取出数额", 5, "expense_amt__chain_closed"),
          "summary": ("业务事由", 7, "summary__whole_column"),
          "channel": ("柜台通道信息", 8, "channel__whole_column"),
-         "trade_no": ("账务流水标识", 9, "trade_no__whole_column"),
-         "currency": ("原币币别代号", 10, "currency__whole_column")}
+         "currency": ("资金币别代号", 10, "currency__whole_column"),
+         # The table is opened by its other headings (F93). A heading no rule knows has a path of its own.
+         "amount": ("实际金额", 5, "amount__chain_closed"),
+         "amount, unfamiliar": ("钱数", 5, "amount__unfamiliar_chain_closed"),
+         "trade_time": ("业务时间戳", 1, "trade_time__whole_column"),
+         "trade_time, unfamiliar": ("办理时间点", 1, "trade_time__unfamiliar_whole_column")}
 
 
 def _table(field):
@@ -46,7 +50,8 @@ def _archive(content):
 @pytest.mark.parametrize("packed", [False, True], ids=["alone", "archive"])
 @pytest.mark.parametrize("field", list(CASES))
 def test_an_assessed_use_reaches_the_ledger(client, make_case, models, monkeypatch, field, packed):
-    _heading, column, path = CASES[field]
+    content, (_heading, column, path) = _table(field), CASES[field]
+    field = field.split(",")[0]
     models[1]["answer"] = lambda _role, text: (
         (field, 0.95) if asked_column(text) == f"C{column}" else ("NONE", 0.99))
     model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
@@ -54,8 +59,7 @@ def test_an_assessed_use_reaches_the_ledger(client, make_case, models, monkeypat
         "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.8, None, 300, 0, "0" * 64)
         for narrowed in (False, True)))
     case = make_case()
-    view = (preview(client, case, _archive(_table(field)), filename="合成.zip") if packed
-            else preview(client, case, _table(field)))
+    view = (preview(client, case, _archive(content), filename="合成.zip") if packed else preview(client, case, content))
     assert all(entry["field"] != field for entry in view["table_summary"]["mapping_evidence"])
     assert import_queue.settle(client.app, 10)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]

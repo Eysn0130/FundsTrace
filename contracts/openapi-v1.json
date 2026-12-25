@@ -1181,7 +1181,8 @@
             "enum": [
               "model_header_choice",
               "remembered_confirmation",
-              "rule_balance_chain"
+              "rule_balance_chain",
+              "rule_column_proof"
             ],
             "title": "Basis",
             "type": "string"
@@ -4970,6 +4971,42 @@
           "reason"
         ],
         "title": "ImportMemberFailure",
+        "type": "object"
+      },
+      "ImportMemberRepeat": {
+        "additionalProperties": false,
+        "description": "A table whose bytes this case had already imported: it adds no flow.",
+        "properties": {
+          "archive": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_member": {
+            "title": "Source Member",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "filename",
+          "source_member"
+        ],
+        "title": "ImportMemberRepeat",
         "type": "object"
       },
       "ImportMemberResult": {
@@ -12845,6 +12882,13 @@
             },
             "title": "Member Names",
             "type": "object"
+          },
+          "member_repeats": {
+            "items": {
+              "$ref": "#/components/schemas/ImportMemberRepeat"
+            },
+            "title": "Member Repeats",
+            "type": "array"
           },
           "members": {
             "items": {

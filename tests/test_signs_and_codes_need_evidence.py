@@ -4,7 +4,10 @@ A card's bill writes a purchase as plus and a refund as minus; a statement of a
 deposit writes them the other way. Which one a table is, its balances show, or
 the bank's own class of the postings, the whole cell. Where neither does, a row
 under a card's number is not counted and 2+1 is asked. A currency written as a
-bank's own number (001) counts as CNY only where the table proves it. Every
+bank's own number (001) counts as CNY only where the table proves it; elsewhere
+the row counts with its currency open as written, and is asked once for each
+writing (coordinator's ruling of 2026-12-24, 15:41Z and later: a row whose amount
+and way are proved is never left out for its currency). Every
 expected payment below is written by hand; every table is synthetic.
 """
 import json
@@ -337,18 +340,20 @@ def coins(*rows):
 
 
 def test_a_banks_own_currency_number_counts_only_where_the_table_proves_it():
-    asked, paid = ("invalid_currency", "currency"), ("out", "5.00", "CNY", None)
+    paid = ("out", "5.00", "CNY", None)
+    asked, again = ("out", "5.00", "001", "currency"), ("out", "5.00", "001", None)
+    dollars = ("out", "5.00", "USD", None)
     # The name stands beside it, on one row for all.
     assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "001", "", ""))) == [paid, paid]
     # The balance runs on from a row in CNY.
     assert read(COINS[:-1], coins(("出", "5.00", "人民币", "90.00"), ("出", "5.00", "001", "85.00"))) == [paid, paid]
     # Nothing proves it, or something denies it.
-    assert read(COINS[:-1], coins(("出", "5.00", "001", ""), ("出", "5.00", "001", ""))) == [asked, asked]
-    assert read(COINS, coins(("出", "5.00", "001", "", "美元"), ("出", "5.00", "001", "", ""))) == [asked, asked]
-    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "001", "", "美元"))) == [asked, asked]
+    assert read(COINS[:-1], coins(("出", "5.00", "001", ""), ("出", "5.00", "001", ""))) == [asked, again]
+    assert read(COINS, coins(("出", "5.00", "001", "", "美元"), ("出", "5.00", "001", "", ""))) == [dollars, asked]
+    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "001", "", "美元"))) == [paid, dollars]
     assert read(COINS[:-1], coins(("出", "5.00", "美元", "90.00"), ("出", "5.00", "001", "85.00")))[1] == asked
     # Two numbers are two currencies.
-    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "014", "", ""))) == [asked, asked]
+    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "014", "", ""))) == [paid, ("out", "5.00", "014", "currency")]
 
 
 @pytest.mark.parametrize("word", ["元", "人民币户", "CNY钞", "156-人民币", "人民币(156)"])
@@ -356,9 +361,14 @@ def test_a_currency_cell_that_names_cny_in_other_words_is_cny(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", "CNY", None)]
 
 
-@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "日圆", "840", "人民币万元", "人民币千元", "人民币亿元", "人民币分", "人民币角", "CNY万",
+@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "日圆", "840"])
+def test_a_currency_cell_that_names_none_or_another_counts_open_and_is_asked(word):
+    assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", word, "currency")]
+
+
+@pytest.mark.parametrize("word", ["人民币万元", "人民币千元", "人民币亿元", "人民币分", "人民币角", "CNY万",
                                   "万元", "人民币 千", "人民币，万元"])
-def test_a_currency_cell_that_names_none_or_another_or_a_unit_is_asked(word):
+def test_a_currency_cell_that_states_a_unit_waits_and_is_asked(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("invalid_currency", "currency")]
 
 
@@ -375,11 +385,12 @@ def test_a_package_keeps_what_was_read_and_what_is_asked(client, make_case):
     view, _ = _import(client, case_id, "codes.csv", _csv(head, held))
     asked = [(item["disposition"], item["reason_code"], json.loads(item["details"]["amount_sign_question"])["field"])
              for row, item in sorted(_records(client, case_id, view).items()) if row > 1]
-    assert asked == [("unresolved", "invalid_currency", "currency"), ("non_transaction", "limit_change", "status")]
+    assert asked == [("imported", "transaction_valid", "currency"), ("non_transaction", "limit_change", "status")]
     assert _records(client, case_id, view)[3]["details"]["canonical_currency"] == "CNY"
     flows = _money_flows(client, case_id)
     assert {(payer == CARD, payee == CARD, amount) for payer, payee, amount in flows} == {
-        (True, False, "100.00"), (True, False, "50.00"), (False, True, "20.00")}
+        (True, False, "100.00"), (True, False, "50.00"), (False, True, "20.00"),
+        (False, False, "5.00")}  # Of another account, its currency open.
     _, restored = export_import(client, case_id)
     assert _money_flows(client, restored) == flows
 

@@ -121,7 +121,7 @@ def test_a_two_ended_record_with_no_way_stated_is_neither_income_nor_expense(cli
     record = client.get(f"/api/context/{flow['id']}/record/{flow['id']}", params={"case_id": case_id},
                         headers={"X-FundsTrace-Review": opened["review"]["token"]})
     assert record.status_code == 200 and "付款方与收款方是同一账户" in record.json()["message"], record.text
-    assert "1 条本人账户内划转" in source_ledger.direction_question_export_note(0, source_ledger.question_counts(case_id))
+    assert "1 条本人账户内划转" in source_ledger.question_export_note(case_id)
     found = _get(client, f"/api/v1/cases/{case_id}/flows", granularity="observations", account=A)["items"]
     assert len(found) == 2
 
@@ -167,8 +167,8 @@ def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_c
         ["2026-01-06 10:00:00", own, CARD, "6222000044440004", "", "进", "20.00", "720.00", "CNY"]]))
     assert _found(database, case_id) == []
     count, income, expense, parties = sums = _sums(client, case_id, own)
-    # A number masked in part names a party of its own (F85: 单独成点), and the card beside it does not stand in for it.
-    party = account or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else card)
+    # A number masked in part names a party of its own (F85: 单独成点) where no card beside it is written whole.
+    party = account or card or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else None)
     paid = {party: ("0.00", "300.00")} if party else {}
     assert (count, income, expense) == (2, "20.00", "300.00")
     assert {number: money for number, money in parties.items() if number} == {**paid, "6222000044440004": ("20.00", "0.00")}
@@ -664,6 +664,161 @@ def test_the_account_table_names_the_holder(client, database, make_case, entries
     assert (entry["in_totals"][0]["amount"], entry["out_totals"][0]["amount"]) == ("1050.00", "300.00")
 
 
+@pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "plain"])
+@pytest.mark.parametrize("owner,ledger,inside", [(A, False, True), (B, False, False), (A, True, False)],
+                         ids=["own", "anothers", "with-its-own-ledger"])
+def test_another_registered_card_of_the_account_is_no_counterparty(client, database, make_case, fixed, owner, ledger, inside):
+    """账户资料表, sent later, gives A two cards; the book names the second one with its holder. A card that is B's,
+    or under which a ledger is kept, stays a party of its own, unless the fixed tables already make it one account with A."""
+    from test_folder_evidence import accepted, account
+    case_id = make_case("SYN inside, second card")
+    rows = [[*row[:2], OTHER_CARD if row[2] == A else row[2], *row[3:]] for row in JIA]
+    if fixed:
+        accepted(client, case_id, [("syn/流水.csv", table("transaction", [transaction(**{
+            "交易账号": A, "交易卡号": CARD, "交易时间": row[0], "收付标志": row[4], "交易金额": row[5], "交易余额": row[6],
+            "交易对手账卡号": row[2], "对手户名": row[3], "交易流水号": f"SYN-{number}"}) for number, row in enumerate(rows)]))], scope_bank=None)
+    else:
+        _import(client, case_id, "book.csv", _csv(NAMED, rows))
+    if ledger:
+        _import(client, case_id, "card.csv", _csv(NAMED, [["2026-01-06 10:00:00", OTHER_CARD, A, "甲", "进", "300.00", "300.00", "CNY"]]))
+    people = [(A, CARD), (owner, OTHER_CARD)]
+    accepted(client, case_id, [("syn/账户.csv", table("account", [
+        account(number, card, bank=BANK, **{"账户开户名称": "甲"}) for number, card in people]))], scope_bank=None)
+    assert _found(database, case_id) == ([("out", True), ("in", True)] if inside or ledger and fixed else [])
+    _reads_the_accounts_once(database, case_id)
+
+
+def _bank_book(rows, own, card):
+    """The fixed bank table of one card: (time, flag, amount, balance, counterparty, its name, its bank) a row."""
+    return "syn/流水.csv", table("transaction", [transaction(**{
+        "交易账号": own, "交易卡号": card, "交易时间": row[0], "收付标志": row[1], "交易金额": row[2], "交易余额": row[3],
+        "交易对手账卡号": row[4], "对手户名": row[5], "对手开户银行": row[6], "交易流水号": f"{card[-4:]}-{number}"})
+        for number, row in enumerate(rows)])
+
+
+def _state(client, database, case_id):
+    stats = _get(client, "/api/stats", case_id=case_id)
+    return _folds(database, case_id), stats["flows"], stats["amount_totals"], _found(database, case_id)
+
+
+@pytest.mark.parametrize("books", ["both", "payer", "plain"])
+def test_one_number_at_two_banks_is_one_account(client, database, make_case, books):
+    """A, registered at two banks with a card each, pays 300 to the second card. A number written whole is one account,
+    whatever banks stand beside it (maintainer, 2026-12-03): the move stays inside A, once in each of its books. A book
+    of no typed columns is not read as one party with the card, and a number of two banks registers none here."""
+    from test_folder_evidence import accepted
+    case_id, other = make_case("SYN inside, two banks"), "Other bank"
+    paid = [("2026-01-05 10:00:00", "进", "1000.00", "1000.00", SHOP, "丁", ""),
+            ("2026-01-06 10:00:00", "出", "300.00", "700.00", OTHER_CARD, "甲", BANK if books == "both" else ""),
+            ("2026-01-07 10:00:00", "进", "5.00", "705.00", SHOP, "丁", "")]
+    if books == "plain":
+        _import(client, case_id, "book.csv", _csv(NAMED, [[row[0], A, row[4], row[5], *row[1:4], "CNY"] for row in paid]))
+    else:
+        accepted(client, case_id, [_bank_book(paid, A, CARD)], scope_bank=other)
+    if books == "both":
+        accepted(client, case_id, [_bank_book([
+            ("2026-01-05 11:00:00", "进", "50.00", "50.00", SHOP, "丁", ""), ("2026-01-06 10:00:02", "进", "300.00", "350.00", CARD, "甲", other),
+            ("2026-01-07 11:00:00", "进", "5.00", "355.00", SHOP, "丁", "")], A, OTHER_CARD)], scope_bank=BANK)
+    accepted(client, case_id, [_holders((other, CARD, "甲"), (BANK, OTHER_CARD, "甲"))], scope_bank=None)
+    folds, flows, _, inside = _state(client, database, case_id)
+    assert (len(folds), flows, inside) == {"both": (0, 6, [("out", True), ("in", True)]), "payer": (0, 3, [("out", True)]),
+                                           "plain": (0, 3, [])}[books]
+
+
+def test_an_account_table_never_undoes_the_users_answer(client, database, make_case):
+    """The user answered that the payment to CARD is 李's receipt; the table then gives CARD to the payer."""
+    import test_card_account_alias as answers
+    from test_folder_evidence import accepted, account
+    case_id = make_case("SYN inside, answered")
+    answers.register(client, case_id, answers.PAYER)
+    answers.register(client, case_id, answers._payee(card=False))
+    answers.track_all(client, case_id)
+    [group] = _get(client, "/api/graph", case_id=case_id)["mirror_pending"]
+    assert answers._answer(client, case_id, "same", group).status_code == 200
+    before = _state(client, database, case_id)
+    accepted(client, case_id, [("syn/账户.csv", table("account", [account(answers.ZHANG, card, bank=BANK, **{"账户开户名称": "张三"})
+                                                               for card in ("6222000011110009", answers.CARD)]))], scope_bank=None)
+    assert _state(client, database, case_id) == before and (len(before[0]), before[1], before[3]) == (1, 1, [])
+
+
+def test_a_book_kept_under_the_card_moves_inside_the_registered_account(client, database, make_case):
+    """The book gives its card as the own account: out and in are both the account's, shown under its holder."""
+    from test_folder_evidence import accepted
+    case_id = make_case("SYN inside, card book")
+    _import(client, case_id, "book.csv", _csv(NAMED, [[row[0], CARD, OTHER_CARD if row[2] == A else row[2], *row[3:]] for row in JIA]))
+    accepted(client, case_id, [_holders((BANK, CARD, "甲"), (BANK, OTHER_CARD, "甲"))], scope_bank=None)
+    assert _found(database, case_id) == [("out", True), ("in", True)]
+    assert _sums(client, case_id, CARD)[:3] == (3, "1050.00", "300.00")
+
+
+@pytest.mark.parametrize("own", ["6222 0000 1111 0002", "6222-0000-1111-0002", "6222.0000.1111.0002"])
+def test_a_card_with_its_own_ledger_stays_a_party_however_it_is_written(client, database, make_case, own):
+    from test_folder_evidence import accepted
+    case_id = make_case("SYN inside, spelled card")
+    _import(client, case_id, "book.csv", _csv(NAMED, [[*row[:2], OTHER_CARD if row[2] == A else row[2], *row[3:]] for row in JIA]))
+    _import(client, case_id, "card.csv", _csv(NAMED, [
+        ["2026-01-05 09:00:00", own, SHOP, "丁", "进", "1.00", "1.00", "CNY"], ["2026-01-06 10:00:02", own, A, "甲", "进", "300.00", "301.00", "CNY"],
+        ["2026-01-07 10:00:00", own, SHOP, "丁", "进", "1.00", "302.00", "CNY"]]))
+    before = _state(client, database, case_id)
+    accepted(client, case_id, [_holders((BANK, CARD, "甲"), (BANK, OTHER_CARD, "甲"))], scope_bank=None)
+    after = _state(client, database, case_id)
+    assert after == before and before[3] == []
+
+
+@pytest.mark.parametrize("says", ["ledger", "account table", "own bank", "other bank", "its own account", "spelled",
+                                  "a payment to it", "spelled table", "table without an account", "the row", "no name", "own name", "payer named", "another row",
+                                  "a spaced row", "a dotted row", "a row paying it", "a row it pays", "its own card"])
+def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, database, make_case, says):
+    """A pays 300 to OTHER_CARD. The table gives A that card, and another source, of whatever form, does not agree."""
+    from test_folder_evidence import accepted, account
+    case_id, more = make_case("SYN inside, disputed card"), []
+    paid = [["2026-01-05 10:00:00", A, SHOP, "", A, "甲", "", "1000.00", "1000.00", "CNY"],
+            ["2026-01-06 10:00:00", A, A, "Other bank" if says == "own bank" else "", OTHER_CARD, {"the row": "乙", "no name": ""}.get(says, "甲"),
+             "Other bank" if says == "other bank" else "", "300.00", "700.00", "CNY"]]
+    paid = [[*row, "乙" if says == "own name" else "", "乙" if says == "payer named" and row[2] == A else ""] for row in paid]
+    _import(client, case_id, "book.csv", _csv(["交易时间", "本方账号", "付款账号", "付款开户行", "收款账号", "收款户名", "收款开户行",
+                                               "交易金额", "余额", "币种", "本方户名", "付款户名"], paid))
+    if says == "ledger":
+        accepted(client, case_id, [_bank_book([
+            ("2026-01-05 11:00:00", "进", "50.00", "50.00", SHOP, "丁", ""), ("2026-01-06 10:00:02", "进", "300.00", "350.00", A, "甲", ""),
+            ("2026-01-07 11:00:00", "进", "5.00", "355.00", SHOP, "丁", "")], B, OTHER_CARD)], scope_bank=None)
+    elif "table" in says:
+        number, card = {"account table": (B, OTHER_CARD), "spelled table": (B, "6222 0000 1111 0002")}.get(says, ("", OTHER_CARD))
+        accepted(client, case_id, [("syn/账户.csv", table("account", [account(number, card, bank="", **{"账户开户名称": "乙"})]))], scope_bank=None)
+    elif says == "a payment to it":
+        _import(client, case_id, "shop.csv", _csv(["交易时间", "本方账号", "对方账号", "对方卡号", "对方户名", "收付标志", "交易金额", "余额", "币种"],
+                                                  [["2026-01-05 10:00:00", SHOP, B, OTHER_CARD, "乙", "出", "7.00", "93.00", "CNY"]]))
+    elif says in ("a row paying it", "a row it pays"):  # no own number: the table is nobody's ledger
+        ends = [SHOP, "丁", OTHER_CARD, "乙"] if says == "a row paying it" else [OTHER_CARD, "乙", SHOP, "丁"]
+        _import(client, case_id, "shop.csv", _csv(["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "币种"],
+                                                  [["2026-01-05 10:00:00", *ends, "7.00", "CNY"]]))
+    elif says.endswith(" row") and says != "the row":
+        card = {"a spaced row": "6222 0000 1111 0002", "a dotted row": "6222.0000.1111.0002"}.get(says, OTHER_CARD)
+        _import(client, case_id, "shop.csv", _csv(NAMED, [["2026-01-05 10:00:00", SHOP, card, "乙", "出", "7.00", "93.00", "CNY"]]))
+    elif says == "spelled":
+        _import(client, case_id, "card.csv", _csv(NAMED, [["2026-01-05 09:00:00", "6222\u00a00000\u00a01111\u00a00002", SHOP, "丁", "进", "1.00", "1.00", "CNY"]]))
+    elif says == "its own account":
+        more = [("Other bank", "", "乙", OTHER_CARD)]
+    before = _state(client, database, case_id)
+    accepted(client, case_id, [("syn/账户.csv", table("account", [account(number, card, bank=bank, **{"账户开户名称": name}) for bank, card, name, number in
+             [(BANK, CARD, "乙" if says == "its own card" else "甲", A), (BANK, OTHER_CARD, "甲", A), *more]]))], scope_bank=None)
+    assert _state(client, database, case_id) == before and before[3] == []
+
+
+@pytest.mark.parametrize("card", ["622200XXXXXX0002", "622200xxxx0002", "6222000X0002", "622200YYYY0002", "6222****0002", "0002"])
+def test_a_masked_card_or_a_tail_is_no_card_of_the_account(client, database, make_case, card):
+    """A pays 300 to a card its table writes masked, or by its tail: it may be B's, whose own ledger writes it whole."""
+    from test_folder_evidence import accepted, account
+    case_id = make_case("SYN inside, masked card")
+    _import(client, case_id, "book.csv", _csv(NAMED, [["2026-01-05 10:00:00", A, SHOP, "丁", "进", "1000.00", "1000.00", "CNY"],
+                                                      ["2026-01-06 10:00:00", A, card, "甲", "出", "300.00", "700.00", "CNY"]]))
+    _import(client, case_id, "other.csv", _csv(NAMED, [["2026-01-06 10:00:02", OTHER_CARD, A, "甲", "进", "300.00", "300.00", "CNY"]]))
+    before = _state(client, database, case_id)
+    accepted(client, case_id, [("syn/账户.csv", table("account", [account(A, number, bank=BANK, **{"账户开户名称": "甲"})
+                                                                  for number in (CARD, card)]))], scope_bank=None)
+    assert _state(client, database, case_id) == before and before[3] == []
+
+
 def test_a_named_own_number_counts_once_in_a_workbook_inside_an_archive(client, make_case):
     """There the identity evidence fills both ends with A again: 丁 paid nothing twice."""
     import openpyxl
@@ -933,6 +1088,25 @@ def test_a_leg_whose_other_print_names_the_other_party_keeps_that_party(client, 
     assert ends == [{"payer": ACCOUNT, "payee": party, "own_transfer": None}]
 
 
+def test_a_move_counted_on_neither_side_never_says_it_is_counted(client, database, make_case):
+    """Its state asks as well: neither the note of its dot nor the export says the row is in the sums."""
+    from app import source_ledger
+
+    case_id = make_case("SYN neither side")
+    _import(client, case_id, "two.csv", _csv(
+        ["交易时间", "付款账号", "收款账号", "交易金额", "币种", "交易类型", "交易是否成功（1成功 2处理中）"], [
+            ["2026-01-05 10:00:00", SHOP, A, "1000.00", "CNY", "转账", "1"],
+            ["2026-01-05 11:00:00", SHOP, A, "7.00", "CNY", "转账", "2"],
+            ["2026-01-06 10:00:00", A, A, "300.00", "CNY", "活期转定期", "2"]]))
+    assert _sums(client, case_id)[:3] == (3, "1007.00", "0.00")
+    ids = {str(row["amount"]): row["id"] for row in database.q_raw("select id,amount from effective_flows where case_id=?", [case_id])}
+    counted, neither = (source_ledger.direction_question_note(case_id, ids[amount]) for amount in ("7.00", "300.00"))
+    assert "本行已照常计入资金统计" in counted
+    assert "已照常计入" not in neither and "未计入收支" in neither and neither.count("原第 4 行") == 1 and "原第 3 行" not in neither
+    note = source_ledger.question_export_note(case_id)
+    assert "1 条记录是否动账待判定，已照常计入" in note and "本案 1 条本人账户内划转" in note
+
+
 @pytest.mark.parametrize("holder,name", [("张三", "张三"), (None, "整存整取户")])
 def test_a_move_inside_one_account_opens_no_path_to_its_written_name(client, make_case, holder, name):
     case_id = make_case("SYN own move path")
@@ -1036,11 +1210,8 @@ def test_an_opening_finds_again_only_what_changed(client, database, make_case, m
     assert None in opened() and None in opened()
 
 
-def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, make_case):
-    """Each reading of the view holds the case's endpoints: three at once did not fit the budget of an opening."""
+def _reads_the_accounts_once(database, case_id):
     from app import own_transfers
-    case_id = make_case("SYN inside, one reading")
-    _import(client, case_id, "book.zip", _fixed(A))
     statements = []
 
     class Recorded:
@@ -1048,9 +1219,16 @@ def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, mak
             statements.append(sql)
             return database.con().execute(sql, *parameters)
     with database._lock:
-        own_transfers._find(Recorded(), int(case_id))
-    assert _found(database, case_id)
+        assert not own_transfers._find(Recorded(), int(case_id))
     assert max(sql.count("ledger_key_flows") for sql in statements) == 1
+
+
+def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, make_case):
+    """Each reading of the view holds the case's endpoints: three at once did not fit the budget of an opening."""
+    case_id = make_case("SYN inside, one reading")
+    _import(client, case_id, "book.zip", _fixed(A))
+    assert _found(database, case_id)
+    _reads_the_accounts_once(database, case_id)
 
 
 @pytest.mark.parametrize("change", [
@@ -1142,3 +1320,33 @@ def test_a_main_accounts_name_tells_its_own_moves_at_once(client, database, make
     assert marks() == "out" and opened() == "out"
     client.request("DELETE", "/api/main-accounts", json={"case_id": int(case_id), "account": A}).raise_for_status()
     assert marks() is None and opened() is None
+
+
+@pytest.mark.parametrize("side,account,card,party", [
+    ("own", "6217****9999", "6222000055550005", "6222000055550005"), ("other", "6217****9999", "6222000055550005", "6222000055550005"),
+    ("other", "6217****9999", "6222****0005", "6217****9999·")], ids=["own", "other", "both masked"])
+def test_a_card_written_whole_names_the_party_of_a_masked_account(client, database, make_case, side, account, card, party):
+    """Own or other: the endpoint is the number written whole, the money and its way stay, the masked cell stays readable."""
+    from test_mirror_pending_groups import export_import
+    from test_trace_review import review
+    whole, case_id = "6222000033330003", make_case(f"SYN masked {side}")
+    cells = [account, card, whole, ""] if side == "own" else [whole, "", account, card]
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", *cells, "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", *cells, "进", "20.00", "720.00", "CNY"]]))
+
+    def ends(case):
+        return database.q_raw("select payer_account,payee_account,amount from effective_flows where case_id=? order by trade_time", [case])
+    first, second = found = ends(case_id)
+    masked, other = ("payer_account", "payee_account") if side == "own" else ("payee_account", "payer_account")
+    assert (first[masked] == party or first[masked].startswith("6217****9999·") and party.endswith("·")) and first[other] == whole
+    assert (second[other], second[masked]) == (first[masked], whole)
+    assert [format(row["amount"], ".2f") for row in found] == ["300.00", "20.00"]
+    [kept] = database.q_raw("select min(id) id from flows where case_id=?", [case_id])
+    original = client.get(f"/api/context/{kept['id']}/record/{kept['id']}", params={"case_id": case_id},
+                          headers={"X-FundsTrace-Review": review(client, case_id, kept["id"])["review"]["token"]})
+    assert original.status_code == 200 and account in original.text, original.text
+    _, restored = export_import(client, case_id)
+    assert [row["amount"] for row in ends(restored)] == [row["amount"] for row in found]
+    if not party.endswith("·"):
+        assert ends(restored) == found

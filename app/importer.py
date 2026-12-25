@@ -91,6 +91,33 @@ LATE_SYNONYMS = {
     "counter_name": ["往来单位简称", "往来单位名称", "往来单位"],
     "balance": ["合约账户余额"],
 }
+# 同上，自 table-structure-reading-v15（F86）起读。
+LATER_SYNONYMS = {
+    "balance": ["存款账户余额"], "summary": ["摘要名称"],
+    # 对方行名、对方银行等已在同义词表；其余“对方＋行名、银行、银行名称”的写法（table_mapping.reported_counter_bank_name_header）。
+    "counter_bank": [party + name for party in ("交易对方", "交易对手", "对手方", "对手", "对方") for name in ("行名", "银行", "银行名称")],
+}
+
+# 自 table-structure-reading-v15（F91）起，另有币种列、又没有别的金额列时才读的写法。
+ORIGINAL_AMOUNT_SYNONYMS = {"amount": ["原币金额"]}
+# 同上起读：账户两字写在中间的付款、收款账号；币种列的另一写法，只在本表没有别的币种列时读。
+ENDPOINT_ACCOUNT_SYNONYMS = {
+    "payer_account": ["付款账户账号", "付款账户卡号", "付款方账户账号", "付款人账户账号"],
+    "payee_account": ["收款账户账号", "收款账户卡号", "收款方账户账号", "收款人账户账号"],
+    "currency": ["货币名称"],
+}
+
+# 与上表同样只在本表区没有该项的其他列名时才读（table-structure-reading-v15，F93）：写明是本笔的日期或发生额。
+# 先按上面的词认完，仍缺的才看这里；收入、支出两列须成对，或另一侧已认出；同一行还有别的金额列时金额都不认。
+# 原币金额、实际金额可能另有所指，不在此列；记账金额、入账金额是交易金额旁的入账数（F53），也不在此列。
+NEAR_SYNONYMS = {
+    "trade_time": ["业务日期时间", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间",
+                   "动账日期", "动账时间", "动账日"],
+    "amount": ["账面数额", "交易数额", "发生数额", "本次数额", "本笔数额", "本次金额", "本笔金额", "本笔交易金额",
+               "本笔交易数额", "本次交易数额", "动账金额", "收支金额"],
+    "income_amt": ["存入数额", "转入数额", "收入数额", "入账数额", "贷方数额", "存入额", "收入额", "转入额"],
+    "expense_amt": ["取出数额", "转出数额", "支出数额", "出账数额", "借方数额", "取出额", "支取数额", "支取额", "支出额", "转出额"],
+}
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
@@ -755,6 +782,11 @@ def build_rows(df, mode, mapping=None):
     return rows, stats
 
 
+def _currency_or(value, default):
+    """A row's currency: ``default`` where none was read (None); "" is a currency left open, never the default."""
+    return default if value is None else value
+
+
 def _row_key(r, default_currency=""):
     """全列指纹：所有导入列完全一致才视为同一笔（重复）流水"""
     bal = r.get("balance")
@@ -763,7 +795,7 @@ def _row_key(r, default_currency=""):
             r.get("payee_name") or "", r.get("payee_account") or "", r.get("payee_bank") or "",
             decimal.Decimal(str(r.get("amount") or 0)).quantize(_CENT),
             decimal.Decimal(str(bal)).quantize(_CENT) if bal is not None else None,
-            r.get("currency") or default_currency, r.get("summary") or "", r.get("channel") or "")
+            _currency_or(r.get("currency"), default_currency), r.get("summary") or "", r.get("channel") or "")
     return key + ("explicit_offset", _tkey(r["trade_time_utc"]), r.get("trade_time_original"), r.get("trade_time_offset")) if r.get("trade_time_utc") is not None else key
 
 
@@ -836,7 +868,9 @@ def _ledger_key(books, r, default_currency=""):
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
 # v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty,
 # v9 for an own number above the header read whole, v10 for totals and party headings of two rows,
-# v12 for columns kept to what their headings say, v13 for totals naming their period and own columns left blank). "cell_reading": the cell
+# v12 for columns kept to what their headings say, v13 for totals naming their period and own columns left blank, v14 for
+# a currency nobody can read, v15 for cut last records, bank export codes, a currency
+# beside 原币金额 and a date or an amount headed in other words). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -849,7 +883,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v7", "table-structure-reading-v8",
                                             "table-structure-reading-v9", "table-structure-reading-v10",
                                             "table-structure-reading-v11", "table-structure-reading-v12",
-                                            "table-structure-reading-v13"}),
+                                            "table-structure-reading-v13", "table-structure-reading-v14",
+                                            "table-structure-reading-v15"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -865,7 +900,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v3", "amount-sign-reading-v4",
                                              "amount-sign-reading-v5", "amount-sign-reading-v6",
                                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
-                                             "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12"}),
+                                             "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
+                                             "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
@@ -875,7 +911,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
                    # unit_statement_reading.POLICY (R1): unit cues inside record rows.
                    "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2",
-                                                "unit-statement-reading-v3"}),
+                                                "unit-statement-reading-v3", "unit-statement-reading-v4"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
                    "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2",
@@ -1013,7 +1049,7 @@ def _csv_filename(filename):
 def _flow_insert_values(row):
     return (row["trade_no"], row["trade_time"], row["payer_name"], row["payer_account"], row.get("payer_bank") or "",
             row["payee_name"], row["payee_account"], row.get("payee_bank") or "",
-            row["amount"], row.get("balance"), row.get("currency") or "CNY", row.get("summary") or "",
+            row["amount"], row.get("balance"), _currency_or(row.get("currency"), "CNY"), row.get("summary") or "",
             row.get("channel") or "", row.get("self_account") or "", row.get("self_name") or "",
             row.get("trade_time_utc"), row.get("trade_time_original"), row.get("trade_time_offset"))
 
@@ -1632,7 +1668,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
                     values = [row.get(name) for name in fields]
                     for index, name in enumerate(fields):
                         if name not in {"trade_time", "amount", "balance", "trade_time_utc", "trade_time_original", "trade_time_offset"}:
-                            values[index] = values[index] or ("CNY" if name == "currency" else "")
+                            values[index] = _currency_or(values[index], "CNY") if name == "currency" else values[index] or ""
                     data.append([fid, case_id, batch_id, *values])
                 frame = pd.DataFrame(data, columns=columns)
                 frame["trade_time"] = pd.to_datetime(frame["trade_time"])

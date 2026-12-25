@@ -31,7 +31,7 @@ from pathlib import Path
 
 import duckdb
 
-from .. import counterparty, db, duckdb_engine, funds_projection, table_import, table_time_formats, time_precision
+from .. import counterparty, db, duckdb_engine, funds_projection, source_ledger, table_import, table_time_formats, time_precision
 from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
@@ -149,6 +149,7 @@ _PAIRS_SQL = """with mirror_standing as (
       (select decision_id from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) decision_id,
       (select actor from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) actor
     from same_side_folds s where s.case_id=$1 and s.flow_id<>s.kept_id
+      and not exists(select 1 from case_reversals x where x.case_id=s.case_id and x.paired and x.flow_id in (s.flow_id,s.kept_id))
 ), mirror as (
     select mp.flow_id,mp.kept_id,mp.rule,
       (select decision_id from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) decision_id,
@@ -460,7 +461,11 @@ def _take(folder, case_id):
     # The reader of the open read, else the shared connection its lock is held for (db.read_snapshot).
     reader = getattr(db._read_state, "connection", None) or db.con()
     parts = {}
+    # A posting another original names the currency of is read in that currency, as every page of the product does.
+    book = source_ledger.settled_flows_sql(case_id, every=True)
     for name, sql in _PARTS.items():
+        if name in ("written", "facts"):
+            sql = sql.replace(" from flows where", f" from {book} where", 1)
         path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
         reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
         parts[name] = f"read_parquet('{path}')"

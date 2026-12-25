@@ -410,8 +410,11 @@ def _layout(case_id, import_id, preview):
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
-        hints = {n: _open_uses(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
-                 for n in targets}
+        # A note about another subject (网点备注) stays among the open columns: only its answer is ruled out (_column_roles).
+        headings = {n: labels[n - 1].removesuffix(f" [列{n}]") for n in targets}
+        hints = {n: _open_uses(heading, summary["profile"])
+                 or tuple(filter(None, [table_import.unfamiliar_use(heading, present.get(key, ()), summary["profile"])]))
+                 for n, heading in headings.items()}
         fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
                               hints={field for names in hints.values() for field in names})
         if not fields:
@@ -441,8 +444,11 @@ _OTHER_NOTE = re.compile(
     r"(?:信息|内容|说明|栏|名称|类型)?")
 
 
-def _column_roles(heading, profile):
+def _column_roles(heading, profile, decided=()):
+    """The uses a heading allows; an unfamiliar one, the item its region (the `decided` fields) lacks altogether."""
     roles = _open_uses(heading, profile)
+    if not roles and decided and (field := table_import.unfamiliar_use(heading, decided, profile)):
+        return (field,)
     if ("summary" in roles or "channel" in roles) and _OTHER_NOTE.fullmatch(table_import._norm(heading)):
         return tuple(role for role in roles if role not in {"summary", "channel"})
     return roles
@@ -525,6 +531,7 @@ def plan(case_id, import_id, preview, *, layout=None):
             nonbinary = {n for n, values in markers.items()
                          if len(values) > 2 and not any(values & pair for pair in _DIRECTION_MARKERS)}
         scope.update(decided=set(reserved.get((member, header), {})), region_fields=fields)
+        given = {field for uses in reserved.get((member, header), {}).values() for field in uses}
         for n in targets:
             position = prefix + f"c{n}"
             key = (member, header, f"C{n}")
@@ -542,7 +549,7 @@ def plan(case_id, import_id, preview, *, layout=None):
                 continue
             # Only extended roles require a compatible heading. In particular
             # a column of unfamiliar direction markers is still askable.
-            roles = _column_roles(headings[n], profile)
+            roles = _column_roles(headings[n], profile, given)
             choices = tuple(field for field in fields if field == PARTY_FIELD and table_import.party_account_heading(headings[n])
                             or field != PARTY_FIELD and field in import_columns.FIELDS or field in roles
                             or field == _missing(fields) and _written_as(field, n, cells, header))
@@ -1065,7 +1072,8 @@ def _field_shape(field, column, region, profile):
     on the user's repreview, including documentary units and row conflicts.
     """
     heading = region.headings.get(column, "")
-    if (column in region.decided or field not in _column_roles(heading, profile) and not _lacks(region, field)
+    if (column in region.decided
+            or field not in _column_roles(heading, profile, region.decided.values()) and not _lacks(region, field)
             or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
         return "misfits"
     cells = region.cells.get(column, ())
@@ -1214,6 +1222,46 @@ def _chain_flag(text):
     return "in" if marker in table_import._IN else "out" if marker in table_import._OUT else None
 
 
+_CONVERTED = re.compile(r"折|本币|本位币|人民币|RMB|CNY", re.I)
+_NO_SUM = re.compile(r"(?<!外币)(?<!原币)余额$|balance|手续费|工本费|费用|利息|fee|(?:号|码|次数|笔次|笔数|序|页|页数|柜员|机构|网点|状态|标志|积分|流水|日期|日|时间|电话|手机)$"
+                     r"|^(?:id|no\.?)$", re.I)
+
+
+# A figure, whatever its unit, size or currency word (USD703, 703美元, 12345678); a longer number is an account's.
+_FIGURE = re.compile(r"([^\d\s.,+-]{0,4})\s*[+-]?(?=[\d,]{1,13}(?![\d,]))\d+(?:,\d{3})*(?:\.\d+)?\s*([^\d\s.,+-]{0,4})")
+
+
+def _figure(text):
+    match = _FIGURE.fullmatch(text)
+    return bool(match) and len(re.sub(r"\..*|\D", "", text)) <= 10 and all(
+        not word or word in "¥￥$元" or table_import._source_currency(word) in table_import._ISO_CURRENCIES
+        for word in match.groups())
+
+
+def _may_be_of_another_sum(region, moved, currency, others):
+    """Whether the currency column may name another sum than the `moved` one the chain chose by its figures:
+    beside another sum by its heading, or, where it writes a foreign currency, another column of figures,
+    a heading that says the sum is converted, or the account's own currency written differently."""
+    if not import_assessed.one_sum(region, moved):
+        return True
+    said = [table_import._source_currency(str(text or "").strip()) for text in region.cells.get(currency, ())]
+    if not set(said) - {"", "CNY"}:
+        return False
+    names = {column: table_import._norm(heading) for column, heading in region.headings.items()}
+    if any(_CONVERTED.search(names.get(column, "")) for column in moved):
+        return True
+    if any(column not in moved and not _NO_SUM.search(names.get(column, "")) and (
+            written := [str(text).strip() for text in region.cells[column] if str(text or "").strip()])
+           and all(map(_figure, written)) for column in others):
+        return True
+    if all(names.get(column) in table_import.BOOKED_AMOUNT_HEADINGS for column in moved):
+        return False  # Read in the account's currency by its own rule (_booked_amount).
+    return any(name in table_import.ACCOUNT_CURRENCY_HEADINGS and column != currency and any(
+        own and code and table_import._source_currency(own) != code
+        for own, code in zip((str(text or "").strip() for text in region.cells.get(column, ())), said))
+        for column, name in names.items())
+
+
 def balance_rule(region, fields, profile):
     """{field: column} the import's balance-chain rule proves in one region, the proof, or ({}, None).
 
@@ -1273,6 +1321,11 @@ def balance_rule(region, fields, profile):
         timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
                                    and "expense_amt" in open_fields))
     if proof is None:
+        return {}, None
+    moved = {column for column in proof.combination[:3] if column is not None}
+    if "currency" in by_field and moved - decided.keys() and _may_be_of_another_sum(
+            region, moved, by_field["currency"], [c for c in region.cells if c not in decided and c != proof.combination.balance]):
+        # The chain is in the account's money; the currency column may name the other sum's.
         return {}, None
     # A direction column is decided with them where it is the one flag
     # column whose reading closes the chain (advisor ruling 6).
@@ -1356,7 +1409,7 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
         return imports.repreview(case_id, import_id, RepreviewRequest(
             mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
             column_decisions=[ColumnDecisionChoice(receipt_id=receipt) for receipt in receipts]))
-    except ServiceError:
+    except Exception:
         # Not admitted (the preview moved on): no rule result is left behind as a suggestion.
         with db.transaction() as con:
             con.execute(f"""delete from import_column_decisions where import_id=? and preview_revision=?
@@ -1630,8 +1683,27 @@ def _same_tables(left, found, documents):
 
 
 def apply_rules(case_id, import_id, preview):
-    """Rules first: the balance-chain rule decides the open money, balance and
-    direction columns of a ready preview, before any question and with no model.
+    """Rules first, before any question and with no model: units and day orders, the columns the balance
+    chain proves, then those the whole-column check decides by itself (`import_verified`).
+
+    A rule's decision asks nothing of the user: the import stays as automatic as it was, unless the rows
+    now read show a reason to wait."""
+    from .. import imports
+    from . import import_verified
+
+    preview = settle_readings(case_id, import_id, settle_headers(case_id, import_id, preview))
+    for rule in (_balance_columns, import_verified.apply):
+        result = rule(case_id, import_id, preview)
+        if result is not preview:
+            result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
+                not _waits(preview, result,
+                           json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
+            preview = result
+    return preview
+
+
+def _balance_columns(case_id, import_id, preview):
+    """The balance-chain rule decides the open money, balance and direction columns of a ready preview.
 
     Returns the preview read again with the decided columns, or the preview
     itself where the rule decides nothing. Each decision is staged on the
@@ -1641,7 +1713,6 @@ def apply_rules(case_id, import_id, preview):
     from app import import_balance_proof
     from .. import imports
 
-    preview = settle_readings(case_id, import_id, settle_headers(case_id, import_id, preview))
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview
@@ -1673,18 +1744,13 @@ def apply_rules(case_id, import_id, preview):
     if not receipts:
         return preview
     try:
-        result = _admit_rules(case_id, import_id, preview, revision, receipts)
+        return _admit_rules(case_id, import_id, preview, revision, receipts)
     except ServiceError as refused:
         if not _live(case_id, import_id, revision):
             raise
         # The columns stay open; the readings settled above are the session's and stay shown.
         _log.info("balance rule not applied: %s", refused.code)
         return preview
-    # A rule's decision asks nothing of the user: the import stays as automatic as it was,
-    # unless the rows now read show a reason to wait.
-    result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
-        not _waits(preview, result, json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
-    return result
 
 
 def enqueue(app, case_id, import_id, preview, *, layout=None):

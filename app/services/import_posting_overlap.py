@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 from zipfile import BadZipFile
 
-from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, same_ledger_repeat, table_archive, table_import as table, time_precision
+from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, pdf_tables, same_ledger_repeat, table_archive, table_import as table, time_precision
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -96,7 +96,11 @@ def _joined_back(values, head, sheet, number, merged_column):
 
 
 def _text_only_difference(row, prior):
-    """Whether two rows differ, but only in their summary or channel text."""
+    """Whether two rows of one side differ, but only in their summary or channel text. The payer's own record and
+    the payee's are two records of the transfer, whatever each writes for its text: neither waits for the other."""
+    sides = _own_side(row), _own_side(prior)
+    if None not in sides and sides[0] != sides[1]:
+        return False
     texts = {"summary": "", "channel": ""}
     return (importer._row_key(row, default_currency="CNY") != importer._row_key(prior, default_currency="CNY")
             and importer._row_key({**row, **texts}, default_currency="CNY")
@@ -146,7 +150,7 @@ def source_merged_columns(case, source):
     return _Lazy(read)
 
 
-def _decode_table(raw, suffix, profile, readings, *, pdf=False):
+def _decode_table(raw, suffix, profile, readings):
     """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
     decode, decoded_as = table.table_structure_reading.decoded_by(readings)
     # A table selected into a dedicated family is decoded as its import decoded it (F74).
@@ -162,7 +166,7 @@ def _decode_table(raw, suffix, profile, readings, *, pdf=False):
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
                 return [sheet] if sheet else []
             return table._csv(raw, suffix, profile)
-        return table._excel(raw, suffix, mark_errors=True, pdf=pdf)
+        return table._excel(raw, suffix, mark_errors=True, pdf=True)
 
 
 def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, readings, unreadable):
@@ -181,9 +185,9 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
 
     def sheets_of(leaf, read, kind):
         if decoded is None:
-            return _decode_table(read(), kind, profile, readings, pdf=leaf is None)
+            return _decode_table(read(), kind, profile, readings)
         if (leaf, kind, profile, recorded) not in decoded:
-            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings, pdf=leaf is None)
+            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings)
         return decoded[leaf, kind, profile, recorded]
 
     if suffix != _ZIP:
@@ -200,14 +204,14 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
     # An inner worksheet has its own member path and logical digest.
     leaves = {table.archive_workbook_path(path) or path for path in wanted}
     for leaf in sorted(leaves):
-        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | set(table_archive.table_xls.READING_NAMES):
+        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | {".pdf"} | set(table_archive.table_xls.READING_NAMES):
             continue
         try:
             stream.seek(0)
             with import_originals._member(stream, leaf) as payload:
                 raw = payload.read()
             # The reader the import chose for this member: by its leading bytes for a workbook name.
-            kind = table_archive.member_reading(leaf, raw[:4096])
+            kind = ".xls" if pdf_tables.is_pdf(raw) else table_archive.member_reading(leaf, raw[:4096])
             if kind not in _TABLE_SUFFIXES:
                 continue
             sheets = sheets_of(leaf, lambda: raw, kind)
@@ -458,7 +462,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     if not document or members.get(path) != sheet["sha256"]:
                         continue
                     headers = document.get("header_rows", ())
-                    layouts, citations = {}, {}
+                    layouts, citations, product_accounts = {}, {}, {}
                     for number in wanted.get(path, ()):
                         index = bisect_right(headers, number) - 1
                         if index < 0 or not headers[index] < number <= len(rows):
@@ -481,7 +485,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         if first not in layouts:
                             try:
                                 columns = table._region(head, None, None, strict=True, profile=profile,
-                                                        region_rows=(rows, first))[0]
+                                                        region_rows=(rows, first, sheet.get("name") or "", product_accounts))[0]
                             except table.TableImportError:
                                 continue
                             widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))
@@ -934,7 +938,8 @@ def optional_summary_heading(heading):
             and name not in table._CONTRACT_ALIASES.get("summary", ())
             and name not in table._FINANCIAL_ALIASES.get("summary", ())
             and table._READING_FIELDS.get(name) != "summary"
-            and name != table.table_structure_reading.SUMMARY_DESCRIPTION)
+            and name != table.table_structure_reading.SUMMARY_DESCRIPTION
+            and name not in table.table_structure_reading.SUMMARY_NAMES)
 
 
 @lru_cache(maxsize=512)
@@ -2595,7 +2600,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                             joined=joined_here, merged=plan_merged_columns(plan))
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
-    former_descriptions = set()
+    former_descriptions = {}
     earlier_readings = set()
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
@@ -2606,9 +2611,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         readings = _registered_readings(saved[0] if saved else {"import_id": src})
         if profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in structure.POLICIES[:3]:
             earlier_readings.add(src)
-        if descriptions and profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in (
-                None, *structure.POLICIES[:4]):
-            former_descriptions.add(src)
+        if descriptions and profile in table.READING_PROFILES:
+            former_descriptions[src] = readings.get(structure.RECEIPT_KEY)
         if not saved:
             continue
         receipt = json.loads(saved[0]["result_json"] or "{}")
@@ -3120,8 +3124,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             regions = defaultdict(list)
             for item, member, number, original in present:
                 pos = item["_source_row"]
-                if (pos in held or pos in bound or pos in copies or not original or original[2] is None
-                        or occurrence_row(pos)):
+                # A row bound to its flow is still a row of its file: another
+                # row's repeat of it is judged against it.
+                if pos in held or pos in copies or not original or original[2] is None or occurrence_row(pos):
                     continue
                 # Rows of one member in two table regions, and of two sheets of
                 # one workbook member, are rows of one file too (H2).
@@ -3603,7 +3608,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 _unmapped_cells(original, frozenset() if special_here else mapped) or {}))
             historical_numbers = None
             met_apart = False
-            for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
+            # Read by originals on either side, this very physical row decides
+            # before another one stating the same money (a line printed again).
+            candidates = sorted(history.get(key, ()), key=lambda entry: not (
+                (entry[4], entry[5]) == (members.get(member), number)
+                and (special_here or previous[entry[2]][2] in _BY_ORIGINALS)))
+            for fid, prior, src, old_member, sha, old_number, alternate in candidates:
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.
                 known=registered.get(anchor)
@@ -3659,6 +3669,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 # never proof of another payment. Exact member replays were
                 # checked by _bind_reading_history before this comparison.
                 extra_description = (src in former_descriptions and original and (member, original[0]) in descriptions
+                                     and structure.left_unread(former_descriptions[src], descriptions[member, original[0]])
                                      and item.get("summary") and not prior.get("summary")
                                      and own == (importer._posting_key({**prior, "summary": item["summary"]}),
                                                  prior.get("self_account") or "", prior.get("self_name") or ""))

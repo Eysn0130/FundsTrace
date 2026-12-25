@@ -206,7 +206,7 @@ def _picked_sql(source_effective_sql):
         ), picked_cards as materialized ({
           source_ledger.card_projection_sql("picked_flows", "picked_own_cards", "picked_endpoints")}
         ), picked_effective as materialized (
-          select case_id,id from ({source_effective_sql("cid", rows="picked_flows")}))"""
+          select case_id,id,currency from ({source_effective_sql("cid", rows="picked_flows")}))"""
 
 
 def qualified(connection, sql):
@@ -229,9 +229,10 @@ def install(connection, projection_sql, source_effective_sql):
     visible = f"""picked_ledger as materialized (
           select l.* from source_ledger_index l where l.case_id=cid and l.flow_id in (select id from wanted))"""
     for view, rows, projection in (
-            ("effective_flows", picked, _scoped(projection_sql, _WANTED_FLOWS.format("picked_effective"))),
+            ("effective_flows", picked, _scoped(projection_sql, f"""(select f.* replace(e.currency as currency)
+                from {_WANTED_FLOWS.format("picked_effective")} f join picked_effective e on e.case_id=f.case_id and e.id=f.id)""")),
             ("effective_visible_flows", f"{picked}, {visible}", source_ledger.with_counter_sql(_scoped(
-                projection_sql, f"({source_ledger.source_visible_sql(_WANTED_FLOWS.format('wanted'), 'picked_ledger', 'picked_effective')})"),
+                projection_sql, f"({source_ledger.source_visible_sql(_WANTED_FLOWS.format('wanted'), 'picked_ledger', 'picked_effective', case='cid')})"),
                 "picked_endpoints"))):
         macro(f"{view}_among(cid,ids)",
               f"with wanted as materialized (select distinct unnest(ids::bigint[]) id), {rows} select * from ({projection})")

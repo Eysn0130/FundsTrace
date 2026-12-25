@@ -21,6 +21,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import statistics
@@ -139,6 +140,32 @@ def _first(port, role, packet):
     return {"choice": answer["choice"], "confidence": answer["confidence"], "probabilities": answer["probabilities"]}
 
 
+def _lead(content, steps):
+    """How far the option ahead of the best token that would have named another one, in log-probability, least over
+    the tokens that spell it. A token that closes the option may carry layout after the quotation mark."""
+    found = re.search(r'"choice"\s*:\s*"([^"\\]*)"', content)
+    if not found or "".join(step["token"] for step in steps) != content:
+        return None
+    begin, end, at, leads = *found.span(1), 0, []
+    for step in steps:
+        word, start = step["token"], at
+        at += len(word)
+        if at <= begin or start > end:
+            continue
+        kept = word[:end - start + 1] if at > end else word
+
+        def same(token):
+            return token.startswith(kept) if at > end else token == word
+
+        others = [other["logprob"] for other in step["top_logprobs"]]
+        if not others:
+            return None
+        rivals = [other["logprob"] for other in step["top_logprobs"] if not same(other["token"])]
+        own = max(step["logprob"], *(other["logprob"] for other in step["top_logprobs"] if same(other["token"])), -math.inf)
+        leads.append(own - (max(rivals) if rivals else min(others)))
+    return min(leads, default=None)
+
+
 def _review(port, role, packet, tokens=0):
     """The product's direct question, one option and a confidence as constrained JSON. With `tokens`, up to three
     sentences of grounds come first, as in an investigation, where a longer text has more places to part."""
@@ -147,7 +174,7 @@ def _review(port, role, packet, tokens=0):
     state = packet["state"] if isinstance(packet["state"], str) else json.dumps(packet["state"], ensure_ascii=False)
     text = f"{state}\n\n{question['instructions']}\n选项：\n{options}\n"
     body = {"model": role, "temperature": 0, "seed": SEED, "cache_prompt": False, "max_tokens": tokens or 64,
-            "logprobs": True, "top_logprobs": 2, "chat_template_kwargs": {"enable_thinking": False}}
+            "logprobs": True, "top_logprobs": 5, "chat_template_kwargs": {"enable_thinking": False}}
     if tokens:
         text += ("先用不超过三句话写出所依据的原格和排除其他选项的理由，"
                  "最后单独一行写 JSON：{\"choice\": 选项代号, \"confidence\": 0 到 1}。")
@@ -172,7 +199,7 @@ def _review(port, role, packet, tokens=0):
         verdict = None
     speed = reply.get("timings") or {}
     return {"read_per_second": speed.get("prompt_per_second"), "write_per_second": speed.get("predicted_per_second"),
-            "verdict": verdict, "sha256": sha256(content.encode()).hexdigest()[:16], "trail": trail,
+            "verdict": verdict, "lead": None if tokens else _lead(content, steps), "sha256": sha256(content.encode()).hexdigest()[:16], "trail": trail,
             "prompt_tokens": reply["usage"]["prompt_tokens"]}
 
 
@@ -226,11 +253,14 @@ def main():
     parser.add_argument("--device", help="a display adapter's name, for example Vulkan0")
     parser.add_argument("--layers", type=int, default=24)
     parser.add_argument("--minutes", type=float, default=0, help="start no further run after this long")
+    parser.add_argument("--backwards", action="store_true", help="offer every question's options in the reverse order")
     parser.add_argument("--against", action="append", default=[], help="another machine's report")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     questions = json.loads(Path(args.questions).read_text("utf-8"))[args.skip:]
     questions = questions[:args.first] if args.first else questions
+    for asked in (question for item in questions for question in item["packet"]["questions"].values()) if args.backwards else ():
+        asked["criteria"] = dict(reversed(asked["criteria"].items()))
     began = time.monotonic()
     report = {"role": args.role, "machine": platform.platform(), "processor": platform.processor() or platform.machine(), "runs": {}}
     base = None

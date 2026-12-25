@@ -41,7 +41,7 @@ def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
         client, database, make_case, monkeypatch, kind, special_first, variant):
     """On 27b3468: "same" gave (1, 0, 1) (the later row held, no dot), "possible" (2, 0, 0) (no dot).
     Now both give (2, 1, 0) in either order: two payments, one pending pair, nothing held."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special pending {kind} {special_first} {variant}")
     special, table = _by_original("direct" if kind == "direct" else "bank39", variant)
@@ -62,7 +62,7 @@ def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
 def test_a_special_source_uploaded_again_stays_one_payment_without_a_dot(
         client, database, make_case, monkeypatch, kind):
     """Control: the same bytes again are proved copies of their own rows; nothing pending."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special again {kind}")
     special, _ = _by_original("direct" if kind == "direct" else "bank39", "same")
@@ -107,7 +107,7 @@ def _again(client, case_id, carrier, name, blob):
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
 def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
         client, database, make_case, monkeypatch, kind, special_first, carrier):
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special again {kind} {special_first} {carrier}")
     special, table = _by_original("direct" if kind == "direct" else "bank39", "same")
@@ -115,9 +115,12 @@ def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
     for name, blob in files:
         _import(client, case_id, name, blob)
     assert _outcome(database, case_id) == (2, 1, 0)
+    held = 0
     for name, blob in files:
         _again(client, case_id, carrier, name, blob)
-        assert _outcome(database, case_id) == (2, 1, 0), (carrier, name)
+        # An archive reads the bank workbook's own name otherwise than the file alone (F62): its row waits, no money added.
+        held += kind == "bank39" and carrier in ("zip", "directory") and name == special[0]
+        assert _outcome(database, case_id) == (2, 1, held), (carrier, name)
 
 
 @pytest.mark.parametrize("earlier,outcome", [(False, (1, 0, 0)), (True, (1, 0, 1))], ids=["current", "earlier-program"])
