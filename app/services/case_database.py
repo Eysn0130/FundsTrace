@@ -537,6 +537,7 @@ def _load(connection, case_id):
     folder.mkdir(parents=True)
     try:
         with analysis_snapshot.case_read_snapshot(case_id):
+            give_way(case_id)
             revision, registry = _now(case_id)
             parts = _take(folder, case_id)
             _copy(connection, "pending_members", _PENDING_SQL, [case_id])
@@ -603,6 +604,17 @@ def _lock(connection):
     """After loading: nothing outside this database, and no setting can change again."""
     connection.execute("set enable_external_access=false")
     connection.execute("set lock_configuration=true")
+
+
+BUSY = "后台正在核对流水，现在不能查账。请稍后再问一次。"
+
+
+def give_way(case_id):
+    """In a read of the case: a large one leaves the memory to a write that borrowed it (analysis_snapshot.beside_writes says
+    why). A loan never starts during a read, so what this lets through is through."""
+    from .upgrade_reread import large_write
+    if db._active_headroom is not None and db._headroom_thread != threading.get_ident() and large_write(case_id):
+        raise SnapshotError("busy", BUSY)
 
 
 def committed(case_id):

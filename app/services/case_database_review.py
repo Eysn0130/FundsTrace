@@ -39,9 +39,16 @@ def _snapshot(case_id, facts=None):
     try:
         if facts is not None and facts.unread:
             raise case_database.SnapshotError("memory", facts.unread)  # Not tried again for the same question.
-        return case_database.snapshot(case_id)
+        while True:
+            try:
+                return case_database.snapshot(case_id)
+            except case_database.SnapshotError as error:
+                if error.code != "busy" or facts is not None:
+                    raise
+            with db._loans:  # Nobody waits for a review in the background: it goes on after the write.
+                pass
     except case_database.SnapshotError as error:
-        if facts is not None and error.code == "memory":
+        if facts is not None and error.code in ("memory", "busy"):
             # A question is told so. It is no reason to break off without a word.
             facts.unread = str(error)
             raise case_database.QueryError("memory", str(error)) from None
@@ -237,16 +244,15 @@ def _bound(scope, active, permitted, *, canvas):
         if revoked or not active():
             revoked = True
             raise evidence.Unavailable("stale")
-        with case_database.committed(case_id):
-            try:
+        try:
+            with case_database.committed(case_id):
                 analysis_snapshot.revision(case_id, revision)
-            except HTTPException:
-                revoked = True
-                raise evidence.Unavailable("stale") from None
-            if canvas and expected["canvas_id"] and not db.q_raw(
-                    "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
-                revoked = True
-                raise evidence.Unavailable("stale")
+                if canvas and expected["canvas_id"] and not db.q_raw(
+                        "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
+                    raise HTTPException(409)
+        except HTTPException:
+            revoked = True
+            raise evidence.Unavailable("stale") from None
 
     def read(binding, target, name):
         nonlocal described, revoked
@@ -290,6 +296,8 @@ def _bound(scope, active, permitted, *, canvas):
         except (case_database.SnapshotError, case_database.QueryError) as error:
             if error.code in ("snapshot_closed", "io"):
                 raise evidence.Unavailable(error.code) from None
+            if canvas and error.code == "busy":
+                canvas.facts.unread = str(error)
             if canvas and name != SUMMARY_TOOL and error.code in ("memory", "timeout"):
                 canvas.facts.unfinished.add(asked)  # The summary keeps its own.
             text, cut = evidence.render(str(error), limit)

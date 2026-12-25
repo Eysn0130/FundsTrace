@@ -3,12 +3,12 @@
 import http from 'node:http';
 import {randomUUID} from 'node:crypto';
 
-function sidecar(port, bootstrap, body, timeout) {
+function sidecar(port, bootstrap, body, timeout, stop) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
     const fail = () => reject(Error('Case query unavailable'));
     const req = http.request({hostname:'127.0.0.1', port, method:'POST', path:'/__desktop/canvas-query',
-      agent:false, signal:AbortSignal.timeout(timeout), headers:{'x-fundstrace-desktop':bootstrap,
+      agent:false, signal:AbortSignal.any([AbortSignal.timeout(timeout), ...stop ? [stop] : []]), headers:{'x-fundstrace-desktop':bootstrap,
         'x-ft-canvas-owner':'desktop-main', 'content-type':'application/json', 'content-length':Buffer.byteLength(data)}},
     res => {
       let raw = '';
@@ -29,7 +29,7 @@ function sidecar(port, bootstrap, body, timeout) {
 // `patience`: how long a question waits for the case to be ready. A read queues behind the pages' own, some seconds each
 // on a large library, and never behind a write.
 export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000) {
-  const ask = (body, timeout = 4000) => sidecar(port, bootstrap, body, timeout);
+  const ask = (body, timeout = 4000, stop) => sidecar(port, bootstrap, body, timeout, stop);
   return {
     attach(child) {
       let address;
@@ -114,7 +114,7 @@ export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000
         // A question that asked for the case's tools and got none is never left to the general assistant, which would
         // look for the books in the computer's files. False: not even that could be told, and the prompt must not go.
         async prepare(owner, request, update) {
-          const registration = await register(owner, request, update);
+          const registration = await register(owner, request, update).catch(() => undefined);
           if (registration) return registration;
           const {sessionId, itemId, requestId} = request ?? {};
           if (!address || typeof sessionId !== 'string' || !update && !Array.isArray(request.content)
@@ -144,8 +144,8 @@ export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000
           grant = randomUUID();
           const left = deadline - Date.now();
           reply = await ask({method:'tools/list', caseKey, canvasId, generation, revision, sessionId,
-            grant, deadline}, left).catch(() => null);
-          if (reply?.status === 200 && reply.result.grant === grant) break;
+            grant, deadline}, left, owner.signal).catch(() => null);
+          if (reply?.status === 200 && reply.result?.grant === grant) break;
           void ask({method:'revoke', grant}).catch(() => {});
           // Refused for what it is bound to: asking again would change nothing.
           if ([400,403,409].includes(reply?.status) || owner.signal.aborted || signal.aborted || !child.connected

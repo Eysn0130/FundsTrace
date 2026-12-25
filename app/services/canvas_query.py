@@ -32,11 +32,17 @@ class _Task:
         self.ticket = None
         self.ticket_until = 0
         self.serial = Lock()  # A registration owns mutable schema and drill state.
-        with case_database.committed(cid):
-            if (not self.same_case()
-                    or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
-                raise HTTPException(409)
-            revision = analysis_snapshot.revision(cid, owner["revision"])
+        try:
+            with case_database.committed(cid):
+                if (not self.same_case()
+                        or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
+                    raise HTTPException(409)
+                revision = analysis_snapshot.revision(cid, owner["revision"])
+                case_database.give_way(cid)
+        except case_database.SnapshotError:
+            raise HTTPException(503) from None  # Main asks again, and then says so.
+        except HTTPException:
+            raise HTTPException(409) from None
         self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)

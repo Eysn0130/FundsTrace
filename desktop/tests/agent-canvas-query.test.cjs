@@ -125,12 +125,14 @@ async function setup(t) {
 
 function session(host,id) {
   const {ctx,tools} = host;
-  const agent = {session:{id}, model:{current:()=>local}, cancel(cause,options) {
+  const history = [];
+  const agent = {session:{id, deriveMessages:() => history}, model:{current:()=>local}, cancel(cause,options) {
     assert.equal(cause.kind,'hook'); assert.equal(options.keepInbox,true);
   }};
   host.agents.set(id,agent);
   function claim(message) {
     ctx.emit('agent/inbox/claimed', {agent,message,turn:1});
+    history.push({role:'user', ...message});
     return tools.get(agent)?.get('case_db_schema');
   }
   const route = (baseURL=address) => ctx.emit('llm-pi-ai/request-headers',
@@ -335,11 +337,31 @@ test('a question whose tools could not be lent is told to wait and never reaches
   route();
   assert.equal((await call(tool)).content[0].text,'synthetic result');
   over(1);
+  // Bound anew after the tools were lent and before the question is in the inbox.
+  const {agents} = host;
+  host.agents = {get:id => agents.get(id), has(id) { win.bind({revision:'b'.repeat(32)}); host.agents = agents; return agents.has(id); }};
+  assert.equal(claim(await win.prompt()),undefined);
+  assert.equal(host.agents,agents);
+  assert.match(await told(host,'s1'),waits);
+  over(1);
+  // Queued under another model, and the local one chosen before it is taken.
+  agent.model.current = () => ({provider:'other',model:'cloud'});
+  const waiting = await win.prompt();
+  agent.model.current = () => local;
+  assert.equal(claim(waiting),undefined);
+  assert.match(await told(host,'s1'),waits);
+  over(1);
   // A failed turn tried again has the tools and the words it was asked with, or is told the same.
+  const failed = await win.prompt();
+  failed.content = [{type:'text',text:'asked of another model'},{type:'file'}];
+  agent.model.current = () => ({provider:'other',model:'cloud'});
+  claim(failed);
+  over(1);
+  agent.model.current = () => local;
   const again = claim(await win.prompt({content:[]}));
   route();
   await call(again);
-  assert.deepEqual(calls.map(c => c.question),['synthetic','synthetic']);
+  assert.deepEqual(calls.map(c => c.question),['synthetic','asked of another model']);
   over(1);
   trouble.push(409);
   assert.equal(claim(await win.prompt({content:[]})),undefined);
@@ -375,6 +397,25 @@ test('a registration that is never answered ends within its time', {timeout:2000
   assert.ok(Date.now()-started >= 1900 && Date.now()-started < 5000);
   assert.ok(deadline <= started+2100);
   assert.deepEqual(sent.slice(1).map(({type,sessionId,requestId}) => [type,sessionId,requestId]), [['ftdb.refuse','s1','r1']]);
+});
+
+test('a reply that is no registration, and a prompt too long to read, are not passed on as they are', {timeout:20000}, async t => {
+  const {canvasBridge} = await import('../harness/workbench/canvas-query.mjs');
+  const port = await serve(t, (_req,res) => res.end('null'));
+  const sent = [], child = Object.assign(new EventEmitter(), {connected:true, send(message) {
+    sent.push(message.type);
+    if (message.type === 'ftdb.refuse') this.emit('message', {type:'ftdb.refused', id:message.id});
+  }});
+  const bridge = canvasBridge(port, 'token', '1-x', new AbortController().signal, 1000).attach(child);
+  bridge.enable(address);
+  const owner = {sessionId:'s1', canvasId:'0', generation:1, revision:'a'.repeat(32), signal:new AbortController().signal};
+  assert.equal(await bridge.prepare(owner, {sessionId:'s1', requestId:'r1', content:[{}]}), undefined);
+  assert.equal(sent.at(-1),'ftdb.refuse');
+  const {open,hosts,forwarded} = await setup(t);
+  const win = await open(1,'s1');
+  hosts[0].canvas.enable(address);
+  assert.equal((await win.post(win.path+'api/session/prompt',{pad:'x'.repeat(1024*1024)})).status,413);
+  assert.equal(forwarded.length,0);
 });
 
 test('a prompt the case Host cannot be told about does not go', {timeout:20000}, async t => {

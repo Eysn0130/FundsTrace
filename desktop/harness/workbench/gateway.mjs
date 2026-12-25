@@ -274,8 +274,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     // The page marks each prompt of its own conversation, with 0 while it has no canvas to lend.
     const generation = req.headers['x-ft-canvas-generation'];
     if (binding?.host.canvas?.enabled && generation !== undefined && req.method === 'POST' &&
-        ['api/session/prompt','api/session/updateQueue'].includes(target.slice(binding.path.length)) &&
-        Number(req.headers['content-length']) <= 1024 * 1024) {
+        ['api/session/prompt','api/session/updateQueue'].includes(target.slice(binding.path.length))) {
+      if (!(Number(req.headers['content-length']) <= 1024 * 1024)) {
+        next.destroy();
+        return res.writeHead(413).end();
+      }
       const canvas = binding.canvas && generation === String(binding.canvas.generation) ? binding.canvas : null;
       await preparePrompt(req, res, binding, canvas, next);
     } else req.pipe(next);

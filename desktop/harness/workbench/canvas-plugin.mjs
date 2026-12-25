@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
-import {protectHistory, retireInput} from './canvas-history.mjs';
+import {protectHistory, retired, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
@@ -15,7 +15,7 @@ const names = ['case_db_summary', 'case_db_drill', 'case_library_search', 'case_
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const late = Symbol('late');
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
-const notReady = '后台正在核对流水，这一问还没有查账。请稍后再问一次。';
+const notReady = '后台正在核对流水，或者画布还没有读出，这一问还没有查账。请稍后再问一次。';
 const guidance = '问题提到合同、协议、笔录，用 case_library_search 查原文。'
   + '问金额、笔数、谁最多、来往、流水号和原件，用 case_db_summary 填条件，结论由程序算好并直接显示给用户。'
   + '没说哪个账户就按本案全部本方账户查，不要反问。条件表达不了时，先用 case_db_schema 再用 case_db_query。'
@@ -65,9 +65,13 @@ export async function apply(ctx) {
 export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition, isAgentLoopRequest, undici}) {
   const attempt = new AsyncLocalStorage();
   const tasks = new Map(), sessions = new Map(), undelivered = new Map();
-  // Questions that asked for the case's tools and could not have them, by request or queue item, and the turns they are in.
-  const refused = new Set(), unanswered = new Map();
-  const asked = new Map();  // Each conversation's last question, for a turn that is tried again without words.
+  // Questions that asked for the case's tools, lent or not, by request or queue item, and the turns that have come to be without.
+  const wanted = new Set(), unanswered = new Map();
+  const want = (...key) => {
+    if (typeof key.at(-1) !== 'string' || !key.at(-1)) return;
+    wanted.add(JSON.stringify(key));
+    if (wanted.size > 1024) wanted.delete(wanted.values().next().value);
+  };
   const withdrawn = new WeakMap(), settling = new WeakSet(), interrupted = new WeakMap();
   const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
   const matches = (task, message) => task.messageId === message.id && task.requestId === message.source.rpcId;
@@ -95,14 +99,15 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (type === 'ftdb.route') relay = message.address;
     if (type === 'ftdb.refuse') {
       const {sessionId, requestId, itemId} = message;
-      refused.add(JSON.stringify([sessionId, requestId ?? null, itemId ?? null]));
-      if (refused.size > 256) refused.delete(refused.values().next().value);
+      want(sessionId, 'request', requestId);
+      want(sessionId, 'item', itemId);
       return send({type:'ftdb.refused', id});
     }
     if (type === 'ftdb.offer') {
       const {tools, address} = message;
       if (tasks.has(id) || relay !== address || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1$/.test(address)
           || tools?.length !== names.length || names.some((n,i) => tools[i].name !== n)) return;
+      want(message.sessionId, 'request', message.requestId);
       tasks.set(id, {...message, calls:new Map(), remove:[], late:Promise.withResolvers()});
       send({type:'ftdb.ready', id});
     }
@@ -195,17 +200,22 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (previous?.proposed) return;
     end(previous);
     const task = queued(agent, message);
-    if (task) unanswered.delete(sessionId);
-    else if (refused.has(JSON.stringify([sessionId, message.source.rpcId ?? null, null]))
-        || refused.has(JSON.stringify([sessionId, null, message.id]))) unanswered.set(sessionId, turn);
-    if (!task || message.source.principal || !local(agent.model.current())) return end(task);
+    // Tried again without words, it is the question before it, unless that one was taken back.
+    const words = message.source.kind === 'retry'
+      ? agent.session.deriveMessages().findLast(m => m.role === 'user' && ['user', retired].includes(m.source?.kind)) : message;
+    const without = () => {
+      if (wanted.has(JSON.stringify([sessionId, 'request', message.source.rpcId]))
+          || wanted.has(JSON.stringify([sessionId, 'item', message.id]))) unanswered.set(sessionId, turn);
+      end(task);
+    };
+    unanswered.delete(sessionId);
+    if (!task || message.source.principal || !local(agent.model.current())
+        || !words || words.source.kind === retired) return without();
     sessions.set(sessionId, task);
     // The conditions of a query are held to the person's own words.
-    const question = message.source.kind === 'retry' ? asked.get(sessionId) ?? ''
-      : message.content.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 2000);
-    asked.set(sessionId, question);
+    const question = words.content.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 2000);
     // `other`: more than the books is asked for or done, and the model's own words belong to the answer.
-    Object.assign(task, {turn, question, proposed:true, other:message.content.some(b => b.type !== 'text')});
+    Object.assign(task, {turn, question, proposed:true, other:words.content.some(b => b.type !== 'text')});
     try {
       task.scope = createScope(ctx, agent);
       const scope = task.scope.ctx;
@@ -233,7 +243,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       const skills = scope.get('skills');
       if (skills) task.remove.push(skills.register({name:'case-database', source:'runtime',
         description:'从本案流水按币种核对到原件和竞争观察。', content:guidance}));
-    } catch { end(task); }
+    } catch { without(); }
   });
   ctx.on('agent/pre-step', ({agent, messages, signal}, next) => {
     const task = sessions.get(agent.session.id);
@@ -360,7 +370,6 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   ctx.on('agent/disposed', ({agent}) => {
     if (undelivered.get(agent.session.id)?.agent === agent) undelivered.delete(agent.session.id);
     unanswered.delete(agent.session.id);
-    asked.delete(agent.session.id);
     for (const task of tasks.values()) if (task.sessionId === agent.session.id) end(task);
   });
   // Headers permit the route before pi-ai sends the body. Only content

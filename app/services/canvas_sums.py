@@ -294,8 +294,10 @@ def edges(snap, where="true", params=(), label=None):
     where they lie. The rest are folded by the canvas's own query, with the ends the snapshot of this very revision
     has for them; a payment then stands under the label of the record the canvas shows for it."""
     from .. import analysis_snapshot
+    from . import case_database
     by = f'"{label}"' if label else "null::varchar"
     with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
         _at(snap)
         rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount)
             from sided_rows base where ({where}) and not decided group by all order by all""", params).fetchall()
@@ -327,7 +329,9 @@ def drawn(snap, canvas_id):
 def undecided(snap, payments):
     """How many groups are undecided among these payments, each given as its records: the canvas's own reading."""
     from .. import analysis_snapshot
+    from . import case_database
     with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
         _at(snap)
         key = hashlib.sha256(repr(payments).encode()).digest()
         if key not in snap.kept:
