@@ -477,7 +477,7 @@ _LATER = _row("01-10 15:00:00", "出", "300.00", "18200.00", B, "转账", "N7")
 @pytest.mark.parametrize("currency", ["CNY", "SYN-UNREAD"])
 @pytest.mark.parametrize("case,counted,asked", [
     # Two payments may be the one taken back: both count.
-    ("two payments of a day", 2, False), ("two payments of a clock", 2, True),
+    ("two payments of a day", 2, True), ("two payments of a clock", 2, True),
     # A placeholder is no number, and a blank is no balance.
     ("another account, placeholder numbers", 1, False), ("another account, no balance", 1, False),
     ("a later payment", 1, False), ("a refund", 2, False)])
@@ -491,7 +491,7 @@ def test_a_likeness_that_proves_nothing_takes_no_payment_away(client, make_case,
                    "a refund": ([*BEFORE, PAID, _changed(BACK, 摘要="退款")], [_changed(PAID, 余额="")])}[case]
     cid, files = make_case(case), {"whole": [_changed(row, 币种=currency) for row in whole], "part": part}
     _load(client, cid, **{name: files[name] for name in order})
-    assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted and (_dots(client, cid) > 0) == asked
+    assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted and _dots(client, cid) == asked
 
 
 @pytest.mark.parametrize("kind", ["zip", "xlsx"])

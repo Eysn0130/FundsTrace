@@ -284,8 +284,8 @@ def _name_currencies(books):
         met = [(currency, other) for currency, other in told.get((own, fact["time"][:10], fact["amount"]), ())
                if (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]]
         return ({currency for currency, other in met if one(fact, other)}
-                or {currency for currency, other in met if (fact["kept"] or sole) and not fact["midnight"]
-                    and fact["time"] == other["time"] and _alike(fact, other)})
+                or {currency for currency, other in met if (fact["kept"] or sole) and _alike(fact, other)
+                    and (fact["time"] == other["time"] or fact["midnight"] or other["midnight"])})
 
     for own, currency in unread:
         facts = books.pop((own, currency))
@@ -350,10 +350,14 @@ def _pairs(facts):
         if not fact["kept"]:
             by_day[fact["time"][:10], fact["amount"]].append(fact)
     covered = [set(posting["sources"]) for posting in known]
-    # What a balance or a number proves goes first, so that no lesser likeness takes its place.
+    # What a balance or a number proves goes first, so that no lesser likeness takes its place. A pair that nothing
+    # proves is asked about once, of its reversal where that is printed again.
+    known, asked = sorted(zip(known, covered), key=lambda item: not item[0]["reversal"]), set()
     for certain in (True, False):
-        for posting, files in zip(known, covered):
+        for posting, files in known:
             for fact in by_day.get((posting["time"][:10], posting["amount"]), ()):
+                if not certain and posting["record"] in asked:
+                    break
                 dated = posting["midnight"] or fact["midnight"]
                 if id(fact) in gone or fact["sources"] & files or posting["time"] != fact["time"] and not dated:
                     continue
@@ -363,8 +367,8 @@ def _pairs(facts):
                         continue
                 elif not _alike(posting, fact) or _same_posting(posting, fact) != certain:
                     continue
-                if not certain and dated and not fact["reversal"] and not (unworded and _same_posting(posting, fact)):
-                    continue  # A day alone says too little for a question. A reversal, though, looks for no other original.
+                if not certain:
+                    asked |= {posting["record"], posting["partner"]}
                 gone.add(id(fact))
                 files |= fact["sources"]
                 for row in fact["rows"]:
