@@ -1,0 +1,195 @@
+// What a cell of a table is: an amount, a count, a date, or text that must keep every digit. Amounts are worked on as
+// decimal text and BigInt, never as floating point. One reading serves Excel, Word, PowerPoint and PDF alike.
+import { OfficeFileError } from './office-paths.mjs';
+
+export const TYPES = ['text', 'amount', 'integer', 'number', 'percent', 'date'];
+const DIGITS = /账号|帐号|卡号|账户|帐户|流水号|凭证号|订单号|单号|证件|身份证|电话|手机|编号|代码|邮编|号码|\bIP\b|\bMAC\b|^(?:account|card|id)\b/i;
+const MONEY = /金额|余额|收入|支出|发生额|借方|贷方|合计|小计|总额|总计|价款|单价|费用|本金|利息/;
+const UNSUMMED = /余额|单价|汇率|利率|比例|占比|序号/;
+/** A column of account, card or serial numbers. 账户余额 is an amount all the same. */
+export const isDigits = name => DIGITS.test(name) && !(MONEY.test(name) && !/号/.test(name));
+export const isMoney = name => MONEY.test(name) && !isDigits(name) && !/笔数|次数/.test(name);
+const TOTAL = /^(?:合计|总计|共计|总额|total)[：:]?$/i, PART = /^(?:小计|subtotal)[：:]?$/i;
+
+/** Exact decimal of a written number, or null. A thousands separator must stand where one belongs. */
+export function decimal(value) {
+  if (typeof value === 'number') {
+    // Past 15 digits the number has already been rounded on its way here.
+    if (!Number.isFinite(value) || Math.abs(value) >= 1e15) return null;
+    value = String(value);
+  }
+  let text = String(value).normalize('NFKC').replace(/\s+/g, '').replace(/^([-+]?)[¥$€£]/, '$1').replace(/^[¥$€£]([-+]?)/, '$1').replace(/元$/, '').replace(/−/g, '-');
+  const found = /^([-+]?)(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d+))?$/.exec(text);
+  if (!found) return null;
+  const whole = found[2].replace(/,/g, '').replace(/^0+(?=\d)/, ''), part = found[3] ?? '';
+  const units = BigInt(whole + part);
+  return {units: found[1] === '-' ? -units : units, scale: part.length};
+}
+export const plain = ({units, scale}) => {
+  const digits = (units < 0n ? -units : units).toString().padStart(scale + 1, '0');
+  return (units < 0n ? '-' : '') + (scale ? digits.slice(0, -scale) + '.' + digits.slice(-scale) : digits);
+};
+export function sum(values) {
+  const scale = Math.max(0, ...values.map(one => one.scale));
+  return {units: values.reduce((all, one) => all + one.units * 10n ** BigInt(scale - one.scale), 0n), scale};
+}
+export const equal = (a, b) => sum([a, {units: -b.units, scale: b.scale}]).units === 0n;
+/** 5,190.12: at least `places` decimals, and every one that is written. */
+export function grouped(value, places = 2) {
+  const [whole, part = ''] = plain(value).split('.');
+  const shown = part.length > places ? part.replace(/0+$/, '').padEnd(places, '0') : part.padEnd(places, '0');
+  return whole.replace(/\B(?=(\d{3})+$)/g, ',') + (shown ? '.' + shown : '');
+}
+const significant = value => plain(value).replace(/^-/, '').replace('.', '').replace(/^0+/, '').length;
+
+/** {serial, text, timed} of a written date, or null. A day that is none (2 月 30 日) is refused, not moved on. */
+export function date(value) {
+  const text = String(value).normalize('NFKC').trim();
+  const found = /^(\d{4})(?:-(\d{1,2})-(\d{1,2})|\/(\d{1,2})\/(\d{1,2})|\.(\d{1,2})\.(\d{1,2})|年(\d{1,2})月(\d{1,2})日?|(\d{2})(\d{2}))(?:[T\s]*(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(text);
+  if (!found) return null;
+  const year = +found[1], [month, day] = found.slice(2, 12).filter(one => one !== undefined).map(Number);
+  const [hour, minute, second] = [found[12] ?? 0, found[13] ?? 0, found[14] ?? 0].map(Number);
+  const at = new Date(Date.UTC(year, month - 1, day));
+  if (year < 1901 || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) return null;
+  const days = Math.round((at.getTime() - Date.UTC(1899, 11, 30)) / 86400000), seconds = hour * 3600 + minute * 60 + second;
+  const two = n => String(n).padStart(2, '0'), timed = found[12] !== undefined;
+  return {timed, serial: seconds ? String(days + seconds / 86400) : String(days),
+    text: `${year}-${two(month)}-${two(day)}` + (timed ? ` ${two(hour)}:${two(minute)}:${two(second)}` : '')};
+}
+
+const blank = value => value === null || value === undefined || String(value).trim() === '';
+const isFormula = value => typeof value === 'string' && /^=\s*\S/.test(value);
+
+function columnType(name, given, values) {
+  // The heading decides what a column is. A number of an account never becomes a quantity, whatever it was called.
+  const all = test => values.length > 0 && values.every(test), money = MONEY.test(name);
+  if (isDigits(name)) return 'text';
+  if (given === undefined && /日期|时间/.test(name) && all(one => date(one))) return 'date';
+  if (given && given !== 'text') return given;
+  if (money && (given === undefined || all(one => decimal(one)))) return /笔数|次数/.test(name) ? 'integer' : 'amount';
+  if (given) return given;
+  if (all(one => typeof one === 'number' || (decimal(one) && !/^[-+]?0\d/.test(String(one)) && String(one).replace(/\D/g, '').length < 10)))
+    return values.some(one => /\./.test(String(one))) ? 'amount' : 'integer';
+  return 'text';
+}
+
+/**
+ * A table as asked for, read once: {columns: [{name, type}], rows: [[cell]], totalRow}. A cell is {kind, ...} with
+ * kind text, blank, decimal, date or formula. Anything not plainly readable is refused with its place, never written
+ * as text in a column of numbers.
+ */
+export function readTable(table, {formulas = false, label = '表格'} = {}) {
+  if (!table || !Array.isArray(table.columns) || !table.columns.length || !Array.isArray(table.rows)) throw new OfficeFileError(`${label}要有 columns 和 rows。`);
+  const given = table.columns.map(one => typeof one === 'string' ? {name: one} : one ?? {});
+  if (given.length > 60) throw new OfficeFileError(`${label}最多 60 列。`);
+  given.forEach((one, at) => {
+    if (typeof one.name !== 'string' || !one.name.trim()) throw new OfficeFileError(`${label}第 ${at + 1} 列缺少列名。`);
+    if (one.type !== undefined && !TYPES.includes(one.type)) throw new OfficeFileError(`${label}“${one.name}”列的 type 只能是 ${TYPES.join('、')}。`);
+  });
+  const rows = table.rows.map((row, at) => {
+    if (!Array.isArray(row)) throw new OfficeFileError(`${label}第 ${at + 1} 行要写成数组，顺序同 columns。`);
+    if (row.length !== given.length) throw new OfficeFileError(`${label}第 ${at + 1} 行有 ${row.length} 格，列名有 ${given.length} 个，请对齐。`);
+    if (row.some(one => one !== null && typeof one === 'object')) throw new OfficeFileError(`${label}第 ${at + 1} 行的格子只能是文字或数字。`);
+    return row;
+  });
+  const marked = row => row.find(one => typeof one === 'string' && !blank(one))?.trim() ?? '';
+  const ends = rows.length > 1 && TOTAL.test(marked(rows.at(-1)));
+  const body = ends ? rows.slice(0, -1) : rows;
+  // A column of nothing but calculations holds quantities, whatever its heading says.
+  const worked = at => { const kept = body.map(row => row[at]).filter(value => !blank(value)); return kept.length > 0 && kept.every(value => isFormula(value) && /[A-Z]{1,3}\$?\d|\w\(/i.test(value)); };
+  const columns = given.map((one, at) => ({name: one.name.trim(),
+    type: one.type === undefined && !isMoney(one.name) && worked(at) ? 'number' : columnType(one.name.trim(), one.type, body.map(row => row[at]).filter(value => !blank(value) && !isFormula(value)))}));
+  const cells = rows.map((row, r) => row.map((value, c) => {
+    const {name, type} = columns[c], where = `${label}第 ${r + 1} 行“${name}”`;
+    if (blank(value)) return {kind: 'blank'};
+    // Only a column of quantities is worked out. A remark that begins with = stays what it says.
+    if (type !== 'text' && isFormula(value)) {
+      if (!formulas) throw new OfficeFileError(`${where}是公式。这种文件不会计算，请去掉公式，要合计就把列名写进 total。`);
+      const formula = value.trim().slice(1).trim();
+      if (formula.length > 1000 || /[[\]|]|https?:|WEBSERVICE|\bCALL\b|REGISTER/i.test(formula)) throw new OfficeFileError(`${where}的公式不能用，请只引用本工作簿的单元格。`);
+      return {kind: 'formula', formula};
+    }
+    if (type === 'text') {
+      if (typeof value === 'number' && !Number.isSafeInteger(value) && Math.abs(value) >= 1e15) throw new OfficeFileError(`${where}位数太多，写成数字会丢位，请加引号写成文字。`);
+      const text = String(value).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '');
+      if (text.length > 32000) throw new OfficeFileError(`${where}的文字太长。`);
+      return {kind: 'text', text};
+    }
+    if (ends && r === rows.length - 1 && c === rows.at(-1).indexOf(value) && TOTAL.test(String(value).trim())) return {kind: 'text', text: String(value).trim()};
+    if (type === 'date') {
+      const found = date(value);
+      if (!found) throw new OfficeFileError(`${where}写的“${String(value).slice(0, 30)}”不是有效日期，请写成 2025-01-31，没有就留空。`);
+      return {kind: 'date', ...found};
+    }
+    const percent = type === 'percent' && typeof value === 'string' && /[%％]\s*$/.test(value);
+    const number = decimal(percent ? value.replace(/[%％]\s*$/, '') : value);
+    if (!number) throw new OfficeFileError(`${where}写的“${String(value).slice(0, 30)}”不是数字，请写成 1234.56，没有就留空。`);
+    if (type === 'percent' && !percent && Math.abs(Number(plain(number))) > 1) throw new OfficeFileError(`${where}请写成带 % 的百分数，如 12.5%。`);
+    if (percent) number.scale += 2;
+    if (type === 'integer' && plain(number).includes('.') && !/\.0+$/.test(plain(number))) throw new OfficeFileError(`${where}应是整数，写的是 ${plain(number)}。`);
+    if (significant(number) > 15) throw new OfficeFileError(`${where}超过 15 位，Excel 会丢位。是号码就把这列的 type 写成 text。`);
+    return {kind: 'decimal', value: number};
+  }));
+  const wanted = [table.total ?? []].flat().map(String);
+  for (const name of wanted) {
+    const column = columns.find(one => one.name === name.trim());
+    if (!column) throw new OfficeFileError(`${label}没有“${name}”这一列，不能合计。`);
+    if (!['amount', 'integer', 'number'].includes(column.type) || UNSUMMED.test(name)) throw new OfficeFileError(`${label}“${name}”列不能相加，请从 total 去掉。`);
+  }
+  const read = {columns, rows: cells, totalRow: ends};
+  if (wanted.length && !ends) {
+    if (!cells.length) throw new OfficeFileError(`${label}没有数据行，不能合计。`);
+    // The word stands in the first column that is not itself added up.
+    const at = columns.findIndex(one => !wanted.includes(one.name));
+    cells.push(columns.map((one, c) => wanted.includes(one.name) ? {kind: 'total'} : c === at ? {kind: 'text', text: '合计'} : {kind: 'blank'}));
+    read.totalRow = true;
+  } else if (ends) {
+    for (const name of wanted) cells.at(-1)[columns.findIndex(one => one.name === name.trim())] = {kind: 'total'};
+  }
+  if (read.totalRow) checkTotals(read, label);
+  return read;
+}
+
+const lettersOf = at => { let out = ''; for (let n = at + 1; n > 0; n = Math.floor((n - 1) / 26)) out = String.fromCharCode(65 + (n - 1) % 26) + out; return out; };
+export { lettersOf };
+
+/** The 合计 row against the rows above it, added up here. A sum the program can tell is wrong is never written. */
+function checkTotals({columns, rows}, label) {
+  const above = rows.slice(0, -1), last = rows.at(-1);
+  const parted = above.some(row => row.some(one => one.kind === 'text' && PART.test(one.text.trim())));
+  const kinds = columns.findIndex(one => /币种|货币/.test(one.name));
+  const mixed = kinds >= 0 && new Set(above.map(row => row[kinds].text?.trim() || '人民币').map(one => /^(CNY|RMB|人民币元?)$/i.test(one) ? 'CNY' : one.toUpperCase())).size > 1;
+  columns.forEach((column, c) => {
+    const cell = last[c], amounts = ['amount', 'number'].includes(column.type);
+    if (!['decimal', 'formula', 'total'].includes(cell.kind)) return;
+    if (UNSUMMED.test(column.name) && cell.kind !== 'total') return;
+    if (mixed && amounts) throw new OfficeFileError(`${label}里有几种币种，“${column.name}”不能加在一起。请每种币种各做一张表。`);
+    if (parted && cell.kind !== 'total') return;
+    if (parted) throw new OfficeFileError(`${label}里已有小计行，合计会重复相加。请去掉小计行再合计。`);
+    const values = above.map(row => row[c]), known = values.every(one => ['decimal', 'blank'].includes(one.kind));
+    const right = known ? sum(values.filter(one => one.kind === 'decimal').map(one => one.value)) : null;
+    if (cell.kind === 'decimal') {
+      if (right && !equal(cell.value, right)) throw new OfficeFileError(`${label}“${column.name}”的合计写的是 ${plain(cell.value)}，按各行相加是 ${plain(right)}。请核对各行，或把合计行去掉、改用 total 由程序计算。`);
+      if (!right) return;
+    }
+    const letter = lettersOf(c), whole = `SUM(${letter}2:${letter}${rows.length})`;
+    if (cell.kind === 'formula') {
+      const simple = /^SUM\(\s*\$?([A-Z]+)\$?(\d+)\s*:\s*\$?([A-Z]+)\$?(\d+)\s*\)$/i.exec(cell.formula);
+      // Any other formula is worked out by the spreadsheet engine and shown as it comes.
+      if (!simple) return;
+      if (simple[1].toUpperCase() !== letter || simple[3].toUpperCase() !== letter || +simple[2] > 2 || +simple[4] !== rows.length)
+        throw new OfficeFileError(`${label}“${column.name}”的合计公式没有正好覆盖全部数据行，应为 =${whole}。列名在第 1 行，数据从第 2 行开始。`);
+    }
+    if (right && significant(right) > 15) throw new OfficeFileError(`${label}“${column.name}”的合计超过 15 位，Excel 会丢位。`);
+    last[c] = {kind: 'formula', formula: whole, value: right ?? undefined, sum: true};
+  });
+}
+
+/** A cell as Word, PowerPoint and PDF show it, and as a person reads it. */
+export function shown(cell, type) {
+  if (cell.kind === 'blank') return '';
+  if (cell.kind === 'text' || cell.kind === 'date') return cell.text;
+  if (!cell.value) throw new OfficeFileError('有一格公式没有算出结果。');
+  if (type === 'percent') return grouped({units: cell.value.units * (cell.value.scale < 2 ? 10n ** BigInt(2 - cell.value.scale) : 1n), scale: Math.max(cell.value.scale, 2) - 2}, 0) + '%';
+  return grouped(cell.value, type === 'amount' ? 2 : 0);
+}

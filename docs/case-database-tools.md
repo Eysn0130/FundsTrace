@@ -21,6 +21,16 @@
 - 同一次提问从首轮起即可申请推理票，后续各轮复用本题已算过的前文。提问之间、会话之间和案件之间不复用。
 - 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。[生命周期用例](../desktop/harness/tests/canvas-lifecycle.mjs)以锁定版会话命令、真实压缩与内存接收端核对切换、拒绝和回收，不调用外部模型或上传日志。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
 
+## Agent 生成的 Office 文件
+
+- [文件插件](../desktop/harness/workbench/office-plugin.mjs)在案件 Host 注册 `make_office_file` 和 `edit_office_file`，处理 Word、Excel、PowerPoint 和 PDF。不依赖用户电脑上的 Python、WPS 或 Microsoft Office，计算和转换用随包的 LibreOffice Kit。
+- 模型只写文件名。[路径解析](../desktop/harness/workbench/office-paths.mjs)把文件名落到本案文件夹，抄错空格的完整路径改回本案文件夹。用户点名的外部位置照用，不新建文件夹。其他文件和命令工具用到形似本案文件夹的路径时，调用在执行前被拒绝并说明写法。
+- 金额、笔数和日期按数字和日期写入，账号、卡号和流水号按文字写入。合计由程序逐行相加，再与引擎独立重算的结果比对，不符不存。模型写的金额须能在用户的话或已读资料里找到。
+- 本案流水用 `case_flows` 填条件，条件与 `case_db_summary` 相同。Host 经原管道调用 `case_db_export`，由[画布服务](../app/services/canvas_query.py)按同一快照返回合计、说明和逐笔明细，一次最多 20,000 笔。此工具不在模型的工具清单里，授权、修订和撤销沿用本题的规则。
+- 写好的文件先存临时名，重新读出并与要写的内容逐格、逐段比对，再改成正式名，并确认“本案文件”能列出。已有文件不覆盖，另取带编号的名字。同一会话自己生成的文件可以重写。
+- 命令生成的 Office 文件也会检查真实格式、文字形式的金额和没有结果的公式。最后的答复若说已保存而文件不在，程序在答复末尾写明。为做文件写下、用户没有要的脚本，答复结束时删除。
+- 核对用 `node --test desktop/tests/agent-office-files.test.cjs`，再设 `FT_HARNESS_STAGE` 和 `FT_HARNESS_NODE` 运行 `.venv/bin/python scripts/test.py tests/test_agent_file_host.py`。
+
 ## 查表和计数
 
 先调用 `case_db_schema({})` 获取本次表名、行数、字段含义和类型。画布上接着追问时，表结构已在同一会话里，可直接查询，后台复审每题仍须先查。画布的汇总另附所选流水按币种和方向的合计，由程序算好，模型不自行相加。按对方分组时注明出、入各是谁付谁收。以下五张表都只有当前案件的数据。
