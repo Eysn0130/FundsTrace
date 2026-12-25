@@ -25,6 +25,8 @@ from . import import_posting_overlap as overlap
 PLAN_KEY = "_relisted_rows"
 FIELDS = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
 ALSO_STATES = "also_states"
+# The longest summary kept there, in bytes: the detail is bounded, and a longer one only leaves the pair one payment.
+SUMMARY_KEPT = 200
 # The holder a duplicate writes beside its own account where the posting was booked under another writing.
 OWN_NAME = "own_name"
 # And the transaction number it writes where the posting was booked under another one.
@@ -555,7 +557,11 @@ def adopt(plan, by_position, pos, facts, note):
         # Another row that names a counterparty is told from the one this row names, not from a blank.
         if parties := {field: _plain(field, row[field]) for end in ("payer", "payee") for field in (end + "_account", end + "_name")
                        if field in taken and not facts.get(field) and row.get(field)}:
-            basis["duplicate_support"][ALSO_STATES] = {**more, **parties}
+            basis["duplicate_support"][ALSO_STATES] = more = {**more, **parties}
+        # So is a row with neither number nor balance by its summary (posting_prints.agree).
+        if ("summary" in taken and not facts.get("summary") and row.get("balance") is None and not overlap.stated_trade_no(row)
+                and len(row["summary"].encode("utf-8")) <= SUMMARY_KEPT):
+            basis["duplicate_support"][ALSO_STATES] = {**more, "summary": row["summary"]}
         if "trade_no" in taken and _stated(facts, "trade_no") and (number := overlap.stated_trade_no(row)):
             basis["duplicate_support"][OWN_NUMBER] = number
         if "self_name" in taken:
@@ -808,7 +814,7 @@ def candidates(case, incoming, history):
 
 
 def also_stated(case, flows, excluded=()):
-    """``{flow: {field: {value}}}``: the balances and numbers active rows of these flows write that the flows lack."""
+    """``{flow: {field: {value}}}``: what active rows of these flows write that the flows lack (``adopt``)."""
     found = defaultdict(lambda: defaultdict(set))
     for row in db.q_raw(f"""
             select f.flow_id,json_extract_string(json_extract_string(r.details_json,
@@ -841,7 +847,7 @@ _NOTES = {"posting": "与已登记来源同账户、同一时间、同金额、�
           "balance": overlap.BALANCE_COPY_NOTE,
           "number": "与已登记来源同账户、同一时间、同金额、同方向且交易流水号相同，是同一笔的另一份导出，不新增资金。",
           "blank": "与已登记来源同账户、同一时间、同金额、同方向，两行都写了的各栏全部相同，只是一方有的栏没有写，是同一笔的另一份导出，不新增资金。",
-          "text": "与已登记来源同账户、同一秒、同金额、同方向、同一对方，只有摘要或备注写法不同，是同一笔的另一份导出，不新增资金。",
+          "text": "与已登记来源同账户、同一秒、同金额、同方向、同一对方，只有渠道、开户行写法不同或摘要多写了一栏，是同一笔的另一份导出，不新增资金。",
           "cells": "本行原格与已登记来源的一行逐格相同，只是当时有的列没有认出，是同一行，不新增资金。"}
 
 

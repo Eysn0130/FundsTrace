@@ -26,6 +26,13 @@ SPACED = " ".join(A[at:at + 4] for at in range(0, 16, 4))
 NOTED = [*HEAD, "摘要"]
 PAID = [*HEAD, "本笔支付唯一编号"]
 BLANK = _row(number="", balance="")
+BACK = _row(balance="1000.00", side="进")
+BEFORE = _row(amount="7.00", balance="1100.00", number="SYN-0")
+LATER = ["2026-03-04 11:00:00", *_row(amount="7.00", balance="893.00", number="PAY-9")[1:]]
+CARD = [*HEAD, "本方卡号"]
+CARDS = "6222000011110011", "6222000011110022"
+TWO_CARDS = [[*_row("01", side="进", balance="500.00", number="S1"), CARDS[0]], [*_row("30", "30.00", "470.00", "S2"), CARDS[0]],
+             [*_row("10", "70.00", "500.00", "S9"), CARDS[1]], [*_row("30", "30.00", "470.00", "S2"), CARDS[1]]]
 
 CASES = {
     # name: (files, payments, total, open pairs)
@@ -34,13 +41,37 @@ CASES = {
     "one-row-in-two-files": ([(HEAD, [_row(number="")]), (HEAD, [_row(number=""), NEXT])], 2, "150.00", 0),
     "number-balance-and-both": ([(HEAD, [_row(balance=""), NEXT]), (HEAD, [_row(number=""), NEXT]), (HEAD, [_row(), NEXT])],
                                 2, "150.00", 0),
-    "another-note": ([(NOTED, [[*BLANK, "货款"]]), (NOTED, [[*BLANK, "转账"]]), (HEAD, [BLANK])], 1, "100.00", 0),
+    "another-note": ([(NOTED, [[*BLANK, "货款"]]), (NOTED, [[*BLANK, "转账"]]), (HEAD, [BLANK])], 2, "200.00", 1),
+    "another-note-beside-a-balance": ([(NOTED, [[*_row(number=""), "货款"], [*NEXT, "货款"]]), (NOTED, [[*_row(number=""), "转账"], [*NEXT, "转账"]])],
+                                      2, "150.00", 0),
+    "a-note-one-file-leaves-out": ([(NOTED, [[*BLANK, "货款"]]), (HEAD, [BLANK])], 1, "100.00", 0),
     "the-fuller-of-two-notes": ([(NOTED, [[*BLANK, "货款"], [*BLANK, "转账"]]), (HEAD, [BLANK])], 2, "200.00", 0),
     "an-account-written-in-groups": ([(HEAD, [_row()]), (HEAD, [_row(own=(SPACED, "合成甲"))])], 1, "100.00", 0),
     "a-table-of-both-ends": ([(HEAD, [_row()]), (ENDS, [["2026-03-04 10:00:00", A, "合成甲", B, "合成乙", "100.00", "900.00",
                                                         "SYN-1", "CNY"]])], 1, "100.00", 0),
     "paid-back-and-paid-again": ([(PAID, [[*_row(), "PAY-1"], [*_row(balance="1000.00", side="进", number="SYN-3"), "PAY-2"],
                                           [*_row(), "PAY-3"]]), (PAID, [[*_row(), "PAY-3"]])], 3, "300.00", 0),
+    # One transaction number for a payment, its return and the payment made again, beside a file that ends after the first.
+    "one-number-paid-back-and-paid-again": ([(NOTED, [[*_row(), "货款"]]), (NOTED, [[*_row(), "转账"], [*BACK, "转账"], [*_row(), "转账"]])],
+                                            3, "300.00", 1),
+    "one-number-paid-back-and-paid-again-without-balances": ([(HEAD, [_row(balance="")]), (HEAD, [_row(balance=""), _row(balance="", side="进"), _row(balance="")])],
+                                                             3, "300.00", 1),
+    "one-number-and-two-moves-of-the-balance": ([(HEAD, [_row()]), (HEAD, [
+        ["2026-03-04 09:59:00", *BEFORE[1:]], _row(), _row(), NEXT])], 4, "257.00", 1),
+    "one-number-on-two-postings": ([(HEAD, [_row(number="PAY-9"), LATER]), (HEAD, [_row(number="PAY-1")])], 2, "107.00", 0),
+    # Two cards of one account that each go on by themselves, and a row that names no card.
+    "a-row-without-its-card": ([(CARD, [[*_row("30", "30.00", "470.00", "S2"), ""], *TWO_CARDS])], 4, "230.00", 0),
+    "a-row-without-its-card-at-the-end": ([(CARD, [*TWO_CARDS, [*_row("30", "30.00", "470.00", "S2"), ""]])], 4, "230.00", 0),
+    "groups-and-no-number": ([(HEAD, [_row(), NEXT]), (HEAD, [_row(number="", own=(SPACED, "合成甲"))]), (HEAD, [_row()])], 2, "150.00", 0),
+    "groups-and-no-balance": ([(HEAD, [_row(), NEXT]), (HEAD, [_row(balance="", own=(SPACED, "合成甲"))])], 2, "150.00", 0),
+    "groups-and-neither": ([(HEAD, [_row(), NEXT]), (HEAD, [_row(number="", balance="", own=(SPACED, "合成甲"))])], 3, "250.00", 1),
+    # A file under the account and its card beside a file whose own account is that card.
+    "under-the-card": ([(CARD, [[*_row(), CARDS[0]], [*NEXT, CARDS[0]]]), (HEAD, [_row(number="", own=(CARDS[0], "合成甲"))])], 2, "150.00", 0),
+    "under-the-card-another-holder": ([(CARD, [[*_row(), CARDS[0]], [*NEXT, CARDS[0]]]), (HEAD, [_row(number="", own=(CARDS[0], "合成丙"))])],
+                                      3, "250.00", 1),
+    "under-the-card-proving-nothing": ([(CARD, [[*_row(), CARDS[0]], [*NEXT, CARDS[0]]]), (HEAD, [_row(number="", balance="", own=(CARDS[0], "合成甲"))])],
+                                       3, "250.00", 1),
+    "a-number-between-two-others": ([(HEAD, [_row(number="1")]), (HEAD, [_row(number="")]), (HEAD, [_row(number="9")])], 2, "200.00", 0),
     "another-holder": ([(HEAD, [_row()]), (HEAD, [_row(own=(C, "合成丙"))])], 2, "200.00", 0),
 }
 

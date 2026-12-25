@@ -353,12 +353,15 @@ def _masked(left, right):
 def agree(one, other):
     """Whether nothing that both rows write differs: "posting" when they share a transaction number and the balance
     after the posting, "number" or "balance" when they share one of them, "blank" when only cells that one of them leaves blank tell them apart,
-    "text" when a remark or a summary does as well, None when they differ. Both dicts hold ``number``, ``digits``
+    "text" when a channel or a bank's name does as well, None when they differ. Both dicts hold ``number``, ``digits``
     (the number without the leading zeros a kind of file drops), ``balance``, ``account``, ``name`` and ``texts``.
 
     A text tells no postings apart, and beside a shared number or balance a name does not either: both are written
     in many ways. Beside both of them not even another account does (ruling of 2026-12-24, 07:50). Rows that share neither have to be one
     second's to be told by a "text", and numbers that only leading zeros tell apart prove nothing by themselves.
+    Without a number or a balance two summaries that both rows write leave them unlike, and nothing proves them one:
+    both count and are asked (ruling of 2026-12-25). It is not the summary that proves a second posting. One that adds
+    the text of a further column (``；``) to the other's is not unlike it.
     """
     def apart(left, right):
         return bool(left and right and left != right)
@@ -377,5 +380,8 @@ def agree(one, other):
         return "number" if number else "balance"
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
     if one["number"] or other["number"] or named:
+        return None
+    said, heard = ({part.strip() for part in row["texts"][0].split("；")} - {""} for row in (one, other))
+    if not (said <= heard or heard <= said):
         return None
     return "text" if any(map(apart, one["texts"], other["texts"])) else "blank"
