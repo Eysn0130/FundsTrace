@@ -17,6 +17,7 @@ import time
 
 import pytest
 
+from app import table_import
 from test_cross_source_support import funds, register
 
 HEAD = "交易时间,付款账号,收款账号,交易金额"
@@ -720,13 +721,65 @@ def test_the_party_of_a_payment_without_its_time_names_no_currency(client, make_
 @pytest.mark.parametrize("column", [0, 6], ids=["first cell", "party cell"])
 @pytest.mark.parametrize("name,booked", [("张福林", "1.03"), ("罗美金账户", "1.03"), ("美元账户", None), ("【港币户】", None)])
 def test_a_line_of_the_table_that_only_names_a_currency_withholds_cny(client, make_case, suffix, column, name, booked):
-    # No time, account or money: a line of the table's own, which says what follows is in dollars.
+    # No time, account or money: a heading line of the table's own says what follows is in dollars. Under
+    # 对方户名 the same words are a name (ruling of 2026-12-24).
+    booked = "1.03" if column == 6 else booked
     cid = make_case(f"Synthetic section line {name}")
     head, line = [*LEDGER_HEAD.split(","), "对方户名"], [""] * 7
     line[column] = name
     rows = [head, line, [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), "罗美金"]]
     register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
     assert funds(client, cid) == ((1, [{"currency": "CNY", "amount": booked}]) if booked else (0, []))
+
+
+@pytest.mark.parametrize("heading", ["对方户名", "本方户名", "户名", "对方开户行", "摘要", "备注", "附言"])
+@pytest.mark.parametrize("at", [1, 2, 3], ids=["below the header", "between payments", "last"])
+def test_a_currency_word_where_names_and_remarks_stand_changes_no_other_row(heading, at):
+    """A wrapped name or remark (美元账户) says nothing of the payments around it (ruling of 2026-12-24)."""
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", heading]
+    for words in ("美元账户", "美元户", "港币户", "【美元账户】"):
+        rows = [head, *([f"2026-01-0{day} 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0003", "出", "1.03", "货款"] for day in (1, 2))]
+        rows.insert(at, ["", "", "", "", "", words])
+        plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                                  _structure_reading=True)
+        assert [row["currency"] for row in plan["rows"]] == ["CNY", "CNY"], words
+
+
+@pytest.mark.parametrize("line,at,booked", [
+    (["美元账户", "", "", "", "", ""], 1, 0),  # Above every payment, in the first column: the table's own heading line.
+    (["美元账户", "", "", "", "", ""], 3, 2),  # Below a payment the first column goes on with a name.
+])
+def test_a_currency_line_in_a_first_column_of_names(line, at, booked):
+    rows = [["户名", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额"],
+            *(["合成户", f"2026-01-0{day} 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0003", "出", "1.03"] for day in (1, 2))]
+    rows.insert(at, line)
+    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    assert len(plan["rows"]) == booked
+
+
+@pytest.mark.parametrize("first", ["户名", "账户名称", "开户行", "交易时间"])
+@pytest.mark.parametrize("words", ["美元账户", "（美元）"])
+@pytest.mark.parametrize("blank", [0, 1, 2], ids=["no blank line", "blank below", "blank around"])
+def test_a_currency_line_above_the_next_header_is_that_parts_heading(first, words, blank):
+    head = [first, *(name for name in ("交易时间", "本方账号", "对方账号", "收付标志", "交易金额") if name != first)]
+    def paid(day):
+        cells = {"交易时间": f"2026-01-0{day} 10:00:00", "本方账号": "SYN-OWN-0001", "对方账号": "SYN-OTHER-0003", "收付标志": "出", "交易金额": "1.03"}
+        return [cells.get(name, "合成支行") for name in head]
+    empty = [""] * len(head)
+    rows = [head, paid(1), paid(2), *[empty] * (blank == 2), [words, *empty[1:]], *[empty] * (blank > 0), head, paid(3), paid(4)]
+    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    assert plan["rows"] == []
+
+
+def test_a_bank_cell_below_a_yuan_subtotal_changes_no_other_row():
+    rows = [["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "对方开户行"],
+            ["2026-01-01 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0003", "出", "1.03", "合成支行"],
+            ["人民币小计", "", "", "", "", ""], ["", "", "", "", "", "美元账户"]]
+    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == ["CNY"]
 
 
 @pytest.mark.parametrize("note,booked", [("户名：张福林\n", "1.03"), ("交易明细（美元）\n", None)])
