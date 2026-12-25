@@ -260,8 +260,11 @@ def _chain(region, roles):
 
 
 # A balance that is owed moves by the principal, not by what was paid.
-_DEBT = re.compile(r"贷款|借款|欠|负债|本金|融资|loan|debt|principal|owed|outstanding", re.I)
-_ACCOUNT_WORD = re.compile(r"账[号户]|卡号|子户|account|acct|card", re.I)
+_DEBT = re.compile(r"贷款|借款|欠|负债|本金|融资|应还|未还|待还|loan|debt|principal|owed|outstanding", re.I)
+# What may part one account's ledger into several: the headings of accounts, sub-accounts, savings types and cash or remittance.
+_ACCOUNT_WORD = re.compile(r"[账帐][号户]|卡号|子[账帐]|子户|分户|分[账帐]|储种|存款种类|钞|册号|笔号|account|acct|card", re.I)
+# A share of the principal moves an owed balance, whatever that balance is headed.
+_REPAID = re.compile(r"还本|归还|还款|repay", re.I)
 _PARTY_WORD = re.compile(r"对[方手]|往来|收款|付款|汇款|转[入出]|counter|oppo|other|payee|payer|benef", re.I)
 _UNIT = re.compile(r"(?:百万|十万|[亿万千百])元?(?=$|[\W_])|(?<=[\W_额])[分角](?=[\W_]|$)")
 
@@ -272,7 +275,7 @@ class _Steps(NamedTuple):
     other: Mapping
 
 
-def _steps(region, roles, column):
+def _steps(region, roles, column, profile):
     """The balance steps of a region, or None where the order of the postings or the account of a row is not settled.
 
     A column of the differences between neighbouring balances states every step of the wrong reading, or of accounts
@@ -282,14 +285,14 @@ def _steps(region, roles, column):
     balance, clock = roles.get("balance"), roles.get("trade_time")
     if balance is None or clock is None or not {"self_account", "self_card"} & roles.keys():
         return None
-    if _DEBT.search(table_import._norm(region.headings.get(balance, ""))):
+    if _DEBT.search(_plain(region.headings.get(balance, ""))) or _REPAID.search(_plain(region.headings.get(column, ""))):
         return None
     for n, cells in region.cells.items():
         if n not in region.decided and n != column and len({text.strip() for text in _written(cells)}) > 1:
             name = table_import._norm(region.headings.get(n, ""))
             if (_ACCOUNT_WORD.search(name) and not _PARTY_WORD.search(name)
-                    or "currency" in import_queue._open_uses(region.headings.get(n, ""), table_import.VOUCHER_REFERENCE_PROFILE)
-                    or _carries("currency", n, region, table_import.VOUCHER_REFERENCE_PROFILE)):
+                    or "currency" in import_queue._open_uses(region.headings.get(n, ""), profile)
+                    or _carries("currency", n, region, profile)):
                 return None  # it may part the rows into accounts or currencies
     balances = [import_queue._chain_money(text) for text in region.cells[balance]]
     times = [table_import._time(text) if text else None for text in region.cells[clock]]
@@ -314,17 +317,18 @@ def _money_at(region, column):
     return [import_queue._chain_money(text) for text in region.cells[column]]
 
 
-def _moves(region, roles, column):
+def _moves(region, roles, column, profile):
     """The balance steps (`_Steps`) whose size `column` states, every one of them, or None.
 
     Five steps of three different sizes: what else a row writes beside its balance does not do that. Every direction
     that can be read, and every minus sign, must agree with its step."""
     from . import import_queue
 
-    steps = _steps(region, roles, column)
+    steps = _steps(region, roles, column, profile)
     if steps is None or len(steps.taken) < _MOVE_STEPS:
         return None
-    units = [_UNIT.findall(_plain(region.headings.get(n, ""))) for n in (column, roles["balance"])]
+    units = [(_UNIT.findall(_plain(heading)), table_import._header_parts(heading, profile)[1])
+             for heading in (region.headings.get(n, "") for n in (column, roles["balance"]))]
     money, balances = _money_at(region, column), _money_at(region, roles["balance"])
     sizes = {abs(money[index]) for index, step in steps.taken.items() if step and money[index] is not None and abs(money[index]) == abs(step)}
     if (units[0] != units[1] or len(sizes) < _MOVE_SIZES
@@ -509,7 +513,7 @@ def verify(region, field, column, profile):
         roles = {**_roles(region), field: column}
         steps, closes = _chain(region, roles)
         if closes is None and field == "amount":
-            moves = _moves(region, roles, column)
+            moves = _moves(region, roles, column, profile)
         if not closes and moves is None:
             return refused("refuted" if closes is False else "insufficient",
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
