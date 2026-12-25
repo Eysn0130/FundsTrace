@@ -1679,7 +1679,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
             from . import import_posting_overlap
             rows, stats = parsed[4:6]
             if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
-                preview_changes.enter_context(store.preview_holds(plan, stats, import_posting_overlap.HOLD))
+                preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
                                                      excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
             if commit:
