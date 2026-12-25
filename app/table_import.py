@@ -9692,7 +9692,8 @@ def _without_twins(row, candidates):
 # Any other word (小计, 已冲正) says what the row is.
 _NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
 # A day written whole, then a clock not read.
-_DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})[ T.]+[\d:：.]{1,8}")
+_DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})(?:[ T.]+(?:[\d:：.]{1,8}|\d{1,2}[:：][\d:：.]{1,24})"
+                       r"|\s*\d{1,2}[时時点點]\d{1,2}分(?:\d{1,2}秒?)?)")
 _MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
 
 

@@ -146,10 +146,23 @@ def test_a_workbook_number_clock_beside_a_date_column_reads_as_hmmss(client):
     assert _flows(client, cid)["SYN-1"]["trade_time"] == "2024-01-05 09:05:03"
 
 
-@pytest.mark.parametrize("cell", ["09.05.03", "90503", "2024-01-05 09:05:03.1234567891", "2024-01-05 25:05:03.1234567",
-                                  "2024-01-05 9.5.3",
-                                  "2024-01-05 09:05:03+08", "05/01/24", "2024-13-05 09:05:03", "20241305 09:05:03",
-                                  "2024年13月05日 09时05分03秒", "2024-01-05 25.05.03"])
+@pytest.mark.parametrize("cell", ["2024-01-05 09:05:03.1234567891", "2024-01-05 25:05:03.1234567", "2024-01-05 9.5.3",
+                                  "2024-01-05 25.05.03", "20240105 256080", "2024年01月05日 25时05分03秒"])
+def test_a_day_that_reads_counts_where_its_clock_does_not(client, cell):
+    """Ruling of 2026-12-24: the row counts on its day, and its clock is not guessed at."""
+    cid = _case(client, f"Synthetic unreadable clock {cell}")
+    view = _preview(client, cid, f"交易流水号,交易时间,付款账号,收款账号,交易金额\nSYN-1,{cell},SYN-A,SYN-B,1.00\n")
+    assert view["stats"]["reason_counts"] == {"transaction_valid": 1}, view["stats"]
+    job = _commit(client, cid, view)
+    assert job["stage"] == "done"
+    flow = _flows(client, cid)["SYN-1"]
+    assert (flow["trade_time"], flow["amount"]) == ("2024-01-05 00:00:00", "1.00")
+    # The cell stays as written, so nobody takes midnight for its clock.
+    assert cell in _records(client, cid, job)[2]["details"]["source_time_evidence"]
+
+
+@pytest.mark.parametrize("cell", ["09.05.03", "90503", "2024-01-05 09:05:03+08", "05/01/24", "2024-13-05 09:05:03", "20241305 09:05:03",
+                                  "2024年13月05日 09时05分03秒"])
 def test_a_time_with_another_or_no_meaning_stays_pending(client, cell):
     cid = _case(client, f"Synthetic unreadable time {cell}")
     view = _preview(client, cid, f"交易流水号,交易时间,付款账号,收款账号,交易金额\nSYN-1,{cell},SYN-A,SYN-B,1.00\n")
@@ -364,11 +377,13 @@ def test_compact_seconds_need_a_valid_untruncated_transaction_clock(client):
         ["SYN-DAY", "20370230111213", *([""] * 10), "SYN-A", "SYN-B", "3.00", "CNY"],
         ["SYN-TIME", "20370201 256080", *([""] * 10), "SYN-A", "SYN-B", "4.00", "CNY"])
     job = _commit(client, cid, _preview(client, cid, raw))
-    assert job["stage"] == "done" and job["result"]["ok"] == 2
+    # SYN-TIME counts on its day: only its clock cannot be read (ruling of 2026-12-24).
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
     records = _records(client, cid, job)
     assert [r["role"] for r in json.loads(_locator(records[2])["time_evidence"])["values"]] == ["transaction", "posting"]
     assert _locator(records[3])["time_evidence_limited"] == "true"
-    assert [records[n]["reason_code"] for n in (4, 5)] == ["invalid_time", "invalid_time"]
+    assert [records[n]["reason_code"] for n in (4, 5)] == ["invalid_time", "transaction_valid"]
+    assert _flows(client, cid)["SYN-TIME"]["trade_time"] == "2037-02-01 00:00:00"
     for n in (2, 3, 4, 5):
         assert not time_precision.writes_seconds(_locator(records[n]))
 

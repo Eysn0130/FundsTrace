@@ -544,22 +544,26 @@ def test_m1_a_merge_whose_rows_do_not_all_join_books_nothing(client, make_case):
         assert (booked, totals) == (0, {}), name
 
 
-def test_m2_a_total_never_cites_rows_downgraded_later(client, make_case):
-    # 币种：美元 above a table without a currency column: the rows are not counted, nor summed as counted.
-    payload = lines(["币种：美元"], ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "摘要"],
-                    ["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "合成消费甲"],
-                    ["2026-01-05 10:01:00", "SYN-SRC", "SYN-DST", "出", "20.00", "合成消费乙"],
-                    ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "30.00", "本页合计"])
+@pytest.mark.parametrize("contradicted", [True, False])
+def test_m2_a_total_never_cites_rows_downgraded_later(client, make_case, contradicted):
+    # 币种：美元 above a table whose currency cells say CNY: the rows are not counted, nor summed as counted.
+    # Without a currency column they count, their currency open (ruling of 2026-12-24), and the total holds them.
+    code = ["CNY"] if contradicted else []
+    payload = lines(["币种：美元"], ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "摘要", *(["币种"] if contradicted else [])],
+                    ["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "合成消费甲", *code],
+                    ["2026-01-05 10:01:00", "SYN-SRC", "SYN-DST", "出", "20.00", "合成消费乙", *code],
+                    ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "30.00", "本页合计", *code])
     case = make_case()
     view = preview(client, case, payload)
     committed(client, case, view)
     found = records(client, case, view)
-    assert view["table_summary"]["accepted"] == 0
+    assert view["table_summary"]["accepted"] == (0 if contradicted else 2)
+    assert "CNY" not in view["table_summary"]["currency_totals"]
     total = found[-1]
-    # The timed total equals both listed rows (10.00 + 20.00): a total line, citing both as not counted.
+    # The timed total equals both listed rows (10.00 + 20.00): a total line, citing both where they are not counted.
     assert total["reason_code"] == "total_line", total
     basis = json.loads(total["details"]["table_structure_basis"])["total_row"]
-    assert basis["uncounted_rows"] == [3, 4], basis
+    assert basis.get("uncounted_rows") == ([3, 4] if contradicted else None), basis
     assert view["table_summary"].get("question_counts", {}).get(table_structure_reading.TOTAL_QUESTION_FIELD, 0) == 0
 
 
@@ -799,14 +803,24 @@ def test_two_three_row_transactions_under_one_number_book_nothing(client, make_c
 
 
 def test_a_question_on_a_row_downgraded_later_is_not_counted(client, make_case):
-    # 中c: 币种：美元 above a table without a currency column downgrades every row, the mismatching
+    # 中c: 币种：美元 above a table whose currency cells say CNY downgrades every row, the mismatching
     # timed total included: no question is counted.
-    payload = lines(["币种：美元"], ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "摘要"],
-                    ["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "合成消费甲"],
-                    ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "99.00", "本页合计"])
+    payload = lines(["币种：美元"], ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "摘要"],
+                    ["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "CNY", "合成消费甲"],
+                    ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "99.00", "CNY", "本页合计"])
     view = preview(client, make_case(), payload)
     assert view["table_summary"]["accepted"] == 0
     assert view["table_summary"].get("question_counts", {}).get(table_structure_reading.TOTAL_QUESTION_FIELD, 0) == 0
+
+
+def test_a_mismatching_total_below_a_foreign_note_counts_with_its_question_in_no_currency(client, make_case):
+    # Without a currency column the rows count, their currency open (ruling of 2026-12-24); 99.00 agrees with no sum.
+    payload = lines(["币种：美元"], ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "摘要"],
+                    ["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "合成消费甲"],
+                    ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "99.00", "本页合计"])
+    summary = preview(client, make_case(), payload)["table_summary"]
+    assert summary["accepted"] == 2 and "CNY" not in summary["currency_totals"]
+    assert summary["question_counts"][table_structure_reading.TOTAL_QUESTION_FIELD] == 1
 
 
 # Review of f80a096 --------------------------------------------------------
