@@ -369,6 +369,36 @@ def test_a_reversal_in_another_file_pairs_whichever_print_came_first(client, dat
     assert _effective(database, case_id) == [("100.00", "CNY"), ("5.00", "CNY")]
 
 
+@pytest.mark.parametrize("order", [("april 01", "may CNY", "may 01"), ("april 01", "may 01", "may CNY"), ("may 01", "april 01", "may CNY"),
+                                   ("may CNY", "may 01", "april 01")])
+def test_both_ends_of_a_reversal_leave_or_stay_together(client, database, make_case, order):
+    """The payment is printed with 01 alone, its reversal twice: the print not counted takes no payment along."""
+    case_id = make_case("both ends")
+    months = {"april": [["2030-04-30 09:00:00", OWN, PEER, "进", "100.00", "1100.00", "", "转账"],
+                        ["2030-04-30 10:00:00", OWN, PEER, "出", "30.00", "1070.00", "", "转账"]],
+              "may": [["2030-05-01 09:00:00", OWN, PEER, "进", "30.00", "1100.00", "", "冲正"],
+                      ["2030-05-01 10:00:00", OWN, PEER, "出", "5.00", "1095.00", "", "转账"]]}
+    for name in order:
+        month, code = name.split()
+        _import(client, case_id, f"{name}.csv", _csv(HEAD, [[*row[:6], code, row[7]] for row in months[month]]))
+    amounts = [amount for amount, _ in _effective(database, case_id)]
+    assert amounts in (["100.00", "5.00"], ["100.00", "30.00", "30.00", "5.00"])
+    rows = _flows(client, case_id)
+    assert sorted(row["amount"] for row in rows) == sorted(amounts)
+
+
+@pytest.mark.parametrize("order", [("01", "CNY"), ("CNY", "01")])
+def test_the_rows_of_an_account_name_the_currency_their_total_does(client, make_case, order):
+    case_id = make_case("one account")
+    for code in order:
+        _print(case_id, client, f"{code}.csv", [code] * 2)
+    for asked in ({"account": OWN}, {"account": OWN, "currency": "CNY"}):
+        page = client.get(f"/api/v1/cases/{case_id}/flows", params=asked).raise_for_status().json()
+        assert [row["currency"] for row in page["items"]] == ["CNY", "CNY"], asked
+    listed = client.get("/api/flows", params={"case_id": case_id, "account": OWN}).raise_for_status().json()
+    assert {row["currency"] for row in listed["rows" if "rows" in listed else "items"]} == {"CNY"}
+
+
 @pytest.mark.parametrize("order", [("01", "CNY", "other"), ("CNY", "01", "other"), ("other", "01", "CNY")])
 def test_a_possible_repeat_is_asked_whichever_print_came_first(client, database, make_case, order):
     """A third original holds the same movement without number or balance: one possible repeat, in yuan like the kept print."""

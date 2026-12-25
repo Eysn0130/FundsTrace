@@ -1102,7 +1102,7 @@ def visible_selection(case_id, where, params):
         [*(params if differs else ()), *params])
     counted, aside = (scoped_flows.listed(part[name] for part in found) for name in ("counted", "aside"))
     # Both lists for both readings of the listing's parameters: what is listed, and what of it is counted.
-    return (f"""select * from flows where case_id={case}
+    return (f"""select * from {settled_flows_sql(case, every=True)} where case_id={case}
             and id in (select unnest(?::bigint[]) union all select unnest(?::bigint[]))""", [counted, aside], Financial(
         f"""select * from {db.case_source_flows(case)}
             where id in (select unnest(?::bigint[])) and id not in (select unnest(?::bigint[]))""", None,

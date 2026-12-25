@@ -30,16 +30,17 @@ def test_trial_labelled_counterparty_preserves_original_and_rejects_conflicting_
     cid = make_case("Synthetic labelled counterparty")
     view = preview(client, cid, content)
     assert view["table_summary"]["profile"] == table_import.BANK_COMPONENT_TRIAL_PROFILE
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2, "conflicting_field": 1}
+    # Two numbers for the other party hold no row (ruling of 2026-12-24): it counts under the column's, and is marked.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3}
     job = complete(client, cid, view)
-    assert job["stage"] == "done" and job["result"]["ok"] == 2
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
     base = f"/api/v1/cases/{cid}"
     flows = {row["amount"]: row for row in client.get(base + "/flows?granularity=observations").json()["items"]}
     assert (flows["5.11"]["payee_account"], flows["5.11"]["payee_name"], flows["5.11"]["summary"]) == (
         "000012300", "合成对手", "原备注 9911")
-    assert flows["5.22"]["payee_account"] == "" and "5.33" not in flows
+    assert flows["5.22"]["payee_account"] == "" and flows["5.33"]["payee_account"] == "000012300"
     records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
-    assert records[2]["flow_id"] is None
+    assert records[2]["flow_id"] and "identity_conflict" in records[2]["details"]
     [component] = [row for row in json.loads(records[0]["details"]["source_field_evidence"]) if row["field"] == "counterparty_text"]
     assert component["column_index"] == 7 and component["raw"].endswith("备注：号码 4488")
     assert client.get(base + f"/sources/{view['import_id']}/file").content == content
@@ -376,7 +377,9 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     cid = make_case("Synthetic declared direction template")
     view = preview(client, cid, raw)
     summary = view["table_summary"]
-    assert summary["profile"] == table_import.BANK_TEMPLATE_TRIAL_PROFILE
+    # The ordinary reading proves 进出标志 by itself, at either entry (2026-12-24); 进出标识 keeps the trial's profile.
+    profile = table_import.VOUCHER_REFERENCE_PROFILE if heading == "进出标志" else table_import.BANK_TEMPLATE_TRIAL_PROFILE
+    assert summary["profile"] == profile
     assert summary["reason_counts"] == {"transaction_valid": 2}
     assert view["mapping"]["direction"] == heading and view["automatic"] and not view["layout_model_trial"]
     assert complete(client, cid, view)["result"]["ok"] == 2
@@ -402,7 +405,7 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     # F6 (2026-12-04) reads +/- as written directions; a numeric code without
     # a balance chain waits in the decision channel instead of being invalid.
     bad = preview(client, unknown, original(heading, [("02", "8.34"), ("X", "2.15"), ("借贷", "3.51")]))
-    assert bad["table_summary"]["profile"] == table_import.BANK_TEMPLATE_TRIAL_PROFILE
+    assert bad["table_summary"]["profile"] == profile
     assert bad["table_summary"]["reason_counts"] == {"missing_direction": 1, "invalid_direction": 2}
     assert bad["layout_model_trial"] and bad["table_summary"]["accepted"] == 0
     near = preview(client, unknown, original("进出类型", [("出", "2.15")]))
@@ -1398,13 +1401,13 @@ def test_trial_coded_bank_csv_keeps_signs_exact_and_leaves_reversal_unpaired(cli
     ])
     old = preview(client, case, payload)
     # An ordinary upload with separate own card and account columns is read by
-    # the typed endpoint version (see test_reported_endpoint_refresh); it still
-    # accepts none of these coded rows.
-    assert (old["table_summary"]["profile"], old["table_summary"]["accepted"]) == (table_import.TYPED_ENDPOINT_PROFILE, 0)
-    # D4 reads every row's direction (the signs, then the plus signs of the
-    # signed column); the ordinary reader still cannot read the coded currency.
-    # C:借 names both ways: that is said first, the currency beside it (2026-12-24).
-    assert old["table_summary"]["reason_counts"] == {"invalid_currency": 4, "invalid_direction": 1}
+    # the typed endpoint version (see test_reported_endpoint_refresh); the
+    # balances and signs tell every way, and the name beside the code the currency
+    # (ruling of 2026-12-24: no row whose amount and way are proved waits for its code).
+    assert (old["table_summary"]["profile"], old["table_summary"]["accepted"]) == (table_import.TYPED_ENDPOINT_PROFILE, 5)
+    assert [((row["payer_account"], row["payee_account"]), row["amount"], row["currency"]) for row in old["preview"]] == [
+        (("SYN-PEER", "000SYN-CARD"), "25.13", "CNY"), (("000SYN-CARD", "SYN-PEER"), "4.25", "CNY"), (("000SYN-CARD", ""), "1.25", "CNY"),
+        (("SYN-PEER", "000SYN-CARD"), "7.00", "CNY"), (("000SYN-CARD", "SYN-PEER"), "2.00", "USD")]
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     view = preview(client, case, payload)
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (2, 3)
@@ -1466,8 +1469,8 @@ def test_trial_coded_bank_csv_does_not_grant_roles_to_a_similar_header(client, m
     payload = coded_bank_csv([("D:借", "-4.25", "95.88", "人民币", "10", "", "SYN-PEER")],
                              changed_heading=(15, "客户查询余额"))
     view = preview(client, case, payload)
-    assert (view["table_summary"]["profile"], view["table_summary"]["accepted"]) == ("funds-trace-table-v69", 0)
-    assert view["layout_model_trial"] is True
+    assert (view["table_summary"]["profile"], view["table_summary"]["accepted"]) == ("funds-trace-table-v69", 1)
+    assert view["mapping"].get("balance") is None and view["preview"][0]["balance"] is None
 
 
 def test_trial_coded_bank_csv_keeps_layout_review_for_a_competing_owner(client, make_case, monkeypatch):
@@ -1483,8 +1486,8 @@ def test_trial_coded_bank_csv_keeps_layout_review_for_a_competing_owner(client, 
     csv.writer(output).writerows(rows)
     view = preview(client, case, output.getvalue().encode("gbk"))
     assert view["table_summary"]["profile"] == "funds-trace-table-v98"
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 1}
-    assert view["layout_model_trial"] is True
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}  # Two own columns that differ hold no row (F84).
+    assert [row["payee_account"] or row["payer_account"] for row in view["preview"]][:1] == ["000SYN-ACCOUNT"]
 
 
 def _precision_clock_source(*, currency=True, minute_heading="交易时间", cases=None, account_first=False):

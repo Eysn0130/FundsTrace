@@ -22,7 +22,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
-from .source_ledger import settled_flows_sql
+from .source_ledger import open_currency_twins_sql, settled_flows_sql
 from .table_cancellation_links import active_support_sql
 
 
@@ -129,9 +129,14 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
         "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
     # What counts, and the rows whose way is still asked: nothing another rule has cancelled. An import keeps the
     # build side of a join as declared (same_side_pairs._rows): the narrow side stands right, wide rows stream.
+    book = settled_flows_sql(case_id)
+    # Another original's print of a posting that is kept once: the kept one speaks for it, its record for nothing.
+    again = set() if book == "flows" else {(row["source_id"], row["source_row"]) for row in db.q_raw(
+        f"""select s.source_id,s.source_row from flow_sources s join ({open_currency_twins_sql(int(case_id))}) t
+            on t.case_id=s.case_id and t.flow_id=s.flow_id where s.case_id=? and t.flow_id<>t.kept_id""", [case_id])}
     flows = {row["id"]: row for row in db.q_raw(f"""select id,trade_time,trade_time_utc,amount,balance,currency,trade_no,summary,
                 self_account own,payer_account,payee_account,payer_name,payee_name
-            from {settled_flows_sql(case_id)} where case_id=? and self_account in (select unnest(?::varchar[])) and trade_time is not null and amount<>0""",
+            from {book} where case_id=? and self_account in (select unnest(?::varchar[])) and trade_time is not null and amount<>0""",
             [case_id, raws])}
     counted = {row["id"] for row in db.q_raw(
         f"select id from {db.case_source_flows(case_id)} where self_account in (select unnest(?::varchar[]))", [raws])}
@@ -194,7 +199,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                     reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
                     original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
         books[own, fact["currency"]].append(fact)
-    for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
+    for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met | again)):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
         if own in accounts and row["time"] and row["amount"]:
             books[own, row["currency"] or "CNY"].append(_fact(

@@ -511,7 +511,7 @@ def _has_opposite_candidate(rows):
 # write transaction. Both use the very same flows row for money and time.
 _TYPED_FLOWS = """(select f.case_id,f.id,coalesce(p.entity_id,f.payer_account) payer_account,
         coalesce(q.entity_id,f.payee_account) payee_account,coalesce(s.entity_id,f.self_account) self_account,
-        f.currency,f.amount,f.trade_time,f.trade_time_utc from flows f  
+        f.currency,f.amount,f.trade_time,f.trade_time_utc from {book} f
     left join resolved_endpoints p on p.case_id=f.case_id and p.flow_id=f.id and p.role='payer'
     left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
     left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self')"""
@@ -529,7 +529,7 @@ def _page_corrections(case_id, ids, start):
     with db.raw_rows(f"""select b.id,e.id is null as missing,e.payer_account,e.payee_account,e.self_account
         from (select id,payer_account,payee_account,self_account from effective_flows
             where case_id=? and id between ?::bigint and ?::bigint) e
-        right join (select id,payer_account,payee_account,self_account from {_TYPED_FLOWS}
+        right join (select id,payer_account,payee_account,self_account from {_TYPED_FLOWS.format(book='flows')}
             where case_id=? and id between ?::bigint and ?::bigint and id in ({requested})) b on b.id=e.id
         where e.id is null or e.payer_account is distinct from b.payer_account
             or e.payee_account is distinct from b.payee_account or e.self_account is distinct from b.self_account
@@ -566,7 +566,7 @@ def _effective_pages(case_id, ids):
             yield "effective_flows"
         else:
             with db.transaction():
-                yield _TYPED_FLOWS.replace("from flows f  ", f"from {source_ledger.settled_flows_sql(case_id, every=True)} f")
+                yield _TYPED_FLOWS.format(book=source_ledger.settled_flows_sql(case_id, every=True))
         return
     # Only the caller's write transaction may create a temporary projection.
     # Each reading has its own lifetime: a later identity pass in the very same

@@ -416,6 +416,10 @@ def test_trial_holds_a_registered_account_with_a_contrary_note_until_remapped(cl
         assert view["automatic"] and view["table_summary"]["unresolved"] == 0
         assert view["layout_model_trial"] and view["layout_model_trial_conflict"]
         # Two columns head the own account (F84): which one it is may be asked, and nothing enters meanwhile.
+        configure(client, isolated, ModelStub(lambda *_: None))
+        report = client.post(route, json=body).json()
+        assert report["state"] in {"pending", "unavailable"} and report["first_calls"] == 2
+        assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
         base = route.removesuffix("/layout-review/model-trial")
         blocked = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"]})
         assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "trial_source_role_conflict"
