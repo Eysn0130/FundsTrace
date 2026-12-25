@@ -139,7 +139,8 @@ def test_two_that_name_a_third_account_wait_by_a_number_each_book_writes_once(cl
     ("网银转账", "网银转账", "no_number"),  # A word that a bank writes on every row is no number.
     ("00005", "00005", "no_number"),  # Nor is a row counter.
     ("", "", "no_number"),
-    (PAID[9], "", "no_number"),
+    (PAID[9], "", "one_number"),
+    (PAID[9], "00005", "one_number"),
 ])
 def test_the_question_says_whether_two_that_name_nobody_share_a_number(client, make_case, ours, theirs, stated):
     cid = _case(client, make_case, [BEFORE, _blank(PAID, _9=ours), AFTER], [_blank(GOT, _9=theirs), SPENT])
@@ -155,7 +156,15 @@ def test_the_question_says_whether_two_that_name_nobody_share_a_number(client, m
 def test_two_that_write_only_each_others_names_wait_together(client, make_case, payee, payer, groups):
     cid = _case(client, make_case, [BEFORE, _blank(PAID, payee), AFTER], [_blank(GOT, payer, _9="SYN-Z105"), SPENT])
     assert _rules(cid) == [] and _groups(cid) == [_flows(cid)] * groups
-    assert len(track_all(client, cid)["mirror_pending"]) == groups
+    pending = track_all(client, cid)["mirror_pending"]
+    assert [group["facts"]["unnamed"] for group in pending] == ["different_numbers"] * groups
+
+
+@pytest.mark.parametrize("number", [PAID[9], ""])
+def test_two_that_name_nobody_and_write_no_time_of_day_ask_nothing(client, make_case, number):
+    cid = _case(client, make_case, [BEFORE, _blank(PAID, _0="2041-03-15", _9=number), AFTER],
+                [_blank(GOT, _0="2041-03-15", _9=number), SPENT])
+    assert _rules(cid) == [] and _groups(cid) == []
 
 
 def test_a_word_in_the_number_cell_never_joins_records_that_name_a_third_account(client, make_case):
@@ -211,6 +220,21 @@ def test_a_payment_judged_one_of_two_copies_keeps_its_money_on_the_line_that_nam
     assert not graph["mirror_pending"]
     assert [(edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]] == [
         ("SYN-A-0001", "SYN-B-0002", 1, "100.00")]
+
+
+def test_two_copies_judged_one_ask_once_about_the_receipt_that_names_nobody(client, make_case):
+    from test_same_side_mirror_b2 import PAYEE, PAYER
+    from test_same_side_pending import _decide
+    cid = make_case("Synthetic copies and a receipt that name nobody")
+    register(client, cid, (PAYER[0], PAYER[1].replace(b",SYN-B-0002,", b",,")))
+    register(client, cid, (PAYEE[0], PAYEE[1].replace(b",SYN-A-0001,", b",,")))
+    assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    [group] = db.q_raw("""select count(*) members,json_extract_string(any_value(g.facts_json),'$.unnamed') unnamed
+        from mirror_group_members m join mirror_groups g using(case_id,group_key) where case_id=? group by group_key""", [cid])
+    assert group["members"] == 2
+    [pending] = track_all(client, cid)["mirror_pending"]
+    assert decide(client, cid, pending, "same").status_code == 200
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["count"]["upper"] == 1
 
 
 @pytest.mark.parametrize("written", ["不详", "-", ""])
