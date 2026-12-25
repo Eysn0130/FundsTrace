@@ -893,7 +893,8 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     if not found:
         return {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found})
-    texts = {flow: _written({**prior, **{
+    renumbered = written_numbers(case, priors, excluded)
+    texts = {flow: _written({**prior, **({"trade_no": renumbered[flow]} if flow in renumbered else {}), **{
         field: min(values) for field, values in more.get(flow, {}).items() if len(values) == 1}}, still) for flow, prior in priors.items() if flow in rows}
     # One reading of each journal record: a large plan keeps them packed.
     clocks, paths = {}, {}
@@ -967,6 +968,40 @@ def printed_again(row, flows, beside, order, *, seconds, still=frozenset(), told
     return None
 
 
+def balance_tells_nothing(case, by_position, positions, excluded=()):
+    """Of these rows, those whose balance proves no one posting: their account's never moves, or the same amount moved
+    the other way at the written time (a day where the row writes the day alone), here or among the registered flows."""
+    still = still_accounts(by_position, {by_position[pos].get("self_account") for pos in positions})
+
+    def slot(row, side):
+        return (row.get("trade_time_utc") is not None, row.get("trade_time_utc") or row["trade_time"], Decimal(str(row["amount"] or 0)),
+                row.get("currency") or "CNY", row.get("self_account") or "", side)
+    back = {slot(row, _own_side(row)) for row in by_position.values()}
+    wanted = {pos: slot(by_position[pos], "payee" if _own_side(by_position[pos]) == "payer" else "payer") for pos in positions}
+    utc, moment, amount, currency, own, side = map(list, zip(*wanted.values()))
+    back |= {(row["utc"], row["moment"], row["amount"], row["currency"], row["own"], "payer" if row["paid"] else "payee") for row in db.q_raw("""
+            with w as (select distinct unnest(?::boolean[]) utc,unnest(?::timestamp[]) moment,unnest(?::decimal(38,2)[]) amount,
+                unnest(?::varchar[]) currency,unnest(?::varchar[]) own,unnest(?::boolean[]) paid)
+            select w.* from w where exists (select 1 from flows v join flow_sources f on f.case_id=v.case_id and f.flow_id=v.id
+                where v.case_id=? and v.self_account=w.own and (v.trade_time_utc is not null)=w.utc
+                  and coalesce(v.trade_time_utc,v.trade_time)=w.moment and v.amount=w.amount and v.currency=w.currency
+                  and (v.payer_account=v.self_account)=w.paid and f.source_id not in (select unnest(?::varchar[])))""",
+        [utc, moment, amount, currency, own, [end == "payer" for end in side], case, sorted(excluded)])}
+    return {pos for pos, key in wanted.items() if key in back or by_position[pos].get("self_account") in still}
+
+
+def written_numbers(case, flows, excluded=()):
+    """``{flow: number}`` of flows none of whose active rows writes the number they were booked under, one of those written."""
+    return {row["flow_id"]: row["number"] for row in db.q_raw(f"""
+            select f.flow_id,min(json_extract_string(json_extract_string(r.details_json,'$.{table.table_structure_reading.DETAIL_FIELD}'),
+                       '$.duplicate_support.{OWN_NUMBER}')) number from flow_sources f
+            join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
+            join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+            where f.case_id=? and f.flow_id in (select unnest(?::bigint[])) and f.source_id not in (select unnest(?::varchar[]))
+            group by f.flow_id having bool_and(contains(r.details_json,'{OWN_NUMBER}'))""",
+        [case, sorted(flows), sorted(excluded)]) if row["number"]}
+
+
 def registered(case, waiting, by_position, incoming, history, numbers, stored, plan, order):
     """``{position: (flow, note)}``: rows the originals leave open beside registered flows, and the flow each of them
     states again (``printed_again``). ``stored``: the numbers of a registered row; ``order``: flows in their stable order."""
@@ -980,7 +1015,7 @@ def registered(case, waiting, by_position, incoming, history, numbers, stored, p
             entries[entry[0]].append(entry)
         timed = second(row, plan["records"][pos - 1]["details"]) is not None
         same = printed_again(
-            row, {flow: prints[0][1] for flow, prints in entries.items()},
+            row, {flow: overlap.as_written(prints[0][1]) for flow, prints in entries.items()},
             [other for other in incoming.get(overlap._key(row), ()) if other["_source_row"] != pos], order,
             seconds=entries.keys() - set(minutes) if timed else (), still=still,
             told=lambda flow: _told("number", numbers(pos), [(stored(entry) or (None, None))[1] for entry in entries[flow]]))

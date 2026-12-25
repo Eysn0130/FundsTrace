@@ -595,6 +595,15 @@ SHARED_NUMBER_NOTE = "与已登记来源同账户、同一时间、同金额、�
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
 
+# The transaction number a registered row writes where its flow was booked under another one.
+_OWN_NUMBER = "_own_number"
+
+
+def as_written(prior):
+    """A registered row's facts with the transaction number it writes itself (``import_reprints.OWN_NUMBER``)."""
+    return {**prior, "trade_no": prior[_OWN_NUMBER]} if prior.get(_OWN_NUMBER) else prior
+
+
 def _own_side(row):
     own = row.get("self_account")
     ends = row.get("payer_account"), row.get("payee_account")
@@ -646,12 +655,17 @@ class _UntellingNumbers:
         return number in self._incoming
 
     def _repeated(self, source, number):
+        from . import import_reprints
         if source not in self._registered:
             self._registered[source] = {row[0] for row in db.con().execute("""
-                select v.trade_no from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
-                where f.case_id=? and f.source_id=? and coalesce(v.trade_no,'')<>'' group by v.trade_no
+                select coalesce(case when contains(r.details_json,?) then json_extract_string(json_extract_string(
+                    r.details_json,'$.table_structure_basis'),?) end,v.trade_no) number
+                from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+                where f.case_id=? and f.source_id=? and coalesce(v.trade_no,'')<>'' group by number
                 having count(distinct hash(coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
-                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')))>1""", [self._case, source]).fetchall()}
+                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')))>1""",
+                [import_reprints.OWN_NUMBER, f"$.duplicate_support.{import_reprints.OWN_NUMBER}", self._case, source]).fetchall()}
         return number in self._registered[source]
 
     def _voucher(self, place, row, original):
@@ -670,7 +684,7 @@ class _UntellingNumbers:
     def _stated(self, key, extra):
         if key not in self._numbers:
             self._numbers[key] = ({stated_trade_no(row) for row in (*self._groups[key], *extra)},
-                                  {stated_trade_no(entry[1]) for entry in self._history.get(key, ())})
+                                  {stated_trade_no(as_written(entry[1])) for entry in self._history.get(key, ())})
         return self._numbers[key]
 
     def tell_nothing(self, key, extra, row, original, prior, other, place):
@@ -2529,7 +2543,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                coalesce(
                    try(json_extract_string(json_extract_string(r.details_json,'$.table_structure_basis'),
                                            '$.duplicate_support.observed_sha256')),
-                   json_extract_string(r.details_json,'$.flow_sha256'))
+                   json_extract_string(r.details_json,'$.flow_sha256')),
+               case when contains(r.details_json,'{import_reprints.OWN_NUMBER}') then json_extract_string(json_extract_string(
+                   r.details_json,'$.table_structure_basis'),'$.duplicate_support.{import_reprints.OWN_NUMBER}') end
         from import_records r
         join selected v on r.case_id=v.case_id and r.source_id=v.source_id and r.record_no=v.source_row
         join import_sources s on s.case_id=v.case_id and s.source_id=v.source_id
@@ -2559,7 +2575,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             prior = dict(zip(fields, values[:len(fields)]))
             (src, version, member, sha, number, alternate,
              filename, sheet, row_kind, source_sha, encoding, record_key, declared, voucher, link,
-             repeated, observed) = values[len(fields):]
+             repeated, observed, own_number) = values[len(fields):]
             if (key := _key(prior)) not in incoming:
                 continue
             if link == "imported":
@@ -2567,6 +2583,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             # P5 can promote the surviving duplicate to imported. The
             # observation still belongs to this physical row, not the role.
             prior["_observed_sha256"] = observed
+            prior[_OWN_NUMBER] = own_number
             if repeated:
                 repeat_flows.add(fid)
             members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
@@ -2594,6 +2611,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
     similar = import_reprints.candidates(case, incoming, history)
     by_position = {row["_source_row"]: row for row in rows}
+    # As this upload writes them: a row may take the facts of the posting it prints below.
+    written_here = {pos: stated_trade_no(row) for pos, row in by_position.items()}
 
     def file_of(member):
         """The physical file a member belongs to (H2): every sheet of one workbook is one file."""
@@ -3781,15 +3800,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                told = not untelling.tell_nothing(key, read_only[key], item, original, prior, other, (src, old_member, old_number))
-                if not told and untelling.no_balance(item, prior, (src, old_member)):
+                seen = as_written(prior)
+                told = not untelling.tell_nothing(key, read_only[key], item, original, seen, other, (src, old_member, old_number))
+                if not told and untelling.no_balance(item, seen, (src, old_member)):
                     # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
                     told = True
                     number_questions[pos][
                         f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"] = None
-                if told and _distinct(item,original,prior,other) or (
+                if told and _distinct(item,original,seen,other) or (
                         (sha, old_number) != (members.get(member), number)
-                        and _states_another(item, prior, numbers=told)):
+                        and _states_another(item, seen, numbers=told)):
                     continue
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)
@@ -3822,7 +3842,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                                 by_numbers and (other is None or other[2] is None),
                                                 (src, old_member))
                 if not told:
-                    untold[item["_source_row"]] = fid, prior
+                    untold[item["_source_row"]] = fid, prior, f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"
                 elif not special_pair:
                     undecided.add(item["_source_row"])
                 if special_pair:
@@ -4010,6 +4030,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     waiting = {pos for pos in held if history.get(_key(by_position[pos]))}
     for pos, (fid, reason) in import_reprints.registered(
             case, waiting, by_position, incoming, history, numbers_of, registered_numbers, plan, in_stable_order).items():
+        # Booked under another number than either writes, the flow keeps its facts.
+        facts = next(entry[1] for entry in history[_key(by_position[pos])] if entry[0] == fid)
+        if facts.get(_OWN_NUMBER) and not import_reprints.adopt(plan, by_position, pos, facts, reason):
+            continue
         hold_reasons.pop(pos, None)
         plan.get("_card_conflict_notes", {}).pop(pos, None)
         plan.get(_REFERENCE_HOLDS, {}).pop(pos, None)
@@ -4018,17 +4042,24 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         details["reason"] = (details.get("reason", "") + " " + reason).strip()
     # A row that only such a number tells from a registered one, their balances alike, is that posting: booked as its
-    # other print it stays when either file is withdrawn. One row of a file to each registered flow.
-    booked_here = {(file_of(plan["records"][pos - 1]["member_path"]), fid) for pos, fid in plan.get("_card_existing_postings", {}).items()}
-    for pos in sorted(held & untold.keys()):
-        fid, prior = untold[pos]
+    # other print it stays when either file is withdrawn. Where the amount came back at that time, the balance never
+    # moves, or the file states that flow under another number already, nothing proves it: it counts and is asked.
+    booked_here = {(file_of(plan["records"][pos - 1]["member_path"]), fid): pos
+                   for pos, fid in plan.get("_card_existing_postings", {}).items()}
+    settled_here = [pos for pos in sorted(held & untold.keys()) if pos not in hold_reasons
+                    and pos not in plan.get("_card_conflict_notes", {}) and pos not in plan.get(_REFERENCE_HOLDS, {})]
+    open_here = import_reprints.balance_tells_nothing(case, by_position, settled_here, excluded) if settled_here else set()
+    for pos in settled_here:
+        fid, prior, named = untold[pos]
         spot = file_of(plan["records"][pos - 1]["member_path"]), fid
-        if (spot in booked_here or pos in hold_reasons or pos in plan.get("_card_conflict_notes", {})
-                or pos in plan.get(_REFERENCE_HOLDS, {}) or not import_reprints.adopt(plan, by_position, pos, prior, SHARED_NUMBER_NOTE)):
-            continue
-        booked_here.add(spot)
-        held.discard(pos)
-        plan.setdefault("_card_existing_postings", {})[pos] = fid
+        first = booked_here.get(spot)
+        if pos in open_here or first is not None and written_here[first] != written_here[pos]:
+            held.discard(pos)
+            number_questions[pos][named] = None
+        elif import_reprints.adopt(plan, by_position, pos, prior, SHARED_NUMBER_NOTE):
+            booked_here.setdefault(spot, pos)
+            held.discard(pos)
+            plan.setdefault("_card_existing_postings", {})[pos] = fid
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
     # same original read another way is that row and stays out, and so do one whose registered row cannot be read and
     # one that only a number standing for nothing tells apart (_UntellingNumbers): the posting is counted beside it.
