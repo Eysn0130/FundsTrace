@@ -931,3 +931,17 @@ def test_balances_too_few_to_tell_the_credit_left_leave_no_bill_silent():
     rows = [("100.00", "超市", "消费", "8900.00"), ("50.00", "超市", "", "8850.00"), ("20.00", "超市", "消费", "8830.00"), ("13.00", "超市", "", "8817.00")]
     found = titled([*TITLED, "交易类型", "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
     assert all(way for way, _ in found) and sum(asked for _, asked in found) == 1
+
+
+def test_instalments_taken_off_a_bill_do_not_turn_its_balances():
+    rows = [("100.00", "超市", "1100.00"), ("-500.00", "还款", "600.00"), ("50.00", "加油", "650.00"), ("1200.00", "商场", "1850.00"),
+            ("-1200.00", "消费分期", "650.00"), ("800.00", "家电", "1450.00"), ("-800.00", "消费分期", "650.00"), ("30.00", "餐饮", "680.00")]
+    found = titled([*TITLED, "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    assert [way for way, _ in found] == ["out", "in", "out", "out", "in", "out", "in", "out"]
+    assert sum(asked for _, asked in found) == 1
+
+
+def test_one_word_that_the_balances_deny_asks_about_the_bill():
+    rows = [("-100.00", "超市", "8900.00"), ("-50.00", "加油站", "8850.00"), ("150.00", "还款", "9000.00"), ("-20.00", "餐饮", "8980.00")]
+    found = titled([*TITLED, "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    assert all(way for way, _ in found) and sum(asked for _, asked in found) == 1
