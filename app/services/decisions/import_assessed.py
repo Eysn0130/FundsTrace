@@ -4,7 +4,8 @@ A model only names a column's use. The program then reads the entire region
 back, asks whether every written cell can carry that use, lists every other
 physical column as a competitor and removes each with a fact it recomputes.
 Money, balance and direction columns must also close every balance step that
-can be computed, at least one, without the rule's minimum of steps.
+can be computed, at least one, without the rule's minimum of steps. An amount
+whose direction nobody has read may be told by the sizes of the steps instead.
 
 Unlike the balance-chain rule this proves nothing beyond doubt, so a supported
 result is only a candidate: nothing is adopted without a calibration entry of
@@ -26,13 +27,16 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v4"
+VERSION = "import-assessed-v5"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
 ASSESSED, RULED = "assessed", "rule"
 RULE_VERSION = f"{VERSION}:import-verified-v1"
 WHOLE, CHAIN = "whole_column", "chain_closed"
+# The amount is by how much the balance moves at every step, whichever way: no direction is read or concluded.
+MOVES = "balance_moves"
+_MOVE_STEPS, _MOVE_SIZES = 5, 3
 # Times nothing else in their rows bears out, under a heading that itself names the posting (发生日, 交易时间). Under any
 # other heading they are refused: the day of a clearing, an approval or a file reads the same as that of the posting,
 # and a table may state no time of its postings at all.
@@ -51,7 +55,8 @@ registry.register_reasons({UNREADABLE}, kind="unfinished")
 registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, OTHER_DAY, DAY_UNWITNESSED, FACTS_CHANGED},
                           kind="improvable")
 _FACTS = ("column_fits", "chain_closes", "rival_none", "rival_decided", "rival_identity", "rival_empty",
-          "rival_other_use", "rival_misfit", "rival_chain_broken", "days_in_numbers")
+          "rival_other_use", "rival_misfit", "rival_chain_broken", "rival_steps_missed",
+          "days_in_numbers", "balance_moves")
 claims.register_kinds(_FACTS)
 
 _MONEY = frozenset({"amount", "income_amt", "expense_amt", "balance"})
@@ -160,10 +165,17 @@ def _carries(field, column, region, profile):
                                                                          "direction", "currency"))
 
 
-def one_sum(region, posted):
+# What the account may owe, may spend or has blocked: no other sum of the posting. 贷方金额 (CREDIT_AMT), 透支 and 圈存 are.
+_STANDING_SUM = re.compile(r"(?:授信|可用|剩余)(?:总)?(?:数额|金额)|(?:冻结|止付)(?:数额|金额)|available(?:amount|amt)|(?:frozen|hold|held)(?:amount|amt)")
+
+
+def one_sum(region, posted, *, standing=False):
     """Whether the `posted` columns are the only sums the region writes: beside another one (原币金额, 折人民币) a
-    currency column may mean either."""
-    return not any(n not in posted and table_import.other_sum(heading) and _written(region.cells.get(n, ()))
+    currency column may mean either. `standing`: whether 冻结金额 and its like count as another sum too, which the
+    balance rule keeps since it adopts without a calibration."""
+    return not any(n not in posted and table_import.other_sum(heading)
+                   and (standing or not _STANDING_SUM.fullmatch(table_import._norm(heading)))
+                   and _written(region.cells.get(n, ()))
                    for n, heading in region.headings.items())
 
 
@@ -247,6 +259,111 @@ def _chain(region, roles):
     return steps, True if steps and len(orders) == 1 and not unread else None
 
 
+# A balance that is owed moves by the principal, not by what was paid.
+_DEBT = re.compile(r"贷款|借款|欠|负债|本金|融资|应还|未还|待还|loan|debt|principal|owed|outstanding", re.I)
+# What may part one account's ledger into several: the headings of accounts, sub-accounts, savings types and cash or remittance.
+_ACCOUNT_WORD = re.compile(r"[账帐][号户]|卡号|子[账帐]|子户|分户|分[账帐]|储种|存款种类|钞|册号|笔号|account|acct|card", re.I)
+# A share of the principal moves an owed balance, whatever that balance is headed.
+_REPAID = re.compile(r"还本|归还|还款|repay", re.I)
+_PARTY_WORD = re.compile(r"对[方手]|往来|收款|付款|汇款|转[入出]|counter|oppo|other|payee|payer|benef", re.I)
+_UNIT = re.compile(r"(?:百万|十万|[亿万千百])元?(?=$|[\W_])|(?<=[\W_额])[分角](?=[\W_]|$)")
+
+
+class _Steps(NamedTuple):
+    """The balance steps in the order the postings were made, {row: signed step}, and the same rows read the other way."""
+    taken: Mapping
+    other: Mapping
+
+
+def _steps(region, roles, column, profile):
+    """The balance steps of a region, or None where the order of the postings or the account of a row is not settled.
+
+    A column of the differences between neighbouring balances states every step of the wrong reading, or of accounts
+    read as one: only the decided times tell the reading, and only a decided account column the sequences."""
+    from . import import_queue
+
+    balance, clock = roles.get("balance"), roles.get("trade_time")
+    if balance is None or clock is None or not {"self_account", "self_card"} & roles.keys():
+        return None
+    if (_DEBT.search(table_import._norm(region.headings.get(balance, "")))
+            or _REPAID.search(table_import._norm(region.headings.get(column, "")))):
+        return None
+    for n, cells in region.cells.items():
+        if n not in region.decided and n != column and len({str(text or "").strip() for text in cells}) > 1:  # a blank is a value here
+            name = table_import._norm(region.headings.get(n, ""))
+            if (_ACCOUNT_WORD.search(name) and not _PARTY_WORD.search(name)
+                    or "currency" in import_queue._open_uses(region.headings.get(n, ""), profile)
+                    or _carries("currency", n, region, profile)):
+                return None  # it may part the rows into accounts or currencies
+    balances = [import_queue._chain_money(text) for text in region.cells[balance]]
+    times = [table_import._time(text) if text else None for text in region.cells[clock]]
+    if None in balances or None in times:
+        return None
+    keys = [n for n, role in sorted(region.decided.items()) if role in ("self_account", "self_card", "currency")]
+    down, up, last, ahead, back = {}, {}, {}, False, False
+    for index, balance_now in enumerate(balances):
+        key = tuple(region.cells[n][index] for n in keys)
+        if key in last:
+            before = last[key]
+            down[index], up[before] = balance_now - balances[before], balances[before] - balance_now
+            ahead, back = ahead or times[index] > times[before], back or times[index] < times[before]
+        last[key] = index
+    if ahead == back or len(down) * 2 < len(balances):
+        return None  # no order, both orders, or mostly rows no step reaches
+    return _Steps(down, up) if ahead else _Steps(up, down)
+
+
+def _money_at(region, column):
+    from . import import_queue
+    return [import_queue._chain_money(text) for text in region.cells[column]]
+
+
+def _moves(region, roles, column, profile):
+    """The balance steps (`_Steps`) whose size `column` states, every one of them, or None.
+
+    Five steps of three different sizes: what else a row writes beside its balance does not do that. Every direction
+    that can be read, and every minus sign, must agree with its step."""
+    from . import import_queue
+
+    steps = _steps(region, roles, column, profile)
+    if steps is None or len(steps.taken) < _MOVE_STEPS:
+        return None
+    units = [(_UNIT.findall(_plain(heading)), table_import._header_parts(heading, profile)[1])
+             for heading in (region.headings.get(n, "") for n in (column, roles["balance"]))]
+    money, balances = _money_at(region, column), _money_at(region, roles["balance"])
+    sizes = {abs(money[index]) for index, step in steps.taken.items() if step and money[index] is not None and abs(money[index]) == abs(step)}
+    if (units[0] != units[1] or len(sizes) < _MOVE_SIZES
+            or any(money[index] is None or abs(money[index]) != abs(step) for index, step in steps.taken.items())
+            # What no step reaches is borne out by nothing: there a difference column writes a zero or the balance itself.
+            or any(index not in steps.taken and (not size or abs(size) == abs(balances[index])) for index, size in enumerate(money))):
+        return None
+    flags = region.cells[roles["direction"]] if "direction" in roles else (None,) * len(money)
+    for index, step in steps.taken.items():
+        side = import_queue._chain_flag(flags[index]) if flags[index] else None
+        if step and (side is not None and (side == "in") != (step > 0) or side is None and money[index] < 0 < step):
+            return None
+    return steps
+
+
+def _misses(region, column, steps):
+    """(steps stated, steps written) where a rival states fewer than half of the steps it writes a sum at, in either
+    reading, else None. A blank or a zero says nothing where others are written: 收入 is empty where money went out."""
+    money, found = _money_at(region, column), []
+    for reading in steps:
+        written = [(abs(money[index]), abs(step)) for index, step in reading.items() if money[index]]
+        stated = sum(size == step for size, step in written)
+        if not written:
+            # Zeros throughout are no sum of these postings; a sum written at none of the steps is not told.
+            zeros = sum(size is not None and bool(reading.get(index)) for index, size in enumerate(money))
+            if any(money) or not zeros:
+                return None
+            written = [None] * zeros
+        elif stated * 2 >= len(written):
+            return None
+        found.append((stated, len(written)))
+    return max(found)
+
+
 def _numbers_postings(region, column, profile):
     """(whether a column may hold the postings' own numbers, whether it surely does): the first may speak against a
     day, only the second for one. A file's, a log's or a batch's serial number carries the day of that process."""
@@ -310,13 +427,16 @@ def _mostly_times(cells):
     return bool(written) and sum(table_import._time(text) is not None for text in written) * 2 >= len(written)
 
 
-def competition(region, field, column, profile):
+def competition(region, field, column, profile, *, moves=None):
     """Every other physical column of the region: (column, exclusion fact or None), in column order.
 
     The set is complete by construction: it is the region's own columns less
     the asked one. A column is removed only by what the rules already decided,
     by its content, by a heading naming another subject, or by a balance chain
-    it breaks. An unfamiliar heading over fitting content stays open."""
+    it breaks. An unfamiliar heading over fitting content stays open. `moves`:
+    the balance steps the asked amount states (`_moves`); a column is out only
+    where it misses them in both readings, and never one whose heading may name
+    the posted sum, an income or an expense."""
     from . import import_proofs, import_queue
 
     roles = _roles(region)
@@ -338,6 +458,8 @@ def competition(region, field, column, profile):
             kind = "rival_misfit"
         elif names_other(field, heading, profile):
             kind = "rival_other_use"
+        elif moves is not None and set(import_queue._column_roles(heading, profile)) & set(_POSTED):
+            kind = None
         elif (uses := import_queue._column_roles(heading, profile)) and field not in uses:
             kind = "rival_other_use"
         elif field in _TEXT and (import_queue._OTHER_NOTE.fullmatch(name) or _OTHER_SUBJECT.fullmatch(name)
@@ -348,9 +470,13 @@ def competition(region, field, column, profile):
             # One heading names the posting; the other does not, and its rows state other days.
             kind = "rival_other_use"
         elif field in CHAINED:
-            steps, closes = _chain(region, {**roles, field: n})
-            if closes is False:
-                kind, numbers = "rival_chain_broken", {**numbers, "steps": steps}
+            if moves is not None:
+                if missed := _misses(region, n, moves):
+                    kind, numbers = "rival_steps_missed", {**numbers, "stated": missed[0], "compared": missed[1]}
+            else:
+                steps, closes = _chain(region, {**roles, field: n})
+                if closes is False:
+                    kind, numbers = "rival_chain_broken", {**numbers, "steps": steps}
         found.append((n, _fact(kind, region, n, numbers, read) if kind else None))
     return found
 
@@ -383,15 +509,22 @@ def verify(region, field, column, profile):
         return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]
-    path = WHOLE
+    path, moves = WHOLE, None
     if field in CHAINED:
         roles = {**_roles(region), field: column}
         steps, closes = _chain(region, roles)
-        if not closes:
+        if closes is None and field == "amount":
+            moves = _moves(region, roles, column, profile)
+        if not closes and moves is None:
             return refused("refuted" if closes is False else "insufficient",
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
-        facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
-        path = CHAIN
+        if moves is None:
+            facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
+            path = CHAIN
+        else:
+            facts.append(_fact("balance_moves", region, column, {"steps": len(moves.taken)},
+                               [column, roles["balance"], [[index, str(step)] for index, step in sorted(moves.taken.items())]]))
+            path = MOVES
     if field == "trade_time":
         against, number = _days_in_numbers(region, column, profile)
         if against:
@@ -404,7 +537,7 @@ def verify(region, field, column, profile):
             facts.append(_fact("days_in_numbers", region, number, {"rows": len(cells)}, [number, list(region.cells[number])]))
             # A batch run keeps the order of the postings too: no order shows whose clock it is.
             path = WHOLE if names or not _clocks(region, column) else DAY_ONLY
-    rivals = competition(region, field, column, profile)
+    rivals = competition(region, field, column, profile, moves=moves)
     scope = _digest([VERSION, region.member_path, region.header_row, list(region.rows), field, column,
                      [[n, fact.kind if fact else None, fact.digest if fact else None] for n, fact in rivals],
                      [fact.digest for fact in facts]])

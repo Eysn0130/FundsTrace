@@ -1238,7 +1238,7 @@ def _may_be_of_another_sum(region, moved, currency, others):
     """Whether the currency column may name another sum than the `moved` one the chain chose by its figures:
     beside another sum by its heading, or, where it writes a foreign currency, another column of figures,
     a heading that says the sum is converted, or the account's own currency written differently."""
-    if not import_assessed.one_sum(region, moved):
+    if not import_assessed.one_sum(region, moved, standing=True):
         return True
     said = [table_import._source_currency(str(text or "").strip()) for text in region.cells.get(currency, ())]
     if not set(said) - {"", "CNY"}:
