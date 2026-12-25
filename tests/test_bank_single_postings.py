@@ -29,7 +29,7 @@ def entries():
 
 def assert_exact(client, cid):
     page = client.get(f"/api/v1/cases/{cid}/flows").json()
-    selected = [row for row in page["items"] if not row["trade_no"].startswith("SYN-PREV1")]
+    selected = [row for row in page["items"] if not row["trade_no"].startswith("SYN-PREV")]
     assert len(selected) == 2
     assert {row["balance"] for row in selected} == {"987.66", "975.32"}
     graph = tracked_graph(client, cid, targets(client, cid))

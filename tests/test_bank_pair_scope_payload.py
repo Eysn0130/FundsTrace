@@ -1305,7 +1305,7 @@ def test_roles_read_whole_candidate_books_but_not_unrelated_accounts(client, dat
     assert selected["requested"] == [("current", cid, active), ("effective", cid, set(map(int, role["flow_ids"])))]
     # The previous posting has a different reference. Its current balance must
     # still be checked even though this is only a source-role proof.
-    prior, = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PREV-A'", [cid])
+    prior, = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PREV-A1'", [cid])
     database.x("update flows set balance=balance+1 where case_id=? and id=?", [cid, prior["id"]])
     assert pairs.source_role_pairs(cid) == []
 
@@ -2221,7 +2221,7 @@ def test_known_reference_json_list_shape_matches_frozen_json_each(client, databa
     add_reference_field_record(database, cid, "SYN-PAIR1", "交易流水号")
     field = {"column": "交易流水号", "raw": "SYN-PAIR1"}
     shapes = {"array": json.dumps([field]), "object": json.dumps({"one": field}),
-        "duplicate-key": '{"same":{"column":"交易流水号","raw":"SYN-PAIR1"},"same":{"column":"交易流水号","raw":"SYN-PREV-A"}}',
+        "duplicate-key": '{"same":{"column":"交易流水号","raw":"SYN-PAIR1"},"same":{"column":"交易流水号","raw":"SYN-PREV-A1"}}',
         "object-fields": json.dumps(field), "empty-array": "[]", "empty-object": "{}",
         "nested-array": json.dumps([[field]]), "mixed-array": json.dumps([None, 17, field, [field]]),
         "string": json.dumps("SYN scalar"), "number": "17", "boolean": "true", "json-null": "null", "sql-null": None}
@@ -2233,7 +2233,7 @@ def test_known_reference_json_list_shape_matches_frozen_json_each(client, databa
     assert actual == {ref for ref, positions in expected.items() if len(positions) != 1}
     matching = shape in {"array", "object", "duplicate-key", "mixed-array"}
     assert ("SYN-PAIR1" in actual) == matching
-    assert ("SYN-PREV-A" in actual) == (shape == "duplicate-key")
+    assert ("SYN-PREV-A1" in actual) == (shape == "duplicate-key")
     assert exact_value(pairs.project(cid)[:2]) == exact_value(legacy_projection(database, cid, monkeypatch)[:2])
 
 
@@ -2709,7 +2709,7 @@ def test_signed_amount_shares_only_identical_builtin_snapshot_text(client, datab
 
     def validated(value):
         result = validate(value)
-        if subclass and result['row']['trade_no'] == 'SYN-PREV-A':
+        if subclass and result['row']['trade_no'] == 'SYN-PREV-A1':
             if subclass == 'signed': result['signed_amount'] = Text(result['signed_amount'])
             else: result['row']['amount'] = Text(result['row']['amount'])
         return result

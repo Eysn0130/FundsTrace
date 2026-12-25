@@ -20,9 +20,9 @@ from test_source_ledger import add_source
 def entries():
     result = []
     for own, other, reference, direction, stamp, amount, balance in [
-        ("SYN-A", "SYN-PREV-X", "SYN-PREV-A", "出", "09:00:00", "1.00", "1000.00"),
+        ("SYN-A", "SYN-PREV-X", "SYN-PREV-A1", "出", "09:00:00", "1.00", "1000.00"),
         ("SYN-A", "SYN-B", "SYN-PAIR1", "出", "09:00:01", "37.41", "962.59"),
-        ("SYN-B", "SYN-PREV-Y", "SYN-PREV-B", "进", "09:00:00", "1.00", "2000.00"),
+        ("SYN-B", "SYN-PREV-Y", "SYN-PREV-B1", "进", "09:00:00", "1.00", "2000.00"),
         ("SYN-B", "SYN-A", "SYN-PAIR1", "进", "09:00:01", "37.41", "2037.41"),
     ]:
         row = dict.fromkeys(HEADERS, "")
@@ -53,7 +53,7 @@ def encoded(rows, *, archive=False, headers=HEADERS):
 def targets(client, cid):
     response = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"})
     assert response.status_code == 200, response.text
-    return [row for row in response.json()["items"] if not row["trade_no"].startswith("SYN-PREV1")]
+    return [row for row in response.json()["items"] if not row["trade_no"].startswith("SYN-PREV")]
 
 
 def tracked_graph(client, cid, rows):

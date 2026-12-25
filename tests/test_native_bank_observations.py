@@ -150,7 +150,7 @@ def test_a_zero_without_a_direction_is_kept_as_a_zero_and_asks_nothing(client, m
     assert [(item["disposition"], item["reason_code"]) for item in items] == [
         ("imported", "transaction_valid"), *[("non_monetary", "zero_amount")] * 2, *[("unresolved", "missing_amount")] * 2]
     flows = client.get(base + "/flows", params={"granularity": "observations"}).json()["items"]
-    zeros = [item for item in flows if item["trade_no"].startswith("SYN-ZERO1")]
+    zeros = [item for item in flows if item["trade_no"].startswith("SYN-ZERO")]
     assert [(item["amount"], item["source_ledger"]["direction"]) for item in zeros] == [("0.00", "unknown")] * 2
 
 

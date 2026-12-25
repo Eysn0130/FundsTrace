@@ -25,9 +25,9 @@ def complex_source(scale=2, *, ledger_amount="-0.01"):
                 "交易金额": amount, "交易余额": balance, "交易币种": currency,
                 "交易是否成功": "01", "查询反馈结果原因": "SYN feedback", "日志号": "0", "传票号": "-", "凭证号": "-"}
     bank += [
-        posting("000SYN-PAIR-A", "000SYN-PREV-X", "SYN-PREV-A", "出", "09:00:00", "1.00", "1000.00"),
+        posting("000SYN-PAIR-A", "000SYN-PREV-X", "SYN-PREV-A1", "出", "09:00:00", "1.00", "1000.00"),
         posting("000SYN-PAIR-A", "000SYN-PAIR-B", "SYN-PAIR1", "出", "09:00:01", "37.41", "962.59"),
-        posting("000SYN-PAIR-B", "000SYN-PREV-Y", "SYN-PREV-B", "进", "09:00:00", "1.00", "2000.00"),
+        posting("000SYN-PAIR-B", "000SYN-PREV-Y", "SYN-PREV-B1", "进", "09:00:00", "1.00", "2000.00"),
         posting("000SYN-PAIR-B", "000SYN-PAIR-A", "SYN-PAIR1", "进", "09:00:01", "37.41", "2037.41"),
         posting("000SYN-LEG-A", "000SYN-LEG-X", "SYN-LEG-PREV", "出", "10:00:00", "1.00", "1.00", "USD"),
         posting("000SYN-LEG-A", "000SYN-LEG-B", "SYN-LEG-1", "出", "10:00:01", "0.10", "0.90", "USD"),

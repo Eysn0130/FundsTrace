@@ -71,10 +71,10 @@ def test_two_bank_excerpts_need_independent_ledger_support(client, database, mak
         {**original[index], "交易流水号": "SYN-PREV-" + number, "交易时间": "2038-02-04 " + stamp,
          "交易金额": amount, "交易余额": balance}
         for index, number, stamp, amount, balance in (
-            (0, "EARLY-A", "08:51:00", "2.00", "1001.00"),
-            (2, "EARLY-B", "08:51:00", "3.00", "1999.00"),
-            (0, "LATE-A", "09:11:00", "4.00", last_debit_balance),
-            (2, "LATE-B", "09:11:00", "5.00", "2042.41"),
+            (0, "EARLY-A1", "08:51:00", "2.00", "1001.00"),
+            (2, "EARLY-B1", "08:51:00", "3.00", "1999.00"),
+            (0, "LATE-A1", "09:11:00", "4.00", last_debit_balance),
+            (2, "LATE-B1", "09:11:00", "5.00", "2042.41"),
         )]
     _, support = add_source(client, cid, encoded(witnesses), "balance-witnesses.csv")
     totals = (7, "53.41") if folded else (8, "90.82")

@@ -1058,7 +1058,7 @@ def test_missing_counterparty_markers_preserve_observations_without_graph_endpoi
     raw = database.q_raw("select trade_no,payee_account,amount,currency from flows where case_id=? order by trade_no", [cid])
     assert len(raw) == 3 and {row["payee_account"] for row in raw} == {"SYN-B", "--", "/"}
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    gaps = [row for row in flows if row["trade_no"].startswith("SYN-MISSING1")]
+    gaps = [row for row in flows if row["trade_no"].startswith("SYN-MISSING")]
     assert len(gaps) == 2 and all(row["payee_account"] == "" for row in gaps)
     assert {row["raw_payee_account"] for row in gaps} == {"--", "/"}
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
