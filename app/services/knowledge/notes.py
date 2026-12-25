@@ -138,12 +138,19 @@ def prepare(root, before, data):
 
     notices = {review.LOST + review.plain_name(d["name"]) for d in view["documents"]}
 
+    def stored():
+        """Every label that a link of this library has."""
+        for text in [*(p.get("content") or "" for p in view["pages"]),
+                     *(edit["content"] or "" for edit in view.get("page_edits", {}).values())]:
+            yield from filter(None, (review.parts(match)[2] for match in ANY_LINK.finditer(text)))
+
     def noticed(dest, label):
-        """Whether a label holds words of the reader instead of the user's own."""
-        if dest in withheld and label in ("", withheld[dest]["title"]) or review.HIDDEN_MARK in label:
-            return True
-        # Kept in a draft from before the original came back.
-        return re.sub(r"（\d+）$", "", label) in notices and label != by_id[dest]["title"]
+        """Whether a label holds words of the reader. They are never saved, so a stored label is the user's own."""
+        title = withheld[dest]["title"] if dest in withheld else None
+        if label in ("", title):
+            return bool(title)
+        return ((title and title in label or review.HIDDEN_MARK in label or re.sub(r"（\d+）$", "", label) in notices)
+                and label != by_id[dest]["title"] and label not in stored())
 
     def reader_label(dest, label):
         """The words behind the notice that the reader shows on a link to a page whose original is lost."""
@@ -151,12 +158,9 @@ def prepare(root, before, data):
         if page and label in ("", page["title"]):
             # The target's own title, shown as the notice until the original is back.
             return re.sub(r"[\[\]|]", lambda m: "［］｜"["[]|".index(m[0])], by_id[dest]["title"])
-        for text in [*(p.get("content") or "" for p in view["pages"]),
-                     *(edit["content"] or "" for edit in view.get("page_edits", {}).values())] if page else ():
-            for match in ANY_LINK.finditer(text):
-                words = review.parts(match)[2]
-                if words and label == page["title"] + review.hidden_mark(page["slug"], words):
-                    return words
+        for words in stored() if page else ():
+            if label == page["title"] + review.hidden_mark(page["slug"], words):
+                return words
         raise ValueError("双链的原显示文字无法核对。请重新打开页面，或自己写明这条双链的显示文字。")
 
     def resolve(match):
