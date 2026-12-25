@@ -1130,7 +1130,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # A partial (delta) read never has one: graph_transfer keeps a frame's
     # members only when every tracked record lies on an edge, and a delta only
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
-    if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
+    one_sided = delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]
+    if one_sided:
         traced = {item["anchor_id"] for item in trace_pending}
         dots = _terminal_dots(source, params, traced | asked)
         for item in trace_pending:
@@ -1190,6 +1191,12 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         source_ledger.attach_graph(case_id, canvas_id, result, view)
         # Pending same-pair groups with both sides on this canvas (ticket P0-2).
         result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
+        if one_sided and result["mirror_pending"]:
+            # A member that names no counterparty has no edge: its group's dot sits on its own subtotal line.
+            on = _terminal_dots(source, params, {member for group in result["mirror_pending"] for member in group["member_ids"]})
+            for group in result["mirror_pending"]:
+                if lines := {member: on[member] for member in group["member_ids"] if member in on}:
+                    group["subtotals"] = lines
         # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
         from . import same_side_pairs
         result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)

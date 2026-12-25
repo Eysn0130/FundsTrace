@@ -52,6 +52,10 @@ def test_the_two_records_wait_together_until_answered(client, make_case, ours, t
     graph = track_all(client, cid)
     [group] = graph["mirror_pending"]
     assert sorted(map(int, group["member_ids"])) == pair
+    # The one that names nobody is on its account's subtotal line; one that writes a name has an edge from that name.
+    [blank] = [row for row in (ours[1], theirs[0]) if row[3] == ""]
+    assert [(spot["account"], spot["label"]) for spot in group.get("subtotals", {}).values()] == (
+        [] if blank[4] else [(blank[1], "无对手方支出" if blank is ours[1] else "无对手方收入")])
     [edge] = [edge for edge in graph["edges"] if (edge["source"], edge["target"]) == (A, B)]
     assert (edge["cnt"], edge["total"]) == (1, "43.00")
     flows = lambda: client.get(f"/api/v1/cases/{cid}/stats").json()["flows"]
@@ -92,8 +96,9 @@ def test_two_that_name_nobody_wait_by_one_bank_number(client, make_case, answer)
     before, graph = flows(), track_all(client, cid)
     [group] = graph["mirror_pending"]
     assert sorted(map(int, group["member_ids"])) == pair
-    # Nothing says who paid whom until the two are judged one.
+    # Nothing says who paid whom until the two are judged one: each record is on its own account's subtotal line.
     assert line(graph) == []
+    assert group["subtotals"] == {str(pair[0]): {"account": A, "label": "无对手方支出"}, str(pair[1]): {"account": B, "label": "无对手方收入"}}
     if answer:
         assert decide(client, cid, group, answer).status_code == 200
         graph = track_all(client, cid)

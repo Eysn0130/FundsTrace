@@ -2571,7 +2571,9 @@ function initGraph() {
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
     const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
-    if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
+    const hits=line&&nodePairHits(model)?.get(line.label);
+    if(hits)requestMirrorJudgment('dot',hits);
+    else if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
   // The circled "!" after a number names the account's other cards on hover.
   let cardTitle=false;
@@ -3542,7 +3544,8 @@ function graphHitsAsking(hits) {
     :!hit.kind&&hit.group_key!=null&&asked('pair group:'+hit.group_key));
 }
 function graphNodeAsking(model) {
-  return graphHitsAsking((model?.data?.terminal_subtotals||[]).flatMap(line=>line.trace_anchors||[]).map(anchor=>({kind:'trace',anchor:String(anchor)})));
+  const traced=(model?.data?.terminal_subtotals||[]).flatMap(line=>line.trace_anchors||[]).map(anchor=>({kind:'trace',anchor:String(anchor)}));
+  return graphHitsAsking([...traced,...[...nodePairHits(model)?.values()||[]].flat()]);
 }
 function graphDotPaint(shape,asking) {
   if(!shape||shape.destroyed)return false;
@@ -4980,8 +4983,13 @@ function labelMarked(id) {
   const view=state.graphView;
   return !!(view.traceDotNodes?.has(id) || view.cardMarkNodes?.has(id));
 }
+// A node has one dot. As on an edge, a same-pair group is asked before a traced step.
 function traceNodeDotLine(model) {
-  return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
+  const lines=model?.data?.terminal_subtotals||[], pairs=nodePairHits(model), row=lines.findIndex(line=>pairs?.has(line.label));
+  return row>=0?row:lines.findIndex(line=>line.trace_anchors?.length);
+}
+function nodePairHits(model) {
+  return state.graphView.mirrorDotNodes?.get(model?.id);
 }
 // Marks sit after the right end of one label line, in order; each takes the next free x.
 function labelLineMarks(item) {
@@ -5296,7 +5304,9 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
-  view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
+  view.mirrorDotNodes = mirrorDotNodeHits(g.edges, full.mirror_pending);
+  view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length
+    || view.mirrorDotNodes.get(n.account)?.has(line.label))).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
@@ -5584,6 +5594,8 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     graph.setAutoPaint(false);
     graph.changeData({ nodes, edges });
     try { graph.stopLayout(); } catch (err) { /* 忽略 */ }
+    // changeData merges an account's former facts into the ones it is given: a line it no longer has would stay.
+    const facts = new Map(g.nodes.map(n => [n.account, n]));
     graph.getNodes().forEach(n => {
       const id = n.getModel().id;
       const upd = {};
@@ -5595,8 +5607,9 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
         if (Math.abs(m.x - p.x) > 0.5 || Math.abs(m.y - p.y) > 0.5) upd.x = p.x, upd.y = p.y;
       }
       // 2) 强制同步主账号的标签与样式——G6 的 changeData 不会更新已有节点的这两项
-      const nm = byId.get(id)?.data;
+      const nm = facts.get(id);
       if (nm) {
+        n.getModel().data = nm;
         const wantImg = nodePhotoUrl(nm);
         const wantLabel = nodeLabel(nm);
         const wantStyle = wantImg ? {} : nodeStyle(nm);   // 照片节点不能带圆点样式（防色块）
@@ -7402,10 +7415,7 @@ function mirrorDotEdgeHits(edges, pending) {
     groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
-  const drawn = new Set();
-  for (const edge of edges || []) {
-    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
-  }
+  const drawn = mirrorDrawnIds(edges, pending);
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
@@ -7515,6 +7525,36 @@ async function openDirectionQuestion(id) {
   if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
 }
 
+// The records drawn: on an edge, or on their own account's subtotal line when they name no counterparty.
+function mirrorDrawnIds(edges, pending) {
+  const drawn = new Set((pending || []).flatMap(group => Object.keys(group?.subtotals || {})));
+  for (const edge of edges || []) {
+    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
+  }
+  return drawn;
+}
+
+/* An undecided same-pair group with a record that names no counterparty: that
+ * record has no edge, so the dot sits on its account's subtotal line. As on an
+ * edge, both records of an open pair must be drawn. Account -> label -> hits. */
+function mirrorDotNodeHits(edges, pending) {
+  const drawn = mirrorDrawnIds(edges, pending), nodes = new Map();
+  for (const group of pending || []) {
+    if (group?.group_key == null || !group.subtotals) continue;
+    const open = Array.isArray(group.open_pairs) ? group.open_pairs.map(pair => pair.map(String)) : null;
+    const sides = [group.payer_ids, group.payee_ids].map(ids => (ids || []).map(String));
+    for (const [id, spot] of Object.entries(group.subtotals)) {
+      const asked = open ? open.some(pair => pair.includes(id) && pair.every(member => drawn.has(member)))
+        : sides.every(ids => ids.some(member => drawn.has(member)));
+      if (!asked) continue;
+      const lines = nodes.get(spot.account) || new Map(), hits = lines.get(spot.label) || [];
+      if (!hits.some(hit => hit.group_key === group.group_key)) hits.push({ group_key: group.group_key, anchor: id });
+      nodes.set(spot.account, lines.set(spot.label, hits));
+    }
+  }
+  return nodes;
+}
+
 function mergeDotHits(...maps) {
   const merged = new Map();
   for (const map of maps) for (const [key, hits] of map) merged.set(key, [...(merged.get(key) || []), ...hits]);
@@ -7562,7 +7602,11 @@ function requestMirrorJudgment(trigger, scope = null) {
 function mirrorJudgmentAnchor(key, group) {
   const fallback = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
   if (!mirrorJudgment.anchors.has(key)) return fallback;
-  for (const hits of state.graphView?.mirrorDotEdges?.values?.() || []) {
+  const view = state.graphView, onNodes = [...view?.mirrorDotNodes?.values?.() || []].flatMap(lines => [...lines.values()]);
+  // The row the dot was clicked at first, when its group is still shown there.
+  const at = onNodes.flat().find(item => item.group_key === key && String(item.anchor) === String(mirrorJudgment.anchors.get(key)));
+  if (at) return String(at.anchor);
+  for (const hits of [...view?.mirrorDotEdges?.values?.() || [], ...onNodes]) {
     const hit = hits.find(item => item.group_key === key);
     if (hit) return String(hit.anchor);
   }

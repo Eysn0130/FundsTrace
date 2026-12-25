@@ -65,3 +65,13 @@ test('a later mark on the same line takes the next free place instead of coverin
   assert.ok(second.x - 2.5 >= first.x + 6, 'side by side, not stacked');
   assert.equal(first.y, second.y);
 });
+
+test('a pair question marks its own subtotal line before a traced step does', () => {
+  const h = harness(), data = { account: 'SYN-A', terminal_subtotals: [{ label: '现金收入', trace_anchors: ['9'] }, { label: '无对手方支出' }] };
+  const item = node(data, '合成户名\n现金收入 1笔·1.00\n无对手方支出 1笔·43.00'), y = () => item.children.find(shape => shape.name === 'funds-trace-node-dot').attrs.y;
+  h.state.graphView.traceDotNodes.add('SYN-A'); h.syncTraceNodeDot(item);
+  assert.equal(y(), 20 + 15 * 1.5);
+  h.state.graphView.mirrorDotNodes = new Map([['SYN-A', new Map([['无对手方支出', [{ group_key: 'g1', anchor: '10' }]]])]]);
+  h.syncTraceNodeDot(item);
+  assert.equal(y(), 20 + 15 * 2.5);
+});
