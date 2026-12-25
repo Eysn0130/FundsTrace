@@ -203,14 +203,15 @@ test('a save during the restore wins, and a file another program locks stops nob
   const read = raw.createReadStream, copy = raw.promises.copyFile, busy = () => Object.assign(Error('locked'), { code: 'EBUSY' });
   const patch = (stream, copying = copy) => { raw.createReadStream = stream; raw.promises.copyFile = copying; syncBuiltinESMExports(); };
   t.after(() => patch(read));
-  // The former version is ready to go back, and the broken file is read a last time: now the person saves theirs whole.
+  // The former version is ready to go back, and the broken file is read a last time: now the person saves theirs.
   await put('说明.docx', word('原')); await run('bash', {});
   let saved = false;
   patch((name, options) => {
     const stream = read(name, options);
     if (!saved && name === file('说明.docx') && raw.readdirSync(root).some(one => one.endsWith('.tmp'))) {
       saved = true;
-      stream.once('open', () => { raw.writeFileSync(file('新'), word('手改')); raw.renameSync(file('新'), file('说明.docx')); });
+      // Written in place: Windows lets nobody replace a file that is open.
+      stream.once('end', () => raw.writeFileSync(file('说明.docx'), word('手改')));
     }
     return stream;
   });
