@@ -149,9 +149,8 @@ PLAN_FLAG = "_table_structure_read"
 # code 001 cell by cell, the unexplained status I or A and the flags I and O (F91).
 # It gives a currency column beside 原币金额 to 原币金额 (F92) and looks once more for the
 # heading row of a table that writes its date or its amounts in other words (F93).
-# v16 reads the balance and the serial number under headings that name them by themselves
-# (importer.PLAIN_SYNONYMS: 账面余额, 业务流水), where nothing else in the row names the item; a
-# column that only counts the rows is no serial number.
+# v16 reads the balance under headings that name it by themselves (importer.PLAIN_SYNONYMS:
+# 本次余额, 结存余额), where nothing else in the row names one.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = tuple(range(2, 16))

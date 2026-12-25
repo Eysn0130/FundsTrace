@@ -346,7 +346,7 @@ def test_a_sheet_or_a_file_named_after_the_account_names_the_own_side():
 
 
 # Balances named by their own heading (table-structure-reading-v16)
-@pytest.mark.parametrize("name", ["本次余额", "结存余额", "账面余额", "账面余额(元)"])
+@pytest.mark.parametrize("name", ["本次余额", "结存余额", "本次余额(元)"])
 def test_a_heading_that_names_the_balance_is_read_without_a_question(name):
     known, plain = _read(_head(结余="余额")), _read(_head(结余=name))
     assert [row["balance"] for row in plain["rows"]] == [row["balance"] for row in known["rows"]]
@@ -354,7 +354,7 @@ def test_a_heading_that_names_the_balance_is_read_without_a_question(name):
 
 
 def test_the_balance_now_and_a_serial_number_that_may_count_rows_are_left_to_a_question():
-    for name in ("当前余额", "当前账面余额"):
+    for name in ("当前余额", "当前账面余额", "账面余额"):
         assert not any(row["balance"] for row in _read(_head(结余=name))["rows"])
     for name in ("流水序号", "交易流水序号", "业务流水", "系统流水", "核心流水", "业务流水号"):
         assert not any(row["trade_no"] for row in _read(_head(name, 凭证号="柜员"), lambda i: (f"8{i * 37:06d}",))["rows"])
@@ -387,8 +387,8 @@ def test_two_exports_that_number_their_own_rows_count_their_common_postings_once
 
 def test_it_does_not_compete_with_a_registered_heading_nor_with_its_own_kind():
     known = _read(_head(结余="余额"))
-    beside = _read(_head("账面余额", 结余="余额"), lambda i: ("9.00",))
+    beside = _read(_head("结存余额", 结余="余额"), lambda i: ("9.00",))
     assert [row["balance"] for row in beside["rows"]] == [row["balance"] for row in known["rows"]]
     # Two of them, and nothing says which: neither is taken.
-    twins = _read(_head("账面余额", 结余="本次余额"), lambda i: ("9.00",))
+    twins = _read(_head("结存余额", 结余="本次余额"), lambda i: ("9.00",))
     assert len(twins["rows"]) == len(known["rows"]) and not any(row["balance"] for row in twins["rows"])

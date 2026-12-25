@@ -3272,7 +3272,7 @@ _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt",
                "counter_name": ("counter_name", "payer_name", "payee_name"),
                "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
-               "currency": ("currency",), "trade_no": ("trade_no", "voucher_reference"),
+               "currency": ("currency",),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt")}
 _SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate"
                        r"|^(?:人民币|美元|港币|港元|欧元|日元|外汇)$")
