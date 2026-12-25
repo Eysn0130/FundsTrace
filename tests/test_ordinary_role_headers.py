@@ -82,8 +82,9 @@ def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
         assert heading in view["mapping"].values(), heading
         read = view["preview"][0]
         assert (read["payer_account"], read["payee_account"], read["amount"]) == (ROW[1], ROW[2], "10.01"), (heading, bad)
-        # A direction or an owner that cannot be read leaves its own row open; another number is still counted.
-        assert view["stats"]["ok"] == (2 if index == 3 or bad == "00000000" else 3), (heading, bad)
+        # A direction or an owner that cannot be read leaves its own row open; another number is still counted, and so
+        # is a flag whose letter and word part, by its word (ruling of 2026-12-24).
+        assert view["stats"]["ok"] == (2 if index == 3 and bad != "C:借" or bad == "00000000" else 3), (heading, bad)
         assert {row["source_row"] for row in view["stats"]["bad_examples"]} <= {3}
 
 
@@ -239,9 +240,15 @@ def test_literal_markers_must_agree_with_their_declared_codes(client, make_case,
         "1.01": ROW[1], "2.01": ROW[2], "3.01": ROW[2], "4.01": ROW[1]}
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     for bad in ("D:贷", "C:借"):
-        invalid = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
-        assert invalid["mapping"]["direction"] == heading
-        assert invalid["table_summary"]["reason_counts"] == {"invalid_direction": 1}
+        # The letter and the word part: the row counts by its word and is asked about (ruling of 2026-12-24).
+        parted = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
+        assert parted["mapping"]["direction"] == heading
+        assert parted["table_summary"]["reason_counts"] == {"transaction_valid": 1}
+        assert parted["table_summary"]["currency_direction_totals"]["CNY"] == (
+            {"in": "10.01", "out": "0.00"} if bad == "D:贷" else {"in": "0.00", "out": "10.01"})
+        assert _commit(client, cid, parted)["result"]["ok"] == 1
+        [record] = client.get(f"/api/v1/cases/{cid}/imports/{parted['import_id']}/records").json()["items"]
+        assert json.loads(record["details"]["amount_sign_question"])["field"] == "direction"
 
 
 @pytest.mark.parametrize("other", ["本人账号", "本方账号", "本人账号/卡号"])

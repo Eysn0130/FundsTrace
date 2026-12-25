@@ -364,7 +364,7 @@ def test_a_currency_cell_that_names_cny_in_other_words_is_cny(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", "CNY", None)]
 
 
-@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "日圆", "840"])
+@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "840"])
 def test_a_currency_cell_that_names_none_or_another_counts_open_and_is_asked(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", word, "currency")]
 
@@ -422,7 +422,13 @@ def test_a_flag_that_writes_its_code_beside_its_word_says_what_the_word_says(wor
     assert read(FLAGGED, plain((word, "5.00"))) == [(way, "5.00", "CNY", None)]
 
 
-@pytest.mark.parametrize("word", ["C借", "D-贷", "1D", "A1", "2-冲正", "借贷", "0-", "1-其他", "A/C", "N/C", "B/D", "0--", "0:-"])
+@pytest.mark.parametrize("word,way", [("C借", "out"), ("C-借", "out"), ("D-贷", "in"), ("D贷", "in"), ("D-收入", "in"), ("C-支出", "out")])
+def test_a_flag_whose_letter_and_word_part_counts_by_its_word_and_asks(word, way):
+    """Ruling of 2026-12-24: the balance tells, and where none does the word stands with a question."""
+    assert read(FLAGGED, plain((word, "5.00"))) == [(way, "5.00", "CNY", "direction")]
+
+
+@pytest.mark.parametrize("word", ["1D", "A1", "2-冲正", "借贷", "0-", "1-其他", "A/C", "N/C", "B/D", "0--", "0:-"])
 def test_a_code_beside_no_word_or_another_one_is_no_flag(word):
     assert read(FLAGGED, plain((word, "5.00")))[0][0] == "invalid_direction"
 

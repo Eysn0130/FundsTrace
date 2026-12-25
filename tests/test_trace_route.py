@@ -1246,10 +1246,10 @@ def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
                f"2026-05-01 09:00:00,{A},{B},进,10003,CNY,10003\n"
                f"2026-05-01 10:00:00,{A},{C},出,2001,CNY,8002\n"
                f"2026-05-01 11:00:00,{A},{D},出,3002,CNY,5000\n")
-    elif field == "expense_amt":
-        raw = _split_book(mixed=problem == "mixed").replace("支出金额", "出账数额")
+    elif field == "expense_amt":  # 出账数额 and 入账数额 are read by rule; these headings still ask.
+        raw = _split_book(mixed=problem == "mixed").replace("支出金额", "本方出账数额")
     else:
-        raw = _split_book().replace("收入金额", "入账数额").replace("CNY", "USD")
+        raw = _split_book().replace("收入金额", "本方入账数额").replace("CNY", "USD")
     if problem == "duplicate":
         raw = "".join(f"{line},{line.split(',')[-1]}\n" for line in raw.splitlines())
     elif problem == "currency":

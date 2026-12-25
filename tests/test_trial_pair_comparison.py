@@ -226,14 +226,16 @@ def test_explicit_owner_and_certified_query_alias_preserve_distinct_same_clock_p
                    headers=headings)
     prepared = preview(client, case, raw, "alias-postings.xlsx")
     completed = complete(client, case, prepared)
-    assert completed["stage"] == "done" and completed["result"]["ok"] == 2
+    assert completed["stage"] == "done" and completed["result"]["ok"] == 3
     source = prepared["import_id"]
     review = f"{base}/imports/{source}/review"
     scope = {"member_path": "worksheets/0001"}
     by_row = {item["source_row"]: item for item in client.get(review, params=scope).raise_for_status().json()["items"]}
     assert by_row[2]["details"]["source_account_column"] == "查询帐号"
     assert by_row[3]["details"]["source_account_column"] == "查询帐号"
-    assert by_row[4]["disposition"] == "unresolved"
+    # 本方账号 names the ledger; the other number inquired by is asked about (ruling of 2026-12-24).
+    assert by_row[4]["disposition"] == "imported" and "identity_conflict" in by_row[4]["details"]
+    assert [flow["payee_account"] for flow in client.get(base + "/flows", params={"granularity": "observations"}).json()["items"]] == [account] * 3
 
     def compare(other=3):
         return client.post(review + "/compare", json={**scope, "record_nos": [by_row[2]["record_no"], by_row[other]["record_no"]]})

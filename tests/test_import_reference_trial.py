@@ -21,6 +21,7 @@ from test_uniform35_reference import row, workbook
 def trial_first_reading(monkeypatch):
     """Read the whole route as before the user's ruling of 2026-12-24 (F84, F85), for the safeguards of its sessions."""
     monkeypatch.setattr(table_structure_reading, "fixes_headings", lambda version: False)
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)  # F86, read since v15
 
 
 _HEADER = "交易时间,本方账号,对方账号,交易金额,收付标志,交易币种,凭证号,交易流水号,隐私表头SYN-SENSITIVE"
@@ -861,7 +862,7 @@ def test_verified_original_tab_keeps_physical_tail_and_identifiers(client, datab
     ("missing_middle", 400),
     ("unclassified_tail", 200),
 ])
-def test_reference_tail_does_not_promote_unsafe_shapes(client, make_case, monkeypatch, variant, expected_status):
+def test_reference_tail_does_not_promote_unsafe_shapes(client, make_case, monkeypatch, variant, expected_status, trial_first_reading):
     from app import table_import
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -874,6 +875,30 @@ def test_reference_tail_does_not_promote_unsafe_shapes(client, make_case, monkey
         assert response.json()["table_summary"]["profile"] == table_import.CSV_TAIL_SOURCE_PROFILE
         assert response.json()["stats"]["accepted"] == 0
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+
+
+@pytest.mark.parametrize("variant,counted,held", [
+    (None, [2, 3, 4], {}), ("lost_primary", [2, 3, 4], {}), ("unclassified_tail", [2, 3, 4], {}),
+    ("nonempty_tail", [2, 3], {4: "row_width"}), ("missing_middle", [3, 4], {2: "row_width"}),
+    ("invalid_currency", [2, 3], {4: "row_width"})])
+def test_today_only_a_row_cut_in_doubt_waits(client, make_case, monkeypatch, variant, counted, held):
+    """F86: a last record short of blank tail cells counts as it stands; a cut elsewhere, one that may have lost a
+    text, or one whose currency cannot be read as well holds its own row and no other."""
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid = make_case(f"SYN tail {variant}")
+    raw, rows = tab_with_optional_reference_tail(variant)
+    ready = preview(client, cid, raw)
+    assert ready["table_summary"]["reason_counts"] == {
+        "transaction_valid": len(counted), **({"row_width": len(held)} if held else {})}
+    base = f"/api/v1/cases/{cid}"
+    route = f"{base}/imports/{ready['import_id']}"
+    assert client.post(route + "/commit", json={"mode": ready["mode"], "mapping": ready["mapping"]}).status_code == 200
+    assert poll(client, cid, ready["import_id"])["result"]["ok"] == len(counted)
+    records = client.get(route + "/records").raise_for_status().json()["items"]
+    assert {row["source_row"]: row["reason_code"] for row in records if row["flow_id"] is None} == held
+    flows = client.get(base + "/flows").raise_for_status().json()["items"]
+    assert sorted((flow["amount"], flow["currency"], flow["payer_account"], flow["payee_account"]) for flow in flows) == sorted(
+        (row[3], "CNY", *((row[2], row[1]) if row[4] == "入" else (row[1], row[2]))) for row in (rows[n - 1] for n in counted))
 
 
 def test_reference_tail_still_rejects_a_row_with_unrecognized_currency(client, make_case, monkeypatch, trial_first_reading):

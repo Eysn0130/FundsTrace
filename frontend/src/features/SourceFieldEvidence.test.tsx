@@ -10,7 +10,7 @@ const postingPair = {
   ],
 };
 const singlePosting = {
-  policy: 'independent-native31-single-posting-v3', source_primary_reference: 'SYN-SINGLE', own_account: '<SYN-A>', own_card: 'SYN-CARD',
+  policy: 'independent-native31-single-posting-v4', source_primary_reference: 'SYN-SINGLE', own_account: '<SYN-A>', own_card: 'SYN-CARD',
   member_path: 'single.csv', member_sha256: 'b'.repeat(64), source_rows: [4], currency: 'CNY', amount: '12.34',
   balance_change: { before: '1000.00', after: '987.66', difference: '-12.34', previous_source_row: 3, basis: 'unique_preceding_source_time' },
   meaning: 'local_booked_movement_only; external_settlement_unproved',

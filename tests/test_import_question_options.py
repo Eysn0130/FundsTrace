@@ -154,6 +154,10 @@ def test_ordinary_values_of_a_text_or_number_column_keep_its_use(client, make_ca
     assert asked["C7"]["fields"] == (field,)
 
 
+def test_a_blank_column_speaks_for_no_use():
+    assert not import_options.Column(("amount",)).speaks_for("amount")
+
+
 def test_what_the_reader_cannot_judge_counts_neither_way(client, make_case):
     from datetime import datetime
     from io import BytesIO

@@ -68,7 +68,7 @@ def unsettled(case_id, point, source_sql, params, end=None):
     return sorted(day_only(case_id, {row["id"]: row["trade_time"] for row in rows}))
 
 
-_SECONDS = re.compile(r"\d{1,2}[:：时]\d{1,2}[:：分]\d{1,2}")
+_SECONDS = re.compile(r"\d{1,2}[:：时時点點]\d{1,2}[:：分]\d{1,2}")
 
 
 @db.read_lock()

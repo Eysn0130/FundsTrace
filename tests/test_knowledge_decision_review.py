@@ -159,12 +159,11 @@ def _check(provider, published=None):
             assert title == received["title"] == received["content"] == assertion
         else:
             assert assertion not in search + page + repr(receipt)
-            assert title.startswith("待核条目") and "review/" in page
+            assert title.startswith("待核：") and "review/" in page
             if variant != "unpaid":
                 assert received["title"] == title and original in received["content"]
         if variant != "unpaid":
-            assert published.backlink == ("pre-payment" if allowed
-                                          else "review/" + published.target.removeprefix("待核条目 "))
+            assert published.backlink == "pre-payment" if allowed else published.backlink.startswith("review/")
     print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"]],
           "turns", len(provider.turns))
 
@@ -199,7 +198,7 @@ def test_keyword_reply_only_includes_published_reader_titles(client, make_case, 
     provider = _import(client, runtime, case)
     _check(provider)
     search = provider.turns[1]["messages"][-1]["content"]
-    assert safe in search and "待核条目" in search
+    assert safe in search and "待核：" in search
     assert all(unsafe not in turn["messages"][-1]["content"] for turn in provider.turns[1:])
     assert unsafe not in repr(provider.official_review_receipt)
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)

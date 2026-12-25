@@ -1954,7 +1954,7 @@ class ImportRowAccountPairLead(ContractModel):
 
 class ImportRowTwoLedgerRule(ContractModel):
     """The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments."""
-    rule: Literal["120s", "same_day", "three_day", "mutual", "serial"]
+    rule: Literal["120s", "same_day", "three_day", "mutual", "serial", "card"]
     same_serial: bool
     statement: str
 

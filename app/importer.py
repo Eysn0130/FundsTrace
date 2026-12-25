@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 import pandas as pd
 
-from . import db
+from . import db, table_time_formats
 
 # 解析缓存：同批次流水的时间/金额格式高度一致，命中后单行解析只尝试一种格式
 _fmt_cache = {"time": None}
@@ -553,7 +553,11 @@ def parse_time(v):
     s = str(v).strip()
     if not s or s.lower() in ("nan", "none", "nat"):
         return None
+    # 2024年1月1日12:05:03 is the 1st at noon, never the 11th at two; 2024-1-112:05 says neither.
+    s = re.sub(r"日(?=\d)", " ", s)
     s = s.replace("年", "-").replace("月", "-").replace("日", "").replace("/", "-").strip()
+    if ":" in s and table_time_formats.day_is_open(s):
+        return None
     m = re.match(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})", s)
     if m:
         s = s[:m.end()].replace(".", "-") + s[m.end():]
@@ -571,6 +575,16 @@ def parse_time(v):
             return r
         except ValueError:
             pass
+    # 2024-01-05.05.03:07 mixes dots and colons: the day is sure, its clock is nobody's to guess.
+    if mixed := re.match(r"(\d{4}-\d{1,2}-\d{1,2}|\d{8})(?!\d)(.*)$", s):
+        day, clock = mixed.groups()
+        whole = re.fullmatch(r"[ T,，-]*\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d*)?)?\s*(?:[ap]\.?m\.?|Z|UTC|GMT|[+-]\d{1,2}(?::?\d{2})?)?\s*", clock, re.I)
+        if not whole and re.search(r"(?<!\d)\d{4}[-./]\d{1,2}[-./]\d", clock):
+            return None  # Two days in one cell.
+        if not whole and ":" in clock and re.search(r"\.\d|\d\.", clock):
+            if not re.fullmatch(r"[\d:.\sT,-]*(?:[ap]\.?m\.?|Z|UTC|GMT)?(?:[+-]\d[\d:]*)?\s*", clock, re.I):
+                return None
+            s = day
     t = pd.to_datetime(s, errors="coerce")
     if not pd.isna(t):
         return t.to_pydatetime()
@@ -915,7 +929,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
                                              "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
                                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
-                                             "amount-sign-reading-v16", "amount-sign-reading-v17"}),
+                                             "amount-sign-reading-v16", "amount-sign-reading-v17",
+                                             "amount-sign-reading-v18"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read

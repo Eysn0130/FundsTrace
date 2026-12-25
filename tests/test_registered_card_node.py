@@ -34,7 +34,7 @@ BOOK = _ledger("own.csv", OWN, ("10:00:20", LEFT, "贷", "10.25", "10.25"), ("10
 
 
 def _registered(client, cid, *cards):
-    return accepted(client, cid, [("accounts.csv", table("account", [account(number, card) for number, card in cards or [(OWN, CARD)]]))])[1]
+    return accepted(client, cid, [("accounts.csv", table("account", [account(number, card, **{"账户开户名称": {RIGHT: "丙"}.get(number, "甲")}) for number, card in cards or [(OWN, CARD)]]))])[1]
 
 
 def _funds(client, cid):

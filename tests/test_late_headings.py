@@ -363,7 +363,7 @@ def test_a_heading_that_names_the_serial_number_is_read_unless_it_counts_the_row
     for count in (lambda i: (str(i),), lambda i: (str(100 - i),), lambda i: (f"{i % 10 + 1:04d}",), lambda i: (f"{i + 1}.0",),
                   lambda i: ("" if i == 7 else str(i + 1),), lambda i: ("-" if i == 7 else str(i + 1),), lambda i: (f"'{i + 1}",),
                   lambda i: (str(i + 1 + (i > 5)),), lambda i: (str(i // 2 + 1),), lambda i: (str((2, 1, 1, 2, 3, 1)[i % 6]),),
-                  lambda i: (f'"{99990 + i:,}"',)):
+                  lambda i: (f"{99990 + i:,}",)):
         assert not any(row["trade_no"] for row in _read(head, count)["rows"])
 
 
@@ -393,8 +393,8 @@ def test_two_exports_that_number_their_own_rows_count_their_common_postings_once
         rows = [f"2026-01-{place + 1:02d} 10:0{place % 6}:00,SYN-A,合成甲,贷,{place * 7 + 100}.00,SYN-B{place},合成乙{place},{number(n)}"
                 for n, place in enumerate(places)]
         content = "\n".join([f"交易时间,本方账号,本方户名,借贷标志,交易金额,对方账号,对方户名,{name}", *rows]).encode()
-        complete(client, case, preview(client, case, content, name=f"synthetic-{part}.csv"), ready=True)
-    found = client.get(f"/api/v1/cases/{case}/flows?limit=100").json()
+        complete(client, case, preview(client, case, content, f"synthetic-{part}.csv"), ready=True)
+    found = client.get(f"/api/v1/cases/{case}/flows").json()
     assert len(found["items"]) == 20
 
 
