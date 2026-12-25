@@ -187,6 +187,9 @@ MARK_ALONE = "冲正标志列写明已冲正，但没有找到冲正行，余额
 OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行写的对方不同"
 # The currency of a row that is asked about and has no flow to state it.
 CURRENCY_FIELD = "canonical_currency"
+# A counted row whose columns write different numbers for the other party: the question, its cells and the dot.
+PARTY_FIELD = "party_account_question"
+PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
@@ -194,8 +197,8 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -695,8 +698,8 @@ _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（
 def compound_flag(value):
     """What each part of a flag of several parts writes out (借-人民币, C-贷-CNY, 贷-冲正, 借:转账); None for one part.
 
-    currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$).
-    foreign: those as written, "" for one the flag only says is another (非美元) or that stands among other words.
+    currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$), whose
+    writing is ``unread``.
     direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
     借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances."""
     from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency, _simplified
@@ -733,14 +736,17 @@ def compound_flag(value):
             coded = True
         elif foreign(part):
             currencies.add(None)
-            unread.append(name if _FLAG_FOREIGN.fullmatch(name := bare(part)) and not name.isdecimal() and name in written else "")
-            known &= bool(_FLAG_FOREIGN.fullmatch(part))  # No more than the currency: 韩元, US$; not 韩元未付.
+            unread.append(bare(part))
+            name = bare(part)
+            known &= bool(_FLAG_FOREIGN.fullmatch(name))  # No more than the currency: 韩元, US$; not 韩元未付.
+            if name != part and (side := flag_word(part.replace(name, "", 1).lower(), beside=False)):
+                sides.add(side)  # 借日币, 840借
         elif part not in _FLAG_BESIDE:
             known = False  # Neither a word above nor a bank's own code.
     # Beside a word of reversal a code may be its answer: 冲正:N, 冲正0.
     known = known and len(sides) == 1 and len(currencies) < 2 and len(marks) < 2 and not (marks and coded)
     return {"direction": next(iter(sides)) if known else None, "mark": next(iter(marks), None) if known else None,
-            "currencies": tuple(sorted(currencies, key=str)), "foreign": tuple(unread)}
+            "currencies": tuple(sorted(currencies, key=str)), "unread": " ".join(unread)}
 
 
 def flag_word(value, *, beside=None):
@@ -1029,7 +1035,8 @@ def question(candidates, cells, reason, field="direction"):
     field "direction" chooses the own account's in/out; "orientation" chooses
     whether a two-ended row moved as listed (payer to payee) or reversed;
     "currency" whether the money is CNY; "account" whose the rows are, the
-    account's of the part above or the one stated between the two."""
+    account's of the part above or the one stated between the two; "party" which
+    column's number is the other party's own."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -1045,6 +1052,9 @@ def valid_question(value):
                "status": {"counted", "not_counted"}, "currency": {"cny", "other"},
                "account": {"above", "stated"}}.get(
         item.get("field") if isinstance(item, dict) else None)
+    if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
+            and all(isinstance(cell, dict) for cell in item["cells"])):
+        choices = {f"column_{cell.get('column')}" for cell in item["cells"]}
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))
@@ -1657,6 +1667,12 @@ class _Ledgers:
                 return ways[0]
         return None
 
+    def step(self, fact):
+        """What the balance moved by from the row above, where that is the row's own amount one way or the other."""
+        balance, above = self.balance(fact), self.above(fact)
+        moved = None if None in (balance, above) else balance - above
+        return moved if moved and abs(moved) == Decimal(fact["amount"]) else None
+
     def returned(self, original, back):
         """Whether the reversal leaves what stood before its original."""
         paid, left = self.balance(original), self.balance(back)
@@ -1666,6 +1682,8 @@ class _Ledgers:
     def refuted(self, original, back):
         """Whether the balances say the original moved the other way, or both rows moved the money one way."""
         if original.get("sub") and back.get("sub") and original["sub"] != back["sub"]:
+            return True
+        if None not in (steps := [self.step(original), self.step(back)]) and steps[0] == steps[1]:
             return True
         moved, paid, left = self.change(original, self.way(original)), self.balance(original), self.balance(back)
         if paid is not None:

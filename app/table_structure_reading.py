@@ -367,7 +367,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-12 on replay (including archive members)."""
+    """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()
 
 

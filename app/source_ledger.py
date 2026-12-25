@@ -507,52 +507,85 @@ def install_visible_view(connection, projection_sql):
 
 
 def open_currency_twins_sql(case=None):
-    """(case_id, flow_id, kept_id): a posting whose currency nobody can read (01) that another original of the case
-    prints with its currency named: one posting, read as the original that names it.
+    """(case_id, flow_id, kept_id, currency): the prints of one posting of which some write a currency nobody can
+    read (01) and another original names it. The one read first is kept, so that what the user drew or judged of it
+    stands, and reads the currency named; the others are not counted.
 
-    The same own account, transaction number, moment, amount, balance and way, out of no common original, and a
-    number or a clock to tell it by: two accounts of one number may open with the same sum on one day. Several alike
-    are matched one to one, and nothing is where the others name two currencies. Read from the records as they
-    stand, whichever came first, so that withdrawing the one that names it brings the other back."""
+    The same own account, moment, amount, balance and way, out of no common original, and a transaction number or a
+    clock to tell it by: two accounts of one number may open with the same sum on one day. One without a number is
+    one with a number where nothing else is alike. Several alike in one original are matched one to one with
+    another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
+    withdrawing one gives the others back."""
     from .principal_ledger import KNOWN_CURRENCIES
     known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
-    chosen = f"and case_id={case}" if case is not None else ""
-    facts = ("case_id,self_account own,coalesce(trade_no,'') number,coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,"
-             "amount,balance,self_account=payer_account paid")
-    keys = "case_id,own,number,moment,zoned,amount,balance,paid"
+    chosen = f"and f.case_id={case}" if case is not None else ""
+    facts = ("coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,amount,balance,"
+             "f.self_account=f.payer_account paid,coalesce(trade_no,'') number,"
+             "trade_time<>date_trunc('day',trade_time) clocked")
+    keys = "case_id,own,moment,zoned,amount,balance,paid"
+    spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
+    # The original of each comes by its own flow, never by source: every record of one would meet every record of it.
+    placed = f"""select *,row_number() over (partition by {keys},number,named,origin order by id) nth,
+            count(*) over (partition by {keys},named,origin)=1 alone
+          from (select p.*,(select min(o.source_id) from flow_sources o where o.case_id=p.case_id and o.flow_id=p.id) origin"""
     return f"""
         with open_prints as materialized (
-          select *,row_number() over (partition by {keys} order by id) nth from (select id,{facts} from flows
-            where upper(trim(coalesce(currency,''))) not in {known} and trim(coalesce(currency,''))<>'' and amount>0
-              and balance is not null and coalesce(self_account,'')<>'' and trade_time is not null
-              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen})
+          {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
+            where upper(trim(coalesce(f.currency,''))) not in {known} and trim(coalesce(f.currency,''))<>'' and amount>0
+              and balance is not null and coalesce(f.self_account,'')<>'' and trade_time is not null
+              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}) p)
         ), named_prints as materialized (
-          select n.*,row_number() over (partition by {keys},currency order by id) nth from (select id,currency,{facts} from flows
-            where currency in {known} and exists (select 1 from open_prints) {chosen}) n
-          semi join open_prints o using({keys})
+          {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,f.currency named,{facts} from flows f {spelled}
+            where f.currency in {known} and exists (select 1 from open_prints) {chosen}) p
+            semi join open_prints w using({keys}))
         ), print_pairs as materialized (
-          select o.case_id,o.id flow_id,n.id kept_id,n.currency from open_prints o join named_prints n using({keys},nth)
+          select o.case_id,o.id flow_id,n.id named_id,n.named currency from open_prints o join named_prints n using({keys})
+          where o.number=n.number and o.nth=n.nth
+            or (o.number='')<>(n.number='') and o.clocked and o.alone and n.alone
         ), print_origins as materialized (
-          -- Each side by its own flow first: joined by source, every record of one would meet every record of it.
-          select p.case_id,p.flow_id,p.kept_id,a.source_id from print_pairs p
+          select p.case_id,p.flow_id,p.named_id,a.source_id from print_pairs p
           join flow_sources a on a.case_id=p.case_id and a.flow_id=p.flow_id
         ), one_original as materialized (
-          select distinct p.case_id,p.flow_id,p.kept_id from print_origins p
-          join flow_sources b on b.case_id=p.case_id and b.flow_id=p.kept_id and b.source_id=p.source_id
+          select distinct p.case_id,p.flow_id,p.named_id from print_origins p
+          join flow_sources b on b.case_id=p.case_id and b.flow_id=p.named_id and b.source_id=p.source_id
+        ), one_posting as materialized (
+          select case_id,flow_id,min(named_id) named_id,min(currency) currency from print_pairs p
+          anti join one_original s using(case_id,flow_id,named_id)
+          group by case_id,flow_id having count(distinct currency)=1
+        ), its_prints as materialized (
+          select case_id,named_id,flow_id,currency from one_posting
+          union select case_id,named_id,named_id,currency from one_posting
         )
-        select case_id,flow_id,min(kept_id) kept_id from print_pairs p
-        anti join one_original s using(case_id,flow_id,kept_id)
-        group by case_id,flow_id having count(distinct currency)=1"""
+        select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
 
 
-def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows"):
+def settled_flows_sql(case_id, *, every=False):
+    """The records of a case for a reader of ``flows`` itself: each posting once, in the currency an original names.
+
+    ``every``: with the prints that are not counted, as they are written. Whoever compares, groups or shows the
+    currency of a stored row reads this: the row kept of two prints may be the one whose own cell nobody can read."""
+    from .principal_ledger import KNOWN_CURRENCIES
+    if not db.q_raw("""select 1 from flows where case_id=? and trim(coalesce(currency,''))<>''
+            and upper(trim(currency)) not in (select unnest(?::varchar[])) limit 1""", [case_id, list(KNOWN_CURRENCIES)]):
+        return "flows"
+    if every:
+        return f"""(select f.* replace(coalesce(twin.currency,f.currency) as currency) from flows f
+            left join ({open_currency_twins_sql(int(case_id))}) twin on twin.case_id=f.case_id and twin.flow_id=f.id
+              and twin.flow_id=twin.kept_id where f.case_id={int(case_id)})"""
+    return f"""(select f.* replace(coalesce(twin.currency,f.currency) as currency) from flows f
+        left join ({open_currency_twins_sql(int(case_id))}) twin on twin.case_id=f.case_id and twin.flow_id=f.id
+        where f.case_id={int(case_id)} and (twin.flow_id is null or twin.flow_id=twin.kept_id))"""
+
+
+def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows", case=None):
     # The own card is the one the projection reads anyway (self_source_card, with_counter_sql);
     # joined here too, every reader of either view would derive it twice.
     return f"""
-        select f.*,coalesce(l.counter_account,'') source_counter_account,
+        select f.* replace(coalesce(twin.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
         from {flows} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
+        left join ({open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
         where l.flow_id is not null or exists (
             select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)
           -- A pair of two files counts nowhere, and stays among the records it can be looked up in.
@@ -1078,7 +1111,7 @@ def visible_selection(case_id, where, params):
         [*(params if differs else ()), *params])
     counted, aside = (scoped_flows.listed(part[name] for part in found) for name in ("counted", "aside"))
     # Both lists for both readings of the listing's parameters: what is listed, and what of it is counted.
-    return (f"""select * from flows where case_id={case}
+    return (f"""select * from {settled_flows_sql(case, every=True)} where case_id={case}
             and id in (select unnest(?::bigint[]) union all select unnest(?::bigint[]))""", [counted, aside], Financial(
         f"""select * from {db.case_source_flows(case)}
             where id in (select unnest(?::bigint[])) and id not in (select unnest(?::bigint[]))""", None,
@@ -1429,19 +1462,20 @@ def attach_questions(result, asked):
 
 
 def reversal_suspects(case_id, flow_ids):
-    """Money observations whose row the strict reversal pairing refused to
-    pair (review H1): counted by their proven directions, marked for review."""
+    """Counted money observations marked for review: rows the strict reversal pairing refused to pair
+    (review H1), and rows whose columns write different numbers for the other party."""
     ids = sorted({int(value) for value in flow_ids})
     if not ids:
         return set()
-    from .table_amount_sign import SUSPECT_FIELD
+    from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD
     from .table_cancellation_links import active_support_sql
     return {str(row["flow_id"]) for row in db.q_raw(f"""
         select distinct fs.flow_id from flow_sources fs
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
-          and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_STILL_SUSPECT}
+          and {active_support_sql('p')}
+          and (contains(r.details_json,'"{SUSPECT_FIELD}"') and {_STILL_SUSPECT} or contains(r.details_json,'"{PARTY_FIELD}"'))
         union select flow_id from case_reversals where case_id=? and not paired and flow_id in (select unnest(?::bigint[]))""",
         [case_id, ids, case_id, ids])}
 
@@ -1472,7 +1506,8 @@ def reversal_counts(case_id):
         "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]}
 
 
-_QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号"}
+_QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号",
+                      "party": "对方账号"}
 
 
 def _subject(field):
@@ -1565,18 +1600,25 @@ def own_transfer_note(case_id, flow_id):
 
 
 def reversal_suspect_note(case_id, flow_id):
-    """The note a possible reversal pair's dot opens: the row and why."""
-    from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK
+    """The note the dot of a counted row opens: the row and why."""
+    from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK, valid_question
     from .table_cancellation_links import active_support_sql
     rows = db.q_raw(f"""
         select r.source_row,r.details_json from flow_sources fs
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where fs.case_id=? and fs.flow_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_STILL_SUSPECT}
+        where fs.case_id=? and fs.flow_id=? and {active_support_sql('p')}
+          and (contains(r.details_json,'"{SUSPECT_FIELD}"') and {_STILL_SUSPECT} or contains(r.details_json,'"{PARTY_FIELD}"'))
         order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
         return None
     details = json.loads(rows[0]["details_json"])
+    if SUSPECT_FIELD not in details:
+        if not valid_question(details.get(PARTY_FIELD)):
+            return None
+        question = json.loads(details[PARTY_FIELD])
+        cells = "、".join(f"第 {cell['column']} 列{cell['heading']}「{cell['raw']}」" for cell in question["cells"])
+        return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，对方号码待判定。"
     reason = details.get(SUSPECT_REASON_FIELD, "")
     if reason.startswith(TAKEN_BACK):
         return f"原第 {rows[0]['source_row']} 行：{reason}。原表没有写冲正，请核对。"

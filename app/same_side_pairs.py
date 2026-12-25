@@ -55,6 +55,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
+# "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
 POLICY = "same-side-pending-v10"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
@@ -74,7 +75,7 @@ VERDICTS = ("same", "separate", "open")
 # blank or placeholder beside a stated number is "possible", two stated
 # numbers that differ are "distinct".
 # v10: one unused optional description cannot hide a B1 number question.
-RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
+RELATIONS = {"possible": "编号写法可能相同", "shared": "流水号还写在别的交易上，不能证明是不是同一笔", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
@@ -125,6 +126,11 @@ def _optional_summary_groups(case_id, rows, special, scope):
     return extra
 
 
+def _book(case_id, **asked):
+    from .source_ledger import settled_flows_sql
+    return settled_flows_sql(case_id, **asked)
+
+
 def _standing_flows(case_id):
     """The effective flows, and those a reversal of another file takes back: that pair rests on which records
     are one payment (case_reversals.py), so their groups and answers stand while it does."""
@@ -134,13 +140,13 @@ def _standing_flows(case_id):
 
 def _candidates(case_id, summary_scope=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one."""
-    fields = ",".join("f." + name for name in _FACT_FIELDS)
+    fields, book = ",".join("f." + name for name in _FACT_FIELDS), _book(case_id)
     rows = db.q_raw(f"""with dup as materialized (
-            select id from flows where case_id=?
+            select id from {book} where case_id=?
             qualify count(*) over (partition by trade_time_utc is not null,coalesce(trade_time_utc,trade_time),
                 amount,currency,coalesce(payer_account,''),coalesce(payee_account,''),
                 coalesce(self_account,''),coalesce(self_name,''))>1)
-        select f.id,{fields} from flows f join dup d on d.id=f.id
+        select f.id,{fields} from {book} f join dup d on d.id=f.id
         where f.case_id=? and f.id in (select id from {_standing_flows(case_id)} where case_id=? and id in (select id from dup))
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
@@ -157,7 +163,7 @@ def _candidates(case_id, summary_scope=None):
     special = db.q_raw(f"""with coarse as materialized (
             select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
                    coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
-            from flows where case_id=? and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            from {book} where case_id=? and id in (select id from {_standing_flows(case_id)} where case_id=?)
             qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
         flagged as (select distinct fs.flow_id from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
@@ -332,12 +338,13 @@ def _links(case_id):
                                                               [case_id, headings, case_id])]
     if not linked:
         return set(), set(), {}
+    book = _book(case_id)
     flows = {row["id"]: row for row in db.q_raw(f"""
             with linked as materialized (
-              select * from flows where case_id=? and id in (select unnest(?::bigint[])))
+              select * from {book} where case_id=? and id in (select unnest(?::bigint[])))
             select distinct f.id,f.trade_no,f.trade_time,f.trade_time_utc,f.amount,f.currency,
                    coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,coalesce(f.self_account,'') own
-            from flows f join linked l on f.case_id=l.case_id and f.currency=l.currency
+            from {book} f join linked l on f.case_id=l.case_id and f.currency=l.currency
               and coalesce(f.payer_account,'')=coalesce(l.payer_account,'')
               and coalesce(f.payee_account,'')=coalesce(l.payee_account,'')
               and coalesce(f.self_account,'')=coalesce(l.self_account,'')
@@ -391,6 +398,59 @@ def _links(case_id):
     # One to one only: a payment two others may both observe is left to the user.
     full = {(left, right) for left, right in near if len(partners[left]) == 1 and len(partners[right]) == 1}
     return full, pairs - full, rows
+
+
+def _shared_numbers(case_id):
+    """``(pairs, rows)``: flows of equal facts whose differing transaction numbers prove no second payment.
+
+    The import marks such a row (``import_posting_overlap.NUMBER_QUESTION``): its number, or the registered row's,
+    stands beside other payments too, or is a voucher's, and no balance says more. Both count, a pending pair.
+    Two flows one file states apart are two payments (ruling D3), whatever their numbers."""
+    marked = db.q_raw("""
+            select distinct fs.flow_id,json_extract_string(r.details_json,?) said from import_records r
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            where r.case_id=? and r.disposition='imported' and contains(r.details_json,?)""",
+                      [f"$.{import_posting_overlap.NUMBER_QUESTION}", case_id, f'"{import_posting_overlap.NUMBER_QUESTION}"'])
+    asked = {(row["flow_id"], item[0], int(item[1]), item[2]) for row in marked for said in (row["said"] or "").split()
+             for item in (said.split(":"),) if len(item) == 3 and item[1].isascii() and item[1].isdigit() and len(item[1]) < 10}
+    if not asked:
+        return set(), {}
+    book = _book(case_id)
+    found = db.q_raw(f"""
+            with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row,
+                unnest(?::varchar[]) number),
+            named as (select distinct k.id as asked,k.sha,k.source_row,fs.flow_id from asked k
+                join import_members m on m.case_id=? and m.sha256=k.sha
+                join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
+                  and r.source_row=k.source_row
+                join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+                join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active),
+            -- A named row whose material was withdrawn: another file may still state its flow, found by its facts and number.
+            placed as (select asked,flow_id from named
+                union select k.id,f.id from asked k join {book} a on a.case_id=? and a.id=k.id
+                join {book} f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
+                  and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
+                  and left(sha256(coalesce(f.trade_no,'')),12)=k.number
+                  and (coalesce(f.self_account,'')='' or coalesce(a.self_account,'')='' or f.self_account=a.self_account)
+                where not exists (select 1 from named n where n.asked=k.id and n.sha=k.sha and n.source_row=k.source_row))
+            select a.id as asked,f.id from placed p join {book} a on a.case_id=? and a.id=p.asked
+            join {book} f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
+              and f.amount=a.amount and f.currency=a.currency
+              and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
+              and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
+              and coalesce(f.payer_account,'')=coalesce(a.payer_account,'')
+              and coalesce(f.payee_account,'')=coalesce(a.payee_account,'')
+            where f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+              and a.id in (select id from {db.case_source_flows(case_id)} where case_id=?)""",
+                    [*map(list, zip(*sorted(asked))), case_id, case_id, case_id, case_id, case_id])
+    pairs = {(min(row["asked"], row["id"]), max(row["asked"], row["id"])) for row in found}
+    rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
+    files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}
+    confirmed = _confirmed(case_id, list(rows))
+    pairs = {(left, right) for left, right in pairs if left in files and right in files
+             and not files[left] & files[right] and not {left, right} & set(confirmed)}
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
 # The key the mapped transaction number takes in a row's number vector (F77):
@@ -581,6 +641,9 @@ def _groups(case_id):
     summary_scope = {}
     candidates = _candidates(case_id, summary_scope)
     full, partial, link_rows = _links(case_id)
+    shared, shared_rows = _shared_numbers(case_id)
+    partial = {**dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
+    link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in link_rows.items():
         rows.setdefault(flow_id, found)
@@ -655,14 +718,14 @@ def _with_links(groups, full, partial, rows):
     for group in groups:
         for flow_id in group["members"]:
             joined.union(group["members"][0], flow_id)
-    for left, right in full | partial:
+    for left, right in full | partial.keys():
         joined.union(left, right)
     parts = defaultdict(list)
     for index, group in enumerate(groups):
         parts[joined.find(group["members"][0])].append((index, group))
     linked, ruled = defaultdict(dict), defaultdict(set)
-    for pair in partial:
-        linked[joined.find(pair[0])][frozenset(pair)] = "related"
+    for pair, relation in partial.items():
+        linked[joined.find(pair[0])][frozenset(pair)] = relation
     for pair in full:
         ruled[joined.find(pair[0])].add(pair)
     for root in (*linked, *ruled):
@@ -1345,7 +1408,7 @@ def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
     parts = []
     if count:
-        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，或编号相同而原件比对未能证明是同一行），暂按原始记录分别计，待认定")
+        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，编号相同而原件比对未能证明是同一行，或流水号还写在别的交易上），暂按原始记录分别计，待认定")
     if outside:
         parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
     return "；".join(parts)
@@ -1356,7 +1419,7 @@ def _records(case_id, flow_ids, rows=None):
     if not flow_ids:
         return {}
     flows = {row["id"]: row for row in db.q_raw(
-        """select id,trade_time,amount,currency,summary,trade_no,balance from flows
+        f"""select id,trade_time,amount,currency,summary,trade_no,balance from {_book(case_id, every=True)}
            where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])}
     if rows is None or any(flow_id not in rows for flow_id in flow_ids):
         rows = _rows(case_id, flow_ids)

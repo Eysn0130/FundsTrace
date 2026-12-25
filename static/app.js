@@ -7722,7 +7722,7 @@ function mirrorPairsMarkup(group) {
  * naming another row's own number with the other facts matching only in part
  * is left to the user (F47). */
 const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', related: '关联编号对应、事实部分相符',
-  unproved: '编号相同、原件比对未能证明是同一行' };
+  unproved: '编号相同、原件比对未能证明是同一行', shared: '流水号还写在别的交易上，不能证明是不是同一笔' };
 
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
  * payment or two (two spellings that may be one number, or a row beside one

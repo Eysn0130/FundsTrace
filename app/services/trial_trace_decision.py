@@ -478,7 +478,8 @@ def _straddles_start(case_id, account, currency, start):
     if not start.second:
         return False
     minute = start.replace(second=0)
-    rows = db.q_raw("""select f.id from flows f
+    from ..source_ledger import settled_flows_sql
+    rows = db.q_raw(f"""select f.id from {settled_flows_sql(case_id)} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.trade_time_utc is null and f.trade_time=?
           and (f.self_account=? or s.entity_id=?)

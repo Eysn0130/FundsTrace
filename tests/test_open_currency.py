@@ -32,6 +32,21 @@ def test_an_unread_currency_counts_and_is_asked_once(client, make_case, code):
     assert [row["currency"] for row in _flows(client, case_id)] == [code] * 3
 
 
+@pytest.mark.parametrize("code", ["01", "02"])
+def test_numbered_flags_the_balances_prove_count_under_an_unread_currency(client, make_case, code):
+    """1 is in and 0 is out: three of the four balances say so, whatever the currency's code means."""
+    case_id = make_case(f"open numbered flags {code}")
+    rows, balance = [], 1000
+    for at, (flag, amount) in enumerate((("1", 300), ("0", 120), ("1", 75), ("0", 40))):
+        balance += amount if flag == "1" else -amount
+        rows.append([f"2030-04-0{at + 1} 09:00:00", OWN, PEER, flag, f"{amount}.00", f"{balance}.00", code, "转账"])
+    view, _ = _import(client, case_id, "a.csv", _csv(HEAD, rows))
+    assert [record["disposition"] for record in _records(client, case_id, view).values()] == ["imported"] * 4
+    assert sorted((row["trade_time"][:10], row["payer_account"], row["amount"], row["currency"]) for row in _flows(client, case_id)) == [
+        ("2030-04-01", PEER, "300.00", code), ("2030-04-02", OWN, "120.00", code),
+        ("2030-04-03", PEER, "75.00", code), ("2030-04-04", OWN, "40.00", code)]
+
+
 def test_only_the_rows_nobody_can_read_stay_open(client, make_case):
     case_id = make_case("open beside named")
     view, _ = _import(client, case_id, "a.csv", _csv(HEAD, _rows("美元", "03", "", "02", "03")))
@@ -258,7 +273,8 @@ def test_signed_amounts_of_two_currencies_in_one_table_all_count(client, make_ca
 
 
 @pytest.mark.parametrize("booked,code,expected", [
-    (None, "01", "01"), ("", "01", "01"), ("人民币", "01", "CNY"), ("美元", "01", "USD"), (None, "USD", "CNY"), ("本外币", "01", None)])
+    (None, "01", "01"), ("", "01", "01"), ("人民币", "01", "CNY"), ("美元", "01", "USD"), (None, "USD", "CNY"),
+    ("本外币", "01", "本外币"), ("01", "14", "01"), ("01", "USD", "01"), ("01", "01", "01"), ("-", "01", "01"), ("人民币万元", "01", None)])
 def test_a_booked_amount_without_a_stated_currency_keeps_the_open_one(client, database, make_case, booked, code, expected):
     """入账金额 beside a currency nobody can read is no yuan unless the table says so."""
     case_id = make_case(f"booked {booked} {code}")
@@ -266,8 +282,154 @@ def test_a_booked_amount_without_a_stated_currency_keeps_the_open_one(client, da
     row = ["2030-04-01 09:00:00", OWN, PEER, "进", "5.00", "", code, "转账", "35.00", *([booked] if booked is not None else [])]
     view, _ = _import(client, case_id, "a.csv", _csv(head, [row]))
     found = _effective(database, case_id)
-    assert found == [("35.00", expected)] if expected else ("CNY" not in [currency for _, currency in found] and len(found) == 1), found
+    assert found == ([("35.00", expected)] if expected else []), found
     [record] = _records(client, case_id, view).values()
-    if expected == "01":
-        assert "01" in record["details"]["currency_basis"]
-    assert ("amount_sign_question" in record["details"]) == (expected in ("01", None))
+    unread = expected not in ("CNY", "USD", None)
+    assert ("amount_sign_question" in record["details"]) == unread
+    assert not unread or expected in record["details"]["currency_basis"]
+
+
+def _numbered(code, number, own=OWN):
+    return [[*row[:1], own, *row[2:], number and f"{number}-{n}"] for n, row in enumerate(_rows(code, code))]
+
+
+@pytest.mark.parametrize("prints,expected", [
+    ([("01", "N"), ("本外币", "N"), ("人民币", "N")], 1), ([("人民币", "N"), ("本外币", "N"), ("01", "N")], 1),
+    ([("01", "N"), ("人民币", "")], 1), ([("01", ""), ("人民币", "N")], 1), ([("01", "N"), ("人民币", "M")], 2),
+    ([("01", "N"), ("人民币", "N"), ("美元", "N")], 3)], ids=["three", "three back", "named blank", "code blank", "two numbers", "two names"])
+def test_prints_of_one_posting_count_once(client, database, make_case, prints, expected):
+    case_id = make_case(f"prints {prints}")
+    for at, (code, number) in enumerate(prints):
+        _import(client, case_id, f"{at}.csv", _csv(NAMED, _numbered(code, number)))
+    found = _effective(database, case_id)
+    assert len(found) == 2 * expected and (expected > 1 or {currency for _, currency in found} == {"CNY"}), found
+
+
+def test_one_account_written_two_ways_is_one_account(client, database, make_case):
+    case_id = make_case("spaced")
+    spaced = " ".join(OWN[at:at + 4] for at in range(0, len(OWN), 4))
+    _import(client, case_id, "a.csv", _csv(NAMED, _numbered("01", "N", spaced)))
+    _import(client, case_id, "b.csv", _csv(NAMED, _numbered("人民币", "N")))
+    assert _effective(database, case_id) == [("1.00", "CNY"), ("2.00", "CNY")]
+
+
+def test_what_is_on_the_canvas_stays_when_another_original_names_its_currency(client, database, make_case):
+    """Drawn as 01, then the 人民币 print arrives: the same records stay drawn, now in yuan; withdrawn or restored alike."""
+    case_id = make_case("drawn first")
+
+    def drawn(case):
+        edges = client.get("/api/graph", params={"case_id": case}).json()["edges"]
+        rows = database.q_raw("""select f.id,f.currency,f.amount from effective_visible_flows f join tracked_flows t
+            on t.case_id=f.case_id and t.flow_id=f.id where f.case_id=? order by f.amount""", [case])
+        return len(edges), [(row["currency"], format(row["amount"], ".2f")) for row in rows], [row["id"] for row in rows]
+    _print(case_id, client, "code.csv", ["01"] * 2)
+    ids = [row["id"] for row in database.q_raw("select id from effective_flows where case_id=? order by amount", [case_id])]
+    tracked = client.post("/api/track", json={"case_id": case_id, "flow_ids": ids})
+    assert tracked.status_code == 200, tracked.text
+    before = drawn(case_id)
+    assert before[0] and before[1] == [("01", "1.00"), ("01", "2.00")]
+    _print(case_id, client, "named.csv", ["人民币"] * 2)
+    after = drawn(case_id)
+    assert after == (before[0], [("CNY", "1.00"), ("CNY", "2.00")], ids)
+    scoped = database.q_raw("select currency from effective_flows_among(?,?::bigint[])", [case_id, ids])
+    assert [row["currency"] for row in scoped] == ["CNY", "CNY"]
+    context = client.get(f"/api/context/{ids[0]}", params={"case_id": case_id})
+    assert context.status_code == 200 and "CNY" in context.text, context.text
+    assert client.get("/api/export/tracked.xlsx", params={"case_id": case_id}).status_code == 200
+    package = client.get(f"/api/cases/{case_id}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    assert drawn(restored.json()["case_id"])[:2] == after[:2]
+    [batch] = database.q_raw("select id from batches where case_id=? and filename='named.csv'", [case_id])
+    assert client.delete(f"/api/batches/{batch['id']}", params={"case_id": case_id}).status_code == 200
+    assert drawn(case_id) == before
+
+
+def test_the_named_print_makes_the_ledger_readable(client, make_case):
+    from datetime import datetime
+
+    from app import principal_ledger
+    case_id = make_case("readable")
+    _print(case_id, client, "code.csv", ["01"] * 2)
+    _print(case_id, client, "named.csv", ["人民币"] * 2)
+    read = principal_ledger.read(case_id, OWN, "CNY", datetime(2030, 4, 1), datetime(2030, 4, 2))
+    assert "currency_evidence_unknown" not in read["reasons"] and len(read["rows"]) == 2, read
+
+
+@pytest.mark.parametrize("order", [("01", "CNY", "next"), ("CNY", "01", "next"), ("01", "next", "CNY"), ("next", "01", "CNY")])
+def test_a_reversal_in_another_file_pairs_whichever_print_came_first(client, database, make_case, order):
+    """The payment is printed with 01 and with CNY, its reversal in the next month's CNY file: the pair counts nowhere."""
+    case_id = make_case("across files")
+    month = [["2030-04-30 09:00:00", OWN, PEER, "进", "100.00", "1100.00", "", "转账"],
+             ["2030-04-30 10:00:00", OWN, PEER, "出", "30.00", "1070.00", "", "转账"]]
+    later = [["2030-05-01 09:00:00", OWN, PEER, "进", "30.00", "1100.00", "", "冲正"],
+             ["2030-05-01 10:00:00", OWN, PEER, "出", "5.00", "1095.00", "", "转账"]]
+    for name in order:
+        rows, code = (later, "CNY") if name == "next" else (month, name)
+        _import(client, case_id, f"{name}.csv", _csv(HEAD, [[*row[:6], code, row[7]] for row in rows]))
+    assert _effective(database, case_id) == [("100.00", "CNY"), ("5.00", "CNY")]
+
+
+@pytest.mark.parametrize("order", [("april 01", "may CNY", "may 01"), ("april 01", "may 01", "may CNY"), ("may 01", "april 01", "may CNY"),
+                                   ("may CNY", "may 01", "april 01")])
+def test_both_ends_of_a_reversal_leave_or_stay_together(client, database, make_case, order):
+    """The payment is printed with 01 alone, its reversal twice: the print not counted takes no payment along."""
+    case_id = make_case("both ends")
+    months = {"april": [["2030-04-30 09:00:00", OWN, PEER, "进", "100.00", "1100.00", "", "转账"],
+                        ["2030-04-30 10:00:00", OWN, PEER, "出", "30.00", "1070.00", "", "转账"]],
+              "may": [["2030-05-01 09:00:00", OWN, PEER, "进", "30.00", "1100.00", "", "冲正"],
+                      ["2030-05-01 10:00:00", OWN, PEER, "出", "5.00", "1095.00", "", "转账"]]}
+    for name in order:
+        month, code = name.split()
+        _import(client, case_id, f"{name}.csv", _csv(HEAD, [[*row[:6], code, row[7]] for row in months[month]]))
+    amounts = [amount for amount, _ in _effective(database, case_id)]
+    assert amounts in (["100.00", "5.00"], ["100.00", "30.00", "30.00", "5.00"])
+    rows = _flows(client, case_id)
+    assert sorted(row["amount"] for row in rows) == sorted(amounts)
+
+
+@pytest.mark.parametrize("order", [("01", "CNY"), ("CNY", "01")])
+def test_the_rows_of_an_account_name_the_currency_their_total_does(client, make_case, order):
+    case_id = make_case("one account")
+    for code in order:
+        _print(case_id, client, f"{code}.csv", [code] * 2)
+    for asked in ({"account": OWN}, {"account": OWN, "currency": "CNY"}):
+        page = client.get(f"/api/v1/cases/{case_id}/flows", params=asked).raise_for_status().json()
+        assert [row["currency"] for row in page["items"]] == ["CNY", "CNY"], asked
+    listed = client.get("/api/flows", params={"case_id": case_id, "account": OWN}).raise_for_status().json()
+    assert {row["currency"] for row in listed["rows" if "rows" in listed else "items"]} == {"CNY"}
+
+
+@pytest.mark.parametrize("order", [("01", "CNY", "other"), ("CNY", "01", "other"), ("other", "01", "CNY")])
+def test_a_possible_repeat_is_asked_whichever_print_came_first(client, database, make_case, order):
+    """A third original holds the same movement without number or balance: one possible repeat, in yuan like the kept print."""
+    case_id, groups = make_case("possible repeat"), "select count(*) n from same_side_groups where case_id=?"
+    head = [name for name in HEAD if name != "余额"]
+    full = ["2030-04-01 09:00:00", OWN, PEER, "出", "30.00", "970.00", "", "转账"]
+    for name in order:
+        if name == "other":
+            _import(client, case_id, "other.csv", _csv(head, [[*full[:5], "CNY", "转账"]]))
+        else:
+            _import(client, case_id, f"{name}.csv", _csv(HEAD, [[*full[:6], name, full[7]]]))
+    known = make_case("known currency")
+    for name in ("a", "other"):
+        _import(client, known, f"{name}.csv", _csv(head, [[*full[:5], "CNY", "转账"]]) if name == "other" else
+                _csv(HEAD, [[*full[:6], "CNY", full[7]]]))
+    assert database.q_raw(groups, [case_id]) == database.q_raw(groups, [known])
+    assert _effective(database, case_id) == _effective(database, known)
+
+
+def test_the_case_database_reads_the_currency_an_original_names(client, make_case):
+    from app.services import case_database
+    case_id = make_case("case database")
+    _print(case_id, client, "code.csv", ["01"] * 2)
+    _print(case_id, client, "named.csv", ["CNY"] * 2)
+    snap = case_database.build(case_id)
+    try:
+        assert snap.connection.execute("select currency,amount::varchar from ledger_rows order by amount").fetchall() == [
+            ("CNY", "1.00"), ("CNY", "2.00")]
+        tables = [name for name, in snap.connection.execute("select table_name from information_schema.columns where column_name='currency'").fetchall()]
+        for table in tables:
+            assert "01" not in {value for value, in snap.connection.execute(f'select currency from "{table}"').fetchall()}, table
+    finally:
+        snap.close()

@@ -25,7 +25,7 @@ import unicodedata
 from decimal import Decimal
 from itertools import product
 
-from ... import (account_keys, import_balance_proof, table_contracts, table_financial, table_import,
+from ... import (account_keys, import_balance_proof, source_ledger, table_contracts, table_financial, table_import,
                  table_structure_reading, table_time_formats)
 
 KIND = "region_reading"
@@ -368,7 +368,7 @@ def booked_days(case_id, region, factors):
         select json_extract_string(result_json, '$.batch_id') as batch, result_json like '%"day_order"%' as inferred
         from import_sessions where case_id=? and result_json is not null""", [int(case_id)])}
     held = {}
-    for row in db.q_raw("""select batch_id, self_account, amount, balance, currency, trade_time from flows where case_id=?
+    for row in db.q_raw(f"""select batch_id, self_account, amount, balance, currency, trade_time from {source_ledger.settled_flows_sql(int(case_id), every=True)} where case_id=?
                            and self_account in (select unnest(?::varchar[])) and trade_time is not null
                            and balance in (select unnest(?::varchar[])::decimal(38,2))""",
                         [int(case_id), written, sorted({str(key[2]) for key in rows})]):

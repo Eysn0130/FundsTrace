@@ -131,8 +131,11 @@ def read(case_id, account, currency, start, end):
     """
     if unknown_currency(currency):
         return {"status": "unknown", "reasons": ["currency_evidence_unknown"], "rows": []}
-    kinds = db.q_raw("""select bool_or(f.trade_time_utc is not null) zoned,
-        bool_or(f.trade_time_utc is null and f.trade_time is not null) bare from flows f
+    # A posting two originals print is one entry, in the currency one of them names.
+    from .source_ledger import settled_flows_sql
+    book = settled_flows_sql(case_id)
+    kinds = db.q_raw(f"""select bool_or(f.trade_time_utc is not null) zoned,
+        bool_or(f.trade_time_utc is null and f.trade_time is not null) bare from {book} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
           and (f.self_account=? or s.entity_id=?)""", [case_id, currency, list(KNOWN_CURRENCIES), account, account])[0]
@@ -150,12 +153,12 @@ def read(case_id, account, currency, start, end):
     # effective/net cancellation predicate is allowed to remove competitors.
     # Records the user judged one payment of this ledger (same-side folds)
     # count once, by the record kept (review item 5).
-    rows = db.q_raw("""select cast(f.id as varchar) id,coalesce(f.trade_time_utc,f.trade_time) trade_time,f.trade_time_utc,f.trade_time trade_time_wall,f.trade_time_original,f.trade_time_offset,f.amount,f.balance,
+    rows = db.q_raw(f"""select cast(f.id as varchar) id,coalesce(f.trade_time_utc,f.trade_time) trade_time,f.trade_time_utc,f.trade_time trade_time_wall,f.trade_time_original,f.trade_time_offset,f.amount,f.balance,
         f.self_account raw_self_account,
         coalesce(s.entity_id,f.self_account) self_account,
         coalesce(p.entity_id,f.payer_account) payer_account,
         coalesce(q.entity_id,f.payee_account) payee_account
-        from flows f
+        from {book} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         left join resolved_endpoints p on p.case_id=f.case_id and p.flow_id=f.id and p.role='payer'
         left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
@@ -186,7 +189,7 @@ def read(case_id, account, currency, start, end):
         (start.date(), datetime.combine(start.date(), time.min), start, "<"),
         (end.date(), end, datetime.combine(end.date(), time.max), "<=")) if day in days]
     # An entry with a proved time of day left before the start is a timed entry of the start day.
-    if outside and (explicit_before_start and start.date() in days or db.q_raw(f"""select 1 from flows f
+    if outside and (explicit_before_start and start.date() in days or db.q_raw(f"""select 1 from {book} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.currency=? and f.trade_time_utc is null and (f.self_account=? or s.entity_id=?)
           and ({" or ".join(f"(f.trade_time>? and f.trade_time{closed}?)" for _, _, closed in outside)}) limit 1""",
@@ -194,7 +197,7 @@ def read(case_id, account, currency, start, end):
         reasons.append("boundary_date_precision_unknown")
     # An unclassified currency on this own ledger might be the requested one;
     # filtering it away cannot establish that all competing entries were read.
-    if db.q_raw("""select 1 from flows f
+    if db.q_raw(f"""select 1 from {book} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[]))
           and """ + _WINDOW + """
@@ -215,8 +218,8 @@ def read(case_id, account, currency, start, end):
     # An unresolved own entry may belong to the selected ledger. Checking only
     # the selected rows would omit precisely those competing movements whose
     # card/account relation has not been established. Names do not decide identity.
-    if db.q_raw("""select 1 from resolved_endpoints s
-        join flows f on f.case_id=s.case_id and f.id=s.flow_id
+    if db.q_raw(f"""select 1 from resolved_endpoints s
+        join {book} f on f.case_id=s.case_id and f.id=s.flow_id
         left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id
         where s.case_id=? and s.role='self'
           and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))

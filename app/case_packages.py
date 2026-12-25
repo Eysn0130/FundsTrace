@@ -1807,8 +1807,9 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
             if (source_profiles[source_id] in table_import.SOURCE_LEDGER_PROFILES
                     or source_profiles[source_id] in table_import.CSV_DIRECT_ORIGINAL_PROFILES):
                 detail_fields |= table_import.table_amount_sign.DETAILS_FIELDS
-                if (isinstance(details, dict) and table_import.table_amount_sign.QUESTION in details
-                        and not table_import.table_amount_sign.valid_question(details[table_import.table_amount_sign.QUESTION])):
+                sign = table_import.table_amount_sign
+                if isinstance(details, dict) and any(field in details and not sign.valid_question(details[field])
+                                                     for field in (sign.QUESTION, sign.PARTY_FIELD)):
                     _invalid("收付方向待决问题无效")
                 if (isinstance(details, dict) and table_import.table_amount_sign.POSTING_FIELD in details
                         and table_import.table_amount_sign.read_posting(details[table_import.table_amount_sign.POSTING_FIELD]) is None):
@@ -1844,7 +1845,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
                         table_import.table_amount_sign.POSTING_LIMIT if field == table_import.table_amount_sign.POSTING_FIELD else
-                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
+                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
             if feedback_limits.DETAIL_FIELD in details and (
