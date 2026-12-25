@@ -62,3 +62,21 @@ def test_uploads_of_an_earlier_start_are_marked_too(tmp_path, monkeypatch):
     imports._keep_uploads()
     assert not writable(kept) and writable(photo)
     assert os.listdir(uploads) and kept.read_bytes() == b"synthetic"
+
+
+def test_a_damaged_read_only_original_is_replaced_and_marked_again(tmp_path, monkeypatch):
+    sha = hashlib.sha256(b"SYN").hexdigest()
+    materials.save_original(tmp_path, sha, b"SYN")
+    kept = tmp_path / "originals" / sha
+    originals.release(kept)
+    kept.write_bytes(b"damaged")
+    originals.keep(kept)
+    replace = os.replace
+
+    def windows(source, target):
+        assert os.stat(target).st_mode & stat.S_IWUSR, "Windows refuses to replace a read-only file"
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", windows)
+    materials.save_original(tmp_path, sha, b"SYN")
+    assert kept.read_bytes() == b"SYN" and not kept.stat().st_mode & stat.S_IWUSR
