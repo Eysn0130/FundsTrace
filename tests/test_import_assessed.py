@@ -159,17 +159,29 @@ def test_another_sum_stays_open_only_where_it_states_the_steps_too():
 @pytest.mark.parametrize("heading, values, supported", [
     ("本次数", ["0.00"] * 7, True), ("行次", list("1234567"), True), ("SEQ_NO", list("1234567"), True),
     ("操作柜员", ["80012"] * 7, True), ("另计数", list("1234567"), False), ("行次", ["1.50"] * 7, False),
-    ("利息", ["0.30"] * 7, False), ("可用金额", ["500.00"] * 7, False)])
+    ("利息", ["0.30"] * 7, False), ("可用金额", ["500.00"] * 7, False),
+    ("利息", ["--", "无", "--", "12.50", "-", "3.20", "--"], False), ("另计数", ["0.333333333333"] * 7, False),
+    *(("另计数", [text] * 7, False) for text in ("人民币1,250.00元", "人民币1250", "USD 1,250.00", "1,250.00美元", "$1,250",
+                                                "1.25万元", "3万", "(1,250.00)")),
+    ("ORG_AMT", ["5000"] * 7, False), ("机构实扣金额", ["5000"] * 7, False), ("还款金额(分)", ["12500000"] * 7, False),
+    ("产品种类", ["P4"] * 7, True), ("终端", ["T009"] * 7, True), ("另计数", ["20260101"] * 7, True), ("地址", ["10.1.2.3"] * 7, True)])
 def test_an_amount_is_taken_only_where_no_other_open_column_may_hold_sums(heading, values, supported):
     # The principal's share moves an owed balance; the payment, or the interest, stands in the column beside it.
     result = moving(extra=[(heading, values)])
-    assert result.supported if supported else result.reason == assessed.NOT_ITS_OWN
+    # A heading that may name the posted sum is an open rival already.
+    assert result.supported if supported else result.reason in (assessed.NOT_ITS_OWN, assessed.RIVAL)
 
 
 def test_the_net_change_of_a_day_and_an_unread_direction_are_no_amount():
     daily = [(f"2026-01-0{i + 1} 23:59:59", "SYN-A", flag, size, f"{left:.2f}", "")
              for i, (flag, size, left) in enumerate(zip("借贷借借贷借贷", SIZES, BALANCES))]
     assert assessed.verify(region(daily, asked={4}), "amount", 4, PROFILE).reason == assessed.NOT_ITS_OWN
+    # Nor are the two totals of a day, one line for what came in and one for what went out.
+    sides, left = [], 1000
+    for i in range(12):
+        left += (i + 1) * (1 if i % 2 else -1)
+        sides.append((f"2026-01-{i // 2 + 1:02d} 23:59:{i:02d}", "SYN-A", "贷" if i % 2 else "借", f"{i + 1}.00", f"{left:.2f}", ""))
+    assert assessed.verify(region(sides, asked={4}), "amount", 4, PROFILE).reason == assessed.NOT_ITS_OWN
     # Two accounts closed on the same days have two rows a day, but none has two postings.
     pair = [(day, account, "借", size, f"{left:.2f}", "") for day, account, size, left in (
         ("2026-01-01", "SYN-A", "1.00", 99), ("2026-01-01", "SYN-B", "2.00", 498), ("2026-01-02", "SYN-A", "3.00", 96),
@@ -196,6 +208,7 @@ def test_a_standing_sum_does_not_make_the_currency_doubtful(heading, supported):
 
 BALANCES = [90.00, 120.00, 114.50, 107.25, 114.50, 102.50, 105.50]  # of moving(), in the order of the postings
 READ = "借贷借借贷借贷"  # and which way each went
+STEPS_MISSED = {assessed.CHAIN_BROKEN, assessed.CHAIN_MISSING}
 
 
 def ledger(columns, *, upwards=False, accounts=("SYN-A",) * 7, balances=BALANCES, own=True, clock=True, beside=(), flags="甲" * 7):
@@ -218,8 +231,8 @@ def ledger(columns, *, upwards=False, accounts=("SYN-A",) * 7, balances=BALANCES
 
 def test_a_difference_from_the_line_above_is_no_amount_in_a_statement_printed_newest_first():
     above = ["0.00", "3.00", "12.00", "7.25", "7.25", "5.50", "30.00"]
-    assert not ledger({"差额": above}, upwards=True).supported
-    assert not ledger({"差额": above, "计价数": SIZES[::-1]}, upwards=True).supported
+    assert ledger({"差额": above}, upwards=True, flags=READ).reason in STEPS_MISSED
+    assert ledger({"差额": above, "计价数": SIZES[::-1]}, upwards=True, flags=READ).reason in STEPS_MISSED
     # The very order of printing is not enough: without the times nobody knows which way the statement runs.
     assert ledger({"本次数额": SIZES[::-1]}, upwards=True, flags=READ).supported
     assert ledger({"本次数额": SIZES[::-1]}, upwards=True, clock=False).reason == assessed.CHAIN_MISSING
@@ -232,8 +245,9 @@ def test_a_difference_across_two_accounts_is_no_amount_where_the_account_is_not_
     balances = [90.00, 500.00, 85.00, 470.00, 78.00, 458.00, 66.00]
     across = ["7.00", *(f"{abs(b - a):.2f}" for a, b in zip(balances, balances[1:]))]
     accounts = ("SYN-A", "SYN-B") * 3 + ("SYN-A",)
-    assert not ledger({"差额": across}, accounts=accounts, balances=balances, own=False).supported
-    assert not ledger({"差额": across}, accounts=accounts, balances=balances).supported
+    alternating = "借贷借贷借贷借"  # as the differences run, not as the money went
+    assert ledger({"差额": across}, accounts=accounts, balances=balances, own=False, flags=alternating).reason == assessed.CHAIN_MISSING
+    assert ledger({"差额": across}, accounts=accounts, balances=balances, flags="借" * 7).reason in STEPS_MISSED
     # One account number throughout, and what parts its ledger in two stands under a heading nobody has read.
     for heading in ("子账号", "子帐号", "子账序号", "储种", "钞汇标志", "分户"):
         for second in ("2", ""):  # the main account may stand there as a blank
@@ -250,7 +264,14 @@ def test_a_difference_across_two_accounts_is_no_amount_where_the_account_is_not_
 @pytest.mark.parametrize("first", ["0.00", "90.00"])
 def test_a_row_no_step_reaches_must_not_look_like_a_computed_difference(first):
     assert ledger({"计价数": SIZES}, flags=READ).supported
-    assert not ledger({"计价数": [first, *SIZES[1:]]}).supported
+    assert ledger({"计价数": [first, *SIZES[1:]]}, flags=READ).reason == assessed.CHAIN_MISSING
+
+
+def test_an_order_only_the_times_tell_is_enough_beside_a_readable_direction():
+    # The second account goes down by ten and up again: its two balances read the same either way.
+    result = ledger({"计价数": ["10.00", "30.00", "5.50", "7.25", "7.25", "10.00", "10.00"]}, flags=READ,
+                    accounts=("SYN-A",) * 5 + ("SYN-B",) * 2, balances=[90.00, 120.00, 114.50, 107.25, 114.50, 90.00, 100.00])
+    assert result.path == f"amount__unfamiliar_{assessed.MOVES}"
 
 
 @pytest.mark.parametrize("blank", ["", "0.00"])
@@ -265,16 +286,16 @@ def test_a_fee_a_running_total_or_a_second_balance_beside_the_amount_is_never_ta
     fees = ["0.50", "1.00", "0.20", "0.30", "0.30", "0.60", "0.10"]
     left = [f"{balance - 5:.2f}" for balance in BALANCES]
     for values in (total, fees, left):
-        assert not ledger({"计价数": values}).supported
+        assert ledger({"计价数": values}, flags=READ).reason in STEPS_MISSED
         assert ledger({"计价数": SIZES, "另计数": values}, flags=READ).reason == assessed.NOT_ITS_OWN
     assert ledger({"计价数": SIZES, "另计数": SIZES}).reason == assessed.RIVAL
     for heading in ("手续费", "可用余额", "累计金额"):
-        assert not ledger({heading: SIZES}).supported, heading
+        assert ledger({heading: SIZES}, flags=READ).reason == assessed.SHAPE, heading
 
 
 def test_a_readable_direction_that_contradicts_its_step_refuses_the_amount():
     # 冲 is not read; the others are, and the last of them runs against the balance.
-    assert not moving(flags="甲乙甲甲乙甲乙", marks="借贷借借贷冲借").supported
+    assert moving(flags="甲乙甲甲乙甲乙", marks="借贷借借贷冲借").reason == assessed.CHAIN_MISSING
     assert moving(flags="甲乙甲甲乙甲乙", marks="借贷借借贷冲贷").reason == assessed.NOT_ITS_OWN
     assert moving(marks="借贷借借贷借贷").supported
 

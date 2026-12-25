@@ -5,7 +5,7 @@ back, asks whether every written cell can carry that use, lists every other
 physical column as a competitor and removes each with a fact it recomputes.
 Money, balance and direction columns must also close every balance step that
 can be computed, at least one, without the rule's minimum of steps. An amount
-whose direction nobody has read may be told by the sizes of the steps instead.
+needs more (`_moves`, `_its_own`): other columns state every step as well.
 
 Unlike the balance-chain rule this proves nothing beyond doubt, so a supported
 result is only a candidate: nothing is adopted without a calibration entry of
@@ -34,7 +34,7 @@ KIND = "assessed_column"
 ASSESSED, RULED = "assessed", "rule"
 RULE_VERSION = f"{VERSION}:import-verified-v1"
 WHOLE, CHAIN = "whole_column", "chain_closed"
-# The amount is by how much the balance moves at every step, whichever way: no direction is read or concluded.
+# The amount states every balance step and agrees with the direction, but only the times tell the order of the rows.
 MOVES = "balance_moves"
 _MOVE_STEPS, _MOVE_SIZES = 12, 3
 # Times nothing else in their rows bears out, under a heading that itself names the posting (发生日, 交易时间). Under any
@@ -322,8 +322,8 @@ def _money_at(region, column):
 def _moves(region, roles, column, profile):
     """The balance steps (`_Steps`) whose size `column` states, every one of them, or None.
 
-    A dozen steps of three different sizes: what else a row writes beside its balance does not do that. Every direction
-    that can be read, and every minus sign, must agree with its step."""
+    A dozen steps of three different sizes. Every direction that can be read, and every minus sign, must agree with
+    its step. That each sum is its own row's posting is for `_its_own` to say."""
     from . import import_queue
 
     steps = _steps(region, roles, column, profile)
@@ -347,19 +347,40 @@ def _moves(region, roles, column, profile):
 
 
 _NUMBERING = re.compile(r"[号序码]|行次|笔数|次数|柜员|机构|网点|(?<![a-z])(?:no|id|seq|code|teller|branch|org)(?![a-z])", re.I)
+# One number with what may be written around a sum: signs, brackets, a currency, a unit.
+_ONE_NUMBER = re.compile(r"\(?([^\d\s.,+()-]{0,5})\s*[+-]?\s*(\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*([^\d\s.,+()-]{0,5})\)?")
+_SUM_UNITS = "百千万萬亿億元圆角分整¥$€£"
+# The part of the rows that share their account, day and side with another one.
+_SHARED_ROWS = 4
+
+
+def _sum_written(text, named):
+    """The number of a cell that may state a sum, as its digits are written, else None. A long whole number is an
+    account, a serial or a date, except under a heading that names a sum (`named`)."""
+    match = _ONE_NUMBER.fullmatch(unicodedata.normalize("NFKC", text).strip())
+    if match is None:
+        return None
+    before, number, after = match.groups()
+    for word in (before, after):
+        if not any(not part or table_import._source_currency(part) in table_import._ISO_CURRENCIES
+                   for part in (word, word.lstrip(_SUM_UNITS), word.strip(_SUM_UNITS))):
+            return None
+    return None if not (named or before or after) and re.fullmatch(r"\d{8,}", number) else number
 
 
 def _may_be_a_sum(region, column, profile):
-    """Whether a column nobody has read may hold sums: mostly figures, not all zero, and neither whole numbers under
-    a heading that names a number or a code, nor under one that names another use."""
-    from . import import_queue
+    """Whether a column nobody has read may hold sums: half of its cells or more are figures in any spelling, not all
+    zero. Whole numbers do not count under a heading that names a number, a code or another use, unless the same
+    heading names a sum (机构实扣金额)."""
+    from . import import_options, import_queue
 
-    heading, written = region.headings.get(column, ""), _written(region.cells[column])
-    figures = [figure for text in written if not re.fullmatch(r"\d{8,}", table_import._enum(text))
-               and (figure := import_queue._chain_money(text)) is not None]
-    if len(figures) * 2 < len(written) or not any(figures):
+    heading = region.headings.get(column, "")
+    named = table_import.other_sum(heading)
+    written = [text for text in _written(region.cells[column]) if not import_options._NOTHING.fullmatch(text.strip())]
+    figures = [number for text in written if (number := _sum_written(text, named)) is not None]
+    if len(figures) * 2 < len(written) or not any(re.search("[1-9]", number) for number in figures):
         return False
-    if any(figure % 1 for figure in figures):
+    if named or any("." in number for number in figures):
         return True
     uses = import_queue._open_uses(heading, profile)
     return not (import_queue._private_identity(heading) or _NUMBERING.search(_plain(heading)) or uses and not _MONEY.intersection(uses))
@@ -368,18 +389,20 @@ def _may_be_a_sum(region, column, profile):
 def _its_own(region, roles, column, profile):
     """Whether each sum belongs to the posting of its row, which the balance steps alone never show.
 
-    The principal's share of a payment, the net change of a day and the difference between two balances of unstated
-    sub-accounts state every step too. So the decided direction is read in every row (`_moves` and the balance
-    equation hold it against the step), one account has two postings on a day, and no other column may hold sums."""
+    The principal's share of a payment, the net change or the two totals of a day and the difference between two
+    balances of unstated sub-accounts state every step too. So the decided direction is read in every row (`_moves`
+    and the balance equation hold it against the step), a quarter of the rows or more share account, day and side
+    with another posting, and no other column may hold sums."""
     from . import import_queue
 
     flags = region.cells[roles["direction"]] if "direction" in roles else (None,)
-    if any(not flag or import_queue._chain_flag(flag) is None for flag in flags):
+    sides = [import_queue._chain_flag(flag) if flag else None for flag in flags]
+    if None in sides:
         return False
     keys = [n for n, role in sorted(region.decided.items()) if role in ("self_account", "self_card", "currency")]
-    days = Counter((*(region.cells[n][index] for n in keys), table_import._time(text).date())
+    days = Counter((*(region.cells[n][index] for n in keys), table_import._time(text).date(), sides[index])
                    for index, text in enumerate(region.cells[roles["trade_time"]]))
-    return max(days.values()) > 1 and not any(
+    return sum(rows for rows in days.values() if rows > 1) * _SHARED_ROWS >= len(sides) and not any(
         _may_be_a_sum(region, n, profile) for n in region.cells if n != column and n not in region.decided)
 
 
