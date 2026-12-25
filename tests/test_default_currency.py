@@ -225,7 +225,7 @@ def test_a_blank_cell_counts_as_a_currency_gap_for_the_principal_ledger(client, 
                                            ("币种(CCY)", "USD"), ("结算币种", "港币"), ("交易金额币种", "USD"),
                                            ("余额币种", "美元"), ("金额币别", "USD"), ("amount currency", "USD"),
                                            ("货币单位", "美元"), ("原币", "USD"), ("外币", "Y"), ("Curr", "USD"),
-                                           ("币种名称", "美元"), ("币种名称", "XYZ")])
+                                           ("币种名称", "XYZ")])
 def test_an_unbound_currency_like_column_stating_another_currency_never_defaults_to_cny(
         client, make_case, heading, value):
     cid = make_case(f"Synthetic unbound currency {heading}")
@@ -264,20 +264,19 @@ def test_an_unbound_currency_like_column_stating_cny_or_blank_books_cny(client, 
 
 @pytest.mark.parametrize("first,second,expected", [
     ("人民币", "人民币", ("transaction_valid", STATED_BASIS)), ("人民币", "", ("transaction_valid", STATED_BASIS)),
-    ("", "", ("transaction_valid", BLANK_BASIS)), ("人民币", "美元", ("invalid_currency", 6)),
-    ("美元", "人民币", ("invalid_currency", 5))])
+    ("", "", ("transaction_valid", BLANK_BASIS)), ("人民币", "美元", ("transaction_valid", None)),
+    ("美元", "人民币", ("transaction_valid", None)), ("美元", "", ("transaction_valid", "USD"))])
 def test_every_unbound_currency_like_column_of_the_row_must_read_cny(client, make_case, first, second, expected):
+    """Two columns that contradict each other leave the row's currency open; one alone names it."""
     cid = make_case("Synthetic two unbound currency columns")
     source = register(client, cid, ("plain.csv", f"{HEAD},币种名称,账户币种\n{ROW},{first},{second}\n".encode()))
     [row] = source["rows"].values()
     reason, detail = expected
     assert row["reason_code"] == reason
-    if reason == "transaction_valid":
+    currency = "CNY" if detail in (STATED_BASIS, BLANK_BASIS) else detail or "币种待定"
+    if currency == "CNY":
         assert row["details"]["currency_basis"] == detail
-        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
-    else:
-        assert row["details"]["reason"] == f"原表第 {detail} 列像币种栏，现有依据无法核实，金额待核。"
-        assert funds(client, cid)[0] == 0
+    assert funds(client, cid) == (1, [{"currency": currency, "amount": "12.34"}])
 
 
 @pytest.mark.parametrize("value,gap", [("人民币", False), ("", True)])
