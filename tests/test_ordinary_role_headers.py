@@ -30,7 +30,7 @@ UNPROVED = {
     # v6 (user ruling of 2026-12-16): a joined own account/card column is read value
     # by value (tests/test_own_identity_headings.py); a product number still is not.
     1: ("产品号",),
-    2: ("交易对方账卡号（对手方账号）", "对方账号卡号"),
+    2: ("对方账号卡号",),
     5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
     6: ("对方户名2", "对方客户名备注"),
 }
@@ -63,6 +63,9 @@ def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
             header[column] = label
             view = preview(client, cid, lines(header, ROW))
             assert label not in view["mapping"].values(), label
+    # Both halves say whose number the column holds (F93).
+    header = [*HEAD[:2], "交易对方账卡号（对手方账号）", *HEAD[3:]]
+    assert preview(client, cid, lines(header, ROW))["mapping"]["counter_account"] == header[2]
 
 
 def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):

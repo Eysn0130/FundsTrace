@@ -1078,18 +1078,27 @@ _TABLE_STATEMENT = re.compile(r"以上|以下|本[表页户]|本(?:对账|账|�
 _GUIDANCE = []
 
 
-# What a payment, not an account, is said to do or be for (备注：购汇美元, 备注：美元货款).
-_PAYMENT_WORDS = re.compile(r"[购结收付售兑换]汇|汇[出入款给至往兑]|[付收还贷存取借缴退捐]款|兑换|换汇|转[账入出给至存往]|转帐|[存提支]取|取现|提现|支付|代[付收扣]"
-                            r"|[买卖购售]|货款|定金|订金|预付|尾款|费|利息|结息|工资|薪|报销|订单|合同|发票|信用证|进口|出口|学|旅|理财|投资"
-                            r"|(?i:pay|remit|transfer|purchase|invoice|exchange|fee|interest|salary|bought|sold)")
+# What a payment, not an account, is said to do (备注：购汇美元) or be for (备注：美元货款).
+_PAYMENT_ACTS = re.compile(r"[购结收付售兑换]汇|汇[出入款给至往兑]|[付收还贷取借缴退捐]款|兑换|换汇|转[账入出给至存往]|转帐|存入|[提支]取|取现|提现|支付"
+                           r"|代[付收扣]|[买卖购售]|(?i:pay|remit|transfer|purchase|exchange|bought|sold)")
+_PAYMENT_USES = re.compile(r"货款|定金|订金|预付|尾款|费|利息|结息|工资|薪|报销|订单|合同|发票|信用证|进口|出口|学|旅|理财|投资|(?i:invoice|fee|interest|salary)")
 
 
 def _remark_of_the_table(text):
     """Whether a remark standing outside the transactions speaks of the table or its account, as the same words without
     the label would (备注：美元账户, 备注：均以美元计): it names a currency and no payment; 备注：购汇美元 does not."""
     words = _simplified(_REMARK_LABEL.sub("", unicodedata.normalize("NFKC", text), count=1)).strip()
-    return bool(_TABLE_STATEMENT.search(text) or _states_only_currency(words)
-                or not _PAYMENT_WORDS.search(words) and _currency_mention().search(words))
+    if _TABLE_STATEMENT.search(text) or _states_only_currency(words):
+        return True
+    first = _currency_mention().search(words)
+    if first is None:
+        return False
+    # What follows the clause that names the account is about something else (美元账户，利息按季结算).
+    end = re.search(r"[\s,;。!]", words[first.end():])
+    clause = words[:first.end() + end.start()] if end else words
+    if re.search("(?:账户|帐户|[账帐]号|户|存款)(?:\\([^()]*\\))?$|(?i:account)$", clause):
+        return not _PAYMENT_ACTS.search(clause)
+    return not (_PAYMENT_ACTS.search(words) or _PAYMENT_USES.search(words))
 
 
 def _without_guidance(text):
@@ -1228,6 +1237,16 @@ def _currency_question(line, row, sheet=None):
     return json.dumps({"policy": unit_statement_reading.CURRENCY_QUESTION_POLICY, "line": line, **({"sheet": sheet} if sheet else {}),
                        "text": text[:_QUESTION_TEXT], "candidates": sorted(named | {"CNY"})},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _named_in(question):
+    """What a currency question is about, as one key: the currencies its line names, those without a code by their words."""
+    text = _simplified(unicodedata.normalize("NFKC", question["text"])).upper()
+    known, unknown = set(question["candidates"]) - {"CNY"}, set()
+    for found in _currency_mention().finditer(text):
+        if not any(_currency_codes(found[0])):
+            unknown.add(found[0])
+    return tuple(sorted(known | unknown)) or text
 
 
 def _preamble_foreign_currency(rows):
@@ -7763,6 +7782,16 @@ def _printed_header(row):
     return names
 
 
+def _flags_a_payment(row, column, candidates):
+    """Whether what a line writes in the column of the flags is a payment's flag, though its time or amount cannot be read
+    or stands in another order of columns: not a title, a footer or a line about the account (账号, 6222…, 美元)."""
+    texts, flag = [_text(cell) for cell in row], _enum(row[column])
+    if (table_amount_sign.compound_flag(flag) or {}).get("direction") or _writes_entry(texts, candidates):
+        return True
+    return bool(_account_shapes(texts[:column] + texts[column + 1:])) and (
+        bool(re.search("[借贷收付支出入进存取]|(?<![a-z])[dc](?![a-z])", flag)) or not table_structure_reading.states_own_number(row, _text))
+
+
 def _flags_name_foreign(rows, index, candidates, profile, headers_at=(), known=None):
     """Whether a flag of the region under the header of row ``index`` writes a currency that is not yuan.
 
@@ -7775,10 +7804,8 @@ def _flags_name_foreign(rows, index, candidates, profile, headers_at=(), known=N
     known = {} if known is None else known
     if columns not in known:
         known[columns] = [number for number, row in enumerate(rows) if any(
-            column < len(row or ()) and _writes_foreign(_enum(row[column])) and not (
-                # A line about the account (账号, 6222…, 美元) writes no flag.
-                table_structure_reading.exported_codes() and not re.search("[借贷收付支出入进存取]|(?<![a-z])[dc](?![a-z])", _enum(row[column]))
-                and table_structure_reading.states_own_number(row, _text)) for column in columns)]
+            column < len(row or ()) and _writes_foreign(_enum(row[column]))
+            and (not table_structure_reading.exported_codes() or _flags_a_payment(row, column, candidates)) for column in columns)]
     first = next((number for number in known[columns] if number >= index), None)
     if first is None:
         return False
@@ -7839,12 +7866,12 @@ def _nameable(text, code):
         return False
     if said := _speaks_of(cell):
         return said == code
-    named = {found or "" for mention in _currency_mention().finditer(cell) for found in _currency_codes(mention[0]) or {""}}
-    if re.search("人民币|CNY|RMB", cell):
-        named.add("CNY" if named or not _format_text_names_other_currency(cell) and not re.search("非|NON|NOT", cell) else "")
-    if named:
-        return named == {code}
-    return bool(_NAMES_NO_CURRENCY.fullmatch(cell))
+    if _NAMES_NO_CURRENCY.fullmatch(cell):
+        return True
+    names = [name.upper() for name, known in (*_CURRENCY.items(), *_FLAG_SPEAKS_OF.items()) if known == code] + [code]
+    rest, named = re.subn("|".join(re.escape(name) for name in sorted(names, key=len, reverse=True)), " ", cell)
+    # Nothing may be left but what kind of account or money it is: 美元(现钞), 人民币户, not KZT/CNY or 除人民币外.
+    return bool(named) and not re.sub(r"现[汇钞]|[钞汇户元]|账户|帐户|活期|定期|存款|[\W_]+", "", rest)
 
 
 def _all_nameable(row, candidates, code):
@@ -10677,6 +10704,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
             "original_number": table_amount_sign.original_number(words), "waits": (state or doubt) if doubt else ""}
     if issues:
+        if notes.get("currency_basis", "").startswith(OPEN_CURRENCY_BASIS):
+            notes["currency_basis"] = UNBOUND_CURRENCY_BASIS  # The row waits: nothing says that it counts.
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
         return None, "non_monetary", "zero_amount", {**notes, "financial_effect": "no_movement"}
@@ -16559,7 +16588,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if open_currency:
                     # The table has no currency column and names a foreign currency elsewhere: the row counts, in no
                     # currency, and the line that names it is asked about once.
-                    named_there = ",".join(json.loads(question)["candidates"]) if question else currency_reason
+                    named_there = _named_in(json.loads(question)) if question else currency_reason
                     result = {**result, "currency": ""}
                     parsed_details.update(currency_basis=UNBOUND_CURRENCY_BASIS, reason=currency_reason.replace("金额待核", "本行照常计入，币种待定"),
                                           flow_sha256=flow_digest(result),
@@ -17095,12 +17124,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             elif _note_row(row) is not None or index - 1 in kept_notes:
                 # Whose words they are, the source's or a party's, is told as for any other note (sheet_statements).
                 cells = stated
-                if _block_currency_read() and header_no is not None and index > header_no + 1 and not _of_a_payment(
-                        row or (), candidates):
-                    # A line without a payment may also be a centred heading in a column of the parties' words. A payment
-                    # that cannot be read still writes its accounts or its flag, and its remarks stay its own.
-                    around = _heading_cells(row or (), headers, candidates, raw_rows, index, document["header_rows"][-1])[0]
-                    cells = [one if _text(one) else other for one, other in zip_longest(around, stated)]
+                if _block_currency_read() and header_no is not None and index > header_no + 1 and not _writes_entry(
+                        [_text(cell) for cell in row or ()], candidates):
+                    if _of_a_payment(row or (), candidates):
+                        own_name = {item["index"] for item in candidates.get("self_name", ()) if "index" in item}
+                        around = ["" if at not in own_name and at < len(headers) and _REMARK_COLUMN.search(_text(headers[at])) else cell
+                                  for at, cell in enumerate(row or ())]
+                        cells = around
+                    else:
+                        around = _heading_cells(row or (), headers, candidates, raw_rows, index, document["header_rows"][-1])[0]
+                        cells = [one if _text(one) else other for one, other in zip_longest(around, stated)]
                 told = _currency_line(row, layout[1].others, headers, not any(
                     at > section for at in sheet_transactions)) if layout is not None and layout[0] == section else None
                 if told == "line":

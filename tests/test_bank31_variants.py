@@ -209,7 +209,7 @@ def test_bank31_filled_extension_preserves_source_currency_after_repreview(clien
     assert response.status_code == 200, response.text
     records = response.json()["items"]
     assert [(row["source_row"], row["disposition"], row["reason_code"]) for row in records] == [
-        (2, "imported", "transaction_valid"), (3, "unresolved", "invalid_currency"),
+        (2, "imported", "transaction_valid"), (3, "unresolved", "currency_unit_conflict"),
         (4, "imported", "transaction_valid"), (5, "imported", "transaction_valid")]
     # The filled extension holds no row (ruling of 2026-12-24). The first row's
     # blank cell reads as CNY (maintainer rule 2026-12-02), which agrees with
@@ -217,11 +217,11 @@ def test_bank31_filled_extension_preserves_source_currency_after_repreview(clien
     # has none to agree with the yuan balance.
     assert [bool(row["flow_id"]) for row in records] == [True, False, True, True]
     assert [row["details"].get("validation_issues") for row in records] == [
-        None, "invalid_currency,currency_unit_conflict", None, None]
+        None, "currency_unit_conflict", None, None]
     snapshots = [json.loads(row["details"]["source_ledger_evidence"]) for row in records]
     assert [(value["source_currency"], value["row"]["currency"], value["row"]["amount"])
             for value in snapshots] == [
-        ("", "CNY", "12.34"), ("", "", "12.34"), ("JPY", "JPY", "12.34"),
+        ("", "CNY", "12.34"), ("", "XYZ-INVALID", "12.34"), ("JPY", "JPY", "12.34"),
         ("JPY", "JPY", "90071992547409.91")]
     assert [row["details"]["currency_basis"] for row in records[:2]] == [
         "原表币种栏本行为空，按人民币计", "来源已报告币种，现有依据无法核实，按原始记录保留"]

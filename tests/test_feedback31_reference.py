@@ -211,7 +211,7 @@ def test_a_currency_that_cannot_be_read_counts_with_it_open(client, make_case):
     cid = make_case("Synthetic unread currency")
     _, receipt = accepted(client, cid, [("rows.csv", payload([row(**{"交易币种": "unknown"})]))], scope_bank=None)
     assert receipt["ok"] == 1
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["currency"] == "unknown"
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["currency"] == "UNKNOWN"
 
 
 def test_a_status_that_cannot_be_read_counts_and_is_asked_about(client, make_case):
