@@ -101,7 +101,7 @@ export function outsideObjection(exec, {names = ownNames()} = {}) {
   };
   walk(exec?.arguments);
   for (const text of wanted) {
-    for (const [, host] of text.matchAll(/(?:^|[\s"'`=(:,])(?:file:)?[\\/]{2,}(?:[?.][\\/]+UNC[\\/]+)?([^\\/\s"'`?*|<>]+)[\\/]+[^\\/\s]/gi)) {
+    for (const [, host] of text.matchAll(/(?:^|[\s"'`=(,])(?:file:)?[\\/]{2,}(?:[?.][\\/]+UNC[\\/]+)?([^\\/\s"'`?*|<>]+)[\\/]+[^\\/\s]/gi)) {
       const name = host.replace(/@.*$/, '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
       if (names.has(name) || /^127\.|^0*(?:2130706433|0x7f)/.test(name) || /^(?:0*:)*:?0*1$|^0*1\.ipv6-literal|^[0-]*-+1\.ipv6-literal\.net$/.test(name)) {
         return '这个地址经网络共享绕回本机，没有执行。本机文件请直接用盘符路径。';

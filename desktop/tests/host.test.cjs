@@ -309,7 +309,9 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   // Windows only: the pinned llama.cpp server for the local review models, checked file by file after packing.
   // and the knowledge base's engine, checked against its receipt and the engine build's digest.
   assert.deepEqual(builder.win.extraResources, [{ from: path.resolve(__dirname, '../../build/desktop/llama'), to: 'llama', filter: ['**/*'] },
-    { from: path.resolve(__dirname, '../../build/desktop/knowledge-engine'), to: 'knowledge-engine', filter: ['**/*'] }]);
+    { from: path.resolve(__dirname, '../../build/desktop/knowledge-engine'), to: 'knowledge-engine', filter: ['**/*'] },
+    // Keeps the Agent out of the app's data; afterPack compares it with the one built.
+    { from: path.resolve(__dirname, '../../build/desktop/agent-guard.exe'), to: 'agent-guard.exe' }]);
   assert.deepEqual(builder.extraResources.slice(0, 2), [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
