@@ -286,7 +286,7 @@ def test_a_minus_beside_a_receipt_waits_and_says_why(client, make_case, columns)
     case_id = client.get("/api/cases").json()
     case_id = max(item["id"] for item in (case_id["cases"] if isinstance(case_id, dict) else case_id))
     ledger = source_ledger.selected_rows(case_id)
-    assert len(source_ledger.direction_questions(case_id, [row["id"] for row in ledger])) == 1
+    assert len(source_ledger.open_questions(case_id, [row["id"] for row in ledger])) == 1
 
 
 @pytest.mark.parametrize("not_done", ["失败", "2"])
