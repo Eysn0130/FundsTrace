@@ -96,7 +96,11 @@ def _joined_back(values, head, sheet, number, merged_column):
 
 
 def _text_only_difference(row, prior):
-    """Whether two rows differ, but only in their summary or channel text."""
+    """Whether two rows of one side differ, but only in their summary or channel text. The payer's own record and
+    the payee's are two records of the transfer, whatever each writes for its text: neither waits for the other."""
+    sides = _own_side(row), _own_side(prior)
+    if None not in sides and sides[0] != sides[1]:
+        return False
     texts = {"summary": "", "channel": ""}
     return (importer._row_key(row, default_currency="CNY") != importer._row_key(prior, default_currency="CNY")
             and importer._row_key({**row, **texts}, default_currency="CNY")
@@ -458,7 +462,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     if not document or members.get(path) != sheet["sha256"]:
                         continue
                     headers = document.get("header_rows", ())
-                    layouts, citations = {}, {}
+                    layouts, citations, product_accounts = {}, {}, {}
                     for number in wanted.get(path, ()):
                         index = bisect_right(headers, number) - 1
                         if index < 0 or not headers[index] < number <= len(rows):
@@ -481,7 +485,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         if first not in layouts:
                             try:
                                 columns = table._region(head, None, None, strict=True, profile=profile,
-                                                        region_rows=(rows, first))[0]
+                                                        region_rows=(rows, first, sheet.get("name") or "", product_accounts))[0]
                             except table.TableImportError:
                                 continue
                             widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))
@@ -953,7 +957,8 @@ def optional_summary_heading(heading):
             and name not in table._CONTRACT_ALIASES.get("summary", ())
             and name not in table._FINANCIAL_ALIASES.get("summary", ())
             and table._READING_FIELDS.get(name) != "summary"
-            and name != table.table_structure_reading.SUMMARY_DESCRIPTION)
+            and name != table.table_structure_reading.SUMMARY_DESCRIPTION
+            and name not in table.table_structure_reading.SUMMARY_NAMES)
 
 
 @lru_cache(maxsize=512)
@@ -2638,7 +2643,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                             joined=joined_here, merged=plan_merged_columns(plan))
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
-    former_descriptions = set()
+    former_descriptions = {}
     earlier_readings = set()
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
@@ -2649,9 +2654,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         readings = _registered_readings(saved[0] if saved else {"import_id": src})
         if profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in structure.POLICIES[:3]:
             earlier_readings.add(src)
-        if descriptions and profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in (
-                None, *structure.POLICIES[:4]):
-            former_descriptions.add(src)
+        if descriptions and profile in table.READING_PROFILES:
+            former_descriptions[src] = readings.get(structure.RECEIPT_KEY)
         if not saved:
             continue
         receipt = json.loads(saved[0]["result_json"] or "{}")
@@ -3754,6 +3758,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 # never proof of another payment. Exact member replays were
                 # checked by _bind_reading_history before this comparison.
                 extra_description = (src in former_descriptions and original and (member, original[0]) in descriptions
+                                     and structure.left_unread(former_descriptions[src], descriptions[member, original[0]])
                                      and item.get("summary") and not prior.get("summary")
                                      and own == (importer._posting_key({**prior, "summary": item["summary"]}),
                                                  prior.get("self_account") or "", prior.get("self_name") or ""))

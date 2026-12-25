@@ -1243,7 +1243,7 @@ def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_a
     """Review of 4720ea7, item 2: the source's own rule compares originals cell by cell; numbers alone
     prove nothing. Coordinator ruling 2026-12-04, item 1: whichever comes second, both rows are counted
     and pending beside each other (a dot), in either order; nothing is held in silence."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case()
     files = list(_by_original(kind, variant))

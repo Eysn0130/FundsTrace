@@ -166,7 +166,13 @@ def refreshed(client, cid):
     assert client.post("/api/track/refresh", json={"case_id": cid}).status_code == 200
 
 
-def test_a_restored_case_still_waits_when_its_source_waited_for_a_re_decision(client, database, make_case, monkeypatch):
+@pytest.fixture()
+def undecided(monkeypatch):
+    """No background pass between an import and what the test reads: the reading of ledger identities ends with one."""
+    monkeypatch.setattr(tracing, "refresh_later", lambda case_id: None)
+
+
+def test_a_restored_case_still_waits_when_its_source_waited_for_a_re_decision(client, database, make_case, monkeypatch, undecided):
     """High 1 (a): the re-decision after an import failed; the package keeps that, and both cases end alike."""
     from test_proven_destinations import C
     cid = make_case("SYN waiting decision")
@@ -187,7 +193,7 @@ def test_a_restored_case_still_waits_when_its_source_waited_for_a_re_decision(cl
     assert any(row[:3] == (A, D, "100.00") for row in canvas(client, database, cid)[0])
 
 
-def test_a_restored_case_still_owes_the_drawing_its_source_owed(client, database, make_case, monkeypatch):
+def test_a_restored_case_still_owes_the_drawing_its_source_owed(client, database, make_case, monkeypatch, undecided):
     """High 1 (b): the drawing between main accounts failed; the package carries the batch it owes."""
     from test_proven_destinations import C
     cid = make_case("SYN owed drawing")
@@ -205,7 +211,7 @@ def test_a_restored_case_still_owes_the_drawing_its_source_owed(client, database
     assert {row[:3] for row in canvas(client, database, cid)[0]} == {(A, B, "100.00"), (B, C, "100.00")}
 
 
-def test_a_package_with_no_tracing_rule_version_waits(client, make_case):
+def test_a_package_with_no_tracing_rule_version_waits(client, make_case, undecided):
     """High 1: a package that does not say which rule decided its tracing state is decided again."""
     import duckdb
     from test_destination_verification import rewrite

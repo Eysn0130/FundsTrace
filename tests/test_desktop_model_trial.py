@@ -411,12 +411,15 @@ def test_trial_holds_a_registered_account_with_a_contrary_note_until_remapped(cl
     case = make_case()
 
     with monkeypatch.context() as isolated:
-        configure(client, isolated, ModelStub(lambda *_: pytest.fail("registered conflict must skip the models")))
+        configure(client, isolated, ModelStub(lambda *_: pytest.fail("nothing here asks a model")))
         view, route, body = import_trial(client, case, raw)
         assert view["automatic"] and view["table_summary"]["unresolved"] == 0
         assert view["layout_model_trial"] and view["layout_model_trial_conflict"]
+        # Two columns head the own account (F84): which one it is may be asked, and nothing enters meanwhile.
+        configure(client, isolated, ModelStub(lambda *_: None))
         report = client.post(route, json=body).json()
-        assert (report["state"], report["reason"], report["first_calls"]) == ("pending", "source_role_conflict", 0)
+        assert report["state"] in {"pending", "unavailable"} and report["first_calls"] == 2
+        assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
         base = route.removesuffix("/layout-review/model-trial")
         blocked = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"]})
         assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "trial_source_role_conflict"

@@ -186,11 +186,12 @@ def records_read_alone(database):
 
     The proofs of cancellation are read for the records asked for only (scoped_flows, db.source_effective_sql)."""
     def check():
-        for view in ("effective_flows", "effective_visible_flows"):
-            whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
-            flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
-            alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
-            assert alone == whole, view
+        with database._lock:  # One state for all of them: ledger identities are still read in the background.
+            for view in ("effective_flows", "effective_visible_flows"):
+                whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
+                flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
+                alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
+                assert alone == whole, view
 
     yield check
     check()

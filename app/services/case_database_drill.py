@@ -95,16 +95,16 @@ def _read(snap, page, limit):
                 group by flow_no
             )
             select {page.by},count(*) observations,
-                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and count(amount)=count(*) then sum(amount) end observed,
+                case when upper(trim(currency)) in (select unnest(?::varchar[])) and count(amount)=count(*) then sum(amount) end observed,
                 count(distinct fact_key) transactions,
-                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and
+                case when upper(trim(currency)) in (select unnest(?::varchar[])) and
                     count(*) filter (where fact_key is not null and
                        (fact_currency is distinct from currency or fact_amount is null))=0
                     then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
                 sum(n) supports,count(*) filter (where pending) pending,
                 count(*) filter (where fact_key is null) excluded
             from ranked join supports using(flow_no) group by {page.by} order by {order}"""
-            params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
+            params.extend([list(principal_ledger.KNOWN_CURRENCIES)] * 2)
         else:
             predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(",") if key) or "true"
             sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,

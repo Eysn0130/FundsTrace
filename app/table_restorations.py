@@ -279,8 +279,9 @@ class _Book:
         return borne[1] > borne[-1]
 
     def _row(self, fact, turned, ways=None):
-        # A status nobody can read (00, N on every row) leaves the row to its flag where a balance is printed beside it.
-        if fact["amount"] is None or (fact["balance"] is None if fact.get("doubt") == "status" else fact.get("doubt")) or fact["status"] == "other" and Decimal(fact["amount"]):
+        # A status nobody can read (00, N on every row) leaves the row to its flag where a balance is printed beside it;
+        # I and A, which say nothing, leave every row to it.
+        if fact["amount"] is None or (fact["balance"] is None if fact.get("doubt") == "status" else fact.get("doubt") not in {None, "unexplained"}) or fact["status"] == "other" and Decimal(fact["amount"]):
             moves = ()
         else:
             # A reversal moved the balance too, whether its original is found or not, and may write either way.

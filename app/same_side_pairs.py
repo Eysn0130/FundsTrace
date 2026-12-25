@@ -53,12 +53,12 @@ from itertools import islice, product
 import json
 import re
 
-from . import db, importer, table_import
+from . import counterparty, db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
-# v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
+# v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 POLICY = "same-side-pending-v12"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
@@ -92,6 +92,11 @@ _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_
                 "trade_time_original", "trade_time_offset", "self_account", "self_name")
 
 
+def _book(case_id, **asked):
+    from .source_ledger import settled_flows_sql
+    return settled_flows_sql(case_id, **asked)
+
+
 def _standing_flows(case_id):
     """The effective flows, and those a reversal of another file takes back: that pair rests on which records
     are one payment (case_reversals.py), so their groups and answers stand while it does."""
@@ -109,12 +114,13 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
     """
     holders, texts = {} if holders is None else holders, {} if texts is None else texts
     fields = ",".join("f." + name for name in _FACT_FIELDS)
+    book = _book(case_id)
     rows = db.q_raw(f"""with dup as materialized (
-            select id from flows where case_id=?
+            select id from {book} where case_id=?
             qualify count(*) over (partition by trade_time_utc is not null,coalesce(trade_time_utc,trade_time),
                 amount,currency,coalesce(payer_account,''),coalesce(payee_account,''),
                 coalesce(self_account,''),case when coalesce(self_account,'')='' then coalesce(self_name,'') else '' end)>1)
-        select f.id,{fields} from flows f join dup d on d.id=f.id
+        select f.id,{fields} from {book} f join dup d on d.id=f.id
         where f.case_id=? and f.id in (select id from {_standing_flows(case_id)} where case_id=? and id in (select id from dup))
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
@@ -150,7 +156,7 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
     special = db.q_raw(f"""with coarse as materialized (
             select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
                    coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
-            from flows where case_id=? and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            from {book} where case_id=? and id in (select id from {_standing_flows(case_id)} where case_id=?)
             qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
         flagged as (select distinct fs.flow_id from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
@@ -324,12 +330,13 @@ def _links(case_id):
                                                               [case_id, headings, case_id])]
     if not linked:
         return set(), set(), {}
+    book = _book(case_id)
     flows = {row["id"]: row for row in db.q_raw(f"""
             with linked as materialized (
-              select * from flows where case_id=? and id in (select unnest(?::bigint[])))
+              select * from {book} where case_id=? and id in (select unnest(?::bigint[])))
             select distinct f.id,f.trade_no,f.trade_time,f.trade_time_utc,f.amount,f.currency,
                    coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,coalesce(f.self_account,'') own
-            from flows f join linked l on f.case_id=l.case_id and f.currency=l.currency
+            from {book} f join linked l on f.case_id=l.case_id and f.currency=l.currency
               and coalesce(f.payer_account,'')=coalesce(l.payer_account,'')
               and coalesce(f.payee_account,'')=coalesce(l.payee_account,'')
               and coalesce(f.self_account,'')=coalesce(l.self_account,'')
@@ -401,7 +408,7 @@ def _halves(case_id):
               select id,trade_no,balance,currency,amount,self_account own,payer_account=self_account paid,
                      trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other
-              from flows where case_id=? and coalesce(self_account,'')<>'' and amount<>0
+              from {_book(case_id)} where case_id=? and coalesce(self_account,'')<>'' and amount<>0
                 and coalesce(payer_account,'')<>coalesce(payee_account,'') and self_account in (payer_account,payee_account)
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
             )
@@ -530,7 +537,7 @@ def _dated(case_id):
               select f.id,f.self_account own,f.currency,f.trade_time::date as day,f.trade_time as at,f.payer_account=f.self_account paid,f.amount,
                      coalesce(f.balance,t.balance) balance,coalesce(nullif(trim(f.trade_no),''),t.number,'') number,f.trade_time=date_trunc('day',f.trade_time) undated,
                      coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
-              from flows f left join told t on t.id=f.id
+              from {_book(case_id)} f left join told t on t.id=f.id
               where f.case_id=? and f.trade_time_utc is null and f.trade_time is not null and f.amount<>0
                 and coalesce(f.self_account,'')<>'' and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
                 and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
@@ -637,7 +644,7 @@ def _moved_in_both(case_id, groups, asked):
                      case when payee_account=self_account then amount else -amount end moved,
                      dense_rank() over (partition by self_account,currency,trade_time_utc is not null
                                         order by coalesce(trade_time_utc,trade_time)) turn
-              from flows where case_id=? and self_account in (select unnest(?::varchar[]))
+              from {_book(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
                 and trade_time is not null and amount<>0 and self_account in (payer_account,payee_account)
                 and coalesce(payer_account,'')<>coalesce(payee_account,'')
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
@@ -717,7 +724,7 @@ def _two_numbers(case_id):
                      f.payer_account=f.self_account paid,f.trade_time_utc is not null utc,coalesce(f.trade_time_utc,f.trade_time) moment,
                      f.balance,f.trade_time,coalesce(trim(f.trade_no),'') number,
                      coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
-              from flows f left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
+              from {_book(case_id)} f left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
               where f.case_id=? and coalesce(f.self_account,'')<>'' and f.amount<>0 and f.trade_time is not null
                 and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
                 and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
@@ -882,7 +889,7 @@ def _two_ended(case_id):
             with legs as materialized (
               select f.id,coalesce(f.self_account,'') own,coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,
                      f.payer_name,f.payee_name,f.summary,f.amount,f.currency,f.balance,coalesce(trim(f.trade_no),'') number,f.trade_time,f.trade_time_utc
-              from flows f where f.case_id=? and f.trade_time is not null and f.amount<>0
+              from {_book(case_id)} f where f.case_id=? and f.trade_time is not null and f.amount<>0
                 and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'')
                 and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
             )
@@ -1055,6 +1062,7 @@ def _shared_numbers(case_id):
              for item in (said.split(":"),) if len(item) == 3 and item[1].isascii() and item[1].isdigit() and len(item[1]) < 10}
     if not asked:
         return set(), {}
+    book = _book(case_id)
     found = db.q_raw(f"""
             with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row,
                 unnest(?::varchar[]) number),
@@ -1066,14 +1074,14 @@ def _shared_numbers(case_id):
                 join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active),
             -- A named row whose material was withdrawn: another file may still state its flow, found by its facts and number.
             placed as (select asked,flow_id from named
-                union select k.id,f.id from asked k join flows a on a.case_id=? and a.id=k.id
-                join flows f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
+                union select k.id,f.id from asked k join {book} a on a.case_id=? and a.id=k.id
+                join {book} f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
                   and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
                   and left(sha256(coalesce(f.trade_no,'')),12)=k.number
                   and (coalesce(f.self_account,'')='' or coalesce(a.self_account,'')='' or f.self_account=a.self_account)
                 where not exists (select 1 from named n where n.asked=k.id and n.sha=k.sha and n.source_row=k.source_row))
-            select a.id as asked,f.id from placed p join flows a on a.case_id=? and a.id=p.asked
-            join flows f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
+            select a.id as asked,f.id from placed p join {book} a on a.case_id=? and a.id=p.asked
+            join {book} f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
               and f.amount=a.amount and f.currency=a.currency
               and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
               and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
@@ -1735,6 +1743,100 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
+def _printed_again(case_id, asked):
+    """``[(flow, kept)]``: the records of one account that its bank printed under several of its numbers.
+
+    One ledger comes once headed by the account and once by its card. Rows of the two that state the same
+    moment, direction, amount, balance and transaction number, and no two counterparties, are one record,
+    counted once without asking; each number holds it once. A row that lacks one of them, or writes a
+    placeholder for the number, proves nothing here. Two names are two counterparties unless the same number
+    stands beside both. The kept record is one that names its counterparty's number, then one a group of the
+    case asks about (``asked``), then the account's own, whatever the order of import.
+    """
+    if not db.q_raw("""select 1 from flows f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+            join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
+            where f.case_id=? limit 1""", [case_id]):
+        return []
+    blank = counterparty.sql_is_placeholder
+    return [(row["id"], row["kept"]) for row in db.q_raw(f"""
+        with aliases as materialized (select card,account from card_account_aliases where case_id=$case),
+        written as (
+            select f.*,f.self_account is not distinct from f.payer_account pays,
+                case when f.self_account is not distinct from f.payer_account then f.payee_account else f.payer_account end other,
+                trim(case when f.self_account is not distinct from f.payer_account then f.payee_name else f.payer_name end) called
+            from flows f where f.case_id=$case and coalesce(f.self_account,'')<>'' and f.trade_time is not null and f.balance is not null
+              and trim(coalesce(f.trade_no,''))<>'' and not {blank('f.trade_no')}),
+        numbered as materialized (
+            select f.id,f.trade_time,f.trade_time_utc,f.amount,f.currency,f.balance,trim(f.trade_no) trade_no,f.pays,
+                case when coalesce(f.other,'')<>'' and not {blank('f.other')}
+                    then coalesce(nullif(oe.entity_id,''),oa.account,os.account,f.other) end other,
+                case when coalesce(f.called,'')<>'' and not {blank('f.called', name=True)} then translate(regexp_replace(f.called,'\\s','','g'),'（）','()') end called,
+                f.id in (select unnest($asked::bigint[])) asked,
+                coalesce(s.account,f.self_account) printed,coalesce(e.entity_id,a.account,s.account,f.self_account) own
+            from written f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+            left join aliases a on a.card=coalesce(s.account,f.self_account)
+            left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+            left join account_spellings os on os.case_id=f.case_id and os.raw=f.other
+            left join aliases oa on oa.card=coalesce(os.account,f.other)
+            left join resolved_endpoints oe on oe.case_id=f.case_id and oe.flow_id=f.id
+                and oe.role=case when f.pays then 'payee' else 'payer' end
+            where coalesce(e.entity_id,a.account,s.account,f.self_account) in (select account from aliases)
+              and f.id in (select id from {db.case_source_flows(case_id)} where case_id=$case)
+              and not exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id and m.status='confirmed')),
+        copies as (
+            select id,first_value(id) over (partition by own,trade_time,trade_time_utc,pays,amount,currency,balance,trade_no
+                    order by other is not null desc,asked desc,printed<>own,printed) kept,
+                count(*) over same_record copies,count(distinct printed) over same_record numbers,
+                count(distinct other) over same_record others,count(distinct called) over same_record names,
+                count(*) filter (where called is not null and other is null) over same_record unnumbered
+            from numbered
+            window same_record as (partition by own,trade_time,trade_time_utc,pays,amount,currency,balance,trade_no))
+        select id,kept from copies where copies>1 and copies=numbers and others<=1 and (names<=1 or unnumbered=0) order by id""",
+                                                         {"case": case_id, "asked": sorted(asked)})]
+
+
+def _with_copies(case_id, folds, copies, apart):
+    """``folds`` with the records printed again: a copy joins the class of the record it repeats, never
+    against a verdict that tells two of their members apart. Of such a class a record that names its
+    counterparty's number is kept, so the counterparty's ledger still pairs with it."""
+    if not copies:
+        return folds
+    held = dict(folds)
+    classes = defaultdict(set)
+    for flow_id, kept in folds:
+        classes[kept].add(flow_id)
+    for flow_id, kept in copies:
+        left, right = held.get(flow_id, flow_id), held.get(kept, kept)
+        if left == right:
+            continue
+        mine, theirs = classes.get(left) or {left}, classes.get(right) or {right}
+        if any(apart.between(x, y) for x in mine for y in theirs):
+            continue
+        # A class an answer or a rule already formed keeps its record.
+        if len(mine) > 1 and len(theirs) == 1:
+            left, right = right, left
+        classes[right] = mine | theirs
+        classes.pop(left, None)
+        held.update(dict.fromkeys(classes[right], right))
+    joined = {held[flow_id] for flow_id, _ in copies if flow_id in held}
+    blank = counterparty.sql_is_placeholder
+    named = {row["id"] for row in db.q_raw(f"""select id from (select id,case when self_account is not distinct from payer_account
+                then payee_account else payer_account end other from flows where case_id=? and id in (select unnest(?::bigint[])))
+            where coalesce(other,'')<>'' and not {blank('other')}""",
+        [case_id, sorted(flow_id for root in joined for flow_id in classes[root])])}
+    first = {}
+    for flow_id, kept in copies:
+        root = held.get(kept)
+        if root is not None and root not in named and kept in named:
+            first[root] = min(first.get(root, kept), kept)
+    for root in joined - named:
+        # Never by the import order where a printed record names it; else any record of the class that does.
+        found = first.get(root) or min(classes[root] & named, default=None)
+        if found is not None:
+            held.update(dict.fromkeys(classes[root], found))
+    return sorted(held.items())
+
+
 def ledger_conflicts(case_id, legs, renumbered=frozenset()):
     """Which proposed ledger legs must not replace endpoints or decide the count.
 
@@ -1851,6 +1953,7 @@ def rebuild(case_id):
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
+    folds = _with_copies(case_id, folds, _printed_again(case_id, {flow_id for group in groups for flow_id in group["members"]}), apart)
     folds = _with_ledger_legs(case_id, folds, apart)
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
@@ -2115,7 +2218,7 @@ def _records(case_id, flow_ids, rows=None):
     if not flow_ids:
         return {}
     flows = {row["id"]: row for row in db.q_raw(
-        """select id,trade_time,amount,currency,summary,trade_no,balance from flows
+        f"""select id,trade_time,amount,currency,summary,trade_no,balance from {_book(case_id, every=True)}
            where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])}
     if rows is None or any(flow_id not in rows for flow_id in flow_ids):
         rows = _rows(case_id, flow_ids)

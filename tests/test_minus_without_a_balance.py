@@ -290,7 +290,7 @@ def test_a_row_taken_back_is_dotted_and_counted_in_exports_and_survives_a_case_p
     assert "本案 1 条负数记录没有余额可核，已按退回计入" in png and "冲正" not in png
     _, restored = export_import(client, case_id)
     assert _money_flows(client, restored) == flows
-    assert source_ledger.question_counts(int(restored))["taken_back"] == 1
+    assert source_ledger.reversal_counts(int(restored))["taken_back"] == 1
 
 
 @pytest.mark.parametrize("balance", ["", "100.00"])

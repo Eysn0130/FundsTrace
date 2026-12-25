@@ -144,6 +144,38 @@ it('keeps an earlier frozen receipt without current mapping evidence out of the 
   expect(screen.queryByRole('button', { name: /撤回这项/ })).toBeNull();
 });
 
+describe('a column the whole-column check adopted by itself', () => {
+  const receipt = { ...decision('model_header_choice'), basis: 'rule_column_proof' as const, status: 'frozen' as const, model: 'rule',
+    proof: { kind: 'assessed_column', level: 'assessed' } };
+  const evidence = { ...confirmed, column_questions: 0, table_summary: { ...confirmed.table_summary!,
+    mapping_evidence: confirmed.table_summary!.mapping_evidence!.map(entry =>
+      entry.field === 'self_account' ? { ...entry, basis: 'rule_verified' } : entry) } } as ImportPreview;
+
+  it.each([true, false])('reads as the adjacent rule and can be withdrawn, with a plan published or not (%s)', async planned => {
+    const client = clientFor([{ planned, pending: 0, decisions: [receipt] }]);
+    client.preview = vi.fn(async () => evidence);
+    client.repreview = vi.fn(async () => preview);
+    show(client);
+    const withdraw = await within(await waitFor(() => row(columns[1]))).findByRole('button', { name: /撤回这项/ });
+    expectRecognizedLikeRule(columns[1]);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(client.columnDecisions).toHaveBeenCalledTimes(1);
+    fireEvent.click(withdraw);
+    await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping, ready_revision: revision,
+      column_decisions: [{ receipt_id: position, rejected_by_user: true }] }, expect.any(AbortSignal)));
+  });
+
+  it('offers no withdrawal of a column the balances proved', async () => {
+    const client = clientFor([{ planned: true, pending: 0, decisions: [{ ...receipt, basis: 'rule_balance_chain' as const,
+      proof: { kind: 'balance_chain' } }] }]);
+    client.preview = vi.fn(async () => evidence);
+    show(client);
+    await waitFor(() => expect(client.columnDecisions).toHaveBeenCalled());
+    expectRecognizedLikeRule(columns[1]);
+    expect(within(row(columns[1])).queryByRole('button', { name: /撤回这项/ })).toBeNull();
+  });
+});
+
 describe('columns mapped by the models\' agreement', () => {
   it('presents a historical frozen agreement like the adjacent rule and still allows withdrawal', async () => {
     const adopted = { ...confirmed, table_summary: { ...confirmed.table_summary!, mapping_evidence: [
