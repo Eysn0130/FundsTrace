@@ -145,6 +145,8 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
     ledger = ("json_extract_string(r.details_json,'$.source_ledger_evidence') ledger_evidence,"
               "json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,"
               "json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,"
+              "json_extract_string(r.details_json,'$.direction_basis') direction_basis,"
+              "json_extract_string(r.details_json,'$.reported_status') reported_status,"
               "m.sha256 member_sha256,"
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")

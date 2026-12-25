@@ -50,7 +50,8 @@ BATCH_STEP_LIMIT = 10
 # v25: an account's ledger whose outermost records of one undecided time come back to where they began, with none
 # beyond them, is not proved whole; and a record that states only its day stands at any time of it, together with all
 # whose times touch it, no longer at midnight.
-TRACE_POLICY = "trace-window-v25"
+# v26: a ledger whose flags all say the opposite of its balances is read from its own cells too.
+TRACE_POLICY = "trace-window-v26"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
