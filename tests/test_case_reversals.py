@@ -142,8 +142,9 @@ def test_a_source_read_before_the_rows_told_their_heading_goes_by_the_one_it_reg
     _import(client, cid, *_pack("zip", {"a": [*BEFORE, PAID], "b": [[*BACK[:9], "冲账", "N4"], *AFTER]}, heads))
     assert len(_money_flows(client, cid)) == 5
     db.x("update import_records set details_json=replace(details_json,'source_balance_aside','source_x') where case_id=?", [int(cid)])
-    db.x("update import_sources set readings_json=replace(readings_json,'sign-reading-v17','sign-reading-v15') where case_id=?", [int(cid)])
-    from app import event_resolution
+    from app import event_resolution, table_amount_sign
+    db.x("update import_sources set readings_json=replace(readings_json,?,'amount-sign-reading-v15') where case_id=?",
+         [f"amount-sign-reading-v{table_amount_sign.VERSION}", int(cid)])
     with db.transaction():
         event_resolution.rebuild(int(cid), force_full=True)
     assert len(_money_flows(client, cid)) == 5
@@ -423,13 +424,15 @@ def _dated(rows, **cells):
     # A day alone does not say that the rows are one, though all else they write agrees: asked, not passed over.
     ("days, no number", 1, 1), ("day beside a clock", 1, 1), ("a clock beside the day", 1, 1),
     # The four that prove it are written alike, and the bank writes the other party in another way.
-    ("another account", 0, 0), ("another name", 0, 0)])
+    ("another account", 0, 0), ("another name", 0, 0), ("payment, another account", 0, 0), ("worded, another account", 0, 0)])
 def test_a_reversal_without_its_wording_beside_a_day_or_another_party(client, make_case, order, case, counted, dots):
     cid, said, bare = make_case(case), [*BEFORE, PAID, BACK], [*BEFORE, PAID, _changed(BACK, 摘要="")]
     files = {"days, no number": (_dated(said, 交易流水号=""), _dated(bare, 交易流水号="")),
              "day beside a clock": (_dated(said), bare), "a clock beside the day": (said, _dated(bare)),
              "another account": (said, [*bare[:3], _changed(bare[3], 对方账号=C)]),
-             "another name": (said, [*bare[:3], _changed(bare[3], 对方账号="", 对方户名="某清算户")])}[case]
+             "another name": (said, [*bare[:3], _changed(bare[3], 对方账号="", 对方户名="某清算户")]),
+             "payment, another account": (said, [*BEFORE, _changed(PAID, 对方账号=C)]),
+             "worded, another account": (said, [*BEFORE, PAID, _changed(BACK, 对方账号=C)])}[case]
     _load(client, cid, **{name: files[name == "bare"] for name in order})
     flows = _money_flows(client, cid)
     assert [flow[2] for flow in flows].count("300.00") == counted and _dots(client, cid) == dots
@@ -443,6 +446,94 @@ def test_a_payment_taken_back_in_a_file_whose_currency_nobody_can_read(client, m
     files[unread] = [_changed(row, 币种="SYN-UNREAD") for row in files[unread]]
     _load(client, cid, **{name: files[name] for name in order})
     assert "300.00" not in [flow[2] for flow in _money_flows(client, cid)] and _dots(client, cid) == 0
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("whole", "part"))))
+@pytest.mark.parametrize("currency", ["CNY", "SYN-UNREAD"])
+@pytest.mark.parametrize("case,counted,dots", [
+    ("pair without a balance", 0, 0), ("payment without a balance", 0, 0), ("payment by the day", 0, 0),
+    # Nothing proves these one: asked about, never passed over.
+    ("pair without a balance or number", 1, 1), ("payment without a balance or number", 1, 1)])
+def test_an_unread_currency_hides_no_reversal_a_named_one_shows(client, make_case, order, currency, case, counted, dots):
+    """2026-12-25: a pair whose currency nobody can read met the payment only where both wrote one clock and balance."""
+    whole, part, bare, numberless = [*BEFORE, PAID, BACK], [PAID], {"余额": ""}, {"交易流水号": ""}
+    whole, part = {"pair without a balance": ([_changed(row, **bare) for row in whole[2:]], part),
+                   "payment without a balance": (whole, [_changed(PAID, **bare)]), "payment by the day": (whole, _dated(part)),
+                   "pair without a balance or number": ([_changed(row, **bare, **numberless) for row in whole[2:]], [_changed(PAID, **numberless)]),
+                   "payment without a balance or number": ([_changed(row, **numberless) for row in whole], [_changed(PAID, **bare, **numberless)])}[case]
+    if case.startswith("payment without"):
+        part = [_changed(row, 币种=currency) for row in part]
+    else:
+        whole = [_changed(row, 币种=currency) for row in whole]
+    cid, files = make_case(case), {"whole": whole, "part": part}
+    _load(client, cid, **{name: files[name] for name in order})
+    assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted and _dots(client, cid) == dots
+
+
+_LATER = _row("01-10 15:00:00", "出", "300.00", "18200.00", B, "转账", "N7")
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("whole", "part"))))
+@pytest.mark.parametrize("currency", ["CNY", "SYN-UNREAD"])
+@pytest.mark.parametrize("case,counted,asked", [
+    # Two payments may be the one taken back: both count.
+    ("two payments of a day", 2, True), ("two payments of a clock", 2, True),
+    # A placeholder is no number, and a blank is no balance.
+    ("another account, placeholder numbers", 1, False), ("another account, no balance", 1, False),
+    ("a later payment", 1, False), ("a refund", 2, False)])
+def test_a_likeness_that_proves_nothing_takes_no_payment_away(client, make_case, order, currency, case, counted, asked):
+    bare, whole = {"余额": "", "交易流水号": ""}, [*BEFORE, PAID, BACK]
+    whole, part = {"two payments of a day": ([_changed(row, **bare) for row in whole[2:]], _dated([PAID, PAID], **bare)),
+                   "two payments of a clock": ([_changed(row, **bare) for row in whole[2:]], [_changed(PAID, **bare)] * 2),
+                   "another account, placeholder numbers": ([_changed(row, 交易流水号="-") for row in whole], [_changed(PAID, 对方账号=C, 交易流水号="-")]),
+                   "another account, no balance": (whole, [_changed(PAID, 对方账号=C, 余额="")]),
+                   "a later payment": (whole, [_LATER]),
+                   "a refund": ([*BEFORE, PAID, _changed(BACK, 摘要="退款")], [_changed(PAID, 余额="")])}[case]
+    cid, files = make_case(case), {"whole": [_changed(row, 币种=currency) for row in whole], "part": part}
+    _load(client, cid, **{name: files[name] for name in order})
+    assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted and _dots(client, cid) == asked
+
+
+@pytest.mark.parametrize("kind", ["zip", "xlsx"])
+@pytest.mark.parametrize("case,counted", [
+    ("alike", 1), ("no number", 1), ("no balance", 1), ("taken back", 0), ("one file", 2), ("one file beside another", 2)])
+def test_a_payment_two_files_of_one_upload_print_counts_once_where_one_currency_is_unread(client, make_case, kind, case, counted):
+    """2026-12-25: each file of an upload is an original of its own, and two rows of one file are never one posting."""
+    open_ = _changed(PAID, 币种="SYN-UNREAD", **{"no number": {"交易流水号": ""}, "no balance": {"余额": ""}}.get(case, {}))
+    files = {"a": [*BEFORE, open_], "b": [PAID]}
+    if case == "taken back":
+        files["c"] = [BACK, *AFTER]
+    elif case.startswith("one file"):
+        files = {"a": [*BEFORE, open_, PAID], "b": AFTER if case == "one file" else [PAID, *AFTER]}
+    seen = []
+    for turn in (False, True):
+        ordered = dict(sorted(files.items(), reverse=turn))
+        apart, cid = make_case(f"分次上传 {turn}"), make_case(f"一次上传 {turn}")
+        _load(client, apart, **ordered)
+        name, raw = _pack(kind, ordered)
+        _import(client, cid, name, raw)
+        seen += [_counted(client, apart), _counted(client, cid)]
+        for found in seen[-2:]:
+            assert [flow[2] for flow in found[0]].count("300.00") == counted
+    assert seen[0] == seen[1] and seen[2] == seen[3]
+
+
+@pytest.mark.parametrize("way", ["zip", "xlsx", "apart"])
+@pytest.mark.parametrize("names", list(itertools.permutations("abc")))
+def test_a_posting_of_several_files_is_judged_beside_the_rows_of_each(client, make_case, way, names):
+    """One file holds the payment alone, one beside another of that moment: a print without currency, balance and number
+    may be either, whichever file comes first. In a file that also prints the payment it is a row of its own."""
+    other = _changed(PAID, 余额="17900.00", 交易流水号="N9")
+    open_ = _changed(PAID, 币种="SYN-UNREAD", 余额="", 交易流水号="")
+    for case, files, counted in (("several", ([PAID], [PAID, other], [open_]), 3),
+                                 ("beside its print", ([PAID], [PAID, _changed(PAID, 币种="SYN-UNREAD")], AFTER), 2)):
+        cid, named = make_case(f"{case} {way}"), dict(sorted(zip(names, files)))
+        if way == "apart":
+            _load(client, cid, **named)
+        else:
+            name, raw = _pack(way, named)
+            _import(client, cid, name, raw)
+        assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted
 
 
 def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):

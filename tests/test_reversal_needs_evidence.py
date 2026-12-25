@@ -204,7 +204,7 @@ def test_of_another_day_the_row_just_before_whose_balance_comes_back_is_the_orig
 @pytest.mark.parametrize("why,number,text,between", [
     ("its text names a number the table does not hold", "", "冲正 原交易流水号：SYN-LONG-3", []),
     ("its number stands on a row of another amount", "SYN-1", "冲正", []),
-    ("a row between has no time that can be read", "", "冲正", [("2030-05-31 18:77:00", C, "3.00", "出", "", "SYN-8", "转账")])])
+    ("a row between has no time that can be read", "", "冲正", [("2030-13-31 18:00:00", C, "3.00", "出", "", "SYN-8", "转账")])])
 def test_of_another_day_a_number_of_another_row_or_a_row_unread_leaves_it_open(client, make_case, why, number, text, between):
     rows = [("2030-05-31 08:00:00", C, "5.00", "进", "105.00", "SYN-1", "转账"), ("2030-05-31 17:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"),
             *between, ("2030-06-01 07:00:00", "", "20.00", "进", "105.00", number, text)]

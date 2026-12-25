@@ -1670,5 +1670,6 @@ def test_trial_corroborated_clock_stays_on_old_profile_if_another_region_is_ambi
     result = preview(client, case, raw)
     summary = result["table_summary"]
     assert summary["documents"][0]["header_rows"] == [1]
-    assert summary["profile"] == "funds-trace-table-v69" and summary["accepted"] == 0
-    assert summary["reason_counts"] == {"conflicting_time": 1, "ambiguous_region_header": 2}
+    assert summary["profile"] == "funds-trace-table-v69" and summary["accepted"] == 1
+    # Both cells of the one time heading write 08:12, so the row counts; only the unclear region is held.
+    assert summary["reason_counts"] == {"transaction_valid": 1, "ambiguous_region_header": 2}

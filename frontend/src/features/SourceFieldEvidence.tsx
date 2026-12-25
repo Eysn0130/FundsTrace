@@ -70,7 +70,7 @@ export function SourceFieldEvidence({ details, expanded = false }: { details?: R
   let single: SinglePostingProof | null = null;
   try {
     const value = JSON.parse(details?.current_bank_single_posting_proof || 'null');
-    if (value?.policy === 'independent-native31-single-posting-v3'
+    if (value?.policy === 'independent-native31-single-posting-v4'
       && ['source_primary_reference', 'own_account', 'own_card', 'currency', 'amount', 'member_path', 'member_sha256'].every(key => typeof value[key] === 'string')
       && Array.isArray(value.source_rows) && value.source_rows.length === 1 && Number.isInteger(value.source_rows[0]) && value.source_rows[0] > 0
       && value.balance_change?.basis === 'unique_preceding_source_time'

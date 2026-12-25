@@ -108,12 +108,13 @@ def test_source_card_compares_main_payer_payee_and_counter_account_per_original_
     assert client.get(path + "/file").content == original
 
 
-def test_unmapped_payment_reports_labelled_endpoints_and_amounts_without_assuming_own_side(
+def test_labelled_payer_and_payee_count_without_assuming_own_side(
         client, database, make_case, monkeypatch):
     from test_automatic_table_import import preview
 
     enable(client, monkeypatch)
     case = make_case("Synthetic unmapped payment roles")
+    # Payer and payee are both named, so the trial entry counts each row like the ordinary one (ruling of 2026-12-24).
     output = io.StringIO(newline="")
     csv.writer(output, delimiter="\t").writerows([
         ["工作日期", "收款人帐号", "手续费", "借贷标志", "付款方账号", "金额", "往来标志", "附录"],
@@ -122,23 +123,37 @@ def test_unmapped_payment_reports_labelled_endpoints_and_amounts_without_assumin
     ])
     original = output.getvalue().encode()
     view = preview(client, case, original)
-    assert view["table_summary"]["accepted"] == 0
+    summary = view["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+    assert summary["currency_direction_totals"] == {"CNY": {"in": None, "out": None, "undirected": "2575.00"}}
     source = view["import_id"]
-    notes = material(client, case, source)["source_field_notes"]
-    assert any(note["columns"] == [2, 5] and note["rows"] == [2, 3] and "本账归属待核" in note["text"] for note in notes)
-    assert any(note["columns"] == [3, 6] and "手续费" in note["text"] and "原表未列明币种字段" in note["text"] for note in notes)
-    assert any(note["columns"] == [4, 7] and "代码释义及本账收付待核" in note["text"] for note in notes)
-    assert all("09010" not in note["text"] and "08102" not in note["text"] for note in notes)
+    # Nothing waits, so there is nothing to explain beside the source.
+    assert not material(client, case, source).get("source_field_notes")
     receipt = complete(client, case, view)["result"]
-    assert receipt["ok"] == 0
+    assert receipt["ok"] == 2
     with database._lock:
         database._con.close()
         database._con = None
-    assert material(client, case, source)["source_field_notes"] == notes
+    booked = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert {(row["payer_account"], row["payee_account"], row["amount"], row["currency"]) for row in booked} == {
+        ("08102", "09010", "1450.00", "CNY"), ("09010", "08102", "1125.00", "CNY")}
     route = f"/api/v1/cases/{case}/sources/{source}"
     assert client.get(route + "/file").content == original
     assert client.delete(route + "/operation", params={"expected_batch_id": receipt["batch_id"]}).status_code == 200
-    assert not material(client, case, source).get("source_field_notes")
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+
+
+def test_unmapped_payment_notes_name_labelled_endpoints_and_amounts_without_assuming_own_side():
+    headings = ["工作日期", "收款人帐号", "手续费", "借贷标志", "付款方账号", "金额", "往来标志", "附录"]
+    rows = [(2, ["2039-01-20", "09010", "", "2", "08102", "1450", "9", ""]),
+            (3, ["2039-01-21", "08102", "12", "2", "09010", "1125", "8", ""])]
+    notes = []
+    import_ready_evidence._declared_intake_notes(
+        headings, rows, lambda cols, text, positions: notes.append((sorted(cols), text, list(positions))), False)
+    assert any(cols == [2, 5] and at == [2, 3] and "本账归属待核" in text for cols, text, at in notes)
+    assert any(cols == [3, 6] and "手续费" in text and "原表未列明币种字段" in text for cols, text, _ in notes)
+    assert any(cols == [4, 7] and "代码释义及本账收付待核" in text for cols, text, _ in notes)
+    assert all("09010" not in text and "08102" not in text for _, text, _ in notes)
 
 
 @pytest.mark.parametrize("boundary", ["duplicate_endpoint", "repeated_header", "currency_column"])

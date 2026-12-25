@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url'
 import {build} from 'vite'
 import {checkHistory} from './check-history.mjs'
 import assert from 'node:assert/strict'
-import {readingText,matchRanges,snippet,passageText} from './find.mjs'
+import {readingText,matchRanges,snippet,passageText,pageOf} from './find.mjs'
 import {revisionLines,graphScope,citationPath,graphCaptions} from './changes.mjs'
 import {sourceLink,citationFocus} from './citation.mjs'
 const {JSDOM}=createRequire(new URL('../package.json',import.meta.url))('jsdom')
@@ -28,6 +28,7 @@ test('whitespace',()=>assert.deepEqual(results(' '),[]))
 test('preserve_identifier',()=>assert.ok(snippet('很长的引文。'.repeat(30)+'ABC-000012345-9056','9056').includes('ABC-000012345-9056')))
 const scan={where:'第 2 页 · 本机识别',text:'清 泉 档 案\n材　料 QS-4178 金 额 1 000.00'}
 test('ocr_search_preserves_values',()=>assert.equal(passageText(scan,'清泉档案'),'清泉档案\n材料 QS-4178 金额 1 000.00'))
+test('page_of_note',()=>assert.deepEqual(['第 12 页','第 2 页 · 批注 1','图片 · 本机识别'].map(where=>pageOf({where})),[12,2,1]))
 test('ocr_spacing_literal',()=>assert.equal(passageText(scan,'清 泉'),scan.text))
 test('document_spacing_unchanged',()=>assert.equal(passageText({...scan,where:'正文 · 第 2 段'}),scan.text))
 test('repeated_lines',()=>assert.deepEqual([...revisionLines('导语\n甲\n甲\n乙','导语\n甲\n乙').removed],[2]))
