@@ -16,7 +16,7 @@ account (``_unknown``): only the user can say whose that card is. Both tables ar
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
 
 from . import account_identity, account_keys, balance_chain, counterparty, db, mirror_doubts, mirror_pairs
@@ -525,6 +525,31 @@ class _Step:
 
     def pairs(self):
         """([(payment, receipt)] that are one transfer, [(payment, receipt)] that wait)."""
+        numbered = self._numbered()
+        told = {row["id"] for pair in numbered for row in pair}
+        self.edges = [edge for edge in self.edges if told.isdisjoint((edge[0]["id"], edge[1]["id"]))]
+        self.rows = [row for row in self.rows if row["id"] not in told]
+        found, waiting = self._unnumbered(numbered)
+        return numbered + found, waiting
+
+    def _numbered(self):
+        """The pairs that name each other's books and write one serial number at one time (mirror_same_number, whose rule
+        it is), the cards read as those books: that a card has another holder too says nothing against the number."""
+        one = [(payer, payee) for payer, payee, kind in self.edges if kind in ("card", "plain")
+               and (number := mirror_pairs._plain_serial(payer)) and number == mirror_pairs._plain_serial(payee)
+               and frozenset((payer["id"], payee["id"])) not in self.apart]
+        met = Counter(row["id"] for pair in one for row in pair)
+        one = {payer["id"]: (payer, payee) for payer, payee in one if met[payer["id"]] == met[payee["id"]] == 1}
+        if not one:
+            return []
+        from . import mirror_same_number
+        _write(self.case_id, self._ends(one.values()))
+        rows = [row for pair in one.values() for row in self._read(*pair)]
+        return [one[payer["id"]] for payer, _ in mirror_same_number.pairs(
+            self.case_id, rows, self.dated, self.classes, lambda row: row["id"] not in self.marked and not row["event"],
+            self.apart, self.references)]
+
+    def _unnumbered(self, numbered):
         degree = defaultdict(int)
         for payer, payee, kind in self.edges:
             if kind != "loose" and frozenset((payer["id"], payee["id"])) not in self.apart:
@@ -535,7 +560,7 @@ class _Step:
                  and frozenset((payer["id"], payee["id"])) not in self.apart and self._stands(payer, payee)]
         found = self._less_lone(found)
         # The rows around are read with the pairs on their own relation, as those of any other pair are.
-        _write(self.case_id, self._ends(found))
+        _write(self.case_id, self._ends([*numbered, *found]))
         read = [self._read(*pair) for pair in found]
         against = mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes)
         broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted,
@@ -545,9 +570,9 @@ class _Step:
         against |= self._booked(found, read)
         # A run of one amount at regular intervals may stand one off throughout, as in any rule of two minutes.
         against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation,
-                                         {row["id"] for pair in read for row in pair}, self.dated, self.classes)
+                                         {row["id"] for pair in (*numbered, *read) for row in pair}, self.dated, self.classes)
         found = self._less_lone([pair for pair in found if pair[0]["id"] not in against])
-        taken = {row["id"] for pair in found for row in pair}
+        taken = {row["id"] for pair in (*numbered, *found) for row in pair}
         waiting = [(payer, payee) for payer, payee, kind in self.edges
                    if kind in ("card", "weak") and taken.isdisjoint((payer["id"], payee["id"]))]
         waiting += self._late(taken | self.asked(waiting))
