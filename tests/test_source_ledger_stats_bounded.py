@@ -432,7 +432,8 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
         conn.execute("create table case_reversals(case_id integer, flow_id bigint, paired boolean)")
         conn.execute("create table account_spellings(case_id integer, raw varchar, account varchar)")
-        conn.execute("create table flow_sources(case_id integer, flow_id bigint, source_id bigint)")
+        conn.execute("create table flow_sources(case_id integer, flow_id bigint, source_id varchar, source_row bigint)")
+        conn.execute("create table import_records(case_id integer, source_id varchar, record_no bigint, member_path varchar)")
         source_ledger.install_visible_view(conn, """select f.*,c.self_card self_source_card from source_effective_flows f
             left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id""")
         rows = conn.execute("""select id, source_counter_account, length(payload) from effective_visible_flows
