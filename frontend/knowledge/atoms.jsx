@@ -67,6 +67,7 @@ export const reviewReason={
   result:'原件未能证实草稿中的办理结果。',qualification:'原件未能支持草稿中的条件或结论。',custody:'交接地点不能直接作为存放或保管地点。',
   payment:'现有原文不足以证明款项到账。',amount:'草稿中的金额与原件不一致。',
   identifier:'原文中没有找到草稿引用的完整编号。',title:'生成标题或地址包含原文未证实的说法。',
+  name:'原文没有写明这个姓名到哪个字为止，请对照原件核实是谁。',
   scan:'涉及本机识别稿，请对照原始图像核实。'
 }
 export function prepare(view) {
