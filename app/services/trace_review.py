@@ -89,6 +89,12 @@ def verify_selection(token, case_id, canvas_id, removed, added):
     return review
 
 
+def verify_answer(token, case_id, canvas_id, anchor_id, flow_ids):
+    """The review opened at this very step listed every record the user names."""
+    if not set(flow_ids) <= _require(token, case_id, canvas_id, anchor_id=anchor_id).flow_ids:
+        raise HTTPException(409, "只能认定本次核对中列出的原始记录")
+
+
 def pair_receipt(token, case_id, canvas_id, anchor_id, card):
     """Only the still-open card which triggered this exact change may claim it."""
     previous = _reviews.get(token)
