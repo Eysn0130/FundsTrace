@@ -57,22 +57,22 @@ class _Links:
         self.names = defaultdict(set)
         if not printed and not any(row["card"] for row in stated):
             return
-        _moves(case_id)
-        for row in db.q_raw("select distinct raw_own raw,own account from _card_moves"):
-            self.books[row["raw"]] = row["account"]
-        self.own = set(self.books.values())
-        self.keyed = spelled = {key: account for raw, account in self.books.items() if (key := _whole(raw))}
+        self.books = _books(case_id)
+        self.own = set().union(*self.books.values())
+        self.keyed = defaultdict(set)
+        for raw, accounts in self.books.items():
+            if key := _whole(raw):
+                self.keyed[key] |= accounts
         for row in printed:
-            card, account = _whole(row["own_card"]), self.books.get(row["own_account"])
-            if card and account:
-                self.printed[card].add(account)
+            if card := _whole(row["own_card"]):
+                self.printed[card] |= self.books.get(row["own_account"], set())
         for row in stated:
             # An account with no book here keeps its number: it is a holder all the same.
-            account = self.books.get(row["account"]) or spelled.get(_whole(row["account"]) or "", row["account"])
-            if row["name"]:
+            accounts = self.books.get(row["account"]) or self.keyed.get(_whole(row["account"])) or {row["account"]}
+            for account in accounts if row["name"] else ():
                 self.names[account].add(row["name"])
             if (card := _whole(row["card"])) and card != _whole(row["account"]):
-                self.declared[card].add(account)
+                self.declared[card] |= accounts
 
     def of(self, card):
         """The accounts with a book here that may be the card's."""
@@ -87,24 +87,34 @@ _COLUMNS = """f.id,f.payer_account,f.payee_account,f.self_account,f.payer_name,f
     f.trade_time,f.trade_time_utc,f.trade_no,f.balance,f.raw_payer_account,f.raw_payee_account,f.raw_self_account"""
 
 
-def _moves(case_id):
-    """Put every movement of a book into a narrow temp table, with the number its other end writes: typed evidence keeps
-    that beside the key. Numbers proved one ledger are that ledger, as in effective_flows. The accounts of a large case are
-    read this once (large reads: one of the view at a time)."""
-    db.x("drop table if exists _card_moves")
-    db.x(f"""create temp table _card_moves as
-        with typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nullif(endpoint_account,'')) number
-            from resolved_endpoints where case_id=? and role in ('payer','payee'))
-        select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own),{_KEY.format("coalesce(e.number,m.raw)")} number from (
-            select f.id,f.self_account own,f.raw_self_account raw_own,f.self_account=f.payer_account paying,f.amount,f.currency,
-                coalesce(f.trade_time_utc,f.trade_time) clock,
-                case when f.self_account=f.payer_account then 'payee' else 'payer' end as role,
-                case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end raw
-            from ledger_key_flows f where f.case_id=? and f.amount>0 and f.currency in {mirror_pairs._CURRENCIES_SQL}
-                and f.trade_time is not null and coalesce(f.self_account,'')<>''
-                and f.self_account in (f.payer_account,f.payee_account) and f.payer_account is distinct from f.payee_account) m
+def _books(case_id):
+    """{number as a book writes its own: the accounts of the books that write it}: two banks may give one number.
+    Numbers proved one ledger are that ledger, as in effective_flows."""
+    books = defaultdict(set)
+    for row in db.q_raw("""select own.raw,coalesce(i.ledger,own.account) account from (
+            select distinct f.raw_self_account raw,f.self_account account from ledger_key_flows f
+            where f.case_id=? and coalesce(f.self_account,'')<>'') own
+        left join standing_ledger_identities i on i.case_id=? and i.member=own.account""", [case_id, case_id]):
+        books[row["raw"]].add(row["account"])
+    return dict(books)
+
+
+# Every movement of a book, with the number its other end writes: typed evidence keeps that beside the key. The accounts
+# of a large case are slow to read (large reads), so a statement reads them once; and it holds no temp table, whose
+# memory a transaction keeps after the drop.
+_MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nullif(endpoint_account,'')) number
+        from resolved_endpoints where case_id=? and role in ('payer','payee')),
+    moves as materialized (select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own),
+            {_KEY.format("coalesce(e.number,m.raw)")} number from (
+        select f.id,f.self_account own,f.self_account=f.payer_account paying,f.amount,f.currency,
+            coalesce(f.trade_time_utc,f.trade_time) clock,
+            case when f.self_account=f.payer_account then 'payee' else 'payer' end as role,
+            case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end raw
+        from ledger_key_flows f where f.case_id=? and f.amount>0 and f.currency in {mirror_pairs._CURRENCIES_SQL}
+            and f.trade_time is not null and coalesce(f.self_account,'')<>''
+            and f.self_account in (f.payer_account,f.payee_account) and f.payer_account is distinct from f.payee_account) m
         left join typed e on e.flow_id=m.id and e.role=m.role
-        left join standing_ledger_identities i on i.case_id=? and i.member=m.own""", [case_id, case_id, case_id])
+        left join standing_ledger_identities i on i.case_id=? and i.member=m.own)"""
 
 
 def _rows(case_id, links, settled):
@@ -113,28 +123,29 @@ def _rows(case_id, links, settled):
     tied = links.pairs()
     if not tied:
         return []
-    near = f"between {{0}}.clock-interval {_NEAR.days} day and {{0}}.clock+interval {_NEAR.days} day"
-    ids = [row["id"] for row in db.q_raw(f"""with tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
-            seeds as (select distinct m.own,t.account,m.amount,m.currency,m.clock from _card_moves m
+    numbers = {row["id"]: row["number"] for row in db.q_raw(f"""with {_MOVES},
+            tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+            seeds as (select distinct m.own,t.account,m.amount,m.currency,m.clock from moves m
                 join tied t on t.card=m.number and t.account<>m.own
-                join _card_moves o on o.own=t.account and o.amount=m.amount and o.currency=m.currency and o.paying<>m.paying
+                join moves o on o.own=t.account and o.amount=m.amount and o.currency=m.currency and o.paying<>m.paying
                     and o.clock between m.clock-interval 1 day and m.clock+interval 1 day
                 where m.id not in (select unnest(?::bigint[])) and o.id not in (select unnest(?::bigint[]))),
             ends as (select own,amount,currency,clock from seeds union select account,amount,currency,clock from seeds)
-        select distinct m.id from _card_moves m join ends s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
-            and m.clock {near.format("s")}
+        select distinct m.id,m.number from moves m join ends s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
+            and m.clock between s.clock-interval {_NEAR.days} day and s.clock+interval {_NEAR.days} day
         where not exists (select 1 from own_transfers o where o.case_id=? and o.flow_id=m.id)""",
-        [*map(list, zip(*tied)), sorted(settled), sorted(settled), case_id])]
-    if not ids:
+        [case_id, case_id, case_id, *map(list, zip(*tied)), sorted(settled), sorted(settled), case_id])}
+    if not numbers:
         return []
     from . import scoped_flows
-    return db.q_raw(f"""select {_COLUMNS},coalesce(f.trade_time_utc,f.trade_time) clock,m.number,
+    rows = db.q_raw(f"""select {_COLUMNS},coalesce(f.trade_time_utc,f.trade_time) clock,
             case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
             (select list(distinct c.own_card) from flow_source_cards c where c.case_id=f.case_id and c.flow_id=f.id
                 and c.own_account=f.raw_self_account) own_cards,
             (select max(m.status) from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                 and m.status in ('confirmed','conflict')) event
-        from {scoped_flows.among(case_id, ids)} f join _card_moves m on m.id=f.id where f.case_id=? order by clock,f.id""", [case_id])
+        from {scoped_flows.among(case_id, numbers)} f where f.case_id=? order by clock,f.id""", [case_id])
+    return [{**row, "number": numbers[row["id"]]} for row in rows]
 
 
 def _paying(row):
@@ -169,7 +180,7 @@ class _Step:
             row["may"] = (self.links.of(row["card"]) | ({row["other"]} & self.links.own)) - {row["self_account"]}
             row["nobody"] = not row["may"] and row["card"] is None
             # Written by a card, though the case may read it as the account already.
-            row["by_card"] = row["card"] is not None and bool(self.links.of(row["card"])) and self.links.keyed.get(row["card"]) != row["other"]
+            row["by_card"] = row["card"] is not None and bool(self.links.of(row["card"])) and row["other"] not in self.links.keyed.get(row["card"], ())
         self.extents = mirror_doubts._extents(case_id, {account for row in self.rows for account in
                                                         self.links.declared.get(row["card"], ())})
         self.edges = list(self._edges())
@@ -338,7 +349,6 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     whose balances already speak against their pair."""
     answered = _held(case_id)
     step = _Step(case_id, classes, settled, apart, serials, withheld)
-    db.x("drop table if exists _card_moves")
     if not step.rows:
         return [], False
     found, waiting = step.pairs()
@@ -368,7 +378,6 @@ def answer(case_id, same):
     if not same:
         return
     links = _Links(case_id)
-    db.x("drop table if exists _card_moves")
     if not links.pairs():
         return
     from . import scoped_flows
