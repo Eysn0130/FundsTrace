@@ -4,7 +4,7 @@ A pays B. A's book writes B's card, and B's book prints the account, with or wit
 """
 import pytest
 
-from app import analysis_snapshot, db, mirror_pairs
+from app import analysis_snapshot, db, mirror_cards, mirror_pairs
 from test_folder_evidence import accepted, account, table, transaction
 from test_mirror_pending_groups import export_import
 
@@ -420,3 +420,28 @@ def test_it_waits_with_the_payment_once_the_other_receipt_is_told_apart(client, 
     [rule] = mirror_pairs.rule_groups(cid, ids)
     mirror_pairs.decide(cid, rule["group_key"], ids, "separate", analysis_snapshot.revision(cid))
     assert _state(client, cid) == ([], 3, 1)
+
+
+@pytest.mark.parametrize("celled", [True, False], ids=["cells", "restored"])
+def test_the_own_numbers_of_a_large_case_are_read_within_a_small_memory(client, make_case, celled):
+    """Joins stand as written there, and the right side is held: never the records, whose details are a few KB each."""
+    cid = int(make_case("SYN large"))
+    few, every = "n%50=0", 100_000
+    said = "{\"endpoints\":{\"payee\":{\"card\":\"' || (6222000000000000+n) || '\"}}}"
+    db.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) select ?,'large',n,n,'imported' from range(1,?) t(n)", [cid, every])
+    db.x(f"insert into own_transfers(case_id,flow_id,direction,own) select ?,n,'out',n%100=0 from range(1,?) t(n) where {few}", [cid, every])
+    db.x(f"""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
+        select ?,'large',n,'',n,n::varchar,'imported','',json_object('text',repeat(md5(n::varchar),100),'resolution_evidence','{said}') from range(1,?) t(n)""", [cid, every])
+    db.x("insert into flow_source_cards(case_id,flow_id,role,own_card,own_account) select ?,n,'payer',(6222000000000000+n)::varchar,'A' from range(1,?) t(n)", [cid, every])
+    if celled:
+        db.x("""insert into import_identity_cells(case_id,source_id,record_no,side,account_value,card_value,joined_value)
+            select ?,'large',n,'counter','',(6222000000000000+n)::varchar,'' from range(1,?) t(n)""", [cid, every])
+    limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
+    db.x("set memory_limit='160MB'")
+    try:
+        with db.import_transaction():
+            found = mirror_cards._own_numbers(cid)
+    finally:
+        db.x(f"set memory_limit='{limit}'")
+    ids = list(range(50, every, 50))
+    assert found == (ids, [str(6222000000000000 + n) for n in ids], [True] * len(ids))

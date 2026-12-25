@@ -140,19 +140,26 @@ def _own_numbers(case_id):
     that keeps neither says only that the number is the row's own: the card printed beside it may be meant."""
     cell = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + name)} then c.{name} end"
                                   for name in ("card_value", "account_value", "joined_value")) + ")"
-    wanted = """from own_transfers o join flow_sources s on s.case_id=o.case_id and s.flow_id=o.flow_id
-        where o.case_id=? and o.direction<>'unknown'"""
-    found = {row["flow_id"]: (row["number"], True) for row in db.q_raw(f"""select w.flow_id,min({cell}) number
-        from (select o.flow_id,s.source_id,s.source_row {wanted}) w join import_identity_cells c
-          on c.case_id=? and c.source_id=w.source_id and c.record_no=w.source_row and c.side='counter'
-        group by w.flow_id having count(distinct {cell})=1""", [case_id, case_id])}
+    # A large case joins in the order written and holds the right side: the few records stand there, whatever is read of
+    # the others streams past (import_records.details_json is a few KB a row).
+    wanted = """w as materialized (select o.flow_id,o.direction,s.source_id,s.source_row from flow_sources s
+        join (select flow_id,direction from own_transfers where case_id=? and direction<>'unknown') o on o.flow_id=s.flow_id where s.case_id=?)"""
+    found = {row["flow_id"]: (row["number"], True) for row in db.q_raw(f"""with {wanted}
+        select w.flow_id,min({cell}) number from import_identity_cells c join w on w.source_id=c.source_id and w.source_row=c.record_no
+        where c.case_id=? and c.side='counter' group by w.flow_id having count(distinct {cell})=1""", [case_id] * 3)}
     far = "json_extract_string(r.details_json,'$.resolution_evidence')::json->('$.endpoints.' || case w.direction when 'out' then 'payee' else 'payer' end)"
-    bare = db.q_raw(f"""select w.flow_id,list(distinct w.said) said,list(distinct w.own_card) cards from (
-            select w.flow_id,coalesce(nullif({far}->>'$.card',''),nullif({far}->>'$.account','')) said,p.own_card
-            from (select o.flow_id,o.direction,s.source_id,s.source_row {wanted} and not exists (select 1 from import_identity_cells c
-                    where c.case_id=o.case_id and c.source_id=s.source_id and c.record_no=s.source_row)) w
-            join import_records r on r.case_id=? and r.source_id=w.source_id and r.record_no=w.source_row
-            left join flow_source_cards p on p.case_id=r.case_id and p.flow_id=w.flow_id) w group by w.flow_id""", [case_id, case_id])
+    bare = db.q_raw(f"""with {wanted}, celled as materialized (
+            select distinct c.source_id,c.record_no from import_identity_cells c join w on w.source_id=c.source_id and w.source_row=c.record_no
+            where c.case_id=?
+        ), bare as materialized (
+            select w.* from w left join celled c on c.source_id=w.source_id and c.record_no=w.source_row where c.source_id is null
+        ), said as (
+            select w.flow_id,coalesce(nullif({far}->>'$.card',''),nullif({far}->>'$.account','')) said
+            from import_records r join bare w on w.source_id=r.source_id and w.source_row=r.record_no where r.case_id=?
+        ), printed as (
+            select p.flow_id,p.own_card from flow_source_cards p where p.case_id=? and p.flow_id in (select flow_id from bare)
+        ) select s.flow_id,list(distinct s.said) said,list(distinct p.own_card) cards from said s left join printed p on p.flow_id=s.flow_id
+          group by s.flow_id""", [case_id] * 5)
     for row in bare:
         said, cards = ({one for one in row[name] or () if one} for name in ("said", "cards"))
         if len(said or cards) == 1:
@@ -163,11 +170,11 @@ def _own_numbers(case_id):
 
 # A payment to a card nothing here explains (``known``: the cards something does), and a receipt of the amount within two
 # minutes and their written minute whose book names the payer's account itself. The check digit is left to _is_card.
-_UNKNOWN = f"""unknown as (select p.id payer,r.id payee,p.number from moves p join moves r on r.other=p.own and r.amount=p.amount
-            and r.currency=p.currency and p.paying and not r.paying and r.own<>p.own
-            and r.clock between p.clock-{_AROUND} and p.clock+{_AROUND}
-        where regexp_full_match(p.number,'[0-9]{{16,19}}') and {_KEY.format("p.other")}=p.number
-            and p.number not in (select unnest(?::varchar[])) and p.other not in (select own from moves))"""
+_UNKNOWN = f"""unknown as (select p.id payer,r.id payee,p.number from moves r join (select * from moves where paying
+                and regexp_full_match(number,'[0-9]{{16,19}}') and {_KEY.format("other")}=number
+                and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves)) p
+            on r.other=p.own and r.amount=p.amount and r.currency=p.currency and not r.paying and r.own<>p.own
+            and r.clock between p.clock-{_AROUND} and p.clock+{_AROUND})"""
 
 
 def _is_card(number):
@@ -203,16 +210,17 @@ def opposed(case_id, ids):
             tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             books as (select distinct own from moves),
             named as materialized (
-                select id,own,paying,amount,currency,clock,other account,false carded from moves where coalesce(other,'')<>''
-                union all select m.id,m.own,m.paying,m.amount,m.currency,m.clock,t.account,true
+                select id,own,paying,amount,currency,clock,number,other account,false carded from moves where coalesce(other,'')<>''
+                union all select m.id,m.own,m.paying,m.amount,m.currency,m.clock,m.number,t.account,true
                     from moves m join tied t on t.card=m.number where t.account is distinct from m.other and not m.inside),
             vague as (select id,own,paying,amount,currency,clock,number from moves
                 where coalesce(other,'') not in (select own from books)
                     -- A row that writes its own card says nobody else.
                     and (coalesce(number,'') not in (select card from tied) or sure is not null)),
-            carded as (select n.* from named n join moves m on m.id=n.id where m.number in (select card from tied)),
+            asked as (select * from named where id in (select unnest(?::bigint[]))),
+            carded as (select * from named where number in (select card from tied)),
             {_UNKNOWN}
-        select distinct a.id,null peer,null number from named a join named b on b.own=a.account and b.account=a.own and b.amount=a.amount
+        select distinct a.id,null peer,null number from named b join asked a on b.own=a.account and b.account=a.own and b.amount=a.amount
             and b.currency=a.currency and b.paying<>a.paying and a.own<>b.own
             and b.clock between a.clock-interval {mirror_pairs.PENDING_DAYS.days + 1} day and a.clock+interval {mirror_pairs.PENDING_DAYS.days + 1} day
             and (not (a.carded or b.carded)
@@ -220,11 +228,10 @@ def opposed(case_id, ids):
                     and (case when a.paying then b.clock else a.clock end>=case when a.paying then a.clock else b.clock end-{near}
                          -- A receipt that writes its day alone.
                          or case when a.paying then b.clock else a.clock end=date_trunc('day',case when a.paying then a.clock else b.clock end)))
-        where a.id in (select unnest(?::bigint[]))
-        union all select distinct c.id,v.id,null from carded c join vague v on v.own=c.account and v.amount=c.amount and v.currency=c.currency
+        union all select distinct c.id,v.id,null from vague v join carded c on v.own=c.account and v.amount=c.amount and v.currency=c.currency
             and v.paying<>c.paying and v.own<>c.own and v.clock between c.clock-{near} and c.clock+{near}
         union all select payee,payer,number from unknown""",
-        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(links.known), sorted(ids)])
+        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), sorted(links.known)])
     found = {row["id"] for row in rows if row["peer"] is None}
     if unnamed := [(row["id"], row["peer"]) for row in rows if row["peer"] is not None
                    and (row["number"] is None or _is_card(row["number"]) and not {row["id"], row["peer"]}.isdisjoint(ids))]:
@@ -248,11 +255,12 @@ def _rows(case_id, links, settled):
         return []
     numbers = {row["id"]: (row["number"], row["sure"], row["inside"]) for row in db.q_raw(f"""with {_MOVES},
             tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
-            seeds as (select distinct m.own,t.account,m.amount,m.currency,m.clock from moves m
-                join tied t on t.card=m.number and t.account<>m.own and not m.inside
-                join moves o on o.own=t.account and o.amount=m.amount and o.currency=m.currency and o.paying<>m.paying
+            named as materialized (select m.*,t.account from moves m join tied t on t.card=m.number and t.account<>m.own and not m.inside
+                where m.id not in (select unnest(?::bigint[]))),
+            seeds as (select distinct m.own,m.account,m.amount,m.currency,m.clock from moves o
+                join named m on o.own=m.account and o.amount=m.amount and o.currency=m.currency and o.paying<>m.paying
                     and o.clock between m.clock-interval 1 day and m.clock+interval 1 day
-                where m.id not in (select unnest(?::bigint[])) and o.id not in (select unnest(?::bigint[]))),
+                where o.id not in (select unnest(?::bigint[]))),
             ends as (select own,amount,currency,clock from seeds union select account,amount,currency,clock from seeds)
         select distinct m.id,m.number,m.sure,m.inside from moves m join ends s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
             and m.clock between s.clock-interval {_NEAR.days} day and s.clock+interval {_NEAR.days} day
@@ -376,8 +384,8 @@ class _Step:
     def _opposite(self, row, reach):
         """(row, kind) of every row that may be one transfer with this one, within ``reach`` where both clocks are exact
         on one basis and within _NEAR elsewhere. "card": each names the other's book, one of them by a card. "plain":
-        both by the account. "weak": one writes a number nobody explains. "blank": one writes none; it only competes. "loose": one writes
-        its own card, which another account bears too, or is read as inside its account; it speaks last, and only waits."""
+        both by the account. "weak": one writes a number nobody explains. "blank": one writes none; it only
+        competes. "loose": one writes its own card, which another account bears too, or is read as inside its account; it speaks last, and only waits."""
         what = row["amount"], row["currency"], not _paying(row)
         keys = [(account, named, *what) for account in row["may"] for named in (row["self_account"], None)]
         if row["sure"] is not None or not keys:
@@ -679,8 +687,9 @@ def answer(case_id, same):
     rows = {row["id"]: row for row in db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.raw_self_account,
             coalesce(nullif(e.endpoint_card,''),nullif(e.endpoint_account,''),
                 case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end) number
-        from {scoped_flows.among(case_id, ids)} f left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id
-          and e.role=case when f.self_account=f.payer_account then 'payee' else 'payer' end where f.case_id=?""", [case_id])}
+        from {scoped_flows.among(case_id, ids)} f left join (select * from resolved_endpoints
+            where case_id=? and flow_id in (select unnest(?::bigint[]))) e on e.flow_id=f.id
+          and e.role=case when f.self_account=f.payer_account then 'payee' else 'payer' end where f.case_id=?""", [case_id, ids, case_id])}
     ends = {}
     for payer_id, payee_id in same:
         payer, payee = rows.get(payer_id), rows.get(payee_id)
