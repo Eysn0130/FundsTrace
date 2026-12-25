@@ -35,20 +35,20 @@ def _asked(plan):
 
 
 @pytest.mark.parametrize("cell,account,counted", [
-    ("01", "人民币", "CNY"), ("XX", "美元", "USD"), ("韩元", "韩元", "韩元"), ("840", "美元", "USD"), ("港元户", "港币", "HKD"),
-    ("840", "人民币", "840"), ("韩元", "人民币", "韩元"), ("日币", "人民币", "日币"), ("美钞", "人民币", "美钞"),
-    ("港元户", "人民币", "港元户"), ("韩元", "美元", "韩元"), ("0840", "美元", "USD"), ("0840", "人民币", "0840"),
-    *((cell, "人民币", cell) for cell in ("578", "挪威克朗", "外币", "外汇", "非人民币", "其他币种", "美元(现钞)", "美元-840", "HK$", "€", "$",
+    ("01", "人民币", "CNY"), ("XX", "美元", "USD"), ("韩元", "韩元", "KRW"), ("840", "美元", "USD"), ("港元户", "港币", "HKD"),
+    ("840", "人民币", "840"), ("韩元", "人民币", "KRW"), ("日币", "人民币", "JPY"), ("美钞", "人民币", "USD"),
+    ("港元户", "人民币", "HKD"), ("韩元", "美元", "KRW"), ("0840", "美元", "USD"), ("0840", "人民币", "0840"),
+    *((cell, "人民币", cell) for cell in ("578", "挪威克朗", "外币", "外汇", "非人民币", "其他币种", "美元-840", "HK$", "€", "$",
                                           "USD/CNY", "韩元(KRW)", "US", "现汇", "KZT", "USD1", "840USD", "DOLLAR", "USA", "OTHER",
                                           "NON-CNY", "XYZ", "398", "104", "012", "KZT/CNY", "人民币KZT", "人民币/坚戈", "CNY/398",
                                           "除人民币外", "不是人民币", "EX-CNY")),
     *((cell, "美元", cell) for cell in ("美元/KZT", "USD/398", "非美元", "NON-USD", "除美元外")),
-    ("美元(现钞)", "美元", "USD"), ("USD/CNY", "美元", "USD/CNY"), ("A1", "人民币", "CNY"), ("未知", "人民币", "CNY"),
+    ("美元(现钞)", "人民币", "USD"), ("美元(现钞)", "美元", "USD"), ("USD/CNY", "美元", "USD/CNY"), ("A1", "人民币", "CNY"), ("未知", "人民币", "CNY"),
     ("人民币万元", "人民币", None), ("万元", "人民币", None), ("人民币万元", "美元", None)])
 def test_another_column_names_no_cell_that_speaks_of_another_currency_or_writes_a_scale(cell, account, counted):
     plan = _read(HEAD, _row(currency=cell, account=account))
     assert _booked(plan) == ([("50.00", counted)] if counted else [])
-    if counted not in ("CNY", "USD", "HKD"):
+    if counted not in ("CNY", "USD", "HKD", "KRW", "JPY"):
         assert counted is None or _asked(plan) == [2]
 
 
