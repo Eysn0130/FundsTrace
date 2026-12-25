@@ -78,6 +78,51 @@ def test_a_number_is_left_alone_where_two_ledgers_would_meet_or_nothing_says_who
     assert _keys(database, cid) == {(number, number, currency) for number, currency in own}
 
 
+def test_a_card_of_two_currency_ledgers_runs_no_two_balances_into_one(client, database, make_case):
+    """One card is registered beside both ledgers, and a table of the card alone has yuan rows, as CNY0 has."""
+    cid, card = make_case("SYN card of two currency ledgers"), "6222000000000107"
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=n, card=c) for n, c in ((STEM, ""), (CNY, card), (USD, card))]))])
+    _bank(client, cid, CNY, OWN)
+    accepted(client, cid, [("card.csv", table("transaction", [transaction(**{
+        "交易账号": "", "交易卡号": card, "交易时间": "2026-01-05 12:00:00", "交易金额": "5.00", "交易余额": "305.00", "收付标志": "进", "交易对手账卡号": SHOP})]))])
+    assert _keys(database, cid) == {(CNY, CNY, "CNY"), (card, card, "CNY")}
+
+
+def test_a_ledger_without_records_does_not_hide_that_its_card_keeps_one(client, database, make_case):
+    cid, card, other = make_case("SYN card of a silent ledger"), "6222000000000107", STEM + "CNY1"
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=n, card=c) for n, c in ((STEM, ""), (CNY, card))]))])
+    _bank(client, cid, other, OWN)
+    accepted(client, cid, [("card.csv", table("transaction", [transaction(**{
+        "交易账号": "", "交易卡号": card, "交易时间": "2026-01-05 12:00:00", "交易金额": "5.00", "交易余额": "305.00", "收付标志": "进", "交易对手账卡号": SHOP})]))])
+    keys = _keys(database, cid)
+    assert (other, other, "CNY") in keys and len({node for _, node, _ in keys}) == 2
+
+
+def test_a_second_ledger_named_only_as_a_counterparty_is_not_the_first(client, database, make_case):
+    """B pays 500 to CNY1 and 500 to CNY0; only CNY0's ledger is in the case, and it books its own 500 once."""
+    cid = make_case("SYN second ledger only named")
+    _registers(client, cid)
+    _bank(client, cid, PEER, [("2026-01-05 10:00:00", "进", "5000.00", "5000.00", SHOP, "丁"),
+                              ("2026-01-06 10:00:00", "出", "500.00", "4500.00", STEM + "CNY1", "甲"),
+                              ("2026-01-06 10:00:30", "出", "500.00", "4000.00", CNY, "甲"),
+                              ("2026-01-07 10:00:00", "进", "5.00", "4005.00", SHOP, "丁")])
+    _bank(client, cid, CNY, [("2026-01-05 11:00:00", "进", "1000.00", "1000.00", SHOP, "丁"),
+                             ("2026-01-06 10:00:31", "进", "500.00", "1500.00", PEER, "乙"),
+                             ("2026-01-07 11:00:00", "进", "5.00", "1505.00", SHOP, "丁")], name="o.csv")
+    flows, total, _, _ = _facts(client, database, cid)
+    assert (flows, total) == (6, "7010.00") and (CNY, STEM, "CNY") in _keys(database, cid)
+
+
+def test_the_register_may_write_the_account_by_its_card(client, database, make_case):
+    cid, card = make_case("SYN parent by its card"), "6222000000000107"
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=STEM, card=card)])),
+                           ("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": card, "子账户账号": CNY, "币种": "CNY"}]))])
+    _bank(client, cid, CNY, OWN)
+    assert database.q_raw("select entity_id,kind from resolution_entities where case_id=? and account_number=?", [cid, STEM]) == [
+        {"entity_id": STEM, "kind": "account"}]
+    assert _keys(database, cid) == {(CNY, STEM, "CNY")}
+
+
 def test_another_holder_keeps_the_number_apart(client, database, make_case):
     cid = make_case("SYN currency ledger of another holder")
     _registers(client, cid, (STEM,), holder="甲")

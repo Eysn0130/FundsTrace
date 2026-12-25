@@ -33,10 +33,12 @@ _KEY = re.compile(r"[0-9A-Za-z]*[0-9][0-9A-Za-z]*")
 
 
 def visible(value):
-    """``value`` without the characters no reader sees: zero-width ones, byte order and direction marks, controls."""
+    """``value`` without the characters no reader sees: zero-width ones, byte order and direction marks, controls.
+    A line break parts what stands before and after it, and stays."""
     if value.isprintable():
         return value
-    return "".join(character for character in value if unicodedata.category(character) not in ("Cc", "Cf"))
+    return "".join(character for character in value
+                   if character in "\r\n\v\f\x85" or unicodedata.category(character) not in ("Cc", "Cf"))
 
 
 def _unwrapped(value):
@@ -75,6 +77,11 @@ def currency_ledger(value):
     key = (spelling_key(value) or "").upper()
     found = _CURRENCY_LEDGER.fullmatch(key)
     return (key, found[1]) if found and found[2] in CURRENCY_CODES else None
+
+
+def currency_code(value):
+    """A currency as a ledger is told apart by it: RMB is CNY."""
+    return {"RMB": "CNY"}.get(value.upper(), value.upper())
 
 
 def _whole_digits(key):
