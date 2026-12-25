@@ -620,7 +620,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             if row.get("mirror_role") is None:
                 row.pop("mirror_role", None)
                 row.pop("mirror_peer_id", None)
-            else:
+            elif row["mirror_peer_id"] is not None:
                 row["mirror_peer_id"] = str(row["mirror_peer_id"])
             # Same-side fields likewise only on a payment judged one with
             # two or more of its records listed.

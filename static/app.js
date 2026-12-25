@@ -903,6 +903,8 @@ function flowObservationIds(row) {
 
 // Two-ledger mirror rows (both present) select, track and untrack together.
 function mirrorRowNote(row) {
+  // Several that could be exchanged fold as a group: no row of it is any one other's.
+  if (row.mirror_role && !row.mirror_peer_id) return '，与对侧账本的几笔整组对应';
   return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : row.mirror_role === 'kept' ? '，与对侧账本记录为同一笔' : '';
 }
 
@@ -9458,7 +9460,7 @@ function renderCtxRows(rows, picked) {
       `<span class="context-ownership">${esc(fields.counter_column || '对手账卡号')}</span>` : '';
     const checkbox = tracked.has(id) ? '<span class="ctx-on">已上图</span>' :
       `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}"${row.mirror_peer_id ? ` data-mirror-peer="${esc(row.mirror_peer_id)}"` : ''} ${picked.has(id) ? 'checked' : ''}
-        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}${row.mirror_role ? '，与对侧账本记录为同一笔' : ''}">`;
+        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}${mirrorRowNote(row)}">`;
     const rowClass = (anchor ? 'anchor' : '') + (row.mirror_role === 'folded' ? ' mirror-folded' : '');
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>

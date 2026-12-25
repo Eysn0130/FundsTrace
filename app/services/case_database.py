@@ -146,7 +146,8 @@ _PAIRS_SQL = """with mirror_standing as (
       (select actor from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) actor
     from same_side_folds s where s.case_id=$1 and s.flow_id<>s.kept_id
 ), mirror as (
-    select mp.flow_id,mp.kept_id,mp.rule,
+    select mp.flow_id,mp.kept_id,mp.rule,(select group_key from mirror_fold_groups g
+        where g.case_id=mp.case_id and g.flow_id=mp.flow_id) group_key,
       (select decision_id from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) decision_id,
       (select actor from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) actor
     from mirror_pairs mp where mp.case_id=$1 and mp.flow_id<>mp.kept_id
@@ -157,13 +158,13 @@ _PAIRS_SQL = """with mirror_standing as (
 )
 select * from (
 select flow_id::varchar flow_no,kept_id::varchar kept_flow_no,'同侧重复' kind,
-    coalesce(decision_id,'same_side_number') basis,coalesce(actor,'rule') decided_by from side
+    coalesce(decision_id,'same_side_number') basis,coalesce(actor,'rule') decided_by,null::varchar group_key from side
 union all
-select flow_id::varchar,kept_id::varchar,'两侧账本同笔',
+select flow_id::varchar,kept_id::varchar,case when group_key is null then '两侧账本同笔' else '两侧账本同组' end,
     case when rule='decided_same' then coalesce(decision_id,rule) else rule end,
-    case when rule='decided_same' then coalesce(actor,'user') else 'rule' end from mirror
+    case when rule='decided_same' then coalesce(actor,'user') else 'rule' end,group_key from mirror
 union all
-select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'unrecorded' from settled
+select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'unrecorded',null from settled
 where flow_id<>kept_id and not exists(select 1 from fact_fold_members k where k.case_id=$1 and k.flow_id=settled.flow_id)
 ) order by flow_no::bigint"""
 
@@ -187,7 +188,7 @@ _SCHEMA = {
         flow_no bigint, kind varchar, group_key varchar, side varchar, candidates_complete boolean)""",
     "pairs_known": """create table pairs_known (
         flow_no bigint not null primary key, kept_flow_no bigint not null, kind varchar not null,
-        basis varchar, decided_by varchar)""",
+        basis varchar, decided_by varchar, group_key varchar)""",
 }
 
 # One sentence per column, shown by the schema tool (Chinese, the panel's language).
@@ -219,10 +220,12 @@ DESCRIPTIONS = {
         "first_time": "最早交易时间", "last_time": "最晚交易时间"}),
     "pairs_known": ("已认定的同笔或重复关系，每条被并入的流水一行；待定的不在其中", {
         "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
-        "kind": "两侧账本同笔、同侧重复，或清算说明同笔",
-        "basis": "规则码（120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、same_side_number 同侧号码相连等）"
+        "kind": "两侧账本同笔、两侧账本同组、同侧重复，或清算说明同笔",
+        "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_group 双方互写按笔数、same_side_number 同侧号码相连等）"
                  "或决定编号、清算事件编号",
-        "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）"}),
+        "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）",
+        "group_key": "两侧账本同组的组号，其他为空。同组是几笔付款对几笔收款、笔数相等：只知道共几笔，不知道哪笔对哪笔，"
+                     "kept_flow_no 只为少计一次，不表示这两条是同一笔。整组的流水是本组各行的 flow_no 与 kept_flow_no"}),
 }
 
 # Front-end defaults; the background review sets its own smaller limits.

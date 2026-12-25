@@ -8810,7 +8810,8 @@
               "120s",
               "same_day",
               "three_day",
-              "mutual"
+              "mutual",
+              "serial"
             ],
             "title": "Rule",
             "type": "string"

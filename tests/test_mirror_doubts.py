@@ -232,4 +232,4 @@ def test_another_payment_judged_one_is_read_once_through_the_record_that_names_t
     payer, payee = ours[2], [row for row in rows if row["self_account"] == B][-1]
     classes = mirror_pairs._Classes(cid)
     classes.kept, classes.members = {named["id"]: blank["id"]}, {blank["id"]: {named["id"], blank["id"]}}
-    assert mirror_doubts.doubted(cid, [(payer, payee)], classes) == ({payer["id"]} if doubted else set())
+    assert mirror_doubts.doubted(cid, [[(payer, payee)]], classes) == ({payer["id"]} if doubted else set())
