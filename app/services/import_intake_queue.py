@@ -222,6 +222,15 @@ def pending(case_id):
         return _view(cid, "true", [], finished=False)
 
 
+def unread():
+    """Files listed by this process that wait for their turn: nothing was read from them yet, and nobody stopped them."""
+    if not _listed_here:
+        return False
+    rows = db.q_raw("select e.entry_id from import_intake_entries e where e.state='listed' and not exists "
+                    "(select 1 from import_intake_sessions b where b.entry_id=e.entry_id)")
+    return any(row["entry_id"] in _listed_here for row in rows)
+
+
 def _view(cid, where, params, *, finished):
     # Lines every session of which was committed are left out in the query itself: a case keeps them for good.
     owed = "" if finished else (" and (not exists (select 1 from import_intake_sessions b where b.entry_id=e.entry_id) or exists ("

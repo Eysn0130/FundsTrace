@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 
-from .. import analysis_snapshot, db, diagnostics
+from .. import analysis_snapshot, db, diagnostics, foreground
 from . import tracing
 from .cases import ServiceError
 
@@ -210,20 +210,34 @@ from .cases import ServiceError
 #      or sheet name is every row's own.
 #      An own account in a cell merged down is every row's of the merge. F89: of statements one below the other
 #      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
-REREAD_GENERATION = 48
+#  49  amount-sign-reading-v13: a row that writes no direction, among rows of one
+#      moment printed the other way round, moves as the balances of its whole
+#      ledger prove; a written zero without a direction is a zero, not a question;
+#      money that came back right beside a reversal of the same amount is read too.
+#      A minus no balance reads is a card's repayment where the table prints them
+#      so, or money back from a like row before it; it is no refused reversal.
+#  50  a reversal or a 冲账 left alone in its file, both rows of a pair, and a row recorded as not
+#      successful keep their posting (reversal_posting), which the case-wide pairing reads (case_reversals).
+#  51  amount-sign-reading-v14: a flag of several parts (借-人民币, C-贷-CNY, 贷-冲正) states the direction, the
+#      currency and the reversal it writes out; one with a part of no known meaning is left to the balances.
+#  52  pdf-v1 in archives and directories: a text PDF member is read as its
+#      tables and held to its pages like the same file alone; it was only kept.
+#  53  pdf-v2: where a PDF's balances break and close again, the stretches on
+#      either side count; the whole original waited before.
+REREAD_GENERATION = 53
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {48: "ee3fb1bfb7292bc363eb7f7b5f04972e"}
+READINGS_PINNED = {53: "1a04b7e2857310bf814f61978e6f8151"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
     from app import source_posting_scope
-    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
+    from app import pdf_tables, table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .decisions import import_readings
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
@@ -233,7 +247,7 @@ def readings_digest():
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
                              table_cancellations.REFERENCE_READING, source_posting_scope.READING, import_readings.VERSION,
-                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION],
+                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION, pdf_tables.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
@@ -1229,6 +1243,10 @@ def _prepare(case_id, old, replacing, budget):
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
+        kept = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [new_id])[0]["request_json"] or "{}")
+        if imports.pdf_cut_short(kept):
+            # A PDF was not read to its end this time: never settled as this generation's reading.
+            raise ServiceError(409, imports.PDF_INTERRUPTED, imports._errors[imports.PDF_INTERRUPTED])
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
                 or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
@@ -1263,6 +1281,32 @@ def _prepare(case_id, old, replacing, budget):
         raise
 
 
+def _sharing_sources(case_id, sources):
+    """{source: the sources among ``sources`` that registered one of its tables from the same bytes}."""
+    ids = sorted(source["import_id"] for source in sources)
+    found = {}
+    for row in db.q_raw("""
+            with tables as (select source_id,sha256 from import_members where case_id=? and role in ('table','transaction')
+                              and source_id in (select unnest(?::varchar[])))
+            select distinct a.source_id,b.source_id other from tables a join tables b using(sha256) where a.source_id<>b.source_id""",
+            [case_id, ids]):
+        found.setdefault(row["source_id"], set()).add(row["other"])
+    originals = {}
+    for source in sources:
+        originals.setdefault((source["sha256"], source["size_bytes"]), []).append(source["import_id"])
+    for same in originals.values():
+        for source in same if len(same) > 1 else ():
+            found.setdefault(source, set()).update(set(same) - {source})
+    return found
+
+
+def _active_originals(case_id):
+    """Every registration that stands in the case, whether or not it can be read again."""
+    return db.q_raw("""select s.source_id import_id, s.sha256, s.size_bytes from import_sources s
+                       join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active
+                       where s.case_id=?""", [case_id])
+
+
 def _held_at_write(case_id, import_id):
     """The original rows the write left for review."""
     from .imports import HELD_DISPOSITIONS
@@ -1270,6 +1314,16 @@ def _held_at_write(case_id, import_id):
         """select distinct member_path, source_row from import_records
            where case_id=? and source_id=? and disposition in (select unnest(?::varchar[]))""",
         [case_id, import_id, list(HELD_DISPOSITIONS)])}
+
+
+def _counted_rows(case_id, import_ids):
+    """{source: its original rows that count, or repeat a counted posting}."""
+    found = {}
+    for row in db.q_raw("""select distinct source_id, member_path, source_row from import_records
+                           where case_id=? and source_id in (select unnest(?::varchar[])) and disposition in ('imported','duplicate')""",
+                        [case_id, sorted(import_ids)]):
+        found.setdefault(row["source_id"], set()).add((row["member_path"], int(row["source_row"])))
+    return found
 
 
 def _queue_folder(path):
@@ -1322,6 +1376,15 @@ def _retire(import_id):
 
 class _NeedsReview(Exception):
     """The write found rows to hold that its preview did not: nothing is written."""
+
+
+# What a write may refuse in one original alone: it holds a file another registration holds under
+# another scope, or a PDF in it was not read to its end this time.
+_REFUSALS = frozenset(("evidence_context_overlap", "historical_evidence_overlap", "pdf_read_interrupted"))
+
+
+class _Refused(Exception):
+    """The write refused one original (source, reason) that its preview accepted: nothing is written yet."""
 
 
 def _record_count(case_id):
@@ -1400,7 +1463,17 @@ def _withdraw_originals(case_id, batches, *, serial=False):
 
 
 def reread_case(case_id):
-    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
+    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``."""
+    left = {}
+    while isinstance(outcome := _reread_pass(case_id, left), _Refused):
+        left[outcome.args[0]] = outcome.args[1]
+    return outcome
+
+
+def _reread_pass(case_id, left):
+    """One read and write of a case, as ``reread_case``, or the ``_Refused`` original it met.
+
+    ``left``: {source: reason} the write of an earlier pass refused; they are listed and the rest is read.
 
     A case this generation already read is read again only for originals that were unreadable
     then and are back (``_due``): that is the same upgrade. It keeps the case's state, its
@@ -1437,14 +1510,28 @@ def reread_case(case_id):
     # records this generation as always (it schedules, and names what a revert declines). A start
     # reads such an original again once it is back, only after a re-read that finished (``_due``).
     prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing], None
+    sharing, together = _sharing_sources(case_id, sources), set()
     # Retry under the same memory cap. Keep just the plan being written and
     # avoid parallel query buffers, still committing all originals together.
     low_memory = previous.get("state") in ("pending", "waiting", "failed") and _memory_failure(previous)
     budget = [0 if low_memory else _PARSED_RECORDS]
     try:
         for done, old in enumerate(sources, 1):
+            if reason := left.get(old["import_id"]):
+                skipped.append(_review_item(old, reason))
+                continue
+            itself = frozenset({old["import_id"]})
+            copies = itself | {source for source in sharing.get(old["import_id"], ()) if source not in left}
             try:
-                prepared.append((old, *_prepare(case_id, old, frozenset({old["import_id"]}), budget)))
+                try:
+                    prepared.append((old, *_prepare(case_id, old, itself, budget)))
+                except ServiceError as error:
+                    if error.code not in _REFUSALS and error.code != "reread_needs_review" or copies == itself:
+                        raise
+                    # Registrations of one file, alone or in an archive, refuse or
+                    # hold each other's former reading: they are replaced together.
+                    prepared.append((old, *_prepare(case_id, old, copies, budget)))
+                    together.add(old["import_id"])
             except ServiceError as error:
                 skipped.append(_review_item(old, error.code))
             with db.transaction():
@@ -1462,6 +1549,7 @@ def reread_case(case_id):
         # Parallel Parquet writers each retain input buffers. At 480k
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
+        from .. import case_reversals, event_resolution
         with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
@@ -1478,6 +1566,10 @@ def reread_case(case_id):
                 _hold(case_id, dict(zip(old_ids, new_ids)))
                 if not appending:
                     _snapshot(case_id, staging)
+                # A file also registered by a source that keeps its former reading: its rows would
+                # wait beside that source's, and go with it when it is withdrawn.
+                beside = _sharing_sources(case_id, _active_originals(case_id))
+                counted = _counted_rows(case_id, [source for source in old_ids if beside.get(source, set()) - set(old_ids)])
                 # An appended mapping lives in the previous snapshot directory.
                 # Complete event checks before writing into that retained tree.
                 defer_events = _withdraw_originals(
@@ -1486,19 +1578,35 @@ def reread_case(case_id):
                 held = []
                 for index, (old, new_id, parsed, expected) in enumerate(prepared):
                     prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
-                    if defer_events:
-                        imports._run(new_id, parsed, defer_events=True)
-                    else:
-                        imports._run(new_id, parsed)
+                    try:
+                        if defer_events:
+                            imports._run(new_id, parsed, defer_events=True)
+                        else:
+                            imports._run(new_id, parsed)
+                    except ServiceError as error:
+                        if error.code not in _REFUSALS:
+                            raise
+                        raise _Refused(old["import_id"], error.code) from None
                     stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
+                    if stage["stage"] != "done" and stage["error_code"] in _REFUSALS:
+                        raise _Refused(old["import_id"], stage["error_code"])
                     if stage["stage"] != "done":
                         raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
                     # By original row, not by number: a row held now that its preview accepted
                     # needs the user, even when as many others were released (review L4).
-                    if found := _held_at_write(case_id, new_id) - expected:
+                    waiting = _held_at_write(case_id, new_id)
+                    if waiting & expected & counted.get(old["import_id"], set()):
+                        raise _Refused(old["import_id"], "reread_needs_review")
+                    if found := waiting - expected:
+                        if old["import_id"] in together:
+                            # A source it was to be replaced with stays as it was read.
+                            raise _Refused(old["import_id"], "reread_needs_review")
                         held.append(_review_item(old, "reread_held_at_write", len(found)))
                 if held:
                     raise _NeedsReview(held)
+                if defer_events and case_reversals.concerned(case_id):
+                    # What a reversal of another file takes back is part of what the re-read changed.
+                    event_resolution.rebuild(case_id, force_full=True)
                 _follow(case_id)
                 summary = _diff()
                 if not _changed(summary):
@@ -1516,7 +1624,6 @@ def reread_case(case_id):
             if defer_events:
                 # Still in the same write transaction. All changed sources,
                 # including corrected links, must participate before publish.
-                from .. import event_resolution
                 event_resolution.rebuild(case_id, force_full=True)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
@@ -1568,6 +1675,14 @@ def reread_case(case_id):
                      **_unreachable(previous, "review"))
         _drain_folders()
         return "review"
+    except _Refused as refused:
+        # Only this original meets another one's new rows: it is listed, and the rest is read without it.
+        _discard(prepared, staging)
+        with db.transaction():
+            if not restoring:
+                _set(case_id, staging_dir=None, state=previous.get("state") or "pending", attempts=previous.get("attempts") or 0)
+        _drain_folders()
+        return _Refused(*refused.args)  # Without its traceback, which holds what this pass parsed.
     except _Moved:
         _discard(prepared, staging)
         with db.transaction():
@@ -1752,8 +1867,25 @@ def _mark_due():
                 _set(case_id, state="pending", progress_done=0, progress_total=len(_eligible(case_id)))
 
 
+# Files still listed hold the next case back this long after the import was last at work: a list the
+# user left behind (its window closed, a question unanswered) does not put the re-read off for good.
+QUEUED_IMPORT_LIMIT = 300.0
+
+
+def _yield_to_user():
+    """Before a case is taken: wait while the user writes, waits for an answer or imports.
+
+    A case holds the write lock from withdrawing its old readings to its commit, and this worker
+    would take the lock again before a request that waited for the last case got it.
+    """
+    from . import import_intake_queue
+    while foreground.busy() or (time.monotonic() - foreground.imported_at < QUEUED_IMPORT_LIMIT
+                                and import_intake_queue.unread()):
+        time.sleep(0.1)
+
+
 def _drain():
-    """Re-read every due case, one at a time, until none is due.
+    """Re-read every due case, one at a time, until none is due; the user goes before each (``_yield_to_user``).
 
     A case the user asks to re-read again while this runs ("apply") is taken
     up again even when this run already passed it; whether to stop is decided
@@ -1776,7 +1908,10 @@ def _drain():
                     _running = None
                 return counts
         for case_id in due:
+            _yield_to_user()
             seen.add(case_id)
+            if not db.q_raw("select 1 from cases where id=?", [case_id]):
+                continue  # deleted meanwhile
             outcome = reread_case(case_id)
             counts["reread" if outcome in ("current", "unchanged") else "skipped"] += 1
 

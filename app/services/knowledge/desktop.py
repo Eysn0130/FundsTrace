@@ -118,6 +118,9 @@ def _case(case_id):
 def attach(app, engine=None, node=None):
     """Mount /api/knowledge on `app` and return the service, or None when its libraries cannot be opened.
 
+    The case library is not opened here, before the service's own start: main.application_lifespan does that, then
+    calls ``retire_deleted``.
+
     `engine` is the bootstrap's {"path", "sha256"} (None: no engine with this run), `node` the Harness's
     Node for the Markdown link helper. Questions use the background review's checked Harness tree."""
     if node:
@@ -134,10 +137,6 @@ def attach(app, engine=None, node=None):
     except (OSError, RuntimeError, ValueError):
         print("FundsTrace knowledge base unavailable.", file=sys.stderr, flush=True)
         return None
-    try:
-        service.retire_deleted()
-    except OSError:
-        pass
     routes.attach(app, service)
     # DELETE /api/cases/{id} hands the deleted case to the knowledge base (app/main.py).
     app.state.knowledge = service

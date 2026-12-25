@@ -45,8 +45,6 @@ ABOVE = {"own above the header": f"账号,{OWN}\n卡号,{CARD}\n", "card in the 
 NUMBERS = (OWN, CARD, "6222 0000 1111 0001", "'" + OWN, f'="{OWN}"', "", "-", "/", "无", "0", "0000", "NULL", "现金", "****0003",
            "6222****0003", "\u200b" + OTHER, OTHER + "\u202c", OTHER[:8] + "\n" + OTHER[8:], OTHER[:8] + "\t" + OTHER[8:],
            OTHER.translate({48 + digit: 0xFF10 + digit for digit in range(10)}), "6.222E+15", OTHER + "-1", "SYN-A/SYN-B")
-# Alone, a table with the own account above its header is not read when its counterparty column holds one of these.
-UNREAD_ALONE = ("0", "0000", "****0003", "6222****0003", "6.222E+15", OTHER + "-1", "SYN-A/SYN-B")
 
 
 def _cell(value):
@@ -112,10 +110,6 @@ def _imported(client, case, how, content):
 def test_what_is_imported_restores_as_it_was(client, make_case, layout, how):
     case = make_case("SYN round trip")
     content = _table(layout)
-    if (layout, how) == ("card in the rows", "file"):
-        refused = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("rows.csv", content)})
-        assert refused.status_code == 400 and "端点说明" in refused.text
-        content = _table(layout, [number for number in NUMBERS if number not in UNREAD_ALONE], ("对方账号",))
     assert _imported(client, case, how, content)["ok"] >= 15
     before = _facts(client, case)
     restored = _restore(client, _package(client, case))

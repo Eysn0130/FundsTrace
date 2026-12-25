@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
-from . import analysis_snapshot, db, diagnostics, importer, sample_data, table_import
+from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
@@ -71,6 +71,14 @@ async def application_lifespan(application):
         import_service.recover_interrupted()
         # What the last run left of the cases it read for questions.
         case_database.sweep_orphans()
+        # The libraries of deleted cases, before the host empties knowledge/removed at readiness and before the
+        # background work below can hold the writer lock.
+        knowledge = getattr(application.state, "knowledge", None)
+        if knowledge is not None:
+            try:
+                knowledge.retire_deleted()
+            except OSError:
+                pass
         from .services import import_intake_queue
         try:
             import_intake_queue.sweep(startup=True)  # kept copies of selected files that no entry still needs
@@ -323,6 +331,13 @@ def _undrawable(case_id, ids):
         return set()
     return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows_among(?,?) f
         where not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
+
+
+def _without_paired(case_id, ids):
+    """These records less those a reversal of another file offsets, and the note that counts the latter."""
+    from . import source_ledger
+    paired = source_ledger.paired_outside(case_id, ids)
+    return [flow_id for flow_id in ids if flow_id not in paired], {"offset": {"count": len(paired)}} if paired else {}
 
 
 def _undrawable_note(count):
@@ -1304,7 +1319,9 @@ def canvas_from_flows(body: CanvasFromFlowsIn):
         name = body.name.strip()
         if not name:
             raise HTTPException(400, "画布名称不能为空")
-        ids = sorted(_require_flows(body.case_id, body.flow_ids, effective=True))
+        ids, offset = _without_paired(body.case_id, sorted(_require_flows(body.case_id, body.flow_ids, effective=True)))
+        if offset:
+            raise HTTPException(422, f"所选流水中有 {offset['offset']['count']} 条已与另一份文件的冲正抵销，不能上图")
         _require_graphable(body.case_id, ids)
         if not ids:
             raise HTTPException(400, "请选择需要上图的流水")
@@ -1434,7 +1451,7 @@ def track(body: TrackIn):
             if len(body.flow_ids) != 1:
                 raise HTTPException(403,"仅限所选原行")
             books.bind_live(body.case_id, body.canvas_id, body.flow_ids[0])
-        ids = _require_flows(body.case_id, body.flow_ids, effective=True)
+        ids, offset = _without_paired(body.case_id, _require_flows(body.case_id, body.flow_ids, effective=True))
         # What can be drawn is drawn; records with no account at either end are counted, not drawn (L6).
         undrawable = _undrawable(body.case_id, ids)
         ids = [flow_id for flow_id in ids if flow_id not in undrawable]
@@ -1449,8 +1466,8 @@ def track(body: TrackIn):
             tracing.affirmed(body.case_id, body.canvas_id, ids)
             tracing.reconsider(body.case_id, body.canvas_id, ids, back=back)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
-            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
-        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
+            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable)), **offset}
+        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/track")
@@ -1488,7 +1505,7 @@ def restore_track_state(body: TrackStateIn):
         review = None
         if body.review_token is not None:
             review = trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
-        _require_flows(body.case_id, added, effective=True)
+        added, offset = _without_paired(body.case_id, _require_flows(body.case_id, added, effective=True))
         undrawable = _undrawable(body.case_id, added)
         added = [flow_id for flow_id in added if flow_id not in undrawable]
         if removed:
@@ -1512,7 +1529,7 @@ def restore_track_state(body: TrackStateIn):
         # A step whose anchor came back draws what the ledger proves now.
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
-        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
+        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/graph")
@@ -3150,6 +3167,9 @@ def _tracked_export_data(case_id, canvas_id):
         from effective_visible_flows f join tracked_flows tf on tf.flow_id = f.id
         where tf.case_id = ? and tf.canvas_id = ? and f.case_id = ? order by f.trade_time
     """, [case_id, canvas_id, case_id])
+    # Drawn before the other file came: the canvas shows neither half of the pair, nor does its workbook.
+    shown = set(_without_paired(case_id, [row["id"] for row in rows])[0])
+    rows = [row for row in rows if row["id"] in shown]
     if not rows:
         raise HTTPException(400, "当前画布没有已追踪的流水")
     return rows, _pending_accounts(case_id, canvas_id)
@@ -3475,7 +3495,9 @@ async def static_no_cache(request, call_next):
     避免浏览器长时间缓存旧 JS 导致新功能『看不见』。"""
     # An import redone at start begins after the workbench's first screen (F45).
     import_service.note_request(request.url.path)
-    resp = await call_next(request)
+    # Background work lets the user's requests go first (foreground).
+    with foreground.request(request.method, request.url.path):
+        resp = await call_next(request)
     import_service.note_response(request.url.path)
     if request.url.path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-cache"
