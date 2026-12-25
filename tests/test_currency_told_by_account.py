@@ -42,14 +42,14 @@ def test_a_currency_cell_that_names_none_stays_open_and_asked(cell):
     assert _currencies(plan) == [cell] * 2 and _asked(plan)
 
 
-@pytest.mark.parametrize("note", ["张三美金账户", "张三美金账户交易明细", "临时美金账户", "主美金账户", "该美金账户", "账户名称：张三美金账户", "合成甲瑞郎账户",
+@pytest.mark.parametrize("note", ["张三美金账户", "张三美金账户交易明细", "临时美金账户", "李平美金账户", "合成有限公司美金账户", "王不凡美金账户", "主美金账户", "该美金账户", "账户名称：张三美金账户", "合成甲瑞郎账户",
                                   "无锡合成公司美金账户", "合成不动产公司美金账户", "瑞郎", "（港纸）", "币种：瑞郎"])
 def test_a_note_of_an_account_in_foreign_money_is_asked_about(note):
     plan = _plan(note=note)
     assert _currencies(plan) == [""] * 2 and _asked(plan)
 
 
-@pytest.mark.parametrize("note", ["罗美金账户", "王瑞郎账户明细", "欧阳美金账户", "户名：罗美金", "支持加元账户", "平台币账户", "可开通美金账户", "客户王美金账户交易明细", "查询罗美金账户明细", "犯罪嫌疑人王美金账户", "关闭美金账户", "王瑞郎", "本行不办理美金账户业务"])
+@pytest.mark.parametrize("note", ["罗美金账户", "王瑞郎账户明细", "欧阳美金账户", "户名：罗美金", "支持加元账户", "平台币账户", "可开通美金账户", "平台币账户交易明细", "户主为王美金账户", "客户王美金账户交易明细", "查询罗美金账户明细", "犯罪嫌疑人王美金账户", "关闭美金账户", "王瑞郎", "本行不办理美金账户业务"])
 def test_a_person_or_an_offer_leaves_the_table_in_yuan(note):
     assert _currencies(_plan(note=note)) == ["CNY"] * 2
 
@@ -76,7 +76,7 @@ def test_what_does_not_say_the_account_s_currency_leaves_yuan(heading, cell, bla
 
 @pytest.mark.parametrize("head,cells", [
     (",币种,账户类型", ["", "外币活期"]), (",币种,账户类型", ["", "人民币美元双币卡"]), (",账户名称", ["人民币美元双币卡"]),
-    (",币种,账户性质,账户名称", ["", "美元活期", "张三港币账户"]), (",外币金额,账户性质", ["3.00", "美元活期"])])
+    (",币种,账户性质,账户名称", ["", "美元活期", "张三港币账户"]), (",外币金额,账户性质", ["3.00", "美元活期"]), (",账户币种,账户性质", ["人民币", "美元活期"])])
 def test_two_currencies_or_an_unnamed_one_stay_open(head, cells):
     plan = _plan(head, cells)
     assert len(plan["rows"]) == 2 and not set(_currencies(plan)) & {"CNY", "USD", "HKD"} and _asked(plan)
@@ -100,6 +100,20 @@ def test_a_line_above_the_table_in_another_currency_leaves_it_open(note, head, c
     assert _currencies(plan) == [cells[-1]] * 2 and _asked(plan)
 
 
+def _two_parts(first, second):
+    head = HEAD + ",账户性质"
+    part = lambda kind, start: [f"2041-01-0{day} 09:01:30,001123450001,合成甲,009123450002,合成乙,收,10.00,{100 + day * 10}.00,{kind}" for day in (start, start + 1)]
+    lines = [first, head, *part("活期", 1), second, head, *part("美元活期", 3)]
+    return _currencies(table_import.parse(("\n".join(lines) + "\n").encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True))
+
+
+def test_each_part_of_a_file_is_held_against_the_lines_above_it():
+    for line in ("币种：港币", "港币账户交易明细", "币种：人民币"):
+        assert _two_parts("合成银行", line)[2:] == ["美元活期"] * 2, line
+    assert _two_parts("合成银行", "合成说明") == ["CNY", "CNY", "USD", "USD"]
+    assert _two_parts("港币账户", "账号：001123450001 币种：美元") == ["", "", "USD", "USD"]
+
+
 @pytest.mark.parametrize("head,cells,booked", [
     (",入账金额,账户性质", ["10.00", "美元活期"], "USD"), (",交易币种,入账金额,账户名称", ["HKD", "10.00", "张三美金账户"], "USD"),
     (",币种,入账金额,币种名称", ["", "10.00", "美元"], "USD"), (",入账金额,账户性质", ["10.00", "人民币活期"], "CNY")])
@@ -109,7 +123,8 @@ def test_the_booked_amount_is_in_the_account_s_currency(head, cells, booked):
 
 @pytest.mark.parametrize("name,read", [
     ("合成公司-美元", "USD"), ("合成公司 USD", "USD"), ("合成公司(美金)", "USD"), ("美元资本金账户", "USD"), ("合成公司美元外债专户", "USD"), ("美元NRA账户", "USD"),
-    ("合成公司（美元）基本户", "USD"), ("美元活期存款(境内)", "USD"), ("张三美元", "USD"), ("李美元", "CNY"), ("客户王美金账户", "CNY"), ("对方美元账户", "CNY")])
+    ("合成公司（美元）基本户", "USD"), ("美元活期存款(境内)", "USD"), ("李平USD账户", "USD"), ("合成不锈钢公司美元账户", "USD"), ("李为华美元账户", "USD"), ("美元监管账户", "USD"), ("USDNRA", "USD"),
+    ("王小美元", "王小美元"), ("李美元账户", "李美元账户"), ("合成平台币账户", "CNY"), ("合成美元-餐饮店", "CNY"), ("李美元", "CNY"), ("客户王美金账户", "CNY"), ("对方美元账户", "CNY")])
 def test_an_account_s_name_is_read_for_its_currency_alone(name, read):
     assert _currencies(_plan(",币种,账户名称", ["", name])) == [read] * 2
 
@@ -119,12 +134,13 @@ def test_other_headings_of_the_account_s_kind(heading):
     assert _currencies(_plan("," + heading, ["美元活期"])) == ["USD"] * 2
 
 
-@pytest.mark.parametrize("cell,read", [("支持美元兑换", "CNY"), ("未开通外币", "CNY"), ("美元双币信用卡", "美元双币信用卡")])
+@pytest.mark.parametrize("cell,read", [("支持美元兑换", "CNY"), ("未开通外币", "CNY"), ("美元双币信用卡", "美元双币信用卡"), ("非居民美元活期", "USD"), ("美元活期 无折", "USD"),
+                                       ("完美元气卡", "CNY"), ("平台币账户", "CNY")])
 def test_an_offer_or_a_card_of_two_currencies_names_no_single_one(cell, read):
     assert _currencies(_plan(",账户说明", [cell])) == [read] * 2
 
 
-@pytest.mark.parametrize("cells", [["CNY", "人民币", "美元活期"], ["01", "人民币", "美元活期"]])
+@pytest.mark.parametrize("cells", [["CNY", "人民币", "美元活期"], ["01", "人民币", "美元活期"], ["CNY", "", "美元港币卡"], ["CNY", "", "非居民美元活期"]])
 def test_two_columns_in_yuan_do_not_hide_the_contradiction(cells):
     assert not _plan(",币种,币种名称,账户性质", cells)["rows"]
 
@@ -132,6 +148,9 @@ def test_two_columns_in_yuan_do_not_hide_the_contradiction(cells):
 @pytest.mark.parametrize("line,read", [
     ("交易时间,本方账号,本方户名,对方账号,户名,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,张三美元账户,收,10.00", "CNY"),
     ("交易时间,本方账号,本方户名,对方账号,账户类型,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,美元活期,收,10.00", "美元活期"),
+    ("交易时间,本方账号,本方户名,收付标志,交易金额,对方账号,对方行号,账户名称\n2041-01-01 09:01:30,001123450001,合成甲,收,10.00,009123450002,77,张三美元账户", "CNY"),
+    ("交易时间,对方账号,对方户名,户名,账号,收付标志,交易金额\n2041-01-01 09:01:30,009123450002,合成乙,张三美元户,001123450001,收,10.00", "USD"),
+    ("交易时间,账号,对方账号,对方户名,客户名称,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,009123450002,合成乙,张三美元户,收,10.00", "USD"),
     ("交易时间,付款账号,户名,收款账号,户名,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,张三美元户,10.00", "CNY"),
     ("交易时间,付款账号,账户类型,收款账号,账户类型,交易金额\n2041-01-01 09:01:30,001123450001,活期,009123450002,美元活期,10.00", "美元活期")])
 def test_a_column_of_the_other_party_never_makes_the_row_foreign(line, read):
@@ -162,6 +181,8 @@ def test_an_earlier_reading_is_replayed_as_it_was():
 @pytest.mark.parametrize("cell,read", [
     ("2024-01-05.05.03:07", "2024-01-05 00:00:00"), ("2024-1-11.05.3:07", "2024-01-11 00:00:00"), ("2024-01-05 09.05:03", "2024-01-05 00:00:00"),
     ("2024-01-05 09.05:03.123", "2024-01-05 00:00:00"), ("20240105 09.05:03", "2024-01-05 00:00:00"), ("2024-01-05 09.05:03 AM", "2024-01-05 00:00:00"),
+    ("2024-01-05 09:05:03 a.m.", "2024-01-05 09:05:03"), ("2024-01-05-09:05:03.123", "2024-01-05 09:05:03.123000"), ("2024-01-05 09:05:03.", "2024-01-05 09:05:03"),
+    ("2024-01-05 09:05:03 2024.01.06", "None"),
     ("2024-01-05 05:03.07", "2024-01-05 00:00:00"), ("2024-01-05 2024-01-06", "None"),
     ("2024-01-05 09:05:03.123", "2024-01-05 09:05:03.123000"), ("2024-01-05 9:5", "2024-01-05 09:05:00"), ("20240105 090503", "2024-01-05 09:05:03")])
 def test_a_clock_of_dots_and_colons_is_not_guessed(cell, read):

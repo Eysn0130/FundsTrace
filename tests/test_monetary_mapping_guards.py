@@ -248,8 +248,8 @@ def test_a_ready_prepared_before_the_unbound_cny_rule_asks_for_a_new_preview(cli
     """A ready saved under currency interpretation 3 showed 币种名称 人民币 as pending.
 
     That column is not bound; it is now read on its row, so the 人民币 row is
-    CNY and the USD row stays pending. The old ready writes nothing and asks
-    for a new preview, which then shows and books the CNY row.
+    CNY and the USD row is USD, as that column names it. The old ready writes nothing and asks
+    for a new preview, which then shows and books both rows.
     """
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case, base, route, ready = _upload(client, make_case, currency_heading="币种名称",
@@ -260,11 +260,11 @@ def test_a_ready_prepared_before_the_unbound_cny_rule_asks_for_a_new_preview(cli
     assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "preview_changed"
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
     current = client.post(route + "/preview", json=_selection(ready)).raise_for_status().json()
-    assert [(row["amount"], row["currency"]) for row in current["preview"]] == [("12.00", "CNY")]
+    assert [(row["amount"], row["currency"]) for row in current["preview"]] == [("12.00", "CNY"), ("25.00", "USD")]
     assert client.post(route + "/commit", json=_selection(current)).raise_for_status().json()["started"]
-    assert poll(client, case, current["import_id"])["result"]["ok"] == 1
+    assert poll(client, case, current["import_id"])["result"]["ok"] == 2
     flows = client.get(base + "/flows").raise_for_status().json()["items"]
-    assert [(row["amount"], row["currency"]) for row in flows] == [("12.00", "CNY")]
+    assert sorted((row["amount"], row["currency"]) for row in flows) == [("12.00", "CNY"), ("25.00", "USD")]
 
 
 def test_old_ready_for_an_unchanged_currency_heading_remains_confirmable(client, database, make_case):

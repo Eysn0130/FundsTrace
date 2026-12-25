@@ -1069,13 +1069,16 @@ _YUAN_HOLDER = re.compile(rf"(?<!(?<![\u4e00-\u9fff])[{_SURNAMES}])美圆|美圆
 # what a bank offers, and 平台币 is no 台币.
 _WORDED_ACCOUNT = re.compile(rf"({'|'.join(sorted(_OTHER_CURRENCY_NAMES, key=len, reverse=True))}){_CURRENCY_OF_AN_ACCOUNT}")
 _BEFORE_A_WORD = re.compile("[\u4e00-\u9fff]*$")
-_HOLDER = re.compile(
-    "(?:.*(?:客户|户主|户名|姓名|名称|账户|持卡人|开户人|嫌疑人|被调查人|被查询人|当事人|被告人?|涉案人员?|对象|本人|查询|调取|调查|关于|打印|导出|冻结|为|是|系))?"
-    rf"(?:[{_SURNAMES}]|欧阳|歐陽|司马|司馬|上官|诸葛|諸葛|东方|東方|皇甫|尉迟|公孙|慕容|司徒|令狐|夏侯|端木)")
+_TITLES = ("(?:客户|户主|户名|姓名|名称|账户|持卡人|开户人|嫌疑人|被调查人|被查询人|当事人|被告人?|涉案人员?|对象|本人|查询|调取|调查|关于|打印|导出|冻结"
+           "|(?<=[人户方名主])[为是系])")
+_ONE_SURNAME = rf"(?:[{_SURNAMES}]|欧阳|歐陽|司马|司馬|上官|诸葛|諸葛|东方|東方|皇甫|尉迟|公孙|慕容|司徒|令狐|夏侯|端木)"
+_HOLDER = re.compile(rf"(?:.*{_TITLES})?{_ONE_SURNAME}")
 _NO_ACCOUNT_OF = re.compile(
-    ".*(?:支持|开通|办理|开立|开设|提供|受理|申请|购买|兑换|非|无|平|增加|添加|追加|创|更|除|限|仅|关闭|注销|积分)"
-    # 本网点不进行美金交易 denies it; 不动产公司 and 无锡 deny nothing.
-    "|.*(?:不(?!动产)|未(?=[开办能予曾])|暂无|没有|禁止|对方|对手|交易方).*")
+    ".*(?:支持|开通|办理|开立|开设|提供|受理|申请|购买|兑换|非|暂无|除|仅|仅限|只限|关闭|注销|积分)|无"
+    # 本网点不进行美金交易 denies it; 不动产公司 and 不锈钢 deny nothing.
+    "|.*(?:不(?=[办进提支受开含能可允予为得])|未(?=[开办能予曾])|没有|禁止|对方|对手|交易方).*")
+# Words that hold a currency's name and name none: 平台币, 完美元气, 每日元气, 香港元朗.
+_HOLDS_NO_CURRENCY = re.compile("平台币|创新币|更新币|[增追添附]加元(?![户账帐])|完美元|[每今明当同]日(?:元|币)|香港元朗|香港元洲|日元旦")
 
 
 def _no_account_in(before):
@@ -1094,7 +1097,8 @@ def _account_currency_names(text):
     whole = re.fullmatch(r"([(\[【]?\s*(?:(?:币种|币别|货币)(?:名称)?\s*[:=]\s*)?)([\u4e00-\u9fff]+)(\s*[)\]】]?)", text.strip()) if len(text) < 40 else None
     if whole and whole[2] in _OTHER_CURRENCY_NAMES:
         return whole[1] + _OTHER_CURRENCY_NAMES[whole[2]] + whole[3]
-    return _WORDED_ACCOUNT.sub(lambda found: found[0] if _no_account_in(_word_before(text, found.start()))
+    traps = {place for trap in _HOLDS_NO_CURRENCY.finditer(text) for place in range(*trap.span())}
+    return _WORDED_ACCOUNT.sub(lambda found: found[0] if found.start() in traps or _no_account_in(_word_before(text, found.start()))
                                else _OTHER_CURRENCY_NAMES[found[1]], text)
 
 
@@ -8130,16 +8134,18 @@ def _flag_currency_candidates(row, candidates, headers, cache, foreign):
 
 # Columns that describe the own account: its kind, and its name (张三美金账户). The counterparty's never do.
 _OWN = "(?:本方|本人|我方|己方|客户|开户|子|查询)?"
+_OTHERS = re.compile("交易对[手方]|对方|对手|对端|[收付]款|转[入出]")
 _ACCOUNT_KIND_COLUMN = re.compile(
-    f"{_OWN}(?:(?:账户|账号|户口|存款|卡)(?:性质|类型|种类|类别|属性|品种|说明|描述)|储种|卡种)(?:名称|描述|说明)?")
+    f"(?:{_OWN}|[收付]款[人方]?)(?:(?:账户|账号|户口|存款|卡)(?:性质|类型|种类|类别|属性|品种|说明|描述)|储种|卡种)(?:名称|描述|说明)?")
 _ACCOUNT_NAME_COLUMN = re.compile(f"{_OWN}(?:(?:账户|账号)?(?:名称|户名)|账户(?:名|简称|全称))|开户(?:名称|户名)|账户开户名称")
 _CURRENCY_NAME_COLUMN = re.compile("(?:账户)?(?:币种|币别|货币)(?:名称|代码|种类|类型|说明)?")
 _OTHER_MONEY_COLUMN = re.compile("(?:原币|外币|本币|本位币|清算|折).*(?:金额|数额|发生额|额)|原币|外币")
-_SAYS_NO_KIND = re.compile("不|未|无|非|除|支持|可|兑换|开通|办理|申请")
+_SAYS_NO_KIND = re.compile("(?:未开[通立]|不[支含办可]|未办|支持|可兑换|可办理|可开|申请|除)[^,;。]*$|(?:非|无|暂无)$")
 _MANY_CURRENCIES = re.compile("双币|多币|本外币")
-_AFTER_ACCOUNT_CURRENCY = re.compile(
-    r"\s*(?:$|[)\]】\-_/,;:、]|(?:现[汇钞]|[钞汇]|一般|基本|专用|专户|结算|活期|定期|通知|储蓄|存款|保证金|资本金|待核查|理财|外债|贷款|离岸|在岸|境内|境外"
-    r"|对公|对私|往来|NRA|FTN|OSA|[账帐][户号]|[户卡])+(?![\u4e00-\u9fff]))")
+_ACCOUNT_WORDS = re.compile(
+    r"(?:现[汇钞]|[钞汇]|一般|基本|专用|专户|结算|活期|定期|通知|储蓄|存款|保证金|资本金?|待核查|理财|外债|贷款|离岸|在岸|境内|境外|个人|单位|公司类|居民|非居民"
+    r"|对公|对私|往来|经常|项目|验资|监管|托管|借记|信用|NRA|FTN|FTE|OSA|ACCOUNT|A/C|[账帐][户号]|[户卡]|[\s\d()\[\]【】\-_/])+", re.I)
+_NO_ACCOUNT_BEHIND = re.compile("(?:公司|商行|商店|店|厂|中心|集团|学院|协会|商会|酒店|超市|经营部|工作室|合作社|事务所|贸易|科技)[)\\]】]?$")
 _NAMED_IN_ACCOUNT = []
 
 
@@ -8151,25 +8157,39 @@ def _account_currency_words():
         signs = {"US$": "USD", "HK$": "HKD", "MOP$": "MOP", "NT$": "TWD", "€": "EUR", "£": "GBP", "RMB": "CNY"}
         words.update(signs)
         _NAMED_IN_ACCOUNT.extend((words, re.compile(
-            f"{_longest_first(word for word in words if word != 'RMB')}|(?<![A-Za-z])(?:{'|'.join(sorted(_ISO_CURRENCIES))}|RMB)(?![A-Za-z])")))
+            f"{_longest_first(word for word in words if word != 'RMB')}|(?<![A-Za-z])(?:{'|'.join(sorted(_ISO_CURRENCIES))}|RMB)(?:(?![A-Za-z])|(?=NRA|FT[NE]|OSA))")))
     return _NAMED_IN_ACCOUNT
 
 
 def _account_currencies_named(text, name=False):
-    """The currencies a cell describing the own account names (美元活期 USD, 外币户 "", a card of two CNY too), of an
-    account's name only what says whose currency the account is in: 张三美金账户, not 罗美金 or 美元财富公司."""
+    """The currencies a cell describing the own account names (美元活期 USD, a card of two CNY too), "" among them where one
+    is written and cannot be told: 外币户, or a name that may be a person's or a firm's as well (王小美元, 李美元账户).
+    罗美金, 完美元气卡 and 美元财富公司 name none."""
     words, mention = _account_currency_words()
     text = unicodedata.normalize("NFKC", _simplified(text)).strip()
-    if len(text) > 200 or not name and _SAYS_NO_KIND.search(text):
+    if len(text) > 200:
         return set()
     # 本外币 alone names none.
-    said, codes = _MANY_CURRENCIES.sub(lambda found: " " * len(found[0]), text), set()
+    said = _MANY_CURRENCIES.sub(lambda found: " " * len(found[0]), text)
+    said = _HOLDS_NO_CURRENCY.sub(lambda found: "*" * len(found[0]), said)
+    codes = set()
     for found in mention.finditer(said):
-        before = _word_before(said, found.start())
-        if _HOLDER.fullmatch(before) or name and (_no_account_in(before) or not _AFTER_ACCOUNT_CURRENCY.match(said, found.end())):
+        before, behind = _word_before(said, found.start()), said[found.end():]
+        account = _ACCOUNT_WORDS.fullmatch(behind)
+        code = words.get(found[0], found[0])
+        if not name:
+            if _SAYS_NO_KIND.search(said[:found.start()]) or _HOLDER.fullmatch(before) or behind.startswith("兑换"):
+                continue
+        elif re.search("对方|对手|交易方", before) or _NO_ACCOUNT_BEHIND.search(behind):
             continue
-        codes.add(words.get(found[0], found[0]))
-    if codes and ("人民币" in text or said != text):
+        elif re.fullmatch(f"{_TITLES}?{_ONE_SURNAME}", before):
+            if found[0] in _OTHER_CURRENCY_NAMES or not behind:
+                continue
+            code = ""
+        elif not account and (behind or before):
+            code = ""
+        codes.add(code)
+    if codes and ("人民币" in text or _MANY_CURRENCIES.search(text)):
         codes.add("CNY")
     return codes
 
@@ -8184,19 +8204,23 @@ def _told_columns(headers, candidates):
                 fields.setdefault(item["index"], set()).add(field)
     party = {index for index, names in fields.items() if any(name.startswith(("counter_", "payer_", "payee_")) for name in names)}
     own = {index for index, names in fields.items() if names & {"self_account", "self_card", "self_name"}}
-    others = set(party)
+    accounts = {index for index, names in fields.items() if names & {"self_account", "self_card"}}
+    named = {index for index, names in fields.items() if "self_name" in names}
+    others = party | {index for index, cell in enumerate(headers or ()) if index not in own and _OTHERS.match(_norm(_simplified(_text(cell))))}
     for index, cell in enumerate(headers or ()):
         heading = _norm(_simplified(_text(cell)))
         kind = ("kind" if _ACCOUNT_KIND_COLUMN.fullmatch(heading) else "name" if _ACCOUNT_NAME_COLUMN.fullmatch(heading)
                 else "currency" if _CURRENCY_NAME_COLUMN.fullmatch(heading) else None)
         if index in party or not kind or "currency" in fields.get(index, ()):
             continue
-        behind = kind != "currency" and index - 1 in others and not re.match("本方|本人|我方|己方", heading)
+        names = fields.get(index, ())
+        behind = (kind != "currency" and index - 1 in others and named != {index} and index + 1 not in accounts
+                  and not re.match("本方|本人|我方|己方|客户|开户", heading))
         if behind:
             others.add(index)
-            if kind == "name" and own:
-                continue
-        columns.append((index, kind, behind or kind != "currency" and not own))
+            if kind == "name" and named - {index}:
+                continue  # 对方账号 户名 beside 本方户名: the counterparty's.
+        columns.append((index, kind, behind or kind != "currency" and not own or bool(_OTHERS.match(heading))))
     return columns
 
 
@@ -8243,13 +8267,13 @@ def _told_currency(row, candidates, headers, cache, stated, rows):
                 return candidates, None  # The unread cell holds the row as before.
             if _norm(_text(headers[index])) not in ACCOUNT_CURRENCY_HEADINGS:
                 beside.add(code)
-            elif code != "CNY":
+            else:
                 told.add(code)
             codes = {code}
         else:
             codes = _account_currencies_named(text, kind == "name")
             told |= codes
-            dual = dual or len(codes) > 1
+            dual = dual or len(codes) > 1 and "CNY" in codes
         if codes - {"CNY"}:
             open_ = open_ or doubtful
             texts.append((index, text))
@@ -16682,6 +16706,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         for field, items in row_money_candidates.items()
                         if any(item.get("index") in untaken for item in items)}}
                 if block_lines and _writes_entry([_text(cell) for cell in row], candidates):
+                    if exported_codes:
+                        codes_stated = _codes_stated([cells for _number, cells in block_lines]) or codes_stated
                     if stated := _block_currencies([cells for _number, cells in block_lines]):
                         # A later block replaces what the lines above the first header state.
                         line, codes = block_lines[stated[0] - 1][0], stated[1]
