@@ -190,6 +190,7 @@ function harness() {
   vm.runInContext(section('function caseContext()', '/* ---------------- 初始化'), context);
   vm.runInContext(section('async function reconcileCanvasError(', 'function bindCanvases('), context);
   vm.runInContext(section('let contextTableScroll = null;', 'async function loadBatches()'), context);
+  vm.runInContext(section('function mirrorRowNote(', '/* ---------------- 追踪上图'), context);
   vm.runInContext('bindContextUI()', context);
   vm.runInContext(workflow, context);
   window.fire('DOMContentLoaded');
