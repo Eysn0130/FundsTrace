@@ -3,7 +3,8 @@
 戊测试说退了多少，流水里实际是多少 asks both. The record says 600.00 and the ledger 500.00: a person who is given only one of
 the two is misled. So the program finds the passage itself, reads who is said to have paid whom, and puts both numbers in
 one line, each with where it stands, and says whether the numbers are the same. Whether both speak of one and the same
-payment is the person's to say: no list of words can tell that a sentence elsewhere in the paper takes it back. Where it cannot tell who paid whom it compares nothing and says so.
+payment is the person's to say: no list of words can tell that a sentence elsewhere in the paper takes it back. Where
+the program cannot tell who paid whom it compares nothing and says so.
 """
 from decimal import Decimal
 import re
@@ -36,9 +37,6 @@ _WORDED = re.compile(r"\d\s*[万千百]\s*\d|[一二两三四五六七八九十�
 _DAY = re.compile(r"(\d{4})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})")
 _FINE = re.compile("违约金|逾期|滞纳金|利率|每日|日息|月息|总价|价款|单价|押金|余额")
 _STOP = "，。；;！!？?\n"
-# A time the question sets, by which the totals of the books are not narrowed here.
-_PERIOD = re.compile(r"\d\s*(?:年|月|日|号)|[一二三四五六七八九十元]+月|[去今前]年|[上本这当][个]?月|季度|[上下]半年|年[初底中末]|月[初底中末]|期间|以来|之前|以前|之后|以后|最近|近期|近[\d一二三四五六七八九十半几两]|截至|截止|[至到]今"
-                     r"|\d{4}\s*[-/.]\s*\d|(?<!\d)20\d{6}(?!\d)|当[天日时晚]|[今昨前]天|周|星期|春节|国庆|节前|节后|案发|开户后|[前后]来|每[年月天日]|年内|历年|第[一二三四五六七八九十\d]+[次笔]")
 SHOWN = 4
 TITLE = "**资料与流水对照**"
 
@@ -71,8 +69,11 @@ def file_work(facts):
     The file must be named as the thing that is changed: 把收支明细导出成 Excel asks for the books."""
     question = re.sub(r"[^\s，。、把将]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt)(?![A-Za-z])", "文件", facts.question, flags=re.I)
     changed = re.search(rf"(?:转换?|换|改|另存|导出|保存|存)(?:成|为|到|出)?\s*(?:一[份个])?\s*(?:{_FILE}|文本)|合并|拆分|拆开|压缩|重命名|改名", question, re.I)
-    if not changed or not re.search(_FILE, question[:changed.start()] if changed[0][0] not in "合拆压重改" else
-                                    re.sub(rf"(?:成|为|到)\s*(?:一[个份])?\s*(?:{_FILE})(?:\s*文件)?", "", question, flags=re.I), re.I):
+    if not changed:
+        return False
+    # The file stands before the word for the work, or right behind it: 合并这两个 PDF, and not 合并成一个 PDF.
+    behind = re.match(rf"(?:合并|拆分|拆开|压缩|重命名)[^成为到进在放给和，,。]{{0,8}}(?:{_FILE})", question[changed.start():], re.I)
+    if not behind and not re.search(_FILE, question[:changed.start()], re.I):
         return False
     return not (asks_books(re.sub("转(?:换|成|为|到)", "", question)) or re.search("多少|几笔|哪|谁|什么|查|列|统计|汇总|分析|明细|款|金额|总额|数额|收支|进出|账|结果|记录|数据", question)
                 or any(len(name) > 1 and name in question for name in {*facts.parties, *facts.own}))
@@ -84,7 +85,7 @@ def unasked(facts, block):
     if not question or block in facts.tied and block in facts.found() or asks_books(question):
         return False
     # 合成丁最早哪一天 asks of the books, 合同里最早的签订日期 does not.
-    if any(re.search("最[早晚大多小少]", one) and not asks_papers(one) and any(name in one for name in {"对家", "对方", *facts.parties, *facts.own} if len(name) > 1)
+    if any(re.search("最[早晚大多小少]", one) and not asks_papers(one) and any(name in one for name in {"对家", "对方", "谁是", "是谁", *facts.parties, *facts.own} if len(name) > 1)
            for one in re.split(f"[{_STOP}，]", question)):
         return False
     if any(len(name) > 1 and name in question and name in block.splitlines()[0] for name in {*facts.parties, *facts.own}):
@@ -413,11 +414,9 @@ def _line(claim, own, facts, run, stands):
     for one in sums:
         so_far = totals.get(one.currency.upper(), (0, Decimal(0)))
         totals[one.currency.upper()] = so_far[0] + one.count, so_far[1] + one.amount
-    lead += f"流水里 {who} 合计 " + "、".join(f"{code or '未写币种'} {total:,.2f}（{n} 笔）" for code, (n, total) in sorted(totals.items())) + "，"
+    lead += f"流水里 {who} 全部时间合计 " + "、".join(f"{code or '未写币种'} {total:,.2f}（{n} 笔）" for code, (n, total) in sorted(totals.items())) + "，"
     if why:
         return lead + "没有判断是否相等。"
-    if _PERIOD.search(facts.question):
-        return lead + "流水合计没有按时间筛选，没有判断是否相等。" + found
     beside = "原文里还有别的话没有读懂，请一并看原文。" if state == "beside" else ""
     code = (currency or (next(iter(totals)) if len(totals) == 1 else "")).upper()
     if code not in totals:

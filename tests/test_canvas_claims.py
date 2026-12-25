@@ -292,13 +292,13 @@ def test_the_same_number_is_never_called_the_same_payment(ask, filed, paper, que
         filed([one])
         said = looked(ask, question)[0].facts.against
         assert ("8,000.00" if one == paper else "600.00") in said and "相等**" not in said and "比资料" not in said, said
-        assert "请看原文" in said or "没有判断" in said, said
+        assert "请看原文" in said or "没有比对" in said or "没有判断" in said, said
 
 
-@pytest.mark.parametrize("when", ["2026-03-19", "2026/3/19", "20260319", "当天", "春节", "案发前", "上周", "每月"])
-def test_totals_of_all_time_are_not_set_against_a_time_asked_for(ask, filed, when):  # noqa: F811
+def test_the_total_says_that_it_is_of_all_time(ask, filed):  # noqa: F811
     filed(["情况说明\n" + PAID])
-    assert "没有按时间筛选" in looked(ask, f"资料里写合成丁{when}付给合成甲多少钱？流水里实际是多少？")[0].facts.against
+    for asked in ("合成丁春节付给合成甲多少钱？流水里实际是多少？", "合成丁付给合成甲 8000.50 元，流水里对得上吗？"):
+        assert "全部时间合计" in looked(ask, "资料里写" + asked)[0].facts.against
 
 
 @pytest.mark.parametrize("question, only", [
@@ -315,7 +315,9 @@ def test_work_on_a_file_is_told_from_the_books_as_a_file(ask, question, only):  
 
 @pytest.mark.parametrize("question, only", [
     ("把大额的合并成一个 Excel", False), ("把 3 月的合并成一个 Excel 文件", False), ("把每个人的改成 Excel", False), ("把老李的合并到一个 Excel", False),
-    ("合并这两个 PDF", True), ("把这两个 PDF 合并成一个 PDF", True), ("把附件压缩", True)])
+    ("把大额的合并成一张 Excel 表", False), ("把大额的合并成 1 个 Excel", False), ("把大额的合并成同一个 Excel", False), ("把大额的合并进 Excel", False), ("把大额的合并后放进一个 Excel", False),
+    ("把大额的合并在一个 Excel 里", False), ("把大额的合并，给我一个 Excel", False), ("把大额的合并成 PDF 和 Excel", False),
+    ("合并这两个 PDF", True), ("把这两个 PDF 合并成一个 PDF", True), ("把附件压缩", True), ("压缩这个文件", True), ("把附件里的两张图片合并成 PDF", True)])
 def test_the_file_that_is_made_is_not_the_one_changed(ask, question, only):  # noqa: F811
     asked = ask()
     asked.facts.question = question
