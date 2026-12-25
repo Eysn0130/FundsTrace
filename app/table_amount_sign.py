@@ -3866,7 +3866,8 @@ def decide(facts, unlocated, failed=()):
         # otherwise of any row, the first of a ledger too, no balance says what a word means.
         named = words.get(region, {})
         if owed or unsure or doubted or denied or any(
-                fact.get("balance_kind") in {"owed", "unclear"} or fact.get("action_word") or fact.get("kind_way") and not fact.get("reversal")
+                fact.get("balance_kind") in {"owed", "unclear"} or fact.get("kind_debt") or fact.get("action_word")
+                or fact.get("kind_way") and not fact.get("reversal")
                 and fact["kind_way"] != named.get(fact.get("code")) for fact in members):
             named = {}
         # Books whose balance is a debt speak for their own signs, and one that may be for none.

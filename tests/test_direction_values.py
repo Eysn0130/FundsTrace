@@ -99,7 +99,8 @@ def test_words_on_a_card_whose_balance_is_owed_are_never_turned(client, make_cas
         assert view["table_summary"]["accepted"] == rows - 2
 
 
-@pytest.mark.parametrize("flags, kind", [("甲乙甲乙甲甲甲", "消费"), ("乙甲乙甲乙乙乙", "还款")])
+@pytest.mark.parametrize("flags, kind", [("甲乙甲乙甲甲甲", "消费"), ("乙甲乙甲乙乙乙", "还款"),
+                                         ("甲乙甲乙甲甲甲", "透支取现"), ("甲乙甲乙甲甲甲", "贷款发放")])
 @pytest.mark.parametrize("own", ["本方账号", "交易卡号"])
 def test_a_class_against_the_meaning_of_the_words_keeps_the_first_row_open(client, make_case, flags, kind, own):
     amounts, balance, balances = [50, 20, 30, 10, 40, 5, 6], 500, []

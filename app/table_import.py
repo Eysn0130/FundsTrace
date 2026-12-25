@@ -11845,7 +11845,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "declared": declared, "flagged_negative": bool(sign and sign.get("flagged_negative")),
         "wording": table_amount_sign.spending(text), "kind_wording": table_amount_sign.spending(book.get("type")),
         "earned": table_amount_sign.earned(text, book.get("type")),
-        "names_debt": table_amount_sign.names_debt(text, book.get("type")),
+        "names_debt": table_amount_sign.names_debt(text, book.get("type")), "kind_debt": table_amount_sign.names_debt(*book.get("kinds", ())),
         "cash": table_amount_sign.cash_drawn(book.get("type")),
         "any_interest": table_amount_sign.names_interest(text, book.get("type")),
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
