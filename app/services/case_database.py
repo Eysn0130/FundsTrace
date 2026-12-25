@@ -431,7 +431,7 @@ def _registered_clock(locator, document, header, stamp, profile):
         if parts[index][0] == "date":
             continue
         wall = entry["wall_clock"]
-        literal = table_time_formats.plain_time(wall) or wall
+        literal = table_time_formats.plain_time(wall, dashed=True, dotted=True) or wall
         digits.append(import_row_clock._clock_digits(literal, binding))
     return import_row_clock._resolution(max(digits)) if digits else None
 

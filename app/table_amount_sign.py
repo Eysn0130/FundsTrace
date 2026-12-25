@@ -91,10 +91,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 16: no direction is silent without evidence (_ask_unproved): a row only its sign reads counts and asks, and a
 # table whose signs nothing explains asks once.
 # 17: a row whose table heads its balance otherwise than a running balance says so (BALANCE_ASIDE_FIELD).
-VERSION = 17
+# 18: a row printed again is known by its cells and balance, however far from its first print (table_restorations.copies).
+VERSION = 18
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v17"
+READING = "amount-sign-reading-v18"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -104,7 +105,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
                              "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
-                             "amount-sign-reading-v16", "amount-sign-reading-v17"))
+                             "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18"))
 
 
 def session_read(request):
@@ -126,6 +127,9 @@ CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 OPPOSED_FLAG_REASON = "收付标志的字母与文字相反，余额核不出方向，先按文字计入"
+# Money held is what a balance is read as; words of a debt above the table or in its header (贷款账户明细, 欠款) may say
+# otherwise. Asked once for the table, at its first counted row that asks nothing else and writes no direction.
+DEBT_REASON = "表头或说明提到贷款、欠款，余额可能是欠款；全表没有写明收付的行先按存款计入，若是欠款账则方向相反"
 OPPOSED_BALANCE_REASON = "收付标志的字母与文字相反，先按本行交易前后余额计入"
 KIND_REASON = "交易类型写的收付与金额正负号相反，已按正负号计入：负为付出、正为收入"
 REPAID_REASON = "本表只有还款是负数，可能是信用卡账单；原表没有写明，已按负为付出、正为收入计入"
@@ -1853,14 +1857,23 @@ class _Ledgers:
         """Rows of one moment that a page prints against its order: turned where every balance then follows, and
         the next moment too."""
         runs, start = [list(run) for _, run in groupby(rows, key=self.moment)], 0
-        for run, later in zip(runs, runs[1:]):
+        for run, later in zip(runs, [*runs[1:], []]):
             end, before = start + len(run), rows[max(start - 1, 0):start]
-            if (len(run) > 1 and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]])
+            if (len(run) > 1 and later and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]])
                     # Of a whole day without clocks, any one row may follow by chance.
                     and (any(self.follows([run[0], *way]) == len(way) for way in (later, later[::-1]))
                          or len(self.moment(later[0])) > 10 and any(self.follows([run[0], fact]) for fact in later))):
                 rows[start:end] = run[::-1]
+            elif (len(run) > 1 and before and any(fact["flag"] == "out" and fact["sign"] == "-" for fact in run)
+                    # 出 beside a minus may have moved either way: the amounts alone must close, one way only.
+                    and self.joins([*before, *run[::-1], *later[:1]]) and not self.joins([*before, *run, *later[:1]])):
+                rows[start:end] = run[::-1]
             start = end
+
+    def joins(self, rows):
+        """Whether every row moves the balance of the one before to its own by its amount, either way."""
+        return all(None not in (self.balance(one), self.balance(two), two["amount"])
+                   and abs(self.balance(two) - self.balance(one)) == abs(Decimal(two["amount"])) for one, two in zip(rows, rows[1:]))
 
     def moment(self, fact):
         day = fact["time"][:10]
@@ -3737,6 +3750,11 @@ def decide(facts, unlocated, failed=()):
         if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"] and (way := chain_direction(fact, proven)[0]):
             borne[_ledger(fact)] += 1 if way == fact["flag"] else -1
     shown = {}
+
+    def printed_once(rows):
+        """The rows without those printed again beside their first: a copy proves nothing more of what a sign means."""
+        there = {(fact["path"], fact["row"]) for fact in rows}
+        return [fact for fact in rows if (fact["path"], folded.get((fact["path"], fact["row"]))) not in there]
     timed = {(fact["path"], fact["row"]): moved.get(fact["row"]) for ledger, moved, *_ in books for fact in ledger}
     for region, members in regions.items():
         card = _card_region(members)
@@ -3762,9 +3780,10 @@ def decide(facts, unlocated, failed=()):
         if card:
             plain = [fact for fact in members if fact["row"] in chain and fact["sign"] in {"+", "-"} and not (
                 fact["flag"] or fact["column"] or fact.get("declared") or (fact["path"], fact["row"]) in paired)]
-            told, turned, borne_out = _card_balances(plain, chain)
-            proved, meant = _card_plus(plain, told)
-            shown_plus = _plus_shown(plain, told)
+            fresh = printed_once(plain)
+            told, turned, borne_out = _card_balances(fresh, chain)
+            proved, meant = _card_plus(fresh, told)
+            shown_plus = _plus_shown(fresh, told)
             owes = borne_out or proved == "out" and shown_plus["out"] >= 2 and _agreed(shown_plus) == "out"
             settled = _card_settled(members)
             for fact in members:
@@ -3794,6 +3813,9 @@ def decide(facts, unlocated, failed=()):
             # A row without an account leaves these balances unread. They still show what the signs of the others
             # mean, and whether a card owes them.
             seen = _chain_movements(members, (), chain_breaks(members, paired))
+            if folded:
+                fresh = printed_once(members)
+                seen = table_restorations.spread(_chain_movements(fresh, (), chain_breaks(fresh, paired)), folded) | seen
             placed = {row: chain_direction(fact, seen) for fact in members if (row := fact["row"]) in chain}
         owed, unsure, doubted, denied = _owed_by_kind(members, placed)
         chain.update((fact["row"], chain_direction(fact, proven, liability=True)) for fact in members if fact["row"] in owed)
@@ -3801,14 +3823,17 @@ def decide(facts, unlocated, failed=()):
                  and (fact["path"], fact["row"]) not in flagged and not codes.get(fact.get("code"))}
         # Books whose balance is a debt speak for their own signs, and one that may be for none.
         others = [fact for row, fact in alone.items() if row not in owed and row not in unsure]
-        both = any(fact["sign"] == "-" for fact in alone.values())
-        meant = {**_plus_means(others, placed), **_plus_means([fact for row, fact in alone.items() if row in owed], chain, True)}
+        both, fresh = any(fact["sign"] == "-" for fact in alone.values()), printed_once(others)
+        meant = {**_plus_means(fresh, placed),
+                 **_plus_means(printed_once([fact for row, fact in alone.items() if row in owed]), chain, True)}
+        meant |= {row: meant[folded[fact["path"], row]] for row, fact in alone.items()
+                  if row not in meant and folded.get((fact["path"], row)) in meant}
         balanced = any(fact.get("balance") is not None for fact in members)
         # Signs turned by the balances alone are asked about once.
         turned_row = next((fact["row"] for fact in others if meant[fact["row"]] == "out" and fact["own"] and fact.get("countable")), None) if (
             both and balanced and not any(fact.get("kind_way") for fact in others)) else None
-        signs = _plus_shown(others, placed)
-        card_kinds = _agreed(_kinds_say([fact for fact in others if fact.get("by_card")]))
+        signs = _plus_shown(fresh, placed)
+        card_kinds = _agreed(_kinds_say([fact for fact in fresh if fact.get("by_card")]))
         # A minus that three balances show as paid stands on every row, as a written flag does. A row whose
         # balance denies it is asked about by itself, and leaves the others as they are.
         firm = _agreed(signs) == "in" and signs["in"] >= 3
@@ -3818,15 +3843,15 @@ def decide(facts, unlocated, failed=()):
         # classes that agree, a minus among them (two beside balances that prove too little), and two balances
         # around a row without one that no class denies. A column that writes every amount with a minus tells
         # nothing by it, as a flag that never changes does not (2026-12-25).
-        paid_out, classes = [fact for fact in others if fact["sign"] == "-"], _kinds_say(others)
-        mixed_signs = len(paid_out) < len(others)
+        paid_out, classes = [fact for fact in fresh if fact["sign"] == "-"], _kinds_say(fresh)
+        mixed_signs = len(paid_out) < len(fresh)
         gaps = _shown_apart(members, alone) if both and not signs else None
         vouched = mixed_signs and not signs["out"] and (
             _plus_shown(paid_out, placed)["in"] >= 2 or gaps == "in" and not classes["out"]
             or _agreed(classes) == "in" and _kinds_say(paid_out)["in"] > balanced)
         shown[region] = signs, vouched, placed, owed, mixed_signs and not balanced
 
-        placed_apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(others) else set()
+        placed_apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(fresh) else set()
         table_way = {meant[fact["row"]] for fact in others} if both else set()
         unread.update((region[0], row) for row in unsure)
         debts.update((region[0], row) for row in (*owed, *(
@@ -4076,6 +4101,19 @@ def decide(facts, unlocated, failed=()):
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
     # keeps its own, as does a row paired with its reversal and one that waits.
+    # Before that, a row printed again moves as its first print, whatever stands about it.
+    for key, row in folded.items():
+        first, outcomes = (key[0], row), fallback if watched(by_key[key]) else final
+        if key in paired or first in paired or key in rescue or first in rescue or by_key[key].get("own") != by_key[first].get("own"):
+            continue
+        told, own = (final.get(at) or fallback.get(at) or (("direction", by_key[at]["direction"], by_key[at]["basis"])
+                                                           if by_key[at]["status"] == DECIDED else ("question",)) for at in (first, key))
+        if told[0] == "direction" and (own[0] == "question" or own[0] == "direction" and own[1] != told[1]):
+            outcomes[key] = told
+            taken.pop(key, None)
+            (minuses.add if first in minuses else minuses.discard)(key)
+        if status_final.get(first) in {"pending", "void", "failed", "refused"}:
+            status_final[key] = status_final[first]  # What does not count once does not count again.
     twins = defaultdict(list)
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():

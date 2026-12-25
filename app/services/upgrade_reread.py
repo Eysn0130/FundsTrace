@@ -272,16 +272,18 @@ from .cases import ServiceError
 #      Balances close over a block printed again once, and 出 -x alike in every cell moves one way.
 #  61  amount-sign-reading-v17: a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
-#  62  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
+#  62  amount-sign-reading-v18: a row printed again is known by its cells and its balance, however far it stands from
+#      its first print, and balances close over it once. Two alike of one second printed against their order close too.
+#  63  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn.
-REREAD_GENERATION = 62
+REREAD_GENERATION = 63
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {62: "4b48958c356048c8fff7acf04029f03d"}
+READINGS_PINNED = {63: "37299d2ef21c1fd4a6fa4a410ac734bb"}
 
 
 def readings_digest():

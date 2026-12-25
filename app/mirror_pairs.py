@@ -2822,8 +2822,9 @@ def _unresolved_movements(case_id):
     A direction or amount still under review can break a balance proof
     just as a missing clock can. Use the raw account, currency and time
     interval, including the stored account digest when no row was posted.
+    A posted row whose currency nobody can read is one of them, too.
     """
-    from . import balance_chain
+    from . import balance_chain, source_ledger
     spans = defaultdict(list)
     with db.raw_rows("""select
             json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
@@ -2872,6 +2873,18 @@ def _unresolved_movements(case_id):
                 else:
                     high = low if low.microsecond else _clamped(low, _SECOND)
             spans[own, unit, bool(utc)].append((low, high))
+    # A row counted in a currency nobody can read may have moved the balances of any.
+    for row in db.q_raw(f"""select f.self_account,f.trade_time,f.trade_time_utc from {source_ledger.settled_flows_sql(case_id)} f
+            where f.case_id=? and coalesce(f.self_account,'')<>'' and upper(trim(coalesce(f.currency,''))) not in {_CURRENCIES_SQL}""",
+            [case_id]):
+        low = row["trade_time_utc"] or row["trade_time"]
+        if low is None:
+            low, high = datetime.min, datetime.max
+        elif low.time() == time.min:
+            high = datetime.combine(low.date(), time.max)
+        else:
+            high = _clamped(low, _SECOND if low.second or low.microsecond else _MINUTE)
+        spans[balance_chain.account_key(row["self_account"]), "", bool(row["trade_time_utc"])].append((low, high))
     return _movement_counts(spans)
 
 

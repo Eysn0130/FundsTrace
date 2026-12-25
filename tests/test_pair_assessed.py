@@ -360,9 +360,22 @@ def test_an_unread_row_of_somebody_elses_ledger_is_no_rival(client, make_case, l
     cid, anchor, _ = _books(client, make_case)
     booked, lost = row("2041-03-02 08:00:00", C, Z, "借", 7, 100), row("10:00:02", C, Z, "借", 43, 57)
     booked[2] = lost[2] = holder
-    # A currency the import cannot read keeps the row out.
-    lost[1], lost[3], lost[8], lost[-1] = own, peer, "未知币", note
+    # A flag the import cannot read keeps the row out, as no balance tells its direction.
+    lost[1], lost[3], lost[5], lost[7], lost[-1] = own, peer, "未确定", "", note
     register(client, cid, book("third.csv", [booked, lost]))
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+
+
+@pytest.mark.parametrize("currency", ["CNY", "未知币"])
+@pytest.mark.parametrize("peer,reason", [(Z, None), (B, "pair_rival_open")])
+def test_a_counted_row_whose_currency_nobody_can_read_may_be_in_any(client, make_case, local, monkeypatch, currency, peer, reason):
+    cid, anchor, _ = _books(client, make_case)
+    booked, other = row("2041-03-02 08:00:00", C, Z, "借", 7, 100), row("10:00:02", C, peer, "借", 43, 57)
+    other[8] = currency
+    third = register(client, cid, book("third.csv", [booked, other]))
+    assert len(third["rows"]) == 2
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
