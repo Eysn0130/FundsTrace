@@ -489,7 +489,7 @@ def test_a_smaller_write_already_asks_on_a_small_computer(database, make_case, m
     assert upgrade_reread.models_give_way(cid, incoming=10) == asks
 
 
-def test_an_import_its_accounts_and_its_withdrawal_ask_as_a_small_computer_does(client, make_case, monkeypatch):
+def test_an_import_and_its_withdrawal_ask_as_a_small_computer_does(client, make_case, monkeypatch):
     """The callers themselves: each asks through the row limit, not only when memory is short."""
     from contextlib import contextmanager
     monkeypatch.setattr(db, "_relief_always", True)

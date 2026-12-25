@@ -1247,12 +1247,19 @@ class ModelRuntime:
                 follower.join(STOP_SECONDS)
 
     def _hold_after_conversation(self, over):
-        """Hold the memory for a write that found a conversation at work, once that has ended, until the write is over."""
+        """Hold the memory for a write that found a conversation at work, once that has ended, until the write is over.
+
+        An assistant's step that reads the case waits for the writer, so its answer may go longer without a
+        request than the usual grace: it gets the longer one."""
+        longer = max(0, SWITCH_GRACE_SECONDS - CHAT_GRACE_SECONDS)
         held = False
         try:
             while not over.wait(0.2):
-                if self._take_hold():
-                    held = True
+                try:
+                    held = self._take_hold(longer)
+                except Exception:
+                    continue  # A process that would not stop: the write still keeps new models from starting.
+                if held:
                     over.wait()
         finally:
             with self._state:
@@ -1260,7 +1267,7 @@ class ModelRuntime:
             if held:
                 self._release_hold()
 
-    def _take_hold(self):
+    def _take_hold(self, longer=0):
         """Stop every model for a write and keep them stopped (_release_hold), or False while a conversation has them."""
         # Never waits for a lease, a request or a thread: any of them may itself be waiting on the
         # database the writer holds. It marks, cuts connections, kills and returns; the only wait is each
@@ -1269,8 +1276,8 @@ class ModelRuntime:
         with self._state:
             # A conversation that was told "loading" is still in use while that load runs: stopping it would
             # turn the user's next try into a refusal.
-            chatting = (self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")] or monotonic() < self._chat_until
-                        or self._chat_loading)
+            chatting = (self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")]
+                        or monotonic() < self._chat_until + longer or self._chat_loading)
             if self._closed or chatting and not self._holds:
                 return False
             self._holds += 1

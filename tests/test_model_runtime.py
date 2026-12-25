@@ -766,8 +766,10 @@ def test_a_large_write_cuts_background_work_but_not_a_conversation(lab, monkeypa
         pass
 
 
-def test_a_write_that_meets_a_conversation_holds_the_models_once_it_ends(lab, monkeypatch):
+@pytest.mark.parametrize("stuck", [False, True])
+def test_a_write_that_meets_a_conversation_holds_the_models_once_it_ends(lab, monkeypatch, stuck):
     monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 1)
+    monkeypatch.setattr(mr, "SWITCH_GRACE_SECONDS", 1)
     runtime = lab.runtime(total_memory=SMALL)
     leased = threading.Event()
 
@@ -778,6 +780,14 @@ def test_a_write_that_meets_a_conversation_holds_the_models_once_it_ends(lab, mo
     worker = threading.Thread(target=background)
     talk = runtime.front(10)
     talk.__enter__()
+    if stuck:  # The first attempt to stop the model fails: the write is still protected.
+        process = runtime._processes[mr.RECHECK]
+        stop = process.stop
+
+        def failing():
+            stop()
+            raise OSError("synthetic")
+        monkeypatch.setattr(process, "stop", failing)
     with runtime.hold_for_write() as held:
         assert held is False
         worker.start()
