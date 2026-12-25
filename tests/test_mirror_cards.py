@@ -239,6 +239,16 @@ def test_an_answer_stands_when_the_card_is_registered_to_another_account_later(c
     assert _state(client, cid) == (["decided_same"], 1, 0)
 
 
+@pytest.mark.parametrize("more", [[], [_holders((D, CB2, "合成戊"))]], ids=["nothing-on-cards", "an-unrelated-card"])
+def test_an_answer_gives_way_to_the_cards_own_book(client, make_case, more):
+    """The card turns out to have a book here, with a receipt from the payer of its own."""
+    cid = _case(client, make_case, _book(A, "", TO_UNKNOWN), _book(B, "", GOT))
+    _answer(client, cid, "same")
+    for member in (_book(UNKNOWN, "", ("10:00:01", *GOT[1:])), *more):
+        accepted(client, cid, [member], scope_bank=None)
+    assert _state(client, cid) == ([], 3, 1)
+
+
 def test_an_answer_stands_when_what_tied_the_card_is_withdrawn(client, make_case):
     cid = _case(client, make_case, _book(A, CA, PAID), _book(B, "", ("10:00:02", "进", UNKNOWN, "300.00")), SEVERAL)
     _answer(client, cid, "same")

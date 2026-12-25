@@ -562,6 +562,8 @@ def answer(case_id, same):
     if not same:
         return
     links = _Links(case_id)
+    # The books are here whether or not anything says whose a card is.
+    own = links.own or set().union(*_books(case_id).values())
     from . import scoped_flows
     ids = sorted({flow_id for pair in same for flow_id in pair})
     rows = {row["id"]: row for row in db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.raw_self_account,
@@ -577,7 +579,7 @@ def answer(case_id, same):
         off = [(row, other, role) for row, other, role in ((payer, payee, "payee"), (payee, payer, "payer"))
                if row[role + "_account"] != other["self_account"]]
         tied = [other["self_account"] in links.of(_whole(row["number"])) for row, other, _ in off]
-        if any(not known and row[role + "_account"] in links.own for known, (row, _, role) in zip(tied, off)):
+        if any(not known and row[role + "_account"] in own for known, (row, _, role) in zip(tied, off)):
             continue
         for row, other, role in off:
             ends[row["id"], role] = other["self_account"], (
