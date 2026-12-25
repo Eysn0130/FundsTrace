@@ -4,7 +4,7 @@ name: Agent data guard
 # review still work on it. Synthetic files only.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     paths:
       - desktop/agent-guard/**
       - desktop/harness/workbench/data-guard.mjs
@@ -20,8 +20,6 @@ on:
       - desktop/harness/runtime/**
       - app/services/review_isolation_win.py
       - .github/workflows/agent-guard.yml
-  push:
-    branches: [claude/agent-data-guard]
   workflow_dispatch:
 
 permissions:
