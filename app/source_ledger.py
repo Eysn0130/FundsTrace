@@ -1344,6 +1344,14 @@ def question_counts(case_id):
     counts["taken_back"] = found["taken"]
     counts["possible_reversal"] = found["n"] - found["taken"] + db.q_raw(
         "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]
+    # Counted by 出 and a minus alone: no reversal, but maybe money back.
+    from .table_amount_sign import MINUS_REASON
+    counts["possible_return"] = db.q_raw(f"""
+        select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"')
+          and json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}')=? and {active_support_sql('p')} and {_STILL_SUSPECT}""",
+        [case_id, MINUS_REASON])[0]["n"] if counts["possible_reversal"] else 0
+    counts["possible_reversal"] -= counts["possible_return"]
     counts["own_transfer"] = db.q_raw(
         "select count(*) n from effective_flows where case_id=? and own_transfer='unknown'", [case_id])[0]["n"]
     return counts
@@ -1366,6 +1374,9 @@ def direction_question_export_note(count, counts=None):
     if counts.get("taken_back"):
         taken = f"本案 {counts['taken_back']} 条负数记录没有余额可核，已按退回计入"
         note = f"{note}；{taken}" if note else taken
+    if counts.get("possible_return"):
+        suspect = f"本案 {counts['possible_return']} 条“出”加负号的记录可能是退回的款项，没有余额可证，已照标志计为付出"
+        note = f"{note}；{suspect}" if note else suspect
     if counts.get("own_transfer"):
         own = f"本案 {counts['own_transfer']} 条本人账户内划转收付方向未能认定，未计入收支，单列待判定"
         note = f"{note}；{own}" if note else own
@@ -1434,7 +1445,7 @@ def reversal_suspect_note(case_id, flow_id):
         return f"原第 {rows[0]['source_row']} 行：{reason}。原表没有写冲正，请核对。"
     # An unmatched reversal has no partner row: only this row is stated.
     rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
-    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
+    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按原表写明或余额证明的方向计入（定不了的待判定）。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

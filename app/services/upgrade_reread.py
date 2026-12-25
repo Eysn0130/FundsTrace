@@ -224,16 +224,23 @@ from .cases import ServiceError
 #      tables and held to its pages like the same file alone; it was only kept.
 #  53  pdf-v2: where a PDF's balances break and close again, the stretches on
 #      either side count; the whole original waited before.
-#  54  posting-identity-v14: rows are compared by their original cells first. An account listed once for
+#  54  a liability book whose title names it a credit card's bill says so on its records
+#      (source_book_named_by); no direction, amount or count changes in the reading.
+#  55  amount-sign-reading-v15: a 冲正 whose original the table says failed counts nowhere, tied to it by a number or a
+#      balance, and counts and is marked where neither tells; it takes back no payment where a row that failed, or
+#      whose status leaves it open, may be its original, nor where its number or the one its text names is another
+#      row's. A table that writes payer and payee pairs its 冲正 as well. 出 beside a minus counted as paid is marked
+#      where the ledger writes as many payments without one or paid the same amount.
+#  56  posting-identity-v14: rows are compared by their original cells first. An account listed once for
 #      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
 #      more column count once; where every copy was held one of them counts.
-REREAD_GENERATION = 54
+REREAD_GENERATION = 56
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {54: "f9d7cdd19f403afb5e0fe1739e045097"}
+READINGS_PINNED = {56: "c317f1d889c402950360da9b0bcc497d"}
 
 
 def readings_digest():

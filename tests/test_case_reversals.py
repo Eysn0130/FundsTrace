@@ -551,3 +551,23 @@ def test_a_placeholder_names_no_party_across_files_either(client, make_case):
         _load(client, cid, **({"w": [*rows[0], *rows[1]]} if files == "w" else {"a": rows[0], "b": rows[1]}))
         counts.append(sum(flow[2] == "300.00" for flow in _money_flows(client, cid)))
     assert counts == [2, 2]
+
+
+@pytest.mark.parametrize("parts", [1, 2])
+@pytest.mark.parametrize("why,rows,left", [
+    ("its number is another payment's", [("10:00:00", "出", "400.00", "SYN0000003", "成功"), ("10:01:00", "出", "300.00", "SYN0000001", "成功"),
+                                         ("10:06:00", "进", "300.00", "SYN0000003", "成功")], 3),
+    ("another payment waits", [("10:00:00", "出", "300.00", "SYN0000001", "成功"), ("10:01:00", "出", "300.00", "SYN0000003", "处理中"),
+                               ("10:06:00", "进", "300.00", "SYN0000007", "成功")], 3),
+    ("one waited before the payment", [("10:00:00", "出", "300.00", "SYN0000003", "处理中"), ("10:01:00", "出", "300.00", "SYN0000001", "成功"),
+                                       ("10:06:00", "进", "300.00", "SYN0000007", "成功")], 3),
+    ("its own number", [("10:00:00", "出", "300.00", "SYN0000003", "处理中"), ("10:01:00", "出", "300.00", "SYN0000001", "成功"),
+                        ("10:06:00", "进", "300.00", "SYN0000001", "成功")], 1),
+])
+def test_a_reversal_that_may_be_of_another_row_waits_in_two_files_as_in_one(client, make_case, why, rows, left, parts):
+    cid, head = make_case("跨文件待判"), [*HEAD, "交易状态"]
+    table = [[*_row(f"01-10 {at}", way, amount, "", B, "冲正" if way == "进" else "转账", number), status] for at, way, amount, number, status in rows]
+    for at, part in enumerate([table] if parts == 1 else [table[:2], table[2:]]):
+        _import(client, cid, f"{at}.csv", _csv(head, part))
+    assert len(_money_flows(client, cid)) == left, why
+    assert left == 1 or sum(source_ledger.question_counts(int(cid))[name] for name in ("possible_reversal",)) == 1, why
