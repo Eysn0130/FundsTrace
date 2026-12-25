@@ -439,3 +439,30 @@ def test_the_two_sides_of_a_transfer_count_whatever_each_writes_for_its_text(cli
     assert database.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [case]) == [{"n": 0}]
     found = database.q_raw("select self_account own,summary from flows where case_id=? and amount=2500 order by own", [case])
     assert [(row["own"], row["summary"] or "") for row in found] == list(zip(ends, texts))
+
+
+@pytest.mark.parametrize("heading,version,switch", [("摘要名称", 13, "summary_names"), ("文字摘要", 13, "summary_names"),
+                                                    ("摘要描述", 4, "summary_descriptions")])
+@pytest.mark.parametrize("numbered", [False, True])
+def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_left_unread(
+        client, database, make_case, monkeypatch, heading, version, switch, numbered):
+    """Review of 0b8ab7f1: three rows recorded without their text stood beside the same three of the longer export."""
+    from app import table_structure_reading
+    from app.services import imports, upgrade_reread
+
+    def export(count):
+        rows = [f"2030-04-{n:02d} 09:12:3{n},SYN-OWN,SYN-PEER,出,{10 + n}.00,人民币,转账" + (f",NO{n}" if numbered else "")
+                for n in range(1, count + 1)]
+        return "\n".join([f"交易时间,本方账号,对方账号,收付标志,交易金额,币种,{heading}" + (",交易流水号" if numbered else ""), *rows, ""]).encode()
+    case = make_case("Synthetic unread summary")
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, "summary_names", lambda: False)
+        old.setattr(table_structure_reading, switch, lambda: False)
+        old.setattr(table_structure_reading, "POLICY", f"table-structure-reading-v{version}")
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 53)
+        old.setitem(imports._READING_GATES, "table_structure", (version, table_structure_reading.REPREVIEW))
+        _complete(client, case, preview(client, case, export(3), "short.csv"))
+    assert database.q_raw("select count(*) n,max(coalesce(summary,'')) text from flows where case_id=?", [case]) == [{"n": 3, "text": ""}]
+    _complete(client, case, preview(client, case, export(5), "long.csv"))
+    assert database.q_raw("select count(*) n,sum(amount) total from effective_flows where case_id=?", [case]) == [
+        {"n": 5, "total": Decimal("65.00")}]

@@ -236,17 +236,33 @@ def summary_names():
 SUMMARY_DESCRIPTION = "摘要描述"
 # Summary columns of a bank's coded export, read from v14 on beside its 交易摘要: a 冲正 may stand in any one of them.
 SUMMARY_NAMES = frozenset(("摘要名称", "文字摘要"))
+# The version from which each heading is read: a file imported before it left the cell unread.
+_DESCRIBED_SINCE = {SUMMARY_DESCRIPTION: 5, **dict.fromkeys(SUMMARY_NAMES, 14)}
 
 
 def description_column(entry):
     """A mapped description, including the column suffix on duplicate labels."""
     return (entry.get("field") == "summary"
-            and plain(entry["column"]).removesuffix(f"[列{entry['column_index']}]") == SUMMARY_DESCRIPTION)
+            and _description(entry) in _DESCRIBED_SINCE)
+
+
+def _description(entry):
+    return plain(entry["column"]).removesuffix(f"[列{entry['column_index']}]")
 
 
 def description_regions(plan):
-    return {(entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
-            if description_column(entry)}
+    """{region: the version from which all its description columns are read}."""
+    found = {}
+    for entry in plan.get("mapping_evidence", ()):
+        if description_column(entry):
+            region = entry["member_path"], entry["header_row"]
+            found[region] = max(found.get(region, 0), _DESCRIBED_SINCE[_description(entry)])
+    return found
+
+
+def left_unread(policy, since):
+    """Whether a source recorded under ``policy`` (None: before this reading) was read before version ``since``."""
+    return policy is None or policy in POLICIES[:since - 1]
 
 
 REPREVIEW = "table_structure_repreview"

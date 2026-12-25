@@ -294,6 +294,7 @@ def test_optional_tail_keeps_unknown_metadata_shifts_and_counts_a_bad_currency(c
         assert view["table_summary"]["profile"]==table_import.CSV_TAIL_METADATA_PROFILE
         # Ruling of 2026-12-24: a row whose amount and way are stated counts, its currency open.
         assert "invalid_currency" not in view["table_summary"]["reason_counts"]
+        assert sorted(row["currency"] == "CNY" for row in view["preview"]) == [False, True, True]
     assert view["stats"]["accepted"]==keep
 
 

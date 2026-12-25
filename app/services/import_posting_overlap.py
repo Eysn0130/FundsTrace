@@ -2600,7 +2600,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                             joined=joined_here, merged=plan_merged_columns(plan))
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
-    former_descriptions = set()
+    former_descriptions = {}
     earlier_readings = set()
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
@@ -2611,9 +2611,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         readings = _registered_readings(saved[0] if saved else {"import_id": src})
         if profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in structure.POLICIES[:3]:
             earlier_readings.add(src)
-        if descriptions and profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in (
-                None, *structure.POLICIES[:4]):
-            former_descriptions.add(src)
+        if descriptions and profile in table.READING_PROFILES:
+            former_descriptions[src] = readings.get(structure.RECEIPT_KEY)
         if not saved:
             continue
         receipt = json.loads(saved[0]["result_json"] or "{}")
@@ -3664,6 +3663,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 # never proof of another payment. Exact member replays were
                 # checked by _bind_reading_history before this comparison.
                 extra_description = (src in former_descriptions and original and (member, original[0]) in descriptions
+                                     and structure.left_unread(former_descriptions[src], descriptions[member, original[0]])
                                      and item.get("summary") and not prior.get("summary")
                                      and own == (importer._posting_key({**prior, "summary": item["summary"]}),
                                                  prior.get("self_account") or "", prior.get("self_name") or ""))

@@ -383,6 +383,23 @@ def test_a_reversal_written_on_one_print_alone_is_written(client, database, make
     assert _effective(database, case_id) == [("100.00", "CNY"), ("5.00", "CNY")]
 
 
+@pytest.mark.parametrize("order", [("april", "may", "long"), ("long", "april", "may"), ("april", "long", "may"), ("may", "april", "long")])
+@pytest.mark.parametrize("word", ["转账", "冲正"])
+def test_a_longer_print_without_the_word_answers_no_reversal(client, database, make_case, order, word):
+    """April and May pair across their files; a third file with 01 prints both months, with the word or without it."""
+    case_id = make_case("longer print")
+    april = [["2030-04-30 09:00:00", OWN, PEER, "进", "100.00", "1100.00", "CNY", "转账"],
+             ["2030-04-30 10:00:00", OWN, PEER, "出", "30.00", "1070.00", "CNY", "转账"]]
+
+    def may(text):
+        return [["2030-05-01 09:00:00", OWN, PEER, "进", "30.00", "1100.00", "CNY", text],
+                ["2030-05-01 10:00:00", OWN, PEER, "出", "5.00", "1095.00", "CNY", "转账"]]
+    files = {"april": april, "may": may("冲正"), "long": [[*row[:6], "01", row[7]] for row in [*april, *may(word)]]}
+    for name in order:
+        _import(client, case_id, f"{name}.csv", _csv(HEAD, files[name]))
+    assert _effective(database, case_id) == [("100.00", "CNY"), ("5.00", "CNY")]
+
+
 @pytest.mark.parametrize("order", [("april 01", "may CNY", "may 01"), ("april 01", "may 01", "may CNY"), ("may 01", "april 01", "may CNY"),
                                    ("may CNY", "may 01", "april 01")])
 def test_both_ends_of_a_reversal_leave_or_stay_together(client, database, make_case, order):

@@ -195,6 +195,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
         fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                     sources={link["source_id"] for link in rows}, own=own,
+                    told={row["source_id"] for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
                     chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
                     reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                     reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
@@ -207,7 +208,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
                                              "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
-                sources={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
+                sources={row["source_id"]}, told={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
     owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
@@ -300,16 +301,23 @@ def _pairs(facts):
         for mark, value in sign._roles(printed, paired).items():
             fact, other = printed[mark[1]], printed[paired[mark]]
             # Two rows of one file were answered where that file was read.
-            if not fact["sources"] & other["sources"]:
+            if not _answered(fact, other):
                 for row in fact["rows"]:
                     found[row] = (value["role"], True, *other["record"], _flows(fact) | _flows(other))
         for mark, row in doubts.items():
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
-            if mark not in paired and not fact["kept"] and not fact["sources"] & other["sources"]:
+            if mark not in paired and not fact["kept"] and not _answered(fact, other):
                 for row in fact["rows"]:
                     found[row] = ("reversal", False, *other["record"], _flows(fact) | _flows(other))
     return found
+
+
+def _answered(fact, other):
+    """Whether one file holds both rows and writes what either says of a reversal. A longer file that prints both and
+    leaves the word out has answered nothing."""
+    together, told = fact["sources"] & other["sources"], fact["told"] | other["told"]
+    return bool(together & told if told else together)
 
 
 def _flows(fact):
