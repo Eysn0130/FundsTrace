@@ -118,6 +118,9 @@ describe('columns the background models suggest', () => {
       client.preview = vi.fn(async () => ({ ...preview, table_summary: { ...preview.table_summary!, reason_counts: { [reason]: 2 } } }) as ImportPreview);
       show(client);
       await screen.findByLabelText('映射本方账号');
+      // The line is held back while the models are asked, and the selects are there before their answer.
+      await waitFor(() => expect(client.columnDecisions).toHaveBeenCalled());
+      await waitFor(() => expect(screen.queryByText(/正在识别/)).toBeNull());
       expect(screen.queryAllByText(/^尚缺/)).toHaveLength(lines);
     });
 
