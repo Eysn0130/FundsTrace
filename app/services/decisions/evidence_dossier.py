@@ -115,6 +115,16 @@ def _use(uses):
 TEXT_USES = frozenset({"summary", "remark", "self_name", "counter_name", "payer_name", "payee_name"})
 # Where a dossier lists the declared uses by their codes, so that a question's tools can be held to them.
 _DECLARED = "展示原文的用途代码"
+# Each declared use in two letters, for a question's version (`card_queue.question_version`), which a
+# calibration names and which has a fixed room.
+_USE_MARKS = {"summary": "su", "remark": "re", "self_name": "on", "counter_name": "cn", "payer_name": "pn",
+              "payee_name": "en"}
+
+
+def text_mark(uses):
+    """The declared uses as one short part of a question's version: "" when none is declared."""
+    found = text_uses(uses)
+    return "text=" + ".".join(sorted(_USE_MARKS[use] for use in found)) if found else ""
 
 
 def text_uses(uses):
@@ -207,7 +217,10 @@ def names_compared(left, right):
                 words[label] = NO_HOLDER
                 continue
         elif not mine or not other:
-            words[label] = NOT_WRITTEN
+            # A name written under a transfer's end (付款户名) by a row whose direction is not known cannot be
+            # placed on this ledger's side: nothing is called unwritten on its account.
+            unplaced = any(key in found for found in (ours, theirs) for key in ("payer_name", "payee_name"))
+            words[label] = NO_HOLDER if unplaced else NOT_WRITTEN
             continue
         (first, doubt), (second, other_doubt) = _name_set(mine), _name_set(other)
         if doubt or other_doubt:
@@ -492,6 +505,8 @@ _KINDS = {"differ": "不同", "open": "不能比", "equal": "同值异写", "one
 
 # Two texts alike for this long are shown from `_BEFORE` characters before their first difference.
 _ALIKE, _BEFORE = 24, 6
+# The agreeing items a comparison lists with their values when nothing that differs can be shown.
+_AGREEING = 4
 
 
 _NAME_USES = tuple(use for use in USES if use.endswith("_name") and "bank" not in use)
@@ -619,8 +634,9 @@ def compare(left, right, evidence=None, options=None):
                 if _seen(key, cell[2], uses, options)[1]]
 
     if not told(listed):
-        # Nothing that differs is shown: the agreeing cells come first, with their values.
-        listed = [("same", *item[1:]) for item in same] + listed
+        # Nothing that differs is shown: a few agreeing cells come first, with their values, so that the rows'
+        # originals are shown and what differs is still listed after them.
+        listed = [("same", *item[1:]) for item in same][:_AGREEING] + listed
     parts = [f"；{'原样相同' if kind == 'same' else _KINDS[kind]}{_label(key)}：{_pair_text(left, mine, right, other, key, uses, options)}"
              + (f"（{note}）" if note else "") for kind, key, mine, other, note in listed]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""), LIST)

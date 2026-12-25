@@ -333,8 +333,14 @@ def test_the_question_version_names_every_part_it_depends_on_in_order():
     assert (card_queue.question_version("trace-v3", "trace-dossier-v1", "evidence-trace-v3", "verdict-v1")
             == f"trace-v3:card-v5|trace-dossier-v1|evidence-trace-v3|verdict-v1|{shown}")
     # A question that declares text as its evidence is another question than one that is shown none.
-    assert card_queue.question_version("p", "a", evidence=["summary", "remark"]) == f"p:card-v5|a|{shown}|text=remark.summary"
-    assert calibration._QUESTION.fullmatch(card_queue.question_version("p", "a", evidence=("summary", "counter_name")))
+    assert card_queue.question_version("p", "a", evidence=["summary", "remark"]) == f"p:card-v5|a|{shown}|text=re.su"
+    # The real same-transaction question with every text use declared still fits a calibration's question.
+    from app.services.decisions import evidence_dossier, evidence_pair, investigate, pair_assessed, pair_group, procedures
+    memo = card_queue.question_version(
+        pair_group.POLICY, evidence_pair.DOSSIER, evidence_pair.VERSION, investigate.VERSION, investigate.VERDICT,
+        procedures.DELIVERY, procedures.digest(evidence_pair.PROCEDURE), pair_assessed.VERSION,
+        evidence=sorted(evidence_dossier.TEXT_USES))
+    assert memo.endswith("|text=cn.en.on.pn.re.su") and len(memo) <= 240 and calibration._QUESTION.fullmatch(memo)
     with pytest.raises(ValueError):
         card_queue.question_version("p", "a", evidence=("trade_no",))
     # Another tool set is another question.

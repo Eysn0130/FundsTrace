@@ -479,7 +479,12 @@ def _broken_book(client, make_case, *, wide=False, padding=0):
         lines[0] += ", 同列 , 同列 ,," + ",".join(f"合成附加栏{n:02d}原文" for n in range(28))
         for i in range(1, len(lines)):
             lines[i] += ", 01 ,02,," + ",".join(f"v{n:02d}" for n in range(28))
-        lines[-1] += "x" * padding
+        if padding:
+            # Figures fill a card's budget: a long text is one short marker to the model, whatever its length.
+            columns = -(-padding // (64 * (len(lines) - 1)))
+            lines[0] += "," + ",".join(f"合成数栏{n:02d}" for n in range(columns))
+            for i in range(1, len(lines)):
+                lines[i] += "," + ",".join(["9" * 64] * columns)
     job = imported(client, cid, ("\n".join(lines) + "\n").encode(), "broken.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     return cid, rows_by(client, cid)[B, A, "100.03"], job, lines
@@ -521,7 +526,7 @@ def test_route_tool_returns_the_failed_check_without_proving_the_route(client, m
 @pytest.mark.parametrize("padding", [0, 6000])
 def test_over_budget_route_shares_only_the_physical_header_and_keeps_every_candidate(
         client, make_case, local, padding):
-    from app.services.decisions import trace_route
+    from app.services.decisions import evidence_trace, trace_route
 
     cid, anchor, _, lines = _broken_book(client, make_case, wide=True, padding=padding)
     runtime = local()
@@ -541,9 +546,16 @@ def test_over_budget_route_shares_only_the_physical_header_and_keeps_every_candi
     assert packet["列号、表头"] == [[n, heading] for n, heading in enumerate(lines[0].split(","), 1)]
     entries = [packet["本笔入账"], *packet["全部候选出账"]]
     assert [entry["原行"] for entry in entries] == list(range(3, 10))
+    spelled = (*options, *options.values())
+    hidden = 0
     for entry in entries:
         cells = lines[entry["原行"] - 1].split(",")
-        assert entry["按列号顺序的原值"] == cells + [None] * (41 - len(cells))
+        # As written where a cell is a figure, a time, a number or blank; a name or a remark is one marker.
+        shown = [cell[2] for cell in evidence_trace._listed([[n, None, value] for n, value in enumerate(cells, 1)], spelled)]
+        assert entry["按列号顺序的原值"] == shown + [None] * (41 - len(cells))
+        assert all(seen in (value, "〔有文字，未展示〕") for seen, value in zip(shown, cells)) and " 01 " in shown
+        hidden += shown.count("〔有文字，未展示〕")
+    assert hidden
     original = trace_route._read(cid, int(anchor), trace_route.analysis_snapshot.revision(cid)).material
     assert len(card_queue._json(original)) + len(card_queue._json(options)) > 6000
     assert (packet["成员"], packet["表头行"]) == (original["成员"], original["表头行"])

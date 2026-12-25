@@ -227,9 +227,8 @@ def question_version(policy, *parts, evidence=()):
     earlier one applies to it. A question shown a remark is never measured by one that is not."""
     if not all(type(part) is str and part and "|" not in part for part in parts):
         raise ValueError("question version parts are non-empty strings without '|'")
-    declared = evidence_dossier.text_uses(evidence)
-    return "|".join((policy + ":card-v5", *parts, shown_text.VERSION,
-                     *(["text=" + ".".join(declared)] if declared else [])))
+    declared = evidence_dossier.text_mark(evidence)
+    return "|".join((policy + ":card-v5", *parts, shown_text.VERSION, *([declared] if declared else [])))
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
@@ -401,18 +400,20 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         plans = {code: {"pairs": [[aliases[a], aliases[b]] for a, b in plan["pairs"]]}
                  for code, plan in group.choices.items()}
         records = {}
+        codes = tuple(code + ref for code in group.choices for ref in group.witnesses)
         for row in group.rows.values():
             source, _, raw = originals[row["flow_id"]]
             # A ledger row's cells as `evidence_trace._listed` shows them: numbers and times as written, a
-            # remark or a name as one marker. The settlement statement's own sentences are the evidence.
+            # remark or a name as one marker, never one of this question's option codes. The settlement
+            # statement's own sentences are the evidence.
             from . import evidence_trace
             records[numbers[row["flow_id"]]] = {
-                "侧别": row["side"], "成员": shown_text.loose(source["member_path"]),
-                "工作表": shown_text.loose(source["sheet"]),
+                "侧别": row["side"], "成员": shown_text.loose(source["member_path"], codes),
+                "工作表": shown_text.loose(source["sheet"], codes),
                 "表头行": int(source["header_scope"]), "原行": source["source_row"],
-                "列号、表头、原值": evidence_trace._listed(raw)}
-        # Quoted as data: a sentence of the statement that talks about the review is left out.
-        lines = {ref: shown_text.kept(group.notices[int(w["document"][1:])-1].lines[w["source_row"]-1])[0]
+                "列号、表头、原值": evidence_trace._listed(raw, codes)}
+        # Quoted as data: a sentence of the statement that talks about the review or spells an option is left out.
+        lines = {ref: shown_text.kept(group.notices[int(w["document"][1:])-1].lines[w["source_row"]-1], codes)[0]
                  for ref, w in group.witnesses.items()}
         targets = {code + ref: (code, ref) for code in group.choices for ref in lines}
         options = {code: f"方案 {plan}，依据 {ref}" for code, (plan, ref) in targets.items()}

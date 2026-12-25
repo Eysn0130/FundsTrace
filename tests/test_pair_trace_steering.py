@@ -96,6 +96,10 @@ def test_the_name_comparison_states_no_false_fact():
     one = _named_rows(way_right="out")
     same_book = (one[0], one[1]._replace(record=one[1].record._replace(account="SYN-A")))
     assert evidence_dossier.names_compared(*same_book) == {"本方户名": "不同", "对方户名": "未写"}
+    # On one ledger, a name written under a transfer's end by a row of unknown direction cannot be placed.
+    ended = same_book[1]._replace(record=same_book[1].record._replace(way=None),
+                                  cells=((1, "付款户名", "合成甲", ("payer_name",)),))
+    assert evidence_dossier.names_compared(same_book[0], ended) == {"本方户名": "不能比", "对方户名": "不能比"}
     packet = json.loads(_dossier(NEUTRAL, names=[("R1", "R2")]).text)
     [(key, compared)] = [(key, value) for key, value in packet.items() if key.startswith("户名对照")]
     assert compared == [{"记录": ["R1", "R2"], "付款户名": "未写", "收款户名": "相同"}] and "不能单凭" in key

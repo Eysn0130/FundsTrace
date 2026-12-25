@@ -330,7 +330,6 @@ def counterpart(case_id, own, name):
     text, cut = render(head + "".join(parts) + tail, LIST - len(note))
     text += note
     numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value, _u in cells),
-               "shown_cells": sum(_told(value, uses) for _c, _h, value, uses in cells),
                "mirror_rows": len(mirrors_found)}
     if ledger is not None:
         numbers["counter_ledger_rows"] = ledger
