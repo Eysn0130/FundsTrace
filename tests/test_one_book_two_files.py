@@ -7,6 +7,7 @@ order of import changes nothing, and what a withdrawal leaves counts alone. Amou
 from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import permutations
+from time import perf_counter
 
 import pytest
 
@@ -340,3 +341,43 @@ def test_a_number_another_source_wrote_counts_whatever_the_order_and_is_gone_wit
              _listed(rows, serial="Z", day=True)]
     for order, left in _every_order(client, make_case, files, rows):
         assert left == (4, _sum(rows)), order
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+@pytest.mark.parametrize("listed,booked,left", [("N", "N", 10), ("N", "M", 20), (None, None, 20), ("N", None, 20)],
+                         ids=["one number", "two numbers", "no numbers", "a book without numbers"])
+def test_a_crowd_alike_is_told_apart_by_number_or_counted_and_asked(client, make_case, monkeypatch, listed, booked, left, turned):
+    """Ten payments of 25.00 in one second, in the table and in the book: only their numbers say which is which. What no
+    number settles counts in both and is asked about row for row; two numbers are two payments, and nothing is asked."""
+    monkeypatch.setattr(same_side_pairs, "CROWD_LIMIT", 6)
+    case, [row, *_] = make_case("SYN crowd alike"), _book(1)
+    book = [(*row[:3], f"{Decimal(row[3]) + number * Decimal(row[2]):.2f}", row[4]) for number in range(10)]
+    files = [_listed([row] * 10, serial=listed), _file("book.csv", ACCOUNT, book, serial=booked)]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert counted(client, case) == (left, _sum([row] * left))
+    _, partial, _, _ = same_side_pairs._two_ended(case)
+    assert len({flow for pair in partial for flow in pair}) == (20 if left == 20 and booked != "M" else 0)
+    assert same_side_pairs.rebuild(case) is False
+
+
+def test_thousands_of_one_second_are_matched_in_a_time_that_grows_with_their_number(monkeypatch):
+    """One file or two, with numbers or without: 20,000 rows alike take seconds, where comparing each with each takes hours."""
+    def rows_of(files, number):
+        flows = [{"id": index + 1, "own": "" if index % files == 0 else ACCOUNT, "payer": ACCOUNT, "payee": SHOPS[0], "payer_name": "甲",
+                  "payee_name": "丁", "summary": None, "amount": Decimal("25.00"), "currency": "CNY", "balance": None, "moment": 1,
+                  "number": f"N{index // files:07d}" if number else "", "trade_time": datetime(2026, 3, 1, 9, 7, 5),
+                  "trade_time_utc": None, "undated": False} for index in range(20_000)]
+        return flows, {row["id"]: [{"member_sha256": str(row["id"] % files), "member_size": 1, "source_row": row["id"], "member_path": "a",
+                                    "kind": True, "verified": False, "issued": None}] for row in flows}
+
+    monkeypatch.setattr(same_side_pairs, "_filled", lambda *_: None)
+    monkeypatch.setattr(same_side_pairs, "_confirmed", lambda *_: set())
+    for files, number, joined, asked in ((1, True, 0, 0), (1, False, 0, 0), (2, True, 10_000, 0), (2, False, 0, 20_000)):
+        found, read = rows_of(files, number)
+        monkeypatch.setattr(same_side_pairs, "_rows", lambda *_, read=read: read)
+        monkeypatch.setattr(same_side_pairs.db, "q_raw", lambda *_, found=found: found)
+        started = perf_counter()
+        full, partial, _, repeats = same_side_pairs._two_ended("1")
+        assert perf_counter() - started < 30
+        assert (len(full), len({flow for pair in partial for flow in pair})) == (joined, asked)
+        assert len(repeats) == 20_000 // files
