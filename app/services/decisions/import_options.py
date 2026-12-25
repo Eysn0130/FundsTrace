@@ -3,14 +3,15 @@
 A question offers a use only where the column's own values allow it. The whole
 region is read, never the sample rows a model sees. A use goes where the values
 contradict it: every written cell, or more than one and over a fifth of them,
-cannot be read as that use. A few unreadable cells keep the use and are stated
-in the question with their places. Blank cells and dashes written for "none"
-say nothing. A formula states no value here and leaves every use open.
+cannot be read as that use. Free text (a summary, a channel) goes only where
+every cell is an amount, a date or the like. A few unreadable cells keep the
+use and are stated in the question with their places. Blank cells and dashes
+written for "none" say nothing. A cell this reader cannot judge, a formula or
+the stored number of a workbook's date, never counts against a use.
 
 This only shortens the list of choices. It never decides a use.
 """
 from collections import Counter
-from functools import lru_cache
 import re
 from typing import NamedTuple
 
@@ -19,10 +20,13 @@ from ... import table_amount_sign, table_financial, table_import
 EXAMPLES = 3
 # As for a party's accounts (table_import.party_account_values): four cells in five fit.
 _FITTING = 5
-_NOTHING = re.compile(r"[-—–_/\\*.]*|无|無|暂无|null|none|nil|n/?a", re.I)
+_NOTHING = re.compile(r"[-—–－_/\\*.]*|无|無|空|暂无|[(<（]?(?:null|none|nil|nan)[)>）]?|n/?a|\\n", re.I)
 _LARGE_UNIT = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?\s*(?:百|千|万|萬|百万|千万|亿|億)[元圆]?")
 _CODED_FLAG = re.compile(r"[a-z0-9]{1,3}[-:]([一-鿿]{1,2})")
 _FLAG_CODE = re.compile(r"[a-z0-9]{1,3}|[+-]")
+# Workbook day numbers from 1954 to 2119.
+_DAY_NUMBERS = 20000, 80000
+_FREE_TEXT = frozenset({"summary", "channel"})
 _MONEY = frozenset({"amount", "income_amt", "expense_amt", "balance"})
 
 
@@ -51,12 +55,30 @@ def _flag(text):
         table_amount_sign.flag_word(marker) is not None)
 
 
-@lru_cache(maxsize=65536)
+def _long(text):
+    return bool(re.fullmatch(r"\d{8,}", table_import._enum(text)))
+
+
+def _untold(field, kind, text):
+    """Whether this reader cannot say what a cell states for `field`: neither for the use nor against it."""
+    if kind == "formula" or text.startswith("="):
+        return True
+    if field in _MONEY:
+        # The digits of an account, a date or a serial, or a sum in cents.
+        return _long(text)
+    if kind in ("number", "date") and field in ("trade_time", "time_part") and not reads(field, text):
+        try:
+            number = float(text)
+        except ValueError:
+            return False
+        return 0 <= number < 1 if field == "time_part" else _DAY_NUMBERS[0] <= number < _DAY_NUMBERS[1]
+    return False
+
+
 def reads(field, text):
     """Whether one written cell can be read as `field`."""
     if field in _MONEY:
-        # The digits of an account, a date or a serial are no sum, as in every later check of the column.
-        return _money(text) and not re.fullmatch(r"\d{8,}", table_import._enum(text))
+        return _money(text)
     if field == "trade_time":
         return _timed(text)
     if field == "time_part":
@@ -68,9 +90,12 @@ def reads(field, text):
     if field == "counter_account":
         return bool(table_import._party_number(text))
     if field == "trade_no":
-        return (bool(re.search(r"\d", text)) and not re.search(r"[一-鿿]", text) and not re.fullmatch(r"[+-]?[\d,]*\.\d+", text)
-                and not (re.search(r"[-/:.]", text) and (_timed(text) or table_financial.clock(text))))
-    if field in ("summary", "channel"):
+        # A decimal, a date or a clock is no number of a posting; letters or words may be.
+        return not (re.fullmatch(r"[+-]?[\d,]*\.\d+", text)
+                    or re.search(r"[-/:.年时]", text) and (_timed(text) or table_financial.clock(text)))
+    if field == "channel" and re.fullmatch(r"\d{1,4}", text):
+        return True  # a bank's own code of a channel
+    if field in _FREE_TEXT:
         return not (_money(text) or _timed(text) or table_financial.clock(text) or _currency(text))
     return True
 
@@ -87,65 +112,75 @@ class Column:
     """One column's written cells, counted against each use asked about."""
 
     def __init__(self, fields):
-        self.written = self.opaque = 0
-        self.unread, self.examples = Counter(), {field: [] for field in fields}
+        self.written = self._long = 0
+        self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
+        self._known = {}  # what a repeated text says, for this column's lifetime only
 
-    def add(self, row, text):
+    def add(self, row, text, kind="text"):
         original = "" if text is None else str(text)
         text = original.strip()
-        if not text or _NOTHING.fullmatch(text):
-            return
-        if text.startswith("="):
-            self.opaque += 1
+        if kind != "formula" and (not text or _NOTHING.fullmatch(text)):
             return
         self.written += 1
+        self._long += kind != "formula" and _long(text)
         if len(self.values) < 3:
             self.values.add(table_import._enum(text))
-        for field, places in self.examples.items():
-            if not reads(field, text):
+        said = self._known.get((kind, text))
+        if said is None:
+            said = {field: None if _untold(field, kind, text) else reads(field, text) for field in self.examples}
+            if len(self._known) < 1024:
+                self._known[kind, text] = said
+        for field, fits in said.items():
+            if fits is None:
+                self.untold[field] += 1
+            elif not fits:
                 self.unread[field] += 1
-                if len(places) < EXAMPLES:
-                    places.append((row, original))
+                if len(self.examples[field]) < EXAMPLES:
+                    self.examples[field].append((row, original))
 
     @property
     def blank(self):
-        return not self.written and not self.opaque
+        return not self.written
 
     def speaks_for(self, field):
         """Whether nearly every written cell reads as `field`, whatever the heading says."""
-        return bool(self.written) and self.unread[field] < self.written and self.allows(field)
+        return self.unread[field] + self.untold[field] < self.written and self.allows(field)
 
     def allows(self, field, *, whole=True):
         """Whether the values leave `field` open. Rows seen only in part refute a use no cell fits, nothing less."""
-        if self.opaque or not self.written:
+        bad, untold = self.unread[field], self.untold[field]
+        if not self.written:
             return True
-        if whole and field == "trade_no" and self.written > 2 and len(self.values) == 1:
+        if whole and field in _MONEY and self._long == self.written:
+            return False  # long digits throughout: every later check of the column refuses them as sums
+        if whole and field == "trade_no" and not untold and self.written > 2 and len(self.values) == 1:
             return False  # one number throughout is no posting's own
         if field == "direction" and len(self.values) == 2 and all(map(_FLAG_CODE.fullmatch, self.values)):
             return True  # two codes no rule knows may still be the two directions
-        bad = self.unread[field]
-        return bad != self.written and (not whole or bad < 2 or bad * _FITTING <= self.written)
+        if bad == self.written:
+            return False
+        return not whole or field in _FREE_TEXT or bad < 2 or bad * _FITTING <= self.written
 
     def stated(self, field):
-        """`Unread` of an offered use, or None where every written cell can be read as it."""
-        if self.opaque or not (bad := self.unread[field]) or field == "direction" and bad == self.written:
+        """`Unread` of an offered use, or None where no written cell is known to be anything else."""
+        if not (bad := self.unread[field]) or field == "direction" and bad == self.written:
             return None
         return Unread(bad, self.written, tuple(self.examples[field]))
 
 
-def survey(session, wanted):
+def survey(session, wanted, live=lambda: True):
     """{(member, header row): {column: `Column`}} over the posting rows of whole regions, all in one parse.
 
     `wanted` is {(member, header row): (last row, {column: fields})}. A region
     that cannot be read whole is left out. Nothing is kept but counts and the
-    few cells a question states."""
+    few cells a question states. It stops once `live` says no."""
     from ... import import_originals
     from .. import import_column_values, imports
     from ..cases import ServiceError
-    from . import evidence_import
+    from . import evidence_import, import_queue
 
-    found = {}
+    errors, found = (*import_queue._READ_ERRORS, ServiceError), {}
     if not wanted:
         return found
     parsed = None
@@ -163,24 +198,36 @@ def survey(session, wanted):
             if record["member_path"] in ledger and record.get("reason_code") not in evidence_import._NOT_LEDGER:
                 ledger[record["member_path"]].add(record["source_row"])
         with imports._source(session, snapshot=True) as source:
+            # The regions one reading of a member serves, so that many tables in one file cost one pass.
+            passes = {}
             for (member, header), (last, columns) in wanted.items():
                 entry, document = members.get(member), documents.get((member, header))
                 if (entry is None or document is None
                         or entry["encoding"] not in {"xlsx", "xls", *import_originals.CSV_ENCODINGS}):
                     continue
-                read = {column: Column(fields) for column, fields in columns.items()}
-                rows = ledger[member]
+                passes.setdefault((member, id(document)), (entry, document, []))[2].append(
+                    (header, last, {column: Column(fields) for column, fields in columns.items()}))
+            for (member, _document), (entry, document, regions) in passes.items():
+                rows, regions = ledger[member], sorted(regions, key=lambda region: region[0])
+                ends, place = [last for _header, last, _read in regions], 0
                 try:
-                    for row, cells in import_originals.iter_region_rows(source, session["suffix"], entry, document,
-                                                                        profile, header + 1, last):
-                        if row in rows:
+                    for count, (row, cells) in enumerate(import_originals.iter_region_rows(
+                            source, session["suffix"], entry, document, profile, regions[0][0] + 1, max(ends))):
+                        if count % 4096 == 0 and not live():
+                            return {}
+                        while place < len(regions) and row > ends[place]:
+                            place += 1
+                        if place == len(regions):
+                            break
+                        header, _last, read = regions[place]
+                        if row in rows and row > header:
                             for column, counted in read.items():
                                 if column in cells:
-                                    counted.add(row, cells[column][1])
-                except (*evidence_import._READ_ERRORS, ServiceError):
+                                    counted.add(row, cells[column][1], cells[column][0])
+                except errors:
                     continue
-                found[member, header] = read
-    except (*evidence_import._READ_ERRORS, ServiceError, table_import.TableImportError):
+                found.update({(member, header): read for header, _last, read in regions})
+    except (*errors, table_import.TableImportError):
         return found
     finally:
         if parsed is not None:

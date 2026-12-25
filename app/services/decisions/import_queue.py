@@ -531,7 +531,7 @@ def plan(case_id, import_id, preview, *, layout=None):
             if last is not None and last > header:
                 wanted[member, header] = last, {n: uses for n, (_named, uses) in possible.items()}
             opened.append((member, header, prefix, columns, scope, headings, possible, seen, all_status_held))
-    whole = import_options.survey(session, wanted)
+    whole = import_options.survey(session, wanted, lambda: _live(case_id, import_id, revision))
     if not _live(case_id, import_id, revision):
         return [], []
     for member, header, prefix, columns, scope, headings, possible, seen, all_status_held in opened:
@@ -1765,14 +1765,16 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     with db.transaction():
         analysis = analysis_snapshot.revision(int(case_id))
     # A column the user confirmed under the same heading row is offered again, asking no model.
-    items, remembered = {}, {}
+    items, remembered, texts = {}, {}, {}
     for position, key, columns, scope, headings in asks:
         member, header, code = key
         region = (member, header)
+        texts[region] = headings
         if region not in remembered:
             prefix = position.rsplit(":", 1)[0]
             remembered[region] = {
-                field: n for field in scope["fields"] if field in table_import.MODEL_COLUMN_FIELDS
+                # Every use of the region: the column asked first may offer fewer.
+                field: n for field in scope["region_fields"] if field in table_import.MODEL_COLUMN_FIELDS
                 if (n := _remembered(case_id, import_id, revision, f"{prefix}:{field}", field, scope, headings))
             }
         known = remembered[region]
@@ -1792,6 +1794,10 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         entry = regions.get(region) if ends.get(region) == scope["region_last_row"] else None
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
                            {**scope, "fields": fields}, headings, queue, entry)
+    # A column left out only because it is no marker has nothing open once the marker is remembered.
+    skipped = [(position, key, reason) for position, key, reason in skipped
+               if not (reason == SHAPE_VETO and "direction" in remembered.get(key[:2], ())
+                       and not _open_uses(texts[key[:2]].get(int(key[2][1:]), ""), policy))]
     # Never hold the plan mutex while waiting for a case writer. Polls
     # can already own read admission when they copy the published plan.
     with db._lock, _plans_lock:

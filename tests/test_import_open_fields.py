@@ -141,6 +141,25 @@ def test_subject_limits_only_apply_to_the_complete_heading(heading, expected):
     assert import_queue._column_roles(heading, profile) == expected
 
 
+def test_a_remembered_marker_is_offered_again_behind_a_column_with_fewer_choices(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {"C4": "direction", "C3": "NONE"})
+    data = ("交易日期,交易金额,业务附言,标记,本方账号,对方账号,对方户名\n"
+            "2026-01-01,10.00,货款,借,SYN-A,SYN-B,合成乙\n2026-01-02,20.00,餐费,贷,SYN-A,SYN-B,合成乙\n").encode()
+    case = make_case()
+    view = preview(client, case, data)
+    decisions = _decisions(client, case, view)
+    assert [(d["column"], d["field"]) for d in decisions] == [(4, "direction")]
+    revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
+    assert complete(client, case, revised, ready=True)["result"]["ok"] == 2
+    other = make_case("Synthetic remembered behind")
+    assert import_queue.settle(client.app, 10)
+    seen.clear()
+    [remembered] = _decisions(client, other, preview(client, other, data))
+    assert (remembered["column"], remembered["basis"]) == (4, "remembered_confirmation")
+    assert {asked_column(text) for _, text in seen} <= {"C3"}
+
+
 def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C3": "direction", "C8": "NONE"})
