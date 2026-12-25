@@ -80,7 +80,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
   };
   // `open`: something was at work since the copies were taken.
   let open = await copies.resume(), loose = open;
-  const said = agent => { try { return agent.session.deriveMessages().filter(one => one.role === 'user' && ['user', 'retry', 'agent-message'].includes(one.source?.kind)).slice(-3)
+  const said = agent => { try { return agent.session.deriveMessages().filter(one => one.role === 'user' && (['user', 'retry'].includes(one.source?.kind) || one.source?.kind === 'agent-message' && agent.session.header?.origin === 'subagent')).slice(-3)
     .flatMap(one => one.content).filter(one => one.type === 'text').map(one => one.text).join('\n'); } catch { return ''; } };
   // A sub-agent's answer is not what the person reads: its notes wait for the next one that is.
   const key = agent => agent?.session.header?.origin === 'subagent' ? '' : agent?.session.id ?? '';

@@ -185,6 +185,19 @@ test('fewer slides or sheets are a choice; comments, headers and macros do not g
   assert.match(text, /a\.docx 已改动/); assert.match(text, /b\.docx 改后丢了原来的脚注/);
 });
 
+test('a change that leaves size and times as they were is seen', async t => {
+  const { root, base, put, get } = await setup(t), { fileCopies } = await load('file-copies');
+  // As on Windows, where file times move in steps: nothing but the content tells the two apart.
+  const look = file => fs.lstat(file).then(() => '1:1:4:0:0', () => null), copies = fileCopies(root, path.join(base, 'other'), { look });
+  await put('n.md', 'mine'); await copies.take(); await put('n.md', 'new!');
+  const [done] = await copies.settle();
+  assert.equal((await get(done.copy)).toString(), 'mine');
+  // Between calls too: the person's own save is what the next call must keep.
+  await put('n.md', 'save'); await copies.take(); await put('n.md', 'lost');
+  const [again] = await copies.settle();
+  assert.equal((await get(again.copy)).toString(), 'save');
+});
+
 test('the Agent may rework its own file, and a log that only grows needs no copy', async t => {
   const { run, put, names, zip } = await setup(t);
   const book = sheets => zip([['[Content_Types].xml', '<a/>'], ['xl/workbook.xml', '<workbook/>'], ...Array.from({ length: sheets }, (_, n) => [`xl/worksheets/sheet${n + 1}.xml`, '<worksheet/>'])]);

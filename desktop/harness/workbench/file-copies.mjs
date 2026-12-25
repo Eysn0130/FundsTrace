@@ -108,7 +108,12 @@ export function difference(name, before, after) {
 
 const digest = (file, size) => new Promise((done, fail) => { const hash = createHash('sha256'); createReadStream(file, size ? {end:size - 1} : {}).on('error', fail).on('data', part => hash.update(part)).on('end', () => done(hash.digest('hex'))); });
 const statOf = info => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
-const look = file => lstat(file, {bigint:true}).then(info => info.isFile() ? statOf(info) : null, error => { if (['ENOENT', 'ENOTDIR'].includes(error?.code)) return null; throw error; });
+// File times move in steps, on Windows of some milliseconds and on some drives of two seconds: details taken this soon
+// after a change can stay the same through the next one. The content decides, for every file up to WHOLE and for a
+// larger one whose details are that new.
+const STEP = 2100, WHOLE = 32 * 1024 * 1024;
+const fresh = stat => { const [, , , modified, changed] = stat.split(':'); return Date.now() - Number((BigInt(modified) > BigInt(changed) ? BigInt(modified) : BigInt(changed)) / 1000000n) < STEP; };
+const detailsOf = file => lstat(file, {bigint:true}).then(info => info.isFile() ? statOf(info) : null, error => { if (['ENOENT', 'ENOTDIR'].includes(error?.code)) return null; throw error; });
 const again = async work => {
   for (let tries = 0; ; tries++) {
     try { return await work(); }
@@ -123,26 +128,27 @@ const again = async work => {
  * Every file has one record: the version last seen while no tool was at work. A record is replaced only once what
  * became of it is dealt with, so the last good version is never given up for a damaged one.
  */
-export function fileCopies(root, store, {opens = async () => null} = {}) {
+export function fileCopies(root, store, {opens = async () => null, look = detailsOf} = {}) {
   // own: versions that are the Agent's by name. made: versions that came while only the Agent was at work.
   const kept = new Map(), own = new Map(), made = new Map(), marker = path.join(store, 'pending.json');
   let turn = Promise.resolve();
   const inTurn = work => { const next = turn.then(work); turn = next.catch(() => {}); return next; };
   const at = id => path.join(root, ...id.split('/'));
+  const sure = record => !record.fresh && record.size > WHOLE;
   const drop = async (id, record) => { kept.delete(id); await rm(record.copy, {force:true}).catch(() => {}); };
 
   async function hold(id, saved) {
     const stat = await look(at(id)), old = kept.get(id);
     if (!stat) return;
-    if (old?.stat === stat && await look(old.copy)) return;
-    const copy = path.join(store, randomUUID());
+    if (old?.stat === stat && await detailsOf(old.copy) && (sure(old) || await digest(at(id)) === old.hash)) { old.fresh &&= fresh(stat); return; }
+    const copy = path.join(store, randomUUID()), soon = fresh(stat);
     try {
       await copyFile(at(id), copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       // Written to while it was copied: the copy may be half of each.
       if (await look(at(id)) !== stat) throw Object.assign(Error('changed'), {code:'EBUSY'});
       // A process that outlived its call may have broken the file since: then the last good version is not given up.
-      if (old && await look(old.copy) && await broken(id, old, {file:copy})) saved.push({id, copy:await beside(id, old.copy, old.hash)});
-      kept.set(id, {stat, copy, hash:await digest(copy)});
+      if (old && await detailsOf(old.copy) && (old.size && !(await lstat(copy)).size || await broken(id, old, {file:copy}))) saved.push({id, copy:await beside(id, old.copy, old.hash)});
+      kept.set(id, {stat, copy, hash:await digest(copy), fresh:soon, size:(await lstat(copy)).size});
     } catch (error) { await rm(copy, {force:true}); if (error?.code === 'ENOENT') return; throw error; }
     if (old) await rm(old.copy, {force:true}).catch(() => {});
   }
@@ -164,7 +170,7 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
       catch (error) { if (needed || ['ENOSPC', 'EDQUOT', 'EMFILE'].includes(error?.code)) throw error; }
     }
     if (!running) for (const [id, record] of [...kept]) if (!await look(at(id))) await drop(id, record);
-    await writeFile(marker, JSON.stringify([...kept].map(([id, {stat, copy, hash}]) => [id, {stat, copy:path.basename(copy), hash}])));
+    await writeFile(marker, JSON.stringify([...kept].map(([id, {stat, copy, hash, fresh, size}]) => [id, {stat, copy:path.basename(copy), hash, fresh, size}])));
     begin();
     return saved;
   });
@@ -202,13 +208,13 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
     return '';
   }
   /** Put the former version back over exactly the one that was judged. Null when that one is there no longer. */
-  async function putBack(id, record, judged) {
+  async function putBack(id, record, judged, content) {
     const file = at(id), temp = path.join(path.dirname(file), '.' + randomUUID() + '.tmp');
     // What was turned down is kept as well, unless it is no file of its kind at all.
     const refused = begins(id, await headOf(file)) === false ? '' : await beside(id, file, await digest(file), '未采用');
     try {
       await copyFile(record.copy, temp, constants.COPYFILE_EXCL);
-      const placed = await again(async () => { if (await look(file) !== judged) return false; await rename(temp, file); return true; });
+      const placed = await again(async () => { if (await look(file) !== judged || await digest(file) !== content) return false; await rename(temp, file); return true; });
       if (!placed) return null;
     } finally { await rm(temp, {force:true}); }
     if (await digest(file) !== record.hash) throw Error('The former file could not be put back');
@@ -217,9 +223,9 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
 
   async function one(id, record, {certain, mayDrop, mentions, arrived}) {
     const file = at(id), stat = await look(file);
-    if (stat === record.stat) return null;
+    if (stat === record.stat && sure(record)) return null;
     const hash = stat && await again(() => digest(file));
-    if (hash === record.hash) { record.stat = stat; return null; }
+    if (hash === record.hash) { record.stat = stat; record.fresh = fresh(stat); return null; }
     const mine = own.get(id) === record.hash;
     if (!stat) {
       // Moved or renamed, it is all still there.
@@ -232,10 +238,11 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
     if (certain) {
       const why = await broken(id, record, {mayDrop:mayDrop || made.get(id) === record.hash, engine:true});
       if (why) {
-        const back = await putBack(id, record, stat);
+        const back = await putBack(id, record, stat, hash);
         // Saved again meanwhile: looked at anew.
         if (!back) return one(id, record, {certain, mayDrop, mentions, arrived});
         record.stat = await look(file);
+        record.fresh = true;
         return {id, restored:true, why, copy:back.refused};
       }
     }
@@ -285,9 +292,9 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
   const resume = () => inTurn(async () => {
     let records = [];
     try { records = JSON.parse(await readFile(marker, 'utf8')); } catch { /* Nothing was at work. */ }
-    for (const [id, {stat, copy, hash}] of records) {
+    for (const [id, {stat, copy, hash, fresh, size}] of records) {
       const file = path.join(store, path.basename(copy));
-      if (await digest(file).catch(() => '') === hash) kept.set(id, {stat, copy:file, hash});
+      if (await digest(file).catch(() => '') === hash) kept.set(id, {stat, copy:file, hash, fresh, size});
     }
     const used = new Set([...kept.values()].map(record => path.basename(record.copy)));
     for (const name of await readdir(store).catch(() => [])) if (!used.has(name)) await unlink(path.join(store, name)).catch(() => {});
