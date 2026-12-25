@@ -139,6 +139,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
         [case_id, sorted(flows)])}
     for flow_id, flow in flows.items():
         flow.update(counted=flow_id in counted, card=cards.get(flow_id))
+    # The pair's own row gives its flow no support. Another file that prints the posting may stand on the same flow.
+    own_rows = {(row["source_id"], row["record_no"]) for row in kept}
     links = defaultdict(list)
     for row in db.q_raw(f"""with links as materialized (
                 select s.flow_id,s.source_id,s.source_row from flow_sources s join import_sources p
@@ -150,7 +152,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 case when r.disposition='unresolved' then json_extract_string(r.details_json,'$.source_ledger_evidence') end evidence
             from import_records r join links s on s.source_id=r.source_id and s.source_row=r.record_no
             where r.case_id=? and r.disposition<>'removed'""", [case_id, sorted(flows), case_id]):
-        links[row["flow_id"]].append(row)
+        if (row["source_id"], row["record_no"]) not in own_rows:
+            links[row["flow_id"]].append(row)
     prints = {(row["source_id"], row["member_path"]): (row["sha256"], row["size_bytes"]) for row in db.q_raw(
         "select source_id,member_path,sha256,size_bytes from import_members where case_id=?", [case_id])}
     mappings = {row["source_id"]: row["mapping_json"] for row in db.q_raw(

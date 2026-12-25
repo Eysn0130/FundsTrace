@@ -212,3 +212,18 @@ def test_a_character_no_reader_sees_is_no_part_of_a_number(client, database, mak
     assert (flows, total, set(pages)) == (5, "1560.00", {payer, payee, SHOP})
     # The original cell stays as written.
     assert hidden(payer) in {row["self_account"] for row in database.q_raw("select self_account from flows where case_id=?", [cid])}
+
+
+def test_the_account_keeps_the_bank_its_register_states_whatever_a_payer_writes_beside_it(client, database, make_case):
+    """B writes another text beside the account's number; the ledgers' own rows, which write no bank, still have theirs."""
+    cid = make_case("SYN bank of the account")
+    _registers(client, cid, (STEM,), ((STEM, CNY),))
+    _bank(client, cid, CNY, OWN)
+    accepted(client, cid, [("b.csv", table("transaction", [transaction(**{
+        "交易账号": PEER, "交易卡号": "", "交易时间": "2026-01-06 09:00:00", "收付标志": "出", "交易金额": "5.00", "交易余额": "5.00",
+        "交易对手账卡号": STEM, "对手户名": "甲", "对手开户银行": "合成银行某支行", "交易流水号": "SYN-B1"})]))])
+    banks = {row["bank"] for row in database.q_raw(
+        """select case when self_account=payer_account then payer_bank else payee_bank end bank
+           from effective_flows where case_id=? and raw_self_account=?""", [cid, CNY])}
+    assert banks == {"Synthetic bank"}
+    assert database.q_raw("select payee_bank from effective_flows where case_id=? and raw_self_account=?", [cid, PEER]) == [{"payee_bank": "合成银行某支行"}]

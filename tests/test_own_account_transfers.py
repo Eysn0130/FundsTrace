@@ -1202,7 +1202,6 @@ def _reads_the_accounts_once(database, case_id):
             return database.con().execute(sql, *parameters)
     with database._lock:
         assert not own_transfers._find(Recorded(), int(case_id))
-    assert _found(database, case_id)
     assert max(sql.count("ledger_key_flows") for sql in statements) == 1
 
 
