@@ -22,7 +22,7 @@ from ... import event_resolution, ledger_sequences, scoped_flows, source_ledger,
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, party_text, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, party_mentions, party_text, registry
 
 
 POLICY = "trace-balance-route-v1"
@@ -83,6 +83,8 @@ class _Window(NamedTuple):
     peers: dict
     # Of those naming no one: what an unread column writes as the whole party ({row: "原第3行“对方信息”列：…"}).
     told: dict = {}
+    # Of those open because of an unread column: whom its sentence names, where one party may be asked about (`_Named`).
+    asked: dict = {}
 
 
 def _tickets(case_id, canvas_id, anchor_ids, revision):
@@ -160,7 +162,7 @@ def _originals(case_id, revision, rows):
     base = _book(case_id, revision, rows, primary)
     if not base:
         return
-    digests, peers, told = [base.digest], base.peers, base.told
+    digests, peers, told, asked = [base.digest], base.peers, base.told, base.asked
     for book in copies:
         if book is primary:
             continue
@@ -174,8 +176,11 @@ def _originals(case_id, revision, rows):
         peers = {key: peers.get(key) or other.peers.get(key) for key in {**peers, **other.peers}}
         if {key: party for key, (party, _) in told.items()} != {key: party for key, (party, _) in other.told.items()}:
             peers.update(dict.fromkeys({**told, **other.told}, UNREAD))
+        # Asked only where every copy says the same.
+        asked = {key: named for key, named in asked.items() if key in other.asked
+                 and (named.heading, named.value) == (other.asked[key].heading, other.asked[key].value)}
     return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers,
-                         told={key: value for key, value in told.items() if not peers.get(key)})
+                         told={key: value for key, value in told.items() if not peers.get(key)}, asked=asked)
 
 
 def _turned_posting(row, loc, booked, line, columns):
@@ -442,46 +447,112 @@ def _party_digits(heading):
     return min(found, default=None)
 
 
-def _written_party(case_id, row, header, line, own, *, source_row, incoming):
-    """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
-
-    Every column headed as the other end must say the same, nothing may say that it is the account itself, and the
-    case may not know the number otherwise: under another holder's name, disputed, or as the number of one of its own
-    ledgers, which would have to hold the other side (`_recorded_elsewhere`)."""
+def _party_cells(row, header, line, own, *, incoming):
+    """The unread columns of this row headed as its other end, as (index, heading, value); none where a column the
+    import does know writes a number of that end."""
     unread = [set(cell["fields"]) <= counterparty_numbers.FREE_TEXT for cell in line]
     if _open_peer(row, header, [{**cell, "present": False} if skip else cell for cell, skip in zip(line, unread)], own,
                   incoming=incoming):
-        return None  # A column the import does know writes a number of the other end.
-    way, end, mine = ("in", "payer", "payee") if incoming else ("out", "payee", "payer")
-    found, holders = {}, {name for name in (row.get("self_name"), row.get(mine + "_name")) if counterparty.given(name, name=True)}
+        return []
+    found = []
     for index, cell in enumerate(line):
         value = table_import._text(cell["value"]) if cell["present"] else ""
         heading = header[index]["value"] if index < len(header) else ""
-        if not unread[index] or not counterparty.given(value) or not _writes_party(heading, value, own):
-            continue
-        party = party_text.read(heading, value, way)
-        if not party:
-            return None
-        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), (heading, value))
-    if len(found) != 1:
-        return None
-    [((key, name), (heading, value))] = found.items()
+        if unread[index] and counterparty.given(value) and _writes_party(heading, value, own):
+            found.append((index, heading, value))
+    return found
+
+
+def _may_be_party(case_id, row, own, name, number, *, incoming):
+    """Whether nothing says that this name or number is the account itself, and the case does not know the number
+    otherwise: under another holder's name, disputed, or as the number of one of its own ledgers, which would have to
+    hold the other side (`_recorded_elsewhere`)."""
+    end, mine = ("payer", "payee") if incoming else ("payee", "payer")
+    holders = {held for held in (row.get("self_name"), row.get(mine + "_name")) if counterparty.given(held, name=True)}
     written = row.get(end + "_name")
     if name:
-        if not holders or any(own_name in name or not account_identity.names_apart({name}, {own_name}) for own_name in holders):
-            return None
+        if not holders or any(own_name in name or name in own_name or not account_identity.names_apart({name}, {own_name})
+                              for own_name in holders):
+            return False
         if counterparty.given(written, name=True) and account_identity.names_apart({name}, {written}):
-            return None
-    if key:
-        number = party_text.read(heading, value, way).number
+            return False
+    if number:
+        key = account_keys.spelling_key(number)
         try:
             if (not counterparty_numbers.excludes_own(number, own()) or counterparty_numbers.disputed(case_id, {key})
                     or counterparty_numbers.reused(case_id, key, holder=name or (written or ""))
                     or counterparty_numbers.ledger_key(case_id, number)):
-                return None
+                return False
         except ValueError:
+            return False
+    return bool(name or number)
+
+
+def _written_party(case_id, row, header, line, own, *, source_row, incoming):
+    """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
+    Every column headed as the other end must say the same (`_may_be_party`)."""
+    found = {}
+    for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
+        party = party_text.read(heading, value, "in" if incoming else "out")
+        if not party:
             return None
+        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), (heading, value, party.number))
+    if len(found) != 1:
+        return None
+    [((key, name), (heading, value, number))] = found.items()
+    if not _may_be_party(case_id, row, own, name, number, incoming=incoming):
+        return None
     return (key, name), f"原第 {source_row} 行“{heading.strip()}”列写明对方：{value.strip()}。"
+
+
+class _Named(NamedTuple):
+    """The one name, or name and number, a sentence in the other party's column writes: what a question may ask about."""
+    row_id: int
+    source_row: int
+    column: int  # From one, as the original's cells are cited.
+    heading: str
+    value: str
+    start: int
+    end: int
+    kind: str
+    number: str | None
+
+
+def _named_party(case_id, row, header, line, own, *, source_row, incoming):
+    """Whom the one unread column of this row headed as the other end names in a sentence, or None. A cell that names
+    several, or speaks of somebody who stands between, is left to the user."""
+    cells = _party_cells(row, header, line, own, incoming=incoming)
+    if len(cells) != 1:
+        return None
+    [(index, heading, value)] = cells
+    found = party_mentions.mentions(value) or []
+    names, numbers = [m for m in found if m.kind != "number"], [m for m in found if m.kind == "number"]
+    if len(names) > 1 or len(numbers) > 1 or not found or any(party_mentions.between(value, mention) for mention in found):
+        return None
+    [asked] = names or numbers
+    number = value[numbers[0].start:numbers[0].end] if numbers else None
+    if not _may_be_party(case_id, row, own, value[asked.start:asked.end] if names else None, number, incoming=incoming):
+        return None
+    return _Named(row["id"], source_row, index + 1, heading, value, asked.start, asked.end, asked.kind, number)
+
+
+def with_judged(window, receipt):
+    """The window with the party an adopted judgment names, where its cell still writes it at the same place; None
+    where it does not. The judgment names a party only: every amount stays as the balances prove it."""
+    named = window.asked.get(int(receipt["row_id"]))
+    if named is None or judgment_of(named) != {key: receipt[key] for key in judgment_of(named)}:
+        return None
+    text = named.value[named.start:named.end]
+    said = f"原第 {named.source_row} 行“{named.heading.strip()}”列写着：{named.value.strip()}。据此判断对方是{text}，金额仍只按余额核算。"
+    return window._replace(peers={**window.peers, named.row_id: None},
+                           told={**window.told, named.row_id: ((None, text), said)})
+
+
+def judgment_of(named):
+    """What a judgment is bound to: the row, the place in its cell and the whole cell as written."""
+    return {"row_id": str(named.row_id), "source_row": named.source_row, "column": named.column,
+            "start": named.start, "end": named.end,
+            "cell_sha256": sha256(card_queue._json([named.heading, named.value]).encode()).hexdigest()}
 
 
 def _opposite(case_id, ids):
@@ -584,7 +655,7 @@ def _book(case_id, revision, rows, locators):
     money_fields = [("balance", table_import._balance_money)]
     if not split:
         money_fields.append(("amount", table_import._money))
-    material, peers, told = [], {}, {}
+    material, peers, told, asked = [], {}, {}, {}
 
     @cache
     def own_numbers():
@@ -670,6 +741,9 @@ def _book(case_id, revision, rows, locators):
             if peers[row["id"]] == UNREAD and (party := _written_party(
                     case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
                 peers[row["id"]], told[row["id"]] = None, party
+            elif peers[row["id"]] == UNREAD and (named := _named_party(
+                    case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
+                asked[row["id"]] = named
         # Display labels de-duplicate headings and invent labels for blank cells.
         # Keep the physical header and distinguish absent cells from explicit blanks.
         material.append({"原行": loc["source_row"], "列号、表头、原值": [
@@ -683,7 +757,7 @@ def _book(case_id, revision, rows, locators):
     # Split columns, statements without a counterparty and turned flags extend
     # the rule proof only. None grants a new model question about these cells.
     return _Window(rows, None if split or own_only or any(loc.get("turned") for _, loc in entries) else packet, digest, verdicts,
-                   tuple((source, loc["record_no"]) for _, loc in entries), peers, told)
+                   tuple((source, loc["record_no"]) for _, loc in entries), peers, told, asked)
 
 
 def _read(case_id, anchor_id, revision):
@@ -1094,9 +1168,11 @@ def conditional_range(case_id, anchor_id, reason):
 def revalidate(case_id, anchor_id, revision, receipt):
     """An unrelated import can change the case revision without revisiting this ledger."""
     window = _read(case_id, anchor_id, revision)
+    if window and receipt.get("judged"):
+        window = with_judged(window, receipt["judged"])
     if window and window.digest == receipt["source_sha256"]:
         # The same reading which first decided it: a model's answer passed the check of the named ends only.
-        checked = rule_result(case_id, window) if receipt.get("actor") == "rule" else _proof(case_id, window)
+        checked = rule_result(case_id, window) if receipt.get("actor") == "rule" or receipt.get("judged") else _proof(case_id, window)
         if (checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]
                 and checked.get("open_peer") == receipt.get("open_peer")):
             return {**receipt, **checked, "analysis_revision": revision}

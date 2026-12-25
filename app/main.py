@@ -1760,7 +1760,7 @@ class TraceAnswerIn(BaseModel):
     direction: Literal["source", "target"]
     verdict: Literal["chosen", "unknown", "open"]
     # The answer the review showed ("" for none): one given since is not replaced unseen.
-    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant):[0-9]+(,[0-9]+)*)?$")
+    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant|judged):[0-9]+(,[0-9]+)*)?$")
     flow_ids: list[int] = Field(default_factory=list, max_length=1000)
     review_token: str = Field(pattern=r"^[0-9a-f]{32}$")
 

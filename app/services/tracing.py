@@ -265,8 +265,28 @@ def _asked_at(case_id, canvas_id, anchor_id, direction):
     return anchor_id
 
 
-def _mark(judgment):
-    """What the user answered a step, in the words an answer given later names it by: "" where nothing was."""
+# A receipt whose judgment the user took back: no route, but the same judgment is not written again.
+TAKEN_BACK = "taken-back"
+
+
+def _judged_receipt(case_id, canvas_id, anchor_id, direction):
+    receipt = route_receipt(case_id, canvas_id, anchor_id) if direction == "target" else None
+    return receipt if receipt and receipt.get("judged") else None
+
+
+def taken_back(case_id, canvas_id, anchor_id):
+    """The judgment on this step's other party the user took back, or None."""
+    for row in db.q_raw("""select route_receipt_json from trace_requests where case_id=? and canvas_id=? and anchor_id=?
+            and direction='target' and route_receipt_json is not null""", [case_id, canvas_id, int(anchor_id)]):
+        receipt = json.loads(row["route_receipt_json"])
+        return receipt["judged"] if receipt["policy"] == TAKEN_BACK else None
+
+
+def _mark(judgment, receipt=None):
+    """What the user, or a judgment of the other party, answered a step, in the words an answer given later names it by:
+    "" where nothing was."""
+    if not judgment and receipt:
+        return f"judged:{','.join(receipt['row_ids'])}"
     return f"{judgment['state']}:{','.join(map(str, judgment['chosen']))}" if judgment else ""
 
 
@@ -292,12 +312,16 @@ def answer(case_id, canvas_id, anchor_id, direction, flow_ids, mark):
     asked = db.q_raw("""select 1 from trace_judgments where case_id=? and anchor_id=? and direction=?
         union all select 1 from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=? and ? limit 1""",
                      [case_id, anchor_id, direction, case_id, canvas_id, anchor_id, direction, flow_ids is not None])
-    if (not anchor or not asked or canvas_id not in {row["canvas_id"] for row in requests}
-            or mark != _mark(_judgments(case_id, [anchor_id]).get((anchor_id, direction)))):
+    receipt = _judged_receipt(case_id, canvas_id, anchor_id, direction)
+    if (not anchor or not (asked or receipt) or canvas_id not in {row["canvas_id"] for row in requests}
+            or mark != _mark(_judgments(case_id, [anchor_id]).get((anchor_id, direction)), receipt)):
         return False
     near, far = ("payer_account", "payee_account") if direction == "source" else ("payee_account", "payer_account")
     if flow_ids is None:
         db.x("delete from trace_judgments where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])
+        if receipt:
+            db.x("""update trace_requests set route_receipt_json=? where case_id=? and canvas_id=? and anchor_id=? and direction='target'""",
+                 [json.dumps({"policy": TAKEN_BACK, "judged": receipt["judged"]}), case_id, canvas_id, anchor_id])
     else:
         chosen = sorted(set(map(int, flow_ids)))
         rows = db.q_raw(f"select id from effective_flows_among(?,?) where {far}=? and id<>?", [case_id, chosen, anchor[0][near], anchor_id])
@@ -912,6 +936,8 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     withdrawn = (decision.get("rule") or decision["status"]) if withdrew else \
         before[0]["withdrawn"] if before and not drawn else None
     route = decision.get("_route")
+    if not route and direction == "target" and (judged := taken_back(case_id, canvas_id, anchor_id)):
+        route = {"policy": TAKEN_BACK, "judged": judged}
     db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn,route_receipt_json)
             values (?,?,?,?,?,?,?,?)""",
          [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin, withdrawn,
@@ -1798,7 +1824,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
                           "rule": "verified_balance_route" if forced else receipt["pending_reason"],
                           **({"route_actor": "rule"} if receipt.get("actor") == "rule" else {}),
                           "route_result": receipt["result"], "row_ids": receipt["row_ids"], "proof": receipt["proof"],
-                          **({"answer": {"open": True, "mark": ""}} if requests[direction]["pending_reason"] else {})})
+                          **({"answer": {"open": False, "mark": _mark(None, receipt), "row_ids": receipt["row_ids"]}}
+                             if receipt.get("judged") else
+                             {"answer": {"open": True, "mark": ""}} if requests[direction]["pending_reason"] else {})})
             continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
                     else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
@@ -2341,6 +2369,8 @@ def packaged_pending(case_id):
                 select 1 from trace_pending p where p.case_id=r.case_id and p.canvas_id=r.canvas_id
                     and p.anchor_id=r.anchor_id and p.direction=r.direction)""", [case_id]):
         receipt = json.loads(item.pop("route_receipt_json"))
+        if receipt["policy"] == TAKEN_BACK:
+            continue
         rows.append({**item, "reason": receipt["pending_reason"],
                      "candidate_ids": json.dumps(list(map(int, receipt["row_ids"])))})
     from .trace_review import flow_identities

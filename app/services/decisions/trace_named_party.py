@@ -1,0 +1,123 @@
+"""The other party a sentence names, in the column an original keeps for it: the question, and the check of its answer.
+
+The balances already prove every amount of the step. Open is one thing: whether the one name a sentence writes ("…已收讫
+运费", "应…要求货款付其本户") is whom the money went to or came from. A model may judge that. It names no name, number or
+amount of its own: the program cuts the name out of the cell, and the answer is only yes, no or not sure.
+
+The check rests nothing on the answer. It reads the originals again and proves by itself that the name stands there
+complete, is not the account's own holder or number, is no ledger of the case without the other side, stands beside no
+word for somebody in between, and that every amount closes by the balances. What remains is the meaning of the sentence:
+that part is judged, never proven, and both the claim (``ASSESSED``) and the sentence shown say so."""
+from hashlib import sha256
+from typing import NamedTuple
+
+from ... import db
+from ..cases import ServiceError
+from . import claims, evidence, registry, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
+
+
+CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
+VERSION = "trace-named-party-v1"
+OPTIONS = {"YES": "标出的就是这笔钱的实际对方", "NO": "标出的不是这笔钱的实际对方",
+           "DEFER": "原句不足以判断，保留待核"}
+QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是谁。标出的名称或号码写在原表的对方栏里，"
+            "按整句原意判断：它是不是这笔钱的实际对方？方向为支出时，对方是实际收到这笔钱的人；方向为收入时，是实际付出这笔钱的人。"
+            "经手、代办、见证、介绍、转交的人，或原定后来改了的人，都不是。只看原句写明的意思，不猜。不能确定选 DEFER。")
+claims.register_kinds({"trace_step_amounts", "trace_name_in_cell", "trace_name_not_own", "trace_no_go_between"})
+registry.register_reasons({"named_party_unavailable", "named_party_not_single"}, kind="improvable")
+
+
+class Prepared(NamedTuple):
+    reason: str | None = None
+    named: object = None
+    dossier: evidence.Dossier | None = None
+    scope: dict | None = None
+    digest: str | None = None
+    places: tuple = ()
+    result: dict | None = None
+    window: object = None
+
+
+def _hash(value):
+    return sha256(evidence._dump(value).encode()).hexdigest()
+
+
+def _prepare(case_id, anchor_id, revision):
+    window = trace_route._read(case_id, anchor_id, revision)
+    if not window:
+        return Prepared("window_unavailable")
+    result = trace_route.rule_result(case_id, window)
+    if not result or result.get("open_peer") != trace_route.UNREAD:
+        return Prepared("window_unproved" if not result else "named_party_unavailable")
+    unread = [key for key, why in window.peers.items() if why == trace_route.UNREAD]
+    if len(unread) != 1 or unread[0] not in window.asked:
+        return Prepared("named_party_not_single")
+    named = window.asked[unread[0]]
+    # With the name taken as the party, nothing else may be open.
+    settled = trace_route.rule_result(case_id, trace_route.with_judged(window, trace_route.judgment_of(named)))
+    if (not settled or settled.get("open_peer") or settled["row_ids"] != result["row_ids"]
+            or any(settled["proof"][key] != result["proof"][key] for key in ("lower", "upper", "total", "currency", "allocations"))):
+        return Prepared("window_unproved")
+    at = [row["id"] for row in window.rows].index(named.row_id)
+    row, place = window.rows[at], window.cited[at]
+    text = named.value[named.start:named.end]
+    head = {"标出内容所在格": f"C{named.column}", "标出的内容": text, "对方栏表头": named.heading, "整格原文": named.value,
+            "本方户名": row.get("self_name"), "方向": "支出" if at else "收入", "金额": str(row["amount"]), "币种": row["currency"]}
+    dossier = evidence.dossier(VERSION, head, {"R0": {"原行": named.source_row, "place": place,
+                                                      "cells": [[named.column, named.heading, named.value]]}},
+                               {"own:self": "标出的其实是本方自己", "between:other": "标出的人只是经手、代办或见证，实际对方是别人"}, OPTIONS)
+    if dossier.over:
+        return Prepared("input_over_budget")
+    dossier = dossier._replace(refs={f"C{named.column}": (*place, named.column)})
+    scope = {"case_id": case_id, "analysis_revision": revision, "anchor_id": str(anchor_id), "record_id": str(named.row_id),
+             "candidate": [named.column, named.start, named.end]}
+    return Prepared(None, named, dossier, scope, _hash([VERSION, scope, window.digest, settled, dossier.digest]),
+                    window.cited, settled, window)
+
+
+def prepare(case_id, anchor_id, revision):
+    """The one question this step leaves, bound to its originals, or why there is none."""
+    with db.read_lock():
+        try:
+            return _prepare(case_id, int(anchor_id), revision)
+        except evidence.Unavailable as exc:
+            return Prepared(exc.args[0])
+        except ServiceError as exc:
+            if exc.status not in (404, 409):
+                raise
+            return Prepared("source_unavailable")
+
+
+def verify(case_id, anchor_id, revision, digest, choice):
+    """Check an answer against freshly read originals. Proven: the amounts, the name in its cell, that it is not the
+    account itself, that no go-between is spoken of. Judged: that the sentence means the other party."""
+    fresh = prepare(case_id, anchor_id, revision)
+    if fresh.reason:
+        return claims.Verified("insufficient", CLAIM, reason=fresh.reason)
+    if type(digest) is not str or fresh.digest != digest:
+        return claims.Verified("insufficient", CLAIM, reason="evidence_changed")
+    if type(choice) is not str or choice != "YES":
+        return claims.Verified("insufficient", CLAIM, reason="role_unproved", scope_digest=digest)
+    [cell] = fresh.dossier.refs.values()
+    proved = lambda kind, places, **numbers: claims.Fact(kind, places, numbers, digest)
+    own = proved("trace_name_not_own", (cell,), names=1)
+    between = proved("trace_no_go_between", (cell,), cells=1)
+    return claims.Verified(
+        "supported", CLAIM, path="named_in_sentence", scope_digest=digest,
+        facts=(proved("trace_step_amounts", fresh.places, records=len(fresh.places)),
+               proved("trace_name_in_cell", (cell,), names=1), own, between),
+        exclusions=(claims.Exclusion("own:self", own), claims.Exclusion("between:other", between)))
+
+
+def publish(case_id, canvas_id, anchor_id, revision, digest, pending_reason):
+    """Write an adopted YES back, within the caller's transaction: the same reading once more, then the step's answer.
+    The amounts of the receipt are the rule's; the judgment adds where the name stands and nothing else."""
+    from .. import tracing
+    fresh = prepare(case_id, anchor_id, revision)
+    if fresh.reason or fresh.digest != digest:
+        return False
+    if tracing.taken_back(case_id, canvas_id, anchor_id) == trace_route.judgment_of(fresh.named):
+        return False  # The user took this very judgment back.
+    receipt = {**fresh.result, "policy": trace_route.POLICY, "analysis_revision": revision, "pending_reason": pending_reason,
+               "source_sha256": fresh.window.digest, "judged": trace_route.judgment_of(fresh.named)}
+    return tracing.publish_route(case_id, canvas_id, int(anchor_id), receipt, fresh.window.verdicts)
