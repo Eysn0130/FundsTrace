@@ -2577,11 +2577,12 @@ def _pending_candidates(case_id, used, classes=None):
         classes = classes or _Classes(case_id)
         source, params = mirror_relations.comparison_source(classes.books, case_id)
         reversals, paired = classes.reversals
-        chosen = db.q_raw(f"""with ef as materialized (
+        unnamed = _unnamed_partners(case_id, source, params)
+        chosen = db.q_raw(f"""with unnamed as materialized (
+                select unnest(?::bigint[]) id,unnest(?::bigint[]) partner,unnest(?::varchar[]) account
+            ), ef as materialized (
                 select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
-                    raw_payer_account,raw_payee_account,payer_name,payee_name,
-                    trim(coalesce(trade_no,'')) number,coalesce(trade_time_utc,trade_time) clock,
-                    trade_time_utc is not null utc
+                    raw_payer_account,raw_payee_account,payer_name,payee_name
                 from {source} where case_id=?
             ), base as materialized (
                 select e.* from ef e
@@ -2595,14 +2596,8 @@ def _pending_candidates(case_id, used, classes=None):
                   -- rule pair, but the user may still judge them.
                   and not exists (select 1 from event_members m where m.case_id=? and m.flow_id=e.id
                                   and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
-            ), blank as materialized (
-                select e.*,e.self_account=e.payer_account paying,trim(coalesce(e.payer_name,'')) payer,trim(coalesce(e.payee_name,'')) payee
-                from ef e where e.amount>0 and e.currency in {_CURRENCIES_SQL} and e.trade_time is not null
-                  and coalesce(e.self_account,'')<>''
-                  and (e.self_account=e.payer_account and coalesce(e.payee_account,'')=''
-                       or e.self_account=e.payee_account and coalesce(e.payer_account,'')='')
-                  and not exists (select 1 from event_members m where m.case_id=? and m.flow_id=e.id
-                                  and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
+            ), blank as (
+                select e.* from ef e where e.id in (select id from unnamed)
             ), own as (
                 select distinct self_account account from ef where coalesce(self_account,'')<>''
             ), named as (
@@ -2643,15 +2638,6 @@ def _pending_candidates(case_id, used, classes=None):
                       and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
                                else o.payee_account=l.payee_account and o.payer_account=n.account end)
                 group by l.id,l.paying having count(distinct n.account)=1
-            ), unnamed as materialized (
-                select b.id,o.id partner,o.self_account account
-                from (select *,case when paying then payee else payer end peer from blank) b
-                    join (select *,self_account=payee_account receiving,
-                              case when self_account=payee_account then payer_account else payee_account end names from base) o
-                    on o.names=b.self_account and o.receiving=b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
-                where abs(epoch_us(o.clock)-epoch_us(b.clock))<=? and
-                    (b.number<>'' and b.number=o.number
-                     or b.peer='' or exists(select 1 from named n where n.account=o.self_account and n.own_name=b.peer))
             ), keyed as (
                 select b.id,b.payer_account,b.payee_account,b.self_account,b.amount,b.currency,
                     case when not k.paying then k.link_account end link_payer,
@@ -2668,7 +2654,7 @@ def _pending_candidates(case_id, used, classes=None):
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
               or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
               or b.id in (select id from unnamed) or b.id in (select partner from unnamed)""",
-            [*params, case_id, case_id, case_id, case_id, case_id, TOLERANCE // timedelta(microseconds=1)])
+            [*map(list, unnamed), *params, case_id, case_id, case_id, case_id])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
@@ -2689,6 +2675,43 @@ def _pending_candidates(case_id, used, classes=None):
     for row in rows:
         row["reversal"] = row["id"] in reversals
     return [row for row in rows if row["id"] not in used and row["id"] not in paired]
+
+
+def _unnamed_partners(case_id, source, params):
+    """(IDs, partner IDs, partner ledgers), side by side: each record that names no other account, and each opposite
+    record it may be (``_pending_candidates``). Read apart from the other candidates and narrow: most records of a
+    large case name somebody without a ledger, and few that name nobody have an opposite record."""
+    ledgers = [row["account"] for row in db.q_raw(
+        f"select distinct self_account account from {source} where case_id=? and self_account<>''", [*params, case_id])]
+    met = db.q_raw(f"""with near as materialized (
+            select id,self_account own,self_account=payer_account paying,amount,currency,trade_time_utc is not null utc,
+                epoch_us(coalesce(trade_time_utc,trade_time)) clock,
+                coalesce(case when self_account=payer_account then payee_account else payer_account end,'') other
+            from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
+              and self_account<>'' and self_account in (payer_account,payee_account)
+              and payer_account is distinct from payee_account
+              and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')
+                  in (select unnest(?::varchar[]))
+        ) select b.id,o.id partner,o.own account from near b
+            join near o on o.other=b.own and o.paying<>b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
+        where b.other='' and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers], TOLERANCE // timedelta(microseconds=1)])
+    if not met:
+        return [], [], []
+    rows = {row["id"]: row for row in db.q_raw(f"""select id,trim(coalesce(trade_no,'')) number,
+            trim(coalesce(case when self_account=payer_account then payee_name else payer_name end,'')) peer
+        from {source} f where case_id=? and id in (select unnest(?::bigint[])) and not exists (
+            select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
+                and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))""",
+        [*params, case_id, sorted({pair[end] for pair in met for end in ("id", "partner")})])}
+    names = {(row["account"], row["own_name"]) for row in db.q_raw(
+        f"""select distinct self_account account,trim(self_name) own_name from {source}
+            where case_id=? and self_account in (select unnest(?::varchar[]))""",
+        [*params, case_id, sorted({pair["account"] for pair in met})])}
+    kept = sorted((pair["id"], pair["partner"], pair["account"]) for pair in met
+                  if pair["id"] in rows and pair["partner"] in rows and (
+                      not (peer := rows[pair["id"]]["peer"]) or (pair["account"], peer) in names
+                      or rows[pair["id"]]["number"] and rows[pair["id"]]["number"] == rows[pair["partner"]]["number"]))
+    return tuple(map(list, zip(*kept))) if kept else ([], [], [])
 
 
 class _Union:

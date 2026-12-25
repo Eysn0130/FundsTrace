@@ -97,7 +97,9 @@ def _strange(case_id, groups, references):
     def another(name, account, book):
         known = named[account].get(account) or {
             written for by, names in named[account].items() if by != book for written in names}
-        return bool(name and name.strip() and known) and account_identity.strangers({name}, known) and all(
+        # What stands in brackets is a note, a bank's name there too, and never the holder.
+        name, known = account_identity.holder(name)[0], {account_identity.holder(one)[0] for one in known} - {""}
+        return bool(name and known) and account_identity.strangers({name}, known) and all(
             2 * sum((Counter(name) & Counter(other)).values()) < min(len(name), len(other)) for other in known)
 
     def told(payment, receipt):

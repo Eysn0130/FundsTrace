@@ -195,7 +195,10 @@ def _unproved_pair(graph, observed, folded):
 
 @pytest.mark.parametrize("changes,pending,folded", [
     ([(3, {"交易余额": ""})], True, True), ([(3, {"交易余额": "2037.42"})], True, True),
-    ([(2, {"交易余额": ""})], True, True), ([(2, {"交易金额": ""})], True, True), ([(2, {"交易是否成功": "失败"})], True, True),
+    ([(2, {"交易余额": ""})], True, True),
+    # The row left out for want of an amount: that book lacks a row, and the other's few rows prove nothing.
+    ([(2, {"交易金额": ""})], True, False),
+    ([(2, {"交易是否成功": "失败"})], True, True),
     ([(3, {"交易时间": "2038-02-04 09:00:02"})], False, False),
     ([(2, {"交易时间": "2038-02-04 09:00:01"})], True, True),
     ([(3, {"交易时间": "2038-02-04T09:00:01+08:00"})], True, False),

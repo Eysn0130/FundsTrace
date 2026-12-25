@@ -430,6 +430,8 @@ def test_three_transfers_that_lose_a_row_on_either_side_are_never_matched_across
 @pytest.mark.parametrize("name,serial,whole,folded", [
     ("张三丰", "", (A,), 0),
     ("张三丰", "", (B,), 0),
+    # A bank named in a note does not make the name a bank's.
+    ("张三丰（某某银行）", "", (A,), 0), ("合成乙（某某银行）", "", (A,), 1), ("（某某银行）", "", (A,), 1),
     # Told by a number both write, or by both books' balances.
     ("张三丰", "SYN-K7Q210", (A,), 1),
     ("张三丰", "", (A, B), 1),
