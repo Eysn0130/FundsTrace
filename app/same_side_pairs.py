@@ -51,11 +51,11 @@ import heapq
 from itertools import islice
 import json
 
-from . import db, importer, table_import
+from . import counterparty, db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v10"
+POLICY = "same-side-pending-v11"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -976,6 +976,180 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
+def _printed_again(case_id, asked):
+    """``[(flow, kept)]``: the records of one account that its bank printed under several of its numbers.
+
+    One ledger comes once headed by the account and once by its card. Rows of the two that state the same
+    moment, direction, amount, balance and transaction number, and no two counterparties, are one record,
+    counted once without asking; each number holds it once. A row that lacks one of them, or writes a
+    placeholder for the number, proves nothing here. Two names are two counterparties unless the same number
+    stands beside both. The kept record is one that names its counterparty's number, then one a group of the
+    case asks about (``asked``), then the account's own, whatever the order of import.
+    """
+    if not db.q_raw("""select 1 from flows f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+            join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
+            where f.case_id=? limit 1""", [case_id]):
+        return []
+    blank = counterparty.sql_is_placeholder
+    return [(row["id"], row["kept"]) for row in db.q_raw(f"""
+        with aliases as materialized (select card,account from card_account_aliases where case_id=$case),
+        written as (
+            select f.*,f.self_account is not distinct from f.payer_account pays,
+                case when f.self_account is not distinct from f.payer_account then f.payee_account else f.payer_account end other,
+                trim(case when f.self_account is not distinct from f.payer_account then f.payee_name else f.payer_name end) called
+            from flows f where f.case_id=$case and coalesce(f.self_account,'')<>'' and f.trade_time is not null and f.balance is not null
+              and trim(coalesce(f.trade_no,''))<>'' and not {blank('f.trade_no')}),
+        numbered as materialized (
+            select f.id,f.trade_time,f.trade_time_utc,f.amount,f.currency,f.balance,trim(f.trade_no) trade_no,f.pays,
+                case when coalesce(f.other,'')<>'' and not {blank('f.other')}
+                    then coalesce(nullif(oe.entity_id,''),oa.account,os.account,f.other) end other,
+                case when coalesce(f.called,'')<>'' and not {blank('f.called', name=True)} then translate(regexp_replace(f.called,'\\s','','g'),'（）','()') end called,
+                f.id in (select unnest($asked::bigint[])) asked,
+                coalesce(s.account,f.self_account) printed,coalesce(e.entity_id,a.account,s.account,f.self_account) own
+            from written f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+            left join aliases a on a.card=coalesce(s.account,f.self_account)
+            left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+            left join account_spellings os on os.case_id=f.case_id and os.raw=f.other
+            left join aliases oa on oa.card=coalesce(os.account,f.other)
+            left join resolved_endpoints oe on oe.case_id=f.case_id and oe.flow_id=f.id
+                and oe.role=case when f.pays then 'payee' else 'payer' end
+            where coalesce(e.entity_id,a.account,s.account,f.self_account) in (select account from aliases)
+              and f.id in (select id from {db.case_source_flows(case_id)} where case_id=$case)
+              and not exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id and m.status='confirmed')),
+        copies as (
+            select id,first_value(id) over (partition by own,trade_time,trade_time_utc,pays,amount,currency,balance,trade_no
+                    order by other is not null desc,asked desc,printed<>own,printed) kept,
+                count(*) over same_record copies,count(distinct printed) over same_record numbers,
+                count(distinct other) over same_record others,count(distinct called) over same_record names,
+                count(*) filter (where called is not null and other is null) over same_record unnumbered
+            from numbered
+            window same_record as (partition by own,trade_time,trade_time_utc,pays,amount,currency,balance,trade_no))
+        select id,kept from copies where copies>1 and copies=numbers and others<=1 and (names<=1 or unnumbered=0) order by id""",
+                                                         {"case": case_id, "asked": sorted(asked)})]
+
+
+def _with_copies(case_id, folds, copies, apart):
+    """``folds`` with the records printed again: a copy joins the class of the record it repeats, never
+    against a verdict that tells two of their members apart. Of such a class a record that names its
+    counterparty's number is kept, so the counterparty's ledger still pairs with it."""
+    if not copies:
+        return folds
+    held = dict(folds)
+    classes = defaultdict(set)
+    for flow_id, kept in folds:
+        classes[kept].add(flow_id)
+    for flow_id, kept in copies:
+        left, right = held.get(flow_id, flow_id), held.get(kept, kept)
+        if left == right:
+            continue
+        mine, theirs = classes.get(left) or {left}, classes.get(right) or {right}
+        if any(apart.between(x, y) for x in mine for y in theirs):
+            continue
+        # A class an answer or a rule already formed keeps its record.
+        if len(mine) > 1 and len(theirs) == 1:
+            left, right = right, left
+        classes[right] = mine | theirs
+        classes.pop(left, None)
+        held.update(dict.fromkeys(classes[right], right))
+    joined = {held[flow_id] for flow_id, _ in copies if flow_id in held}
+    blank = counterparty.sql_is_placeholder
+    named = {row["id"] for row in db.q_raw(f"""select id from (select id,case when self_account is not distinct from payer_account
+                then payee_account else payer_account end other from flows where case_id=? and id in (select unnest(?::bigint[])))
+            where coalesce(other,'')<>'' and not {blank('other')}""",
+        [case_id, sorted(flow_id for root in joined for flow_id in classes[root])])}
+    first = {}
+    for flow_id, kept in copies:
+        root = held.get(kept)
+        if root is not None and root not in named and kept in named:
+            first[root] = min(first.get(root, kept), kept)
+    for root in joined - named:
+        # Never by the import order where a printed record names it; else any record of the class that does.
+        found = first.get(root) or min(classes[root] & named, default=None)
+        if found is not None:
+            held.update(dict.fromkeys(classes[root], found))
+    return sorted(held.items())
+
+
+def ledger_conflicts(case_id, legs, renumbered=frozenset()):
+    """Which proposed ledger legs must not replace endpoints or decide the count.
+
+    Same-side groups already have an owner for their decisions, including unanswered
+    pairs. Never shortcut that reader by joining two of its members through a third
+    record. Independently check registered numbers even for different endpoints,
+    which are not candidates for a same-side group: not of the legs ``renumbered``, whose two
+    exports were proved one book under two numberings.
+    """
+    if not legs:
+        return set()
+    blocked, seen = set(), set()
+    for row in db.q_raw("select group_key,flow_id from same_side_group_members where case_id=?", [case_id]):
+        if (leg := legs.get(row["flow_id"])) is not None:
+            key = row["group_key"], leg
+            if key in seen:
+                blocked.add(leg)
+            seen.add(key)
+    if not db.q_raw("select 1 from source_number_cells where case_id=? and kind='issued' limit 1", [case_id]):
+        return blocked
+    # The mapped trade_no was compared by the ledger reader. These are the
+    # additional original columns, by heading and role, never row ordinals.
+    numbers = {}
+    ids = sorted(legs)
+    for start in range(0, len(ids), 4096):
+        for flow, records in _rows(case_id, ids[start:start + 4096]).items():
+            if (leg := legs[flow]) in renumbered:
+                continue
+            for record in records:
+                for key, reading in (record["issued"] or {}).items():
+                    if numbers.setdefault((leg, key), reading) != reading:
+                        blocked.add(leg)
+    return blocked
+
+
+def _with_ledger_legs(case_id, folds, apart=None):
+    """``folds`` with the records that state one leg of one ledger more than once (two exports of the
+    ledger, ``account_identity``): one payment for every reader of ``same_side_folds``, kept under the
+    record that states it most fully. A class that holds such a leg and records judged one here is one
+    class, kept under the record kept here (the user's answer or the rule), so that what was judged
+    shows as before."""
+    legs = [(row["flow_id"], row["leg"]) for row in db.q_raw(
+        "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null order by leg,flow_id",
+        [case_id])]
+    if not legs:
+        return folds
+    separated = apart and (apart.pairs or apart.cliques)
+    if not folds and not separated:
+        return legs
+    parent = {}
+
+    def find(flow_id):
+        while parent.setdefault(flow_id, flow_id) != flow_id:
+            parent[flow_id] = flow_id = parent[parent[flow_id]]
+        return flow_id
+
+    for flow_id, kept in (*folds, *legs):
+        parent[find(flow_id)] = find(kept)
+    # Two otherwise legal joins can bridge a pair or group ruled separate.
+    # Reject the conflicting ledger component as a whole, keeping the original
+    # same-side decisions and their chosen representatives intact.
+    blocked = set()
+    if separated:
+        blocked = {find(left) for left, right in apart.pairs
+                   if left in parent and right in parent and find(left) == find(right)}
+        for _, roots in apart.cliques:
+            seen = {}
+            for flow_id, original in roots.items():
+                if flow_id not in parent:
+                    continue
+                root = find(flow_id)
+                if seen.setdefault(root, original) != original:
+                    blocked.add(root)
+    kept = {}
+    for flow_id, leg in (*folds, *legs):
+        kept.setdefault(find(flow_id), leg)
+    return ([(flow, rep) for flow, rep in folds if find(flow) in blocked]
+            + [(flow, kept[find(flow)]) for flow in sorted(parent) if find(flow) not in blocked])
+
+
 def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
     groups, rows = _groups(case_id)
@@ -1006,6 +1180,8 @@ def rebuild(case_id):
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
+    folds = _with_copies(case_id, folds, _printed_again(case_id, {flow_id for group in groups for flow_id in group["members"]}), apart)
+    folds = _with_ledger_legs(case_id, folds, apart)
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},

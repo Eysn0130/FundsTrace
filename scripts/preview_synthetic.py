@@ -357,10 +357,7 @@ def main():
                     app.state.bot_sdk_port = bot_port
                     uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False)).run(sockets=[listener])
         finally:
-            with db._lock:
-                if db._con is not None:
-                    db._con.close()
-                    db._con = None
+            db.close()
 
 
 if __name__ == "__main__":
