@@ -198,6 +198,34 @@ test('a change that leaves size and times as they were is seen', async t => {
   assert.equal((await get(again.copy)).toString(), 'save');
 });
 
+test('a save during the restore wins, and a file another program locks stops nobody else', async t => {
+  const { run, put, get, file, root, word, names } = await setup(t), raw = require('node:fs'), { syncBuiltinESMExports } = require('node:module'), { Readable } = require('node:stream');
+  const read = raw.createReadStream, copy = raw.promises.copyFile, busy = () => Object.assign(Error('locked'), { code: 'EBUSY' });
+  const patch = (stream, copying = copy) => { raw.createReadStream = stream; raw.promises.copyFile = copying; syncBuiltinESMExports(); };
+  t.after(() => patch(read));
+  // The former version is ready to go back, and the broken file is read a last time: now the person saves theirs whole.
+  await put('说明.docx', word('原')); await run('bash', {});
+  let saved = false;
+  patch((name, options) => {
+    const stream = read(name, options);
+    if (!saved && name === file('说明.docx') && raw.readdirSync(root).some(one => one.endsWith('.tmp'))) {
+      saved = true;
+      stream.once('open', () => { raw.writeFileSync(file('新'), word('手改')); raw.renameSync(file('新'), file('说明.docx')); });
+    }
+    return stream;
+  });
+  await run('bash', {}, () => put('说明.docx', 'text'));
+  assert.ok(saved); assert.deepEqual(await get('说明.docx'), word('手改'));
+  // Unchanged by its details and held by another program: other work goes on, and nothing false is said.
+  await put('锁.md', 'locked'); await run('bash', {});
+  patch((name, options) => name === file('锁.md') ? new Readable({ read() { this.destroy(busy()); } }) : read(name, options),
+    async (from, ...rest) => { if (from === file('锁.md')) throw busy(); return copy(from, ...rest); });
+  for (const text of ['1', '22']) assert.doesNotMatch(await run('write', { file_path: 'a.md' }, () => put('a.md', text)), /锁/);
+  patch(read);
+  await run('bash', {}, () => put('锁.md', 'change'));
+  assert.ok((await names()).some(name => name.startsWith('锁（保存前')));
+});
+
 test('the Agent may rework its own file, and a log that only grows needs no copy', async t => {
   const { run, put, names, zip } = await setup(t);
   const book = sheets => zip([['[Content_Types].xml', '<a/>'], ['xl/workbook.xml', '<workbook/>'], ...Array.from({ length: sheets }, (_, n) => [`xl/worksheets/sheet${n + 1}.xml`, '<worksheet/>'])]);

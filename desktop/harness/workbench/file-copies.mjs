@@ -140,8 +140,9 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   async function hold(id, saved) {
     const stat = await look(at(id)), old = kept.get(id);
     if (!stat) return;
-    if (old?.stat === stat && await detailsOf(old.copy) && (sure(old) || await digest(at(id)) === old.hash)) { old.fresh &&= fresh(stat); return; }
-    const copy = path.join(store, randomUUID()), soon = fresh(stat);
+    const soon = fresh(stat);
+    if (old?.stat === stat && await detailsOf(old.copy) && (sure(old) || await digest(at(id)) === old.hash)) { old.fresh &&= soon; return; }
+    const copy = path.join(store, randomUUID());
     try {
       await copyFile(at(id), copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       // Written to while it was copied: the copy may be half of each.
@@ -214,7 +215,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     const refused = begins(id, await headOf(file)) === false ? '' : await beside(id, file, await digest(file), '未采用');
     try {
       await copyFile(record.copy, temp, constants.COPYFILE_EXCL);
-      const placed = await again(async () => { if (await look(file) !== judged || await digest(file) !== content) return false; await rename(temp, file); return true; });
+      const placed = await again(async () => { if (await look(file) !== judged || await digest(file) !== content || await look(file) !== judged) return false; await rename(temp, file); return true; });
       if (!placed) return null;
     } finally { await rm(temp, {force:true}); }
     if (await digest(file) !== record.hash) throw Error('The former file could not be put back');
@@ -224,8 +225,12 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   async function one(id, record, {certain, mayDrop, mentions, arrived}) {
     const file = at(id), stat = await look(file);
     if (stat === record.stat && sure(record)) return null;
-    const hash = stat && await again(() => digest(file));
-    if (hash === record.hash) { record.stat = stat; record.fresh = fresh(stat); return null; }
+    const soon = stat && fresh(stat);
+    let hash = null;
+    // By its details nothing happened, and another program keeps it from being read: looked at again next time.
+    if (stat === record.stat) { try { hash = await digest(file); } catch (error) { if (['EBUSY', 'EPERM', 'EACCES'].includes(error?.code)) return null; throw error; } }
+    else if (stat) hash = await again(() => digest(file));
+    if (hash === record.hash) { record.stat = stat; record.fresh = soon; return null; }
     const mine = own.get(id) === record.hash;
     if (!stat) {
       // Moved or renamed, it is all still there.
