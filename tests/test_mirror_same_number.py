@@ -8,6 +8,7 @@ from datetime import datetime
 import pytest
 
 from app import db, mirror_pairs, mirror_same_number
+from app.services import import_posting_overlap
 from test_cross_source_support import register
 from test_mirror_mutual import A, B, C, HEAD, NAMES, OTHER, _rules
 from test_mirror_second_review import book
@@ -227,9 +228,15 @@ def test_a_serial_that_is_the_time_is_known_through_its_separators(number, morni
         assert mirror_same_number._only_time(row, mirror_pairs._Dated()) is told
 
 
-@pytest.mark.parametrize("word", ["网银转账", "TRANSFER"])
+@pytest.mark.parametrize("word", ["网银转账", "TRANSFER", "0-0-0"])
 def test_one_word_in_both_number_cells_folds_nothing(client, make_case, word):
     """A bank writes such a word on every row. With a number in its place the pair folds (above)."""
     named = lambda row: (*row[:9], word, *row[10:])
     cid = _case(client, make_case, [BEFORE, named(PAID), AFTER], [named(GOT), SPENT])
     assert _rules(cid) == [] and len(db.q_raw("select 1 from mirror_group_members where case_id=?", [cid])) == 2
+
+
+@pytest.mark.parametrize("cell", ["", "-", "网银转账", "ＴＲＡＮＳＦＥＲ", "NaN", "000000", "0-0-0", "00.00"])
+def test_every_rule_reads_a_number_cell_as_the_import_does(cell):
+    assert import_posting_overlap.is_placeholder(cell)
+    assert mirror_pairs._serial(cell) is mirror_pairs._evident_serial(cell) is mirror_pairs._plain_serial({"trade_no": cell}) is None

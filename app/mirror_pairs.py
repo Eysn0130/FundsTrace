@@ -69,6 +69,7 @@ import re
 import unicodedata
 
 from . import counterparty, db, mirror_relations, time_precision
+from .services.import_posting_overlap import is_placeholder as _numberless
 from .table_import import _ISO_CURRENCIES
 
 # v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
@@ -101,7 +102,7 @@ from .table_import import _ISO_CURRENCIES
 # v50: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
 # other's only one (mirror_cards).
 # v51: two records neither of which names an account wait together when both write one bank number.
-# v52: a serial cell without a digit is a word, no evidence for or against a pair in any rule.
+# v52: a serial cell without a digit, or of zeros alone, is no number: no evidence for or against a pair in any rule.
 POLICY = "ledger-mirror-pairs-v52"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
@@ -182,9 +183,9 @@ def _meets(rule, row, other, dated=frozenset()):
 
 def _serial(value):
     """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one. A cell without a
-    digit is a word that stands on every row, never a number (v52)."""
+    digit is a word that stands on every row, never a number (v52); import_posting_overlap says so for every rule."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
-    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text) or not any(map(str.isdigit, text)):
+    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text) or _numberless(text):
         return None
     return text
 
@@ -1593,7 +1594,7 @@ def _plain_serial(row):
     """The record's own serial as written, when it can name a transfer (verbatim; no folding)."""
     text = (_own_number(row) or "").strip()
     if (not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text))
-            or not any(map(str.isdigit, text)) or text.isdigit() and len(text) < 6):
+            or _numberless(text) or text.isdigit() and len(text) < 6):
         return None
     return text
 
@@ -2860,7 +2861,7 @@ def _unnamed_partners(case_id, source, params, beside):
     kept = sorted((pair["id"], pair["partner"], pair["account"], pair["own"]) for pair in met
                   if pair["id"] in rows and pair["partner"] in rows and (
                       not (peer := rows[pair["id"]]["peer"]) or (pair["account"], peer) in names
-                      or rows[pair["id"]]["number"] and rows[pair["id"]]["number"] == rows[pair["partner"]]["number"]))
+                      or not _numberless(number := rows[pair["id"]]["number"]) and number == rows[pair["partner"]]["number"]))
     return tuple(map(list, zip(*kept))) if kept else ([], [], [], [])
 
 
