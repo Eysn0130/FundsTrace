@@ -224,6 +224,25 @@ book.save(sys.argv[1])
   await page.keyboard.down('ControlOrMeta');await cell(3,3);await page.keyboard.up('ControlOrMeta');
   assert.deepEqual(await copied(),['1,234,567.89','3,456,789.00']);
   console.log('Saved amounts stay whole and aligned beside long names; a number wider than its column shows ### and copies in full.');
+  // A CSV file holds only text and no widths: an amount or account must not be cut into another one.
+  await writeFile(path.join(work,'plain.csv'),'账号,金额,摘要\n6222000011112222333,"12,345,678.90",合成测试有限责任公司往来款项说明\n');
+  await page.evaluate(async id=>{
+    await window.FundsAgentOutputs.refresh(true);
+    await window.FundsAgentOutputs.openTarget({sessionId:id,address:'dsh-resource://file/session/'+id+'/plain.csv'});
+  },session);
+  const list=preview.locator('[data-textpreview-url$="plain.csv"]:visible');
+  const widths=[];
+  let left=(await list.locator('.fortune-cell-area').boundingBox()).x;
+  for (let i=0;i<3;i++) {
+    const top=(await list.locator('.fortune-cell-area').boundingBox()).y;
+    await page.mouse.click(left+10,top+28);
+    await until(async()=>(await list.locator('.fortune-name-box').textContent()).trim()==='ABC'[i]+'2');
+    const box=await list.locator('.luckysheet-cell-selected').last().boundingBox();
+    widths.push(box.width);left=box.x+box.width;
+  }
+  assert.ok(widths[0]>140 && widths[1]>90 && widths[2]<80,'CSV column widths '+widths);
+  if (process.env.FT_VERSIONS_SHOTS) await page.screenshot({path:path.join(process.env.FT_VERSIONS_SHOTS,'csv.png')});
+  console.log('CSV amounts and accounts stay whole; ordinary text keeps its column.');
   // The address-box Enter must commit A1 before moving, without inserting
   // a newline into B1. Reopen the new file outside the rendering engine.
   const file=path.join(work,'grid.xlsx');

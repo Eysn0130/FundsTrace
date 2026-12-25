@@ -26,7 +26,7 @@ test('a number that does not fit shows only ###, and its full text stays availab
   const {settleSheets, fullText} = await load();
   const cells = [at(0, 0, number(-1234567.89, '-1,234,567.89')), at(1, 0, number(45292, '2024-01-01')), at(2, 0, number(5.5, '5.50'))];
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(drawn), ['####', '####', '5.50']);
+  assert.deepEqual(cells.map(drawn), ['#####', '#####', '5.50']);
   assert.deepEqual(cells.map(({v}) => fullText(v.m)), ['-1,234,567.89', '2024-01-01', '5.50']);
   assert.equal(cells[0].v.v, '-1234567.89');
 });
@@ -39,6 +39,37 @@ test('the carried text survives any characters, and other text stays as it is', 
   assert.deepEqual(cells.map(drawn), ['#', '#', '#', '#']);
   assert.deepEqual(cells.map(({v}) => fullText(v.m)), ['¥1,234,567.89', '2041年1月2日 100%', '(1,234.56)', '12345.6']);
   for (const text of ['', '####', '合成', undefined]) assert.equal(fullText(text), text);
+});
+
+test('amounts, dates, accounts and serial numbers kept as text widen their column and stay whole', async () => {
+  const {settleSheets} = await load();
+  const texts = ['12,345,678.90', '1234567890.12', '6222 0000 1111 2222 333', '2041-01-02 10:11:12', '2041年1月2日 上午', 'SN20410102000017', '¥1,234,567.89元', 'CNY 12,345.67', '6222****0000****17'];
+  for (const text of texts) {
+    const config = {}, wide = at(0, 0, {v: text, m: text, ct: {fa: '@', t: 's'}, tb: '2'});
+    settleSheets([sheet([wide], config)], measure);
+    assert.equal(wide.v.m, text);
+    assert.equal(wide.v.tb, '0');
+    // One column, the view's padding and the spare width for zooming out.
+    assert.ok(config.columnlen[0] >= text.length * 8 + 14, text);
+  }
+  const rich = {}, runs = [{v: '12,345,'}, {v: '678.90'}];
+  settleSheets([sheet([at(0, 0, {v: '12,345,678.90', m: '12,345,678.90', ct: {t: 'inlineStr', s: runs}})], rich)], measure);
+  assert.equal(rich.columnlen[0], 118);
+});
+
+test('a column does not grow with each row', async () => {
+  const {settleSheets} = await load();
+  const config = {}, cells = Array.from({length: 60}, (_, r) => at(r, 0, number(1, '1'.repeat(4 + r))));
+  cells.push(...Array.from({length: 30}, (_, r) => at(60 + r, 0, {v: 0.5, m: '0.' + '5'.repeat(3 + r), ct: {fa: 'General', t: 'n'}, fs: 11})));
+  settleSheets([sheet(cells, config)], measure);
+  assert.ok(config.columnlen[0] <= 73 + 35, String(config.columnlen[0]));
+});
+
+test('ordinary text keeps its column', async () => {
+  const {settleSheets} = await load();
+  const config = {};
+  settleSheets([sheet(['合成测试有限责任公司', '第3季度合成报告说明文字', 'Report for 3 synthetic cases', 'someone1234567@example.com', 'https://example.com/20410102', '2041'].map((m, r) => at(r, 0, {v: m, m, ct: {t: 's'}, tb: '2'})), config)], measure);
+  assert.equal(config.columnlen, undefined);
 });
 
 test('tag characters that came with the file are never taken for a full text', async () => {
@@ -56,7 +87,7 @@ test('a number that fits its column in Excel widens the column instead', async (
   const cells = [at(0, 0, number(12345.678, '12,345.678'))], config = {};
   settleSheets([sheet(cells, config)], measure);
   assert.equal(cells[0].v.m, '12,345.678');
-  assert.equal(config.columnlen[0], 88);
+  assert.equal(config.columnlen[0], 94);
 });
 
 test('General shortens decimals but keeps at least two, rounds the decimal text and never shows zero for a value', async () => {
@@ -64,10 +95,10 @@ test('General shortens decimals but keeps at least two, rounds the decimal text 
   const general = v => ({v, m: String(v), ct: {fa: 'General', t: 'n'}, fs: 11});
   const cells = [at(0, 0, general(0.123456789)), at(1, 0, general(123456.789)), at(2, 0, general(12345.5))];
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(drawn), ['0.12', '####', '####']);
+  assert.deepEqual(cells.map(drawn), ['0.123', '#####', '#####']);
   const shown = values => {
     const list = values.map((v, r) => at(r, 0, general(v)));
-    settleSheets([sheet(list, {columnlen: {0: 48}})], text => text.length * 9);
+    settleSheets([sheet(list, {columnlen: {0: 43}})], text => text.length * 9);
     return list.map(drawn);
   };
   assert.deepEqual(shown([1.0051234, 8.5751234, 0.9961234, -0.0012345, 0.0000123456, 1.23456789e-7]), ['1.01', '8.58', '1.00', '####', '####', '####']);
@@ -87,7 +118,7 @@ test('an angle the view draws level is checked like any other number; upright te
   const {settleSheets} = await load();
   const cells = [-45, 45].map((rt, r) => at(r, 0, number(1234567.89, '1,234,567.89', {rt})));
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(drawn), ['####', '1,234,567.89']);
+  assert.deepEqual(cells.map(drawn), ['#####', '1,234,567.89']);
 });
 
 function zip(files) {
