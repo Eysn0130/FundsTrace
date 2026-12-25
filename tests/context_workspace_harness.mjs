@@ -186,6 +186,7 @@ function harness() {
   vm.runInContext(readFileSync(new URL('../static/principal-analysis.js', import.meta.url), 'utf8'), context);
   window.FundsFacts = context.FundsFacts;
   vm.runInContext(section('function esc(', 'function toast('), context);
+  vm.runInContext(section('function mirrorRowNote(', '/* ---------------- 追踪上图'), context);
   vm.runInContext(section('let pendingCanvasId = 0;', 'async function loadCases()'), context);
   vm.runInContext(section('function caseContext()', '/* ---------------- 初始化'), context);
   vm.runInContext(section('async function reconcileCanvasError(', 'function bindCanvases('), context);

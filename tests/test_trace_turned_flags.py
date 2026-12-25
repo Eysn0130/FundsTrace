@@ -11,6 +11,7 @@ from test_flags_against_balances import FLAG, HEADERS, OTHER
 from test_proven_destinations import A, B, C, D, E, imported, rows_by, trace
 from test_signed_amount_direction import _csv
 from test_trace_rebuilt_balance import _range, as_shipped  # noqa: F401
+from test_trace_review import review
 from test_trace_route import model_path  # noqa: F401
 
 # Interest month by month at a deposit's rate shows money held, so that the flags are what is wrong.
@@ -125,3 +126,18 @@ def test_a_status_that_is_not_plain_success_refuses_the_posting(turned):
     for row, loc, booked, line, columns in calls:
         assert not check(row, loc, {**booked, "reported_status": "explicit_failure"}, line, columns)
         assert not check(row, {**loc, "time_evidence": None}, booked, line, columns)
+
+
+def test_the_user_can_verify_a_cell_of_a_turned_ledger(client, make_case):
+    cid, ids = _case(client, make_case, wrong=True)
+    anchor = ids[(B, A, "100.03")]
+    result = review(client, cid, anchor)
+    headers, link = {"X-FundsTrace-Review": result["review"]["token"]}, f"/api/context/{anchor}/record/{anchor}"
+    scope = client.get(link, params={"case_id": cid}, headers=headers).json()["originals"][0]["citation_scope"]
+    body = {"case_id": cid, "analysis_revision": result["analysis_revision"], "candidate": "account",
+            "citation": {**scope, "column": HEADERS.index("对方账号") + 1}}
+    for changed, status in (({}, "supported"), ({"source_row": scope["source_row"] + 1}, "refuted"),
+                            ({"column": HEADERS.index("本方账号") + 1}, "refuted")):
+        outcome = client.post(link + "/verify", json={**body, "citation": {**body["citation"], **changed}}, headers=headers)
+        assert outcome.status_code == 200, outcome.text
+        assert outcome.json()["evidence_status"] == status, (changed, outcome.json())
