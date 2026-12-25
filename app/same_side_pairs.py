@@ -730,36 +730,52 @@ def _two_numbers(case_id):
                   left join ({open_currency_twins_sql(int(case_id))}) t on t.case_id=f.case_id and t.flow_id=f.id
                   where f.case_id={int(case_id)}) p on p.kept_id=a.id""", "p.written")
     printed = "p.flow_id" if prints else "a.id"
+    # A case holds millions of flows and few of them share a table, moment and amount under two books: those are found by
+    # their keys alone, and only then is anything else of them read.
     found = db.q_raw(f"""
             with legs as materialized (
-              select f.id,f.self_account own,coalesce(l.ledger,f.self_account) book,trim(coalesce(f.self_name,'')) holder,f.currency,f.amount,
-                     f.payer_account=f.self_account paid,f.trade_time_utc is not null utc,coalesce(f.trade_time_utc,f.trade_time) moment,
-                     f.balance,f.trade_time,coalesce(trim(f.trade_no),'') number,
-                     coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
+              select f.id,hash(coalesce(l.ledger,f.self_account)) book,f.currency,f.amount,f.payer_account=f.self_account paid,
+                     f.trade_time_utc is not null utc,coalesce(f.trade_time_utc,f.trade_time) moment
               from {book} f left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
               where f.case_id=? and coalesce(f.self_account,'')<>'' and f.amount<>0 and f.trade_time is not null
                 and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
-                and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
+            ), slots as materialized (
+              select moment,utc,amount,{"currency," if book == "flows" else ""}paid from legs group by all having min(book)<>max(book)
             ), alike as materialized (
-              select * from legs window slot as (partition by moment,utc,amount,{"currency," if book == "flows" else ""}paid)
-              qualify min(book) over slot<>max(book) over slot
-            ), placed as (
-              select distinct a.* replace(coalesce(case when contains(r.details_json,'{import_reprints.OWN_NAME}') then
-                       trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
-                                                '$.duplicate_support.{import_reprints.OWN_NAME}')) end,a.holder) as holder,
-                       coalesce(case when contains(r.details_json,'{import_reprints.OWN_NUMBER}') then
-                       trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
-                                                '$.duplicate_support.{import_reprints.OWN_NUMBER}')) end,a.number) as number),
-                     r.source_id,r.member_path,{written} written from alike a{prints}
+              select a.* from legs a semi join slots s on s.moment=a.moment and s.utc=a.utc and s.amount=a.amount and s.paid=a.paid
+                {"and s.currency is not distinct from a.currency" if book == "flows" else ""}
+              where a.id in (select id from {_standing_flows(case_id)} where case_id=?)
+            ), listed as materialized (
+              select a.*,r.source_id,r.member_path,r.record_no,{written} written from alike a{prints}
               join flow_sources fs on fs.case_id=? and fs.flow_id={printed}
               join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
               join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
               where r.disposition in ('imported','duplicate')
+            ), tables as materialized (
+              select source_id,member_path,moment,utc,amount,written,paid from listed group by all having min(book)<>max(book)
+            ), chosen as materialized (
+              select a.id,a.paid,a.utc,a.moment,a.source_id,a.member_path,a.record_no,a.written from listed a semi join tables t
+                on t.source_id=a.source_id and t.member_path=a.member_path and t.moment=a.moment and t.utc=a.utc
+                and t.amount=a.amount and t.written is not distinct from a.written and t.paid=a.paid
+            ), placed as (
+              select distinct a.id,f.self_account own,coalesce(l.ledger,f.self_account) book,
+                     coalesce(case when contains(r.details_json,'{import_reprints.OWN_NAME}') then
+                       trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
+                                                '$.duplicate_support.{import_reprints.OWN_NAME}')) end,trim(coalesce(f.self_name,''))) holder,
+                     f.currency,f.amount,a.paid,a.utc,a.moment,f.balance,f.trade_time,
+                     coalesce(case when contains(r.details_json,'{import_reprints.OWN_NUMBER}') then
+                       trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
+                                                '$.duplicate_support.{import_reprints.OWN_NUMBER}')) end,trim(f.trade_no),'') number,
+                     coalesce(case when a.paid then f.payee_account else f.payer_account end,'') other,
+                     a.source_id,a.member_path,a.written
+              from chosen a join {book} f on f.case_id=? and f.id=a.id
+              left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
+              join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
             )
             select * from placed window held as (partition by source_id,member_path,moment,utc,amount,written,paid),
               one as (partition by source_id,member_path,moment,utc,amount,written,paid,holder)
             qualify min(book) over one<>max(book) over one or min(holder) over held='' and min(book) over held<>max(book) over held""",
-                      [case_id, case_id, case_id])
+                      [case_id] * 5)
     if not found:
         return set(), set(), {}
     legs = {row["id"]: dict(row) for row in found}
