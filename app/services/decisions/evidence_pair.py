@@ -102,7 +102,7 @@ def _words(value, use):
     answered is about that use (`shown_text.about`), else only where it cannot carry words."""
     if use in shown_text.evidence():
         return shown_text.as_data(value, limit=_VALUE_CHARS).text
-    return _show(value) if shown_text.plain(value) else shown_text.MARK
+    return _show(value) if shown_text.loose(value) == str(value) else shown_text.MARK
 
 
 def _heading(value):
