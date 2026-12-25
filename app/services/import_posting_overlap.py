@@ -419,6 +419,19 @@ def _region_header(document, rows, first):
     return structure.party_header(upper, head, 0, (), table._text) or head
 
 
+def _row_numbers_named(headings, rows, first):
+    """The headings of a region, each number column that only counts its rows under the name of a row number."""
+    if not table.table_structure_reading.counted_rows():
+        return headings
+    names = [table._norm(heading) for heading in headings]
+    free = [name for name in _ROW_ORDINAL_NAMES if name not in names]
+    named = list(headings)
+    for index, name in enumerate(names):
+        if free and name not in names[:index] and _issued(name) and table.counts_rows(rows, first, index):
+            named[index] = free.pop(0)
+    return tuple(named)
+
+
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
                    readings=None, unreadable=None, joined=None, merged=None):
     """Only decode originals of rows that already have posting competitors.
@@ -512,6 +525,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                         counts[value.strip(),_book_scope(source_row,card)]+=1
                             recognized = frozenset(item["index"] for items in columns.values() for item in items
                                                    if isinstance(item.get("index"), int))
+                            headings = _row_numbers_named(headings, rows, first)
                             layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns
                         headings, alternatives, ref, has_text, card, counts, recognized, columns = layouts[first]
                         # A formula the row adopts reads by the result the workbook
@@ -902,7 +916,8 @@ _GENERIC_NUMBER = frozenset(("交易单号", "交易号", "交易编号"))
 _ROLE_MARK = "#"
 # Per-row numbering of one table: it tells the rows of that table apart and
 # says nothing about a row of another table.
-_ROW_ORDINAL = frozenset(("序号", "行号", "顺序号", "笔号", "记录号", "流水序号"))
+_ROW_ORDINAL_NAMES = "序号", "行号", "顺序号", "笔号", "记录号", "流水序号"
+_ROW_ORDINAL = frozenset(_ROW_ORDINAL_NAMES)
 # Numbers of a query task or request, shared by every row it returned.
 _REQUEST_NUMBER = re.compile(r"任务|查询|请求|申请|反馈")
 _REMARK_HEADING = re.compile(r"备注|附言|说明|用途|摘要|留言|注释|remark|memo|note|comment", re.IGNORECASE)

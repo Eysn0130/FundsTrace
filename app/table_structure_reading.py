@@ -117,8 +117,8 @@ import re
 import unicodedata
 
 
-VERSION = 16
-POLICY = "table-structure-reading-v16"
+VERSION = 17
+POLICY = "table-structure-reading-v17"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -151,9 +151,11 @@ PLAN_FLAG = "_table_structure_read"
 # heading row of a table that writes its date or its amounts in other words (F93).
 # v16 reads the balance under headings that name it by themselves (importer.PLAIN_SYNONYMS:
 # 本次余额, 结存余额), where nothing else in the row names one.
+# v17 reads a number column that only counts the rows of its table (1, 2, 3 …) as a row number, whatever it is headed,
+# and a number's cell without a digit as blank.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 16))
+_REPLAYED = tuple(range(2, 17))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -161,6 +163,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15",
+            "table-structure-reading-v16",
             POLICY)
 
 
@@ -265,6 +268,11 @@ def near_headings():
 def plain_headings():
     """Balances named by the heading itself (importer.PLAIN_SYNONYMS)."""
     return _since(16)
+
+
+def counted_rows():
+    """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
+    return _since(17)
 
 
 def fixed_headings():

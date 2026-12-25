@@ -5,7 +5,7 @@ import time
 import openpyxl
 import pytest
 
-from test_posting_prints import asked
+from test_posting_prints import asked, counted
 
 
 def _send(client, case_id, name, blob):
@@ -984,16 +984,15 @@ def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_i
 
 def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
     """NOVA1 is no label before VA1: the two numbers differ. Payments are told apart by them where the money went back
-    in between and one balance came twice. Without that, across two files, two payment numbers beside one ledger number
-    and one balance are counted both and asked (Coordinator, 2026-12-25: nothing may be dropped or doubled silently)."""
+    in between and one balance came twice; without that, one ledger number at one second leaving one balance is one
+    posting, whatever the payment number (ruling of 2026-12-24)."""
     case_id = make_case()
     first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1")], "csv"))
     second = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(SPACED, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
     assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 1, 0)
-    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00", "100.00"]
-    assert asked(client, case_id) == 1
+    assert counted(client, case_id) == (1, [("CNY", "100.00")]) and asked(client, case_id) == 0
     case_id = make_case("Synthetic paid back in between")
     first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1"),

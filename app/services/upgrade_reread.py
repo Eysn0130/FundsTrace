@@ -282,13 +282,16 @@ from .cases import ServiceError
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
 #      a digit, whatever its word, or of zeros alone states no number.
-REREAD_GENERATION = 65
+#  66  table-structure-reading-v17: a number column that only counts the rows of its table (1, 2, 3 …) is a row number,
+#      whatever it is headed: two exports that number their own rows print one posting under two such numbers.
+#      A number's cell without a digit is blank in every comparison.
+REREAD_GENERATION = 66
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {65: "1bf674517cb775a5f1acefb099b21d88"}
+READINGS_PINNED = {66: "e078f942a08f5fcf0537790d45e7733c"}
 
 
 def readings_digest():

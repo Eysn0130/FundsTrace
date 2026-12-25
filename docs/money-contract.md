@@ -78,7 +78,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | What the rows write | Payments | Question |
 | --- | --- | --- |
 | 1. Two different transaction numbers, two different balances, or two different holders | two | none, but these are asked: two transaction numbers of two files where the balance after both is one, not zero; two such numbers where a balance is missing and one file writes one of them beside a different payment too, unless they name two counterparties; two holders under one card |
-| 2. One transaction number and one balance after the payment | one, whatever else differs. Two where another issued number of one kind differs between two files, or where the balances of a table show that the account paid twice | none for one; two are asked |
+| 2. One transaction number and one balance after the payment | one, whatever else differs. Two where the balances of a table show that the account paid twice, or where another issued number of one kind differs and the amount came back within the same minute | none for one; two are asked, unless the balances of one table show both |
 | 3. One transaction number, a balance missing | one, where the second is written or the ends agree, no issued number differs, and the table does not list the return under that number | the others |
 | 4. One balance, a number missing | one, where the balance is not zero, the counterparties agree, and the account cannot have come back to that balance: the second is written, or the day (the minute) the row writes holds less moved the other way than the amount | the others |
 | 5. Every cell of two rows of one table alike, the balance written | one, unless the balances show that the account moved twice. A row that writes only the day or the minute needs the balances on both sides of it, and one to the second the balance right before it where the table shows that its bank prints the closing balance of a second beside each row | the others |
@@ -89,7 +89,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 10. One row states a number or a balance, and the other states neither | two | yes |
 
 - Rows 2 to 4 are proof, the others are not. What is not proved is counted. A summary, a branch or a bank name proves neither one payment nor two.
-- Two different real numbers of one kind are never joined by a balance (ruling of 2026-12-25): both rows count, and are asked. A voucher number beside a transaction number is of another kind and contradicts nothing. A cell without a digit, whatever word fills the column, or of zeros alone is no number: it joins no rows and tells none apart.
+- Two different real numbers of one kind are never joined by a balance (ruling of 2026-12-25): both rows count, and are asked. A voucher number beside a transaction number is of another kind and contradicts nothing. A number column that only counts the rows of its table, from 1 on and in the order of the rows, holds row numbers, whatever it is headed: it proves nothing between two tables. A cell without a digit, whatever word fills the column, or of zeros alone is no number: it joins no rows and tells none apart.
 - A payment is what all the rows joined to it state together. A row that differs from any of them is not joined to it, though the row that came first left that cell blank, wrote less of a summary or masked the name.
 - A further issued number that only one of the two rows writes does not tell them apart.
 - Rows are matched one to one within each file. A row of the very facts of a registered payment is that payment before anything else is compared.

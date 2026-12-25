@@ -68,6 +68,7 @@ TABLE = {
     "2 between three files, two balances": ([[but(PAY, balance="")], [PAY], [but(PAY, balance="800.00")]], 2, 0),
     "2 a number column one file leaves blank": ([[but(PAY, paid="1"), but(NEXT, paid="2")], [PAY, NEXT]], 2, 0),
     "2 two payments, a return and a blank": ([[PAY, BACK], [but(PAY, paid="1", note="货款"), BACK], [but(PAY, paid="2", note="往来"), BACK]], 3, 1),
+    "2 another payment number in the other file": ([[but(PAY, paid="1"), but(NEXT, paid="3")], [but(PAY, paid="2"), but(NEXT, paid="3")]], 2, 0),
     "3 a number column one file leaves blank": ([[but(PAY, paid="1", balance="")], [but(PAY, balance="")]], 1, 0),
     "2 the return in a file of its own": ([[but(PAY, paid="1")], [but(PAY, paid="2")], [BACK]], 3, 1),
     "2 three files, two counterparties": ([[but(PAY, **STRANGER)], [PAY], [but(PAY, balance="")]], 1, 0),

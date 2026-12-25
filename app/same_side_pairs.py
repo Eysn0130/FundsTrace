@@ -1275,6 +1275,8 @@ def _numbers_apart(case_id):
         """Whether the two may be asked, as far as number and balance tell."""
         if None not in (one["balance"], other["balance"]):
             return one["balance"] == other["balance"] != 0
+        if not (one["number"] or other["number"] or one["balance"] or other["balance"]):
+            return True
         return bool(one["number"] and other["number"]) and (one["number"] != other["number"] or one["copied"] or other["copied"])
 
     near = {}
@@ -1303,20 +1305,28 @@ def _numbers_apart(case_id):
     stating = import_reprints.stating(case_id, sorted({row["id"] for pair in pairs for row in pair}))
     minutes = time_precision.whole_minutes(case_id, {row["id"]: row["trade_time"] for pair in pairs for row in pair})
 
-    full, partial, open_pairs = set(), set(), {}
+    full, partial, open_pairs, renumbered = set(), set(), {}, {}
     for one, other in pairs:
         pair = (min(one["id"], other["id"]), max(one["id"], other["id"]))
         here, there = stating.get(one["id"], ()), stating.get(other["id"], ())
         if any(left["scope"] and right["scope"] and left["scope"] != right["scope"] for left in rows[one["id"]] for right in rows[other["id"]]):
             continue
         if _numbers_differ(rows[one["id"]], rows[other["id"]]):
-            if None not in (one["balance"], other["balance"]):
+            if any(posting_prints.agree(left, right) == "posting" for left in here for right in there):
+                # One transaction number and one balance: a further number that differs makes two of them only where the
+                # money may have come back in between.
+                renumbered[pair] = False
+            elif None not in (one["balance"], other["balance"]):
                 partial.add(pair)
             elif any((row["source_id"], reading) in repeated for flow in pair for row in rows[flow] if (reading := row["trade"])) and not any(
                     posting_prints.named_apart(left, right) for left in here for right in there):
                 partial.add(pair)
             continue
         told = {posting_prints.agree(left, right) for left in here for right in there}
+        if told and told <= {"blank", "text"}:
+            # Nothing tells them apart any more: the file that did, by a counterparty say, is withdrawn.
+            partial.add(pair)
+            continue
         if "posting" in told:
             full.add(pair)
         elif any(posting_prints.named_apart(left, right) for listed in (here, there) for turn, left in enumerate(listed) for right in listed[turn + 1:]):
@@ -1326,7 +1336,8 @@ def _numbers_apart(case_id):
             open_pairs[pair] = all(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "same"
                                    and (_workbook(left) is None or _workbook(left) != _workbook(right))
                                    for left in rows[one["id"]] for right in rows[other["id"]])
-    full |= import_reprints.one_by_balance(case_id, open_pairs)
+    full |= (proved := import_reprints.one_by_balance(case_id, {**open_pairs, **renumbered}))
+    partial |= renumbered.keys() - proved
     # Flows that are one posting each with each are one. One that may be either of two that are not is one of them: it
     # joins the first, those that write most coming first, in an order no import decides.
     near, group_of, groups = defaultdict(set), {}, []

@@ -215,8 +215,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             balanced = next((link for link in rows if flows[link["flow_id"]]["balance"] is not None), first)
             if fact["balance"] is None and flows[balanced["flow_id"]]["balance"] is not None:
                 fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
-            fact["number"] = fact["number"] or next((flows[link["flow_id"]]["trade_no"] for link in rows
-                                                     if flows[link["flow_id"]]["trade_no"]), "")
+            fact["number"] = fact["number"] or next((number for link in rows
+                                                     if (number := _number(flows[link["flow_id"]]["trade_no"]))), "")
             words = [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]
             if words:
                 # As the row writes it: a minus counted by its flag is a plus among the flows.
@@ -302,7 +302,13 @@ def _position(row):
     return row["source_id"], row["member_path"], int(row["source_row"])
 
 
+def _number(text):
+    """A posting's number, "" where its cell states none: it joins no reversal to a payment."""
+    return "" if not text or sign.placeholder_number(text) else text
+
+
 def _fact(**known):
+    known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
             "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 

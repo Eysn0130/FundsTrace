@@ -1,0 +1,94 @@
+"""Numbers that only count the rows of a table, and words in a number's column, prove nothing between two tables."""
+from itertools import permutations
+
+import pytest
+
+from app import table_import
+from test_automatic_table_import import preview
+from test_folder_evidence import complete
+from test_identity_dedup_p0 import MOMENT, PAID_HEAD, _import, _paid, _table
+from test_posting_prints import asked, counted
+from test_same_payment_table import BARE, HEAD, NAMELESS, NEXT, OTHER, OWN, STRANGER, _cells, _csv, _upload, _withdraw, but
+
+
+def export(first, last, heading, balances, number):
+    """The postings ``first`` to ``last`` of one ledger, their numbers written by ``number`` of the row in the file."""
+    lines, balance = [["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "交易币种", *(["余额"] if balances else []), heading]], 1000
+    for turn in range(20):
+        balance -= turn + 1
+        if first <= turn < last:
+            lines.append([f"2026-01-{turn + 1:02d} 10:00:0{turn % 10}", "6222000011112222", "6222000033334444", "合成乙", "出", f"{turn + 1}.00", "CNY",
+                          *([f"{balance}.00"] if balances else []), number(turn, turn - first)])
+    return "\n".join(map(",".join, lines)).encode()
+
+
+def load(client, make_case, *files):
+    case = make_case("SYN row numbers")
+    for file in files:
+        assert complete(client, case, preview(client, case, file))["stage"] == "done"
+    return case
+
+
+@pytest.mark.parametrize("balances", [True, False], ids=["balances", "no balances"])
+@pytest.mark.parametrize("heading", ["交易流水号", "业务流水号", "凭证号", "日志号"])
+def test_two_exports_that_number_their_own_rows_are_one_ledger(client, make_case, heading, balances):
+    case = load(client, make_case, *(export(*part, heading, balances, lambda turn, row: str(row + 1)) for part in ((0, 13), (6, 20))))
+    assert counted(client, case) == (20, [("CNY", "210.00")]) and asked(client, case) == 0
+
+
+def test_issued_numbers_are_kept(client, make_case):
+    files = [export(*part, "交易流水号", False, lambda turn, row: f"8800{turn * 7 + 13}") for part in ((0, 13), (6, 20))]
+    case = load(client, make_case, *files)
+    assert counted(client, case) == (20, [("CNY", "210.00")])
+    flows = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert all(flow["trade_no"].startswith("8800") for flow in flows)
+
+
+@pytest.mark.parametrize("numbers,counts", [
+    (["1", "2", "3", "4"], True), (["4", "3", "2", "1"], True), (["001", "002", "003"], True), (["No.1", "No.2"], True), (["1"], True),
+    (["1", "", "2", "3", "4", "5", "6", "x", "7", "8"], True), (["1.0", "2.0", "3.0"], True),
+    # From another start on, once more each day, or one for several rows: these may be the bank's.
+    (["501", "502", "503"], False), (["1", "2", "1", "2", "1", "2"], False), (["1", "1", "2", "2", "3", "3"], False),
+    (["1", "7", "9"], False), (["SYN1", "SYN2"], False), (["", ""], False)])
+def test_which_columns_count_their_rows(numbers, counts):
+    assert table_import.counts_rows([["交易流水号"], *([number] for number in numbers)], 1, 0) is counts
+
+
+@pytest.mark.parametrize("dated_first", [True, False])
+def test_a_word_in_the_number_column_keeps_a_dated_copy_the_same_ledger(client, make_case, dated_first):
+    def rows(clock, number):
+        balance, found = 900, []
+        for turn in range(12):
+            balance -= turn + 1
+            found.append([f"2026-01-{turn + 1:02d}{clock}", OWN.format(10007), "合成甲", OTHER.format(20007), "合成乙", "出", f"{turn + 1}.00",
+                          f"{balance}.00", number.format(turn), "CNY", "", ""])
+        return _csv(HEAD, found)
+    files, case = [("day.csv", rows("", "网银转账")), ("time.csv", rows(" 10:00:07", "SYN90{}"))], make_case("SYN dated")
+    for file in files if dated_first else files[::-1]:
+        _import(client, case, *file)
+    assert counted(client, case) == (12, [("CNY", "78.00")]) and asked(client, case) == 0
+
+
+@pytest.mark.parametrize("order", permutations(range(3)), ids=lambda order: "".join(map(str, order)))
+def test_a_return_in_a_later_file_parts_two_payment_numbers_again(client, make_case, order):
+    rows = [_paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY1"),
+            _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY2"),
+            _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "PAY3")]
+    case = make_case("SYN payment numbers")
+    for turn, at in enumerate(order):
+        _import(client, case, f"SYN-{at}.csv", _table([PAID_HEAD, rows[at]], "csv"))
+        if turn == 1 and 2 not in order[:2]:
+            assert counted(client, case) == (1, [("CNY", "100.00")]) and asked(client, case) == 0
+    assert counted(client, case) == (3, [("CNY", "300.00")]) and asked(client, case) == 1
+
+
+@pytest.mark.parametrize("order", permutations(("named", "nameless", "stranger")), ids="-".join)
+def test_a_counterparty_that_only_a_withdrawn_file_wrote_tells_nothing(client, make_case, order):
+    rows = {"named": BARE, "nameless": but(BARE, **NAMELESS), "stranger": but(BARE, **STRANGER)}
+    case, uploads = make_case("SYN withdrawn name"), {}
+    for name in order:
+        uploads[name] = _upload(client, case, f"SYN-{name}.csv", _csv(HEAD, [_cells(rows[name], 0, False), _cells(NEXT, 1, False)]))
+    assert counted(client, case)[0] == 3
+    _withdraw(client, case, uploads["named"])
+    # Joined to the other's payment, or counted beside it and asked: never two in silence.
+    assert (counted(client, case)[0], asked(client, case)) in ((2, 0), (3, 1))

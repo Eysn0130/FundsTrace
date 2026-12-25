@@ -3051,6 +3051,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
+    if reading and region_rows is not None and table_structure_reading.counted_rows():
+        _row_counters(found, region_rows)
     if reading:
         family = _identity_family(headers, profile) or _query_feedback_header(headers)
         alone = (not family and region_rows is not None and table_structure_reading.party_accounts()
@@ -3205,6 +3207,47 @@ class RowNumbers:
     def counts(self):
         return bool(self.numbers and self.others * 5 <= self.numbers + self.others and (
             self.low * 5 >= self.numbers * 4 or self.least < self.LOW and self.steps * 5 >= self.numbers * 4))
+
+
+_ROW_COUNT = re.compile(r"(?:no\.?|第)?(\d{1,15})[笔行条]?", re.IGNORECASE)
+
+
+def counts_rows(rows, first, index):
+    """Whether the numbers of a column below the heading row ``first`` only count the rows of the table: from 1 on (or
+    down to 1), each one more (or less) than the one before; a few blank, broken or left out change nothing. Such a
+    number says nothing of the same row in another table. One that starts higher may be the bank's own and stays one."""
+    heading = _text(rows[first - 1][index]) if first and index < len(rows[first - 1]) else None
+    numbers = others = up = down = 0
+    least = last = None
+    for row in islice(rows, first, None):
+        text = _bare_number(row[index]) if row and index < len(row) else None
+        if text is None:
+            continue
+        if text == heading:
+            break
+        if not (found := _ROW_COUNT.fullmatch(text)):
+            others += 1
+        else:
+            number = int(found[1])
+            numbers += 1
+            up += last is not None and number - last == 1
+            down += last is not None and last - number == 1
+            least, last = number if least is None else min(least, number), number
+        if numbers + others >= 50 and (max(up, down) + 1) * 2 < numbers + others:
+            return False
+    return bool(numbers and least <= 1 and others * 5 <= numbers + others and max(up, down) * 5 >= (numbers - 1) * 4)
+
+
+def _row_counters(found, region_rows):
+    """No transaction number is read from a column that only counts the rows of its table, unless a row names the
+    original it takes back by that number (原流水号：3): inside the table it then tells which."""
+    if items := found.get("trade_no"):
+        rows, first = region_rows[:2]
+        if kept := [item for item in items if not counts_rows(rows, first, item["index"])]:
+            found["trade_no"] = kept
+        elif not any("原" in text and table_amount_sign.original_number(text) for row in islice(rows, first, None)
+                     for cell in row or () if (text := _text(cell))):
+            del found["trade_no"]
 
 
 def _party_account(headers, profile, found, region_rows):
@@ -10679,6 +10722,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("invalid_direction" if unproved_payment_marker or unread_flag else "missing_direction")
     if mode is None:
         issues.append("unknown_table")
+    from .services.import_posting_overlap import is_placeholder
     fields, identities = {}, {}
     identity_trace = {}
     has_reference_extension = False
@@ -10693,6 +10737,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             identities[field] = stated
         else:
             fields[field] = _field(row, candidates, field, issues)
+            if field == "trade_no" and table_structure_reading.counted_rows() and is_placeholder(fields[field]):
+                # A cell without a digit states no number (ruling of 2026-12-25): as a blank one, in every comparison.
+                fields[field] = ""
     coded_account = any(item.get("coded_bank_csv") for item in candidates.get("self_account", ()))
     card_stands_in = table_structure_reading.fixed_headings()
     if coded_account and not identities["self_account"][0] and not card_stands_in:
