@@ -545,6 +545,8 @@ def plan(case_id, import_id, preview, *, layout=None):
             if read is not None and column.blank:
                 # An empty column tells nothing of its use.
                 skipped.append((position, key, SHAPE_UNTOLD))
+            elif not choices and uses == ("trade_no",) and read is not None and column.counts_rows:
+                continue  # a row counter, kept as its own column: nothing is left open there
             elif not choices:
                 skipped.append((position, key, SHAPE_VETO if named else COLUMN_ROLE_CONFLICT))
             elif all_status_held and set(choices) <= {"summary", "channel"}:
@@ -1613,7 +1615,9 @@ def settle_readings(case_id, import_id, preview):
         size = size and size * 2
         for key in taken:
             del found[key]
-        preview["automatic"] = automatic_after_readings(case_id, before, preview)
+        # An upload that waits for the user's word on its direction values goes on waiting.
+        preview["automatic"] = automatic_after_readings(case_id, before, preview) and (
+            before.get("automatic") is True or not imports._words_wait(preview))
     return preview
 
 

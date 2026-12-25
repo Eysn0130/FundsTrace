@@ -15,6 +15,8 @@ import unicodedata
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+from app import originals
+
 from .engine import digest, verify
 
 PLAIN = {".md", ".txt", ".csv"}
@@ -421,7 +423,9 @@ def save_original(folder, sha, data):
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
+            originals.release(target)  # Windows replaces no file that is marked read-only
             os.replace(part, target)
+            originals.keep(target)
         finally:
             part.unlink(missing_ok=True)
     verify(target, sha)

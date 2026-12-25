@@ -101,7 +101,7 @@
   });
   const AGENT_REASONS = Object.freeze({
     tar_missing: '系统缺少解压组件', disk_full: '磁盘空间不足', verify_failed: '组件校验未通过', unpack_failed: '组件解包失败',
-    path_too_long: '用户目录路径过长', harness_start_failed: 'Agent 组件未能启动', session_failed: '会话未能启动', timeout: '准备时间过长',
+    path_too_long: '用户目录路径过长', data_unprotected: '案件数据未能设置访问保护', harness_start_failed: 'Agent 组件未能启动', session_failed: '会话未能启动', timeout: '准备时间过长',
   });
   const STAGE_EASE_MS = 600;
   const startedAt = performance.now();
