@@ -208,6 +208,11 @@ test('dates in the forms of statements and contracts, limits in commands, and ra
   for (const command of ['amount = 9600', 'print("金额 %.2f 元" % 9600)', 'print("金额", 9600)', 'print("9,600.00")']) assert.deepEqual(missing('9,600.00 元', file('9600.00', command)), ['9,600.00 元'], command);
   assert.deepEqual(missing('收款人：张建国', [user('收款人是张建国吗？'), ...used('pwsh', {command:"print('张建国', '张建国' in t)"}, '张建国 False')]), ['张建国']);
   assert.deepEqual(missing('收款人：周测试', file('收款人：周测试', 'Get-Content "北京测试公司\\周测试收据.txt"')), []);
+  // An amount beside a percentage is still an amount.
+  assert.deepEqual(missing('货款 8,600.00 元，税额 1,118.00 元', file('货款,8600.00,13%,1118.00')), []);
+  assert.deepEqual(missing('借款 500,000.00 元，利率 12%', file('借款人民币500,000.00，12%年利率')), []);
+  assert.deepEqual(missing('金额 9,600.00，50% 为定金', file('金额 8,600.00')), ['9,600.00']);
+  assert.deepEqual(missing('金额：9600，13% 税率', file('金额 8,600.00')), ['9600']);
   assert.deepEqual(missing('2026年4月9日', file('打印 2026-03-01\n利率 4.9，条款 1.2.10')), ['2026年4月9日']);
   assert.deepEqual(missing('收款人：张建国', file('收款人:张建国', 'echo 收款人:张建国>a.txt; cat a.txt')), ['张建国']);
   assert.deepEqual(missing('大华测试源贸易有限公司', file('北京测试源贸易有限公司')), ['大华测试源贸易有限公司']);

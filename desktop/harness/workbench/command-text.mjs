@@ -208,7 +208,7 @@ const COIN = '(?:人民币|USD|US\\$|RMB|CNY|HKD|EUR|JPY|GBP|[¥$€£])';
 const SUM = '(?:金额|合计|总计|共计|小计|总额|余额|实付|实收|应付|应收|单价|价款|货款|税额|押金|定金|总价|价格|费用|本金|利息|借款|付款|支付|收款|转账|付了|收到|共)';
 const COUNT = /^\s*(?:笔|张|页|行|条|个|人|次|份|年|月|日|号|天|项|户|家|种|列|字|件|期|封|套|台|处|组|批|小时|分钟)/;
 const apart = text => text.replace(/(USD|RMB|CNY|HKD|EUR|JPY|GBP)(?=\d)/gi, '$1 ');
-const NUMBER = /(?<![A-Za-z\d.])((?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?!\d)(?:\.\d+)?)(?:\s*([千万亿])(?!分))?(\s*(?:元|圆|块|美元|港币|港元|欧元|日元|英镑))?(?![\d.,]*\s*%)/g;
+const NUMBER = /(?<![A-Za-z\d.])((?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?!\d)(?:\.\d+)?)(?:\s*([千万亿])(?!分))?(\s*(?:元|圆|块|美元|港币|港元|欧元|日元|英镑))?(?!\d|\.\d|\s*%)/g;
 const GROUPS = /(?<=\d{3})[ -](?=\d{3})/g;
 const FILE = /[^\s"'“”「」《》，。；|()]{0,200}\.(?:pdf|docx?|xlsx?|pptx?|csv|tsv|txt|md|json|html?|png|jpe?g|py|ps1|zip|log)\b/gi;
 const GIVEN = new RegExp(FILE.source.replace('[^', '[^>:='), 'gi');
