@@ -9,7 +9,6 @@ import pytest
 from openpyxl import Workbook
 
 from app.services import desktop_model_trial as trial, imports
-from original_fixtures import overwrite
 from test_api_v1 import poll
 from test_assistance import ask_flow
 from test_bank_posting_pairs import encoded, entries
@@ -281,7 +280,7 @@ def test_import_review_reads_only_one_current_original_row(client, make_case, mo
         if scenario == "second_read":
             return {"read": "L5"}
         if scenario == "changed":
-            overwrite(imports._path(preview["import_id"], ".csv"), original.replace(b"000913", b"000999"))
+            imports._path(preview["import_id"], ".csv").write_bytes(original.replace(b"000913", b"000999"))
         return column_choices(view, cite=scenario != "wrong_note")
 
     stub = ModelStub(first, recheck)

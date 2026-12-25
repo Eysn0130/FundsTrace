@@ -8,7 +8,6 @@ import pytest
 
 from app import table_import, table_source_roles
 from app.services import imports
-from original_fixtures import overwrite
 from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_cases import archive_of, exported, import_package, members, rewrite_parquet
@@ -943,7 +942,7 @@ def test_layout_rejects_stale_and_changed_originals(client, make_case):
     view, url, revision = setup_review(client, case)
     body = {**revision, "member_path": "table.csv"}
     changed = UNKNOWN.replace(b"100.25", b"100.26")
-    overwrite(imports._path(view["import_id"], ".csv"), changed)
+    imports._path(view["import_id"], ".csv").write_bytes(changed)
     assert client.post(url, json=body).json()["error"]["code"] == "source_changed"
     assert client.post(url + "/dry-run", json={**revision, "regions": [region()]}).json()["error"]["code"] == "source_changed"
     assert client.post(url, json={**body, "revision": "0" * 32}).json()["error"]["code"] == "ready_evidence_stale"

@@ -11,7 +11,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from knowledge_fixtures import DRAFT, document, edition, page
-from original_fixtures import overwrite
 from test_knowledge_service import P, Models, bind, kb, opened, wait
 
 from app import paths as app_paths
@@ -461,7 +460,7 @@ def test_invalid_revision_or_damaged_source_still_stops_reopen(desk, damage):
     folder = old_edition(desk)
     view = engine.read(folder / "view.json")
     if damage == "original":
-        overwrite(folder / "originals" / view["documents"][0]["sha256"], b"changed")
+        (folder / "originals" / view["documents"][0]["sha256"]).write_bytes(b"changed")
     else:
         view["page_edits"]["p-guide"][damage] = {"base": "changed", "targets": {"Topic": "wrong"}, "version": 1}[damage]
         engine.write(folder / "view.json", view)

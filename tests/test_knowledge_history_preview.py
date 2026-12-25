@@ -1,7 +1,6 @@
 """History previews must describe the edition that the desk will actually open."""
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from original_fixtures import overwrite
 from test_knowledge_service import Models, bind, kb, opened
 from test_knowledge_wiki_edit import HEAD, change, desk, old_edition, post, publish, row
 
@@ -98,7 +97,7 @@ def test_unverifiable_history_does_not_leak_raw_counts_or_block_intact_editions(
     root = paths.case_root("7")
     target = root / library.state(root)["lineage"][1]
     doc = first["view"]["documents"][0]
-    overwrite(target / "originals" / doc["sha256"], b"damaged")
+    (target / "originals" / doc["sha256"]).write_bytes(b"damaged")
     current = bind(client, window, request=3).json()
     assert current["history"][1] == {"unavailable": True}
     assert current["view"] == second["view"]
@@ -119,7 +118,7 @@ def test_unreadable_branch_is_refused_without_changing_the_current_edition(desk)
     prev = switch(client, first, "rollback")
     fork = publish(client, prev, **change(prev, "另一版本"))
     number = fork["branches"][0]["number"]
-    overwrite(target / "originals" / first["view"]["documents"][0]["sha256"], b"damaged")
+    (target / "originals" / first["view"]["documents"][0]["sha256"]).write_bytes(b"damaged")
     current = bind(client, window, request=3).json()
     assert current["branches"] == [{"number": number, "unavailable": True}]
     assert post(client, current, "branch", number=number).status_code == 409

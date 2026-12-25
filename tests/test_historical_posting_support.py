@@ -8,7 +8,6 @@ import pytest
 
 from app import table_structure_reading as structure
 from app.services import imports, import_posting_overlap, legacy_posting_support, upgrade_reread
-from original_fixtures import overwrite
 from test_automatic_table_import import preview
 from test_cross_source_support import cold_reopen
 from test_feedback_package import _archive, _members, _mutate
@@ -289,10 +288,10 @@ def test_legacy_export_uses_another_verified_original_if_the_first_is_damaged(
     originals = [_earlier(client, cid, monkeypatch, 2, raw, duplicate=bool(index)) for index in range(2)]
     later = _commit(client, cid, preview(client, cid, raw))["result"]
     _legacy_journal(client, database, make_case, later, raw)
-    overwrite(imports._path(originals[0]["source_id"], ".csv"), b"SYN damaged original")
+    imports._path(originals[0]["source_id"], ".csv").write_bytes(b"SYN damaged original")
     _, restored = export_import(client, cid)
     assert _facts(client, restored) == [(ROW[0], "10.01", ROW[5], "")]
-    overwrite(imports._path(originals[1]["source_id"], ".csv"), b"SYN damaged original")
+    imports._path(originals[1]["source_id"], ".csv").write_bytes(b"SYN damaged original")
     assert client.get(f"/api/cases/{cid}/export").status_code == 409
 
 
@@ -458,7 +457,7 @@ def test_a_readable_copy_of_the_same_record_can_authorize_the_replay(
     raw = _book(2)
     copies = [_earlier(client, cid, monkeypatch, 2, raw, duplicate=bool(index)) for index in range(2)]
     for index in missing:
-        overwrite(imports._path(copies[index]["source_id"], ".csv"), b"SYN damaged original")
+        imports._path(copies[index]["source_id"], ".csv").write_bytes(b"SYN damaged original")
     result = _commit(client, cid, preview(client, cid, raw))["result"]
     assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (
         (0, 0, 1) if len(missing) == 2 else (0, 1, 0))
@@ -706,7 +705,7 @@ def test_unverifiable_legacy_export_names_the_import_and_withdrawal_clears_it(
     later = _commit(client, cid, preview(client, cid, raw))["result"]
     _legacy_journal(client, database, make_case, later, raw)
     before = _facts(client, cid)
-    overwrite(imports._path(earlier["source_id"], ".csv"), b"SYN damaged original")
+    imports._path(earlier["source_id"], ".csv").write_bytes(b"SYN damaged original")
     refused = client.get(f"/api/cases/{cid}/export")
     assert refused.status_code == 409
     [name] = [row["filename"] for row in database.q_raw("select filename from import_sources where source_id=?",
@@ -727,7 +726,7 @@ def test_a_named_import_whose_own_original_is_damaged_is_deleted_without_losing_
     later = _commit(client, cid, preview(client, cid, raw))["result"]
     _legacy_journal(client, database, make_case, later, raw)
     before = _facts(client, cid)
-    overwrite(imports._path(later["source_id"], ".csv"), b"SYN damaged original")
+    imports._path(later["source_id"], ".csv").write_bytes(b"SYN damaged original")
     refused = client.get(f"/api/cases/{cid}/export")
     assert refused.status_code == 409 and "删除后不少流水" in refused.json()["detail"]
     _withdraw(client, cid, later)
@@ -746,7 +745,7 @@ def test_unverifiable_promoted_history_is_restored_by_uploading_the_file_again(
     # Read again beside it the old source states the payment as well (posting-identity-v14): withdraw it.
     _withdraw(client, cid, old)
     _legacy_journal(client, database, make_case, current, raw)
-    overwrite(imports._path(old["source_id"], ".csv"), b"SYN damaged original")
+    imports._path(old["source_id"], ".csv").write_bytes(b"SYN damaged original")
     refused = client.get(f"/api/cases/{cid}/export")
     assert refused.status_code == 409
     assert "删除后会少 1 笔流水" in refused.json()["detail"] and "手头有该原文件" in refused.json()["detail"]

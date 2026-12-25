@@ -40,6 +40,14 @@ def _database_lock_order(request):
     assert not found, f"database lock order: {found}"
 
 
+@pytest.fixture(autouse=True)
+def _originals_may_be_damaged(request, monkeypatch):
+    """Many tests damage a kept original to see it refused; the read-only mark has tests of its own."""
+    if request.node.path.name != "test_originals.py":
+        from app import originals
+        monkeypatch.setattr(originals, "keep", lambda path: None)
+
+
 def pytest_terminal_summary(terminalreporter):
     for (kind, site), (count, first) in sorted(_SURVEY.items()):
         terminalreporter.write_line(f"LOCK-SURVEY {kind} {site} tests={count} first={first}")

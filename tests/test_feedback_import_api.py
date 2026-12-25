@@ -10,7 +10,6 @@ from decimal import Decimal
 
 import pytest
 
-from original_fixtures import overwrite
 from app import db, case_packages
 from app.feedback_import import COLUMNS, SCHEMAS
 from app.services import imports
@@ -192,7 +191,7 @@ def test_fixed_zip_plan_source_change_and_explicit_batch_removal(client, databas
     assert {r["disposition"]: r["n"] for r in states} == {"removed": 4, "unresolved": 2, "non_monetary": 1, "non_transaction": 1, "auxiliary": 1}
     assert complete(client, cid, preview(client, cid, content))["result"]["ok"] == 4
     altered = preview(client, cid, content)
-    overwrite(database.DATA_DIR / "uploads" / f"{altered['import_id']}.zip", b"changed")
+    (database.DATA_DIR / "uploads" / f"{altered['import_id']}.zip").write_bytes(b"changed")
     response = client.post(f"/api/v1/cases/{cid}/imports/{altered['import_id']}/commit", json={"mode": "B", "mapping": altered["mapping"]})
     assert response.status_code == 409 and response.json()["error"]["code"] == "source_changed"
 

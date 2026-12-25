@@ -8,7 +8,6 @@ import time
 import zipfile
 from datetime import datetime,timedelta
 from decimal import Decimal
-from original_fixtures import overwrite
 
 
 HEADERS=['交易流水号','交易时间','本方账号','本方户名','对方账号','对方户名','收付标志','交易金额','币种']
@@ -122,7 +121,7 @@ def test_report_case_revision_integrity_and_html_escape(client,database,make_cas
     assert embedded['report']['summary']['in_amount']=='123.45'
     assert embedded['report']['accounts']['items'][0]['names']==['<script>alert(1)</script>']
     assert '\\u003cscript\\u003e' in doc.text
-    path=imports._path(preview['import_id'],'.csv');overwrite(path,b'X'*len(raw))
+    path=imports._path(preview['import_id'],'.csv');path.write_bytes(b'X'*len(raw))
     verify=client.post(base+'/report/verify',params={'member_path':'table.csv','expected_revision':revision})
     assert verify.status_code==200 and verify.json()['status']=='mismatch'
     assert verify.json()['observed_sha256'] is None

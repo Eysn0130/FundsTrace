@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 from knowledge_fixtures import FIRST, SECOND
-from original_fixtures import overwrite
 
 from app.services.knowledge import intake, materials
 
@@ -126,7 +125,7 @@ def test_originals_are_stored_once_and_checked_on_read(tmp_path):
     materials.save_original(tmp_path, digest, data)
     materials.save_original(tmp_path, digest, data)
     assert materials.read_original(tmp_path, {"sha256": digest}) == data
-    overwrite(tmp_path / "originals" / digest, data + b" ")
+    (tmp_path / "originals" / digest).write_bytes(data + b" ")
     with pytest.raises(ValueError, match="changed"):
         materials.read_original(tmp_path, {"sha256": digest})
     with pytest.raises(ValueError):

@@ -2,7 +2,6 @@
 from hashlib import sha256
 
 from app.services import imports
-from original_fixtures import overwrite
 from test_identity_dedup_p0 import LEDGER_HEAD, _flows, _import, _sources, _table
 
 
@@ -50,7 +49,7 @@ def _edge_review(client, case_id, canvas_id):
 
 def _damage(source_id, blob):
     """Same size, other bytes: the retained original no longer matches its registered digest."""
-    overwrite(imports._path(source_id, ".csv"), blob.replace(b"100.00", b"999.00"))
+    imports._path(source_id, ".csv").write_bytes(blob.replace(b"100.00", b"999.00"))
 
 
 def _record(client, case_id, canvas_id, flow_id, token):
