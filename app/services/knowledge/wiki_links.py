@@ -32,21 +32,38 @@ def links(text, *, allow_helper=True):
     return [m for m, flag in zip(matches, mask) if flag == ord("1")]
 
 
-def _label(match):
-    return re.split(r"\\?\|", match[1])[-1].strip().rpartition("/")[2] if "|" not in match[1] else re.split(r"\\?\|", match[1])[-1].strip()
+# Code, escapes and proper links stay as they are.
+_INTACT = re.compile(r"(^(?:```|~~~).*?(?:^(?:```|~~~)[^\n]*$|\Z)|\[\[[^\[\]\r\n]+\]\]|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|\\[\[\]])", re.S | re.M)
+_KINDS = "entity|concept|summary|synthesis|comparison|index|overview|review|source"
+
+
+def _words(match):
+    target, bar, label = match[1].replace("\\|", "|").partition("|")
+    return label.strip() if bar else re.sub(rf"^(?:{_KINDS})/", "", target)
 
 
 def without_broken(text):
-    """The text with every link that is not closed or not opened properly turned into its words. Code stays as it is."""
-    if "[[" not in text and "]]" not in text:
+    """The text with every link that is not closed or not opened properly turned into its words."""
+    if "[" not in text and "]]" not in text:
         return text
-    parts = re.split(r"(^(?:```|~~~).*?^(?:```|~~~)[^\n]*$|(`+)(?!`).*?(?<!`)\2(?!`))", text, flags=re.S | re.M)
-    for n in range(0, len(parts), 3):
-        part = re.sub(r"(?<!\\)\[\[([^\[\]\r\n]+)\](?!\])", _label, parts[n])
-        part = re.sub(r"(?<![\[\\])\[([^\[\]\r\n|]+\|[^\[\]\r\n]+)\]\]", _label, part)
-        part = re.sub(r"(?<!\\)\[\[([^\[\]\r\n]+)$", _label, part, flags=re.M)
-        parts[n] = re.sub(r"(?<!\\)\[\[(?![^\[\]\r\n]+\]\])", "", part)
-    return "".join(part for n, part in enumerate(parts) if n % 3 != 2)
+    out, at = [], 0
+    for match in [*_INTACT.finditer(text), None]:
+        part = text[at:match.start() if match else len(text)]
+        part = re.sub(r"\[\[(?!\s*\d)([^\[\]\r\n]+)\](?!\])", _words, part)
+        part = re.sub(rf"\[((?:{_KINDS})/[^\[\]\r\n|]+(?:\|[^\[\]\r\n]+)?)\]\]?(?!\()", _words, part)
+        part = re.sub(r"\[([^\[\]\r\n|]+\|[^\[\]\r\n]+)\]\]", _words, part)
+        # The rest of a link whose other end is missing, stands on another line or holds brackets of its own.
+        part = re.sub(rf"\[\[(?!\s*[\d\[])(?:[^\[\]\r\n|]*?\\?\||(?:{_KINDS})/)?", "", part)
+        lines = part.split("\n")
+        for n, line in enumerate(lines):
+            while (end := line.find("]]")) >= 0 and (inside := line.count("[", 0, end) - line.count("]", 0, end)) < 2:
+                line = line[:end] + "]" * inside + line[end + 2:]
+            lines[n] = line
+        out.append("\n".join(lines))
+        if match:
+            out.append(match[0])
+            at = match.end()
+    return "".join(out)
 
 
 def rewrite(text, replace, *, allow_helper=True):

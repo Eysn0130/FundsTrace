@@ -1,129 +1,188 @@
 """Whether a person's name in the Wiki is a complete name of the originals. Chinese text does not mark where one ends.
 
 "今收到林合成交来借款" can be read as 林合 + 成交来 or as 林合成 + 交来. Only a mention whose end is visible settles it:
-one before punctuation, a cell border, the end of a line, or a word that no name ends in. Other documents of the case
-may settle it too. No name is taken from a list. The surnames only tell which titles can be a person."""
-from functools import cache
+one before punctuation, a cell border, the end of a paragraph, or a word that no name ends in. Other documents of the
+case may settle it too. No name is taken from a list. The surnames only tell which titles can be a person."""
 import re
+import unicodedata
 
-_SURNAMES = ("王李张刘陈杨黄赵吴周徐孙马朱郑何郭高林罗梁宋谢唐许韩曹邓萧肖叶苏魏蒋田杜丁沈姜范江傅付钟卢汪戴崔任陆廖姚方金邱丘夏谭韦贾邹石熊孟秦"
-             "阎闫白侯万程黎彭董薛袁潘于余冯蔡段雷龙史陶贺顾毛郝龚邵钱严覃武戚莫孔汤尹易常温乔赖文庞樊兰殷施洪翟安颜倪牛俞章鲁葛柳齐毕聂焦向欧关"
-             "麦项祝岳耿梅骆符辛管舒柯裴路霍左阮祁米农丛单曲涂包卞蓝涉穆成游詹盛边车房裘解应宗娄屈鲍司裘纪童凌卓冉费")
-_DOUBLE = "欧阳|上官|司马|诸葛|司徒|东方|皇甫|尉迟|公孙|慕容|令狐|宇文|长孙|端木|夏侯|南宫"
-_HAN = "\u3400-\u9fff"
-_NAME = re.compile(rf"(?:(?:{_DOUBLE})[{_HAN}]{{0,2}}|[{_SURNAMES}][{_HAN}]{{0,3}})")
+_SURNAMES = (
+    "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄"
+    "和穆萧肖尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱丘骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑"
+    "裴陆荣翁荀羊惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰从鄂索咸籍赖卓蔺屠蒙池乔阴胥能苍双闻莘党翟谭贡劳逄姬申扶堵冉宰郦雍"
+    "璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴瞿阎闫充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东殳沃利蔚越夔隆师巩厍聂晁勾敖融冷訾辛阚那简饶空曾毋沙乜养鞠须丰巢关蒯相查后荆红游竺权逯盖益桓公"
+    "付代覃兰涂肖冼佟仝苟奉母迟楚辜麦祃原矫展台檀战帅宛闻海区欧岳佘牟商阳隋揭邸亓苑扬门谌尉仉鹿茆阿尧粟初衣邝门由官冶良但庹晋鲜丛岩撒言战种")
+_DOUBLE = ("欧阳|上官|司马|诸葛|司徒|司空|东方|皇甫|尉迟|公孙|公冶|公羊|慕容|令狐|宇文|长孙|端木|夏侯|南宫|闻人|赫连|澹台|宗政|濮阳|淳于|单于|太叔|申屠|仲孙|轩辕|钟离"
+           "|鲜于|闾丘|亓官|司寇|呼延|百里|东郭|南门|西门|左丘|第五|拓跋|完颜|独孤")
+_HAN = "〇\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
+_NAME = re.compile(rf"(?:{_DOUBLE})[{_HAN}]{{0,2}}|[{_SURNAMES}][{_HAN}]{{0,3}}")
 # Ordinary words of case files that begin with a character that is also a surname.
 _WORDS = re.compile(
-    "(?:付款|付息|金额|金融|金属|余额|余款|项目|项下|单据|单位|单价|管理|应收|应付|应急|温度|温州|安全|安装|安徽|常务|常规|常州|成本|成员|成果|成都"
-    "|任务|任职|程序|章程|白银|黄金|黄山|包装|路费|车辆|车位|车款|房屋|房产|房款|左右|文件|文书|万元|方案|方式|方法|关系|关联|关于|解除|易货|高铁|高速"
-    "|高管|江苏|江西|武汉|石油|石家庄|农业|农民|农行|农村|毛利|沈阳|郑州|徐州|苏州|龙头)"
-    "|.*(?:公司|银行|支行|分行|法院|委员会|集团|中心|单位|合同|协议|凭证|单据|回单|账户|款项|金额|项目|资料|记录|证明|证书|清单|经理|主任|会计|法官|律师"
-    "|[表据件款票函总])$")
+    "(?:付款|付息|代理|代表|代办|金额|金融|金属|余额|余款|项目|项下|单据|单位|单价|管理|应收|应付|应急|温度|安全|安装|常务|常规|成本|成员|成果|成立|任务|任职"
+    "|程序|章程|白银|黄金|包装|路费|车辆|车位|车款|房屋|房产|房款|左右|文件|文书|万元|方案|方式|方法|关系|关联|关于|解除|易货|高铁|高速|高管|高新|石油|农业|农民"
+    "|农行|农村|毛利|龙头|时间|时限|全部|全额|公司|公安|公证|公告|商业|商品|商务|国家|国有|国际|国内|国债|经营|经济|经办|计划|计算|明细|通知|通信|利息|利率|利润"
+    "|家庭|家属|家具|水费|水电|水果|水泥|海关|海鲜|台账|权利|权益|居民|居间|相关|原件|原告|原料|支出|支付|支票|都市|平台|平方|双方|经理|经纪|终止|连带|保险|广告|满意|师傅"
+    "|简介|印章|印鉴|空调|能源|越野|强制|红利|丰田|荣威|东风|安徽|常州|成都|温州|黄山|江苏|江西|武汉|石家庄|沈阳|郑州|徐州|苏州|杭州|宁波|宁夏|广东|广西|广州|云南|山东|山西|海南|台湾|昌平|通州)"
+    "|.*(?:公司|银行|支行|分行|法院|委员会|集团|中心|单位|合同|协议|凭证|单据|回单|账户|款项|金额|项目|资料|记录|证明|证书|清单|经理|主任|会计|法官|律师|广场|小区"
+    "|[表据件款票函总区县市镇村省材酒费租库厂店街])$")
 # A name does not end in these, and no verb that follows a name begins with them.
-_AFTER = r"(?:的|之间|及|把|被|或|等人|本人|先生|女士|同志)"
+_AFTER = re.compile("的|之间|及|把|被|或|等人|本人|先生|女士|同志")
 # These may end a name as well, so one alone settles nothing for a short name.
 _LINKS = "与和向从在于将对是为因自至须已未又也均共分即拟并应"
 # The last character of a would-be name and the link behind it, when the two are one verb.
 _VERB = re.compile("[交付借还转汇给归划拨存打支][与于至向自从]|[来出取]自|[属位系签]于|[作称视认改定列记写成]为")
+_ROLE = (r"(?:(?:出借|借款|收款|付款|证明|见证|经办|担保|保证|委托|受托|代理|联系|负责|申请|当事|债权|债务|持有|开户|持卡|汇款|承租|出租|买受|出卖|签收|被告|原告)人?"
+         r"|[甲乙丙丁买卖]方|姓名|户名|户主|法定代表人|经理|股东)")
 _LABEL = re.compile(rf"(?:姓名|户名|[甲乙丙丁]方|[{_HAN}]{{1,4}}[人员方])(?:（[^（）\n]{{0,12}}）|\([^()\n]{{0,12}}\))?"
                     r"\s*(?:[：:]|(?:\s\|\s)(?:[A-Z]{1,3}\d+|第 \d+ 列)　)\s*")
+_GAP = re.compile(rf"(?<=[{_HAN}]) (?=[{_HAN}])")
+# Stands where a page or a wrapped line breaks off, so that nobody can tell what follows.
+_OPEN = "\ue000"
 
 
-def person(title):
-    """The name in a title that can be a person's, or None."""
-    name = re.sub(r"\s*[（(].*$|(?:先生|女士|同志)$", "", title.strip())
-    name = re.sub(rf"(?<=[{_HAN}])\s+(?=[{_HAN}])", "", name)
-    return name if _NAME.fullmatch(name) and not _WORDS.match(name) else None
+def people(title):
+    """The names in a title that can be a person's."""
+    title = _GAP.sub("", re.sub(r"[（(][^（）()]*[）)]?", " ", title)).strip()
+    found = []
+    for part in re.split(rf"[：:、，,/／;；&|\s]+|(?<=[{_HAN}]{{2}})[与和](?=[{_HAN}]{{2}})", title):
+        name = re.sub("(?:先生|女士|同志)$", "", re.sub(rf"^{_ROLE}(?=[{_HAN}])", "", part))
+        if _NAME.fullmatch(name) and not _WORDS.match(name):
+            found.append(name)
+    return found
 
 
 def _longest(name):
     return 4 if re.match(_DOUBLE, name) else 3
 
 
-def _joined(text):
-    """The text with the lines joined that only the page width broke."""
-    lines = text.split("\n")
-    widest = max(map(len, lines))
-    return "".join(line + ("" if len(line) >= 16 and len(line) * 5 >= widest * 4 else "\n") for line in lines)
+def _width(line):
+    return sum(2 if unicodedata.east_asian_width(char) in "WFA" else 1 for char in line)
+
+
+# A line that holds a name alone or behind a short label.
+_ALONE = re.compile(rf"\s*(?:.*[：:|]\s*|[{_HAN}]{{0,3}}[人方员名]\s*)?(?:{_NAME.pattern})")
+
+
+def flowing(texts, *, headings=False):
+    """The passages of a page layout as running text. A line end stays only where it is no accident of the width.
+
+    With `headings` a short line stays a line of its own, whatever follows."""
+    lines = []
+    for text in texts:
+        own = [line.strip() for line in re.split(r"\r\n|[\r\n\f\v]", text)]
+        widest = max(map(_width, own))
+        lines += [(line, (headings or widest >= 32) and _width(line) * 5 >= widest * 4) for line in own]
+    out = []
+    for (line, full), (after, _) in zip(lines, [*lines[1:], ("", False)]):
+        out.append(line)
+        if re.search(r"[\d,，.]$", line) and re.match(r"[\d,，.]", after) and re.search(r"\d[,，.]?$", line):
+            continue  # one figure on two lines
+        if not re.search(rf"[{_HAN}]$", line) or not full and (headings or not after or _ALONE.fullmatch(line)) or (
+                headings and re.match(rf"[{_HAN}]{{1,8}}[：:]", after)):
+            out.append("\n")
+        elif not re.match(rf"[{_HAN}]", after):
+            out.append(_OPEN + "\n")
+    return "".join(out)
+
+
+def _kept(method):
+    """Remember results in the object itself, so that they go when it goes."""
+    def call(self, *args):
+        key = method.__name__, args
+        if key not in self._memo:
+            self._memo[key] = method(self, *args)
+        return self._memo[key]
+    return call
 
 
 class Names:
     """The complete names that the originals of one case prove."""
 
-    def __init__(self, passages):
-        """`passages`: {document id: [text, ...]}, everything the originals say now."""
-        self.texts = {key: "\n\n".join(map(_joined, texts)) for key, texts in passages.items()}
-        self.all = "\n\n".join(self.texts.values())
-        self.listed = {match[0] for label in _LABEL.finditer(self.all)
-                       if (match := re.compile(rf"{_NAME.pattern}(?![{_HAN}])").match(self.all, label.end())) and person(match[0])}
+    def __init__(self, passages, office=()):
+        """`passages`: {document id: [text, ...]}, all that the originals say now. The line ends in `office` files are real."""
+        self._memo, self._part, parts, at = {}, {}, [], 0
+        for key, texts in passages.items():
+            text = _GAP.sub("", "\n\n".join(texts) if key in office else flowing(texts)) + "\n\n"
+            self._part[key] = at, at + len(text)
+            at += len(text)
+            parts.append(text)
+        self._all = "".join(parts)
+        self.listed = {match[0] for label in _LABEL.finditer(self._all) if (match := _LISTED.match(self._all, label.end()))
+                       and not _WORDS.match(match[0])}
 
-    @cache
-    def _follows(self, name):
-        """What stands behind each mention."""
-        spaced = r"[ 　]?".join(map(re.escape, name))
-        return [self.all[m.end():m.end() + 3] for m in re.finditer(spaced, self.all)]
+    @_kept
+    def _mentions(self, name):
+        """(position, what stands behind it) of each mention."""
+        found, at = [], self._all.find(name)
+        while at >= 0:
+            end = at + len(name)
+            found.append((at, self._all[end:end + 3]))
+            at = self._all.find(name, end)
+        return found
 
     @staticmethod
     def _ends(rest):
-        return not re.match(rf"[{_HAN}]", rest) or bool(re.match(_AFTER, rest))
+        return not re.match(rf"[{_HAN}{_OPEN}]", rest) or bool(_AFTER.match(rest))
 
     @staticmethod
     def _linked(name, rest):
-        return rest[:1] in _LINKS and name[-1] not in _LINKS and not _VERB.fullmatch(name[-1] + rest[:1])
+        return rest[0] in _LINKS and name[-1] not in _LINKS and not _VERB.fullmatch(name[-1] + rest[0])
 
-    @cache
+    @_kept
     def whole(self, name):
         """Whether some mention shows that the name ends where it does."""
-        rests = self._follows(name)
+        rests = {rest for _, rest in self._mentions(name)}
         if any(map(self._ends, rests)):
             return True
         links = {rest[0] for rest in rests if self._linked(name, rest)}
         # A name of full length cannot go on. Of a shorter one, the missing character would always be the same.
         return bool(links) if len(name) == _longest(name) else len(name) < _longest(name) and len(links) > 1
 
-    @cache
+    @_kept
     def longer(self, name):
         """The complete names that begin with this one."""
-        return {name + rest[:n] for rest in self._follows(name) for n in range(1, _longest(name) - len(name) + 1)
-                if re.fullmatch(rf"[{_HAN}]{{{n}}}", rest[:n]) and self.whole(name + rest[:n])}
+        return {full for full in {name + rest[:n] for _, rest in self._mentions(name) for n in range(1, _longest(name) - len(name) + 1)
+                                  if re.fullmatch(rf"[{_HAN}]{{{n}}}", rest[:n])} if self.whole(full)}
 
-    @cache
+    def _shorter(self, name):
+        return any(self.whole(name[:n]) for n in range(2, len(name)))
+
+    @_kept
     def _here(self, name, key):
         """Whether this original itself can only mean this person, where the case knows one with a longer or shorter name."""
-        shorter = any(self.whole(name[:n]) for n in range(1, len(name)))
-        for match in re.finditer(r"[ 　]?".join(map(re.escape, name)), self.texts[key]):
-            rest = self.texts[key][match.end():match.end() + 3]
-            if not any(rest.startswith(other[len(name):]) for other in self.longer(name)) and (
-                    not shorter or self._ends(rest) or self._linked(name, rest)):
-                return True
-        return False
+        start, end = self._part[key]
+        return any(start <= at < end and not any(rest.startswith(other[len(name):]) for other in self.longer(name))
+                   and (not self._shorter(name) or self._ends(rest) or self._linked(name, rest)) for at, rest in self._mentions(name))
 
-    @cache
+    @_kept
     def unproven(self, name, sources):
         """Whether the originals behind a page leave open who this is. `sources` is a tuple of their ids."""
-        if not self.whole(name):
-            # Four characters are rarely a person. They are one with a verb when their beginning is a complete name.
-            return len(name) <= _longest(name) or any(self.whole(name[:n]) for n in range(2, len(name)))
-        return bool(self.longer(name) or any(self.whole(name[:n]) for n in range(1, len(name)))) and not any(
+        return not self.whole(name) or bool(self.longer(name) or self._shorter(name)) and not any(
             self._here(name, key) for key in sources)
 
     def risk(self, text, sources, titles=()):
         """The first name in `text` that its sources do not prove, or None. `titles` are the names the Wiki uses."""
-        text = re.sub(rf"(?<=[{_HAN}])[ 　](?=[{_HAN}])", "", text)
-        for name in sorted({*titles, *self._cut(text)}, key=len, reverse=True):
-            covers = {other for other in self.longer(name)} | {other for other in titles if other != name and name in other}
-            for match in re.finditer(re.escape(name), text):
-                if any(text.startswith(other, match.start() - at) for other in covers
-                       for at in [i for i in range(len(other)) if other.startswith(name, i)] if match.start() >= at):
-                    continue
-                if self.unproven(name, sources):
+        text = _GAP.sub("", text)
+        for name in sorted(titles, key=len, reverse=True):
+            if next(self._apart(name, text, titles), None) is not None and self.unproven(name, sources):
+                return name
+        for full in self.listed | {name for name in titles if self.whole(name)}:
+            for size in range(2, len(full)):
+                # The beginning of a proven name, used in the text as if it were one. Words of the original itself may stay.
+                name = full[:size]
+                if name in text and not self.whole(name) and not _WORDS.match(name) and any(
+                        not any(self._part[key][0] <= at < self._part[key][1] and rest[:2] == behind
+                                for at, rest in self._mentions(name) for key in sources) for behind in self._apart(name, text, titles)):
                     return name
-                break
         return None
 
-    def _cut(self, text):
-        """Beginnings of names the originals list with a label, used in the text as if they were names."""
-        for full in self.listed:
-            for size in range(2, len(full)):
-                if not self.whole(full[:size]) and full[:size] in text:
-                    yield full[:size]
+    def _apart(self, name, text, titles):
+        """What stands behind each mention in `text` that is not part of a longer name."""
+        covers = self.longer(name) | {other for other in titles if len(other) > len(name) and name in other and self.whole(other)}
+        for match in re.finditer(re.escape(name), text):
+            if not any(match.start() >= at and text.startswith(other, match.start() - at)
+                       for other in covers for at in range(len(other)) if other.startswith(name, at)):
+                yield text[match.end():match.end() + 2]
+
+
+_LISTED = re.compile(rf"(?:{_NAME.pattern})(?![{_HAN}])")

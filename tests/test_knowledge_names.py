@@ -1,11 +1,12 @@
 """Names in the Wiki that the originals do not show to be complete, titles for held entries and broken links. Synthetic."""
 import json
+import weakref
 
 import pytest
 from knowledge_fixtures import document, page
 
 from app.services.knowledge import review
-from app.services.knowledge.person_names import Names, person
+from app.services.knowledge.person_names import Names, people
 from app.services.knowledge.wiki_links import without_broken
 
 RECEIPT = "今收到林合成交来借款人民币 120,000.00 元。"
@@ -61,34 +62,46 @@ def test_a_line_broken_by_the_page_width_is_no_end_of_a_name():
     assert not Names({"a": [wide]}).whole("林合") and Names({"a": ["出借人林合\n借款人周测试"]}).whole("林合")
 
 
+@pytest.mark.parametrize("texts", [
+    ["今 收 到 林 合 成 交 来 借 款"], ["今收到借款人林合\n成交来借款 100.00 元。"], ["今收到借款人林合\r\n成交来借款 100.00 元。"],
+    ["双方经过充分协商一致同意于本日由出借人向借款人林合  \n成交付借款人民币壹拾贰万元整，双方确认。\n开户行 ICBC 账号 6222000000000000 2026-03-05 10:11:12"],
+    ["双方经过充分协商一致同意于本日由出借人向借款人林合", "成交付借款人民币壹拾贰万元整，双方确认以上内容无误。"], ["今收到林合𠮷交来借款"]],
+    ids=["spaced", "narrow", "crlf", "mixed widths", "page end", "rare character"])
+def test_layout_proves_no_name(texts):
+    assert not Names({"a": texts}).whole("林合")
+
+
 def test_words_a_name_cannot_end_in_and_different_links_settle_it():
     assert Names({"a": ["林合的账户"]}).whole("林合") and Names({"a": ["确认林合成与周测试"]}).whole("林合成")
     assert not Names({"a": ["确认林合与周测试"]}).whole("林合") and Names({"a": ["确认林合与周测试，林合向他付款"]}).whole("林合")
     assert not Names({"a": ["林合成为借款人"]}).whole("林合成") and Names({"a": ["丁 测试 | B2　无"]}).whole("丁测试")
 
 
-@pytest.mark.parametrize("title", ["借款合同", "付款凭证", "金额", "合成丙物流有限公司", "工商银行", "项目部", "QH-RX-739", "王经理", "银行回单"])
+@pytest.mark.parametrize("title", ["借款合同", "付款凭证", "金额", "合成丙物流有限公司", "工商银行", "项目部", "江北区", "石材", "白酒", "QH-RX-739", "王经理", "银行回单"])
 def test_other_entries_are_not_checked_as_people(title):
-    assert person(title) is None
+    assert not people(title)
 
 
 def test_a_held_entry_is_titled_with_words_of_its_original(tmp_path):
     source = "登记说明\n本次退款申请登记的金额为人民币 8600.00 元，登记日期为 2026 年 11 月 8 日。\n尚未收到银行入账回单，不能确认退款是否到账。"
     shown = project(tmp_path, [source], [("退款已到账", "summary", "退款已到账。", [1]), ("退款全部到账", "summary", "退款已到账。", [1])])
     titles = [p["title"] for p in shown["pages"]]
-    assert titles == ["待核：尚未收到银行入账回单，不能确认退款是否到账", "待核：尚未收到银行入账回单，不能确认退款是否到账（2）"]
+    assert titles == ["待核：尚未收到银行入账回单，不能确认退款是否到账", "待核：本次退款申请登记的金额为人民币 8600.00 元，登记…"]
     assert all(p["pending"] and p["slug"].startswith("review/") for p in shown["pages"])
 
 
 def test_a_title_never_shows_part_of_a_number():
-    title = review.source_title(["甲乙双方确认本次交付的全部设备款项合计为人民币 1,234,567.00 元整"], "设备款", set())
+    title = review.source_title([("资料", "甲乙双方确认本次交付的全部设备款项合计为人民币 1,234,567.00 元整")], "设备款", set())
     assert title == "待核：甲乙双方确认本次交付的全部设备款项合计为人民币…"
 
 
 @pytest.mark.parametrize("broken, whole", [
     ("见[[entity/借款合同|借款合同]。", "见借款合同。"), ("见[entity/借款合同|借款合同]]。", "见借款合同。"), ("见[[entity/借款合同|借款合同", "见借款合同"),
     ("见[[entity/借款合同]。", "见借款合同。"), ("见[[entity/a|甲]]、[[entity/b|乙]。", "见[[entity/a|甲]]、乙。"),
-    ("`[[a|b]` 与 [[a|b]", "`[[a|b]` 与 b"), ("```\n[[a|b]\n```\n[[a|b]", "```\n[[a|b]\n```\nb"), ("\\[[a|b]", "\\[[a|b]"), ("[1][2] [甲](x)", "[1][2] [甲](x)")])
+    ("`[[a|b]` 与 [[a|b]", "`[[a|b]` 与 b"), ("```\n[[a|b]\n```\n[[a|b]", "```\n[[a|b]\n```\nb"), ("\\[[a|b]", "\\[[a|b]"), ("[1][2] [甲](x)", "[1][2] [甲](x)"),
+    ("[[entity/a|`甲`]]", "[[entity/a|`甲`]]"), ("[entity/a|甲]", "甲"), ("[[entity/a|借款[合同]]", "借款[合同]"), ("[[entity/a|甲\n]]", "甲\n"),
+    ("[[a|b 与 [[c|d]]", "b 与 [[c|d]]"), ("[[[entity/a|甲]]]", "[[[entity/a|甲]]]"), ("[[]]", ""), ("[[1,2],[3,4]]", "[[1,2],[3,4]]"),
+    ("| [[entity/a\\|甲] | x |", "| 甲 | x |")])
 def test_broken_links_become_their_words(broken, whole):
     assert without_broken(broken) == whole
 
@@ -96,3 +109,70 @@ def test_broken_links_become_their_words(broken, whole):
 def test_a_page_never_shows_a_broken_link(tmp_path):
     shown = project(tmp_path, ["借款合同约定按月付息。"], [("合同说明", "summary", "[[entity/借款合同|借款合同]约定按月付息。", [1])])
     assert shown["pages"][0]["content"] == "借款合同约定按月付息。"
+
+
+@pytest.mark.parametrize("cut, full", [("胡建", "胡建国"), ("吕国", "吕国成"), ("曾文", "曾文广"), ("康立", "康立新"), ("淳于", "淳于成")])
+def test_every_surname_is_checked(cut, full):
+    names = Names({"a": [f"今收到{full}交来借款 100.00 元。"]})
+    assert people(cut) == [cut] and names.risk(f"{cut}交来借款。", ("a",), {cut}) == cut
+
+
+def test_a_cut_name_without_an_entry_of_its_own_is_found_through_the_complete_one():
+    names = Names({"a": [RECEIPT], "b": ["林合成的账户已核对。"]})
+    assert names.risk("林合交来借款。", ("a",), {"林合成"}) == "林合" and names.risk("林合成交来借款。", ("a",), {"林合成"}) is None
+    # Words that the original itself has are no cut name.
+    assert Names({"a": ["付款人：高兴建", "高兴地确认"]}).risk("高兴地确认。", ("a",)) is None
+
+
+def test_an_overlong_name_and_titles_with_names_are_held(tmp_path):
+    assert Names({"a": [RECEIPT]}).risk("林合成交交款。", ("a",), {"林合成交"}) == "林合成交"
+    assert people("出借人林合") == people("出借人：林合") == ["林合"] and people("林合/周测试") == people("林合与周测试") == ["林合", "周测试"]
+    shown = project(tmp_path, [RECEIPT], [("林合", "entity", "林合交来借款。", [1]), ("林合借款收据", "summary", "收到借款。", [1])])
+    assert all(p["pending"] and p["risk"] == "name" and "林合成" in p["title"] for p in shown["pages"])
+
+
+def test_a_word_that_is_also_a_surname_casts_no_doubt():
+    names = Names({"a": ["甲方：方明远，乙方：周测试。"], "b": ["今收到方明远交来借款。"], "c": ["于2025年"], "d": ["借款人：于文静。"], "e": ["于文静交来"]})
+    assert names.risk("方明远交来借款。", ("b",), {"方明远"}) is None and names.risk("于文静交来。", ("e",), {"于文静"}) is None
+
+
+def test_names_are_forgotten_with_the_view():
+    names = Names({"a": [RECEIPT]})
+    names.risk("林合", ("a",), {"林合"})
+    gone = weakref.ref(names)
+    del names
+    assert gone() is None
+
+
+@pytest.mark.parametrize("text", [
+    "甲乙双方确认本次交付的全部设备款项合计人民币壹拾贰万元整，另付运费", "甲乙双方确认本次交付的全部设备款项合计人民币 1 234 567.00 元整",
+    "双方确认本次交付所使用的收款卡号为 6222 0212 3456 7890 123", "甲乙双方确认本次交付的全部设备款项合计为 -500.00 元整，另付"])
+def test_a_shortened_title_shows_no_part_of_a_figure(text):
+    title = review.source_title([("资料", text)], "设备款", set())
+    assert title.endswith("…") and not any(char in title for char in "0123456789壹贰万")
+
+
+def test_a_title_keeps_names_and_denials_whole():
+    text = "双方经过充分协商一致同意于二零二五年三月由出借人甲向林合成交付借款人民币"
+    assert review.source_title([("资料", text)], "借款", set(), {"林合成"}).endswith("向…")
+    text = "双方确认全部设备款项已经结清并且已经实际到账的说法经双方核对不属实"
+    assert review.source_title([("资料.txt · 原文 · 第 1 行", text)], "设备款", set()) == "待核：资料.txt · 原文 · 第 1 行"
+
+
+def test_two_held_entries_quote_different_sentences():
+    taken = set()
+    passages = [("资料", "退款申请已登记。退款尚未到账。")]
+    assert [review.source_title(passages, "退款", taken) for _ in range(3)] == ["待核：退款申请已登记", "待核：退款尚未到账", "待核：退款申请已登记（2）"]
+
+
+def test_an_edit_may_link_to_a_held_entry(tmp_path):
+    documents = [document(tmp_path, 1, "收据.txt", RECEIPT.encode()), document(tmp_path, 2, "合同.txt", "借款合同约定按月付息。".encode())]
+    pages = [page("p-1", "entity/林合", "林合", "entity", "林合交来借款。", ["doc-1-1|x"], ["chunk-1-1"]),
+             page("p-2", "entity/借款合同", "借款合同", "entity", "借款合同约定按月付息。", ["doc-2-1|x"], ["chunk-2-1"])]
+    view = {"pages": pages, "documents": documents, "graph": {"nodes": [{"slug": p["slug"], "title": p["title"]} for p in pages], "edges": []}}
+    title = review.project(view, tmp_path)["pages"][0]["title"]
+    for alias in (title, "待核条目 3fa9c1b2d4"):
+        edit = review.StoredRevision(base=review.page_base(pages[1], view), version=2, updated_at="2026-01-01", targets={"entity/林合": "p-1"},
+                                     content=f"借款合同约定按月付息。参见[[entity/林合|{alias}]]")
+        shown = review.project({**view, "page_edits": {"p-2": edit}}, tmp_path, workspace=True)["pages"][1]
+        assert shown["edited"] and f"[[{shown['out_links'][0]}|{title}]]" in shown["content"] and not shown.get("revision_held")

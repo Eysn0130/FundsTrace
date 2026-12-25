@@ -8,7 +8,7 @@ from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
 from .materials import current, left_unread, reread, without
-from .person_names import Names, person
+from .person_names import Names, flowing, people
 from .reversals import left_out
 from .wiki_links import rewrite, without_broken
 
@@ -28,6 +28,7 @@ _QUALIFIED = re.compile(r"未|没有|并非|不(?:再|能|会|得|确定|$)|无�
 _SOURCE_PREFIX = re.compile(r"(?:来源于?|出处|出自|来自|源自|摘自|引自|依据|根据|原文|引文|据)(?:为|是|见)?[\s：:*《（(]*$")
 _SOURCE_SUFFIX = re.compile(r"[\s》*]*(?:中|内)?(?:记载|载明|显示|证明|指出|可知|[：:])")
 _SOURCE_COLUMN = re.compile(r"来源|出处|原文|依据|凭证|引用|证据")
+_OLD_LABEL = re.compile(r"待核条目 [0-9a-f]{10}")  # titles of held pages before they quoted their original
 _SUMMARY_LABEL = re.compile(r"(.+) · 摘要(?: \d+)?")
 
 
@@ -202,24 +203,35 @@ def _edited_links(pages, graph, outgoing):
     return {**graph, "nodes": list(nodes.values()), "edges": kept + added}
 
 
-def source_title(words, wanted, taken):
-    """A title for an entry whose own cannot be shown: the sentence of its originals that is nearest to it."""
+_FIGURES = r"[\d,，.．\s〇零一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟元圆角分整￥¥$-]+$"
+
+
+def source_title(passages, wanted, taken, names=()):
+    """A title for an entry whose own cannot be shown: the sentence of its originals that is nearest to it.
+
+    `passages` are (place, text). `names` are people whose names must not be cut."""
     def pairs(text):
         return {text[i:i + 2] for i in range(len(text) - 1)}
+
+    def cut(line):
+        if len(line) <= 28:
+            return line
+        # Never a part of a number or a name: a cut amount would be another amount.
+        short = re.sub(_FIGURES, "", line[:28])
+        beginnings = [name[:n] for name in names for n in range(1, len(name) + 1) if short.endswith(name[:n])]
+        short = re.sub(r"[，,、：:\s]+$", "", short.removesuffix(max(beginnings, key=len, default="")))
+        # What is left out must not turn the sentence around.
+        return short + "…" if len(short) >= 6 and not re.search("[不未无否没非]|作废|取消|撤", line[len(short):]) else None
+
     found = []
-    for text in words:
-        for sentence in re.split(r"[。；;\r\n]| \| ", text):
+    for place, text in passages:
+        for sentence in re.split(r"[。；;\r\n\ue000]| \| ", text):
             line = re.sub(r"^(?:[A-Z]{1,3}\d+|第 \d+ 列)　", "", sentence.strip())
             line = re.sub(r"[\[\]|`*#<>\\~]", "", line).strip(" 　-_=")
-            if re.search(r"[A-Za-z\u3400-\u9fff]{2}", line):
-                found.append(line)
-    line = max(found, key=lambda line: (wanted in line, len(pairs(wanted) & pairs(line))), default="原件未提供文字")
-    if len(line) > 28:
-        # Never a part of a number: a cut amount would be another amount.
-        cut = line[:28]
-        if re.match(r"[\d,，.．]", line[28]):
-            cut = re.sub(r"[\d,，.．]+$", "", cut)
-        line = cut.rstrip("，,、：: ") + "…"
+            if re.search(r"[A-Za-z\u3400-\u9fff]{2}", line) and not (names and line.endswith(wanted)) and (short := cut(line)):
+                found.append((wanted in line, "待核：" + short not in taken, len(pairs(wanted) & pairs(line)), short))
+    place = re.sub(r"[\[\]|`*#<>\\~]", " ", passages[0][0]).strip() if passages else "原件未提供文字"
+    line = max(found, key=lambda row: row[:3])[3] if found else place
     title, number = "待核：" + line, 2
     while title in taken:
         title = f"待核：{line}（{number}）"
@@ -292,8 +304,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                              if not opened[key][i].get("aside"))
 
     def words(p):
-        return [opened[key][i]["text"] for key, spans in anchors(p).items() for i in dict.fromkeys(i for i, _, _ in spans)
-                if not opened[key][i].get("aside")]
+        rows = [(by_id[key]["name"], opened[key][i]) for key, spans in anchors(p).items()
+                for i in dict.fromkeys(i for i, _, _ in spans) if not opened[key][i].get("aside")]
+        return [(f"{name} · {row['where']}", row["text"] if name.lower().endswith((".docx", ".xlsx", ".pptx")) else flowing([row["text"]], headings=True))
+                for name, row in rows]
 
     def also(text, shown, keys):
         """What the same originals say against `text`, cited part or not, unless `shown` has it already."""
@@ -345,9 +359,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 evidence[key] = physical
         return evidence, Records.combine(complete)
 
-    known = Names({d["id"]: [row["text"] for row in d["locations"] if current(row)] for d in visible})
+    known = Names({d["id"]: [row["text"] for row in d["locations"] if current(row)] for d in visible},
+                  {d["id"] for d in visible if d["name"].lower().endswith((".docx", ".xlsx", ".pptx"))})
     called = {name for p in view["pages"] if p["page_type"] == "entity" and p.get("source_refs")
-              for title in (p["title"], *(p.get("aliases") or [])) if (name := person(title))}
+              for title in (p["title"], *(p.get("aliases") or [])) for name in people(title)}
 
     def name_risk(text, p):
         """A name in `text` that the originals of this page do not show to be complete, or None."""
@@ -383,7 +398,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if p.get("aliases"):
             p["aliases"] = [alias for alias in p["aliases"] if not page_risk(alias, original, proof) and not name_risk(alias, p)]
         # A numbered ASCII route alone need not be a record number.
-        unsafe = page_risk(p["title"], original, proof) or p["page_type"] != "summary" and name_risk(p["title"], p)
+        unsafe = page_risk(p["title"], original, proof) or name_risk(p["title"], p)
         # Only an exact machine rendering of the verified title can rely
         # on its spelling. An independent slug may contain a different claim.
         if not unsafe and slug != folded_slug(p["title"]):
@@ -391,7 +406,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                       if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
         if unsafe:
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
-            title = source_title(words(p), person(p["title"]) or p["title"], taken)
+            title = source_title(words(p), next(iter(people(p["title"])), p["title"]), taken, called | known.listed)
             key = "review/" + code
             neutral[p["slug"]] = key
             labels[p["slug"]] = labels[p["title"]] = (key, title)
@@ -424,7 +439,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if key not in labels:
             return match[0]
         dest, safe_title = labels[key]
-        if not alias or alias in labels or ungrounded_claim(alias, ""):
+        if not alias or alias in labels or _OLD_LABEL.fullmatch(alias) or ungrounded_claim(alias, ""):
             alias = safe_title
         return "[[" + dest + "|" + alias + "]]"
 
@@ -466,6 +481,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             if key not in visible_slugs or visible_slugs[key] == page["id"] or not alias or "|" in alias:
                 raise ValueError("修订中的双链目标无效。")
             targets[key] = visible_slugs[key]
+            if key in neutral and (alias == labels[key][1] or _OLD_LABEL.fullmatch(alias)):
+                return "相关页"  # the title this reader itself gave to a held page
             # Only a verified menu caption is navigation. Explicit attributions
             # and all custom text still have to pass this page's own evidence.
             summary = summary_labels.get(key)
