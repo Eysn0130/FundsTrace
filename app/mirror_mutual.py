@@ -100,6 +100,8 @@ def _strange(case_id, groups, references, dated, classes):
             union select distinct payee_account,self_account,payee_name,id in (select unnest(?::bigint[])) from f
                 where payee_account in (select unnest(?::varchar[])) and payee_name<>''""",
                         [case_id, ids, accounts, ids, accounts]):
+        if counterparty.is_placeholder(row["written"], name=True):
+            continue
         named[row["account"]][row["book"]].add(row["written"])
         if not row["asked"]:
             apart[row["account"], row["book"]].add(row["written"])

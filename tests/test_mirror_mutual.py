@@ -500,6 +500,25 @@ def test_another_books_own_pair_still_says_who_holds_the_account(client, make_ca
     assert {(B, A), (B, C)} <= _folded_books(cid)
 
 
+@pytest.mark.parametrize("blank", ["-", "不详"])
+@pytest.mark.parametrize("where", ["other", "own"])
+def test_a_name_that_says_nothing_does_not_hide_whom_the_account_belongs_to(client, make_case, monkeypatch, blank, where):
+    # The placeholder stands in a third book, or in the account's own; D still names B.
+    monkeypatch.setitem(NAMES, B, blank if where == "own" else "")
+    cid = _case(client, make_case, [("10:00:00", B, -43, {"name": "张三丰"})], [R])
+    register(client, cid, book("d.csv", _ledger(OTHER, [("2041-03-12 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    if where == "other":
+        register(client, cid, book("c.csv", _ledger(C, [("2041-03-11 10:00:00", B, -8, {"name": blank})]), head=HEAD))
+    assert _rules(cid) == []
+
+
+def test_two_books_that_agree_do_not_outweigh_the_accounts_own(client, make_case):
+    strange = {"name": "张三丰"}
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange)], [R])
+    register(client, cid, book("c.csv", _ledger(C, [("2041-03-11 10:00:00", B, -8, strange)]), head=HEAD))
+    assert _rules(cid) == []
+
+
 def _folded_books(cid):
     rows = db.q_raw("""select distinct a.self_account one,b.self_account other from mirror_pairs m
         join flows a on a.id=m.flow_id join flows b on b.id=m.kept_id where m.case_id=? and m.flow_id<>m.kept_id""", [cid])
