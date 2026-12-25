@@ -147,14 +147,16 @@ def test_the_way_of_a_long_cell_is_read_at_once(cell):
 
 
 # What each really says; it may be left unread, never read as the other way.
-NOT_IN = """{}转账收取货款 {}转账收讫货款 付货款，收据号12345678，{} 收款户名：{}，货款 收款账户{}货款 收款：{}，货款 付款人本人，{}货款 收款至{}账户 给{}收款 转入货款，{}
+NOT_IN = """{}转账收取货款 {}转账收讫货款 付货款，收据号12345678，{} 收款户名：{}，货款 收款账户{}货款 收款：{}，货款 付款人本人，{}货款 收款至{}账户 给{}收款 转入货款，{} 收款由{} 收款应由{} 收款系{}
+收款应{}要求 {}，本人付款 {}，已付货款 {}：已付讫 {}（已付） {}(已付) {}、已付 和{}付款
 本账户转入，{} 按{}付款""".split()
 NOT_OUT = """收到转账{} 已收汇款{} 本次收到汇款：{} 收到预付款，{} 收结算款{} 收到应付款{} 付款户名：{}，货款 付款账号6222000011112222，{} 付款：{}，货款 收款人本人，{}货款
-到{}收款 至{}收取货款 转来{}货款""".split()
+到{}收款 至{}收取货款 转来{}货款 付款由{} 付款系{} 付款应{}要求 付款按{}要求 {}，本人收款 {}，已收货款 {}（已收）""".split()
 
 
 @pytest.mark.parametrize("wrong,text", [("in", text) for text in NOT_IN] + [("out", text) for text in NOT_OUT])
 def test_a_way_is_never_read_the_wrong_way_only(wrong, text):
+    """A few of these are not cut at all, so never read: they are kept for the day the cutting learns them."""
     for cell in (text.replace("{}", NAME), text.replace("{}", f" {NAME} ")):
         found = party_mentions.mentions(cell)
         for party in [item for item in found or () if item.kind == "company"]:

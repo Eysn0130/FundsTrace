@@ -65,17 +65,22 @@ _NUMBERED = re.compile(r"(?<![A-Za-z])NO[.:]? ?(?=[0-9]{4})", re.I)
 _VERB = re.compile("(?P<pay>支付|缴纳|[付汇转交结缴])|(?P<take>收到|收|领)")
 # Papers and kinds of money whose name only holds such a word.
 _NO_VERB = re.compile("收据|预付款|首付款?|结算款|应[付收]款|结清|结讫")
-# What may stand between the name and its verb; with anything else ("甲货款已付") nobody is said to have acted.
+# What may stand between the name and its verb. After anything else ("甲货款已付") or a mark or space ("甲，已付货款") it may
+# as well be the account that acted.
 _FILL = re.compile("(?:已经?|均已?|现已?|应|按约定?|按期|按时|[按依凭](?:合同|协议|订单|单号|发票)?(?:编?号)?|确认|全部|全额|部分|统一|直接|本人|个人|所|于|"
-                   "[0-9A-Za-z ,、:()/.-])*$")
+                   "[0-9A-Za-z/.-])*$")
 _ROLE = "(?:(?P<out>收款|领款)|(?P<in>付款|交款|缴款|汇款))(?:人|方|单位|户名|账户|账号|卡号)"
 _ROLE_BEFORE, _ANY_ROLE = re.compile(f"{_ROLE}[为系 :(]*$"), re.compile(_ROLE + "|[收付]款 *:")
 _BOTH = frozenset(("in", "out"))
+# A longer cell is no note of one payment.
+_CELL_CHARS = 300
 
 
 def _ways(cell, named, mentions):
     """The way of the row the cell speaks of, from the named party's place: {"out"} where it was paid, {"in"} where it paid,
     nothing where the cell has no verb. Both unless everything that bears on it agrees: then the cell is not asked about."""
+    if len(cell) > _CELL_CHARS:
+        return _BOTH
     for item in mentions:  # a name's or number's own characters are no verbs
         if item.end <= named.start or item.start >= named.end:
             cell = cell[:item.start] + " " * (item.end - item.start) + cell[item.end:]
@@ -92,7 +97,10 @@ def _ways(cell, named, mentions):
     if "其" in after or "其" in before:
         return _BOTH
     ahead, behind = list(_VERB.finditer(before)), list(_VERB.finditer(after))
-    last = re.search("[至到按依凭与向给]?[ :(]*$", before)[0][:1].strip()
+    last = re.search("[至到按依凭与和及向给由应系]?[ :(]*$", before)[0][:1].strip()
+    # "付款由甲", "付款应甲要求": the verb before says what was done, not to whom.
+    if ahead and last in ("由", "应", "系", "按", "依", "凭"):
+        return _BOTH
     for verb in ahead:
         # "转入甲" may be into its account or from it, "收款至甲账户" is no receipt from it.
         if re.match("[^付汇转交结缴收领]*入", before[verb.end():]) or verb["take"] and re.search("[至到给]", before[verb.end():]):
@@ -101,7 +109,8 @@ def _ways(cell, named, mentions):
         if before.startswith("来", verb.end()):
             found.add("in")
     if behind:
-        if not _FILL.match(after[:behind[0].start()]) or last in ("至", "到", "按", "依", "凭", "与"):
+        between = re.sub(r"^ *\((?:个人|本人)\)", "", after[:behind[0].start()])
+        if not _FILL.match(between) or last in ("至", "到", "按", "依", "凭", "与", "和", "及"):
             return _BOTH
         for verb in behind:
             if last == "给" and verb["take"]:
