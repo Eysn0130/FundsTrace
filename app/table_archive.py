@@ -9,6 +9,7 @@ import hashlib
 import io
 from itertools import islice
 import json
+import lzma
 import re
 from pathlib import PurePosixPath
 import stat
@@ -392,7 +393,11 @@ def listed_over_limit(source, profile):
 
     It only chooses the way: every reading still counts what it opens. A listing
     that cannot be read, or leaves nothing to split, is left to the reading.
+    So is a directory: one reading takes more of it than a batch holds, and
+    finds paths that repeat across batches.
     """
+    if profile in EVIDENCE_PROFILES:
+        return False
     member_limit, expanded_limit = _entry_limits(profile)
     try:
         source.seek(0)
@@ -425,7 +430,7 @@ def write_batch(source, names, target):
                         sink.write(block)
                 if size != info.file_size:
                     raise table_import.TableImportError("反馈包成员大小校验失败")
-    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError, OSError, ValueError) as error:
         if isinstance(error, table_import.TableImportError):
             raise
         raise table_import.TableImportError("反馈包读取或完整性校验失败，整包未接纳") from None

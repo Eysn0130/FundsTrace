@@ -13,6 +13,7 @@ from decimal import Decimal
 import pytest
 
 from app import table_archive, table_import
+from app.services import imports
 from test_folder_evidence import complete
 from test_intake_resilience import csv_bytes, directory, upload, xlsx_bytes, zipped
 
@@ -410,6 +411,17 @@ def damaged(member):
     return edit
 
 
+def broken_stream(member):
+    """The compressed bytes themselves are no longer a stream."""
+    def edit(raw):
+        place = listed(raw, member)
+        packed = int.from_bytes(raw[place + 20:place + 24], "little")
+        start = int.from_bytes(raw[place + 42:place + 46], "little")
+        start += 30 + int.from_bytes(raw[start + 26:start + 28], "little")
+        raw[start + packed // 2:start + packed] = b"\xff" * (packed - packed // 2)
+    return edit
+
+
 def false_size(member, size):
     def edit(raw):
         place = listed(raw, member) + 24
@@ -441,25 +453,38 @@ ARCHIVES = {
     "listed too small": raw_zip(TABLES, edit=false_size(1, 3)),
     "listed beyond a member": raw_zip(TABLES, edit=false_size(1, 0xFFFFFFF0)),
     "cut": raw_zip(TABLES)[:-30],
+    "broken table": raw_zip(TABLES, edit=broken_stream(4)),
+    "broken picture": raw_zip([TABLES[0], ("p.jpg", bytes(range(256)) * 80), *TABLES[1:]], edit=broken_stream(1)),
+    "path met again in a later batch": raw_zip([("in.zip", zipped([("x.csv", csv_bytes("Q"))])), *TABLES,
+                                                ("in.zip/x.csv", csv_bytes("Z"))]),
+    "table and workbook, path met again": raw_zip([("in.zip", zipped([("x.csv", csv_bytes("Q"))])), ("a.xlsx", xlsx_bytes()),
+                                                   *TABLES[:3], ("in.zip/x.csv", csv_bytes("Z")), *TABLES[3:]]),
 }
 
 
 @pytest.mark.parametrize("limit", ["members", "bytes"])
-@pytest.mark.parametrize("name", ARCHIVES)
-def test_the_listing_only_chooses_the_way(client, database, make_case, monkeypatch, name, limit):
+@pytest.mark.parametrize("name, filename", [*((name, "many.zip") for name in ARCHIVES), ("tables", "many.rar"), ("tables", "many.7z")])
+def test_the_listing_only_chooses_the_way(client, database, make_case, monkeypatch, name, filename, limit):
     """Every archive ends as it does when it is first read up to the limit."""
+    # One reading of a directory takes more than a batch holds.
     if limit == "members":
-        for constant in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
-            monkeypatch.setattr(table_archive, constant, 3)
+        monkeypatch.setattr(table_archive, "MAX_MEMBERS", 3)
+        monkeypatch.setattr(table_archive, "EVIDENCE_MAX_MEMBERS", 7)
     else:
-        for constant in ("MAX_EXPANDED_BYTES", "EVIDENCE_MAX_EXPANDED_BYTES"):
-            monkeypatch.setattr(table_archive, constant, len(TABLES[0][1]) * 3)
+        monkeypatch.setattr(table_archive, "MAX_EXPANDED_BYTES", len(TABLES[0][1]) * 3)
+        monkeypatch.setattr(table_archive, "EVIDENCE_MAX_EXPANDED_BYTES", len(TABLES[0][1]) * 6)
+
+    def kept_files():
+        return sorted(path.name for path in imports._directory(create=True).iterdir())
 
     def outcome(title):
         cid = make_case(title)
-        response = upload(client, cid, "many.zip", ARCHIVES[name])
+        before = kept_files()
+        response = upload(client, cid, filename, ARCHIVES[name])
+        assert database.q_raw("select count(*) n from import_upload_staging")[0]["n"] == 0
         left = database.q_raw("select filename,stage,request_json from import_sessions where case_id=? order by filename", [cid])
         if response.status_code != 200:
+            assert kept_files() == before
             error = response.json()["error"]
             return (response.status_code, error["code"], error["message"],
                     response.headers.get("X-FundsTrace-Import-Failure-Kind"), len(left))

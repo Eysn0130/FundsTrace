@@ -2626,12 +2626,14 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             # An isolated upload over a package limit continues as batches of whole members.
             batched = batch is None and surface == "v1" and member_isolation and financial_scope is None
-            if batched and table_archive.listed_over_limit(source, table_profile):
+            if batched and suffix == ".zip" and table_archive.listed_over_limit(source, table_profile):
                 # Reading up to the limit first would only be thrown away.
                 try:
                     return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
                                            intake_trial, trial_members, None, table_profile)
                 except ServiceError as error:
+                    if cancelled.is_set():
+                        raise _PreviewCancelled() from None
                     if error.status != 400:
                         raise
                     # The file cannot be read so: the reading below names what is wrong, as for every other archive.
