@@ -11,35 +11,47 @@ result is only a candidate: nothing is adopted without a calibration entry of
 exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
+from collections import Counter
 from collections.abc import Mapping
+import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
 import json
 import re
 from typing import NamedTuple
+import unicodedata
 
 from ... import balance_chain, import_balance_proof, table_financial, table_import
 from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v2"
+VERSION = "import-assessed-v4"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
 ASSESSED, RULED = "assessed", "rule"
 RULE_VERSION = f"{VERSION}:import-verified-v1"
 WHOLE, CHAIN = "whole_column", "chain_closed"
+# Times nothing else in their rows bears out, under a heading that itself names the posting (发生日, 交易时间). Under any
+# other heading they are refused: the day of a clearing, an approval or a file reads the same as that of the posting,
+# and a table may state no time of its postings at all.
+ONLY_DATE = "only_date"
+# The day is borne out by the posting's own number, the clock beside it by nothing (处理时间 later the same day).
+DAY_ONLY = "day_in_number"
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
 CHAIN_MISSING = "assessed_chain_missing"
 CHAIN_BROKEN = "assessed_chain_broken"
+OTHER_DAY = "assessed_rows_state_another_day"
+DAY_UNWITNESSED = "assessed_day_unwitnessed"
 FACTS_CHANGED = "assessed_facts_changed"
 registry.register_reasons({UNREADABLE}, kind="unfinished")
-registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, FACTS_CHANGED}, kind="improvable")
+registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, OTHER_DAY, DAY_UNWITNESSED, FACTS_CHANGED},
+                          kind="improvable")
 _FACTS = ("column_fits", "chain_closes", "rival_none", "rival_decided", "rival_identity", "rival_empty",
-          "rival_other_use", "rival_misfit", "rival_chain_broken")
+          "rival_other_use", "rival_misfit", "rival_chain_broken", "days_in_numbers")
 claims.register_kinds(_FACTS)
 
 _MONEY = frozenset({"amount", "income_amt", "expense_amt", "balance"})
@@ -59,6 +71,58 @@ _OTHER_SUBJECT = re.compile(
     r"(?:交易|开户|受理|经办|营业|所属|对方|对手|本方|业务|记账|发起|操作)*"
     r"(?:机构|网点|支行|分行|银行|开户行|行名|行号|联行号|柜员|柜员号|终端|终端号|地区|地区号|地址|国家|城市|省份|"
     r"IP|IP地址|MAC|MAC地址|设备号)(?:名称|代码|编号|号|编码)?", re.IGNORECASE)
+
+
+# A day of the row's own handling by somebody's system, beside those `table_import._OTHER_ITEM` lists.
+_OTHER_EVENT = re.compile(
+    r"提交|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
+    r"|处理|归档|确认|登记|授权|放款|[结计付]息|承兑|出票|生效|失效|通知|送达|调取|调证|跑批|批量|兑付|冻结|解冻|起始|截止|预约|计划"
+    r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|val(?:ue)?_?d(?:a?t|ay)|val_|matur|due_?d"
+    r"|effect|expir|recei?v|rcv|process|proc_|etl|load|sync|sys_?(?:time|date|dt)|archiv|confirm|notif|regist|batch|creat|updat|modif", re.I)
+# A heading made of nothing but the posting itself and a word for its day or clock.
+_NAMES_POSTING = re.compile(
+    r"(?:本笔|该笔|每笔|实际|流水|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
+    r"(?:的)?(?:日期时间|日期|日|时间点|时间|时点|时刻|时)|(?:tran|trans|txn|trx|transaction|trade)(?:date|time|datetime|ts|dt|when|day|timestamp)",
+    re.I)
+# A date written inside a posting's number, and how many rows on how many days make it a witness.
+_DAY_INSIDE = re.compile(r"(?=(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])))")
+_WITNESS_ROWS, _WITNESS_DAYS, _NEAR_DAYS = 5, 2, 400
+# The posting's own number, and the numbers of something else: a batch, a contract, a clearing, an earlier posting.
+_POSTING_NUMBER = re.compile(r"流水(?:号|编号|单号|序号)?|交易(?:单号|编号|号码?|序号|唯一编码)|(?:trans?|txn|trx|transaction|trade|serial|seq)_?(?:no|id|number|num|seq)",
+                             re.I)
+_OTHER_NUMBER = re.compile(r"批|合同|协议|订单|商户|凭证|传票|票据|支票|原|申请|请求|指令|任务|查询|反馈|授权|对方|对手|借据|保单|发票|终端|柜员|退|冲|关联|"
+                           r"batch|contract|order|orig|voucher|request|merch", re.I)
+
+
+# A heading that is nothing but the posting's own number.
+_OWN_NUMBER = re.compile(r"(?:本笔|银行|业务)?交易(?:流水)?(?:号|单号|编号|号码|序号|唯一编码)|(?:银行|业务|本笔)?流水(?:号|编号|单号)|"
+                         r"(?:trans?|txn|trx|transaction|trade)_?(?:serial_?|seq_?)?(?:no|id|number|num|seq)", re.I)
+
+
+def _plain(heading):
+    return unicodedata.normalize("NFKC", heading or "")
+
+
+def names_other(field, heading, profile):
+    """Whether a heading says outright that its column is not `field`: 起息日 or 提交时间 for the time of a posting,
+    单日限额 for its amount. What a heading states no content changes."""
+    from . import import_queue
+
+    item = "trade_time" if field == "trade_time" else "amount" if field in _POSTED else None
+    if item is None or field in import_queue._open_uses(heading, profile):
+        return False
+    if item == "trade_time" and _names_posting(heading, profile):
+        return False  # 发生日 is no 生日
+    name = table_import._norm(heading).replace("发生日", "")  # no 生日 in it
+    return bool(table_import._OTHER_ITEM[item].search(name) or item == "trade_time" and _OTHER_EVENT.search(_plain(heading)))
+
+
+def _names_posting(heading, profile):
+    """Whether a heading states by itself that its column is the time of the posting."""
+    from . import import_queue
+
+    return ("trade_time" in import_queue._open_uses(heading, profile)
+            or bool(_NAMES_POSTING.fullmatch(re.sub(r"[\W_]+", "", _plain(heading)))))
 
 
 def _digest(value):
@@ -183,6 +247,69 @@ def _chain(region, roles):
     return steps, True if steps and len(orders) == 1 and not unread else None
 
 
+def _numbers_postings(region, column, profile):
+    """(whether a column may hold the postings' own numbers, whether it surely does): the first may speak against a
+    day, only the second for one. A file's, a log's or a batch's serial number carries the day of that process."""
+    from . import import_queue
+
+    heading = _plain(region.headings.get(column, ""))
+    if _OTHER_NUMBER.search(heading) or _OTHER_EVENT.search(heading):
+        return False, False
+    sure = (region.decided.get(column) == "trade_no" or "trade_no" in import_queue._open_uses(heading, profile)
+            or bool(_OWN_NUMBER.fullmatch(heading.strip())))
+    return sure or bool(_POSTING_NUMBER.search(heading)), sure
+
+
+def _days_in_numbers(region, column, profile):
+    """What the dates written in the postings' own numbers say of the days in `column`: (rows stating another day,
+    the first column that states this very day in every row or None).
+
+    Every such column is read. A place where many of its numbers carry a date holds one, whatever day it states.
+    Digits elsewhere are a day only near the row's own, and a few in a long table are chance."""
+    days = [None if text is None or (read := table_import._time(text)) is None else read.date() for text in region.cells[column]]
+    against, witness = 0, None
+    for n in sorted(region.cells.keys() - {column}):
+        may, sure = _numbers_postings(region, n, profile)
+        if not may:
+            continue
+        dated = [{found.start(): day.date() for found in _DAY_INSIDE.finditer(str(text or "")[:64])
+                  if (day := table_import._time(found[1])) is not None} for text in region.cells[n]]
+        written = len(_written(region.cells[n]))
+        places = {place for place, rows in Counter(place for row in dated for place in row).items()
+                  if rows == written or rows >= 3 and rows * 100 >= written}
+        other, loose = 0, 0
+        for own, row in zip(days, dated):
+            if own is None:
+                continue
+            if fixed := {row[place] for place in places & row.keys()}:
+                other += own not in fixed
+            elif near := {day for day in row.values() if abs((day - own).days) <= _NEAR_DAYS}:
+                loose += own not in near
+        against += other + (loose if loose * 1000 >= len(days) else 0)
+        if (sure and witness is None and len(days) >= _WITNESS_ROWS and len(set(days)) >= _WITNESS_DAYS and None not in days
+                and any(all(row.get(place) == own and all(day == own or abs(at - place) < 8 for at, day in row.items() if at in places)
+                            for own, row in zip(days, dated)) for place in places)):
+            witness = n
+    return against, witness
+
+
+def _other_days(region, column, other):
+    """Whether two columns of times state different days in some row."""
+    pairs = [[text and table_import._time(text) for text in pair] for pair in zip(region.cells[column], region.cells[other])]
+    return any(one and two and one.date() != two.date() for one, two in pairs)
+
+
+def _clocks(region, column):
+    """Whether the times of a column state clocks: a day written with 00:00:00 throughout states none."""
+    return any(not table_import._date_only(text) and table_import._time(text).time() != dt.time() for text in region.cells[column])
+
+
+def _mostly_times(cells):
+    """A column of times with a few unreadable cells is still another time of the row."""
+    written = _written(cells)
+    return bool(written) and sum(table_import._time(text) is not None for text in written) * 2 >= len(written)
+
+
 def competition(region, field, column, profile):
     """Every other physical column of the region: (column, exclusion fact or None), in column order.
 
@@ -207,12 +334,18 @@ def competition(region, field, column, profile):
             kind = "rival_empty"
         elif field == "balance" and import_queue._NOT_BOOK_BALANCE.search(heading):
             kind = "rival_other_use"
-        elif not _carries(field, n, region, profile):
+        elif not _carries(field, n, region, profile) and not (field == "trade_time" and _mostly_times(cells)):
             kind = "rival_misfit"
+        elif names_other(field, heading, profile):
+            kind = "rival_other_use"
         elif (uses := import_queue._column_roles(heading, profile)) and field not in uses:
             kind = "rival_other_use"
         elif field in _TEXT and (import_queue._OTHER_NOTE.fullmatch(name) or _OTHER_SUBJECT.fullmatch(name)
                                  or import_proofs._NUMBERED_ROLE.fullmatch(name)):
+            kind = "rival_other_use"
+        elif (field == "trade_time" and _names_posting(region.headings.get(column, ""), profile)
+              and not _names_posting(heading, profile) and _other_days(region, column, n)):
+            # One heading names the posting; the other does not, and its rows state other days.
             kind = "rival_other_use"
         elif field in CHAINED:
             steps, closes = _chain(region, {**roles, field: n})
@@ -246,6 +379,8 @@ def verify(region, field, column, profile):
             or field in _POSTED and "currency" in region.decided.values() and not one_sum(
                 region, {column, *(n for n, use in region.decided.items() if use in _POSTED)})):
         return refused("refuted", SHAPE)
+    if names_other(field, region.headings.get(column, ""), profile):
+        return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]
     path = WHOLE
@@ -257,6 +392,18 @@ def verify(region, field, column, profile):
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
         facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
         path = CHAIN
+    if field == "trade_time":
+        against, number = _days_in_numbers(region, column, profile)
+        if against:
+            return refused("refuted", OTHER_DAY, facts=tuple(facts))
+        names = _names_posting(region.headings.get(column, ""), profile)
+        if number is None and not names:
+            return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
+        path = ONLY_DATE
+        if number is not None:
+            facts.append(_fact("days_in_numbers", region, number, {"rows": len(cells)}, [number, list(region.cells[number])]))
+            # A batch run keeps the order of the postings too: no order shows whose clock it is.
+            path = WHOLE if names or not _clocks(region, column) else DAY_ONLY
     rivals = competition(region, field, column, profile)
     scope = _digest([VERSION, region.member_path, region.header_row, list(region.rows), field, column,
                      [[n, fact.kind if fact else None, fact.digest if fact else None] for n, fact in rivals],

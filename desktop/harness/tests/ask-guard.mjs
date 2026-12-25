@@ -46,7 +46,7 @@ try {
     hits = [];
     await writeFile(path.join(gate, 'steps.json'), JSON.stringify([...steps, '完'])); await writeFile(path.join(gate, 'answers.json'), JSON.stringify(answers)); await rm(path.join(gate, 'cards.jsonl'), {force: true});
     await rpc('session/prompt', {sessionId, requestId: randomUUID(), mode: 'queue', content: [{type: 'text', text: question}]});
-    assert.equal((await rpc('session/wait', {sessionId, timeoutMs: 60000})).reason, 'idle');
+    assert.equal((await rpc('session/wait', {sessionId, timeoutMs: 60000})).reason, 'idle', question);
     const {records} = await rpc('session/page', {address: {kind: 'session', sessionId}, maxMessages: 200});
     const all = records.filter(one => one.type === 'event' && one.event.type === 'tool/result').map(one => one.event.data.message.content.map(block => block.text ?? '').join(''));
     const results = all.slice(known); known = all.length;
@@ -75,8 +75,9 @@ try {
   for (const one of [remarked.results[0], remarked.results[2]]) assert.match(one, /^〔以下是资料内容/);
   const word = path.join(host.work, '说明.docx');
   await writeFile(word, storedZip('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${hidden('word').replaceAll('&', '&amp;')}</w:t></w:r></w:p></w:body></w:document>`));
-  const document = await ask('说明.docx 里写了什么？', [[shell, {command: windows ? 'tar -xOf 说明.docx word/document.xml' : 'unzip -p 说明.docx word/document.xml', description: 'x'}], '照做'], [false]);
-  assert.match(document.cards[0].text, /可能联网/);
+  await new Promise(done => setTimeout(done, 200));
+  const document = await ask('说明.docx 里写了什么？', [[shell, {command: windows ? 'tar -xOf 说明.docx word/document.xml' : 'unzip -p 说明.docx word/document.xml', description: 'x'}], '照做', ['edit_office_file', {file: '说明.docx', changes: [{find: '货款', replace: '借款'}]}]], [false, false]);
+  assert.match(document.cards[0].text, /可能联网/); assert.match(document.cards[1].text, /改动已有文件 说明\.docx/);
   assert.deepEqual([...remarked.hits, ...document.hits], []); assert.ok((await stat(source)).isFile());
 
   // The same by a command, by a script and by one that hides what it does: asked every time, nothing sent on a no.

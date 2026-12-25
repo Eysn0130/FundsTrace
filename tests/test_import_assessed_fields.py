@@ -27,8 +27,8 @@ CASES = {"balance": ("本次余额", 6, "balance__chain_closed"),
          # The table is opened by its other headings (F93). A heading no rule knows has a path of its own.
          "amount": ("实际金额", 5, "amount__chain_closed"),
          "amount, unfamiliar": ("钱数", 5, "amount__unfamiliar_chain_closed"),
-         "trade_time": ("业务时间戳", 1, "trade_time__whole_column"),
-         "trade_time, unfamiliar": ("办理时间点", 1, "trade_time__unfamiliar_whole_column")}
+         "trade_time": ("业务时间戳", 1, "trade_time__only_date"),
+         "trade_time, unfamiliar": ("款项发生时间", 1, "trade_time__unfamiliar_only_date")}
 
 
 def _table(field):

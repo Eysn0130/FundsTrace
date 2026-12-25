@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import materials
+from . import materials, reading
 from ... import paths as app_paths
 
 
@@ -37,6 +37,9 @@ def parse_batch(inputs):
         name = item["name"]
         suffix = Path(name).suffix.lower()
         raw = base64.b64decode(item["data"], validate=True)
+        if "from" in item:
+            results.append(reading.read(name, raw, item["from"]))
+            continue
         scans, unread = {}, []
         try:
             parts, blocks = materials.carriers(name, raw, scans=scans, unread=unread)
@@ -49,7 +52,7 @@ def parse_batch(inputs):
     return results
 
 
-def run_isolated(candidates):
+def run_isolated(candidates, patience=480):
     """Parse in a separate interpreter that owns PDFium and OCR, and return one result per candidate."""
     if getattr(sys, "frozen", False):
         # desktop_backend.py runs main() for this argument, before it reads any bootstrap.
@@ -62,7 +65,7 @@ def run_isolated(candidates):
     process = subprocess.run(
         command,
         input=json.dumps(candidates).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        cwd=app_paths.ROOT, timeout=480, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        cwd=app_paths.ROOT, timeout=patience, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         check=True)
     return json.loads(process.stdout)
 

@@ -2,8 +2,9 @@
 // it also cuts a number that is wider than its column. These two steps give it cells it draws as Excel does. The file,
 // the formula bar and what is quoted to the conversation keep the real values.
 const DIGIT=7, DRAWN_PADDING=3;
-// The view keeps its padding while it scales everything else: zoomed out to 50 %, a number needs this much spare width.
-const ZOOM_ROOM=5;
+// The view keeps its padding while it scales everything else: zoomed out to 30 %, a number needs this much spare width. Below that its digits are
+// 3 px high at most and cannot be read.
+const ZOOM_ROOM=11;
 const FALLBACK='"Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Heiti SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif';
 // The font string the view itself draws a cell with.
 function fontOf(cell) {
@@ -28,6 +29,17 @@ function numberCell(cell) {
   return typeof cell?.v==='number' && cell.ct?.t!=='inlineStr' && !(cell.mc && cell.mc.rs===undefined);
 }
 
+// Part of an amount, date, account or serial number reads like another one, and CSV files hold them only as text. There
+// is no telling them all apart by form, so every short text with a number in it counts; a wider column loses nothing.
+const NUMERAL=/\d|[零〇壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]|[一二两三四五六七八九十百千][一二两三四五六七八九十百千万亿萬億元圆圓角分年月日]/;
+function numberText(raw) {
+  if (typeof raw!=='string' || raw.length>1000) return false;
+  // Exports pad with tabs and spaces, and some write full-width digits.
+  const text=raw.normalize('NFKC').trim();
+  if (text.length>80 || !NUMERAL.test(text)) return false;
+  return text.length<=40 || /^[!-~]+$/.test(text) || text.match(/\d/g)?.length>=(text.match(/\p{L}/gu)?.length || 0);
+}
+
 // A shortened text carries its full one behind it in Unicode tag characters, which have no glyph and no width. The view
 // hands on what it draws, to a copied table or to a spoken selection, without saying which cell it came from.
 const TAGS=0xe0000, CARRIED=/(?<![\u{e0021}-\u{e007e}])[\u{e0021}-\u{e007e}]+$/u;
@@ -46,33 +58,50 @@ export function settleSheets(sheets,measure) {
   for (const sheet of sheets) {
     const config=sheet.config ||= {}, hidden=config.colhidden || {};
     const lengthOf=c=>hidden[c]!=null ? 0 : (config.columnlen?.[c] || sheet.defaultColWidth || 73)+1;
-    const room=({c,v})=>{
-      let width=0;
-      for (let i=0;i<(v.mc?.cs || 1);i++) width+=lengthOf(c+i);
-      return width-1-DRAWN_PADDING-ZOOM_ROOM;
+    const span=({c,v})=>{
+      if (!v.mc) return {width:lengthOf(c),columns:lengthOf(c) ? 1 : 0};
+      const columns=Array.from({length:v.mc?.cs || 1},(_,i)=>lengthOf(c+i)).filter(Boolean);
+      return {width:columns.reduce((n,length)=>n+length,0),columns:columns.length};
     };
-    const numbers=[];
+    const room=item=>{
+      const {width,columns}=span(item);
+      // Zoomed out, the view rounds each column of a merge by itself.
+      return width-1-DRAWN_PADDING-ZOOM_ROOM-2*Math.max(0,columns-1);
+    };
+    const numbers=[], texts=[];
+    // The view turns text upwards only; every other angle is drawn level.
+    const checked=item=>item.v.m && span(item).columns>0 && !(item.v.rt>0) && !Number(item.v.tr);
     for (const item of sheet.celldata || []) {
       const {v}=item;
       if (!v) continue;
       if (numberCell(v)) {
-        // The view turns text upwards only; every other angle is drawn level.
-        if (v.m && room(item)>-1-DRAWN_PADDING-ZOOM_ROOM && !(v.rt>0) && !Number(v.tr)) numbers.push(item);
-      } else if (typeof v.v==='boolean') v.v=String(v.v);
+        if (checked(item)) numbers.push(item);
+      } else if (numberText(v.m) && checked(item)) texts.push(item);
+      else if (typeof v.v==='boolean') v.v=String(v.v);
       // A formula without a stored result, or with an empty one, still fills its cell.
       else if (v.f!==undefined && (v.v===undefined || v.v==='')) v.v=' ';
     }
-    // A number that fits its column, here or by Excel's measure, keeps showing: the column takes the missing pixels.
-    for (const item of numbers) {
-      const {c,v}=item, width=measure(v.m,fontOf(v)), lack=width-room(item), column=room(item)+DRAWN_PADDING+ZOOM_ROOM;
-      if (lack>0 && (excelWidth(v.m,v)<=column || width<=column-DRAWN_PADDING)) {
-        let first=c;
-        while (hidden[first]!=null) first++;
-        (config.columnlen ||= {})[first]=lengthOf(first)-1+Math.ceil(lack);
-      }
+    const widen=(c,lack)=>{
+      while (hidden[c]!=null) c++;
+      (config.columnlen ||= {})[c]=lengthOf(c)-1+Math.ceil(lack);
+    };
+    // Such a text is never cut and never ###: its column takes the missing width, and it stays on one line.
+    for (const item of texts) {
+      const {c,v}=item, runs=v.ct?.t==='inlineStr' && v.ct.s;
+      const lack=(runs ? runs.reduce((n,run)=>n+measure(run.v,fontOf(run)),0) : measure(Number(v.ht)===1 ? v.m.trimEnd() : v.m,fontOf(v)))-room(item);
+      if (lack>0) widen(c,lack);
+      if (v.tb==='2') v.tb='0';
     }
-    for (const item of numbers) {
-      const {v}=item, font=fontOf(v), space=room(item);
+    // A number that fits its column, here or by Excel's measure, keeps showing: the column takes the missing pixels.
+    // Every number is held against the same width, or a long column would grow with each row.
+    const drawn=numbers.map(item=>span(item).width-1);
+    numbers.forEach((item,i)=>{
+      const {c,v}=item, width=measure(v.m,fontOf(v)), lack=width-room(item), column=drawn[i];
+      if (lack>0 && (excelWidth(v.m,v)<=column || width<=column-DRAWN_PADDING)) widen(c,lack);
+    });
+    const widths=numbers.map(room);
+    for (const [i,item] of numbers.entries()) {
+      const {v}=item, font=fontOf(v), space=widths[i];
       if (measure(v.m,font)<=space) continue;
       const full=v.m;
       let shown='';
@@ -80,10 +109,14 @@ export function settleSheets(sheets,measure) {
       if (v.ct?.fa==='General' && /^-?\d+\.\d+$/.test(full)) {
         for (let n=full.split('.')[1].length-1;n>=2;n--) {
           const shorter=rounded(full,n);
-          if (shorter && measure(shorter,font)<=space) {shown=shorter;break;}
+          const width=measure(shorter,font);
+          if (shorter && width<=space+ZOOM_ROOM) {
+            if (width>room(item)) widen(item.c,width-room(item));
+            shown=shorter;break;
+          }
         }
       }
-      v.m=carry(shown || '#'.repeat(Math.max(1,Math.floor(space/measure('#',font)))),full);
+      v.m=carry(shown || '#'.repeat(Math.max(1,Math.floor((space+ZOOM_ROOM)/measure('#',font)))),full);
     }
     for (const {v} of sheet.celldata || []) {
       if (!v || typeof v.v!=='number') continue;
