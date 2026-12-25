@@ -11,6 +11,19 @@ export const modeFields = {
   A: new Set([...fieldsA, 'payer_bank', 'payee_bank', 'self_name', 'channel', '_time2']),
   B: new Set([...fieldsB, 'counter_bank', 'channel', '_time2']),
 };
+/** What a table without a single counted row still lacks, by the uses its columns have. */
+export function missingItems(mode: 'A' | 'B', used: ReadonlySet<string>, reasons: Record<string, number> = {}) {
+  const has = (...fields: string[]) => fields.some(field => used.has(field));
+  const split = has('income_amt') && has('expense_amt');
+  return [
+    !has('trade_time') && '交易时间',
+    !has('amount') && !split && '交易金额',
+    // A signed amount tells its direction itself.
+    !!reasons.missing_direction && !has('direction') && !split && '收支方向',
+    mode === 'B' ? !has('self_account', 'self_card') && '本方账号'
+      : !(has('payer_account', 'payer_name') && has('payee_account', 'payee_name')) && '付款方和收款方',
+  ].filter((item): item is string => !!item);
+}
 export function importFieldRequirement(field: string, mode: 'A' | 'B', mapping: Record<string, string>) {
   const amounts = mapping.income_amt && mapping.expense_amt;
   if (field === 'trade_time' || (field === 'self_account' && mode === 'B')) return { required: true, note: '必填' };

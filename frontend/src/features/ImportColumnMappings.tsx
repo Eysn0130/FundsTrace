@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision } from '../../../contracts/api-v1';
-import { fieldNames } from './import-fields';
+import { fieldNames, missingItems } from './import-fields';
 import { adoptedColumn, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
@@ -118,6 +118,11 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && new Set(suggestions.map(row => row.field)).size === suggestions.length
     && fields.every(row => !row.suggestions.length || row.column.trim());
   const editable = !disabled && !item.dirty && item.phase === 'ready';
+  // One table of which nothing counts: say which item no column gives, never only that it was not recognised.
+  const lacking = !item.dirty && !suggestions.length && !item.columnsPending && documents.length === 1 && regions.length === 1 && documents[0].header_row != null
+    && item.preview?.table_summary?.accepted === 0
+    ? missingItems(item.mode, new Set([...fields.flatMap(row => row.entries.map(entry => entry.field)),
+      ...Object.keys(item.mapping).filter(field => item.mapping[field])]), item.preview.table_summary.reason_counts) : [];
   const multiple = documents.length > 1 || documents.some(d => Array.isArray(d.header_rows) && d.header_rows.length > 1);
   const canEditFile = editable && !multiple && !item.directory;
   const canReopen = complete && canApply && !item.loadingMembers && item.job?.source_available && !item.directory && !multiple && !item.job?.withdrawn
@@ -174,6 +179,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     </div>
     {!complete && !!checked.length && <p role="status">{selected.length === checked.length
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
+    {!!lacking.length && <p role="status" data-tone="warning">尚缺{lacking.join('、')}，整表未计入。请指出所在的列；原件没有写明时不能入账。</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}
     {item.columnHistory && <p role="status">原件曾变化或缺失，原字段记录仅供查看。请重新核对字段后再确认。</p>}
     {complete && !item.columnHistory && !!suggestions.length && <p role="status">本批次尚未采用以下建议。{canApply

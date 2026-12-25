@@ -101,6 +101,17 @@ describe('columns the background models suggest', () => {
     expect(screen.getByRole('button', { name: '确认所选（0）' })).toBeTruthy();
   });
 
+  it('names what a table without a counted row still lacks, until its column is chosen', async () => {
+    const client = clientFor([{}]);
+    client.repreview = vi.fn(async () => ({ ...confirmed, table_summary: { ...confirmed.table_summary!, accepted: 2, unresolved: 0 } }) as ImportPreview);
+    show(client);
+    expect(await screen.findByText('尚缺本方账号，整表未计入。请指出所在的列；原件没有写明时不能入账。')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('映射本方账号'), { target: { value: columns[1] } });
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByText(/^尚缺/)).toBeNull());
+  });
+
   it('shows nothing new when the models name no column', async () => {
     const client = clientFor([{ pending: 0 }]);
     show(client);
