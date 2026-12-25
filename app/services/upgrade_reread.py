@@ -607,7 +607,7 @@ _PAIR_COLUMNS = ("amount", "currency", "payer_account", "payee_account", "trade_
 _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
-         "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
+         "reread_bflows", "reread_aflows", "reread_unmatched", "reread_direct", "reread_keys", "reread_pairs", "reread_records",
          "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
 
 
@@ -845,9 +845,6 @@ def _diff():
         select {_K}, case when is_content then 'content' when bfi is distinct from afi then 'other'
                           when bdi is distinct from adi then 'display' else 'other' end kind
         from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""")
-    counts = db.q_raw("""select count(distinct flow_id) filter (where kind='added' and side='a') added,
-            count(distinct flow_id) filter (where kind='removed' and side='b') removed,
-            count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_unmatched""")[0]
     rows = db.q_raw("select count(*) filter (where kind='display') display, count(*) filter (where kind='other') other from reread_keys")[0]
     elsewhere = abs(db.q_raw("""select coalesce(sum(case side when 'a' then n else -n end), 0) n
         from reread_elsewhere""")[0]["n"])
@@ -869,6 +866,14 @@ def _diff():
             from (select * from reread_bflows where counted and {predicate}) b
             join (select * from reread_aflows where counted and {predicate}) a using ({_K})
             where b.fact_digest is not distinct from a.fact_digest""")
+    # A flow left over at one row that stands beside an equal one there, or at another row, is no change of its own:
+    # its connected set says how many there were and are.
+    db.x("""create temp table reread_direct as select * from reread_unmatched where kind='changed'
+            or kind='removed' and flow_id not in (select bid from reread_edges)
+            or kind='added' and flow_id not in (select aid from reread_edges)""")
+    counts = db.q_raw("""select count(distinct flow_id) filter (where kind='added' and side='a') added,
+            count(distinct flow_id) filter (where kind='removed' and side='b') removed,
+            count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_direct""")[0]
     pairs = db.q_raw("""with bd as (select bid from reread_edges group by bid having min(aid) <> max(aid)),
             ad as (select aid from reread_edges group by aid having min(bid) <> max(bid)),
             changed as (select distinct bid, aid from reread_edges
@@ -915,10 +920,13 @@ def _diff():
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
     summary["total"] = summary["added"] + summary["removed"] + summary["changed"]
+    if not (summary["total"] or summary["display"] or summary["other"]):
+        # Rows that only changed places on the same payments leave every count, and are a change all the same.
+        summary["other"] = db.q_raw("select count(*) n from reread_keys where kind='content'")[0]["n"]
     by_currency = {}
     for row in db.q_raw("""select coalesce(currency,'') currency, kind, count(distinct flow_id) n,
             cast(sum(cast(amount as decimal(38,2))) as varchar) total
-        from (select distinct flow_id, currency, amount, kind from reread_unmatched
+        from (select distinct flow_id, currency, amount, kind from reread_direct
               where (kind='added' and side='a') or (kind='removed' and side='b') or (kind='changed' and side='a'))
         group by all order by all"""):
         entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,

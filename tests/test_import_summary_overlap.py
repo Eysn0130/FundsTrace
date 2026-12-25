@@ -457,7 +457,7 @@ def test_the_two_sides_of_a_transfer_count_whatever_each_writes_for_its_text(cli
 def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_left_unread(
         client, database, make_case, monkeypatch, heading, version, switch, numbered):
     """Review of 0b8ab7f1: three rows recorded without their text stood beside the same three of the longer export."""
-    from app import table_structure_reading
+    from app import table_import, table_structure_reading
     from app.services import imports, upgrade_reread
 
     def export(count):
@@ -468,6 +468,7 @@ def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_le
     with monkeypatch.context() as old:
         old.setattr(table_structure_reading, "summary_names", lambda: False)
         old.setattr(table_structure_reading, switch, lambda: False)
+        old.setattr(table_import, "_LATER_FIELDS", {})  # 摘要名称 is a late heading since v15
         old.setattr(table_structure_reading, "POLICY", f"table-structure-reading-v{version}")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 53)
         old.setitem(imports._READING_GATES, "table_structure", (version, table_structure_reading.REPREVIEW))

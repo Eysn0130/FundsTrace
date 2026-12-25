@@ -314,7 +314,7 @@ def test_unposted_workbook_rival_stays_searchable_and_confirmed_supports_keep_ph
 
     cid = make_case("Synthetic mixed carriers")
     rows = base_rows()
-    rows[0]["交易网点名称"] = "合成不同网点"
+    rows[0]["交易时间"] = ""  # no time: the row is registered and posts nothing
     _, workbook = pair(client, cid, True, rows)
     assert workbook["rows"][2]["disposition"] == "unresolved"
     tools = _case_tools(client, cid)
