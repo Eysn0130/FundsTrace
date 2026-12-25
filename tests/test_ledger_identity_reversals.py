@@ -282,3 +282,49 @@ def test_without_a_balance_a_number_does_not_say_it_was_taken_back(client, make_
     joined, held, _ = _read(cid)
     assert joined == {} and [{*pair} for pair in held] == [{ACCOUNT, CARD}]
     assert account_identity._taken_back(int(cid)).get(ACCOUNT)
+
+
+@pytest.mark.parametrize("why", ["used in one second by a common row", "used after rows of the moment it came", "beyond the days of both",
+                                 "one export writes no number", "one number on two postings", "the only dollars of one"])
+def test_what_the_rows_as_stated_hold_against_two_ledgers_stands(client, make_case, why):
+    """Leaving out the payment that one export pairs off with its 冲正 hides nothing the two say against being one."""
+    cid, rows, much = make_case("identity reversal stated"), _busy(120), Decimal(777)
+    cut = 60 if why.startswith("used") else 120
+    stamp, left, early, base = rows[cut - 1][0], rows[cut - 1][4], rows[29][0], rows[29][4]
+    guest = [(early + timedelta(minutes=5), COUNTERS[2], "贷", Decimal(333), base + 333, "SYN-G1"),
+             (early + timedelta(minutes=9), COUNTERS[3], "借", Decimal(333), base, "SYN-G2")]
+
+    def at(minutes, side, amount, balance, number, counter=1, *unit):
+        return (stamp + timedelta(minutes=minutes), COUNTERS[counter], side, Decimal(amount), balance, number, *unit)
+    got, back = at(10, "贷", much, left + much, "SYN-W1"), at(15, "借", much, left, "SYN-BACK")
+    acc, card = [*rows], [*rows]
+    if why.startswith("used in"):
+        shared = [at(40, "借", much, left, "SYN-X"), at(40, "借", 5, left - 5, "SYN-Y", 3), at(41, "贷", 5, left, "SYN-Z", 3)]
+        acc[cut:cut] = [got, back, at(20, "贷", much, left + much, "SYN-W2", 2), *shared]
+        card[cut:cut] = [got, *shared]
+    elif why.startswith("used after"):
+        shared, spent = [at(10, "贷", 3, left + 3, "SYN-Y", 3), at(10, "借", 3, left, "SYN-Z", 3)], at(40, "借", much, left, "SYN-X")
+        acc[cut:cut] = [*shared, got, back, at(20, "贷", much, left + much, "SYN-W2", 2), spent]
+        card[cut:cut] = [*shared, got, spent]
+    elif why.startswith("beyond"):
+        acc = [*rows[:30], *guest, *rows[30:], got, at(30, *back[2:])]
+        card += [got, at(50, "借", much, None, "SYN-X"), *(at(1440 * day, "借", day - 1, left - day * (day - 1) // 2, f"SYN-M{day}") for day in (2, 3, 4))]
+    elif why.startswith("one export"):
+        stamp, left = rows[0][0] - timedelta(minutes=60), Decimal(20000)
+        got = at(10, "贷", much, left + much, "SYN-W1")
+        acc = [got, at(30, "借", much, left, "SYN-BACK"), *rows[:30], *guest, *rows[30:]]
+        card = [(*row[:5], "") for row in (got, at(40, "借", much, None, ""), *rows)]
+    elif why.startswith("one number"):
+        paid = at(10, "借", much, left - much, "")
+        acc = [*rows[:30], (*guest[0][:2], "借", Decimal(50), base - 50, "SYN-P9"), (*guest[1][:2], "贷", Decimal(50), base, "SYN-P8"),
+               *rows[30:], paid, at(15, "贷", much, left, "SYN-BACK")]
+        card += [(*paid[:5], "SYN-P9")]
+    else:
+        dollars = at(10, "贷", much, Decimal(1777), "SYN-W1", 1, "USD")
+        acc += [at(5, "贷", 1000, Decimal(1000), "SYN-U1", 2, "USD"), dollars, at(15, "借", much, Decimal(1000), "SYN-BACK", 1, "USD"),
+                at(20, "借", 400, Decimal(600), "SYN-U2", 3, "USD")]
+        card += [dollars]
+    register(client, cid, _written("acc.csv", "本方账号", ACCOUNT, acc), 120)
+    register(client, cid, _written("card.csv", "本方卡号", CARD, card), 120)
+    assert account_identity._taken_back(int(cid)).get(ACCOUNT) and _read(cid)[0] == {}
+    assert _totals(client, cid)[0]["upper"] == len(acc) - 2 + len(card)

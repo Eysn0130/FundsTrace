@@ -242,6 +242,8 @@ class Copies(NamedTuple):
     # Where open: each holds rows of its own that no one book holds (``_parted``) or that neither book misses
     # (``_passed_through``).
     parted: bool = False
+    # Each holds money alone that came and went (``_passed_through``), whatever the reason names.
+    passed: bool = False
 
 
 def _before(leg):
@@ -693,7 +695,8 @@ def copies(left, right, *, bar=BAR, sourced=False):
                       " ".join(f"{unit} {book.detail}" for unit, book in zip(sorted(currencies), books)),
                       () if reason else tuple(pair for book in books for pair in book.paired),
                       not reason and all(book.renumbered for book in books), sum(book.alike for book in books),
-                      max((book.book for book in books if book.book), default=None), any(book.parted for book in books))
+                      max((book.book for book in books if book.book), default=None), any(book.parted for book in books),
+                      any(book.passed for book in books))
     if len({leg.clock[0] for leg in (*left, *right)}) != 1:
         return Copies("open", "copy_clock_basis", 0, len(left), len(right))
     # The same stored :00 in these two exports can mean a minute and its
@@ -771,7 +774,7 @@ def copies(left, right, *, bar=BAR, sourced=False):
         return Copies(status, reason, shared, len(only[0]), len(only[1]), detail,
                       (*as_one, *rewritten, *(() if dated is None else ((*pair, 1 - dated) for pair in shifted)), *found
                        ) if status == "same" else (), renumbered and status == "same",
-                      shared + len(as_one) + len(rewritten) + len(filled), book)
+                      shared + len(as_one) + len(rewritten) + len(filled), book, passed=passed_through)
 
     def unproved(reason):
         """The verdict where no one order of both was found, and whether their own rows part them."""
@@ -1361,7 +1364,8 @@ def _unless_printed(ours, theirs, printed):
     moment, amount and balance, and nothing else written differently. The money may not have stayed here: no row
     that this export alone holds goes on from the balance they left or comes to the one before them, and the export
     ends with them or goes on from the balance before them. The rows of one moment are read together, whatever order
-    they are printed in, each currency by itself. Without a balance none is left out."""
+    they are printed in, each currency by itself. Nor may a row of that moment or the next, whoever holds it,
+    go on from the balance they left. Without a balance none is left out."""
     if not printed:
         return ours
     lacking = Counter(leg.posting() for leg in ours) - Counter(leg.posting() for leg in theirs)
@@ -1396,6 +1400,7 @@ def _unless_printed(ours, theirs, printed):
         unit, at = leg.currency, leg.clock[1]
         return (any(stamp >= at for stamp in starts.get((unit, leg.balance), ()))
                 or any(stamp <= at for stamp in ends.get((unit, _before(leg)), ())))
+    order = {unit: sorted(times) for unit, times in moments.items()}
     # Those that run into one another were taken back together or not at all.
     runs = []
     for leg in sorted(gone, key=lambda leg: (leg.currency, leg.clock)):
@@ -1405,26 +1410,28 @@ def _unless_printed(ours, theirs, printed):
             runs.append([leg])
     for run in runs:
         times = moments.get(run[0].currency, {})
-        after = min((stamp for stamp in times if stamp > run[-1].clock[1]), default=None)
+        stamps = order.get(run[0].currency, [])
+        after = next(iter(stamps[bisect_right(stamps, run[-1].clock[1]):][:1]), None)
         beside = {start for stamp in {leg.clock[1] for leg in run} for start in times.get(stamp, ())}
-        if any(map(touched, run)) or after is not None and _before(run[0]) not in beside | times[after]:
+        near = beside | (times[after] if after is not None else set())
+        if (any(map(touched, run)) or any(leg.balance in near for leg in run)
+                or after is not None and _before(run[0]) not in near):
             kept.extend(run)
     return kept
 
 
-def _as_compared(ours, theirs, printed):
-    """The legs two exports are compared by, each without what the other lacks only because it pairs it off
-    (``printed``: what each prints and pairs off). Where each states money alone that came and went, the two are
-    compared as they state them: a row left out would hide what ``_passed_through`` tells two accounts by."""
+def _compared(ours, theirs, printed):
+    """``copies`` of two exports, each without what the other lacks only because it pairs it off (``printed``: what
+    each prints and pairs off). What the rows as stated hold against the pair stands: money alone on each that came
+    and went, one number on two postings, a currency only one of them states."""
     less = _unless_printed(ours, theirs, printed[1]), _unless_printed(theirs, ours, printed[0])
+    stated = copies(ours, theirs, sourced=True)
     if len(less[0]) == len(ours) and len(less[1]) == len(theirs):
-        return ours, theirs
-    for unit in {leg.currency for leg in ours}:
-        sides = [Counter(leg.posting() for leg in side if leg.currency == unit) for side in (ours, theirs)]
-        alike = sides[0] & sides[1]
-        if alike and _passed_through(list(alike), [list((side - alike).elements()) for side in sides]):
-            return ours, theirs
-    return less
+        return stated
+    units = [[{leg.currency for leg in side} for side in sides] for sides in ((ours, theirs), less)]
+    if stated.passed or stated.reason == "copy_serial_differs" or (units[1][0] ^ units[1][1]) - (units[0][0] ^ units[0][1]):
+        return stated
+    return copies(*less, sourced=True)
 
 
 def _joined(case_id, withheld):
@@ -1549,7 +1556,7 @@ def _joined(case_id, withheld):
             reason, verdict = apart(left, right), None
             if reason in (None, "number_differs"):
                 ours, theirs = legs.get(left, ()), legs.get(right, ())
-                verdict = copies(*_as_compared(ours, theirs, (taken.get(left), taken.get(right))), sourced=True)
+                verdict = _compared(ours, theirs, (taken.get(left), taken.get(right)))
                 if verdict.renumbered:
                     reason = apart(left, right, renumbered=True)
             if reason:
