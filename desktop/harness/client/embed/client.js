@@ -556,6 +556,7 @@ window.__ModuleLoader__.load({
           ctx.effect(() => () => { clearInterval(followTimer); for (const w of watching.values()) w.stop(); }, 'fundstrace: produced files');
         } else {
           let openingBrowser, requestedTab;
+          const terminalFolders = new Map();
           const show = async (target, hash) => {
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
             if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
@@ -579,11 +580,16 @@ window.__ModuleLoader__.load({
             // Upstream's tab strip keeps every opened file and comparison, as in the desktop app.
             // 本案文件's 全部文件, 终端 and 浏览器 open upstream's own pages; files open as resources.
             if (page) {
-              // One terminal per visit from 本案文件: an open one is focused rather than another started.
-              const open = page === 'terminal' && (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).find(record => record.kind === 'terminal');
+              // One terminal per case: an open one of this case is focused rather than another started.
+              const folder = page !== 'terminal' ? null : await fetch('/__agent/outputs/terminal-folder', {method: 'POST'})
+                .then(response => response.ok ? response.json() : null).then(value => value?.folder ?? null, () => null);
+              if (location.hash !== hash) return;
+              const terminals = page === 'terminal' ? (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).filter(record => record.kind === 'terminal') : [];
+              const open = terminals.find(record => folder === null || terminalFolders.get(record.id) === folder);
               const url = page === 'browser' && typeof target.url === 'string' && /^https?:\/\//i.test(target.url) && target.url.length <= 2048 ? target.url : null;
               openingBrowser = url ? {url, href: new URL(url).href, n: target.n} : null;
               if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined);
+              if (page === 'terminal' && !open && folder !== null && ctx.sidebarRight.active()?.kind === 'terminal') terminalFolders.set(ctx.sidebarRight.active().id, folder);
             }
             else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
             // Opening or focusing commits the active record synchronously.

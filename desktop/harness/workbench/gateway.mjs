@@ -152,6 +152,12 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   // 成果: the bound case's working folder only; nothing outside it is named or served.
   async function outputsRoute(req,res,view,target) {
     const binding = view.binding, host = binding?.host;
+    // A terminal of the tools page starts in the folder of the case that is open; with none, in the tools' own.
+    if (target === prefix+'outputs/terminal-folder' && req.method === 'POST') {
+      const set = await view.tools?.host?.openIn?.(host?.work ?? null) === true;
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({folder:set ? host?.work ?? '' : null}));
+      return;
+    }
     if (!host?.work) { res.writeHead(410).end(); return; }
     // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
     const caseRelative = id => listedId(host.work, id);

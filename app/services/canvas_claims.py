@@ -15,7 +15,7 @@ _PAPER = re.compile(r"(?:借|还|付|退|收|汇|欠|贷|租|货)款(?:合同|�
                     r"|支付(?:期限|日期|方式|条件|时间|安排|计划|比例)|收据|收条|借条|欠条|退款登记|交易(?:条件|条款)")
 # Words that ask of money that moved, or of the books themselves.
 _BOOKS = re.compile(r"流水|实际|账上|账面|账户|账号|卡号|银行|到账|到帐|入账|进账|转账|汇款|打款|往来|来往|交易|对得上|对不上|一致|相符|相等|核对|核实|查得到|能查|原件|第几行"
-                    r"|(?:付|转|打|汇|还|退|收|给|支|花|借)(?:给|了|到|过|出|清|回|来|走|没|去|完|多少|几)|还没|支出|收入|付出|进来|出去|[付转打汇还退收]的?钱|笔(?!录|记|迹|误)|欠|余额|取现|提现|存入|存款|现金|消费|结清|付清|支付|兑现|履行|发生额|去向|对手|拿|进了|资金")
+                    r"|(?:付|转|打|汇|还|退|收|给|支|花|借)(?:给|了|到|过|出|清|回|来|走|没|去|完|多少|几)|还没|支出|收入|付出|进来|出去|[付转打汇还退收]的?钱|笔(?!录|记|迹|误)|欠|余额|取现|提现|存入|存款|现金|消费|结清|付清|支付|兑现|履行|发生额|去向|对手|对家|最早|最晚|最大|最多|拿|进了|资金")
 _CLAIM = re.compile("说|称|讲|表示|承认|陈述|供述|交代|自述|主张|提到|写")
 _OF_PAPERS = re.compile("资料|文档|纪要|催告函|函件|公函|见证人|登记表|发票|条款|利率|附件")
 # What is made, or handed over with the question, or known of papers in general, is no matter of the case's own papers.
@@ -36,6 +36,10 @@ _WORDED = re.compile(r"\d\s*[万千百]\s*\d|[一二两三四五六七八九十�
 _DAY = re.compile(r"(\d{4})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})")
 _FINE = re.compile("违约金|逾期|滞纳金|利率|每日|日息|月息|总价|价款|单价|押金|余额")
 _STOP = "，。；;！!？?\n"
+# A time the question sets, by which the totals of the books are not narrowed here.
+_PERIOD = re.compile(r"\d\s*(?:年|月|日|号)|[一二三四五六七八九十元]+月|[去今前]年|[上本这当][个]?月|季度|[上下]半年|年[初底中末]|月[初底中末]|期间|以来|之前|以前|之后|以后|最近|近期|近[\d一二三四五六七八九十半几两]|截至|截止|[至到]今")
+# Words that say more of a payment told elsewhere.
+_REFERS = re.compile("上述|上列|前述|所述|以上|以下|如下|[该此这那][笔款]|经查|经核|查明|查实|核实|实际|更正|更改|另行|每次|每笔|各付|[一两二三四五六七八九十几多0-9][次笔]")
 SHOWN = 4
 TITLE = "**资料与流水对照**"
 
@@ -60,12 +64,18 @@ def nothing_there(case, question):
     return library.EMPTY if library.empty(case) else ""
 
 
+_FILE = r"PDF|Word|Excel|PPT|docx?|xlsx?|pptx?|csv|txt|文件|附件|图片"
+
+
 def file_work(facts):
-    """Whether only something done to a file is asked for, as 把这份 Word 转成 PDF, and nothing of the books or the papers."""
-    question = facts.question
-    return bool(re.search(r"(?:转换?|换|改|另存|导出|保存|存)(?:成|为|到|出)?\s*(?:一[份个])?\s*(?:PDF|Word|Excel|PPT|docx?|xlsx?|pptx?|csv|txt|图片|文本)|合并|拆分|压缩|重命名|改名", question, re.I)) and not (
-        asks_books(re.sub("转(?:换|成|为|到)", "", question)) or re.search("多少|几笔|哪|谁|什么|查|列|统计|汇总|分析", question)
-        or any(len(name) > 1 and name in question for name in {*facts.parties, *facts.own}))
+    """Whether only something done to a file is asked for, as 把这份 Word 转成 PDF, and nothing of the books or the papers.
+    The file must be named as the thing that is changed: 把收支明细导出成 Excel asks for the books."""
+    question = re.sub(r"[^\s，。、把将]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt)(?![A-Za-z])", "文件", facts.question, flags=re.I)
+    changed = re.search(rf"(?:转换?|换|改|另存|导出|保存|存)(?:成|为|到|出)?\s*(?:一[份个])?\s*(?:{_FILE}|文本)|合并|拆分|拆开|压缩|重命名|改名", question, re.I)
+    if not changed or not re.search(_FILE, question[:changed.start()] if changed[0][0] not in "合拆压重改" else question, re.I):
+        return False
+    return not (asks_books(re.sub("转(?:换|成|为|到)", "", question)) or re.search("多少|几笔|哪|谁|什么|查|列|统计|汇总|分析|明细|款|金额|总额|数额|收支|进出|账|结果|记录|数据", question)
+                or any(len(name) > 1 and name in question for name in {*facts.parties, *facts.own}))
 
 
 def unasked(facts, block):
@@ -220,6 +230,23 @@ def _statements(passage, names, after=""):
     return [(way, one, state or ("beside" if odd else ""), when) for way, one, state, when in found]
 
 
+def _certain(passage, amount, names, near):
+    """Whether one clause alone says it all: who paid, who was paid and this amount, every word of it understood, and
+    nothing by it that may say more of the same payment. Only then may two equal numbers be called equal. Anything taken
+    from a question, a sentence before or the person asking can be of another payment."""
+    from .canvas_answer import amounts_of
+    told = _halves(passage)[1]
+    if _REFERS.search(told) or _REFERS.search(near) or _DENIED.search(near) or re.search("[次笔]|大写|他|她|我", told):
+        return False
+    if _PERIOD.search(_DAY.sub("", re.sub(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日", "", told))):
+        return False
+    for clause in re.split(rf"[{_STOP}，,](?!\d{{3}})", re.sub(r"^(?:\S{0,8}?答|A)\s*[：:]", "", told)):
+        way = clause.strip() and _direction(clause, names)
+        if way and all(way) and not _state(clause) and [one for one in amounts_of(clause) if one[0] > 0] == [amount]:
+            return _whole(clause, names)
+    return False
+
+
 def _spoken(clauses, names):
     """甲方 and 乙方 of a contract by the names it gives them."""
     known = {}
@@ -304,7 +331,7 @@ def settle(case, facts, run, sides, stands):
             continue
         near = {name for name in others if len(name) > 1 and name in whole} | own
         alias = _spoken(clauses, near)
-        for passage, after in zip(clauses, [*clauses[1:], ""]):
+        for at, (passage, after) in enumerate(zip(clauses, [*clauses[1:], ""])):
             words = passage
             for side, name in alias.items():
                 words = words.replace(side, name)
@@ -334,7 +361,8 @@ def settle(case, facts, run, sides, stands):
                 if told and _others(whole, told, own):
                     state = state or "part"
                 if told:
-                    lines.setdefault((doc["id"], told, amount, state), (doc, told, amount, state, days))
+                    near_by = "\n".join([*clauses[max(0, at - 3):at], *clauses[at + 1:at + 4]])
+                    lines.setdefault((doc["id"], told, amount, state), (doc, told, amount, state, days, _certain(words, amount, near, near_by)))
                 else:
                     unclear.append(doc["name"])
     for doc, passages in quoted.values():
@@ -366,7 +394,7 @@ _NOT_PAID = {"denied": "那一句说的是没有付、没有退或尚欠", "owed
 
 def _line(claim, own, facts, run, stands):
     from .canvas_flows import OWN, plain
-    doc, (payer, payee), (value, currency), state, days = claim
+    doc, (payer, payee), (value, currency), state, days, certain = claim
     lead = f"- 资料《{plain(doc['name'])}》写的是 {currency or '（未写币种）'} {value:,.2f}。"
     # Both numbers are given, but no verdict where the paper does not say that this was paid.
     why = _NOT_PAID.get(state) or ("这是图像识别稿，数字以原图为准" if doc["scans"] else "这个数写在批注或隐藏的内容里" if _aside(doc, value) else "")
@@ -402,6 +430,8 @@ def _line(claim, own, facts, run, stands):
     lead += f"流水里 {who} 合计 " + "、".join(f"{code or '未写币种'} {total:,.2f}（{n} 笔）" for code, (n, total) in sorted(totals.items())) + "，"
     if why:
         return lead + "没有判断是否相等。"
+    if _PERIOD.search(facts.question):
+        return lead + "流水合计没有按时间筛选，没有判断是否相等。" + found
     beside = "原文里还有别的话没有读懂，请一并看原文。" if state == "beside" else ""
     code = (currency or (next(iter(totals)) if len(totals) == 1 else "")).upper()
     if code not in totals:
@@ -409,6 +439,8 @@ def _line(claim, own, facts, run, stands):
     n, total = totals[code]
     if total == value and beside:
         return lead + "数字相同，但" + beside + _dated(days, times)
+    if total == value and not certain:
+        return lead + "数字相同，是不是同一笔请看原文。" + _dated(days, times)
     if total == value:
         return lead + "**两数相等**。" + _dated(days, times)
     return lead + f"比资料{'多' if total > value else '少'} {code} {abs(total - value):,.2f}，**两数不相等**。" + (found if n > 1 else "") + beside

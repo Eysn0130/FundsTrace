@@ -42,7 +42,9 @@ def test_a_match_is_stated_too(ask, filed):  # noqa: F811
     filed(RECORD)
     _, said = looked(ask, "询问笔录里说合成丁退回多少钱？流水里能查到吗？")
     line = next(one for one in said.splitlines() if one.startswith("- 资料"))
-    assert "写的是 CNY 8,000.00" in line and "**两数相等**" in line and "日期不同" not in line and "USD 700.00" in line
+    # The answer leaves out whom he paid: the numbers are the same, and whether the payment is, is for the person to say.
+    assert "写的是 CNY 8,000.00" in line and "数字相同，是不是同一笔请看原文" in line and "**两数相等**" not in line
+    assert "日期不同" not in line and "USD 700.00" in line
     assert "> 问：合成丁是否退回过款项？\n>\n> 答：退过一次，金额是 8,000.00 元" in said
     assert "合成戊咨询" not in said.split("**资料《")[0] and "金额等于 600" not in said
 
@@ -266,3 +268,43 @@ def test_rows_of_a_free_query_are_left_out_like_any_other(ask, filed):  # noqa: 
         assert "付款方" not in said and "没有列出：查到的流水" in said
         asked.facts.question = "合成丁付了多少？"
         assert "付款方" in canvas_answer.answer(asked.facts, "")
+
+
+PAID = "合成丁付给合成甲 8,000.00 元。"
+
+
+@pytest.mark.parametrize("paper, question", [
+    ("询问笔录\n被询问人：钱某\n问：合成丁退了多少钱？\n答：退了 8,000.00 元。", "笔录里说合成丁退了多少钱？流水里实际是多少？"),
+    ("询问笔录\n被询问人：钱某\n问：往来情况？\n答：合成丁退给我 8,000.00 元。", "笔录里说合成丁退了多少钱？流水里实际是多少？"),
+    ("情况说明\n钱某是经办人。\n他收到合成丁 8,000.00 元。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("收条\n今收到合成丁 8,000.00 元。\n立据人：钱某", "收条里合成丁付了多少钱？流水里实际是多少？"),
+    ("询问笔录\n问：合成丁付给合成甲过钱。你一个月工资多少？\n答：8,000.00 元。", "笔录里说合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("询问笔录\n问：合成丁付给合成甲多少？是老李付的吗？\n答：8,000.00 元。", "笔录里说合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("情况说明\n" + PAID + "\n上述款项实际由钱某支付。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("情况说明\n" + PAID + "\n有银行回单。\n经查该笔转账失败。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("以下说法经核实均不属实：\n" + PAID, "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("情况说明\n合成丁付给合成甲 8,000.00 元。两次。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("情况说明\n合成丁付给合成甲 8,000.00 元（大写：玖仟元整）。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("情况说明\n合成丁 2026 年 1 月付给合成甲 8,000.00 元。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
+    ("情况说明\n" + PAID, "资料里写合成丁 1 月付给合成甲多少钱？流水里 1 月实际付了多少？")])
+def test_equal_is_said_only_where_one_clause_says_it_all(ask, filed, paper, question):  # noqa: F811
+    filed([paper])
+    said = looked(ask, question)[0].facts.against
+    assert "8,000.00" in said and "**两数相等**" not in said, said
+
+
+def test_a_plain_statement_that_names_both_is_equal(ask, filed):  # noqa: F811
+    filed(["情况说明\n" + PAID])
+    assert "**两数相等**" in looked(ask, "资料里写合成丁付给合成甲多少钱？流水里实际是多少？")[0].facts.against
+
+
+@pytest.mark.parametrize("question, only", [
+    ("把这份 Word 转成 PDF", True), ("把 收据.docx 转成 PDF", True), ("合并这两个 PDF", True), ("把 借款合同.docx 转成 PDF", True), ("把收支明细导出成 Excel", False),
+    ("按人合并金额", False), ("把退款导出为 Excel", False), ("把刚才的结果导出成 Excel", False), ("合并同一个人的账，算出总额", False), ("把每月总额存成 Excel", False)])
+def test_work_on_a_file_is_told_from_the_books_as_a_file(ask, question, only):  # noqa: F811
+    asked = ask()
+    asked.facts.question = question
+    asked(by="对方")
+    said = canvas_answer.answer(asked.facts, "已保存。合计 1.00 元。", True)
+    assert ("付款方" in said or "对方" in said.split("已保存")[0]) is not only
+    assert not only or "没有列出，可以单独再问" in said
