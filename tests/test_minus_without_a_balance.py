@@ -1,5 +1,6 @@
 """A minus beside 收付标志 that no balance reads and that no word calls a reversal (2026-12-24): a card's repayments
-printed 进 with a minus came in; a row like an earlier one, with a minus, took it back and is dotted."""
+printed 进 with a minus came in. 进 with a minus like an earlier one took it back and is dotted; a payment like it
+before proves nothing of 出 with a minus, which counts as paid and is asked about (2026-12-25)."""
 
 import pytest
 
@@ -64,22 +65,25 @@ PAID = [_row(1, B, "20.00", "出"), _row(2, C, "7.00", "出")]
 
 
 @pytest.mark.parametrize("balance", ["", "500.00"])
-def test_a_minus_takes_back_the_like_payment_before_it(balance):
+def test_a_like_payment_before_it_proves_no_minus_taken_back(balance):
     rows = [*PAID, _row(3, C, "3.00", "出", balance=balance), _row(4, B, "-20.00", "出")]
     read = _read(rows)
-    assert [read[n][1] for n in range(1, 5)] == ["out", "out", "out", "in"]
-    assert read[4][2]["possible_reversal_pair"] == "2" and "reversal_role" not in read[4][2]
-    assert read[4][2]["possible_reversal_reason"] == "负数没有余额可核，按退回第 2 行计入"
-    assert "possible_reversal_pair" not in read[1][2]
+    assert [read[n][1] for n in range(1, 5)] == ["out"] * 4
+    assert _asked(rows, 1, 2, 3, 4) == [("out", False)] * 3 + [("out", True)]
+    assert not any("possible_reversal_pair" in details for *_, details in read.values())
 
 
 def test_a_minus_takes_back_the_like_receipt_before_it():
-    assert _ways([_row(1, B, "20.00", "进"), _row(2, C, "7.00", "进"), _row(3, B, "-20.00", "进")]) == ["in", "in", "out"]
+    read = _read([_row(1, B, "20.00", "进"), _row(2, C, "7.00", "进"), _row(3, B, "-20.00", "进")])
+    assert [read[n][1] for n in (1, 2, 3)] == ["in", "in", "out"]
+    assert read[3][2]["possible_reversal_pair"] == "2" and "reversal_role" not in read[3][2]
+    assert read[3][2]["possible_reversal_reason"] == "负数没有余额可核，按退回第 2 行计入"
 
 
-def test_one_payment_is_taken_back_once():
-    read = _read([*PAID, _row(3, C, "8.00", "出"), _row(4, B, "-20.00", "出"), _row(5, B, "-20.00", "出")])
-    assert read[4][1] == "in" and read[5][1] == "out"
+def test_one_receipt_is_taken_back_once():
+    read = _read([_row(1, B, "20.00", "进"), _row(2, C, "7.00", "进"), _row(3, C, "8.00", "进"), _row(4, B, "-20.00", "进"),
+                  _row(5, B, "-20.00", "进")])
+    assert read[4][1] == "out" and read[5][1] is None
 
 
 @pytest.mark.parametrize("why,rows", [
@@ -111,7 +115,14 @@ def _back(rows, *numbers):
     return [(read[n][1], bool(read[n][2].get("possible_reversal_pair"))) for n in numbers]
 
 
+def _asked(rows, *numbers):
+    """The way each of the rows counts, and whether 2+1 is asked for its direction."""
+    read = _read(rows)
+    return [(read[n][1], '"field":"direction"' in read[n][2].get("amount_sign_question", "").replace(" ", "")) for n in numbers]
+
+
 PLAIN = [_row(1, C, "3.00", "出"), _row(2, C, "4.00", "出")]
+RECEIVED = [_row(1, C, "3.00", "进"), _row(2, C, "4.00", "进")]
 
 
 @pytest.mark.parametrize("why,rows,minus", [
@@ -127,14 +138,16 @@ PLAIN = [_row(1, C, "3.00", "出"), _row(2, C, "4.00", "出")]
         _row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00"), _row(3, B, "-20.00", "出"),
         _row(4, C, "1.00", "出", "99.00"), _row(5, C, "2.00", "进", "101.00"), _row(6, C, "1.00", "出", "100.00")], (3,)),
 ])
-def test_a_minus_between_balances_that_do_not_show_it_taken_back_waits(why, rows, minus):
-    assert _back(rows, *minus) == [(None, False)] * len(minus), why
+def test_a_minus_between_balances_that_do_not_show_it_taken_back_counts_as_paid_and_asks(why, rows, minus):
+    """What nothing decides counts by its flag, with a question (2026-12-25): no 出 is left out for its minus."""
+    assert _back(rows, *minus) == [("out", False)] * len(minus), why
+    assert _asked(rows, *minus) == [("out", True)] * len(minus), why
 
 
 def test_a_table_printed_again_reads_a_minus_once():
     paid = _row(3, B, "20.00", "出", number="SYN-1")
     again = [_row(4, B, "-20.00", "出", number="SYN-2"), _row(5, C, "6.00", "出", number="SYN-3")]
-    assert _back([*PLAIN, paid, *again, *again], 4, 6) == [("in", True)] * 2
+    assert _asked([*PLAIN, paid, *again, *again], 4, 6) == [("out", True)] * 2
     # Two repayments printed twice are two, no notation.
     repaid = [_row(4, "", "-20.00", "进", number="SYN-2"), _row(5, "", "-30.00", "进", number="SYN-3")]
     assert _back([*PLAIN, *repaid, *repaid], 3, 4, 5, 6) == [(None, False)] * 4
@@ -143,19 +156,19 @@ def test_a_table_printed_again_reads_a_minus_once():
 def test_a_table_that_turns_to_writing_payments_with_a_minus_takes_none_back():
     rent = [_row(f"2030-{month:02d}-01 09:00:00", B, "30.00" if month < 7 else "-30.00", "出") for month in range(1, 11)]
     others = [_row(f"2030-{month:02d}-05 09:00:00", C, f"{month}.00", "出") for month in (1, 2, 3)]
-    assert _back([*rent, *others], 7, 8, 9, 10) == [(None, False)] * 4
+    assert _asked([*rent, *others], 7, 8, 9, 10) == [("out", True)] * 4
     # A payment written without one afterwards: the table did not turn.
-    assert _back([*rent, *others, _row("2030-11-05 09:00:00", C, "5.00", "出")], 7, 8, 9, 10) == [("in", True)] * 4
+    assert _asked([*rent, *others, _row("2030-11-05 09:00:00", C, "5.00", "出")], 7, 8, 9, 10) == [("out", True)] * 4
 
 
 def test_a_minus_takes_back_the_row_that_names_its_party_first():
-    rows = [*PLAIN, _row(3, B, "20.00", "出"), _row(4, "", "20.00", "出"), _row(5, B, "-20.00", "出"), _row(6, C, "-20.00", "出")]
+    rows = [*RECEIVED, _row(3, B, "20.00", "进"), _row(4, "", "20.00", "进"), _row(5, B, "-20.00", "进"), _row(6, C, "-20.00", "进")]
     read = _read(rows)
-    assert [(read[n][1], read[n][2]["possible_reversal_pair"]) for n in (5, 6)] == [("in", "4"), ("in", "5")]
+    assert [(read[n][1], read[n][2]["possible_reversal_pair"]) for n in (5, 6)] == [("out", "4"), ("out", "5")]
 
 
-def test_a_minus_takes_back_the_last_payment_before_it_however_the_table_is_ordered():
-    rows = [_row(5, B, "-20.00", "出"), _row(6, B, "20.00", "出"), _row(3, B, "20.00", "出"), _row(1, B, "20.00", "出")]
+def test_a_minus_takes_back_the_last_receipt_before_it_however_the_table_is_ordered():
+    rows = [_row(5, B, "-20.00", "进"), _row(6, B, "20.00", "进"), _row(3, B, "20.00", "进"), _row(1, B, "20.00", "进")]
     assert _read(rows)[1][2]["possible_reversal_pair"] == "4"
 
 
@@ -172,20 +185,22 @@ def test_a_row_of_a_reversal_is_not_taken_back(why, like):
 @pytest.mark.parametrize("refund", [_row(5, B, "20.00", "进", text="退款"), _row(5, B, "-20.00", "出", text="退款")])
 def test_a_payment_a_refund_gave_back_is_not_taken_back_again(refund):
     paid, minus = _row(4, B, "20.00", "出"), _row(6, B, "-20.00", "出")
-    assert _back([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 5, 6) == [("in", False), (None, False)]
-    # Another payment like it is still there to be taken back.
-    read = _read([*PLAIN, _row(3, B, "20.00", "出"), paid, refund, minus])
-    assert read[6][1] == "in" and read[6][2]["possible_reversal_pair"] == "4"
+    # 退款 beside 出 and a minus is a clue alone.
+    came = "in" if refund[4] == "进" else "out"
+    assert _back([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 5, 6) == [(came, False), ("out", False)]
+    assert _asked([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 6) == [("out", True)]
+    # Another payment like it proves nothing either.
+    assert _asked([*PLAIN, _row(3, B, "20.00", "出"), paid, refund, minus], 6) == [("out", True)]
 
 
 @pytest.mark.parametrize("why,rows,expected", [
     ("the balances show it paid", [_row(1, C, "1.00", "出", "100.00"), _row(2, B, "20.00", "出", "80.00"),
                                    _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "59.00")], "out"),
     ("the balances show that nothing moved", [_row(1, C, "1.00", "出", "100.00"), _row(2, B, "20.00", "出", "80.00"),
-                                              _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "79.00")], None),
+                                              _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "79.00")], "out"),
     ("the table writes payments with a minus", [_row(1, C, "-1.00", "出"), _row(2, C, "-3.00", "出"), _row(3, C, "-5.00", "出"),
                                                 _row(4, B, "20.00", "出"), _row(5, B, "-20.00", "出")], "out"),
-    ("nothing speaks against it", [*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出")], "in"),
+    ("only a payment like it stands before", [*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出")], "out"),
 ])
 def test_the_word_refund_never_changes_how_a_minus_moved(why, rows, expected):
     place = next(n for n, row in enumerate(rows, 1) if row[3] == "-20.00")
@@ -194,9 +209,7 @@ def test_the_word_refund_never_changes_how_a_minus_moved(why, rows, expected):
         worded[place - 1][-1] = text
         way, marks = _read(worded)[place][1:3]
         assert way == expected, (why, text)
-        # Beside a word that says so nothing is left to ask. (A second -20.00 after one payment of 20.00 waits where
-        # the first is a refund and is read as paid where it is not: the refund took the only like row.)
-        assert bool(marks.get("possible_reversal_pair")) == (expected == "in" and text == "转账"), (why, text)
+        assert "possible_reversal_pair" not in marks or not marks["possible_reversal_pair"], (why, text)
 
 
 def test_a_refund_does_not_hide_the_other_print_of_a_repayment():
@@ -211,18 +224,20 @@ def test_the_balances_still_tell_of_a_minus_after_a_refund():
 
 
 def test_a_waiting_row_beside_it_tells_nothing_of_a_minus():
-    # 进 -10 waits: read as its flag it would leave the balances a payment of 10 for the row before it.
+    # 进 -10 contradicts itself and waits: read as its flag it would leave the balances a payment of 10 for the row before it.
     rows = [_row(1, C, "1.00", "出", "120.00"), _row(2, B, "10.00", "出", "110.00"), _row(3, C, "1.00", "出", "109.00"),
             _row(4, B, "-10.00", "出"), _row(5, "", "-10.00", "进", "109.00"), _row(6, C, "2.00", "进", "111.00"),
             _row(7, C, "1.00", "出", "110.00")]
-    assert _back(rows, 4, 5) == [(None, False)] * 2
+    assert _asked(rows, 4, 5) == [("out", True), (None, True)]
 
 
 def test_a_reversal_with_its_original_gives_no_other_payment_back():
     rows = [*PLAIN, _row(3, C, "5.00", "出"), _row(4, B, "20.00", "出", number="SYN-1"), _row(5, B, "20.00", "出", number="SYN-2"),
             _row(6, B, "-20.00", "出", number="SYN-2", text="冲正"), _row(7, B, "-20.00", "出")]
-    read = _read(rows)
-    assert read[7][1] == "in" and read[7][2]["possible_reversal_pair"] == "5"
+    assert _asked(rows, 7) == [("out", True)]
+    # Nor of receipts: the minus takes back the one that no reversal did.
+    read = _read([[*row[:4], "进", *row[5:]] for row in rows])
+    assert read[7][1] == "out" and read[7][2]["possible_reversal_pair"] == "5"
 
 
 def test_two_prints_of_a_minus_share_what_the_balances_show_of_one():
@@ -261,22 +276,23 @@ def test_a_bank_feedback_minus_does_not_take_back_what_a_reversal_did(client, ma
         assert ("SYN-COUNTER", "SYN-OWN", "10.00") not in _raw_flows(client, case_id), carrier
 
 
-@pytest.mark.parametrize("status,minus", [("", "accepted"), ("处理中", "unresolved")])
-def test_a_minus_waits_where_nobody_knows_that_the_payment_went_through(status, minus):
-    """A blank status is no record (2026-12-24): that payment went through."""
+@pytest.mark.parametrize("status,way", [("", "out"), ("处理中", None)])
+def test_a_minus_takes_nothing_back_where_nobody_knows_that_the_receipt_went_through(status, way):
+    """A blank status is no record (2026-12-24): that receipt went through. Else 进 with a minus contradicts itself."""
     from app import table_import
-    rows = [[*row, "成功"] for row in (*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出"))]
+    rows = [[*row, "成功"] for row in (*RECEIVED, _row(3, B, "20.00", "进"), _row(4, B, "-20.00", "进"))]
     rows[2][-1] = status
     plan = table_import.parse(_csv([*HEADERS, "交易是否成功"], rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
-    assert [record["disposition"] for record in plan["records"]] == ["accepted", "accepted", "accepted", minus]
+    assert [record["disposition"] for record in plan["records"]] == ["accepted"] * 3 + ["accepted" if way else "unresolved"]
+    assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ["in"] * 3 + [way] * bool(way)
 
 
 def test_a_row_taken_back_is_dotted_and_counted_in_exports_and_survives_a_case_package(client, make_case):
     from test_export_pending_note import descriptions
     from test_mirror_pending_groups import export_import
     case_id = make_case("Taken back")
-    _import(client, case_id, "back.csv", _csv(HEADERS, [*PAID, _row(3, B, "-20.00", "出")]))
-    flows = [(A, B, "20.00"), (A, C, "7.00"), (B, A, "20.00")]
+    _import(client, case_id, "back.csv", _csv(HEADERS, [_row(1, B, "20.00", "进"), _row(2, C, "7.00", "进"), _row(3, B, "-20.00", "进")]))
+    flows = [(A, B, "20.00"), (B, A, "20.00"), (C, A, "7.00")]
     assert _money_flows(client, case_id) == flows
     ids = [int(row["id"]) for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                                 params={"granularity": "observations"}).json()["items"]]
@@ -302,9 +318,9 @@ def test_a_bank_feedback_row_that_names_no_reversal_is_not_refused_as_one(client
                            "交易流水号": "SYN-P3"})]
     for carrier, case_id, view in _strict_carriers(client, make_case, f"No word {balance}", rows):
         records = _records(client, case_id, view)
-        assert _raw_flows(client, case_id) == [("SYN-COUNTER", "SYN-OWN", "10.00"), ("SYN-OWN", "SYN-COUNTER", "1.00"),
+        assert _raw_flows(client, case_id) == [("SYN-OWN", "SYN-COUNTER", "1.00"), ("SYN-OWN", "SYN-COUNTER", "10.00"),
                                                ("SYN-OWN", "SYN-COUNTER", "10.00")], carrier
-        assert "possible_reversal_pair" in records[4]["details"], carrier
+        assert "amount_sign_question" in records[4]["details"], carrier
         assert records[5]["reason_code"] == "negative_amount", carrier
         assert _question(records[5])["reason"] == "金额符号与收付标志矛盾", carrier
         assert not any("cancellation" in record["details"].get("validation_issues", "") for record in records.values()), carrier
@@ -318,3 +334,224 @@ def test_a_bank_feedback_minus_counted_by_its_flag_is_asked_about(client, make_c
         assert ("SYN-OWN", "SYN-COUNTER", "7.00") in _raw_flows(client, case_id), carrier
         details = _records(client, case_id, view)[4]["details"]
         assert details["possible_reversal_reason"].endswith("可能是退回的款项") and "reversal_role" not in details, carrier
+
+
+@pytest.mark.parametrize("why,rows,minus,way", [
+    ("the balances about it close only as received", [
+        _row(1, B, "54.00", "出", "946.00"), _row(2, C, "-54.00", "出"), _row(3, B, "21.00", "出", "979.00")], 2, "in"),
+    # Two rows like it were received, and still its own balances say paid.
+    ("the balances about it close only as paid", [
+        _row(1, B, "10.00", "出", "990.00"), _row(2, B, "-10.00", "出", "1000.00"), _row(3, B, "20.00", "出", "980.00"),
+        _row(4, B, "-20.00", "出", "1000.00"), _row(5, B, "30.00", "出", "970.00"), _row(6, B, "-30.00", "出", "1000.00"),
+        _row(7, C, "4.00", "进", "996.00"), _row(8, B, "3.00", "出", "993.00"), _row(9, C, "-9.00", "出"),
+        _row(10, C, "5.00", "进", "989.00")], 9, "out"),
+])
+def test_a_minus_beside_money_out_counts_as_the_balances_about_it_read(why, rows, minus, way):
+    reason, found, details = _read(rows)[minus]
+    assert (reason, found, "amount_sign_question" in details) == ("transaction_valid", way, True), why
+
+
+def test_a_payment_given_back_at_once_in_a_debt_was_received_though_one_balance_is_blank():
+    rows = [_row(1, B, "20.00", "出", "1020.00"), _row(2, B, "35.00", "出", "1055.00"), _row(3, B, "10.00", "出"),
+            _row(4, B, "-10.00", "出", "1055.00"), _row(5, B, "7.00", "出", "1062.00")]
+    read = _read(rows)
+    assert [read[n][1] for n in range(1, 6)] == ["out", "out", "out", "in", "out"] and "amount_sign_question" in read[4][2]
+
+
+def test_rows_printed_again_are_no_second_proof_that_a_minus_was_received():
+    rows = [_row(1, B, "-58.00", "出", "51142.00"), _row(2, B, "-58.00", "出", "51200.00"), _row(3, C, "-64.00", "出"),
+            _row(4, C, "64.00", "出", "51072.00")]
+    once, again = _ways(rows), _ways([*rows, *rows])
+    assert once == ["out", "in", "out", "out"] and again == [*once, *once]
+
+
+def test_one_row_proved_received_and_printed_again_explains_no_other_minus():
+    rows = [_row(1, B, "64.00", "出", "936.00"), _row(2, B, "58.00", "出", "878.00"), _row(3, B, "-58.00", "出", "936.00"),
+            _row(4, B, "30.00", "出", "906.00"), _row(5, C, "-9.00", "出"), _row(6, C, "5.00", "进", "1500.00")]
+    once, again = _ways(rows), _ways([*rows, *rows])
+    assert once == ["out", "out", "in", "out", "out", "in"] and again == [*once, *once]
+
+
+@pytest.mark.parametrize("why,rows,ways,asked", [
+    ("nothing tells", [("出", "", "10.00", ""), ("出", "", "20.00", ""), ("出", "", "-7.00", ""), ("进", "5.00", "", "")],
+     ["out", "out", "out", "in"], [2]),
+    ("the balances about it close only as received",
+     [("出", "", "20.00", "970.00"), ("出", "", "-7.00", ""), ("出", "", "5.00", "972.00")], ["out", "in", "out"], [1]),
+    ("two rows like it were received", [
+        ("出", "", "10.00", "990.00"), ("出", "", "-10.00", "1000.00"), ("出", "", "20.00", "980.00"),
+        ("出", "", "-20.00", "1000.00"), ("出", "", "9.00", "991.00"), ("出", "", "-7.00", ""), ("进", "5.00", "", "1500.00")],
+     ["out", "in", "out", "in", "out", "in", "in"], [5]),
+])
+def test_a_minus_in_the_paid_column_beside_money_out_counts_and_asks(why, rows, ways, asked):
+    from app import table_import
+    raw = _csv(["交易时间", "本方账号", "对方账号", "收付标志", "收入金额", "支出金额", "余额", "交易币种"],
+               [[f"2030-06-{day:02d} 09:00:00", A, B, *cells, "CNY"] for day, cells in enumerate(rows, 1)])
+    plan = table_import.parse(raw, suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ways, why
+    records = plan["records"][-len(rows):]
+    assert [n for n, record in enumerate(records) if "amount_sign_question" in record["details"]] == asked, why
+
+
+@pytest.mark.parametrize("rows,ways,asked", [
+    # A reversal takes back what its flag and its column name.
+    ([("20.00", "970.00", "消费"), ("-7.00", "", "冲正"), ("5.00", "972.00", "消费")], ["out", "in", "out"], [1]),
+    # The column writes its payments with a minus: a plus beside 出 is a payment still.
+    ([("-10.00", "", "消费"), ("-20.00", "", "消费"), ("-30.00", "", "消费"), ("5.00", "", "消费")], ["out"] * 4, [3]),
+])
+def test_a_sign_unlike_its_paid_column_beside_money_out_counts_and_asks(rows, ways, asked):
+    from app import table_import
+    raw = _csv(["交易时间", "本方账号", "对方账号", "收付标志", "收入金额", "支出金额", "余额", "摘要", "交易币种"],
+               [[f"2030-06-{day:02d} 09:00:00", A, B, "出", "", *cells, "CNY"] for day, cells in enumerate(rows, 1)])
+    plan = table_import.parse(raw, suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ways
+    assert [n for n, record in enumerate(plan["records"][-len(rows):]) if "amount_sign_question" in record["details"]] == asked
+
+
+TWICE = [("5.00", "出", "1000.00", 1), ("20.00", "出", "980.00", 2), ("20.00", "出", "960.00", 3)]
+SAME_SECOND = {
+    "like rows came back": [*TWICE, ("-7.00", "出", "967.00", 4), ("-8.00", "出", "975.00", 5),
+                            ("-30.00", "出", "1005.00", 6), ("-30.00", "出", "1035.00", 6),
+                            ("9.00", "出", "1026.00", 7), ("6.00", "进", "1032.00", 8)],
+    "no like row": [*TWICE, ("-30.00", "出", "990.00", 6), ("-30.00", "出", "1020.00", 6),
+                    ("9.00", "出", "1011.00", 7), ("6.00", "进", "1017.00", 8)],
+}
+
+
+@pytest.mark.parametrize("prints", [1, 2, 3])
+@pytest.mark.parametrize("why", SAME_SECOND)
+def test_a_block_printed_again_reads_as_its_first_print(why, prints):
+    """Two alike of one second between balances 60.00 apart both came in, however often the block is printed."""
+    rows = [_row(day, B, amount, flag, balance) for amount, flag, balance, day in SAME_SECOND[why]]
+    ways = ["in" if row[3].startswith("-") or row[4] == "进" else "out" for row in rows]
+    assert _ways(rows * prints) == ways * prints
+
+
+@pytest.mark.parametrize("state", ["处理中", "00"])
+def test_a_minus_whose_row_already_asks_how_it_ended_says_that_its_way_is_open(state):
+    from app import table_import
+    rows = [[*row, word] for row, word in zip([*PAID, _row(4, B, "-20.00", "出")], ("成功", "成功", state))]
+    plan = table_import.parse(_csv([*HEADERS, "交易状态"], rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    details = next(record["details"] for record in plan["records"] if record["source_row"] == 4)
+    assert next(row for row in plan["rows"] if row["_source_row"] == next(
+        record["record_no"] for record in plan["records"] if record["source_row"] == 4))["payer_account"] == A
+    assert "amount_sign_question" in details and "可能是退回" in details["possible_reversal_reason"]
+
+
+def test_one_row_printed_twice_at_once_moves_one_way():
+    """Its balance shows the first print received; the second, alike in every cell, does not join it and counts alike."""
+    again = _row(2, B, "-26.00", "出", "732.00")
+    rows = [_row(1, B, "32.00", "进"), _row(2, B, "26.00", "出", "706.00"), again, list(again),
+            _row(2, B, "46.00", "出", "686.00"), _row(2, B, "30.00", "出"), _row(4, B, "-83.00", "出"),
+            _row(4, B, "-45.00", "出", "795.00"), _row(5, B, "-83.00", "出")]
+    assert _ways(rows)[:6] == ["in", "out", "in", "in", "out", "out"]
+
+
+def _split_columns(rows):
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "收付标志", "余额", "交易币种"]
+    table = [[f"2030-06-{day:02d} 09:00:00", A, B, amount if flag == "进" else "", amount if flag == "出" else "", flag, balance, "CNY"]
+             for amount, flag, balance, day in rows]
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    flows = {row["_source_row"]: "in" if row["payee_account"] == A else "out" for row in plan["rows"]}
+    return [(flows.get(record["record_no"]), "amount_sign_question" in record["details"])
+            for record in plan["records"] if record["disposition"] != "auxiliary"]
+
+
+def test_a_block_of_two_amount_columns_printed_again_reads_as_its_first_print():
+    rows = [*TWICE, ("-20.00", "出", "", 4), ("6.00", "进", "986.00", 5)]
+    once = _split_columns(rows)
+    assert once == [("out", False)] * 3 + [("in", True), ("in", False)] and _split_columns(rows * 2) == once * 2
+
+
+def test_a_row_its_twin_turns_asks():
+    """The balance admits one of the two received: the other counts alike, and says so."""
+    rows = [("91.00", "进", "791.00", 1), ("29.00", "出", "762.00", 2), ("-29.00", "出", "791.00", 3),
+            ("-29.00", "出", "791.00", 3), ("14.00", "出", "777.00", 4), ("7.00", "出", "770.00", 5)]
+    assert _split_columns(rows)[2:4] == [("in", False), ("in", True)]
+
+
+def test_a_block_printed_again_whose_first_print_a_reversal_takes_back_is_read():
+    block = [_row(4, B, "8.00", "进", number="S4"), _row(3, B, "-7.00", "出", number="S3"),
+             _row(2, B, "-6.00", "出", number="S2"), _row(1, B, "5.00", "进", number="S1")]
+    read = _read([_row(5, B, "-6.00", "出", number="S5", text="冲正"), *block, *block])
+    assert [read[n][1] for n in (2, 3, 5, 6, 7, 9)] == ["in", "out", "in"] * 2
+
+
+def test_two_payments_and_a_return_alike_in_every_cell_keep_what_their_balances_show():
+    """Of three rows 出 -20 or 20 alike, the balances show the last came back: it does not follow its twin."""
+    rows = [_row(1, B, "50.00", "进", "150.00"), _row(2, B, "30.00", "出", "120.00"), _row(3, B, "-20.00", "出", "100.00"),
+            _row(3, B, "20.00", "出", "80.00"), _row(3, B, "-20.00", "出", "100.00"), _row(4, B, "7.00", "出", "93.00"),
+            _row(5, B, "5.00", "出", "88.00")]
+    assert _asked(rows, 3, 4, 5) == [("out", False), ("out", False), ("in", True)]
+
+
+def test_a_part_printed_again_turns_no_row_of_the_whole():
+    """Printed twice, the rows at the foot of a page would outnumber the payments without a minus and join balances
+    that never followed each other."""
+    rows = [_row(3, B, "13.00", "出", "312.00", "S6"), _row(3, B, "-63.00", "出", "325.00", "S5"),
+            _row(2, B, "-63.00", "出", "262.00", "S3"), _row(1, B, "63.00", "出", "325.00", "S2"),
+            _row(1, "", "88.00", "进", "388.00", "S1")]
+    assert _ways(rows) == ["out", "in", "out", "out", "in"]
+    assert _ways([*rows, *rows[1:]]) == ["out", "in", "out", "out", "in", "in", "out", "out", "in"]
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_two_overlapping_exports_under_a_header_each_count_every_row(newest):
+    """The rows the second export shares with the first join its first new row to a balance."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种"]
+    first = [(1, "50.00", "1050.00", "in"), (2, "30.00", "1020.00", "out"), (3, "20.00", "1000.00", "out"),
+             (4, "40.00", "1040.00", "in"), (5, "7.00", "1033.00", "out")]
+    second = [*first[3:], (6, "9.00", "1024.00", "out"), (7, "60.00", "964.00", "out"), (8, "25.00", "989.00", "in")]
+    days = [*second[::-1], None, *first[::-1]] if newest else [*first, None, *second]
+    rows = [headers if day is None else [f"2030-06-{day[0]:02d} 09:00:00", A, B, day[1], day[2], "CNY"] for day in days]
+    plan = table_import.parse(_csv(headers, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    ways = {(days[at[row["_source_row"]]][0], "in" if row["payee_account"] == A else "out") for row in plan["rows"]}
+    assert ways == {(day, way) for day, _, _, way in {*first, *second} if day > 1}
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_part_printed_a_third_time_parts_no_row_from_the_one_before(flip):
+    """Under one header each posting stands once in the chain, or the row after the part follows the wrong balance."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种", "摘要"]
+    rows, balance = [], 1000
+    for day, moved in enumerate((50, -30, -20, 40, -7, -9, 60 if flip else -60, 25, -11), 1):
+        balance += moved
+        rows.append([f"2030-06-{day:02d} 09:00:00", A, B, f"{abs(moved)}.00", f"{balance}.00", "CNY", "冲正" if day == 7 else "转账"])
+    table = [*rows[:4], headers, *rows[2:6], *rows[2:9]]
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    ways = ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if table[at[row["_source_row"]]] == rows[6]]
+    assert ways == ["in" if flip else "out"]
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("before", [[], [0, 1, 2, 3, 4, None]])
+def test_a_part_printed_before_the_whole_loses_no_row_after_it(before, flip):
+    """Each posting once would leave the row after the part without the one before it: the table as printed tells."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种", "摘要"]
+    rows, balance = [], 1000
+    for day, moved in enumerate((50, -30, -20, 40, -7, 9 if flip else -9, -60, 25, -11), 1):
+        balance += moved
+        rows.append([f"2030-06-{day:02d} 09:00:00", A, B, f"{abs(moved)}.00", f"{balance}.00", "CNY", "冲正" if day == 6 else "转账"])
+    table = [headers if at is None else rows[at] for at in (*before, 2, 3, 4, *range(9))]
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    ways = ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if table[at[row["_source_row"]]] == rows[5]]
+    assert ways == ["in" if flip else "out"]
+
+
+def test_a_row_after_a_part_and_the_whole_follows_the_row_printed_before_it():
+    """Leaving the copies out would join 10.00 paid to the balance before the part, 20.00 lower: as if received."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种"]
+    rows, balance = [], 1000
+    for day, moved in enumerate((30, 15, 5, -10, -7, 12), 1):
+        balance += moved
+        rows.append([f"2030-06-{day:02d} 09:00:00", A, B, f"{abs(moved)}.00", f"{balance}.00", "CNY"])
+    plan = table_import.parse(_csv(headers, [*rows[1:3], *rows]), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    assert ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if at[row["_source_row"]] == 5] == ["out"]
