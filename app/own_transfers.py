@@ -43,6 +43,7 @@ def _whole(cell):
     masked number or one cut to scientific notation is none that two cells share, though both are written alike."""
     return (f"({counterparty.sql_given(cell)} and regexp_matches({cell},'[0-9]')"
             f" and not regexp_matches({cell},'[*＊×●•…]|[xX]{{2,}}|\\.{{2,}}')"
+            f" and not regexp_full_match(regexp_replace({cell},'[\\s-]','','g'),'[0-9]+([xXyY]+[0-9]+|[yY]{{2,}})')"
             f" and not regexp_full_match(trim({cell}),'[0-9](\\.[0-9]+)?[eE]\\+?[0-9]+'))")
 
 

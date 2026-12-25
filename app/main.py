@@ -3347,8 +3347,10 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     排除口径：本案仍有以该账号为 self_account 的流水；其流水疑似截断或银行写明超限的仍列入。主账号角色不代表已取得账簿。
     本方流水不限当前画布；同币种内按交易总额降序。"""
     ledgers = {r["account"] for r in db.q("""
-        select distinct coalesce(e.entity_id,f.self_account) as account from flows f
+        select distinct coalesce(e.entity_id,a.account,s.account,f.self_account) as account from flows f
         left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+        left join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
         where f.case_id = ? and f.self_account is not null and f.self_account <> ''
     """, [case_id])}
     from . import funds_projection
