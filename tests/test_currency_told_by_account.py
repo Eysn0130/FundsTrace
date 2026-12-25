@@ -97,7 +97,7 @@ def test_the_currency_of_the_trade_may_differ_from_the_account_s(head, cells):
 @pytest.mark.parametrize("head,cells", [(",账户性质", ["美元活期"]), (",币种,账户名称", ["", "张三美金账户"])])
 def test_a_line_above_the_table_in_another_currency_leaves_it_open(note, head, cells):
     plan = _plan(head, cells, note)
-    assert _currencies(plan) == [cells[-1]] * 2 and _asked(plan)
+    assert _currencies(plan) == ["币种待定"] * 2 and _asked(plan)
 
 
 def _two_parts(first, second):
@@ -109,7 +109,7 @@ def _two_parts(first, second):
 
 def test_each_part_of_a_file_is_held_against_the_lines_above_it():
     for line in ("币种：港币", "港币账户交易明细", "币种：人民币"):
-        assert _two_parts("合成银行", line)[2:] == ["美元活期"] * 2, line
+        assert _two_parts("合成银行", line)[2:] == ["币种待定"] * 2, line
     assert _two_parts("合成银行", "合成说明") == ["CNY", "CNY", "USD", "USD"]
     assert _two_parts("港币账户", "账号：001123450001 币种：美元") == ["", "", "USD", "USD"]
 
@@ -124,9 +124,11 @@ def test_the_booked_amount_is_in_the_account_s_currency(head, cells, booked):
 @pytest.mark.parametrize("name,read", [
     ("合成公司-美元", "USD"), ("合成公司 USD", "USD"), ("合成公司(美金)", "USD"), ("美元资本金账户", "USD"), ("合成公司美元外债专户", "USD"), ("美元NRA账户", "USD"),
     ("合成公司（美元）基本户", "USD"), ("美元活期存款(境内)", "USD"), ("李平USD账户", "USD"), ("合成不锈钢公司美元账户", "USD"), ("李为华美元账户", "USD"), ("美元监管账户", "USD"), ("USDNRA", "USD"),
-    ("王小美元", "王小美元"), ("李美元账户", "李美元账户"), ("合成平台币账户", "CNY"), ("合成美元-餐饮店", "CNY"), ("合成公司USD账户(北京分公司)", "USD"), ("美元账户（合成公司）", "USD"), ("外币户-合成公司", "外币户-合成公司"),
+    ("王小美元", "币种待定"), ("李美元账户", "币种待定"), ("合成平台币账户", "CNY"), ("合成美元-餐饮店", "CNY"), ("合成公司USD账户(北京分公司)", "USD"), ("美元账户（合成公司）", "USD"), ("外币户-合成公司", "币种待定"),
     ("港币储蓄户口", "HKD"), ("美元往来户口", "USD"), ("张三美元活期一本通", "USD"), ("美元定期三个月", "USD"), ("美元账户合成支行", "USD"),
-    ("合成公司美元待结汇账户", "USD"), ("合成公司（美元）北京分公司", "USD"), ("美元户张三", "美元户张三"), ("美元户外用品公司", "CNY"), ("韩元庆", "CNY"), ("合成旭日元素餐厅", "CNY"), ("李美元", "CNY"), ("客户王美金账户", "CNY"), ("对方美元账户", "CNY")])
+    ("合成公司美元待结汇账户", "USD"), ("合成公司（美元）北京分公司", "币种待定"), ("美元资本金账户(合成公司)", "USD"), ("合成公司美元资本金账户(北京分行)", "USD"),
+    ("美元贷款户(合成公司)", "USD"), ("美元NRA(合成公司)", "USD"), ("美元-活期-合成公司", "USD"), ("美元大额存单", "币种待定"), ("港元支票户口", "币种待定"),
+    ("美元收入待核查", "币种待定"), ("美元户张三", "币种待定"), ("美元户外用品公司", "CNY"), ("韩元庆", "CNY"), ("合成旭日元素餐厅", "CNY"), ("李美元", "CNY"), ("客户王美金账户", "CNY"), ("对方美元账户", "CNY")])
 def test_an_account_s_name_is_read_for_its_currency_alone(name, read):
     assert _currencies(_plan(",币种,账户名称", ["", name])) == [read] * 2
 
@@ -136,7 +138,7 @@ def test_other_headings_of_the_account_s_kind(heading):
     assert _currencies(_plan("," + heading, ["美元活期"])) == ["USD"] * 2
 
 
-@pytest.mark.parametrize("cell,read", [("支持美元兑换", "CNY"), ("未开通外币", "CNY"), ("美元双币信用卡", "美元双币信用卡"), ("非居民美元活期", "USD"), ("美元活期 无折", "USD"),
+@pytest.mark.parametrize("cell,read", [("支持美元兑换", "CNY"), ("未开通外币", "CNY"), ("美元双币信用卡", "币种待定"), ("非居民美元活期", "USD"), ("美元活期 无折", "USD"),
                                        ("完美元气卡", "CNY"), ("平台币账户", "CNY")])
 def test_an_offer_or_a_card_of_two_currencies_names_no_single_one(cell, read):
     assert _currencies(_plan(",账户说明", [cell])) == [read] * 2
@@ -149,21 +151,21 @@ def test_two_columns_in_yuan_do_not_hide_the_contradiction(cells):
 
 @pytest.mark.parametrize("line,read", [
     ("交易时间,本方账号,本方户名,对方账号,户名,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,张三美元账户,收,10.00", "CNY"),
-    ("交易时间,本方账号,本方户名,对方账号,账户类型,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,美元活期,收,10.00", "美元活期"),
+    ("交易时间,本方账号,本方户名,对方账号,账户类型,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,美元活期,收,10.00", "币种待定"),
     ("交易时间,本方账号,本方户名,收付标志,交易金额,对方账号,对方行号,账户名称\n2041-01-01 09:01:30,001123450001,合成甲,收,10.00,009123450002,77,张三美元账户", "CNY"),
-    ("交易时间,本方账号,对方账号,户名,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,009123450002,张三美元账户,收,10.00", "张三美元账户"),
+    ("交易时间,本方账号,对方账号,户名,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,009123450002,张三美元账户,收,10.00", "币种待定"),
     ("交易时间,本方账号,本方户名,对方账号,付款方式,账户名称,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,转账,张三美元账户,收,10.00", "USD"),
     ("交易时间,对方账号,对方户名,户名,账号,收付标志,交易金额\n2041-01-01 09:01:30,009123450002,合成乙,张三美元户,001123450001,收,10.00", "USD"),
     ("交易时间,账号,对方账号,对方户名,客户名称,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,009123450002,合成乙,张三美元户,收,10.00", "USD"),
     ("交易时间,付款账号,户名,收款账号,户名,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,张三美元户,10.00", "CNY"),
-    ("交易时间,付款账号,账户类型,收款账号,账户类型,交易金额\n2041-01-01 09:01:30,001123450001,活期,009123450002,美元活期,10.00", "美元活期")])
+    ("交易时间,付款账号,账户类型,收款账号,账户类型,交易金额\n2041-01-01 09:01:30,001123450001,活期,009123450002,美元活期,10.00", "币种待定")])
 def test_a_column_of_the_other_party_never_makes_the_row_foreign(line, read):
     """Behind the counterparty's account its name says nothing of the currency, and whose kind it is stays open."""
     plan = table_import.parse((line + "\n").encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
     assert _currencies(plan) == [read]
 
 
-@pytest.mark.parametrize("cells,read", [(("美元活期", ""), ["USD", "美元活期"]), (("", "美元活期"), ["美元活期", "USD"])])
+@pytest.mark.parametrize("cells,read", [(("美元活期", ""), ["USD", "币种待定"]), (("", "美元活期"), ["币种待定", "USD"])])
 def test_a_blank_beside_a_foreign_row_of_the_same_account_is_open(cells, read):
     lines = [HEAD + ",账户性质"] + [f"2041-01-0{day} 09:01:30,001123450001,合成甲,009123450002,合成乙,收,10.00,{100 + day * 10}.00,{cell}"
                                 for day, cell in enumerate(cells, 1)]
