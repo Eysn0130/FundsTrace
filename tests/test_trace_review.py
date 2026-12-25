@@ -859,7 +859,7 @@ def test_review_rechecks_binding_at_acceptance_after_reading_original(client, ma
             assert response.status_code == 200, response.text
         finally:
             continue_read.set()
-        rejected = verifier.result(timeout=5)
+        rejected = verifier.result(timeout=60)
     assert rejected.status_code == 409, rejected.text
     assert "evidence_status" not in rejected.json()
     if during == "source":

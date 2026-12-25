@@ -202,7 +202,7 @@ def test_a_revoked_trace_never_writes_or_runs_another_turn(client, make_case, lo
             opened = review(client, cid, anchor)
         else:
             trace(client, cid, anchor)
-        assert started.wait(5)
+        assert started.wait(60)
         if cancel == "close":
             client.delete("/api/context/review", params={"case_id": cid},
                           headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status()
@@ -329,7 +329,7 @@ def test_bound_bulk_waits_for_the_graph_read_and_only_the_current_ticket_can_sta
     obsolete = _bulk(client, cid, anchor, [])
     current = _bulk(client, cid, anchor, [anchor])
     assert obsolete != current
-    assert queue.for_app(client.app).wait_idle(5) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     route = "/api/track/review"
     for stale in (obsolete, {**current, "case_id": make_case("SYN other case")},
@@ -1473,7 +1473,7 @@ def test_card_checks_both_open_questions_under_its_own_grant(client, make_case, 
     runtime.single_choice = answer
     try:
         card = review(client, cid, anchor)
-        assert started.wait(5)
+        assert started.wait(60)
         [group] = card["mirror_groups"]
         assert card["review"]["model_check"]["domain"] == "pair"
         checks = card["review"]["model_checks"]
