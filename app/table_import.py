@@ -7984,6 +7984,10 @@ def _identity_placeholder(value):
         unicodedata.normalize("NFKC", "" if value is None else _text(value)))
 
 
+def _states_someone(value):
+    return bool(value) and not _identity_placeholder(value) and not _no_entry(value)
+
+
 def _stated_pair(pair):
     """The account and card a row states: a placeholder states none, as a blank cell does (F85), and an account
     masked in part gives way to the card written whole beside it (its own cell stays on the original row)."""
@@ -10201,9 +10205,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         else:
             issues.append("missing_identity")
     elif mode == "A" and table_structure_reading.exported_codes() and not any(
-            fields.get(name) and not _identity_placeholder(fields[name])
-            for name in ("payer_account", "payee_account", "self_account", "self_card")):
-        # Names alone are nobody's account: the payment would stand on none.
+            _states_someone(fields.get(name)) for name in ("payer_account", "payee_account", "self_account", "self_card")) and not (
+            _states_someone(fields["payer_name"]) and _states_someone(fields["payee_name"])):
+        # No account anywhere and an end without a name: the payment would stand on nobody.
         issues.append("missing_identity")
     elif not fields["self_account"] and (mode == "B" or not table_structure_reading.fixed_headings() and any(
             item.get("contract_owner") for field in ("self_account", "self_card")
@@ -16961,12 +16965,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # An account row (开户日期, 余额 elsewhere) is not.
                 settle_titles()
                 sheet_transactions.add(index)
-            elif (_note_row(cells := _heading_cells(row or (), headers, candidates, raw_rows, index, document["header_rows"][-1])[0]
-                            if _block_currency_read() and header_no is not None and index > header_no + 1 else row) is not None
-                  or index - 1 in kept_notes or _note_row(row) is not None):
-                if cells is row or _writes_entry([_text(cell) for cell in row or ()], candidates):
-                    # What a payment's own cells note is no note of the table.
-                    cells = ["" if _text(one) == "" else other for one, other in zip(cells or (), stated)]
+            elif _note_row(row) is not None or index - 1 in kept_notes:
+                # Whose words they are, the source's or a party's, is told as for any other note (sheet_statements).
+                cells = (stated if line is not None else _heading_cells(
+                    row or (), headers, candidates, raw_rows, index, document["header_rows"][-1])[0]
+                         if _block_currency_read() and header_no is not None and index > header_no + 1 else row)
                 told = _currency_line(row, layout[1].others, headers, not any(
                     at > section for at in sheet_transactions)) if layout is not None and layout[0] == section else None
                 if told == "line":

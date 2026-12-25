@@ -192,12 +192,12 @@ def test_the_name_of_the_currency_proves_the_code_beside_other_numbers():
 
 @pytest.mark.parametrize("ends", [("付方帐户编号", "收方帐户编号"), ("付款账号", "收款账号")])
 def test_a_payment_on_nobody_s_account_is_not_counted(ends):
-    known = ends[0] == "付款账号"
+    """Two names say who paid whom; without an account a missing name leaves an end to nobody."""
     head = ["交易时间", *ends, "付款人名称", "收款人名称", "交易金额", "币种"]
     row = ["2024-01-03 10:00:00", OWN, OTHER, "甲", "乙", "10.00", "人民币"]
-    blank = [row[0], "", "-", *row[3:]]
-    plan = _read(head, row, blank)
-    assert len(plan["rows"]) == known and _held(plan) == [(line, "missing_identity") for line in ((3,) if known else (2, 3))]
+    named, *wanting = [[row[0], "", "-", *names, *row[5:]] for names in (("甲", "乙"), ("甲", ""), ("甲", "-"), ("无", "乙"))]
+    plan = _read(head, row, named, *wanting)
+    assert len(plan["rows"]) == 2 and _held(plan) == [(line, "missing_identity") for line in (4, 5, 6)]
 
 
 @pytest.mark.parametrize("more, cells", [(["入账金额", "入账币种"], ["72.00", "XX"]), (["入账金额"], ["USD72"]), (["入账金额", "记账金额"], ["72.00", "72.00"])])
@@ -206,9 +206,9 @@ def test_a_booked_amount_nobody_can_read_leaves_the_currency_open(more, cells, a
     head = [*HEAD, *more]
     row = ["2024-01-03 10:00:00", OWN, OTHER, "出", "01", "10.00", *cells]
     plan = _read(*([[above, *[""] * (len(head) - 1)]] if above else []), head, row)
-    # The row counts as its own two cells write it, in no known currency, and is asked about.
+    # What was booked counts in the currency its cell writes, else the row as its own two cells write it: neither is known.
     [counted] = plan["rows"]
-    assert (str(counted["amount"]), counted["currency"]) == ("10.00", "01")
+    assert (str(counted["amount"]), counted["currency"]) == (("72.00", "XX") if cells == ["72.00", "XX"] else ("10.00", "01"))
     assert table_amount_sign.QUESTION in plan["records"][-1]["details"]
 
 

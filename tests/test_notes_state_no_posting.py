@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import io
 import json
+import re
 
 from openpyxl import Workbook
 import pytest
@@ -381,12 +382,16 @@ FOOT = ["交易时间", "本方账号", "对方账号", "对方户名", "收付�
 
 
 def footed(line):
-    """How many of three payments are booked above ``line``, the page's last."""
+    """How many of three payments are booked in yuan above ``line``, the page's last."""
     raw = io.StringIO()
     csv.writer(raw).writerows([FOOT, *([f"2026-07-01 1{at}:00:00", OWN, PEER, "合成商行", way, amount, f"90{at}", "柜面", "合成支行", "货款"]
                                        for at, (way, amount) in enumerate(MOVES[:3])), line])
     plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
-    return plan["stats"]["ok"]
+    # A line that names another currency leaves theirs open: they count, in none (ruling of 2026-12-24).
+    open_ = {row["currency"] for row in plan["rows"]} in ({""}, {table_import._FLAG_WITHOUT_CURRENCY})
+    assert not re.search("币.*美元|金额.*美元|USD", "".join(line)) or len(plan["rows"]) >= 3 or not plan["rows"]
+    assert open_ or {row["currency"] for row in plan["rows"]} <= {"CNY"}
+    return sum(row["currency"] == "CNY" for row in plan["rows"])
 
 
 @pytest.mark.parametrize("statement,booked", [
