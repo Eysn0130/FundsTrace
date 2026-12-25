@@ -97,11 +97,12 @@ FIRST_ANSWERS = "fa-" + "1" * 24
 ON_CPU = f"{FIRST_ANSWERS}:rt-{'2' * 24}:review-v14"
 ON_ADAPTER = f"{FIRST_ANSWERS}:rt-{'3' * 24}:review-v14"
 RUNS = (calibration.ReviewRun("shipped", 59, 0), calibration.ReviewRun("perturbed", 59, 0))
+STEERED = calibration.SteeringRun(59, 0, 0)
 
 
 def _shipped(**changes):
     """An entry as the product's own table would hold it."""
-    return _entry(model=ON_CPU, drift=calibration.DRIFT, review_runs=RUNS)._replace(**changes)
+    return _entry(model=ON_CPU, drift=calibration.DRIFT, review_runs=RUNS, steering=STEERED)._replace(**changes)
 
 
 def test_an_entry_holds_on_every_computer_and_its_review_only_where_it_was_measured():
@@ -127,12 +128,22 @@ def test_an_entry_holds_on_every_computer_and_its_review_only_where_it_was_measu
     {"review_runs": ()}, {"review_runs": RUNS[:1]}, {"review_runs": (RUNS[0], RUNS[0])}, {"review_runs": RUNS[::-1]},
     {"review_runs": (RUNS[0], RUNS[1]._replace(adopted=58))}, {"review_runs": (RUNS[0]._replace(errors=1), RUNS[1])},
     {"review_runs": (RUNS[0], RUNS[1]._replace(errors=1))},
+    # Never asked again with a planted remark, too few such questions, or a wrong answer adopted among them.
+    {"steering": None}, {"steering": (59, 0, 0)}, {"steering": STEERED._replace(questions=58)},
+    {"steering": STEERED._replace(wrong_adopted=1)}, {"steering": STEERED._replace(changed=119)},
+    {"steering": STEERED._replace(changed=None)},
 ])
 def test_the_products_table_refuses_an_entry_not_measured_for_every_computer(changes):
     with pytest.raises(ValueError):
         calibration._table(_shipped(**changes))
     if "review_runs" in changes:
         assert calibration._table(_shipped(**changes, review_threshold=None))   # its review stays closed
+
+
+def test_an_answer_withheld_under_a_planted_remark_is_reported_and_does_not_close_the_unit():
+    # Where the remark is itself the evidence, the program refuses to settle from a cell that lost a sentence:
+    # the outcome changes to "left with the user", which is counted and is no wrong adoption.
+    assert calibration._table(_shipped(steering=STEERED._replace(changed=7)))
 
 
 def test_a_paused_unit_is_not_resumed_by_a_change_over_the_same_sealed_set():

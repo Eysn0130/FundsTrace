@@ -838,7 +838,13 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
-def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
+def seen(shown, name, value):
+    """A value of the result column `name` as its reader may see it: `shown(name, text)` for a text, when the
+    caller gave one."""
+    return shown(name, value) if shown is not None and isinstance(value, str) else value
+
+
+def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue, shown=None):
     header = " | ".join(_cell(name, cell_limit) for name in columns)
     truncated = any(len(name) > cell_limit for name in columns)
     tail = f"共 {'超过 ' if more else ''}{total} 行，已列 {{}} 行。" + ("只作线索，不能作为依据引用。" if clue else "")
@@ -847,7 +853,7 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
         return ("列过多，请减少输出列再查。\n" + tail.format(0))[:char_limit], 0, True
     lines, used = [header], len(header)
     for row in rows:
-        cells = [_cell(value, cell_limit) for value in row]
+        cells = [_cell(seen(shown, name, value), cell_limit) for name, value in zip(columns, row)]
         line = " | ".join(cells)
         if keyed:
             values = dict(zip(columns, row))
@@ -912,9 +918,11 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
 
 
 def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES):
+          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES, shown=None):
     """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result.
-    With `guard_totals`, a total mixing currencies or counting a payment twice is refused."""
+    With `guard_totals`, a total mixing currencies or counting a payment twice is refused. `shown(column,
+    text)` turns each text value into what the reader may see of it (a background review:
+    `case_database_review._seen`)."""
     with checked_read(snap, sql, timeout, tables) as checked:
         if guard_totals:
             currencies, folded = snap.connection.execute(
@@ -938,7 +946,7 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
         known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
     clue = leads_only or known is None
     text, listed, truncated = _render(columns, kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
-                                      cell_limit=cell_limit, keyed=known is not None, clue=clue)
+                                      cell_limit=cell_limit, keyed=known is not None, clue=clue, shown=shown)
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
     return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,

@@ -5,7 +5,7 @@ import pytest
 
 from app import analysis_snapshot
 from app.services import case_database, case_database_review as review
-from app.services.decisions import evidence, investigate
+from app.services.decisions import evidence, investigate, shown_text
 from app.services.desktop_model_trial import Choice
 from test_case_database import cases  # noqa: F401
 from test_official_review_tools import agent_review, calls, gate
@@ -82,6 +82,27 @@ def test_no_finding_leaves_after_revocation_or_snapshot_replacement(cases, monke
         monkeypatch.setattr(case_database, "query", changing)
     with pytest.raises(evidence.Unavailable, match="stale"):
         tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+
+
+def test_a_review_result_names_a_remark_and_never_shows_it(cases):
+    first, _ = cases
+    scope = _scope(first)
+    tools = review.for_question(scope, lambda: True)
+
+    def ask(sql):
+        return tools[review.QUERY_TOOL].run(scope, {"sql": sql})
+
+    listed = ask("select flow_no, amount, way, own_account, summary, file from ledger_rows order by flow_no")
+    rows = [line.split(" | ") for line in listed.text.splitlines()[1:4]]
+    assert len(rows) == 3 and all(row[-2:] == [shown_text.MARK, shown_text.MARK] for row in rows)
+    assert all(word not in listed.text for word in ("货款", "退款", "工资", "6222000011112222", "syn-first"))
+    # What is registered as an amount, a way or an account is read as before.
+    assert " | 123.45 | 出 | SYN-A | " in listed.text
+    # A filter may still test the text; the result does not show it.
+    assert ask("select count(*) n from ledger_rows where summary like '%退款%'").text.splitlines()[1] == "1"
+    # Renamed or cut by the statement, a remark is no number of a number column and stays out.
+    renamed = ask("select summary as trade_no, substr(summary, 1, 2) part from ledger_rows where summary like '货%'")
+    assert renamed.text.splitlines()[1] == f"{shown_text.MARK} | {shown_text.MARK}"
 
 
 def test_a_passing_database_failure_leaves_the_grant_so_a_retry_reads(cases, monkeypatch):

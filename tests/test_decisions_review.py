@@ -93,7 +93,7 @@ def test_the_reviewer_reasons_with_the_configured_allowances_and_is_named_after_
 
     # As shipped until a tier is measured: no reasoning on any turn.
     assert (review.BLIND_REASONING, review.TOOL_TURN_REASONING, review.FINAL_REASONING) == (0, 0, 0)
-    assert review.REVIEW_VERSION == "review-agent-v12-qwen35-9b-reasoning-0-0-0-cited-review-window-16384-7680-case-tools-v3"
+    assert review.REVIEW_VERSION == "review-agent-v12-qwen35-9b-reasoning-0-0-0-cited-review-window-16384-7680-case-tools-v4"
     provider = Provider({}, {"choice": "C3"})
     assert review.choice(provider, "材料", "问", {"C3": "a", "NONE": "b"}) == "C3"
     assert provider.reasoning == [wire.Reasoning(0, 0)] and wire.check_reasoning(provider.reasoning[0]) is None

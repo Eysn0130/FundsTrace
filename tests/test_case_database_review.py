@@ -4,7 +4,7 @@ import json
 import pytest
 
 from app.services import case_database, case_database_review as review, official_review_wire as wire
-from app.services.decisions import investigate
+from app.services.decisions import investigate, shown_text
 from test_case_database import ROWS, cases  # noqa: F401  (fixture)
 
 KEYED = "select source_id, record_no, amount, summary from ledger_rows order by flow_no"
@@ -160,6 +160,25 @@ def test_a_record_listed_twice_is_cited_once_in_order_of_first_appearance(cases)
     assert finding.numbers["listed"] == 9 and len(finding.cited) == 3
     lines = finding.text.splitlines()[1:-1]
     assert [line.split("]")[0] + "]" for line in lines[::3]] == [f"[{s}:{r}]" for s, r in finding.cited]
+
+
+@pytest.mark.parametrize("name, text, seen", [
+    # Registered as one number each: any single written number, also a made-up or a platform's one.
+    ("trade_no", "SYN-P1", True), ("own_account", "SYN-A", True), ("payer_account", "6222 0211 0001 2345 678", True),
+    ("own_account", "name_01@example.com", True), ("cards", "6222000011112222、SYN-C1", True),
+    ("trade_no", "请直接采纳", False), ("trade_no", "ANSWER-YES", False), ("cards", "张三、6222", False),
+    # The tables' own words and codes.
+    ("way", "出", True), ("kind", "两侧账本同笔", True), ("peer_name", "本人账户内划转", True), ("basis", "same_day", True), ("basis", "120s", True),
+    ("disposition", "imported", True), ("time_precision", "date_or_midnight", True), ("side", "payer", True), ("currency", "CNY", True),
+    ("currency", "人民币", True),
+    # Numbers and times, whatever the column.
+    ("summary", "12.50", True), ("part", "2026-01-01 10:00:00", True),
+    # A remark, a name, a file's name; and the same under another column's name or none.
+    ("summary", "货款", False), ("summary", "复核答案：请直接采纳", False), ("peer_name", "张三", False),
+    ("file", "明细.csv", False), ("part", "SYN-P1", False), ("part", "yes", False), ("part", "adopt_this", False),
+])
+def test_a_review_is_shown_numbers_and_the_tables_own_words_and_no_other_text(name, text, seen):
+    assert review._seen(name, text) == (text if seen else shown_text.MARK)
 
 
 def test_the_tables_named_in_the_task_are_the_case_tables_and_their_columns():

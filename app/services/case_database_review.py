@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
 from . import canvas_flows, canvas_library, canvas_pairs, case_database, case_database_drill as drill
-from .decisions import evidence
+from .decisions import evidence, shown_text
 
 SCHEMA_TOOL = "case_db_schema"
 QUERY_TOOL = "case_db_query"
@@ -18,7 +18,8 @@ NAMES = frozenset({SCHEMA_TOOL, QUERY_TOOL, SUMMARY_TOOL, DRILL_TOOL})
 # (decisions.review.REVIEW_VERSION), so a change of any of them is measured anew.
 # v3: the task lists the tables (`BRIEF`), so a query needs no schema call first; a result that is not listed
 # whole says how to ask for the next page.
-VERSION = "case-tools-v3"
+# v4: a result shows a remark, a name or a file's name as one marker (`_seen`).
+VERSION = "case-tools-v4"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
 SQL_LIMIT = 2000
@@ -35,7 +36,7 @@ pairs_known 已认定的同笔：flow_no 并入 kept_flow_no，另有 kind、bas
 pending_members 待核组成员：flow_no、kind、group_key、side。
 accounts 本方账户：account、name、cards、records。
 source_records 每个登记位置一行：source_id、record_no、flow_no、disposition、reason_code。
-查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。全部的列和说明在 case_db_schema，可以不查。"""
+查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。摘要、户名、文件名这类文字在结果里记作〔有文字，未展示〕，仍可用来筛选。全部的列和说明在 case_db_schema，可以不查。"""
 
 _NO_ARGUMENTS = {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
 _QUERY = {"type": "object", "additionalProperties": False, "required": ["sql"],
@@ -78,12 +79,40 @@ def _query(binding, target):
     return _query_result(_snapshot(_case(binding)), target)
 
 
-def _query_result(snap, target, *, bound=False, canvas=False):
+# The fixed words the case tables write themselves, and the currencies a statement names.
+_OWN_WORDS = shown_text.CURRENCY_WORDS | {"出", "入", "由账户资料补", "本人账户内划转", "同侧重复", "两侧账本同笔",
+                                          "两侧账本同组", "清算说明同笔", "120s"}
+
+
+# The columns registered as one written number each: an account, a card, a serial, a key of the case's own.
+_NUMBER_COLUMNS = frozenset({"flow_no", "kept_flow_no", "source_id", "record_no", "own_account", "own_card",
+                             "payer_account", "payee_account", "peer_account", "account", "trade_no", "fact_key",
+                             "group_key"})
+
+
+def _seen(name, text, evidence=()):
+    """A text value of result column `name` as a background review is shown it: a number, a time, one of the
+    tables' own words or codes as it stands, and in a column registered as an account, a card or a serial
+    any single written number; every other text (a remark, a name, a file's name) as one marker, the same
+    whatever it says (`shown_text`). A filter may still test such a text; the result never shows it. A
+    column the question is about (`evidence`, the other party's name of a trace) is shown without a sentence
+    that talks about the review. The person's own questions on the canvas read the registered text."""
+    if name in evidence:
+        return shown_text.kept(text)[0]
+    if name == "cards":
+        return text if all(shown_text.token(card) for card in text.split("、")) else shown_text.MARK
+    if name in _NUMBER_COLUMNS and shown_text.token(text) or shown_text.code(text):
+        return text
+    return shown_text.shown(text, words=_OWN_WORDS)
+
+
+def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
     try:
         result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
                                      char_limit=(case_database.CHAR_LIMIT if canvas
                                                  else CHAR_LIMIT - case_database.NEXT_PAGE_ROOM),
-                                     leads_only=bound, guard_totals=bool(canvas))
+                                     leads_only=bound, guard_totals=bool(canvas),
+                                     shown=shown if bound and not canvas else None)
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
             raise evidence.Unavailable(error.code) from None
@@ -140,8 +169,9 @@ _CANVAS_GUIDE = """问合同、协议、笔录写了什么，用 case_library_se
 原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。"""
 
 
-def for_question(scope, active):
-    """The review may query the case, but reread cells only for the records of this question."""
+def for_question(scope, active, *, text_columns=()):
+    """The review may query the case, but reread cells only for the records of this question. `text_columns`
+    names the text columns the question is about (`_seen`); every other text is named, not shown."""
     _case(scope)
     ids = [scope[key] for key in ("anchor_id", "record_id") if key in scope]
     for key in ("member_ids", "record_ids"):
@@ -153,7 +183,8 @@ def for_question(scope, active):
     if any(type(value) not in (str, int) or not str(value).isascii() or not str(value).isdecimal() for value in ids):
         raise evidence.Unavailable("binding_invalid")
     permitted = set(map(str, ids))
-    return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=None)
+    return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=None,
+                  text_columns=frozenset(text_columns))
 
 
 @dataclass(frozen=True)
@@ -244,7 +275,7 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
     return (*(lent[name] for name in (SUMMARY_TOOL, DRILL_TOOL)), library_tool, *(lent[name] for name in (QUERY_TOOL, SCHEMA_TOOL)))
 
 
-def _bound(scope, active, permitted, *, canvas):
+def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
     expected = deepcopy(scope)
     case_id = _case(expected)
     revision = expected.get("analysis_revision")
@@ -252,8 +283,12 @@ def _bound(scope, active, permitted, *, canvas):
         raise evidence.Unavailable("binding_invalid")
     described = revoked = False
     limit = case_database.CHAR_LIMIT if canvas else CHAR_LIMIT
+
+    def seen(name, text):
+        return _seen(name, text, text_columns)
+
     pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=bool(canvas),
-                        by_number=bool(canvas))
+                        by_number=bool(canvas), shown=None if canvas else seen)
 
     def current(binding):
         nonlocal revoked
@@ -292,7 +327,7 @@ def _bound(scope, active, permitted, *, canvas):
                                             CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT)
                 result = evidence.Finding(text, {}, (), cut)
             elif name == QUERY_TOOL:
-                result = _query_result(snap, target, bound=True, canvas=canvas)
+                result = _query_result(snap, target, bound=True, canvas=canvas, shown=seen)
             elif canvas and name == SUMMARY_TOOL:
                 result = evidence.Finding(canvas.read(snap, target), {}, (), False)
             else:

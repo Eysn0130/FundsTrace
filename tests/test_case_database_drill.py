@@ -530,8 +530,11 @@ def test_largest_counterparty_first(client, make_case):
     accepted(client, cid, [("a.csv", csv_rows(rows))], scope_bank=None)
     tools = _case_tools(client, cid)
     text = _ask(tools, "summary", sql="select flow_no from ledger_rows where way='出'", by="currency,way,peer_account,peer_name")
+    # A background review reads the accounts and the sums; a name is text it is not shown unless the question
+    # is about the name (`case_database_review._seen`).
+    hidden = "〔有文字，未展示〕"
     assert [line.split(" | ")[3:5] + [line.split(" | ")[8]] for line in _lines(text)] == [
-        ["SYN-2", "SYN-2名", "70.10"], ["SYN-3", "SYN-3名", "20.00"], ["SYN-1", "SYN-1名", "11.00"]]
+        ["SYN-2", hidden, "70.10"], ["SYN-3", hidden, "20.00"], ["SYN-1", hidden, "11.00"]]
     canvas = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
     assert "最多的：SYN-2名，CNY 70.10" in _ask(canvas, "summary", payer="本方", by="对方")
     case_database.release(cid)

@@ -71,7 +71,8 @@ def test_physical_gaps_and_blanks_survive_filtering_before_both_requests(client,
         state = json.loads(text)["state"]
         assert all(token not in state for token in ("SYN-", "R1C4", "R1C5", "R1C6", "未命名列"))
         assert 'R1C2表头="交易金额（分）" 样值 R2C2="00125"' in state
-        assert 'R1C7表头="摘要" 样值 R2C7="普通摘要"' in state
+        # A remark is no evidence of another column's use: it is named, never shown.
+        assert 'R1C7表头="摘要" 样值 R2C7=〔有文字，未展示〕' in state and "普通摘要" not in state
         assert 'R1C8表头=null 样值 R2C8=null R4C8="" R5C8=" 00017 "' in state
     result = staged(client, case, view).raise_for_status().json()
     assert [(d["field"], d["column"]) for d in result["decisions"]] == [("direction", 3)]
@@ -162,8 +163,9 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
     assert "原参照" not in provider.blind and "原参照" not in repr(provider.turns[0])
     assert all(value not in provider.blind + repr(provider.turns) for value in ("SYN-A", "SYN-X", "SYN-Y"))
     [reply] = [message for message in provider.turns[1]["messages"] if message["role"] == "tool"]
+    # The omitted column's heading is read back; its cells hold words the question does not need.
     assert reply["content"] == '参照 R1C42表头=" 原参照 " 样值 ' + " ".join(
-        f'R{i+1}C42=" 000{i}-' + "参" * 90 + ' "' for i in range(1, 4))
+        f"R{i+1}C42=〔有文字，未展示〕" for i in range(1, 4))
     [receipt] = provider.official_review_receipt["tool_calls"]
     assert receipt["target"] == {"column": 42} and receipt["mcp_method"] == "tools/call"
     assert [place[1:] for place in receipt["summary"]["cited"]] == [[i, 42] for i in range(1, 5)]
@@ -560,7 +562,7 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
     elif tool == "column_cell":
         assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
     if tool == "column_samples":
-        assert 'R1C42表头=" 原参照 "' in reply["content"] and 'R4C42=" 0003-' in reply["content"]
+        assert 'R1C42表头=" 原参照 "' in reply["content"] and "R4C42=〔有文字，未展示〕" in reply["content"]
     [receipt] = provider.official_review_receipt["tool_calls"]
     assert receipt["mcp_method"] == "tools/call"
     if target.get("row") == 5:
