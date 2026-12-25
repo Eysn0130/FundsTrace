@@ -158,11 +158,12 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
     joined = [row for row in flows if str(row["id"]) in members]
     entries = {}
     ids = sorted({int(key) for values in members.values() for key in values})
-    for offset in range(0, len(ids), funds_projection.CHUNK):
+    # The view costs the same for a few thousand records as for a whole stretch.
+    for offset in range(0, len(ids), _READ_ROWS):
         entries.update((row["id"], row) for row in db.q_raw(
             """select cast(id as varchar) id,self_account,payer_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
             from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
-            [case_id, ids[offset:offset + funds_projection.CHUNK]]))
+            [case_id, ids[offset:offset + _READ_ROWS]]))
     for row in joined:
         recorded = [entries[key] for key in members[str(row["id"])] if key in entries]
         if len(recorded) < 2:

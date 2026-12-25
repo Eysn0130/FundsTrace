@@ -808,6 +808,10 @@ def ledger_metadata(case_id, flow_ids):
     return result
 
 
+# The keys of this many records cost the engine little more than those of a few thousand.
+LINK_PAGE = 131_072
+
+
 def _explicit_metadata(case_id, flow_ids):
     """Return explicit fields only when every retained declaration agrees.
 
@@ -816,17 +820,18 @@ def _explicit_metadata(case_id, flow_ids):
     has no meaning. Replays preserve common scopes without adding authority.
     A flow none of whose sources declares anything is marked ``undeclared``.
     """
-    if len(flow_ids) > 4096:
-        result = {}
-        for offset in range(0, len(flow_ids), 4096):
-            result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
+    if len(flow_ids) > LINK_PAGE:
+        # In import order each page reads one stretch of a source's journal, not records from all over it.
+        flow_ids, result = sorted(flow_ids, key=int), {}
+        for offset in range(0, len(flow_ids), LINK_PAGE):
+            result.update(_explicit_metadata(case_id, flow_ids[offset:offset + LINK_PAGE]))
         return result
     profiles, values = sorted(PROFILES), defaultdict(list)
     # Even an empty list of matched registrations can make the planner
     # hash the whole journal, including its JSON. Resolve the keys first,
     # then read just those record numbers within each source.
     from .source_ledger import settled_flows_sql
-    marks = ",".join("?" for _ in flow_ids)
+    marks = "select unnest(?::bigint[])"
     query = f"""
         select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
                coalesce(o.entity_id,f.self_account) own_account,f.currency
@@ -841,7 +846,7 @@ def _explicit_metadata(case_id, flow_ids):
         where fs.case_id=? and fs.flow_id in ({marks})
           and s.parser_version in ({','.join('?' for _ in profiles)})"""
     sources = defaultdict(dict)
-    for link in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
+    for link in db.q_raw(query, [case_id, list(map(int, flow_ids))] * 3 + profiles):
         sources[link["source_id"]][link["source_row"]] = link
     for source, links in sources.items():
         # A flow can have several registrations. source_row here is the
