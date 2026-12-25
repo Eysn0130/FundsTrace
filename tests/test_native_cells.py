@@ -194,8 +194,8 @@ def test_every_reading_version(version, fixed, historical, same):
     """The rules a source was read by decide other spellings; what Rust answers is the same under all of them."""
     texts = [*FORMS, *islice(amounts(), 1500), *islice(moments(), 1500), "帐户 名称", "账-户", "无", "--", "NULL"]
     with table_structure_reading.reading(version, fixed=fixed), table_import.historical_cell_reading(historical):
+        assert sum(same(lambda _: table_import._money(text, YUAN), "plain_amount", text) for text in texts) > 500
         for text in texts:
-            same(lambda _: table_import._money(text, YUAN), "plain_amount", text)
             for order in (None, "dmy", "mdy"):
                 same(lambda _: table_import._time(text, day_month=order), "plain_moment", text)
             same(table_import._norm, "heading_text", text)
