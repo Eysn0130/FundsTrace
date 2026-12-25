@@ -525,3 +525,20 @@ def test_a_part_printed_a_third_time_parts_no_row_from_the_one_before(flip):
     at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
     ways = ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if table[at[row["_source_row"]]] == rows[6]]
     assert ways == ["in" if flip else "out"]
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("before", [[], [0, 1, 2, 3, 4, None]])
+def test_a_part_printed_before_the_whole_loses_no_row_after_it(before, flip):
+    """Each posting once would leave the row after the part without the one before it: the table as printed tells."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种", "摘要"]
+    rows, balance = [], 1000
+    for day, moved in enumerate((50, -30, -20, 40, -7, 9 if flip else -9, -60, 25, -11), 1):
+        balance += moved
+        rows.append([f"2030-06-{day:02d} 09:00:00", A, B, f"{abs(moved)}.00", f"{balance}.00", "CNY", "冲正" if day == 6 else "转账"])
+    table = [headers if at is None else rows[at] for at in (*before, 2, 3, 4, *range(9))]
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    ways = ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if table[at[row["_source_row"]]] == rows[5]]
+    assert ways == ["in" if flip else "out"]

@@ -3670,14 +3670,17 @@ def decide(facts, unlocated, failed=()):
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)
     # The shared balance chain (F16), broken at the reversal class (F69).
-    # A header printed again starts a chain of its own, which the first copy below it joins to its first new row.
-    seen, chained = set(), []
-    for fact in sorted(facts, key=lambda fact: fact["row"]) if folded else facts:
-        key = fact["path"], fact["header"], folded.get((fact["path"], fact["row"]), fact["row"])
-        if key not in seen:
-            seen.add(key)
-            chained.append(fact)
-    proven = table_restorations.spread(_chain_movements(chained, unlocated, chain_breaks(chained, paired)), folded)
+    proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
+    if folded:
+        # Each posting is chained once under each header printed: a copy joins no row that did not follow it. Where that
+        # parts a row from the one before it, the rows as the table prints them still tell.
+        seen, chained = set(), []
+        for fact in sorted(facts, key=lambda fact: fact["row"]):
+            key = fact["path"], fact["header"], folded.get((fact["path"], fact["row"]), fact["row"])
+            if key not in seen:
+                seen.add(key)
+                chained.append(fact)
+        proven |= table_restorations.spread(_chain_movements(chained, unlocated, chain_breaks(chained, paired)), folded)
     codes = _code_meanings(facts, unlocated, proven)
     regions = defaultdict(list)
     for fact in facts:
