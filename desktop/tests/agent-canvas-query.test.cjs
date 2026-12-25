@@ -82,7 +82,7 @@ async function setup(t) {
       };
     }
     mountQueries(ctx, channel, {
-      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{getAll:() => [],register(definition) {
+      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{getAll:() => [{name:'read_file'}],restrict({deny}) { denied.push(...deny); return () => {}; },register(definition) {
         const owned = tools.get(agent) || new Map();
         tools.set(agent, owned);
         owned.set(definition.rawName, definition);
@@ -90,9 +90,10 @@ async function setup(t) {
       }}}}),
       createMcpToolDefinition:(_ctx, def) => def,
     });
+    const denied = [];
     ctx.mute = () => channel.removeAllListeners('message');
     const canvas = canvasBridge.attach(child);
-    const host = {ctx, agents:new Map(), tools, writes, canvas, port:hostPort, peer:'fixture', stop:async () => child.emit('exit')};
+    const host = {ctx, denied, agents:new Map(), tools, writes, canvas, port:hostPort, peer:'fixture', stop:async () => child.emit('exit')};
     hosts.push(host);
     return host;
   };
@@ -198,7 +199,7 @@ test('a shared case follows the originating window through canvas and case ABA, 
   assert.equal((await first.post('/__desktop/canvas-query',{})).status,403);
   assert.equal((await second.post(first.path+'api/session/prompt',{})).status,410);
   const old = one.claim(await first.prompt());
-  assert.equal(host.tools.get(one.agent).size,names.length);
+  assert.deepEqual([...host.tools.get(one.agent).keys()],['open_other_tools',...names]);
   await assert.rejects(one.call(old),/失效/);
   one.route();
   const other = two.claim(await second.prompt());
@@ -334,6 +335,7 @@ test('a question whose tools could not be lent is told to wait and never reaches
   trouble.push(503,503);
   const tool = claim(await win.prompt());
   assert.equal(registrations.length,4);
+  assert.deepEqual(host.denied,['read_file']);
   route();
   assert.equal((await call(tool)).content[0].text,'synthetic result');
   over(1);
@@ -358,7 +360,9 @@ test('a question whose tools could not be lent is told to wait and never reaches
   claim(failed);
   over(1);
   agent.model.current = () => local;
+  host.denied.length = 0;
   const again = claim(await win.prompt({content:[]}));
+  assert.deepEqual(host.denied,[]);  // It has a file to be read.
   route();
   await call(again);
   assert.deepEqual(calls.map(c => c.question),['synthetic','asked of another model']);

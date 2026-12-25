@@ -201,8 +201,11 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     end(previous);
     const task = queued(agent, message);
     // Tried again without words, it is the question before it, unless that one was taken back.
-    const words = message.source.kind === 'retry'
-      ? agent.session.deriveMessages().findLast(m => m.role === 'user' && ['user', retired].includes(m.source?.kind)) : message;
+    let words = message;
+    if (message.source.kind === 'retry') {
+      try { words = agent.session.deriveMessages().findLast(m => m.role === 'user' && ['user', retired].includes(m.source?.kind)); }
+      catch { words = null; }
+    }
     const without = () => {
       if (wanted.has(JSON.stringify([sessionId, 'request', message.source.rpcId]))
           || wanted.has(JSON.stringify([sessionId, 'item', message.id]))) unanswered.set(sessionId, turn);
@@ -222,7 +225,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       // ToolStep captures the native registry afresh on every step. The
       // optional program registry owns its own bindings.
       const visible = scope.tools.getAll(agent).map(t => t.name);
-      if (visible.length && !visible.includes('run_code') && message.content.every(b => b.type === 'text')) {
+      if (visible.length && !visible.includes('run_code') && !task.other) {
         const show = scope.tools.restrict({deny:visible});
         task.remove.push(show, scope.tools.register(createMcpToolDefinition(scope, {
           ...otherEntry, rawName:otherEntry.name, name:prefix + otherEntry.name,
