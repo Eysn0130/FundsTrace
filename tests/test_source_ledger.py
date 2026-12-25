@@ -402,6 +402,19 @@ def test_a_blank_currency_stays_blank_on_the_row_and_duplicate_voucher_does_not_
     assert (change["status"], change["before"], change["difference"]) == ("observed", "100.00", "5.00")
 
 
+@pytest.mark.parametrize("written,found", [
+    ("CNY", ("observed", "105.00", "0.00", None)), ("", ("observed", "105.00", "0.00", None)),
+    ("USD", ("unknown", None, None, "no_preceding_source_balance"))])
+def test_a_blank_currency_joins_the_rmb_balances_and_a_stated_foreign_one_never_does(client, make_case, written, found):
+    """CNY, blank, then the currency given: a blank row continues the book in RMB, USD is a book of its own."""
+    cid = make_case(f"SYN balances beside {written}")
+    add_source(client, cid, changed_payload([(1, {"交易币种": ""}), (2, {"交易币种": written})]))
+    rows = {row["amount"]: row["source_ledger"]["balance_change"] for row in
+            client.get(f"/api/v1/cases/{cid}/flows").json()["items"] if row["source_ledger"]}
+    assert tuple(rows["0.00"][key] for key in ("status", "before", "difference", "reason")) == found
+    assert (rows["-5.00"]["before"], rows["-5.00"]["difference"]) == ("100.00", "5.00")
+
+
 def test_a_zero_row_without_a_currency_leaves_its_account_readable_as_one_in_rmb(client, make_case):
     from datetime import datetime
     from app import principal_ledger
