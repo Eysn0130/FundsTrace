@@ -17,6 +17,7 @@ from test_folder_evidence import complete
 from test_historical_posting_support import _preview, _withdraw
 from test_import_summary_agreement import _ledger, _offers, _submit, measured  # noqa: F401
 from test_mirror_pending_groups import export_import
+from test_posting_prints import asked, counted
 
 
 def _data(heading=None, *, first="100101", known=False, ending="\n"):
@@ -144,9 +145,10 @@ def test_a_summary_adopted_unaided_cannot_book_an_earlier_import_again(
     [decision] = _offers(client, case, view)
     assert decision["admission"] == "auto"
     again = _complete(client, case, _submit(client, case, view, decision).raise_for_status().json())
-    # A summary tells no two postings apart (v14): the rows are the ones registered.
-    assert (again["ok"], again["rows_dup"], again["table_summary"]["unresolved"]) == (0, 4, 0)
-    _assert_book(database, case, 4, "11.00")
+    # A summary tells no two postings apart (v14): the rows are the ones registered. After a package round
+    # trip each is registered beside its flow and joined to it by the balance alone: one of the two counts.
+    assert (again["ok"], again["rows_dup"], again["table_summary"]["unresolved"]) == ((4, 0, 0) if archive else (0, 4, 0))
+    assert counted(client, case) == (4, [("USD", "11.00")]) and asked(client, case) == 0
 
 
 def test_an_extra_occurrence_is_another_payment_and_a_different_summary_is_not(

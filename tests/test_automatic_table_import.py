@@ -823,7 +823,7 @@ def test_repreview_can_separate_voucher_reference_and_commit_keeps_it(client, da
     cid = make_case("Synthetic voucher reference choice")
     content = ("交易账号,交易时间,交易金额,交易余额,收付标志,交易对手账卡号,对手户名,摘要说明,"
                "交易流水号,凭证号,交易币种,交易是否成功\n"
-               "SYN-A,2026-01-02 03:04:05,12.34,100.00,出,SYN-B,Synthetic counter,x,SYN-T,6222001,CNY,01\n").encode()
+               "SYN-A,2026-01-02 03:04:05,12.34,100.00,出,SYN-B,Synthetic counter,x,SYN-T1,6222001,CNY,01\n").encode()
     if declared_event:
         header, row = content.decode().splitlines()
         content = (header + ",参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n" +
@@ -845,22 +845,22 @@ def test_repreview_can_separate_voucher_reference_and_commit_keeps_it(client, da
     job = complete(client, cid, resolved)
     assert job["stage"] == "done" and job["result"]["ok"] == 1, job
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert [row["trade_no"] for row in flows] == ["SYN-T"] and flows[0]["amount"] == "12.34"
+    assert [row["trade_no"] for row in flows] == ["SYN-T1"] and flows[0]["amount"] == "12.34"
     package = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
-    assert client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"][0]["trade_no"] == "SYN-T"
+    assert client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"][0]["trade_no"] == "SYN-T1"
 
 
 def test_a_voucher_beside_another_number_needs_no_choice(client, make_case):
     cid = make_case("Synthetic two numbers")
     content = ("交易时间,付款方账号,收款方账号,交易金额,交易流水号,凭证号\n"
-               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T,SYN-V\n").encode()
+               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T1,SYN-V\n").encode()
     view = preview(client, cid, content)
     assert view["stats"]["accepted"] == 1
     assert complete(client, cid, view)["result"]["ok"] == 1
     [row] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert (row["trade_no"], row["amount"]) == ("SYN-T", "12.34")
+    assert (row["trade_no"], row["amount"]) == ("SYN-T1", "12.34")
 
 
 @pytest.mark.parametrize("custom_mapping", [False, True])
@@ -868,7 +868,7 @@ def test_reference_choice_survives_ready_reopen_and_explicit_null_revokes_it(cli
     earlier_program(monkeypatch)
     cid = make_case("Synthetic reopened voucher choice")
     content = ("交易时间,付款方账号,收款方账号,交易金额,交易流水号,凭证号,自定义金额\n"
-               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T,SYN-V,12.34\n").encode()
+               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T1,SYN-V,12.34\n").encode()
     view = preview(client, cid, content)
     assert view["automatic"] is False and view["reference_policy_available"] is True
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
@@ -890,7 +890,7 @@ def test_reference_choice_survives_ready_reopen_and_explicit_null_revokes_it(cli
 def test_selected_reference_policy_survives_failure_and_database_reopen(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic durable reference choice")
     content = ("交易时间,付款方账号,收款方账号,交易金额,交易流水号,凭证号,自定义金额\n"
-               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T,SYN-V,12.34\n").encode()
+               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T1,SYN-V,12.34\n").encode()
     view = preview(client, cid, content)
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     response = client.post(base + "/preview", json={"mode": view["mode"],
@@ -916,7 +916,7 @@ def test_selected_reference_policy_survives_failure_and_database_reopen(client, 
     assert restored["stats"]["accepted"] == 1 and restored["reference_policy"] == "transaction-reference-v1"
     job = complete(client, cid, restored)
     assert job["stage"] == "done" and job["result"]["ok"] == 1
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-T"
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-T1"
 
 
 def test_old_ready39_and_new_source_keep_separate_versions_and_receipts(client, database, make_case, monkeypatch):
@@ -952,7 +952,7 @@ def test_cataloged_references_keep_automatic_processing_without_a_redundant_choi
 def test_commit_cannot_change_reference_choice_without_repreview(client, database, make_case):
     cid = make_case("Synthetic unpreviewed reference choice")
     content = ("交易时间,付款方账号,收款方账号,交易金额,交易流水号,凭证号\n"
-               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T,SYN-V\n").encode()
+               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T1,SYN-V\n").encode()
     view = preview(client, cid, content)
     response = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit",
                            json={"mode": view["mode"], "mapping": view["mapping"],
@@ -984,7 +984,7 @@ def test_archive_reference_choice_is_rejected_instead_of_ignored(client, make_ca
 def test_reference_choice_rejects_legacy_and_historical_single_file_sessions(client, make_case, monkeypatch, historical):
     cid = make_case("Synthetic unsupported single file policy")
     content = ("交易时间,付款方账号,收款方账号,交易金额,交易流水号,凭证号\n"
-               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T,SYN-V\n").encode()
+               "2026-01-02 03:04:05,SYN-A,SYN-B,12.34,SYN-T1,SYN-V\n").encode()
     if historical:
         with monkeypatch.context() as previous:
             previous.setattr(imports, "TABLE_PROFILE", table_import.SOURCE_OBSERVATION_PROFILE)
@@ -1024,7 +1024,7 @@ def test_complete39_reference_roles_survive_package_round_trip(client, database,
     rows = [",".join(["SYN-CARD", "SYN-A", "Synthetic own", "SYN-ID", "2026-01-02", "2026-01-02 03:04:05",
                       "-12.34", "12.34", "100.00", "出", "SYN-B", "00", "Synthetic counter", "未调取", "",
                       "", "Synthetic bank", "transfer", "CNY", "Synthetic branch", "", "01", "", "", "", "",
-                      "SYN-T", "", "4001", "SYN-CARD", "", "", "Synthetic merchant", "转账", "成功", "", "", "", ""])]
+                      "SYN-T1", "", "4001", "SYN-CARD", "", "", "Synthetic merchant", "转账", "成功", "", "", "", ""])]
     content = (headers + "\n" + "\n".join(rows) + "\n").encode()
     if suffix != ".csv":
         import csv
@@ -1046,7 +1046,7 @@ def test_complete39_reference_roles_survive_package_round_trip(client, database,
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     flows = client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"]
-    assert [(row["trade_no"], row["amount"]) for row in flows] == [("SYN-T", "12.34")]
+    assert [(row["trade_no"], row["amount"]) for row in flows] == [("SYN-T1", "12.34")]
 
 
 def test_trial_complete39_keeps_source_holder_in_both_directions_and_replays_pinned_versions(
@@ -1068,7 +1068,7 @@ def test_trial_complete39_keeps_source_holder_in_both_directions_and_replays_pin
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     new = preview(client, case, raw, "synthetic.xlsx")
     expected = {"SYN-OUT1": ("Synthetic own", "Synthetic own", "Synthetic counter", "100.00", "900.00"),
-                "SYN-IN": ("Synthetic own", "Synthetic counter", "Synthetic own", "25.30", "925.30")}
+                "SYN-IN1": ("Synthetic own", "Synthetic counter", "Synthetic own", "25.30", "925.30")}
     keys = ("self_name", "payer_name", "payee_name", "amount", "balance")
     assert {row["trade_no"]: tuple(row[key] for key in keys) for row in new["preview"]} == expected
     assert new["table_summary"]["profile"] == "funds-trace-table-v95"

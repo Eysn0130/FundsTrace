@@ -386,13 +386,14 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
 def circled(plan, incoming, by_position, numbers):
     """``{position: (position, note)}``: rows of a payment and its return under one number and written time that a table
     lists over again as a whole, in the same turn and with the same facts or balances, and the row of the first list each repeats."""
-    listed = defaultdict(list)
+    alike, listed = defaultdict(list), defaultdict(list)
     for key, group in incoming.items():
         for row in group:
             if (number := overlap.stated_trade_no(row)) and key[2] and _own_side(row):
-                pos = row["_source_row"]
-                listed[plan["records"][pos - 1]["member_path"], key[:3], row.get("currency") or "", row["self_account"],
-                       overlap._number_reading(number)].append(pos)
+                alike[key[:3], row.get("currency") or "", row["self_account"], overlap._number_reading(number)].append(row["_source_row"])
+    # The journal is read in its order, and only for rows that may be such a list.
+    for pos, shared in sorted((pos, shared) for shared, positions in enumerate(alike.values()) if len(positions) > 3 for pos in positions):
+        listed[plan["records"][pos - 1]["member_path"], shared].append(pos)
     found = {}
     for positions in listed.values():
         if len(positions) < 4 or len({_own_side(by_position[pos]) for pos in positions}) < 2:

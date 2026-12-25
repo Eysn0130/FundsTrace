@@ -74,13 +74,13 @@ def test_account_option_count_and_pages_share_selection_and_keep_empty_page_tota
 
 def test_record_pages_keep_duplicate_sources_exact_previews_and_all_filters(client, make_case, report_queries, monkeypatch):
     cid = make_case("Synthetic shared record pages")
-    first = row("SYN-DUP", "支出", "9999999999999999.99", stamp="2026-02-01 00:00:00.123456", name="Synthetic MATCH")
+    first = row("SYN-DUP1", "支出", "9999999999999999.99", stamp="2026-02-01 00:00:00.123456", name="Synthetic MATCH")
     values = [first, list(first),
               row("SYN-LAST1", "支出", "0.01", stamp="2026-02-28 23:59:59.999999", name="Synthetic MATCH"),
-              row("SYN-END", "支出", "0.02", stamp="2026-03-01 00:00:00", name="Synthetic MATCH"),
+              row("SYN-END1", "支出", "0.02", stamp="2026-03-01 00:00:00", name="Synthetic MATCH"),
               row("SYN-USD1", "支出", "0.03", stamp="2026-02-01 00:00:00", currency="USD", name="Synthetic MATCH"),
-              row("SYN-OTHER-OWN", "支出", "0.04", stamp="2026-02-01 00:00:00", own="000SYN-C", name="Synthetic MATCH"),
-              row("SYN-UTC", "支出", "0.05", stamp="2026-02-01T00:00:00.654321+00:00", name="Synthetic MATCH")]
+              row("SYN-OTHER-OWN1", "支出", "0.04", stamp="2026-02-01 00:00:00", own="000SYN-C", name="Synthetic MATCH"),
+              row("SYN-UTC1", "支出", "0.05", stamp="2026-02-01T00:00:00.654321+00:00", name="Synthetic MATCH")]
     raw = archive([
         ("selected.csv", values),
         ("other.csv", [row("SYN-OUTSIDE1", "支出", "0.06", stamp="2026-02-01 00:00:00", name="Synthetic MATCH")]),

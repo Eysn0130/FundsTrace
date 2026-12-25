@@ -293,9 +293,9 @@ def test_case_modified_preview_is_ineligible_for_reuse(client, database, make_ca
 
 def test_withdrawal_between_preview_and_commit_is_revalidated(client, database, make_case, monkeypatch):
     cid = make_case('Synthetic withdrawal before cached commit')
-    old = complete(client, cid, view(client, cid, 'SYN-OLD'))
+    old = complete(client, cid, view(client, cid, 'SYN-OLD1'))
     assert old['stage'] == 'done'
-    v = view(client, cid, 'SYN-NEW'); assert cache._slot is not None
+    v = view(client, cid, 'SYN-NEW1'); assert cache._slot is not None
     assert client.delete(f"/api/batches/{old['result']['batch_id']}", params={'case_id':cid}).status_code == 200
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
     with monkeypatch.context() as hit:
@@ -303,7 +303,7 @@ def test_withdrawal_between_preview_and_commit_is_revalidated(client, database, 
         job = complete(client, cid, v)
     assert job['stage'] == 'done' and job['result']['ok'] == 1
     rows = client.get(f'/api/v1/cases/{cid}/flows').json()
-    assert rows['total'] == 1 and rows['items'][0]['trade_no'] == 'SYN-NEW'
+    assert rows['total'] == 1 and rows['items'][0]['trade_no'] == 'SYN-NEW1'
 
 
 def test_another_import_invalidates_preview_and_commit_sees_new_facts(client, database, make_case):
