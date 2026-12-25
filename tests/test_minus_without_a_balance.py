@@ -329,3 +329,35 @@ def test_a_bank_feedback_minus_counted_by_its_flag_is_asked_about(client, make_c
         assert ("SYN-OWN", "SYN-COUNTER", "7.00") in _raw_flows(client, case_id), carrier
         details = _records(client, case_id, view)[4]["details"]
         assert details["possible_reversal_reason"].endswith("可能是退回的款项") and "reversal_role" not in details, carrier
+
+
+@pytest.mark.parametrize("why,rows,minus,way", [
+    ("the balances about it close only as received", [
+        _row(1, B, "54.00", "出", "946.00"), _row(2, C, "-54.00", "出"), _row(3, B, "21.00", "出", "979.00")], 2, "in"),
+    # Two rows like it were received, and still its own balances say paid.
+    ("the balances about it close only as paid", [
+        _row(1, B, "10.00", "出", "990.00"), _row(2, B, "-10.00", "出", "1000.00"), _row(3, B, "20.00", "出", "980.00"),
+        _row(4, B, "-20.00", "出", "1000.00"), _row(5, B, "30.00", "出", "970.00"), _row(6, B, "-30.00", "出", "1000.00"),
+        _row(7, C, "4.00", "进", "996.00"), _row(8, B, "3.00", "出", "993.00"), _row(9, C, "-9.00", "出"),
+        _row(10, C, "5.00", "进", "989.00")], 9, "out"),
+])
+def test_a_minus_beside_money_out_counts_as_the_balances_about_it_read(why, rows, minus, way):
+    reason, found, details = _read(rows)[minus]
+    assert (reason, found, "amount_sign_question" in details) == ("transaction_valid", way, True), why
+
+
+def test_rows_printed_again_are_no_second_proof_that_a_minus_was_received():
+    rows = [_row(1, B, "-58.00", "出", "51142.00"), _row(2, B, "-58.00", "出", "51200.00"), _row(3, C, "-64.00", "出"),
+            _row(4, C, "64.00", "出", "51072.00")]
+    once, again = _ways(rows), _ways([*rows, *rows])
+    assert once == ["out", "in", "out", "out"] and again == [*once, *once]
+
+
+def test_a_minus_in_the_paid_column_beside_money_out_counts_and_asks():
+    from app import table_import
+    rows = [[f"2030-06-{day:02d} 09:00:00", A, B, flag, came, paid, "CNY"] for day, (flag, came, paid) in enumerate(
+        (("出", "", "10.00"), ("出", "", "20.00"), ("出", "", "-7.00"), ("进", "5.00", "")), 1)]
+    raw = _csv(["交易时间", "本方账号", "对方账号", "收付标志", "收入金额", "支出金额", "交易币种"], rows)
+    plan = table_import.parse(raw, suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ["out", "out", "out", "in"]
+    assert [n for n, record in enumerate(plan["records"]) if "amount_sign_question" in record["details"]] == [2 + len(plan["records"]) - 4]

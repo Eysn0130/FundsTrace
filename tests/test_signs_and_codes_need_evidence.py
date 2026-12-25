@@ -834,3 +834,30 @@ def test_a_bill_read_by_its_summaries_alone_counts_and_asks_once(newest):
         found = titled([*TITLED, *heads], rows[::-1] if newest else rows)
         found = found[::-1] if newest else found
         assert [way for way, _ in found] == ways and [place for place, (_, asked) in enumerate(found) if asked] == asks, heads
+
+
+@NEWEST
+@pytest.mark.parametrize("written,ways", (
+    # The bill writes what was spent with a minus.
+    ((("-100.00", "消费"), ("-50.00", "消费"), ("-30.00", "取现"), ("120.00", "还款")), ["out", "out", "out", "in"]),
+    # One row's word opposes its sign.
+    ((("100.00", "消费"), ("50.00", "消费"), ("-30.00", "消费"), ("-120.00", "还款")), ["out", "out", None, "in"]),
+    # A purchase taken back came in.
+    ((("100.00", "消费"), ("50.00", "消费"), ("-20.00", "消费冲正"), ("-120.00", "还款")), ["out", "out", "in", "in"]),
+))
+def test_a_bill_whose_words_oppose_its_signs_still_counts_every_row(written, ways, newest):
+    rows = [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(written, 1)]
+    found = titled(TITLED, rows[::-1] if newest else rows)
+    found = found[::-1] if newest else found
+    assert all(way in ({"in", "out"} if due is None else {due}) for (way, _), due in zip(found, ways))
+    assert [place for place, (_, asked) in enumerate(found) if asked] == [0]
+
+
+def test_one_purchase_whose_debt_fell_follows_its_balance_and_asks():
+    debt, rows = 100000, []
+    for day, (amount, words, moved) in enumerate([("10.00", "消费", 1000)] * 5 + [("-13.00", "还款", -1300)] + [("10.00", "消费", 1000)] * 5
+                                                 + [("20.00", "消费", -2000)] + [("10.00", "消费", 1000)] * 2, 1):
+        debt += moved
+        rows.append([f"2024-01-{day:02d} 10:00:00", CARD, SHOP, amount, words, f"{debt / 100:.2f}"])
+    found = titled([*TITLED, "余额"], rows)
+    assert found[11] == ("in", True) and [way for way, _ in found] == ["out"] * 5 + ["in"] + ["out"] * 5 + ["in"] + ["out"] * 2
