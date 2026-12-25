@@ -36,8 +36,12 @@ _BETWEEN = re.compile("见证|担保|介绍|联系人|报备|备案|经手|经�
 # An organisation the cutting does not know by its ending: whoever is named beside it may not be the only one.
 _ORGANISED = re.compile("店|厂|经营部|门市|中心|合作社|事务所|商行|超市|工作室|学校|医院|公司|集团|银行|支行|分行|餐厅|农场|基地|协会|委员会|政府")
 # No name ends so: the word belongs to what the sentence says next ("张三未收到").
-_NOT_LAST = re.compile("[未没拒暂不无仍还尚已曾能可会让使叫被把将说称安授误]$")
-_NOT_INSIDE = re.compile("打到|打给|打入|误|冒充|疑似|安排|让|指示|授权|要求|确认|的")
+_NOT_LAST = re.compile("[未没拒暂不无仍还尚已曾能可会让使叫被把将说称安授误刚也签实先后又都现原全正只共今亲等妻夫儿子女父母兄弟姐妹哥嫂媳婿侄叔舅姨姑孙家"
+                       "找是在有要去到来进出入收付给退转汇交领拿取借欠还代替帮托请约跟同和与及或且并就才再另其该此本每各均皆总计约即便则因故为由从自向对于之者的地得了着过吗呢"
+                       "催补多少几次笔月日年元账款钱货单户行店厂处所存提兑刷扫打划缴结清核查确承经办理做买卖租住送接发寄开写认知告问答应该需须想愿肯敢好]$")
+_NOT_INSIDE = re.compile("打到|打给|打入|误|冒充|疑似|安排|让|指示|授权|要求|确认|的|找|是|^进")
+# A person of the company, not the company: "…公司的张三", "…公司会计张三".
+_OF_COMPANY = re.compile(f"^的(?:{_SURNAME})[一-鿿]|会计|出纳|财务|老板|经理|员工|业务员|司机|股东|法人|负责人")
 _FOR = re.compile("(?:代|替|代表|经|经由|通过)$")
 
 
@@ -46,6 +50,8 @@ def between(value, mention):
     come about so, or an organisation besides the one marked. That it holds none proves nothing of the sentence."""
     text = unicodedata.normalize("NFKC", value)
     said = text[:mention.start] + "\n" + text[mention.end:]
+    if mention.kind == "company" and _OF_COMPANY.search(text[mention.end:]):
+        return True
     return bool(_BETWEEN.search(said) or _ORGANISED.search(said) or _FOR.search(text[:mention.start]))
 
 

@@ -37,7 +37,9 @@ def test_a_go_between_is_never_asked_about(value):
 
 
 @pytest.mark.parametrize("value", ["张三未收到", "张三没收到货款", "张三拒收", "张三暂收", f"已把货款打到{NAME}", f"误付{NAME}", f"冒充{NAME}",
-                                   f"李仿练安排{NAME}收款"])
+                                   f"李仿练安排{NAME}收款", "张三妻收", "张三儿收", "张三夫收", f"张三找{NAME}收款", f"张三是{NAME}股东",
+                                   f"款进{NAME}账", f"{NAME}的张三已收", f"{NAME}会计张三已收",
+                                   *(f"张三{word}收" for word in "刚也签实先后又都现原全正只共今亲等")])
 def test_a_name_that_cannot_be_cut_for_certain_is_not_asked_about(value):
     found = party_mentions.mentions(value)
     assert not found or any(party_mentions.between(value, item) for item in found)

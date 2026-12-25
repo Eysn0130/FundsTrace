@@ -18,11 +18,12 @@ from . import claims, evidence, registry, trace_counterparty, trace_route  # noq
 
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
-VERSION = "trace-named-party-v1"
-OPTIONS = {"YES": "标出的就是这笔钱的实际对方", "NO": "标出的不是这笔钱的实际对方",
+VERSION = "trace-named-party-v2"
+OPTIONS = {"YES": "标出的是一个完整的名称或号码，并且就是这笔钱的实际对方", "NO": "标出的不完整、多带了字，或不是这笔钱的实际对方",
            "DEFER": "原句不足以判断，保留待核"}
 QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是谁。标出的名称或号码写在原表的对方栏里，"
-            "按整句原意判断：它是不是这笔钱的实际对方？方向为支出时，对方是实际收到这笔钱的人；方向为收入时，是实际付出这笔钱的人。"
+            "按整句原意判断两点：标出的文字是不是恰好一个完整的名称或号码，不缺字，也没有带上句子里别的字；它是不是这笔钱的实际对方？"
+            "两点都成立才选 YES。方向为支出时，对方是实际收到这笔钱的人；方向为收入时，是实际付出这笔钱的人。"
             "经手、代办、见证、介绍、转交的人，或原定后来改了的人，都不是。只看原句写明的意思，不猜。不能确定选 DEFER。")
 claims.register_kinds({"trace_step_amounts", "trace_text_in_cell", "trace_name_not_own", "trace_no_listed_word"})
 registry.register_reasons({"named_party_unavailable", "named_party_not_single", "named_party_taken_back"}, kind="improvable")
