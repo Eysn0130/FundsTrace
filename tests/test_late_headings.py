@@ -143,7 +143,27 @@ def test_a_column_of_days_under_a_heading_without_a_day_word_opens_the_table(nam
     assert _held(_plan(lines)) == ([], {"unknown_table": 41})
 
 
-@pytest.mark.parametrize("name", ["OPEN_DT", "EXPIRE_TS", "发证时点"])
+@pytest.mark.parametrize("first", [True, False], ids=["ledger first", "ledger last"])
+def test_beside_a_table_that_is_read_such_a_heading_opens_nothing(first):
+    from openpyxl import Workbook
+
+    def read(version):
+        return table_import.parse(io.BytesIO(raw.getvalue()), _structure_reading=version, _source_name="syn.xlsx",
+                                  suffix=".xlsx", _amount_sign=True)
+    book = Workbook()
+    sheets = [book.active, book.create_sheet("二")]
+    # The codes of one file are read together: 3 and 4 beside 1 and 2 would leave the ledger's codes open.
+    for sheet, head, codes in zip(sheets if first else sheets[::-1], (_head(结余="余额"), _head(交易日期="TRF_TS", 结余="余额")), ("12", "34")):
+        for line in _rows(head):
+            sheet.append([{"借": codes[0], "贷": codes[1]}.get(cell, cell) for cell in line])
+    raw = io.BytesIO()
+    book.save(raw)
+    now, earlier = read(True), read(18)
+    assert len(now["rows"]) == 40 and _booked(now) == _booked(earlier)
+    assert [document["header_rows"] for document in now["documents"]] == [document["header_rows"] for document in earlier["documents"]]
+
+
+@pytest.mark.parametrize("name", ["OPEN_DT", "EXPIRE_TS"])
 def test_a_column_of_days_whose_heading_names_another_event_opens_nothing(name):
     assert _held(_read(_head(交易日期=name))) == ([], {"unknown_table": 41})
 

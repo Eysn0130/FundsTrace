@@ -3746,9 +3746,10 @@ def unfamiliar_use(heading, decided, profile, *, written=False):
     return field
 
 
-def _open_header(rows, profile):
+def _open_header(rows, profile, *, wordless=False):
     """The heading row that names an account and either the time or the money of a posting, beside a column that can
-    hold the other under a heading no rule registers (F93), else None. The rows below stay held for that column."""
+    hold the other under a heading no rule registers (F93), else None. The rows below stay held for that column.
+    `wordless`: a column of days may head itself without a word for one."""
     if not table_structure_reading.near_headings() or profile not in READING_PROFILES:
         return None
     for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
@@ -3764,7 +3765,7 @@ def _open_header(rows, profile):
             any(_time(_value(line, item)) is not None for item in timed)
             or any(_money_cell(_value(line, item)) for item in paid))]
         taken = {item["index"] for items in candidates.values() for item in items}
-        if postings and any(_can_state(heading, column, postings, candidates, profile) for column, heading in enumerate(row)
+        if postings and any(_can_state(heading, column, postings, candidates, profile, wordless) for column, heading in enumerate(row)
                             if column not in taken):
             # An upper level of the heading (对方信息) says whose the columns are, and a second table below with its
             # columns in another order would be read by this one's: neither is opened.
@@ -3776,14 +3777,14 @@ def _open_header(rows, profile):
     return None
 
 
-def _can_state(heading, column, postings, candidates, profile):
+def _can_state(heading, column, postings, candidates, profile, wordless):
     """Whether this column can state the item the region lacks, in every one of its postings."""
     heading = _text(_literal_tier_cell(heading))
     hints = _model_confirm_headings(heading, profile, READING_PROFILES)
     lacking = _POSTED_MONEY if candidates.get("trade_time") else ("trade_time",)
     cells = [line[column] if column < len(line) else None for line in postings]
     timed = lacking == ("trade_time",) and all(_time(cell) is not None for cell in cells)
-    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile, written=timed) is None:
+    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile, written=timed and wordless) is None:
         return False
     if lacking == ("trade_time",):
         return timed
@@ -13468,7 +13469,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
-                and field != unfamiliar_use(_text(headers[index]), candidates, profile, written=True)
+                and field != unfamiliar_use(  # What the column writes is checked before a model's choice, and the user may name any.
+                    _text(headers[index]), candidates, profile, written=True)
                 # The user may name the time or the amount of a table that has none, whatever its heading says.
                 and not (basis == "manual_override" and field in ("trade_time", "amount"))
                 or field == "trade_no" and query_owner):
@@ -16248,6 +16250,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             header_no = stated_headers[0] - 1
         elif header_no is None and structure and not sections:
             header_no = _open_header(raw_rows, profile)
+            if header_no is None and selected is not True and table_structure_reading.days_under_any_heading():
+                # Only in a file no other table of which is read: how that one is read depends on the file's other tables.
+                found = _open_header(raw_rows, profile, wordless=True)
+                if (found is not None and not _payer_role_columns(raw_rows[found])
+                        and not any(_locate_header(other["rows"], profile)[0] is not None
+                                    for other in sheets[sheets.index(sheet) + 1:])):
+                    header_no = found
             opened = header_no is not None
         if structure and header_no is not None:
             # Read before the loop: container profiles release rows as they go.
