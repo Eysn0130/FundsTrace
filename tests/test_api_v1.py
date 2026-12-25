@@ -109,9 +109,9 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
     database.x("insert into batches(id,case_id,filename) values (?,?,?)", [high, cid, "synthetic.csv"])
     values = [
         (high, cid, high, "SYN-first", "2026-01-01 10:00:00", "000A", "000B", Decimal("9999999999999999.99"), Decimal("8888888888888888.88"), "Needle"),
-        (high + 1, cid, high, "SYN-second", "2026-01-01 10:00:00", "000A", "000C", Decimal("0.01"), None, "Second"),
+        (high + 1, cid, high, "SYN-second1", "2026-01-01 10:00:00", "000A", "000C", Decimal("0.01"), None, "Second"),
         (high + 2, cid, None, "SYN-null-time", None, "000Z", "000Y", Decimal("1.00"), None, None),
-        (high + 3, other, None, "SYN-other", "2026-02-01", "000A", "000B", Decimal("50.00"), None, "Needle"),
+        (high + 3, other, None, "SYN-other1", "2026-02-01", "000A", "000B", Decimal("50.00"), None, "Needle"),
     ]
     database.executemany("insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,amount,balance,summary) values (?,?,?,?,?,?,?,?,?,?)", values)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()

@@ -86,7 +86,7 @@ def test_scoped_reciprocal_postings_bind_only_their_proved_endpoint_roles(client
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == original
     # The numeric code is retained in immutable source facts, not registered as
     # an institution alias. An unrelated same-number endpoint remains separate.
-    separate = dict(entries()[0], **{"交易流水号": "SYN-UNRELATED", "交易对手账卡号": "SYN-B", "对手开户银行": "990011"})
+    separate = dict(entries()[0], **{"交易流水号": "SYN-UNRELATED1", "交易对手账卡号": "SYN-B", "对手开户银行": "990011"})
     add_source(client, cid, encoded([separate]), "unbound.csv")
     unrelated, = client.get(f"/api/v1/cases/{cid}/flows", params={"kw": "SYN-UNRELATED"}).json()["items"]
     assert unrelated["payee_account"] != rows[0]["payee_account"]

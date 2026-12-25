@@ -36,7 +36,6 @@ _VALUE_CHARS = 32
 # digit, at least six long (shorter ones are per-row counters).
 _TOKEN = re.compile(r"[0-9A-Z]+(?:[-_.][0-9A-Z]+)*")
 _MIN_TOKEN = 6
-_PLACEHOLDERS = frozenset({"无", "空", "NA", "N/A", "NULL", "NONE", "-", "/", "--"})
 _SIDE = {"payer": "付方账本", "payee": "收方账本", None: "其它账本"}
 _WAY = {"out": "出", "in": "入", None: "方向不明"}
 
@@ -301,7 +300,8 @@ def _bare(token):
 
 def _usable(serial):
     """A serial worth comparing: not blank, a placeholder or one repeated character."""
-    return bool(serial) and serial not in _PLACEHOLDERS and len(set(serial)) > 1
+    from ..import_posting_overlap import is_placeholder
+    return not is_placeholder(serial) and len(set(serial)) > 1
 
 
 def _tokens(record, ends, amounts):

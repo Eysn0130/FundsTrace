@@ -216,7 +216,7 @@ def test_same_visible_question_retries_after_a_grant_or_version_change(client, m
 def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(client, make_case, models):
     seen, _ = models
     data = ("交易时间,交易金额,标记,账号,对端名称\n"
-            ",,,,SYN-FIRST\n"
+            ",,,,SYN-FIRST1\n"
             "2026-01-01 10:00:00,1.00,J,SYN-A,SYN-X\n"
             "2026-01-01 10:01:00,2.00,J,SYN-A,SYN-X\n"
             "2026-01-01 10:02:00,3.00,D,SYN-A,SYN-X\n").encode()

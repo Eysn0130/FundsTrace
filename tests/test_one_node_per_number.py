@@ -4,7 +4,7 @@ B pays 500 to A's card and both keep a ledger. Each ledger comes as an ordinary 
 columns, A's prints the card, the account or both, and the account register comes first, last or never. The
 500 stands in both ledgers and counts once wherever the case says whose card it is. All values are synthetic.
 """
-from itertools import product
+from itertools import permutations, product
 
 import pytest
 
@@ -179,9 +179,9 @@ def test_two_names_are_two_counterparties_of_two_payments(client, database, make
     assert _facts(client, database, cid)[:2] == (2, "1000.00")
 
 
-@pytest.mark.parametrize("last", [True, False])
-def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, database, make_case, last):
-    cid = make_case(f"SYN asked and named {last}")
+@pytest.mark.parametrize("order", permutations(range(3)))
+def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, database, make_case, order):
+    cid = make_case(f"SYN asked and named {order}")
     _register(client, cid, (A, CARD))
     _plain(client, cid, "b.csv", PAYER, B)
     head = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "币种"]
@@ -189,11 +189,25 @@ def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, d
     steps = [lambda: _plain(client, cid, "a.csv", [(*row[:4], "", "") for row in PAYEE], A, serial="7001"),
              lambda: register(client, cid, ("again.csv", unnumbered)),
              lambda: _plain(client, cid, "card.csv", PAYEE, "", CARD, serial="7001")]
-    for step in steps if last else reversed(steps):
-        step()
+    for place in order:
+        steps[place]()
     # One moment to the second, one balance after it: the print without the number is the numbered row's own.
     assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
+    # Without the numbered print the other two state what they state alone.
+    [source] = database.q_raw("select source_id from import_sources where case_id=? and filename='a.csv'", [cid])
+    [batch] = database.q_raw("select batch_id from import_source_operations where case_id=? and source_id=?", [cid, source["source_id"]])
+    client.delete(f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
+                  params={"expected_batch_id": str(batch["batch_id"])}).raise_for_status()
+    alone = make_case(f"SYN asked and named {order} alone")
+    _register(client, alone, (A, CARD))
+    _plain(client, alone, "b.csv", PAYER, B)
+    steps = [None, lambda: register(client, alone, ("again.csv", unnumbered)),
+             lambda: _plain(client, alone, "card.csv", PAYEE, "", CARD, serial="7001")]
+    for place in order:
+        if place:
+            steps[place]()
+    assert _facts(client, database, cid)[:2] == _facts(client, database, alone)[:2]
 
 
 def test_an_unnumbered_print_and_the_card_print_count_the_payment_once(client, database, make_case):
@@ -207,7 +221,7 @@ def test_an_unnumbered_print_and_the_card_print_count_the_payment_once(client, d
     assert _facts(client, database, cid)[:2] == (1, "500.00")
     register(client, cid, ("card.csv", _csv([*head, "交易流水号"], [[row[0], CARD, *row[2:], "SYN7001"]])))
     assert _facts(client, database, cid)[:2] == (1, "500.00")
-    assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
+    assert not database.q_raw("select 1 from same_side_group_pairs where case_id=? and judged is null", [cid])
 
 
 @pytest.mark.parametrize("separator", [" ", "-"])

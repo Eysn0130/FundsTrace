@@ -24,7 +24,7 @@ def members(cancelled, *, conflicting=False):
     rows = round_trip()
     for row, tail in zip(rows, ('100000', '100001', '100002')):
         row['交易时间'] = '2026-01-01 10:00:00.' + tail
-    ordinary = transaction(**{'交易流水号':'SYN-OTHER', '交易金额':'10.03', '交易余额':'',
+    ordinary = transaction(**{'交易流水号':'SYN-OTHER1', '交易金额':'10.03', '交易余额':'',
         '交易币种':'USD', '收付标志':'入', '交易时间':'2026-01-01 10:00:01.123456'})
     if not cancelled:
         rows = rows[:1]
@@ -106,11 +106,11 @@ def test_pure_cancellation_preview_is_reused_without_case_facts(client,database,
     assert page['total'] == (4 if cancelled else 2)
     assert page['funds']['observation_count'] == 2
     by_no = {r['trade_no']:r for r in page['items'] if not r['source_ledger']}
-    assert set(by_no)=={'SYN-WITNESS','SYN-OTHER'}
-    assert (by_no['SYN-WITNESS']['amount'],by_no['SYN-WITNESS']['currency'],by_no['SYN-WITNESS']['trade_time']) == ('1.00','CNY','2026-01-01 10:00:00.100000')
-    assert (by_no['SYN-OTHER']['amount'],by_no['SYN-OTHER']['currency'],by_no['SYN-OTHER']['trade_time'],by_no['SYN-OTHER']['balance']) == ('10.03','USD','2026-01-01 10:00:01.123456',None)
-    assert (by_no['SYN-WITNESS']['raw_payer_account'],by_no['SYN-WITNESS']['raw_payee_account']) == ('SYN-OWN','SYN-COUNTER')
-    assert (by_no['SYN-OTHER']['raw_payer_account'],by_no['SYN-OTHER']['raw_payee_account']) == ('SYN-COUNTER','SYN-OWN')
+    assert set(by_no)=={'SYN-WITNESS1','SYN-OTHER1'}
+    assert (by_no['SYN-WITNESS1']['amount'],by_no['SYN-WITNESS1']['currency'],by_no['SYN-WITNESS1']['trade_time']) == ('1.00','CNY','2026-01-01 10:00:00.100000')
+    assert (by_no['SYN-OTHER1']['amount'],by_no['SYN-OTHER']['currency'],by_no['SYN-OTHER']['trade_time'],by_no['SYN-OTHER']['balance']) == ('10.03','USD','2026-01-01 10:00:01.123456',None)
+    assert (by_no['SYN-WITNESS1']['raw_payer_account'],by_no['SYN-WITNESS1']['raw_payee_account']) == ('SYN-OWN','SYN-COUNTER')
+    assert (by_no['SYN-OTHER1']['raw_payer_account'],by_no['SYN-OTHER']['raw_payee_account']) == ('SYN-COUNTER','SYN-OWN')
     print('CACHE_ADMISSION_SAFE '+json.dumps({'zipped':zipped,'cancelled':cancelled,**seen},sort_keys=True))
     assert seen['key_fields_equal'] and all(all(fields) for fields in seen['key_fields_equal'])
     assert seen['retain']==[True]

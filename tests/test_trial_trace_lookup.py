@@ -285,9 +285,9 @@ def test_feedback_csv_lookup_requires_retained_bytes_and_preserves_unknown_clock
     aux_raw = table("account", [account(book, card, **{"账户开户名称": name})])
     ledger_raw = table("transaction", [
         transaction(**{"交易卡号": card, "交易账号": book, "交易时间": "2026-01-01",
-                       "收付标志": "", "交易流水号": "SYN-ONLY-DATE"}),
+                       "收付标志": "", "交易流水号": "SYN-ONLY-DATE1"}),
         transaction(**{"交易卡号": card, "交易账号": book, "交易时间": "date unavailable",
-                       "交易流水号": "SYN-NO-CLOCK"}),
+                       "交易流水号": "SYN-NO-CLOCK1"}),
     ])
     auxiliary, _ = _upload_feedback_csv(client, case, aux_raw, profile="funds-trace-table-v71")
     ledger, _ = _upload_feedback_csv(client, case, ledger_raw, profile="funds-trace-table-v69")
@@ -317,7 +317,7 @@ def test_feedback_csv_lookup_requires_retained_bytes_and_preserves_unknown_clock
     aux_path.write_bytes(aux_raw)
 
     ledger_path = database.DATA_DIR / "uploads" / f"{ledger}.csv"
-    ledger_path.write_bytes(ledger_raw.replace(b"SYN-ONLY-DATE", b"SYN-ONLY-LATE", 1))
+    ledger_path.write_bytes(ledger_raw.replace(b"SYN-ONLY-DATE1", b"SYN-ONLY-LATE", 1))
     report = search(query)
     assert report["choices"] == [] and not report["source_observations"]["complete"]
     [snapshot] = report["source_observations"]["matches"]

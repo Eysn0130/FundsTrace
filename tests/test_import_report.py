@@ -228,8 +228,8 @@ def test_report_cards_are_aliases_not_money_rows_and_withdrawn_source_does_not_r
 
 
 def test_report_long_period_buckets_cover_entire_range_and_mixed_time_domains(client,make_case):
-    rows=[row('SYN-FIRST','收入','1.01',stamp='2000-01-01 00:00:00'),
-          row('SYN-LAST','收入','2.02',stamp='2026-11-13 12:00:00'),
+    rows=[row('SYN-FIRST1','收入','1.01',stamp='2000-01-01 00:00:00'),
+          row('SYN-LAST1','收入','2.02',stamp='2026-11-13 12:00:00'),
           row('SYN-UTC','收入','3.03',stamp='2026-11-13T12:00:00+08:00')]
     base,_=complete(client,make_case('Synthetic time domain report'),payload(rows))
     result=client.get(base+'/report',params={'member_path':'table.csv'})
@@ -248,12 +248,14 @@ def test_report_duplicate_names_and_cards_belong_to_selected_source_not_original
     cid=make_case('Synthetic scoped labels')
     values=[row('SYN-A','支出','12.34')]
     _,first_preview=complete(client,cid,payload(values),'synthetic-first.csv')
+    values=[row('SYN-A2','支出','12.34',stamp='2026-11-13 09:00:30')]
     values[0][5]='合成第二来源户名'
     second,second_preview=complete(client,cid,payload(values),'synthetic-second.csv')
     # Seed a historical/package provenance shape: a later source support
     # references an existing financial observation with a different label.
-    # Today's CSV hash includes names, so this tests the reader contract rather
-    # than asking the parser to change its deduplication semantics.
+    # Today's import folds a second print of one payment and books it under the
+    # registered names, so the second source prints another second and is linked
+    # here by hand: this tests the reader contract, not the deduplication.
     original=database.q_raw('select flow_id from flow_sources where source_id=?',[first_preview['import_id']])[0]['flow_id']
     database.x("update flow_sources set flow_id=?,disposition='duplicate' where source_id=?",[original,second_preview['import_id']])
     database.x("update import_records set disposition='duplicate' where source_id=?",[second_preview['import_id']])
@@ -341,7 +343,7 @@ def test_report_overview_counts_full_scope_names_numbers_and_offpage_selection(c
         '交易方户名':'合成同一登记户名' if i<34 else '', '交易流水号':f'SYN-{i}',
         '交易时间':f'2026-11-13 09:{i:02}:00','交易金额':'1.01','交易余额':'100.00',
         '交易对手账卡号':'SYN-PEER'} for i in range(35)]
-    values.append({**values[0],'交易卡号':'SYN-CARD-EXTRA','交易流水号':'SYN-EXTRA',
+    values.append({**values[0],'交易卡号':'SYN-CARD-EXTRA','交易流水号':'SYN-EXTRA1',
                    '交易时间':'2026-11-13 10:00:00','交易金额':'2.02'})
     base,_=complete(client,make_case('Synthetic full report overview'),encoded(values))
     response=client.get(base+'/report',params={'member_path':'table.csv'})

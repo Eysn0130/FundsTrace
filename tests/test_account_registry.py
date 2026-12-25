@@ -374,7 +374,7 @@ def test_exact_account_mode_composes_with_every_existing_flow_filter(client, dat
     canvas = client.post("/api/canvases/save", json={"case_id": cid, "name": "Synthetic filter canvas", "snapshot": {}}).json()["canvas_id"]
     base = {"payer_account": "ACCT", "payer_name": "Target Holder", "payee_account": "COUNTER-123",
             "payee_name": "Receiver", "amount": "10.10", "trade_time": "2026-01-02 12:00:00",
-            "summary": "needle", "trade_no": "SYN-COMBINED"}
+            "summary": "needle", "trade_no": "SYN-COMBINED1"}
     kept = insert_flow(database, cid, flow_row, **base)
     included = [kept]
     tracked = [kept]

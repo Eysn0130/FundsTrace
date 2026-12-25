@@ -441,7 +441,7 @@ def test_disjoint_printed_blocks_revoke_when_another_book_exposes_a_gap(client, 
     # apparent debit even though the four own-book balances still match.
     competing = statement(E, ("2026-05-04 09:05:15", A, "进", "70.00"),
                            ("2026-05-04 10:15:03", A, "出", "70.00"))
-    batch = imported(client, cid, competing, "SYN-other.csv")["result"]["batch_id"]
+    batch = imported(client, cid, competing, "SYN-other1.csv")["result"]["batch_id"]
     for cold in (False, True):
         if cold:
             _reopen()
@@ -892,13 +892,12 @@ def test_unresolved_support_has_a_date_but_no_authority_to_decide_a_pair(client,
     prior = register(client, cid, ("SYN-extra.csv", newer))
     assert first["rows"][2]["disposition"] == "imported"
     source = prior["source_id"]
-    item = prior["rows"][2]
-    assert (item["disposition"], item["reason_code"], item["flow_id"]) == ("unresolved", "conflicting_field", None)
-    details = item["details"]
-    assert details["counterparty_basis"] == import_posting_overlap.BASIS
-    if kind == "different_conflict":
-        details["counterparty_basis"] = "SYN different basis"
-        db.x("update import_records set details_json=? where case_id=? and source_id=?", [json.dumps(details), cid, source])
+    # Another summary no longer holds a row (ruling of 2026-12-24); a case of an earlier program keeps such a row waiting.
+    details = prior["rows"][2]["details"]
+    details["counterparty_basis"] = "SYN different basis" if kind == "different_conflict" else import_posting_overlap.BASIS
+    db.x("""update import_records set disposition='unresolved',reason_code='conflicting_field',details_json=?
+        where case_id=? and source_id=?""", [json.dumps(details), cid, source])
+    db.x("delete from flow_sources where case_id=? and source_id=?", [cid, source])
     if kind == "changed":
         path = db.DATA_DIR / "uploads" / (source + ".csv")
         path.write_bytes(newer.replace(b"2026-02-01", b"2026-05-01"))

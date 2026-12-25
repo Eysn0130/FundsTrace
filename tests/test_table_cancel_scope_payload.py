@@ -30,11 +30,11 @@ def test_public_empty_proof_scope_keeps_both_materialized_gate_inputs_empty(data
         select n,?,timestamp '2026-01-01',1.01,'CNY','Synthetic wide payload ' || repeat('x',4096)
         from range(1,1001) r(n)""", [cid])
     database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind)
-        values ('SYN-SOURCE',?,'synthetic.zip',?,0,'B','{}','',?,'table_record')""", [cid, "a" * 64, table_archive.PROFILE])
-    database.x("insert into import_members values (?,'SYN-SOURCE','rows.csv','table',?,0,'utf-8-sig',1000)", [cid, "b" * 64])
-    database.x("""insert into import_records select ?,'SYN-SOURCE',n,'rows.csv',n+1,cast(n as varchar),
+        values ('SYN-SOURCE1',?,'synthetic.zip',?,0,'B','{}','',?,'table_record')""", [cid, "a" * 64, table_archive.PROFILE])
+    database.x("insert into import_members values (?,'SYN-SOURCE1','rows.csv','table',?,0,'utf-8-sig',1000)", [cid, "b" * 64])
+    database.x("""insert into import_records select ?,'SYN-SOURCE1',n,'rows.csv',n+1,cast(n as varchar),
         'imported','transaction_valid','{}' from range(1,1001) r(n)""", [cid])
-    database.x("insert into flow_sources select ?,'SYN-SOURCE',n,n,'imported' from range(1,1001) r(n)", [cid])
+    database.x("insert into flow_sources select ?,'SYN-SOURCE1',n,n,'imported' from range(1,1001) r(n)", [cid])
     # Measure the relations retained before each RIGHT JOIN. A UDF on the base
     # flows projection may run before an empty gate and cannot measure that.
     assert database.q_raw(query() + """select

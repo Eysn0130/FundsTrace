@@ -5,6 +5,8 @@ import time
 import openpyxl
 import pytest
 
+from test_posting_prints import asked
+
 
 def _send(client, case_id, name, blob):
     view = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": (name, blob)})
@@ -451,7 +453,9 @@ def _card_shared_flow(client, make_case, database, monkeypatch):
     assert record["details"]["source_account_column"] == "本方卡号"
     assert "source_ledger_evidence" not in record["details"]
     # The stored state of the former rule, which folded this row onto the payer's flow.
-    [flow] = _flows(client, case_id)
+    [flow] = [item for item in _flows(client, case_id) if item["self_account"] == "SYN-L-A"]
+    database.x("delete from flows where case_id=? and id<>?", [case_id, int(flow["id"])])
+    database.x("delete from flow_sources where case_id=? and source_id=?", [case_id, payee["import_id"]])
     database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'duplicate')",
                [case_id, payee["import_id"], record["record_no"], int(flow["id"])])
     return case_id, payer, first, payee, flow
@@ -699,7 +703,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     request = json.loads(stored["request_json"])
     # F47 (2026-12-04) reads issued numbers by their role: duplicate reading version 5 (was 4).
     # F77 (2026-12-09): a placeholder transaction number states no number: version 7.
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 14
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 15
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -979,14 +983,23 @@ def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_i
 
 
 def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
-    """NOVA1 is no label before VA1: two payments, as two different numbers."""
+    """NOVA1 is no label before VA1: the two numbers differ. Payments are told apart by them where the money went back
+    in between and one balance came twice. Without that, across two files, two payment numbers beside one ledger number
+    and one balance are counted both and asked (Coordinator, 2026-12-25: nothing may be dropped or doubled silently)."""
     case_id = make_case()
     first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1")], "csv"))
     second = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(SPACED, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
     assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 1, 0)
-    assert sorted(item["amount"] for item in _flows(client, case_id)) == ["100.00", "100.00"]
+    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00", "100.00"]
+    assert asked(client, case_id) == 1
+    case_id = make_case("Synthetic paid back in between")
+    first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1"),
+        _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "SYN-BACK"),
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
+    assert (first["ok"], first["rows_dup"]) == (3, 0)
 
 
 @pytest.mark.parametrize("text,plain", [

@@ -524,7 +524,7 @@ def test_long_workbook_numbers_in_a_query_column_are_no_own_account(client, make
 def test_the_uniform_bank_feedback_family_reads_its_query_columns(client, make_case):
     from test_feedback31_reference import payload
     from test_uniform37_reference import COLUMNS, row as feedback_row
-    rows = [feedback_row(), feedback_row(**{"交易流水号": "SYN-QUERY", "本方账号": "", "本方卡号": ""})]
+    rows = [feedback_row(), feedback_row(**{"交易流水号": "SYN-QUERY1", "本方账号": "", "本方卡号": ""})]
     for suffix in ("csv", "xlsx"):
         raw = payload(rows, COLUMNS, suffix)
         with identity_complement.reading(False):
