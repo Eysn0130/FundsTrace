@@ -469,17 +469,19 @@ def _outline(row, locator):
 
 
 def _decorate_rows(case_id, rows, roles):
+    from .. import mirror_pairs
     locators = {entry["flow_id"]: entry for entry in _locators(case_id, rows, include_ledger=True)}
     # Two-ledger mirror pairs whose both records are in this view: the later
     # one renders light and both select together (ticket P0-1).
     if rows:
         present = {int(key) for key in rows}
-        for pair in db.q_raw("select flow_id,kept_id,peer_id from mirror_pairs where case_id=? and rule<>'pending' "
+        for pair in db.q_raw("select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=? and rule<>'pending' "
                              "and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(present)]):
             row = rows.get(pair["flow_id"], rows.get(str(pair["flow_id"])))
             if row is not None and pair["peer_id"] in present:
                 row["mirror_role"] = "kept" if pair["kept_id"] == pair["flow_id"] else "folded"
-                row["mirror_peer_id"] = str(pair["peer_id"])
+                # Which of a group folded by count is this record's own is not known.
+                row["mirror_peer_id"] = None if pair["rule"] == mirror_pairs.GROUP_RULE else str(pair["peer_id"])
         # A same-side payment the user judged one: the later records render
         # light beside the kept one when two or more are in this view.
         folds = db.q_raw("select flow_id,kept_id from same_side_folds where case_id=? and kept_id in "
