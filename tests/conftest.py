@@ -43,7 +43,7 @@ def _database_lock_order(request):
 @pytest.fixture(autouse=True)
 def _originals_may_be_damaged(request, monkeypatch):
     """Many tests damage a kept original to see it refused; the read-only mark has tests of its own."""
-    if request.node.path.name != "test_originals.py":
+    if request.node.path.name not in ("test_originals.py", "test_import_cleanup_cli.py"):
         from app import originals
         monkeypatch.setattr(originals, "keep", lambda path: None)
 

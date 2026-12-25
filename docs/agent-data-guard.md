@@ -50,4 +50,4 @@ Also open: files that the Agent of one case leaves in the user's temporary folde
 - `desktop/agent-guard/tests/attack.mjs` tries every way above, as an administrator and as a standard user, and checks that the app and the user can still work.
 - `desktop/harness/tests/guarded-host.mjs` starts the real Harness behind the guard.
 - `.github/workflows/agent-guard.yml` runs both on Windows, and the background review inside a stamped folder.
-- `desktop/tests/data-guard.test.cjs`, `tests/test_originals.py`.
+- `desktop/tests/data-guard.test.cjs`, `desktop/tests/profile-sync.test.cjs`, `tests/test_originals.py`.

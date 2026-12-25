@@ -12,7 +12,7 @@ import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../poli
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
 import { unarchiveLive, unarchiveStored } from './case-archive.mjs';
-import { carryBack, collectSpeech, goodSettings, keepGood, layKept, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
+import { carryBack, clear, collectSpeech, goodSettings, keepGood, layKept, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
 import { disabledRows } from '../policy/policy.mjs';
 
 const run = promisify(execFile);
@@ -27,7 +27,7 @@ export function killTree(pid, run = execFile) {
 
 // A case home is the Agent's to write: a link it left under this name is replaced, never followed.
 async function writeFresh(file, content) {
-  await rm(file, {force: true, recursive: true});
+  await clear(file);
   await writeFile(file, content, {mode: 0o600, flag: 'wx'});
 }
 
@@ -249,9 +249,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (role==='case' && (local || waiting)) entries.push({id:'fundstrace-local-identity',name:path.join(adapterRoot,'workbench/local-identity.mjs'),
       config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
-    if (role==='case' && guard) entries.push({id:'fundstrace-share-guard',name:path.join(adapterRoot,'workbench/share-guard.mjs')});
     const queries = role==='case' && canvasBridge;
     if (role==='case') entries.push({id:'fundstrace-file-guard',name:path.join(adapterRoot,'workbench/file-guard.mjs')});
+    // After the file guard: the one put in last is asked first, before anything opens the file.
+    if (role==='case' && guard) entries.push({id:'fundstrace-share-guard',name:path.join(adapterRoot,'workbench/share-guard.mjs')});
     if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
     const overlay=fixture?.overlay || local?.overlay || '';

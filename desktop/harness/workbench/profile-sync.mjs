@@ -11,7 +11,7 @@
 // The local speech model (about 240 MB) is downloaded by upstream into the case's own DSH home. collectSpeech() keeps
 // the verified files once in a folder all cases share, and seedSpeech() gives a case hard links to them (a copy where
 // links are not possible), so nothing is downloaded twice and files put there by hand work without a network.
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {copyFile, link, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -19,11 +19,16 @@ import path from 'node:path';
 const SYNCED = 'profile-synced.json';
 const absent = error => { if (error?.code === 'ENOENT') return null; throw error; };
 const text = file => readFile(file, 'utf8').catch(absent);
+/** Take away what lies under a name in a case home: a link is removed, never followed, and a folder is moved aside. */
+export async function clear(file) {
+  if ((await lstat(file).catch(absent))?.isDirectory()) await rename(file, file + '.' + randomUUID());
+  else await rm(file, {force: true});
+}
 async function replace(file, content) {
   const incoming = file + '.incoming';
-  // Never through a link that something in a case home put under this name.
-  await rm(incoming, {force: true});
+  await clear(incoming);
   await writeFile(incoming, content, {mode: 0o600, flag: 'wx'});
+  if ((await lstat(file).catch(absent))?.isDirectory()) await clear(file);
   await rename(incoming, file);
 }
 
@@ -104,8 +109,9 @@ const recorded = (patch, bundles) => JSON.stringify({switches: [...switches(patc
 
 /** Remember what this case's profile was when it was last in step with the settings (right after the copy). */
 export async function markSynced(home) {
-  const patch = await own(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), manifest = await own(home, 'dsh', 'profiles', 'web', 'package.json');
-  await replace(path.join(home, SYNCED), recorded(patch ?? '', manifest === null ? [] : bundlesOf(JSON.parse(manifest))));
+  // Settings that are a link themselves are copied as one: such a case starts, and carries nothing back.
+  const [patch, manifest] = await Promise.all(KEPT.map(name => own(home, 'dsh', 'profiles', 'web', name))).catch(() => []);
+  await replace(path.join(home, SYNCED), patch === undefined ? '{}' : recorded(patch ?? '', manifest === null ? [] : bundlesOf(JSON.parse(manifest))));
 }
 /**
  * Put what the case changed into the settings profile. `shipped(name)`: the bundle is part of the reviewed runtime.

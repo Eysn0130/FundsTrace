@@ -42,3 +42,11 @@ test('a file the Agent turned into a link is not read', { skip: process.platform
   await fs.symlink(path.join(root, 'moved'), profile);
   await assert.rejects(carry(), /Not a file of this case/);
 });
+
+test('a folder left under the record\'s name does not keep the case from starting', async t => {
+  const { home, carry, record } = await made(t);
+  for (const name of ['profile-synced.json', 'profile-synced.json.incoming']) await fs.mkdir(path.join(home, name, 'inner'), { recursive: true });
+  await (await syncModule).markSynced(home);
+  assert.ok(await record());
+  assert.equal(await carry(), false);
+});
