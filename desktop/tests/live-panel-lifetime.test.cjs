@@ -341,8 +341,8 @@ test('a sending composer keeps the original generation across paint, attachment 
     fetch:(url,init)=>({url,body:init.body,generation:new Headers(init.headers).get('x-ft-canvas-generation')})};
   const stop=vm.runInNewContext('('+installTransport.toString()+')();'+bridge.slice(start,end)+
     ';watchSubmission({session:{sessionId:"s1"}})',env);
-  function post(requestId,method='session/prompt') {
-    const body=JSON.stringify({method,payload:{args:{request:{sessionId:'s1',requestId}}}});
+  function post(requestId,method='session/prompt',more={}) {
+    const body=JSON.stringify({method,payload:{args:{request:{sessionId:'s1',requestId,...more}}}});
     const result=env.__DSH_TRANSPORT__.fetch('api/'+method,{body});
     assert.equal(result.body,body);
     return result.generation;
@@ -359,6 +359,12 @@ test('a sending composer keeps the original generation across paint, attachment 
   }
   assert.equal(post('edit','session/updateQueue'),String(generation));
   assert.equal(post('other','session/rename'),null);
+  // Trying a failed turn again passes no input box. Another conversation's prompt stays unmarked.
+  assert.equal(post('again','session/prompt',{content:[]}),String(generation));
+  assert.equal(post('again','session/prompt',{content:[],sessionId:'s2'}),null);
+  // This conversation's own while the page has no canvas to lend: marked as such.
+  generation=null;
+  assert.equal(post('again','session/prompt',{content:[]}),'0');
   stop();
 });
 

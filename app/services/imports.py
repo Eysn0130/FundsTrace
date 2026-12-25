@@ -4476,6 +4476,8 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
         return True
     if _stored_direction_alternatives(stored) or not _ordinary_direction_alternatives(session, stored, profile):
         return False
+    if table_structure_reading.reads_exported_codes(_reading_options(session, stored)["structure_reading"]):
+        return False  # Its own preview read 收入/支出 as the flag's column where the cells said so (F91).
     if table_import.stored_direction_alternative_labels(columns, profile)[0]:
         return True
     members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())

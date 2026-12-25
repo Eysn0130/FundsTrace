@@ -122,6 +122,8 @@ BREAKPOINT = "balance_chain_breakpoint"
 CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
+OPPOSED_FLAG_REASON = "收付标志的字母与文字相反，余额核不出方向，先按文字计入"
+OPPOSED_BALANCE_REASON = "收付标志的字母与文字相反，先按本行交易前后余额计入"
 KIND_REASON = "交易类型写的收付与金额正负号相反，已按正负号计入：负为付出、正为收入"
 REPAID_REASON = "本表只有还款是负数，可能是信用卡账单；原表没有写明，已按负为付出、正为收入计入"
 TURNED_KIND_REASON = "交易类型写的收付与本表其余各行正负号的含义不同，已按正负号计入：正为付出、负为收入"
@@ -817,6 +819,16 @@ def flag_word(value, *, beside=None):
     # A code that is a flag of its own (D) must name the same. Letters say it only behind a number and a mark (1-D;
     # neither 1D nor A/C).
     return plain(said) if plain(code) in {None, plain(said)} and (not said.isascii() or mark and code.isdigit()) else None
+
+
+def opposed_flag(value):
+    """What the words of D-收入 or C-支出 say, whose letter names the other side: its balances decide first."""
+    found = _FLAG_CODED.fullmatch(re.sub(r"\s+", "", value or ""))
+    if not found:
+        return None
+    code, said = (found["code"], found["word"]) if found["code"] else (found["code2"], found["word2"])
+    letter, words = flag_word(code, beside=False), flag_word(said, beside=False)
+    return words if letter and words and letter != words and code.isascii() and not said.isascii() else None
 
 
 def perspective_note(texts):
