@@ -35,8 +35,9 @@ def projection(edition, view, sources, *, previews=False, tags=None):
     docs=[]
     size=sum(len(p) for s in sources.values() for p in s["previews"])
     for d in view["documents"]:
-        original=read_original(edition,d)
-        doc={k:d[k] for k in ("name","id","sha256","bytes","index_only","unread") if k in d}
+        # A document without a sound original is listed as such, without text (review.project).
+        original=None if d.get("unavailable") else read_original(edition,d)
+        doc={k:d[k] for k in ("name","id","sha256","bytes","index_only","unread","unavailable") if k in d}
         doc["scans"]={key:True for key in d.get("scans",{})}
         docs.append(doc)
         if d["id"] in sources:
@@ -44,7 +45,7 @@ def projection(edition, view, sources, *, previews=False, tags=None):
                 raise ValueError("Different document under the same identity")
             continue
         images=[]
-        if previews:
+        if previews and original is not None:
             ext=d["name"].lower().rsplit(".",1)[-1]
             if ext in ("jpg","jpeg","png"):
                 images=[b64encode(bitmap(original)).decode("ascii")]

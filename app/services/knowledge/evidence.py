@@ -9,7 +9,7 @@ from typing import NamedTuple
 from . import amount_binding
 from .amount_binding import (CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, RESERVATION, WHEN, period,
                              same_subject, subjects, visible_text)
-from .materials import FORMULA, read_original, reread, without
+from .materials import FORMULA, lost, reread, without
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 TECH = re.compile(r"(?i)[（(]?\s*(?:(?:knowledge(?:_base)?[_ ]?id|chunk[_ ]?id|(?:知识(?:库)?|分块|文档)\s*ID)"
@@ -1570,8 +1570,11 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
     original_question = question
     requested = names.select(question, retrieved_parts)
     question = names.pattern.sub(" ", question)
-    for key in {doc["id"]: doc for doc, _ in pairs}.values():
-        read_original(folder, key)
+    if missing := lost(folder, {doc["id"]: doc for doc, _ in pairs}.values()):
+        # The model has read text that nobody can check now, so nothing of the answer is shown.
+        gone = "》、《".join(dict.fromkeys(doc["name"] for doc, _ in pairs if doc["id"] in missing))
+        return hold("source_unavailable", f"本次查到的《{gone}》原件已损坏或缺失，无法核对，暂不答复。请在知识库的原始文档中补回原件后再问。",
+                    list(dict.fromkeys(doc["id"] for doc, _ in pairs if doc["id"] not in missing)))
     available = {value.casefold() for _, c in pairs for value in CODE.findall(c["content"])}
     missing = [value for value in sorted(set(CODE.findall(question))) if value.casefold() not in available]
     refs = list(dict.fromkeys(d["id"] for d, c in pairs))

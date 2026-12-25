@@ -25,6 +25,19 @@ FINAL_SECONDS = 180
 CONTEXT = 16384
 # The most one answer may take of it. A longer window is for evidence, not for a longer answer.
 ANSWER_LIMIT = 7680
+# Kept free of the window for the final answer of a review with lent tools: a result that would leave less is
+# not delivered, and the tools are withdrawn before the window fills (`official_review_gateway`). A final answer
+# names its records and each excluded rival; 256 tokens, the allowance of a short answer, can cut it off.
+FINAL_ANSWER_TOKENS = 1024
+# How often one review may be answered that a call's arguments break the tool's rules: in a row (the model
+# correcting one call), and in all. One more ends the review as a bad answer.
+CORRECTIONS_IN_A_ROW = 2
+CORRECTIONS = 4
+# How often one review may be told that an optional tool cannot answer now.
+UNAVAILABLE_ANSWERS = 3
+# The same call asked again this often shows the model has nothing new to ask: the tools are withdrawn and it
+# answers. (Seen on the review model: told once, it asked the same call four more times, a turn each.)
+REPEATS = 2
 # The most reasoning one turn may be granted. The review's text and answer keep the window they have
 # without reasoning; the reasoning comes on top, inside the 32768 the review server is started with.
 REASONING_LIMIT = 16384
@@ -160,6 +173,12 @@ class ReviewTool:
     # The arguments that are open texts. Each is `{"type": "string", "minLength": 1, "maxLength": N}` in the
     # schema, and only its digest and length are recorded. Every other argument is recorded as given.
     texts: tuple = ()
+    # The most characters a result of this tool has (its domain's own limit), or None when it names none: how
+    # much room the next call may need.
+    limit: int | None = None
+    # A tool the review can do without (a lookup that only locates: the case database, the Wiki). When it cannot
+    # answer, the model is told so in one line and the review goes on; any other tool's failure ends the review.
+    optional: bool = False
 
 
 # The one tool by which a review with lent tools hands in its final answer. Its call is the answer: the gate
