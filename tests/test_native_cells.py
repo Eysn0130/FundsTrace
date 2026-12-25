@@ -2,6 +2,7 @@
 import ast
 from datetime import datetime
 from decimal import Decimal
+from itertools import islice
 import os
 from pathlib import Path
 import random
@@ -184,3 +185,29 @@ def test_a_form_that_needs_a_rule_is_left_to_python(text):
     for call in (rust.plain_moment,) if text in PLAIN else (rust.plain_amount, rust.plain_moment):
         with pytest.raises(rust.Declined):
             call(text)
+
+
+@pytest.mark.parametrize("version", [False, True, *range(1, table_structure_reading.VERSION + 1)])
+@pytest.mark.parametrize("fixed", [False, True])
+@pytest.mark.parametrize("historical", [False, True])
+def test_every_reading_version(version, fixed, historical, same):
+    """The rules a source was read by decide other spellings; what Rust answers is the same under all of them."""
+    texts = [*FORMS, *islice(amounts(), 1500), *islice(moments(), 1500), "帐户 名称", "账-户", "无", "--", "NULL"]
+    with table_structure_reading.reading(version, fixed=fixed), table_import.historical_cell_reading(historical):
+        for text in texts:
+            same(lambda _: table_import._money(text, YUAN), "plain_amount", text)
+            for order in (None, "dmy", "mdy"):
+                same(lambda _: table_import._time(text, day_month=order), "plain_moment", text)
+            same(table_import._norm, "heading_text", text)
+            same(table_structure_reading.plain, "plain_text", text)
+
+
+def test_factors(same):
+    for factor in (1, Decimal("1.0"), Decimal("0.01"), Decimal("10000"), 100):
+        for text in ("5", "5.00", "-1,234.5", "0.00"):
+            same(lambda _: table_import._historical_money(text, {"factor": factor}), "plain_amount", text)
+    for module in (rust, None):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(table_import, "_native", module)
+            with pytest.raises(TypeError):
+                table_import._historical_money("5.00", {"factor": 1.0})

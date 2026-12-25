@@ -12,6 +12,7 @@ on:
       - app/import_staging.py
       - app/table_import.py
       - app/table_structure_reading.py
+      - app/table_time_formats.py
       - app/xlsx_cells.py
       - app/source_ledger.py
       - scripts/build_native.py

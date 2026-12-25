@@ -7778,7 +7778,7 @@ def _historical_money(value, candidate):
         return None, None
     if candidate["factor"] is None:
         return None, "unknown_unit"
-    if _native is not None and raw[-1].isdigit() and candidate["factor"] == 1:
+    if _native is not None and raw[-1].isdigit() and type(candidate["factor"]) in (int, Decimal) and candidate["factor"] == 1:
         try:
             return _native.plain_amount(raw), None
         except _native.Declined:
