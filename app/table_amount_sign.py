@@ -128,6 +128,8 @@ RAISED_KIND_REASON = "交易类型写的收付与本行余额变动相反，原�
 TURNED_BOOK_REASON = "本表正负号的含义与余额变动相反，原表没有写明是存款还是欠款，已按余额变动计入：正为付出、负为收入"
 SIGN_DOUBT_REASON = "金额正负号与本行余额变动相反，本表其余各行余额证明负为付出、正为收入，已按正负号计入"
 RAISED_SIGN_REASON = "金额正负号与本行余额变动相反，本表正负号的含义没有别的行可证明，已按余额变动计入"
+UNSEEN_REASON = "本行没有上一笔余额可核（账本最早一笔，或余额在此断开），原表也没有写明收付；暂按本表其余各行正负号的含义计入"
+OWN_KIND_REASON = "交易类型写的收付与本表其余各行正负号的含义不同，本行没有上一笔余额可核；已按本行的交易类型计入"
 APART_REASON = "本表余额有缺格，隔行的两个余额与正负号的含义相反，看不出是写法不同还是欠款账，已按负为付出、正为收入计入"
 COLUMN_REASON = "收入／支出列内正负各半，无法按该列多数认定方向"
 COLUMN_SIGN_REASON = "收入／支出列内正负数都有而负数不少，原表没有写明负数是退回还是该列的写法；余额能核的行按余额，其余按列名计入，负数算退回"
@@ -3407,6 +3409,19 @@ def decide(facts, unlocated, failed=()):
         # balance denies it is asked about by itself, and leaves the others as they are.
         firm = _agreed(signs) == "in" and signs["in"] >= 3
         denying = _agreed(signs) == "out" and signs["out"] >= 3
+        # Two rows whose balances show a minus as paid, and none that shows otherwise, let the signs speak for the
+        # rows no balance reaches: a ledger's first, and the first after a break. Else the others cannot (2026-12-24).
+        vouched = not signs["out"] and _plus_shown([fact for fact in others if fact["sign"] == "-"], placed)["in"] >= 2
+        unlinked = set()
+
+        def unseen(fact):
+            """The question of a row no balance reaches; one stands for all rows of a ledger that write no balance."""
+            if fact.get("balance") is None:
+                if _ledger(fact) in unlinked:
+                    return None
+                unlinked.add(_ledger(fact))
+            return UNSEEN_REASON
+
         placed_apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(others) else set()
         table_way = {meant[fact["row"]] for fact in others} if both else set()
         unread.update((region[0], row) for row in unsure)
@@ -3488,6 +3503,11 @@ def decide(facts, unlocated, failed=()):
                     ask = ask or RAISED_SIGN_REASON
                 if direction:
                     outcomes[key] = ("direction", direction, basis, False, ask)
+                elif way and both and seen != way and (signs or fact["row"] in owed):
+                    # What a plus means here was read off the balances of other rows: the row's own class goes before
+                    # it, and a row that writes none asks.
+                    outcomes[key] = ("direction", kind or way, KIND_BASIS, False,
+                                     ask if kind == way else OWN_KIND_REASON if kind else unseen(fact) or ask)
                 elif way:
                     outcomes[key] = ("direction", way, SIGN_BASIS if plus == "in" and both else KIND_BASIS, False,
                                      (TURNED_KIND_REASON if plus == "out" else KIND_REASON) if kind and kind != way else ask)
@@ -3504,6 +3524,8 @@ def decide(facts, unlocated, failed=()):
                     continue
                 if not direction and kind and kind != written:
                     asked[key] = KIND_REASON
+                elif not seen and signs and not vouched and not kind and (reason := unseen(fact)):
+                    asked[key] = reason
             if fact["column"]:
                 majority = majorities.get((fact["path"], fact["header"], fact["column"]))
                 reading = _read(fact, majorities)

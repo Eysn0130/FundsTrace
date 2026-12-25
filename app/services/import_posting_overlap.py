@@ -586,16 +586,55 @@ def _states_another(row, prior, *, numbers=True):
     return None not in balances and Decimal(balances[0]) != Decimal(balances[1])
 
 
+# A counted row whose number does not tell it from a registered one (_UntellingNumbers), neither balance saying
+# more: the two are a pending pair of the same side (``same_side_pairs``), for the user to say. The detail names
+# the registered rows it may repeat, each "member digest:physical row:digest of its number".
+NUMBER_QUESTION_LIMIT = 11
+NUMBER_QUESTION = "shared_number_question"
+NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
+
+
+def _own_side(row):
+    own = row.get("self_account")
+    ends = row.get("payer_account"), row.get("payee_account")
+    return ends.index(own) if own and own in ends and ends[0] != ends[1] else None
+
+
 class _UntellingNumbers:
     """The transaction numbers that do not tell two postings apart.
 
     A voucher read where a row writes no transaction number is no other transaction number. And a number a
     file writes beside different postings does not tell its row from a registered one that writes another
     number: the same posting would count again under the wrong number. Where a row of the same facts writes
-    the number on the other side, too, it still names that row (a payment and its fee under one number)."""
+    the number on the other side, too, it still names that row (a payment and its fee under one number), and
+    the books of the two ends number their rows apart."""
 
-    def __init__(self, case, rows):
-        self._case, self._rows, self._incoming, self._registered = case, rows, None, {}
+    def __init__(self, case, rows, incoming, history, records):
+        self._case, self._rows, self._groups, self._history, self._records = case, rows, incoming, history, records
+        self._incoming, self._registered, self._vouchers, self._numbers, self._zero = None, {}, {}, {}, {}
+
+    def no_balance(self, row, prior, place):
+        """Whether either row states no balance. A table that writes 0 in every row states none (its bank gives none)."""
+        if None in (row.get("balance"), prior.get("balance")):
+            return True
+        if Decimal(row["balance"]) or Decimal(prior["balance"]):
+            return False
+        if None not in self._zero:
+            # Table by table: an archive or a workbook may hold another table that gives real balances.
+            self._zero[None] = {self._member(entry) for entry in self._rows
+                                if entry.get("balance") is not None and Decimal(entry["balance"])}
+        if self._member(row) not in self._zero[None]:
+            return True
+        if place not in self._zero:
+            self._zero[place] = not db.con().execute("""
+                select count(*) from (select 1 from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+                where f.case_id=? and f.source_id=? and r.member_path=? and v.balance<>0 limit 1)""",
+                [self._case, *place]).fetchone()[0]
+        return self._zero[place]
+
+    def _member(self, row):
+        return self._records[row["_source_row"] - 1]["member_path"]
 
     def _repeats(self, number):
         if self._incoming is None:
@@ -606,35 +645,45 @@ class _UntellingNumbers:
         return number in self._incoming
 
     def _repeated(self, source, number):
-        if (source, number) not in self._registered:
-            self._registered[source, number] = db.con().execute("""
-                select count(*) from (select distinct coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
-                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')
-                from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
-                where f.case_id=? and f.source_id=? and v.trade_no=? limit 2)""",
-                [self._case, source, number]).fetchone()[0] > 1
-        return self._registered[source, number]
+        if source not in self._registered:
+            self._registered[source] = {row[0] for row in db.con().execute("""
+                select v.trade_no from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                where f.case_id=? and f.source_id=? and coalesce(v.trade_no,'')<>'' group by v.trade_no
+                having count(distinct hash(coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
+                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')))>1""", [self._case, source]).fetchall()}
+        return number in self._registered[source]
 
-    @staticmethod
-    def _voucher(row, original):
-        """Whether the number of a readable row stands under a voucher heading only."""
-        if not original or original[2] is None:
-            return False
-        headings, literals = original[2]
-        reading = _number_reading(stated_trade_no(row))
-        found = {table._norm(name) for name, literal in zip(headings, literals)
-                 if _cell_literal(literal) and _number_reading(_cell_literal(literal)) == reading}
-        return bool(found) and found <= _VOUCHER_HEADINGS
+    def _voucher(self, place, row, original):
+        """Whether the number of a row stands under a voucher heading and no transaction number's; None if unreadable."""
+        if place not in self._vouchers:
+            found = None
+            if original and original[2] is not None:
+                headings, literals = original[2]
+                reading = _number_reading(stated_trade_no(row))
+                stated = {table._norm(name) for name, literal in zip(headings, literals)
+                          if _cell_literal(literal) and _number_reading(_cell_literal(literal)) == reading}
+                found = bool(stated & _VOUCHER_HEADINGS) and not any("流水" in name or name in _GENERIC_NUMBER for name in stated)
+            self._vouchers[place] = found
+        return self._vouchers[place]
 
-    def tell_nothing(self, row, original, prior, other, source, competitors, group):
+    def _stated(self, key, extra):
+        if key not in self._numbers:
+            self._numbers[key] = ({stated_trade_no(row) for row in (*self._groups[key], *extra)},
+                                  {stated_trade_no(entry[1]) for entry in self._history.get(key, ())})
+        return self._numbers[key]
+
+    def tell_nothing(self, key, extra, row, original, prior, other, place):
         """Whether the differing numbers of ``row`` and the registered ``prior`` prove no second posting."""
         here, there = stated_trade_no(row), stated_trade_no(prior)
-        if not here or not there or here == there:
+        if not here or not there or here == there or None not in (sides := (_own_side(row), _own_side(prior))) and sides[0] != sides[1]:
             return False
-        if self._voucher(row, original) != self._voucher(prior, other):
-            return True
-        return (all(stated_trade_no(entry[1]) != here for entry in competitors) and self._repeats(here)
-                or all(stated_trade_no(entry) != there for entry in group) and self._repeated(source, there))
+        mine, registered = self._stated(key, extra)
+        if there in mine or here in registered:
+            # The other file writes both: two rows of one file are two postings.
+            return False
+        vouchers = self._voucher(row["_source_row"], row, original), self._voucher(place, prior, other)
+        return (None not in vouchers and vouchers[0] != vouchers[1]
+                or self._repeats(here) or self._repeated(place[0], there))
 
 
 def _alternate(left, right):
@@ -2439,7 +2488,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             incoming[_key(row)].append(row)
     if not incoming:
         return set()
-    untelling = _UntellingNumbers(case, rows)
     args = [list(x) for x in zip(*incoming)]
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
     select = ",".join("v." + name for name in fields)
@@ -2668,6 +2716,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     groups = {}
     # {position: its posting's root}: rows released from an unproved-copy hold (item 1).
     unproved = {}
+    untelling, number_questions = _UntellingNumbers(case, rows, incoming, history, plan["records"]), defaultdict(dict)
     linked = plan.get("_trial_occurrence_links", {})
     # Registered archive members and evidence tables whose bytes a member of
     # this upload may repeat (item 3), beside ordinary standalone CSVs.
@@ -3071,8 +3120,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             regions = defaultdict(list)
             for item, member, number, original in present:
                 pos = item["_source_row"]
-                if (pos in held or pos in bound or pos in copies or not original or original[2] is None
-                        or occurrence_row(pos)):
+                # A row bound to its flow is still a row of its file: another
+                # row's repeat of it is judged against it.
+                if pos in held or pos in copies or not original or original[2] is None or occurrence_row(pos):
                     continue
                 # Rows of one member in two table regions, and of two sheets of
                 # one workbook member, are rows of one file too (H2).
@@ -3554,7 +3604,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 _unmapped_cells(original, frozenset() if special_here else mapped) or {}))
             historical_numbers = None
             met_apart = False
-            for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
+            # Read by originals on either side, this very physical row decides
+            # before another one stating the same money (a line printed again).
+            candidates = sorted(history.get(key, ()), key=lambda entry: not (
+                (entry[4], entry[5]) == (members.get(member), number)
+                and (special_here or previous[entry[2]][2] in _BY_ORIGINALS)))
+            for fid, prior, src, old_member, sha, old_number, alternate in candidates:
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.
                 known=registered.get(anchor)
@@ -3656,8 +3711,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                told = not untelling.tell_nothing(
-                    item, original, prior, other, src, history.get(key, ()), [*incoming[key], *read_only[key]])
+                told = not untelling.tell_nothing(key, read_only[key], item, original, prior, other, (src, old_member, old_number))
+                if not told and untelling.no_balance(item, prior, (src, old_member)):
+                    # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
+                    told = True
+                    number_questions[pos][
+                        f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"] = None
                 if told and _distinct(item,original,prior,other) or (
                         (sha, old_number) != (members.get(member), number)
                         and _states_another(item, prior, numbers=told)):
@@ -3916,6 +3975,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
+    for pos in sorted(number_questions.keys() - held - copied_rows):
+        if pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {}):
+            continue
+        details = plan["records"][pos - 1]["details"]
+        details[NUMBER_QUESTION] = " ".join(list(number_questions[pos])[:NUMBER_QUESTION_LIMIT])
+        if NUMBER_QUESTION_REASON not in details.get("reason", ""):
+            details["reason"] = (details.get("reason", "") + " " + NUMBER_QUESTION_REASON).strip()
     for pos in sorted(copied_rows - held):
         details = plan["records"][pos - 1]["details"]
         if COPY_NOTE not in details.get("reason", ""):

@@ -309,11 +309,11 @@ def test_session_saved_by_an_earlier_release_keeps_its_version(client, make_case
     assert outcome(source["rows"]) == ALL_ADMITTED and numbers(client, cid, source["rows"]) == NUMBERS
 
 
-@pytest.mark.parametrize("version,earlier,pending", [(TABLE, "funds-trace-table-v69", (1, 0)),
-                                                      (XLS, "funds-trace-table-v70", (2, 1)),
-                                                      (EVIDENCE, "funds-trace-table-v71", (1, 0))])
+@pytest.mark.parametrize("version,earlier", [(TABLE, "funds-trace-table-v69"),
+                                                      (XLS, "funds-trace-table-v70"),
+                                                      (EVIDENCE, "funds-trace-table-v71")])
 def test_reupload_after_an_earlier_release_resolves_the_same_physical_rows(client, make_case, monkeypatch, version,
-                                                                         earlier, pending):
+                                                                         earlier):
     from test_event_import import transaction
     from test_single_file_event_profile import matrix
 
@@ -333,7 +333,8 @@ def test_reupload_after_an_earlier_release_resolves_the_same_physical_rows(clien
     import_preview_cache.discard()
     after = imported(client, cid, (name, blob))
     assert after["profile"] == version
-    print("AFTER", outcome(after["rows"]), numbers(client, cid, after["rows"]), funds(client, cid), money)
+    assert {row["disposition"] for row in after["rows"].values()} == {"duplicate"}
+    assert numbers(client, cid, after["rows"]) == NUMBERS
     assert funds(client, cid) == money
 
 

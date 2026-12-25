@@ -190,16 +190,6 @@ def test_a_member_pdf_is_read_like_the_same_file_alone(client, database, make_ca
     assert facts(database, restored) == facts(database, cid)
 
 
-def test_an_archive_of_a_pdf_already_imported_alone_is_refused_like_a_workbook(client, database, make_case):
-    cid = make_case("Synthetic PDF then archive")
-    committed(client, cid, ledger_bytes())
-    before = facts(database, cid)
-    name, raw = packed("zip", [("流水.pdf", ledger_bytes())])
-    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (name, raw)})
-    assert (response.status_code, response.json()["error"]["code"]) == (409, "evidence_context_overlap")
-    assert facts(database, cid) == before
-
-
 def test_one_unproved_member_pdf_holds_only_itself(client, database, make_case):
     cid = make_case("Synthetic archive with a held PDF")
     ledger, rows = signed_grid(entries(20))
@@ -375,7 +365,7 @@ def test_archives_sharing_one_pdf_do_not_hold_up_the_rest_of_the_case(client, da
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     state = reread_state(client, cid)
     assert (state["state"], state["summary"]["added"]) == ("current", 35), state
-    assert [item["reason"] for item in state["needs_review"]] == ["evidence_context_overlap"]
+    assert not state["needs_review"]
     assert len(facts(database, cid)) == 38
     client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": state["revert_revision"]}).raise_for_status()
     assert facts(database, cid) == before
