@@ -340,7 +340,7 @@ def test_a_print_without_a_balance_beside_an_unread_currency(client, make_case, 
 
 @pytest.mark.parametrize("note, currency", [
     *((f"账号：6222000000000001{said}", "") for said in ("（折美圆）", "（活美圆）", "（外美圆）", "，即美圆", "为美圆", "（美圆）")),
-    ("账户类型：活美圆", ""), ("工行美金账户明细", ""), ("本户美金账户明细", ""), ("美金专户", ""),
+    ("账户类型：活美圆", ""), ("工行美金账户明细", ""), ("农发行美金账户明细", ""), ("账号：6222000000000001（代美圆）", ""), ("本户美金账户明细", ""), ("美金专户", ""),
     ("户名：张美圆", "CNY"), ("账号：6222000000000001 张美圆", "CNY"), ("本网点不进行美金交易", "CNY")])
 def test_the_dollar_behind_one_character_is_open_and_a_holder_s_name_is_yuan(note, currency):
     head = "交易时间,本方账号,对方账号,收付标志,交易金额"
