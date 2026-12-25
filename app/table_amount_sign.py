@@ -122,6 +122,8 @@ CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 OPPOSED_FLAG_REASON = "收付标志的字母与文字相反，余额核不出方向，先按文字计入"
+# Money held is what a balance is read as; words of a debt above the table or in its header (贷款账户明细, 欠款) may say
+# otherwise. Asked once for the table, at its first counted row that asks nothing else and writes no direction.
 DEBT_REASON = "表头或说明提到贷款、欠款，余额可能是欠款；全表没有写明收付的行先按存款计入，若是欠款账则方向相反"
 OPPOSED_BALANCE_REASON = "收付标志的字母与文字相反，先按本行交易前后余额计入"
 KIND_REASON = "交易类型写的收付与金额正负号相反，已按正负号计入：负为付出、正为收入"
@@ -2565,27 +2567,6 @@ def _balance_meaning(ledger, moved):
     return shown or (heading if heading == "owed" else None), bool(shown)
 
 
-def _ask_of_debt(facts, final, fallback):
-    """Money held is what a balance is read as; words of a debt above the table or in its header (贷款账户明细, 欠款) may
-    say otherwise. The first row of each table that no flag or column tells, and that asks nothing yet, asks for it."""
-    tables = defaultdict(list)
-    for fact in facts:
-        tables[fact["path"], fact["header"]].append(fact)
-    for rows in tables.values():
-        if (not {"owed", "unclear"} & {fact.get("balance_kind") for fact in rows}
-                or any(fact.get("card_ledger") for fact in rows)):
-            continue
-        for fact in sorted(rows, key=lambda fact: fact["row"]):
-            if fact["flag"] or fact["column"]:
-                continue
-            key = fact["path"], fact["row"]
-            found = final if key in final else fallback
-            outcome = found.get(key) or (("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("",))
-            if outcome[0] == "direction" and not any(outcome[4:]):
-                found[key] = (*outcome[:3], outcome[3] if outcome[3:] else False, DEBT_REASON)
-                break
-
-
 def _titled_debt(ledger, meaning):
     """Whether the table itself is titled a credit card's bill (names_card) and nothing shows money held. A card that
     a note beside a deposit names (信用卡自动还款), and 消费 or 还款 in a summary, title nothing."""
@@ -3850,9 +3831,6 @@ def decide(facts, unlocated, failed=()):
             result[key] = outcome
         return result
 
-    from .table_structure_reading import exported_codes
-    if exported_codes():
-        _ask_of_debt(as_written, final, fallback)
     outcomes = {**final, **fallback}
 
     def posting(fact):

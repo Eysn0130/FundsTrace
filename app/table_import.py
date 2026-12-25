@@ -15641,6 +15641,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags = [], set(), set(), {}, {}, {}, {}
     asked_states = set()  # Members whose unexplained status codes were asked about.
+    asked_debts = set()  # (member, header row) whose balances beside words of a debt were asked about (DEBT_REASON).
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
@@ -17103,6 +17104,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
+                    and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
+                    and (debt := (sheet["path"], *document["header_rows"][-1:])) not in asked_debts
+                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount"}):
+                details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                    {"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
+                asked_debts.add(debt)
             if ask_account and structure and reason == "missing_identity" and disposition == "unresolved" and table_amount_sign.QUESTION not in details:
                 # One question for the part whose account nobody can tell, put at its first row (F89).
                 details[table_amount_sign.QUESTION] = table_amount_sign.question(

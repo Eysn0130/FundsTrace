@@ -61,3 +61,18 @@ def test_balances_on_both_sides_and_signs_ask_too():
 
 def test_an_earlier_reading_asks_nothing():
     assert _parse("贷款账户明细", *_table(), version=13, unit=3) == (HELD, [])
+
+
+def test_the_question_waits_for_a_counted_row_that_asks_nothing_else():
+    # The first row counts not at all: another says it.
+    for time in ("2024-13-01 10:00:00", ""):
+        head, first, *rest = _table()
+        moved, asked = _parse("贷款账户明细", head, time + first[first.index(","):], *rest)
+        assert moved == HELD[-len(moved):] and table_amount_sign.DEBT_REASON in asked
+    # The first row asks about its currency, or its status: it still does.
+    signed = _table(signs=("+", "+", "-", "+"))
+    for name, words in (("币种", ("ZZZ", "人民币", "人民币", "人民币")), ("交易状态", ("挂账", "成功", "成功", "成功"))):
+        table = [f"{line},{cell}" for line, cell in zip(signed, (name, *words))]
+        plain, before = _parse("账户明细", *table)
+        moved, asked = _parse("贷款账户明细", *table)
+        assert moved == plain and sorted(asked) == sorted([*before, table_amount_sign.DEBT_REASON]) and before
