@@ -246,10 +246,13 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     if (!connected() || frame.contentDocument?.defaultView?.FundsHarnessEmbed !== embed) throw Error('Superseded');
     frame.contentWindow.addEventListener('pagehide', () => { window.FundsLiveQuery = null; queryChanged(); }, {once:true});
     guardFocus();
-    // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, only while this panel is
-    // still the frame of its case; the page checks the case again. A frame made inert by guardFocus gets no click.
+    // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, and a place in an original
+    // that record on the canvas, only while this panel is still the frame of its case; the page checks the case
+    // again. A frame made inert by guardFocus gets no click.
     frame.contentWindow.addEventListener('click', event => {
-      if (connected() && visible && frame.style.visibility !== 'hidden') window.parent.FundsKnowledgeLocate?.(caseId, event);
+      if (!connected() || !visible || frame.style.visibility === 'hidden') return;
+      window.parent.FundsKnowledgeLocate?.(caseId, event);
+      window.parent.FundsRecordLocate?.(caseId, event);
     }, true);
     epoch++;
     workspaceId = await embed.workspace();
