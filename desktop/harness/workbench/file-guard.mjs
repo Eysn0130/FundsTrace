@@ -80,7 +80,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
   };
   // `open`: something was at work since the copies were taken.
   let open = await copies.resume(), loose = open;
-  const said = agent => { try { return agent.session.deriveMessages().filter(one => one.role === 'user' && ['user', 'retry'].includes(one.source?.kind)).slice(-3)
+  const said = agent => { try { return agent.session.deriveMessages().filter(one => one.role === 'user' && ['user', 'retry', 'agent-message'].includes(one.source?.kind)).slice(-3)
     .flatMap(one => one.content).filter(one => one.type === 'text').map(one => one.text).join('\n'); } catch { return ''; } };
   // A sub-agent's answer is not what the person reads: its notes wait for the next one that is.
   const key = agent => agent?.session.header?.origin === 'subagent' ? '' : agent?.session.id ?? '';
@@ -97,7 +97,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
       else if (person || certain) lines.push([person || `${one.id} ${one.gone ? '已删除。' : '已改动。'}`, one.change].filter(Boolean).join('\n'));
     }
     // What could not be dealt with keeps its copy and is tried again.
-    if (!results.some(one => one.failed)) { open = false; loose = working(); if (loose) { await copies.take({mentions:() => false}); open = true; } else await copies.rest(); }
+    if (!results.some(one => one.failed)) { open = false; loose = working(); if (loose) { await copies.take({mentions:() => false, busy:() => true}); open = true; } else await copies.rest(); }
     return lines;
   }
   if (open) await look().catch(error => report('Files could not be checked at the start', error));
@@ -122,13 +122,12 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
       // First what is still open from before: a call that was cut off, a check that failed, a command that went on.
       if (open && !running.size) await look(exec.agent);
       if (open && !running.size && !loose) throw Error('An earlier change is not dealt with');
-      await copies.take({more, mentions, running:running.size > 0});
+      const saved = await copies.take({more, mentions, busy:() => running.size > 0 || loose, begin:() => { running.add(exec); open = true; }});
+      for (const {id, copy} of saved) notes.set(key(exec.agent), [...notes.get(key(exec.agent)) ?? [], `${id} 被写坏了，之前完好的一份留在本案文件里：${copy}`]);
     } catch (error) {
       report('Files could not be copied before a tool', error);
       return {kind:'deny', reason:'程序没能先给本案文件留副本（文件正被其他程序使用，或磁盘空间不足），没有执行。请稍后再试。'};
     }
-    running.add(exec);
-    open = true;
     try {
       const decision = await next();
       if (decision?.kind === 'deny') running.delete(exec);
@@ -136,12 +135,12 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
     } catch (error) { running.delete(exec); throw error; }
   }, {prepend:true});
   ctx.on('tools/post-execute', async (exec, result, next) => {
-    if (exec.name === 'terminal_open') terminals.add(exec);
+    if (exec.name === 'terminal_open' && !result.isError) terminals.add(exec);
     if (exec.name === 'terminal_close') terminals.delete([...terminals].at(-1));
     let decision;
     try { decision = await next(); } catch (error) { running.delete(exec); throw error; }
     if (!running.delete(exec)) return decision;
-    const text = (result.content ?? []).filter(one => one.type === 'text').map(one => one.text).join('\n'), named = (JSON.stringify(exec.arguments ?? '') + text).normalize('NFC');
+    const named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
     const lines = await look(exec.agent, {certain:!loose && !working(), mentions:id => named.includes(path.posix.basename(id).normalize('NFC'))})
       .catch(error => { report('Files could not be checked after a tool', error); return ['程序没能核对本案文件，不能告诉用户已改好。']; });
     if (!lines.length || decision.kind !== 'accept' || decision.value !== undefined) return decision;

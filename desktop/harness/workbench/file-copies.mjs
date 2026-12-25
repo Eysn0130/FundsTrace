@@ -62,8 +62,15 @@ function partsOf(ext, bytes) {
   if (main && !files.has(main)) throw Error('missing main part');
   return files;
 }
-/** Kinds of content that `before` holds more of than `after`. */
-const dropped = (before, after) => KINDS.filter(([, name]) => [...before.keys()].filter(one => name.test(one)).length > [...after.keys()].filter(one => name.test(one)).length).map(([kind]) => kind);
+// Word gives every document notes that only draw the line above notes.
+const written = ([part, data]) => !/notes\.xml$/.test(part) || !part.startsWith('word/') || /<(?:\w+:)?(?:foot|end)note\b(?![^>]*\btype=)/.test(data.toString('utf8'));
+const PAGES = ['工作表', '幻灯片'];
+/** Kinds of content that `before` holds more of than `after`. Fewer pages are a choice that is seen, and what was on them goes too. */
+function dropped(before, after) {
+  const count = (files, name) => [...files].filter(one => name.test(one[0]) && written(one)).length;
+  const lost = KINDS.filter(([, name]) => count(before, name) > count(after, name)).map(([kind]) => kind);
+  return lost.some(kind => PAGES.includes(kind)) ? {pages:lost.filter(kind => PAGES.includes(kind)), silent:lost.filter(kind => kind === '宏')} : {pages:[], silent:lost};
+}
 
 // Every text, or every cell by its place, with how often it stands there.
 function contents(kind, bytes) {
@@ -84,8 +91,9 @@ export function difference(name, before, after) {
   const kind = family(extension(name));
   if (!kind || before.length + after.length > LISTED) return '';
   try {
+    const [was, now] = [before, after].map(unzip), {pages} = dropped(was, now), fewer = pages.length ? `少了原来的${pages.join('、')}。` : '';
     // The size of what is packed decides how long reading takes.
-    for (const bytes of [before, after]) if ([...unzip(bytes)].reduce((n, [part, data]) => n + (/\.xml$/.test(part) ? data.length : 0), 0) > CELLS * 200) return '';
+    for (const files of [was, now]) if ([...files].reduce((n, [part, data]) => n + (/\.xml$/.test(part) ? data.length : 0), 0) > CELLS * 200) return fewer;
     const a = contents(kind, before), b = contents(kind, after), lines = [];
     let count = 0;
     const say = text => { count++; if (lines.length < 8) lines.push(text()); };
@@ -94,7 +102,7 @@ export function difference(name, before, after) {
       if (kind === 'xlsx') say(() => `${key}：${brief(a.get(key) ?? '')}改为${brief(b.get(key) ?? '')}`);
       else say(() => ((a.get(key) ?? 0) > (b.get(key) ?? 0) ? '去掉' : '加上') + brief(key));
     }
-    return count ? `内容改动 ${count} 处：${lines.join('；')}${count > lines.length ? '；……' : ''}。` : '文字和单元格内容没有变化。';
+    return fewer + (count ? `内容改动 ${count} 处：${lines.join('；')}${count > lines.length ? '；……' : ''}。` : '文字和单元格内容没有变化。');
   } catch { return ''; }
 }
 
@@ -123,7 +131,7 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
   const at = id => path.join(root, ...id.split('/'));
   const drop = async (id, record) => { kept.delete(id); await rm(record.copy, {force:true}).catch(() => {}); };
 
-  async function hold(id) {
+  async function hold(id, saved) {
     const stat = await look(at(id)), old = kept.get(id);
     if (!stat) return;
     if (old?.stat === stat && await look(old.copy)) return;
@@ -132,6 +140,8 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
       await copyFile(at(id), copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       // Written to while it was copied: the copy may be half of each.
       if (await look(at(id)) !== stat) throw Object.assign(Error('changed'), {code:'EBUSY'});
+      // A process that outlived its call may have broken the file since: then the last good version is not given up.
+      if (old && await look(old.copy) && await broken(id, old, {file:copy})) saved.push({id, copy:await beside(id, old.copy, old.hash)});
       kept.set(id, {stat, copy, hash:await digest(copy)});
     } catch (error) { await rm(copy, {force:true}); if (error?.code === 'ENOENT') return; throw error; }
     if (old) await rm(old.copy, {force:true}).catch(() => {});
@@ -140,19 +150,23 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
   /**
    * Before a tool runs: a copy of each file as it is now. `more`: files it names that the list may not show. `mentions`:
    * whether the call names a file; such a file must be copied, while another one that is busy does not stop the call.
-   * With `running`, only what has no copy yet is added.
+   * While `busy()`, something else is at work: only what has no copy yet is added. `begin` runs as soon as the copies
+   * are there, before any other call has its turn. Returns [{id, copy}] of versions that had to be put beside a file.
    */
-  const take = ({more = [], mentions = () => true, running = false} = {}) => inTurn(async () => {
+  const take = ({more = [], mentions = () => true, busy = () => false, begin = () => {}} = {}) => inTurn(async () => {
+    const running = busy(), saved = [];
     await mkdir(store, {recursive:true, mode:0o700});
     const ids = new Set([...(await listOutputs(root)).map(one => one.id), ...more]);
     for (const id of ids) {
       if (running && kept.has(id)) continue;
       const needed = more.includes(id) || mentions(id);
-      try { await (needed ? again(() => hold(id)) : hold(id)); }
-      catch (error) { if (needed || !['EBUSY', 'EPERM', 'EACCES'].includes(error?.code)) throw error; }
+      try { await (needed ? again(() => hold(id, saved)) : hold(id, saved)); }
+      catch (error) { if (needed || ['ENOSPC', 'EDQUOT', 'EMFILE'].includes(error?.code)) throw error; }
     }
     if (!running) for (const [id, record] of [...kept]) if (!await look(at(id))) await drop(id, record);
     await writeFile(marker, JSON.stringify([...kept].map(([id, {stat, copy, hash}]) => [id, {stat, copy:path.basename(copy), hash}])));
+    begin();
+    return saved;
   });
 
   // The name the case's own editor gives its copies.
@@ -171,8 +185,8 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
     throw last;
   }
   /** Why the new version must not stay, or ''. A file that was already unlike its name is left to the person. */
-  async function broken(id, record, mayDrop) {
-    const file = at(id), ext = extension(id);
+  async function broken(id, record, {file = at(id), mayDrop = true, engine = false} = {}) {
+    const ext = extension(id);
     if (begins(id, await headOf(record.copy)) === false) return '';
     const head = await headOf(file);
     if (begins(id, head) === false) return `已不是${binaryKind(id) ?? '原来的格式'}`;
@@ -181,10 +195,10 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
     let was, now;
     try { was = partsOf(ext, before); } catch { return ''; }
     try { now = partsOf(ext, after); } catch (error) { return error.unread ? '' : '已经打不开'; }
-    const lost = family(ext) && !mayDrop ? dropped(was, now) : [];
+    const lost = family(ext) && !mayDrop ? dropped(was, now).silent : [];
     if (lost.length) return `丢了原来的${lost.join('、')}`;
     // The engine can fail for a reason of its own: the former version must open, and the new one fail twice.
-    if (family(ext) && await opens(id, after) === false && await opens(id, before) && await opens(id, after) === false) return '已经打不开';
+    if (engine && family(ext) && await opens(id, after) === false && await opens(id, before) && await opens(id, after) === false) return '已经打不开';
     return '';
   }
   /** Put the former version back over exactly the one that was judged. Null when that one is there no longer. */
@@ -216,7 +230,7 @@ export function fileCopies(root, store, {opens = async () => null} = {}) {
       return moved ? null : {id, gone:true, copy};
     }
     if (certain) {
-      const why = await broken(id, record, mayDrop || made.get(id) === record.hash);
+      const why = await broken(id, record, {mayDrop:mayDrop || made.get(id) === record.hash, engine:true});
       if (why) {
         const back = await putBack(id, record, stat);
         // Saved again meanwhile: looked at anew.

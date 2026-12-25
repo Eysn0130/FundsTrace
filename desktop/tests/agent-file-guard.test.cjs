@@ -147,6 +147,44 @@ test('work the person saves between calls is never replaced, and everything of t
   assert.equal(asked, 3); assert.ok(await holds(theirs)); assert.ok(await holds(original));
 });
 
+test('nothing at work beside a call takes the only good copy with it', async t => {
+  const { begin, run, jobs, put, get, word, names, answer } = await setup(t);
+  const holds = async bytes => { for (const name of await names()) if ((await get(name)).equals(Buffer.from(bytes))) return true; return false; };
+  // Two agents that start in the same moment.
+  for (let n = 0; n < 10; n++) {
+    await put('n.md', 'mine ' + n); await put('big.md', 'x'.repeat(1e6 + n));
+    const first = begin('bash').then(async call => { await put('n.md', 'new'); return call; }), second = begin('bash');
+    for (const call of [await first, await second]) await call.end();
+    assert.ok(await holds('mine ' + n), String(n));
+  }
+  // A background job that goes on through two calls.
+  for (let n = 0; n < 30; n++) await put(`f${n}.md`, 'was ' + n);
+  jobs.push({ status: 'running' });
+  await run('bash', { run_in_background: true });
+  const job = (async () => { for (let n = 0; n < 30; n++) await put(`f${n}.md`, 'now'); })();
+  await run('bash', {}); await run('bash', {}); await job; jobs.pop(); await run('bash', {});
+  for (let n = 0; n < 30; n++) assert.ok(await holds('was ' + n), String(n));
+  // A process nobody lists, writing after its call.
+  await put('说明.docx', word('原')); await run('bash', {}); await answer(); await put('说明.docx', 'text'); await run('bash', {});
+  assert.ok(await holds(word('原'))); assert.match(await answer(), /被写坏了/);
+  // The output of a call names what the person added meanwhile.
+  await run('bash', { command: 'ls' }, () => put('新.md', 'theirs'), '新.md'); await run('bash', {}, () => put('新.md', 'gone'));
+  assert.ok(await holds('theirs'));
+});
+
+test('fewer slides or sheets are a choice; comments, headers and macros do not go silently', async t => {
+  const { run, put, zip } = await setup(t);
+  const deck = (slides, more = []) => zip([['[Content_Types].xml', '<a/>'], ['ppt/presentation.xml', '<a/>'], ...Array.from({ length: slides }, (_, n) => [`ppt/slides/slide${n + 1}.xml`, '<a/>']), ...Array.from({ length: slides }, (_, n) => [`ppt/media/${n}.png`, 'x']), ...more]);
+  await put('汇报.pptx', deck(5));
+  assert.match(await run('bash', {}, () => put('汇报.pptx', deck(3))), /已改动[\s\S]*少了原来的幻灯片/);
+  await put('宏.pptm', deck(5, [['ppt/vbaProject.bin', 'x']]));
+  assert.match(await run('bash', {}, () => put('宏.pptm', deck(3))), /丢了原来的宏，已恢复/);
+  const notes = inner => zip([['[Content_Types].xml', '<a/>'], ['word/document.xml', '<w:document/>'], ...inner ? [['word/footnotes.xml', inner]] : []]);
+  await put('a.docx', notes('<w:footnotes><w:footnote w:type="separator" w:id="-1"/></w:footnotes>')); await put('b.docx', notes('<w:footnotes><w:footnote w:id="1"/></w:footnotes>'));
+  const text = await run('bash', {}, async () => { await put('a.docx', notes()); await put('b.docx', notes()); });
+  assert.match(text, /a\.docx 已改动/); assert.match(text, /b\.docx 改后丢了原来的脚注/);
+});
+
 test('the Agent may rework its own file, and a log that only grows needs no copy', async t => {
   const { run, put, names, zip } = await setup(t);
   const book = sheets => zip([['[Content_Types].xml', '<a/>'], ['xl/workbook.xml', '<workbook/>'], ...Array.from({ length: sheets }, (_, n) => [`xl/worksheets/sheet${n + 1}.xml`, '<worksheet/>'])]);
