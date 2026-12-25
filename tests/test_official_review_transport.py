@@ -93,7 +93,10 @@ def test_physical_row_above_four_digits_does_not_widen_other_tool_arguments(clie
 
 @pytest.mark.parametrize("after_read", [False, True])
 def test_changed_original_revokes_mcp_delivery_and_subsequent_turns(client, make_case, runtime, tmp_path, after_read):
-    replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 6}),
+    # The question shows rows 2 to 7; the last one is read by the tool alone.
+    data = NO_DIRECTION + b"".join(b"2026-01-01 10:1%d:00,%d.00,%s,SYN-A,SYN-D\n" % (n, n, flag)
+                                   for n, flag in ((5, b"J"), (6, b"J"), (7, b"D")))
+    replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 9}),
                gate.says({"answer": "NONE"})]
     with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
         returned, tokenized_before_change = [], []
@@ -105,10 +108,10 @@ def test_changed_original_revokes_mcp_delivery_and_subsequent_turns(client, make
                 if after_read:
                     response = read(call)
                 [source] = (tmp_path / "data" / "uploads").glob("*.csv")
-                assert source.read_bytes() == NO_DIRECTION
+                assert source.read_bytes() == data
                 # The gate measures a successful result before returning it to MCP.
                 tokenized_before_change.extend(seen.tokenized)
-                source.write_bytes(NO_DIRECTION.replace(b"4.00,D", b"4.00,J"))
+                source.write_bytes(data.replace(b"7.00,D", b"7.00,J"))
                 if not after_read:
                     response = read(call)
                 returned.append(response)
@@ -120,14 +123,14 @@ def test_changed_original_revokes_mcp_delivery_and_subsequent_turns(client, make
         provider.host.script = run
         runtime(provider)
         case = make_case()
-        view = preview(client, case, NO_DIRECTION)
+        view = preview(client, case, data)
         assert import_queue.settle(client.app, 15)
         if after_read:
-            assert len(returned) == 1 and returned[0][0] == 200 and 'R6C3="D"' in returned[0][1]
+            assert len(returned) == 1 and returned[0][0] == 200 and 'R9C3="D"' in returned[0][1]
         else:
-            assert returned == [(409, None)] and "R6C3=" not in repr(seen.tokenized)
+            assert returned == [(409, None)] and "R9C3=" not in repr(seen.tokenized)
         assert seen.tokenized == tokenized_before_change
-        assert len(seen) == 2 and "R6C3=" not in repr(seen)
+        assert len(seen) == 2 and "R9C3=" not in repr(seen)
         assert provider.official_review_receipt is None
         obsolete = staged(client, case, view)
         assert obsolete.status_code == 409 and obsolete.json()["error"]["code"] == "source_changed"
