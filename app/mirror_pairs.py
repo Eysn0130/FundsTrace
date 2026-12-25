@@ -2837,19 +2837,21 @@ def _unnamed_partners(case_id, source, params, beside):
         where b.other='' and o.own<>b.own and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers, *(card for card, _ in disputed)],
                             [row["card"] for row in beside], [card for card, _ in disputed], [account for _, account in disputed],
                             [row["card"] for row in beside], [row["account"] for row in beside], TOLERANCE // timedelta(microseconds=1)])
-    # Two records neither of which names an account meet only by one bank number (v51): each is then the other's. The
-    # number says that they may be one transfer, never that they are.
+    # Two opposite records with one bank number meet whomever they name (v51): neither may name anybody, and a bank also
+    # writes its clearing account beside the number. A record that names somebody needs a number its book writes once on
+    # that side: a counter code comes back. The number says that they may be one transfer, never that they are.
     met += [{"id": one, "partner": other, "account": theirs, "own": ours} for row in db.q_raw(f"""
-            with bare as materialized (
+            with numbered as materialized (
                 select id,self_account own,self_account=payer_account paying,amount,currency,trim(trade_no) number,
-                    trade_time_utc is not null utc,epoch_us(coalesce(trade_time_utc,trade_time)) clock
+                    trade_time_utc is not null utc,epoch_us(coalesce(trade_time_utc,trade_time)) clock,
+                    count(*) over (partition by self_account,self_account=payer_account,trim(trade_no))=1 once,
+                    coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''
+                        and coalesce(case when self_account=payer_account then raw_payee_account else raw_payer_account end,'')='' bare
                 from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
                   and self_account<>'' and self_account in (payer_account,payee_account) and trim(coalesce(trade_no,''))<>''
-                  and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''
-                  and coalesce(case when self_account=payer_account then raw_payee_account else raw_payer_account end,'')=''
-            ) select p.id payer,r.id payee,p.own payer_book,r.own payee_book,p.number from bare p join bare r on r.number=p.number
+            ) select p.id payer,r.id payee,p.own payer_book,r.own payee_book,p.number from numbered p join numbered r on r.number=p.number
                 and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc and p.paying and not r.paying and r.own<>p.own
-                and abs(r.clock-p.clock)<=?""", [*params, case_id, TOLERANCE // timedelta(microseconds=1)])
+                and (p.bare and r.bare or p.once and r.once) and abs(r.clock-p.clock)<=?""", [*params, case_id, TOLERANCE // timedelta(microseconds=1)])
             if _evident_serial(row["number"])
             for one, other, theirs, ours in ((row["payer"], row["payee"], row["payee_book"], row["payer_book"]),
                                              (row["payee"], row["payer"], row["payer_book"], row["payee_book"]))]

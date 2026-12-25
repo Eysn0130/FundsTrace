@@ -106,6 +106,28 @@ def test_two_that_name_nobody_wait_by_one_bank_number(client, make_case, answer)
         assert line(graph) == ([(1, "43.00")] if answer == "same" else [])
 
 
+THIRD = "6222000000000009993"
+
+
+def _names(row, account, **cells):
+    return tuple({3: account, 4: "合成清算" if account == THIRD else NAMES[account],
+                  **{int(at[1:]): value for at, value in cells.items()}}.get(at, value) for at, value in enumerate(row))
+
+
+@pytest.mark.parametrize("ours,theirs,groups", [
+    ([BEFORE, PAID, AFTER], [_names(GOT, THIRD), SPENT], 1),  # The receipt names the clearing account.
+    ([BEFORE, _names(PAID, THIRD), AFTER], [_names(GOT, THIRD), SPENT], 1),
+    ([BEFORE, PAID, AFTER], [_names(GOT, THIRD, _9="SYN-Z105"), SPENT], 0),  # Two numbers.
+    # A counter code that comes back on the same side is no number of one payment.
+    ([_names(BEFORE, THIRD, _9=PAID[9]), PAID, AFTER], [_names(GOT, THIRD), SPENT], int(BEFORE[5] != PAID[5])),
+    ([BEFORE, PAID, (*AFTER[:9], PAID[9], *AFTER[10:])], [_names(GOT, THIRD), SPENT], int(AFTER[5] != PAID[5])),
+])
+def test_two_that_name_a_third_account_wait_by_a_number_each_book_writes_once(client, make_case, ours, theirs, groups):
+    cid = _case(client, make_case, ours, theirs)
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)] * groups
+    assert len(track_all(client, cid)["mirror_pending"]) == groups
+
+
 def test_one_number_in_three_books_that_name_nobody_pairs_none(client, make_case):
     cid = _case(client, make_case, [BEFORE, _blank(PAID), AFTER], [_blank(GOT), SPENT], [_blank(_row(C, A, 1, balance="43.00"))])
     assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
