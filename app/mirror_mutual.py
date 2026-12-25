@@ -83,29 +83,31 @@ def _strange(case_id, groups, references, dated, classes):
     the holder of that account, and no number that names one transfer is written by both records.
 
     The holder is whom the account's own book names; where it never says, whom the other books do; and where they do
-    not either, whom the other records of the book in question do: what one book repeats does not vouch for it."""
+    not either, whom those records of the book in question do that are in none of these groups: what one book repeats
+    does not vouch for it."""
     pairs = [pair for group in groups for pair in group]
     accounts = sorted({row["self_account"] for pair in pairs for row in pair})
     ids = sorted({flow_id for pair in pairs for row in pair for flow_id in classes.of(row["id"])})
     if not accounts:
         return set()
-    named = defaultdict(lambda: defaultdict(set))
+    named, apart = defaultdict(lambda: defaultdict(set)), defaultdict(set)
     for row in db.q_raw(f"""with f as materialized (
                 select id,self_account,payer_account,payee_account,trim(payer_name) payer_name,trim(payee_name) payee_name
                 from {db.case_flows(case_id)} where case_id=?)
-            select distinct payer_account account,self_account book,payer_name as written from f
+            select distinct payer_account account,self_account book,payer_name as written,
+                id in (select unnest(?::bigint[])) asked from f
                 where payer_account in (select unnest(?::varchar[])) and payer_name<>''
-                  and (self_account=payer_account or id not in (select unnest(?::bigint[])))
-            union select distinct payee_account,self_account,payee_name from f
-                where payee_account in (select unnest(?::varchar[])) and payee_name<>''
-                  and (self_account=payee_account or id not in (select unnest(?::bigint[])))""",
-                        [case_id, accounts, ids, accounts, ids]):
+            union select distinct payee_account,self_account,payee_name,id in (select unnest(?::bigint[])) from f
+                where payee_account in (select unnest(?::varchar[])) and payee_name<>''""",
+                        [case_id, ids, accounts, ids, accounts]):
         named[row["account"]][row["book"]].add(row["written"])
+        if not row["asked"]:
+            apart[row["account"], row["book"]].add(row["written"])
 
     def another(name, account, book):
         said = named[account]
         known = said.get(account) or {
-            other for by, names in said.items() if by != book for other in names} or said.get(book, ())
+            other for by, names in said.items() if by != book for other in names} or apart[account, book]
         # What stands in brackets is a note, a bank's name there too, and never the holder.
         name, known = account_identity.holder(name)[0], {account_identity.holder(one)[0] for one in known} - {""}
         return bool(name and known) and account_identity.strangers({name}, known) and all(

@@ -486,3 +486,21 @@ def test_a_book_that_repeats_a_strange_name_does_not_vouch_for_it(client, make_c
     assert "mutual" in _rules(cid)  # nobody says otherwise
     register(client, cid, book("c.csv", _ledger(C, [("2041-03-10 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
     assert _rules(cid) == []
+
+
+def test_another_books_own_pair_still_says_who_holds_the_account(client, make_case, monkeypatch):
+    # Two other books name B otherwise than each other; the one that agrees does so in a pair of its own.
+    monkeypatch.setitem(NAMES, B, "")
+    strange = {"name": "张三丰"}
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange)],
+                [R, ("2041-03-11 10:00:05", C, 8), ("2041-03-12 10:00:05", OTHER, 5)])
+    register(client, cid, book("d.csv", _ledger(OTHER, [("2041-03-12 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    assert (B, A) not in _folded_books(cid)
+    register(client, cid, book("c.csv", _ledger(C, [("2041-03-11 10:00:00", B, -8, strange)], True), head=HEAD))
+    assert {(B, A), (B, C)} <= _folded_books(cid)
+
+
+def _folded_books(cid):
+    rows = db.q_raw("""select distinct a.self_account one,b.self_account other from mirror_pairs m
+        join flows a on a.id=m.flow_id join flows b on b.id=m.kept_id where m.case_id=? and m.flow_id<>m.kept_id""", [cid])
+    return {pair for row in rows for pair in ((row["one"], row["other"]), (row["other"], row["one"]))}
