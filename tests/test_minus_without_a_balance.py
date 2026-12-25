@@ -509,3 +509,19 @@ def test_two_overlapping_exports_under_a_header_each_count_every_row(newest):
     at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
     ways = {(days[at[row["_source_row"]]][0], "in" if row["payee_account"] == A else "out") for row in plan["rows"]}
     assert ways == {(day, way) for day, _, _, way in {*first, *second} if day > 1}
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_part_printed_a_third_time_parts_no_row_from_the_one_before(flip):
+    """Under one header each posting stands once in the chain, or the row after the part follows the wrong balance."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种", "摘要"]
+    rows, balance = [], 1000
+    for day, moved in enumerate((50, -30, -20, 40, -7, -9, 60 if flip else -60, 25, -11), 1):
+        balance += moved
+        rows.append([f"2030-06-{day:02d} 09:00:00", A, B, f"{abs(moved)}.00", f"{balance}.00", "CNY", "冲正" if day == 7 else "转账"])
+    table = [*rows[:4], headers, *rows[2:6], *rows[2:9]]
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    ways = ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if table[at[row["_source_row"]]] == rows[6]]
+    assert ways == ["in" if flip else "out"]
