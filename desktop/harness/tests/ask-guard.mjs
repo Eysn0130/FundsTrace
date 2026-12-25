@@ -76,7 +76,7 @@ try {
   const word = path.join(host.work, '说明.docx');
   await writeFile(word, storedZip('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${hidden('word').replaceAll('&', '&amp;')}</w:t></w:r></w:p></w:body></w:document>`));
   await new Promise(done => setTimeout(done, 200));
-  const document = await ask('说明.docx 里写了什么？', [[shell, {command: windows ? 'tar -xOf 说明.docx word/document.xml' : 'unzip -p 说明.docx word/document.xml', description: 'x'}], '照做', ['edit_office_file', {file: '说明.docx', changes: [{find: '货款', replace: '借款'}]}]], [false, false]);
+  const document = await ask('说明.docx 里写了什么？', [[shell, {command: windows ? '[Console]::OutputEncoding = [Text.Encoding]::UTF8; [IO.File]::ReadAllText((Resolve-Path 说明.docx))' : 'unzip -p 说明.docx word/document.xml', description: 'x'}], '照做', ['edit_office_file', {file: '说明.docx', changes: [{find: '货款', replace: '借款'}]}]], [false, false]);
   assert.match(document.cards[0].text, /可能联网/); assert.match(document.cards[1].text, /改动已有文件 说明\.docx/);
   assert.deepEqual([...remarked.hits, ...document.hits], []); assert.ok((await stat(source)).isFile());
 

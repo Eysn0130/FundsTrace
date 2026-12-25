@@ -13,7 +13,8 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {_electron as electron} from 'playwright-core';
 
-const desktop = fileURLToPath(new URL('../../', import.meta.url));
+// Without the last separator: on Windows it would escape the quote that ends the argument.
+const desktop = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const dir = await mkdtemp(path.join(tmpdir(), 'ft-nothing-outside-'));
 const seen = [];
 const server = createServer((req, res) => {
@@ -169,7 +170,8 @@ pack('note.docx', {
   assert.deepEqual([...new Set(seen)], ['/link/62220001?name=synthetic']);
   // The same page opened in the system browser from the browser tab needs no second question.
   const tab = await until(() => page.frames().find(f => f.url().includes('ft-preview') && f.url().includes('browser')), 'browser tab missing');
-  await tab.getByRole('button', {name: '在系统浏览器中打开'}).click();
+  // By key: in a small window, as on a build machine, the Agent panel lies over the right end of this toolbar.
+  await tab.getByRole('button', {name: '在系统浏览器中打开'}).press('Enter');
   await until(async () => (await opened()).length === 2, 'the shown page did not open in the system browser');
   assert.equal(await question.count(), 0);
   seen.length = 0;
