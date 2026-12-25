@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app import db, mirror_pairs
+from app import db, mirror_mutual, mirror_pairs
 from app.services.decisions import card_queue, pair_group, pending_clock, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide
@@ -39,8 +39,10 @@ def _books(client, make_case, mode="linked"):
     if mode in {"forced", "forced-empty", "ambiguous", "rule"}:
         if mode not in {"forced", "forced-empty"}:
             paid[0][-1] = received[0][-1] = ""
-        paid.append(row("10:02:10" if mode != "ambiguous" else "10:00:55", A, B, "借", 43, 914, "SN-P010"))
-        received.append(row("10:02:25" if mode != "ambiguous" else "10:01:05", B, A, "贷", 43, 586, "SN-R011"))
+        # By the rule alone, over an hour later: closer, each receipt might be the other payment's, delayed (v42).
+        later = {"ambiguous": ("10:00:55", "10:01:05"), "rule": ("12:17:10", "12:17:25")}.get(mode, ("10:02:10", "10:02:25"))
+        paid.append(row(later[0], A, B, "借", 43, 914, "SN-P010"))
+        received.append(row(later[1], B, A, "贷", 43, 586, "SN-R011"))
     if mode == "conflict":
         received[0][-1] = "本次付款行交易流水号 SN-P999"
     if mode == "bare":
@@ -53,9 +55,9 @@ def _books(client, make_case, mode="linked"):
         received[0][0] += "+08:00"
     if mode not in {"bare", "isolated"}:
         paid = [row("09:00:00", A, Z, "借", 1, 1000), *paid,
-                row("11:00:00", A, Z, "贷", 1, 1001 - len(paid) * 43)]
+                row("13:00:00", A, Z, "贷", 1, 1001 - len(paid) * 43)]
         received = [row("09:00:00", B, Z, "贷", 1, 500), *received,
-                    row("11:00:00", B, Z, "贷", 1, 501 + len(received) * 43)]
+                    row("13:00:00", B, Z, "贷", 1, 501 + len(received) * 43)]
     if mode == "extended":
         paid[0][0] = "2041-02-01 09:00:00"
         received[-1][0] = "2041-04-01 11:00:00"
@@ -511,6 +513,13 @@ def test_the_entire_pair_and_both_bookends_must_exclude_every_gap(
         client, make_case, local, monkeypatch, mode, stamp):
     cid, anchor, _, _ = _books(client, make_case, mode)
     _gaps(client, cid, "2040-12-01 10:00:00", stamp)
+    if mode == "extended":
+        # More than three days from the pair, the unread row hides nothing the rule for two books that write each
+        # other asks of them. The model's proof reads each book from bookend to bookend, and is asked without the rule.
+        assert {row["rule"] for row in db.q_raw("select rule from mirror_pairs where case_id=?", [cid])} == {"mutual"}
+        monkeypatch.setattr(mirror_mutual, "folds", lambda *_, **__: [])
+        with db.transaction():
+            mirror_pairs.rebuild(cid)
     before = state(client, cid)
     assert before[2] == 1
     _runtime(local, monkeypatch)

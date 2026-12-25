@@ -690,7 +690,8 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
     # With opaque status 09 the pair needs reciprocal cards, identical
     # recorded time and a separate voucher. A third use of both numbers
     # defeats uniqueness, even if the third posting has no known side.
-    folded = variant in {"verified", "reordered_header", "date_only"}
+    # A number of one second in both books also tells which owner of the card is meant (v44).
+    folded = variant in {"verified", "reordered_header", "date_only", "card_present_as_account"}
     assert response["status"] == ("same_by_rule" if folded else "pending")
     if variant == "date_only":
         assert "独立凭证号相同" in response["two_ledger_rule"]["statement"]
@@ -957,15 +958,11 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
     compared = response.raise_for_status().json()
     assert compared["observation_correspondence"]["reference_column"] == 21
     assert compared["observation_correspondence"]["status_column"] == 16
-    # Local before/after balances establish a correspondence, not a complete
-    # 120-second ledger. A slip is not a separately declared voucher.
+    # One number of one second in both books folds the pair (v44), with or without a declared voucher.
     assert compared["event_attribution"] == "unknown"
-    if variant.endswith("_voucher"):
-        rule = compared["two_ledger_rule"]
-        assert (compared["status"], rule["rule"], rule["same_serial"]) == ("same_by_rule", "120s", True)
-        assert "独立凭证号相同" in rule["statement"]
-    else:
-        assert compared["status"] == "pending" and "two_ledger_rule" not in compared
+    rule = compared["two_ledger_rule"]
+    assert (compared["status"], rule["rule"], rule["same_serial"]) == ("same_by_rule", "serial", True)
+    assert "流水号、时刻、金额都相同" in rule["statement"] and "闭合" not in rule["statement"]
     assert client.get(base + "/flows").raise_for_status().json()["funds"]["confirmed_event_count"] == 0
     assert client.get(base + f"/sources/{source}/file").content == raw
     assert client.delete(base + f"/sources/{source}/operation",
@@ -1177,8 +1174,8 @@ def test_native32_empty_numbers_answer_a_reciprocal_account_pair_by_the_two_ledg
     a, b, c = "000100111", "000100112", "000100113"
     card_a = "0007001120"
 
-    def posting(own, card, counter, minute, marker, amount, balance):
-        return {"交易账号": own, "交易卡号": card, "交易对手账卡号": counter, "交易时间": f"2041-07-08 10:{minute:02}:05",
+    def posting(own, card, counter, minute, marker, amount, balance, hour=10):
+        return {"交易账号": own, "交易卡号": card, "交易对手账卡号": counter, "交易时间": f"2041-07-08 {hour:02}:{minute:02}:05",
                 "交易金额": amount, "交易余额": balance, "收付标志": marker, "交易币种": "CNY",
                 "交易是否成功": "1", "查询反馈结果原因": "", "对手开户银行": "Synthetic bank"}
 
@@ -1189,7 +1186,9 @@ def test_native32_empty_numbers_answer_a_reciprocal_account_pair_by_the_two_ledg
     b0 = posting(b, "", c, 1, "进", "3.00", "20.00")
     b1 = posting(b, "", a, 4, "进", "17.25", "37.25")
     b2 = posting(b, "", c, 7, "出", "2.00", "35.25")
-    rows = [b1, a0, a2, b2, a1, b0]
+    # a's book begins an hour before: were it to begin right beside the pair, and b's to end so, neither could
+    # show the other half of another transfer (v39, counter_records).
+    rows = [b1, a0, a2, b2, a1, b0, posting(a, card_a, c, 0, "进", "1.00", "80.00", hour=9)]
     if variant == "broken_balance":
         b2["交易余额"] = "36.25"
     elif variant == "account_also_card":

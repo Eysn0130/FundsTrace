@@ -1562,7 +1562,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     # the write budget. A prior fold or card alias may affect later reads.
     defer_events = serial and not any(
         db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id])
-        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases"))
+        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases", "mirror_card_ends"))
     for batch in batches:
         imports._withdraw_batch(case_id, batch, defer_projection=True)
     analysis_snapshot.invalidate(case_id)
@@ -2280,7 +2280,8 @@ def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from .. import account_identity
     from . import imports
-    with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
+    with (db.memory_headroom("upgrade_reread_revert", relieve=True) as limit, _rolled_back_cleanly(),
+          db.import_transaction(single_thread=serial_write(case_id, limit))):
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:

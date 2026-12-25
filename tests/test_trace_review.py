@@ -881,7 +881,7 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     for row, balance in zip(pending, ("8400.00", "10100.00"), strict=True):
         row.update({header: "" for header in event_resolution.HEADERS.values()})
         row["本笔交易后账面余额"] = balance
-        row["交易流水号"] = "SYN-V6-PENDING"
+        row["交易流水号"] = "SYN-V6-PENDING-" + row["本方账号"]
     credits = [transaction("SYN-A", **{"付款账号": "SYN-C", "收款账号": "SYN-A",
         "交易流水号": "SYN-V6-CREDIT", "交易时间": "2026-01-01 09:42:00", "交易金额": "8000.00",
         **{header: "" for header in event_resolution.HEADERS.values()}})]
@@ -913,7 +913,7 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     assert not any(row["trade_no"] == "SYN-OUTSIDE" for row in result["rows"])
     assert sum(row.get("pair_badge") == "pending" for row in result["rows"]) == 2
     from test_mirror_pending_groups import confirm_local_pair
-    confirm_local_pair(client, cid, [r["id"] for r in result["rows"] if r["trade_no"] == "SYN-V6-PENDING"])
+    confirm_local_pair(client, cid, [r["id"] for r in result["rows"] if r["trade_no"].startswith("SYN-V6-PENDING")])
     current = graph(client, cid)
     payload.update(analysis_revision=current["analysis_revision"], membership_digest=current["membership_digest"])
     result = client.post("/api/context/edge", json=payload).raise_for_status().json()

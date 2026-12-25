@@ -4,7 +4,8 @@ import time
 
 import pytest
 
-from app import table_import
+from app import source_ledger, table_import
+from test_cross_source_support import register
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额"
 
@@ -231,3 +232,21 @@ def test_each_account_left_open_is_asked_about():
     plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
     assert _currencies(plan) == ["币种待定"] * 4
     assert [any("question" in key for key in details) for details in _details(plan)] == [True, True, False, False]
+
+
+@pytest.mark.parametrize("stated", [False, True])
+def test_the_question_of_an_unclear_account_type_stays_whichever_file_came_first(client, make_case, stated):
+    """2026-12-25: the print read first is the one kept, and with the other went its question about the currency."""
+    rows = [f"2041-01-0{day} 09:01:30,001123450001,合成甲,009123450002,合成乙,收,10.00,{100 + day * 10}.00" for day in (1, 2)]
+    files = {"open": "\n".join([HEAD + ",账户性质", *(row + ",美元双币信用卡" for row in rows)]) + "\n",
+             "plain": "\n".join([HEAD + (",币种" if stated else ""), *(row + (",CNY" if stated else "") for row in rows)]) + "\n"}
+    seen = []
+    for order in (("open", "plain"), ("plain", "open")):
+        cid = make_case(" ".join(order))
+        for name in order:
+            register(client, cid, (f"{name}.csv", files[name].encode("utf-8-sig")))
+        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+        questions = source_ledger.open_questions(cid)
+        seen.append((source_ledger.question_counts(questions), json.dumps(stats, sort_keys=True).count('"undecided_groups": 1'),
+                     client.get("/api/stats", params={"case_id": cid}).json()["amount_totals"]))
+    assert seen[0] == seen[1] and seen[0][0] == {"CNY": 1} and [total["amount"] for total in seen[0][2]] == ["20.00"]

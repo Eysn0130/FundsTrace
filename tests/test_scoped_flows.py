@@ -47,7 +47,7 @@ def _fill(case_id, seed):
     """A case whose stored rows meet in every way the views read them, whatever an import would write."""
     pick = random.Random(seed)
     ids = list(range(case_id * 1000, case_id * 1000 + 300))
-    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials", "moves", "folds", "reversals")}
+    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials", "moves", "folds", "reversals", "card ends")}
     for flow in ids:
         own = pick.choice([*OWN, *SPELLED, *CARDS[:2], "", None])
         payer, payee = pick.choice(WRITTEN), pick.choice(WRITTEN)
@@ -68,6 +68,7 @@ def _fill(case_id, seed):
                 rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick)]
         rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
                              for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
+        rows["card ends"] += [[case_id, flow, role, pick.choice([*OWN, *ENTITIES]), "t"] for role in ("payer", "payee") if pick.random() < .1]
         if flow % 23 == 0:  # Paired with a row of another file, or only asked about.
             rows["reversals"].append([case_id, "SYN", flow, flow, "reversal", flow % 3 > 0, "SYN-2", flow])
         if payer and payer == payee and pick.random() < .8:
@@ -90,8 +91,8 @@ def _fill(case_id, seed):
                        "payee_account,payee_bank,amount,balance,currency,summary,self_account,self_name)",
               "ledger": "source_ledger_index(case_id,flow_id,counter_account,counter_name,counter_bank)",
               "endpoints": "resolved_endpoints", "cards": "flow_source_cards", "partials": "account_partials",
-              "spellings": "account_spellings", "decided": "mirror_card_aliases", "entities": "resolution_entities",
-              "reversals": "case_reversals", "judged": "card_accounts", "state": "resolution_state(case_id,revision)"}
+              "spellings": "account_spellings", "decided": "mirror_card_aliases", "card ends": "mirror_card_ends", "entities": "resolution_entities",
+              "judged": "card_accounts", "reversals": "case_reversals", "state": "resolution_state(case_id,revision)"}
     if _moves_kept():
         tables["moves"] = "own_transfers"
     with db.transaction() as con:
@@ -189,7 +190,7 @@ def test_an_account_holding_most_of_the_case_is_read_from_the_whole_case(make_ca
 
 KNOWN = {"account_partials", "account_spellings", "batches", "card_accounts", "case_reversals", "flow_source_cards", "flow_sources", "flows",
          "import_members", "import_records", "import_source_operations", "import_sources", "ledger_identities",
-         "ledger_identity_state", "ledger_leg_folds", "mirror_card_aliases", "resolution_entities", "resolution_state",
+         "ledger_identity_state", "ledger_leg_folds", "mirror_card_aliases", "mirror_card_ends", "resolution_entities", "resolution_state",
          "resolved_endpoints", "source_ledger_index"}
 
 

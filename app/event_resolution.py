@@ -17,7 +17,7 @@ from . import db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
-BANK_SUMMARY_POLICY = "scoped-source-postings-v5"
+BANK_SUMMARY_POLICY = "scoped-source-postings-v6"
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"
@@ -253,7 +253,9 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     ``ledgers_read``: the caller is ``account_identity``, deriving the case
     again under the identities it has just read.
     """
-    from . import account_identity, account_keys, case_reversals, mirror_pairs, same_side_pairs
+    from . import account_identity, account_keys, case_reversals, mirror_cards, mirror_pairs, same_side_pairs
+    # What the last rebuild read a card as is found again below; nothing before that may rest on it.
+    mirror_cards.clear(case_id)
     # A reversal and its original in two files are read again on the rows the case now holds.
     cleared = case_reversals.clear(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
@@ -584,7 +586,7 @@ def ensure_bank_projection():
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their policy mark commits with them).
         for row in stale:
-            with db.case_headroom("bank_projection_policy", row["case_id"]), db.transaction():
+            with db.case_headroom("bank_projection_policy", row["case_id"]), db.case_transaction(row["case_id"]):
                 rebuild(row["case_id"], force_full=True)
                 analysis_snapshot.invalidate(row["case_id"])
         with db._lock:
