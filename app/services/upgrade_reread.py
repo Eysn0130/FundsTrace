@@ -266,15 +266,19 @@ from .cases import ServiceError
 #  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
 #      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
 #      more column count once; where every copy was held one of them counts.
-#  60  amount-sign-reading-v16: a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
+#  60  amount-sign-reading-v16: a direction that nothing but the sign of an amount tells counts with a question,
+#      one for the whole table where neither its balances nor its classes show what a sign means.
+#      出 beside a minus that nothing explains counts with a question; so does a card's bill its words alone explain.
+#      Balances close over a block printed again once, and 出 -x alike in every cell moves one way.
+#  61  amount-sign-reading-v17: a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
-REREAD_GENERATION = 60
+REREAD_GENERATION = 61
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {60: "2d0f42fd6b85a2892939115c9aa42c4a"}
+READINGS_PINNED = {61: "fb501e3edbfd4b781ec99e0806cba348"}
 
 
 def readings_digest():
