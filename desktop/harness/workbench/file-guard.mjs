@@ -12,7 +12,7 @@ import {caseRelative} from './outputs.mjs';
 export const inject = ['tools', 'llm', 'agents'];
 // Tools that change no file of the case, or whose own calls pass here one by one. All others are looked after, also
 // the ones a later version or a plugin brings.
-const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
+const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
 const TEXT = new Set(['write', 'edit', 'str_replace_editor', 'apply_patch']);
 const REMOVES = /删|去掉|去除|移除|清空|清除|合并|[只仅]\s*(?:保留|留|要)|不要(?!.{0,4}[动改变碰影])|remove|delete/i;
 
@@ -30,17 +30,20 @@ async function holdsNoText(file) {
   finally { await handle?.close(); }
 }
 
-/** Let `words(sessionId)` add a last block of text to an answer, once it is known to be the last step of a turn. */
+/** Let `words(sessionId, answer)` add a last block of text to an answer, once it is known to be the last step of a turn. */
 export function atTheEnd(ctx, isAgentLoopRequest, words) {
   ctx.on('llm/stream', (request, next) => {
     if (request.purpose || !isAgentLoopRequest(request)) return next();
     return (async function* () {
       let last = -1, calls = false;
+      const parts = new Map();
       for await (const chunk of next()) {
         if (chunk.index > last) last = chunk.index;
+        if (chunk.type === 'text-delta') parts.set(chunk.index, (parts.get(chunk.index) ?? '') + chunk.text);
+        if (chunk.type === 'block-end' && chunk.block.type === 'text') parts.set(chunk.index, chunk.block.text);
         if (chunk.type === 'tool-call-delta' || (chunk.block?.type ?? chunk.blockType) === 'tool-call') calls = true;
         if (chunk.type === 'finish' && !calls && ['stop', 'max-tokens'].includes(chunk.reason.kind)) {
-          const text = await words(request.sessionId);
+          const text = await words(request.sessionId, [...parts.values()].join('\n'));
           if (text) {
             const index = last + 1;
             yield {type:'block-start', index, blockType:'text'};
@@ -115,7 +118,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
       if (removes) continue;
       const name = path.basename(file.replaceAll('\\', '/')), kind = binaryKind(name) ?? binaryKind(real) ?? (await holdsNoText(real) ? '二进制文件' : null);
       if (kind) return {kind:'deny', reason:`${name} 是${kind}，${exec.name} 只能写纯文本，会毁掉这个文件，没有执行。`
-        + (/Word|Excel|PowerPoint/.test(kind) ? '请先加载 office 技能，用它说明的 Python 库打开原文件，只改要改的地方，另存成新文件，核对后再替换。' : '请用能处理这种文件的程序，另存成新文件。')};
+        + (/Word|Excel|PowerPoint/.test(kind) ? '新建用 make_office_file，修改用 edit_office_file。' : '请用能处理这种文件的程序，另存成新文件。')};
     }
     const mentions = id => more.includes(id) || named.includes(path.posix.basename(id).normalize('NFC'));
     try {

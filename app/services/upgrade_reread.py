@@ -274,13 +274,21 @@ from .cases import ServiceError
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
 #  62  amount-sign-reading-v18: a row printed again is known by its cells and its balance, however far it stands from
 #      its first print, and balances close over it once. Two alike of one second printed against their order close too.
-REREAD_GENERATION = 62
+#  63  amount-sign-reading-v19: a direction column that writes the two words of one pair and nothing else (来 / 去) says in and out;
+#      two words no rule knows mean what the balances of their whole table allow.
+#  64  table-structure-reading-v16: a balance whose heading names it by itself (本次余额) is read where nothing else
+#      of the row names one.
+#  65  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
+#      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
+#      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
+#      a digit, whatever its word, or of zeros alone states no number.
+REREAD_GENERATION = 65
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {62: "96fa8c3c0ac8d56ab41d4cedb6143efb"}
+READINGS_PINNED = {65: "1bf674517cb775a5f1acefb099b21d88"}
 
 
 def readings_digest():
@@ -903,9 +911,14 @@ def _diff():
                                                                 "amount": Decimal(pair["amount"])})
         entry["b"].add(pair["bid"])
         entry["a"].add(pair["aid"])
+    # One original registered twice may say the same of its row, a flow that no flow answers there: counted above.
+    told = {(row["side"], row["flow_id"]) for row in db.q_raw("""select distinct side, flow_id from reread_unmatched
+        where kind=case side when 'a' then 'added' else 'removed' end""")} if components else set()
     adjustments = []
     for entry in components.values():
         delta = len(entry["a"]) - len(entry["b"])
+        delta = (max(0, delta - sum(("a", flow_id) in told for flow_id in entry["a"])) if delta > 0 else
+                 min(0, delta + sum(("b", flow_id) in told for flow_id in entry["b"])))
         if delta:
             kind = "added" if delta > 0 else "removed"
             counts[kind] += abs(delta)

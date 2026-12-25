@@ -17,15 +17,15 @@ def transaction(**changes):
     row = dict.fromkeys(COLUMNS, "")
     row.update({"交易账号": "SYN-OWN", "交易户名": "Synthetic owner", "交易证件号码": "SYN-ID",
                 "交易时间": "2026-01-01 10:00:00", "交易金额": "1.00", "交易余额": "100.00",
-                "收付标志": "出", "交易币种": "CNY", "交易是否成功": "01", "交易流水号": "SYN-WITNESS",
+                "收付标志": "出", "交易币种": "CNY", "交易是否成功": "01", "交易流水号": "SYN-WITNESS1",
                 "交易对手账卡号": "SYN-COUNTER", "对手身份证号": "SYN-COUNTER-ID", "商户代码": "SYN-MERCHANT"})
     row.update(changes)
     return row
 
 
 def round_trip():
-    return [transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PAIR"}),
-            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正", "交易流水号": "SYN-PAIR"})]
+    return [transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PAIR1"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正", "交易流水号": "SYN-PAIR1"})]
 
 
 def source(rows, *, header=COLUMNS, tail=(), path="synthetic.csv"):
@@ -82,7 +82,7 @@ def test_pair_retains_records_and_only_excludes_effective_funds(profile):
                         if number == 2 else [])
             expected += [
                 {'field': 'trade_no', 'role': 'source_transaction_id', 'column': '交易流水号',
-                 'column_index': 24, 'raw': 'SYN-WITNESS' if number == 0 else 'SYN-PAIR'},
+                 'column_index': 24, 'raw': 'SYN-WITNESS1' if number == 0 else 'SYN-PAIR1'},
                 {'field': 'trade_no', 'role': 'independent_voucher_reference', 'column': '凭证号',
                  'column_index': 27, 'raw': ''}]
             assert json.loads(notes.pop('source_field_evidence')) == expected
@@ -96,7 +96,7 @@ def test_pair_retains_records_and_only_excludes_effective_funds(profile):
             assert evidence["endpoints"]["self"]["name"] == "Synthetic owner"
             assert all(set(item) == {"account", "card", "identifier_type", "bank", "name"}
                        for item in evidence["endpoints"].values())
-            assert not any(value in str(evidence) for value in ("SYN-ID", "SYN-PAIR"))
+            assert not any(value in str(evidence) for value in ("SYN-ID", "SYN-PAIR1"))
         else:
             assert evidence_resolution.DETAIL_FIELD not in notes
         if profile in table_import.SOURCE_LEDGER_PROFILES:
@@ -105,7 +105,7 @@ def test_pair_retains_records_and_only_excludes_effective_funds(profile):
             assert snapshot['signed_amount'] == ('1.00', '10.00', '-10.00')[number]
             assert snapshot['row']['self_account'] == 'SYN-OWN'
         assert notes["cancellation_policy"] == policy.POLICY
-        assert not any(value in str(notes) for value in ("SYN-OWN", "SYN-ID", "SYN-PAIR", "Synthetic owner"))
+        assert not any(value in str(notes) for value in ("SYN-OWN", "SYN-ID", "SYN-PAIR1", "Synthetic owner"))
     for record in plan["records"][1:]:
         assert record["disposition"] == "cancelled" and record["reason_code"] == "matched_cancellation"
         assert record["details"]["financial_effect"] == "analysis_excluded"
@@ -120,7 +120,7 @@ def test_pair_retains_records_and_only_excludes_effective_funds(profile):
     {"交易证件号码": "OTHER"}, {"交易对手账卡号": "OTHER"}, {"商户代码": "OTHER"},
     # A blank currency is CNY and pairs with a CNY leg (review of 6a27b30, medium 3;
     # see test_cancellation_currency_spellings); a foreign one still keeps them apart.
-    {"交易币种": "USD"}, {"交易流水号": "", "凭证号": "SYN-PAIR"},
+    {"交易币种": "USD"}, {"交易流水号": "", "凭证号": "SYN-PAIR1"},
     {"交易时间": ""}, {"交易金额": "-10.001"},
 ])
 def test_ambiguous_or_conflicting_negative_stays_unresolved(changes):
@@ -136,7 +136,7 @@ def test_complete_member_index_blocks_hidden_ambiguity(kind):
     rows = round_trip()
     tail = ()
     if kind == "third_reference":
-        rows.append(transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-PAIR"}))
+        rows.append(transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-PAIR1"}))
     elif kind == "equal_time":
         rows.append(transaction(**{"交易时间": rows[1]["交易时间"]}))
     elif kind == "missing_time":
@@ -168,8 +168,8 @@ def test_explicit_feedback_and_exact_repeated_header_are_known_non_movements():
 
 def test_forward_proved_chain_requires_a_trusted_root():
     rows = round_trip()
-    rows += [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT"}),
-             transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT"})]
+    rows += [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT1"}),
+             transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT1"})]
     plan = parse(rows)
     assert len(plan["cancellations"]) == 2
     from app import table_cancellations as policy
@@ -214,8 +214,8 @@ def test_persisted_proof_rejects_tampering(field, value):
 def test_revocation_removes_dependent_chain_and_preserves_independent_pair():
     from app import table_cancellations as policy
     rows = round_trip()
-    rows += [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT"}),
-             transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT"})]
+    rows += [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT1"}),
+             transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT1"})]
     rows += [row | {"交易账号": "SYN-OTHER"} for row in round_trip()]
     plan = parse(rows)
     assert len(plan["cancellations"]) == 3
@@ -267,7 +267,7 @@ def test_member_remapping_keeps_evidence_links_and_physical_keys():
 
 def test_nonselected_observation_still_agrees_with_its_source_disposition():
     from app import table_cancellations as policy
-    rows = round_trip() + [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-LATER"})]
+    rows = round_trip() + [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-LATER1"})]
     records = parse(rows)["records"]
     assert records[3]["details"].keys() & policy.CRITICAL_FIELDS == set()
     records[3]["details"]["cancellation_movement"] = "unknown"
@@ -360,14 +360,14 @@ def test_negative_explicit_failure_preserves_frozen_non_transaction_disposition(
 def test_failed_negative_still_contributes_full_member_reference_observation():
     from app import table_cancellations as policy
     failed = transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "-20.00",
-                            "交易流水号": "SYN-FAILED", "交易是否成功": "失败"})
+                            "交易流水号": "SYN-FAILED1", "交易是否成功": "失败"})
     plan = parse(round_trip() + [failed])
     assert len(plan["cancellations"]) == 1
     record = plan["records"][3]
     assert (record["disposition"], record["reason_code"]) == ("non_transaction", "failed_transaction")
     assert record["details"]["cancellation_movement"] == "negative"
     assert policy.validate_evidence(plan["records"]) == plan["cancellations"]
-    failed["交易流水号"] = "SYN-PAIR"
+    failed["交易流水号"] = "SYN-PAIR1"
     blocked = parse(round_trip() + [failed])
     assert blocked["cancellations"] == []
     assert blocked["records"][2]["reason_code"] == "cancellation_reference_not_unique"

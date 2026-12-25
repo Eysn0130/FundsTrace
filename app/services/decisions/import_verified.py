@@ -30,10 +30,15 @@ def path(field):
     return f"{field}__{CHAIN if field in CHAINED else WHOLE}"
 
 
+def paths(field):
+    """Every path `field` can be supported on. A time borne out by its heading alone is counted and opened apart."""
+    return (path(field), f"{field}__{import_assessed.ONLY_DATE}") if field == "trade_time" else (path(field),)
+
+
 def open_paths():
-    """{field: the fewest ledger rows it is decided on} of the paths open now."""
-    found = {field: calibration.rule_path("import", CLAIM, path(field), RULE_VERSION) for field in FIELDS}
-    return {field: entry.least_rows for field, entry in found.items() if entry}
+    """{path: the fewest ledger rows it is decided on} of the paths open now."""
+    found = {name: calibration.rule_path("import", CLAIM, name, RULE_VERSION) for field in FIELDS for name in paths(field)}
+    return {name: entry.least_rows for name, entry in found.items() if entry}
 
 
 def _written(region, column):
@@ -47,10 +52,10 @@ def settle(region, fields, profile, least=None):
     from . import import_queue
 
     least = open_paths() if least is None else least
-    asked = [field for field in FIELDS if field in fields and field in least]
-    if not region or not asked:
+    if not region:
         return {}
-    asked = [field for field in asked if len(region.rows) >= least[field]]
+    least = {name for name, rows in least.items() if len(region.rows) >= rows}
+    asked = [field for field in FIELDS if field in fields and least.intersection(paths(field))]
     named = {field: [] for field in asked}
     for column in sorted(region.cells):
         if column in region.decided or not _written(region, column):
@@ -74,7 +79,7 @@ def settle(region, fields, profile, least=None):
         for field, column in chosen.items():
             beside = joint._replace(decided={n: use for n, use in joint.decided.items() if n != column})
             check = import_assessed.verify(beside, field, column, profile)
-            if check.supported and (field != "currency" or _chain(joint, _roles(joint))[1] is not False):
+            if check.supported and check.path in least and (field != "currency" or _chain(joint, _roles(joint))[1] is not False):
                 checks[field] = column, check
         if len(checks) == len(chosen):
             return checks
@@ -120,7 +125,7 @@ def apply(case_id, import_id, preview):
     profile = imports._table_profile(session)
     ends = import_queue._region_ends(manifest, preview.get("table_summary") or {})
     asked = [(key, fields) for key, fields, _targets, _private, _held_back in open_cells
-             if set(fields) & least.keys() and key in ends and ends[key] > key[1]]
+             if any(least.keys() & paths(field) for field in fields if field in FIELDS) and key in ends and ends[key] > key[1]]
     read = {}
     for key, fields in import_queue._affordable(preview, asked):
         scope = {"source_sha256": session["sha256"], "member_path": key[0], "header_row": key[1],

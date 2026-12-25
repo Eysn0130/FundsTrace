@@ -744,8 +744,11 @@ def test_pair_timeout_keeps_completed_reads_separate_from_forwarding_and_termina
         yield provider
 
     host = Host(script, context_window=16384)
+    # Three different reads: the same call again is answered by the gate with a pointer to its first result
+    # and is no read that finishes.
     replies = [gateway.says({"choice": "DEFER"}), tool_call("group_list", {}),
-               tool_call("compare_numbers", {"record": 1, "other": 2}, "call_2"), tool_call("group_list", {}, "call_3")]
+               tool_call("compare_numbers", {"record": 1, "other": 2}, "call_2"),
+               tool_call("compare_numbers", {"record": 2, "other": 1}, "call_3")]
     with gateway._model(replies) as (port, seen), first_endpoints(lambda *_: Choice(plan + "W1", .55)) as endpoints:
         provider = OfficialReviewProvider({**endpoints, gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
         runtime.lease = lease

@@ -39,7 +39,7 @@ def test_trial_raw_card_text_competitors_keep_both_originals_pending(client, mak
         }
         return [values.get(column, "") for column in headers]
 
-    first = entry("SYN-OUT", "SYN-A", second_card, first_card, "出")
+    first = entry("SYN-OUT1", "SYN-A", second_card, first_card, "出")
     shared = ["SYN-B", first_card, second_card, "入"]
     remaining = [
         entry("SYN-BOUND-LATER", *shared, day="03"),
@@ -67,7 +67,7 @@ def test_trial_raw_card_text_competitors_keep_both_originals_pending(client, mak
     assert job["stage"] == "done"
     rows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "page_size": 200}).json()["items"]
     ids = {row["trade_no"]: row["id"] for row in rows}
-    anchor = ids["SYN-OUT"]
+    anchor = ids["SYN-OUT1"]
     left = review(client, cid, anchor)
     card = left["review"]["pair"]
     assert card["status"] == "unknown" and card["reason"] == "source_card_text_pending"
@@ -195,7 +195,7 @@ def test_only_own_ledger_and_proved_anchor_confer_clue_order(client, database, m
     assert roles[str(undated)]["review_fields"]["trade_time_precision"] is None
     assert roles[str(undated)]["review_roles"] == []
 
-    mirror = ledger_row(database, cid, "A", "B", "B", "2026-01-01 10:00:00", "SYN-MIRROR")
+    mirror = ledger_row(database, cid, "A", "B", "B", "2026-01-01 10:00:00", "SYN-MIRROR1")
     actual_debit = ledger_row(database, cid, "B", "E", "B", "2026-01-01 10:02:00", "SYN-B-DEBIT")
     after = review(client, cid, anchor, x=5)
     assert after["review"]["pair"]["status"] == "unknown"
@@ -392,7 +392,7 @@ def test_import_conflicting_book_direction_retains_original_without_rolling_back
 
     case = make_case("SYN opposite declared and observed source direction")
     headers = ["交易流水号", "交易时间", "付款账号", "收款账号", "本方账号", "收付标志", "交易金额", "交易币种"]
-    rows = [("SYN-CONFLICT", "2026-07-05 12:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "出", "4.20", "CNY")]
+    rows = [("SYN-CONFLICT1", "2026-07-05 12:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "出", "4.20", "CNY")]
     if include_valid_row:
         rows.append(("SYN-VALID", "2026-07-05 13:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "入", "0.85", "CNY"))
     payload = csv_bytes(headers, *rows)
@@ -568,12 +568,12 @@ def test_event_review_uses_source_columns_for_typed_accounts(client, make_case, 
     values = {
         "交易时间": "2026-01-01 10:00:00", "本方开户银行": "SYN-BANK", "对手开户银行": "SYN-BANK",
         "参考号机构": "SYN-ISSUER", "参考号渠道": "SYN-CHANNEL", "参考号业务域": "SYN-SCOPE",
-        "跨账簿事件参考号": "SYN-REFERENCE", "交易金额": "100.00", "交易币种": "CNY",
+        "跨账簿事件参考号": "SYN-REFERENCE1", "交易金额": "100.00", "交易币种": "CNY",
     }
-    sender = {**values, "交易流水号": "SYN-LEFT", "本方账号": "SYN-A", "收付标志": "出",
+    sender = {**values, "交易流水号": "SYN-LEFT1", "本方账号": "SYN-A", "收付标志": "出",
               "对方账号": "SYN-OTHER" if manual_counterparty else "SYN-B",
               "复核说明账号": "SYN-B", "户名说明": "合成户名"}
-    recipient = {**values, "交易流水号": "SYN-RIGHT", "本方账号": "SYN-B", "收付标志": "进", "对方账号": "SYN-A"}
+    recipient = {**values, "交易流水号": "SYN-RIGHT1", "本方账号": "SYN-B", "收付标志": "进", "对方账号": "SYN-A"}
     source = preview(client, case, csv_rows([sender]))
     assert source["table_summary"]["profile"] == "funds-trace-table-v71"
     source_path = f"/api/v1/cases/{case}/imports/{source['import_id']}"
@@ -592,10 +592,10 @@ def test_event_review_uses_source_columns_for_typed_accounts(client, make_case, 
 
     flows = client.get(f"/api/v1/cases/{case}/flows", params={"granularity": "observations"}).json()["items"]
     assert len(flows) == 2
-    anchor = next(item for item in flows if item["trade_no"] == "SYN-LEFT")
+    anchor = next(item for item in flows if item["trade_no"] == "SYN-LEFT1")
     assert (anchor["raw_payer_account"], anchor["raw_payee_account"], anchor["amount"]) == ("SYN-A", "SYN-B", "100.00")
     [record] = client.get(source_path + "/records").json()["items"]
-    assert event_resolution.validate_reference(record["details"][event_resolution.DETAIL_FIELD])["reference"] == "SYN-REFERENCE"
+    assert event_resolution.validate_reference(record["details"][event_resolution.DETAIL_FIELD])["reference"] == "SYN-REFERENCE1"
     if manual_counterparty:
         assert "resolution_evidence" not in record["details"]
     else:
@@ -618,7 +618,7 @@ def test_event_review_uses_source_columns_for_typed_accounts(client, make_case, 
     restored_case = restored.json()["case_id"]
     restored_flows = client.get(f"/api/v1/cases/{restored_case}/flows", params={"granularity": "observations"}).json()["items"]
     assert len(restored_flows) == 2
-    restored_anchor = next(item for item in restored_flows if item["trade_no"] == "SYN-LEFT")
+    restored_anchor = next(item for item in restored_flows if item["trade_no"] == "SYN-LEFT1")
     assert tuple(restored_anchor[key] for key in ("raw_payer_account", "raw_payee_account", "amount")) == (
         "SYN-A", "SYN-B", "100.00",
     )
@@ -642,10 +642,10 @@ def test_manual_account_proof_keeps_independently_declared_roles(client, make_ca
     case = make_case("SYN manually mapped identity roles")
     outgoing = direction == "出"
     row = {
-        "交易流水号": "SYN-ROLES", "交易时间": "2026-01-01 10:00:00", "本方开户银行": "SYN-BANK",
+        "交易流水号": "SYN-ROLES1", "交易时间": "2026-01-01 10:00:00", "本方开户银行": "SYN-BANK",
         "交易金额": "100.00", "交易币种": "CNY", "收付标志": direction,
         "参考号机构": "SYN-ISSUER", "参考号渠道": "SYN-CHANNEL", "参考号业务域": "SYN-SCOPE",
-        "跨账簿事件参考号": "SYN-REFERENCE", "本方账号": "SYN-A" if outgoing else "SYN-B",
+        "跨账簿事件参考号": "SYN-REFERENCE1", "本方账号": "SYN-A" if outgoing else "SYN-B",
         "复核说明账号": "SYN-B" if override in {"payee_account", "counter_card"} else "SYN-A",
     }
     if mode == "A":
@@ -886,7 +886,7 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
         "交易流水号": "SYN-V6-CREDIT", "交易时间": "2026-01-01 09:42:00", "交易金额": "8000.00",
         **{header: "" for header in event_resolution.HEADERS.values()}})]
     unrelated = transaction("SYN-U", **{"本方户名": "合成同名",
-        "付款账号": "SYN-U", "收款账号": "SYN-V", "交易流水号": "SYN-OUTSIDE",
+        "付款账号": "SYN-U", "收款账号": "SYN-V", "交易流水号": "SYN-OUTSIDE1",
         **{header: "" for header in event_resolution.HEADERS.values()}})
     source_rows = fwd + rev + pending + credits + [unrelated]
     for row in source_rows:
@@ -910,7 +910,7 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     assert funds["totals"] == [{"currency": "CNY", "total": "10100.00", "net": "5900.00", "direction": "forward"}]
     assert funds["annotations"]["forward"]["times"][0].startswith("2026-01-02")
     assert all(row.get("context_relation") != "anchor" and not row["review_roles"] for row in result["rows"])
-    assert not any(row["trade_no"] == "SYN-OUTSIDE" for row in result["rows"])
+    assert not any(row["trade_no"] == "SYN-OUTSIDE1" for row in result["rows"])
     assert sum(row.get("pair_badge") == "pending" for row in result["rows"]) == 2
     from test_mirror_pending_groups import confirm_local_pair
     confirm_local_pair(client, cid, [r["id"] for r in result["rows"] if r["trade_no"].startswith("SYN-V6-PENDING")])

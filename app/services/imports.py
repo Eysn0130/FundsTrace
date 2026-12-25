@@ -28,7 +28,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
+from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
@@ -2689,6 +2689,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 if stream.write(block) != len(block):
                     raise OSError("Incomplete retained upload write")
                 digest.update(block)
+        originals.keep(path)
         now = _now()
         session = {"case_id": cid, "import_id": import_id, "filename": filename, "surface": surface,
                    "suffix": suffix, "size_bytes": size, "sha256": digest.hexdigest()}
@@ -2794,12 +2795,16 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                     parsed = None  # The finite cache now owns this one original plan.
         result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
                                                              reference_choice_conflict=reference_choice_conflict)
+        if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
+            # The user's own upload waits for him. A file already imported is read again as before.
+            result["automatic"] = False
         if batch is not None:
             result["batch"] = {key: batch[key] for key in ("index", "original_filename", "original_sha256")}
         return result
     except BaseException:
         if created:
             import_preview_cache.discard(import_id)
+            originals.release(path)
             path.unlink(missing_ok=True)
         if staged:
             _unstage_upload(import_id)
@@ -2820,6 +2825,14 @@ def _unresolved_rows(plan):
              if isinstance(records, StagedSequence)
              else (record for record in records if record["disposition"] in HELD_DISPOSITIONS))
     return {(record["member_path"], int(record["source_row"])) for record in found}
+
+
+def _words_wait(result):
+    """Whether a file of several tables has direction words only the user can explain: once imported it takes no answer."""
+    documents = (result.get("table_summary") or {}).get("documents") or ()
+    return ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
+            and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
+                    for value in column["values"]))
 
 
 def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
@@ -3007,6 +3020,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
                     import_ready_evidence.requires_revision(session, request) or import_column_decision.frozen(request)
+                    or request.get(import_column_decision.FLAGS)
                     or (request.get(import_ready_evidence._KEY) and request.get("_table_overrides") and not same_mapping))):
                 raise ServiceError(409, "ready_evidence_stale", "字段确认已更新，请重新打开导入记录")
         stored_profile = request.get("_table_profile")
@@ -3079,6 +3093,12 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             if not supported or surface != "v1" or not revision or apply_physical_layout:
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
+        stated_flags = getattr(body, "direction_values", None)
+        if stated_flags is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in (
+                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
+                raise ServiceError(409, "preview_changed", "请按当前来源预览指定收支含义")
+            import_column_decision.state_flags(request, [item.model_dump() for item in stated_flags])
         column_choice = getattr(body, "column_decisions", None)
         released = False
         if column_edits is not None or not same_mapping:
@@ -3303,6 +3323,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(422, "reference_layout_not_admitted", "分列试算未增加可采纳的原始交易记录")
             if import_column_decision.frozen(request):
                 import_column_decision.check_applied(request, parsed[0].attrs.get("table_plan"))
+            import_column_decision.settle_flags(request, parsed[0].attrs.get("table_plan"), stated_flags is not None)
             evidence_resolution.operation_context(parsed, session["sha256"])
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
@@ -3401,7 +3422,8 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
                     or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
-                    or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
+                    or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)
+                    or request.get(import_column_decision.FLAGS)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
@@ -4709,6 +4731,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
                 raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
             if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.frozen(stored)
+                    or stored.get(import_column_decision.FLAGS)
                     or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
                     or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {
@@ -4843,8 +4866,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
-                if import_column_decision.KEY in stored:
-                    request[import_column_decision.KEY] = stored[import_column_decision.KEY]
+                for kept in (import_column_decision.KEY, import_column_decision.FLAGS):
+                    if kept in stored:
+                        request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
                     from .decisions.import_queue import COMMITTED_REVISION
                     # The preview's 2+1 questions keep being answered and shown after the import.
@@ -5958,6 +5982,7 @@ def recover_interrupted():
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    _keep_uploads()
     recover_staged_uploads()  # originals a stop left before their session existed
     purge_deleted_case_uploads()  # also the copies of retired probes, before any new preview
     queued = {item[1] for item in queue}
@@ -6015,6 +6040,17 @@ def _unstage_upload(import_id):
             db.x("delete from import_upload_staging where import_id=?", [import_id])
     except Exception:
         pass  # the registration stays for the next start
+
+
+def _keep_uploads():
+    """Every retained upload is read-only again: one from before the mark, or one whose other name was deleted."""
+    try:
+        for entry in os.scandir(_directory()):
+            if re.fullmatch(r"[0-9a-f]{32}\.\w+", entry.name) and entry.is_file(follow_symlinks=False):
+                if entry.stat(follow_symlinks=False).st_mode & stat.S_IWUSR:
+                    originals.keep(entry.path)
+    except (OSError, ServiceError):
+        pass  # The mark is a help; no start fails on it.
 
 
 def recover_staged_uploads():
@@ -6126,6 +6162,7 @@ def share_original(old, new_id):
             return False
         linked = target.with_name(target.name + ".link")
         os.link(source, linked)
+        originals.release(target)
         os.replace(linked, target)
         return True
     except OSError:
@@ -6155,7 +6192,9 @@ def _fresh_upload_reproduces(session, frozen):
     upload of the batch alone cannot reproduce.
     """
     # Proved under the reading it was frozen with: never replayed by a newer program.
-    return plain_upload_shape(session, frozen) and not import_column_decision.needs_proof(frozen)
+    return (plain_upload_shape(session, frozen) and not import_column_decision.needs_proof(frozen)
+            # What the user said a flag means is no part of a plain upload.
+            and not frozen.get(import_column_decision.FLAGS))
 
 
 def plain_upload_shape(session, frozen):
@@ -6401,6 +6440,7 @@ def _purge_queued(queued, now, counts, *, dry_run):
                         raise OSError("Registered upload changed")
                 # Delete only bytes matching the durable queue, preserving
                 # a replaced path for inspection and a later explicit retry.
+                originals.release(path)
             path.unlink(missing_ok=True)
         except (OSError, ServiceError):
             counts["failed"] += 1

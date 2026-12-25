@@ -18,6 +18,7 @@ const { createStartup, waitForWorkbench, agentStartup } = require('./startup.cjs
 const { createWindowShell, HEIGHT: TITLEBAR_HEIGHT } = require('./window-shell.cjs');
 const appearance = require('./appearance.cjs');
 const sourceCopies = require('./source-copies.cjs');
+const scratchFolder = require('./scratch.cjs');
 const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
@@ -473,6 +474,19 @@ else {
           windows.delete(win); owned.delete(contentsId); shells.delete(win);
         });
         contents.on('will-attach-webview', event => event.preventDefault());
+        // A site that refuses to be embedded, or an address that cannot be reached, leaves the browser tab's frame blank
+        // and tells the page nothing. A page that is already showing stays, even if its connection drops. Only the tab's position is passed on; the app's own document says what happened.
+        contents.on('did-fail-provisional-load', (_event, code, _description, _url, isMainFrame, processId, routingId) => {
+          const aborted = -3;
+          if (isMainFrame || code === aborted || !agentGateway) return;
+          try {
+            const frame = webFrameMain.fromId(processId, routingId), owner = frame?.parent;
+            if (owner?.parent !== contents.mainFrame || !owner.url.startsWith(agentGateway.origin + '/__agent/') || !owner.url.includes('#ft-preview=')) return;
+            // A page still unloading is listed here, but no longer in its document.
+            const index = owner.frames.filter(item => !item.detached).indexOf(frame);
+            if (index >= 0) void owner.executeJavaScript(`window.FundsWebPageFailed?.(${index})`).catch(() => {});
+          } catch { /* the frame is already gone */ }
+        });
         // WebRTC never sends UDP around the request rules (no direct peer or STUN traffic to local addresses).
         contents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp');
         contents.on('will-navigate', (event, url) => {
@@ -586,8 +600,8 @@ else {
       const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
         userData: app.getPath('userData'), appData: app.getPath('appData') });
       // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
-      let harnessRuntimes = null, hostsFailure = null;
-      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed'];
+      let harnessRuntimes = null, hostsFailure = null, guard, scratch;
+      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed'];
       let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
       // The Agent's part of the startup page (startup.cjs agentStartup): its real steps, shown once the data line is done,
       // and the startup page waits for the first window's conversation to take input (or a reason it cannot).
@@ -617,6 +631,28 @@ else {
         if (quitting || primary.isDestroyed()) return;
         const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
           localModels: { directory: modelDirectory, totalMemory: os.totalmem() } });
+        if (app.isPackaged && process.platform === 'win32') {
+          // Windows keeps the Agent out of the app's own data (harness/workbench/data-guard.mjs). The data service works
+          // on case files in a temporary folder in there: the shared one is open to the Agent.
+          try {
+            const adapter = path.join(process.resourcesPath, 'harness-adapter', 'workbench', 'data-guard.mjs');
+            const userData = await fs.realpath(app.getPath('userData')), folder = path.join(userData, 't');
+            const { dataGuard } = await import(pathToFileURL(adapter).href);
+            guard = dataGuard({ exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData, dataDir: await fs.realpath(dataDir),
+              scratch: folder, empty: scratchFolder.emptyScratch, speech: path.join(userData, 'agent-workbench-settings', 'speech-to-text') });
+            // Held up by something on the computer, it must not hold up the app.
+            let late;
+            await Promise.race([guard.openScratch(), new Promise((_, reject) => { late = setTimeout(() => reject(Error('The data guard does not answer')), 30000); })])
+              .finally(() => clearTimeout(late));
+            config.env = { ...config.env, TEMP: folder, TMP: folder };
+            scratch = folder;
+          } catch (error) {
+            // The app goes on with the shared one. No Host starts in this run, also if the protection works later.
+            console.error('[data-guard]', error?.message);
+            guard = { protect: async () => { throw Object.assign(Error('The data guard is missing'), { code: 'data_unprotected' }); } };
+          }
+          if (quitting || primary.isDestroyed()) return;
+        }
         knowledgeInstalled = Boolean(config.knowledge?.knowledgeEngine);
         knowledgeDataDir = dataDir;
         backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
@@ -633,7 +669,7 @@ else {
       // Nothing while the knowledge base is closed: no folder, no watch.
       if (KNOWLEDGE_ENTRY && knowledgeDataDir) watchRemovedKnowledge(knowledgeDataDir);
       startup.stage('workbench');
-      sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
+      sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app, ...(scratch ? { temporaryDirectory: scratch } : {}) });
       if (agentWorkbench) {
         // The Agent panel is one part of the app: if its Harness cannot start (a damaged install, a file held by
         // antivirus), the panel is unavailable and everything else carries on.
@@ -658,13 +694,14 @@ else {
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined;
           const runtimes = harnessRuntimes ??= harnessRuntime();
+          guard?.protect().catch(() => {}); // Meanwhile; prepareHosts asks again and reports it.
           // Only a supported installed Windows backend can offer a relay,
           // either now or when its weights finish downloading.
           const relay = app.isPackaged && process.platform === 'win32' && !models.belowMemoryFloor(os.totalmem())
             ? () => require(path.join(paths.adapterRoot, 'agent-model.cjs')).agentModel(dataPort, token, HEADER)
             : undefined;
           // A tree the unpacking has just checked (ready() says verified) is not read again: only its inventory and CLI.
-          const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
+          const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir, guard,
             verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
             settingsQuiet:work => workbenchSettingsService ? workbenchSettingsService.exclusive(work) : work(),
@@ -678,7 +715,7 @@ else {
               : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-9b'} : undefined,
             fixture}));
           // An unpack failure reports its own reason; a tree that unpacked but cannot start reports harness_start_failed.
-          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
+          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (error?.code === 'data_unprotected') hostsFailure = 'data_unprotected'; else if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
           // A case Host also offers 知识库查证 when this installation has the knowledge engine. Nothing is asked at the
           // Host start: each question asks the data service, with Main's own token, whether the case's library is bound.
           const { homeRoute } = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture
@@ -780,7 +817,7 @@ else {
           // An open that gave way to a newer request is no failure: it answers null and logs nothing.
           return agentGateway.open(event.sender.id, caseId).catch(error => {
             if (error?.message === 'Superseded') return null;
-            console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动');
+            console.error('[agent-workbench] open failed:', error?.message); throw Error(error?.code === 'too_many_cases' ? '打开的案件过多，请先关闭一个案件窗口' : '隔离会话未能启动');
           });
         });
         ipcMain.on('fundstrace:agent-canvas', (event, selection) => {

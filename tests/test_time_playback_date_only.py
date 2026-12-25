@@ -191,12 +191,12 @@ def source_postings(client, make_case, timed=0):
     """
     cid = make_case("SYN date-only source posting")
     rows = []
-    for number, stamp, value, balance, label in [("SYN-WITNESS", "2037-02-03 09:00:00", "10.00", "100.00", "转账"),
+    for number, stamp, value, balance, label in [("SYN-WITNESS1", "2037-02-03 09:00:00", "10.00", "100.00", "转账"),
                                                 ("SYN-NEGATIVE", "2037-02-03", "-5.00", "105.00", "退费"),
                                                 *((f"SYN-REFUND-{n}", f"2037-02-03 10:00:{n:02d}", "-1.00", f"{105 + n}.00", "退费")
                                                   for n in range(1, timed + 1))]:
         values = {"交易账号": "000A", "交易方户名": "SYN owner", "交易时间": stamp, "交易金额": value, "交易余额": balance,
-                  "收付标志": "出", "交易对手账卡号": "000B", "交易流水号": number, "凭证号": "SYN voucher",
+                  "收付标志": "出", "交易对手账卡号": "000B", "交易流水号": number, "凭证号": "SYN voucher1",
                   "交易币种": "CNY", "交易是否成功": "成功", "交易类型": label, "摘要说明": "SYN " + label}
         rows.append([values.get(header, "") for header in SOURCE_HEADERS])
     stream = io.StringIO(newline="")

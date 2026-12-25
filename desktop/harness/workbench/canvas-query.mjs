@@ -26,6 +26,24 @@ function sidecar(port, bootstrap, body, timeout, stop) {
   });
 }
 
+// A document of the case folder for the Agent: its bytes come from the Host, and the sidecar's reader gives its words.
+function readDocument(port, bootstrap, {kind, from, data}, signal) {
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(Error('Document reader unavailable')), body = Buffer.concat([Buffer.from(JSON.stringify({kind, from}) + '\n'), Buffer.from(data, 'base64')]);
+    const req = http.request({hostname:'127.0.0.1', port, method:'POST', path:'/__desktop/read-document', agent:false, signal:AbortSignal.any([AbortSignal.timeout(250_000), signal]),
+      headers:{'x-fundstrace-desktop':bootstrap, 'x-ft-canvas-owner':'desktop-main', 'content-type':'application/octet-stream', 'content-length':body.length}}, res => {
+      const parts = [];
+      let size = 0;
+      res.on('data', part => { parts.push(part); if ((size += part.length) > 1_048_576) { fail(); res.destroy(); } });
+      res.on('error', fail);
+      res.on('close', fail);
+      res.on('end', () => { try { if (res.statusCode !== 200) throw Error(); resolve(JSON.parse(Buffer.concat(parts))); } catch { fail(); } });
+    });
+    req.on('error', fail);
+    req.end(body);
+  });
+}
+
 // `patience`: how long a question waits for the case to be ready. A read queues behind the pages' own, some seconds each
 // on a large library, and never behind a write.
 export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000) {
@@ -59,6 +77,12 @@ export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000
       child.once('exit', () => { signal.removeEventListener('abort', stop); stop(); });
       child.on('message', async message => {
         if (message?.type === 'ftdb.refused') return refusals.get(message.id)?.resolve(true);
+        if (message?.type === 'ftfile.read') {
+          const {id} = message;
+          if (typeof id !== 'string' || id.length > 64 || typeof message.data !== 'string' || message.data.length > 17_000_000) return;
+          const result = await readDocument(port, bootstrap, message, signal).catch(() => null);
+          return send({type:'ftfile.words', id, result});
+        }
         const task = tasks.get(message?.id);
         if (!task) return;
         const {type, id, call, params} = message;

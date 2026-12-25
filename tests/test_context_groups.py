@@ -11,7 +11,7 @@ def read_context(client, cid, flow_id):
 
 def test_confirmed_pair_is_one_context_group_with_two_unchanged_ledger_balances(client, make_case):
     cid = make_case("Synthetic same transaction context")
-    observations = imported(client, cid, pair("SYN-CONTEXT"))
+    observations = imported(client, cid, pair("SYN-CONTEXT1"))
     anchor = next(row for row in observations if row["raw_self_account"] == "SYN-A")
     result = read_context(client, cid, anchor["id"])
     assert len(result["rows"]) == 2
@@ -48,7 +48,7 @@ def test_equal_time_unknown_records_are_not_ordered_by_amount_or_id(client, make
 
 def test_context_uses_recorded_time_for_before_after_and_withdraws_conflicting_membership(client, make_case):
     cid = make_case("Synthetic chronological context")
-    observations = imported(client, cid, pair("SYN-BEFORE", day="01") + pair("SYN-ANCHOR", day="02") + pair("SYN-AFTER", day="03"))
+    observations = imported(client, cid, pair("SYN-BEFORE1", day="01") + pair("SYN-ANCHOR", day="02") + pair("SYN-AFTER1", day="03"))
     anchor = next(row for row in observations if row["trade_no"] == "SYN-ANCHOR-SYN-A")
     result = read_context(client, cid, anchor["id"])
     assert {row["context_relation"] for row in result["rows"] if row["trade_no"].startswith("SYN-BEFORE-")} == {"before"}

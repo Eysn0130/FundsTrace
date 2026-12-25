@@ -34,8 +34,8 @@ def test_tied_cards_keep_ledger_identity_and_source_values_after_package_restore
 def test_transaction_cooccurrence_does_not_invent_card_binding_for_another_time(client, make_case):
     cid = make_case('Synthetic observed relation scope')
     accepted(client, cid, [('tx.csv', table('transaction', [
-        transaction(**{'交易流水号': 'SYN-EXPLICIT'}),
-        transaction(**{'交易账号': '', '交易时间': '2026-01-02 10:00:00', '交易流水号': 'SYN-MISSING'}),
+        transaction(**{'交易流水号': 'SYN-EXPLICIT1'}),
+        transaction(**{'交易账号': '', '交易时间': '2026-01-02 10:00:00', '交易流水号': 'SYN-MISSING1'}),
     ]))])
     rows = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': 'observations'}).json()['items']
     assert len({row['payer_account'] for row in rows}) == 2

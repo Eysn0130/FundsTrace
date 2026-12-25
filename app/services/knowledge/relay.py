@@ -48,6 +48,8 @@ class Relay:
         # Consecutive model process failures; set to fail the task at MODEL_FAILURES.
         self.failures = 0
         self.model_failed = False
+        self.held = 0  # requests of this task held right now because other work has the model
+        self.counting = threading.Lock()
         self.tool_evidence = []
         self.verified_ids = []
         self.positions = {}
@@ -62,6 +64,14 @@ class Relay:
         self.dsh_key = secrets.token_hex(24)
         self.question_start = 0
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def waiting(self):
+        return self.held > 0
+
+    def hold(self, change):
+        with self.counting:
+            self.held += change
 
     def start_question(self, pages):
         self.pages = pages
@@ -89,6 +99,18 @@ class Relay:
                 "embedding": sum(c["role"] == "embedding" for c in self.calls),
                 "wiki": sum(c["role"] == "wiki" for c in self.calls),
                 "dsh": sum(c["role"] == "dsh" for c in self.calls)}
+
+
+def unanswered(calls):
+    """Why the engine lacks a model answer: "length" (cut at the token limit), "request" (never answered) or None.
+
+    The engine repeats a request that broke off with the same body, so only a body without any whole answer counts.
+    A cut answer has reached the engine and disqualifies the batch, whatever else came back for the same body."""
+    if any(call.get("finish") == "length" for call in calls):
+        return "length"
+    asked = {(call["role"], call.get("sha256")) for call in calls}
+    whole = {(call["role"], call.get("sha256")) for call in calls if call.get("code") == 200 and not call.get("transport")}
+    return "request" if asked - whole else None
 
 
 def _observe(event, payload):
@@ -218,6 +240,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 except Yield as yielded:
                     wait = yielded.retry_after
+                    busy = yielded.busy
                     if yielded.failed:
                         owner.failures += 1
                         event["failed"] = event.get("failed", 0) + 1
@@ -234,7 +257,12 @@ class _Handler(BaseHTTPRequestHandler):
                 event["cut"] = True
                 self.close_connection = True
                 return
-            if (not batch and time.monotonic() - began + wait > FOREGROUND_WAIT) or owner.closed.wait(wait):
+            owner.hold(busy)
+            try:
+                ended = not batch and time.monotonic() - began + wait > FOREGROUND_WAIT or owner.closed.wait(wait)
+            finally:
+                owner.hold(-busy)
+            if ended:
                 event["code"] = 503
                 self.send_response(503)
                 self.send_header("Retry-After", str(max(1, round(wait))))
