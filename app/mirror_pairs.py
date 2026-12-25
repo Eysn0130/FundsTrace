@@ -2535,6 +2535,7 @@ def _pending_candidates(case_id, used, classes=None):
         classes = classes or _Classes(case_id)
         source, params = mirror_relations.comparison_source(classes.books, case_id)
         reversals, paired = classes.reversals
+        from . import evidence_resolution
         chosen = db.q_raw(f"""with ef as materialized (
                 select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
                     raw_payer_account,raw_payee_account,payer_name,payee_name
@@ -2567,6 +2568,19 @@ def _pending_candidates(case_id, used, classes=None):
                     join account_partial_matches m on m.case_id=? and m.flow_id=l.id
                         and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
                 where m.account in (select account from own) and l.counter not in (select account from own)
+            ), disputed as (
+                select entity_id account,unnest(json_extract_string(details_json,'$.disputed_cards[*]')) card
+                from resolution_entities where case_id=? and contains(details_json,'"disputed_cards"')
+            ), beside as (
+                -- Several accounts of one holder may stand under one card: whose card it is, one of them, says
+                -- nothing of a payment to the card that another of them books.
+                select distinct {evidence_resolution.sql_key('c.own_card')} card,e.self_account account
+                from flow_source_cards c join ef e on e.id=c.flow_id where c.case_id=? and c.own_card<>e.self_account
+            ), under as (
+                select l.id,s.account from loose l join base b on b.id=l.id join beside s
+                    on s.card={evidence_resolution.sql_key('case when l.paying then b.raw_payee_account else b.raw_payer_account end')}
+                where s.account<>l.counter
+                union select l.id,d.account from loose l join disputed d on d.card=l.counter
             ), ambiguous as (
                 select id from digits group by id having count(distinct account)>1
             ), opposite as (
@@ -2583,9 +2597,12 @@ def _pending_candidates(case_id, used, classes=None):
                 union select l.id,m.account from loose l join base b on b.id=l.id
                     join account_spelling_matches m on m.case_id=?
                         and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
+                -- A card kept apart from an account (disputed_cards), or written on the own rows of another.
+                union select id,account from under
             ), linked as (
                 select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
-                where l.counter not in (select account from own) and n.account<>l.counter
+                where (l.counter not in (select account from own) or (l.id,n.account) in (select (id,account) from under))
+                  and n.account<>l.counter
                   and l.id not in (select id from ambiguous)
                   and exists (select 1 from base o where o.self_account=n.account and o.amount=l.amount and o.currency=l.currency
                       and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
@@ -2605,7 +2622,7 @@ def _pending_candidates(case_id, used, classes=None):
             from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
               or b.id in (select partial_id from opposite) or b.id in (select id from opposite)""",
-            [*params, case_id, case_id, case_id, case_id])
+            [*params, case_id, case_id, case_id, case_id, case_id, case_id])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
@@ -4059,6 +4076,33 @@ def _card_links(case_id, pairs):
     return {pair: link for pair, link in candidates.items() if link[0] not in owned}
 
 
+def _answered_numbers(case_id, pairs):
+    """``{(number, account)}``: the numbers the two records of each (payer, payee) pair write for the other's own account."""
+    rows = {row["id"]: row for row in db.q_raw("""select id,payer_account,payee_account,self_account from flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in pairs for flow_id in pair})])}
+    return {(number, account) for payer, payee in pairs if payer in rows and payee in rows
+            for number, account in ((rows[payer]["payee_account"], rows[payee]["self_account"]),
+                                    (rows[payee]["payer_account"], rows[payer]["self_account"]))
+            if number and account and number != account}
+
+
+def answered_cards(case_id):
+    """``{(card, account)}`` the user's standing "same" answers state, whatever the account register's reading of the
+    card is meanwhile (evidence_resolution._Disputes). A model's answer states none (_judged_cards)."""
+    facts, _, decisions = _standing(case_id)
+    return _answered_numbers(case_id, [
+        tuple(sorted(pair, key=lambda flow_id: decisions[decision_id]["sides"].get(flow_id) != "payer"))
+        for pair, (relation, decision_id) in facts.items() if relation == "same" and decisions[decision_id]["actor"] == "user"])
+
+
+def _disputed_cards(case_id, numbers):
+    """The (card, account) of ``numbers`` the case keeps apart although the register gives the account the card."""
+    from . import account_keys
+    disputed = {(card, row["entity_id"]) for row in db.q_raw("""select entity_id,json_extract_string(details_json,'$.disputed_cards[*]') cards
+        from resolution_entities where case_id=? and contains(details_json,'"disputed_cards"')""", [case_id]) for card in row["cards"]}
+    return disputed & {tuple(map(account_keys.full_number, pair)) for pair in numbers}
+
+
 def _card_bindings(case_id, cards):
     """``{card: {account}}`` the tables of the case state beside each of these numbers."""
     bound = defaultdict(set)
@@ -4559,7 +4603,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from datetime import datetime, timezone
     from uuid import uuid4
     from fastapi import HTTPException
-    from . import analysis_snapshot
+    from . import account_keys, analysis_snapshot
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
@@ -4646,10 +4690,14 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             # A number the tables tie to another account, or to several, is a binding (F48): the
             # answer cannot make it this account's.
             oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
-            links = _card_links(case_id, oriented)
-            bound = _card_bindings(case_id, {card for card, _ in links.values()})
-            if any(bound.get(card, {account}) != {account} for card, account in links.values()):
+            disputed = _disputed_cards(case_id, _answered_numbers(case_id, oriented))
+            links = {*_card_links(case_id, oriented).values(), *disputed}
+            bound = _card_bindings(case_id, {card for card, _ in links})
+            # Where only a holder's name speaks against the register's card, the user may say it is the account's.
+            if any(bound.get(card, {account}) - ({card} if actor == "user" and (card, account) in disputed else set()) != {account}
+                   for card, account in links):
                 raise ServiceError(409, "mirror_card_bound", "这张卡号已对应其他账户（一卡绑定多个账户），不能凭户名认定为同一笔")
+        answered = answered_cards(case_id)
         sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
         seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
         basis = {"facts": facts, "score_same": rows[0]["score_same"]}
@@ -4676,7 +4724,15 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
         decision_id = decision_ids[0]
         aliases = card_aliases(case_id)
-        rebuild(case_id)
+        changed_cards = {tuple(map(account_keys.full_number, pair)) for pair in answered_cards(case_id) ^ answered}
+        if any(account in bound for card, account in changed_cards
+               for bound in [_card_bindings(case_id, {card}).get(card, ())]):
+            # Whose card it is follows from the answer (evidence_resolution._Disputes), for every record of the card.
+            from . import event_resolution, evidence_resolution
+            evidence_resolution.rebuild(case_id)
+            event_resolution.rebuild(case_id, force_full=True)
+        else:
+            rebuild(case_id)
         if card_aliases(case_id) != aliases:
             from . import case_reversals, event_resolution
             if case_reversals.concerned(case_id):
