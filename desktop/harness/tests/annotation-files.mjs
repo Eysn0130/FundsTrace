@@ -151,7 +151,7 @@ await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft
 const formatted=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);
 assert.match(formatted.excerpt,/37\.5%/);assert.match(formatted.excerpt,/000042/);assert.match(formatted.excerpt,/仅显示标签/);assert.match(formatted.excerpt,/2024-01-01/);assert.match(formatted.excerpt,/F4 = -1,234,567\.89/);assert.doesNotMatch(formatted.excerpt,/987654|不应引用的隐藏列|不要引用/);
 for (const [index,expected] of ['37.5%','000042','仅显示标签','2024-01-01'].entries()) {
- await page.mouse.click(r.x+index*73+15,r.y+77);
+ await page.mouse.click(r.x+[15,88,165,260][index],r.y+77);
  const shown=await excel.locator('#sr-selection').textContent();
  assert.ok(shown.includes(expected),'visible selected cell '+index+' = '+shown);
 }
@@ -209,7 +209,7 @@ await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft
 assert.match(await page.evaluate(()=>window.agentPreviewDock.annotationTarget().draft.items().at(-1).source.excerpt),/^Synthetic file text/);
 // A number wider than its column is drawn and spoken as ###; its quote carries the full display value.
 frame=await open('grid.xlsx');await excel.waitFor();await delay(450);
-const at=await plane.boundingBox();await page.mouse.click(at.x+4*74+20,at.y+77);
+const at=await plane.boundingBox();await page.mouse.click(at.x+345,at.y+77);
 assert.match(await excel.locator('#sr-selection').textContent(),/#{3,}/);
 await frame.getByRole('button',{name:'引用到对话'}).click({timeout:6000});
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===9);

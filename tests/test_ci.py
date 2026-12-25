@@ -493,7 +493,9 @@ class AwaitTrainTests(unittest.TestCase):
     def test_a_pr_into_a_train_branch_never_reports_the_required_check(self):
         for needs in (needs_for("python"), self.light("python"), needs_for("react"), self.light("desktop"), self.light()):
             self.assertEqual(self.gate(needs, "PR required", "train/113-next")[0], 1)
-            self.assertEqual(self.gate(needs, self.waiting_name(), "train/113-next")[0], 0)
+            code, output, _ = self.gate(needs, self.waiting_name(), "train/113-next")
+            self.assertEqual(code, 0)
+            self.assertIn("可按复核结论并入车次分支", output)
         broken = self.light("python")
         broken["affected"]["result"] = "failure"
         self.assertEqual(self.gate(broken, self.waiting_name(), "train/113-next")[0], 1)
@@ -543,7 +545,10 @@ class AwaitTrainTests(unittest.TestCase):
 
     def test_workflow_runs_python_only_on_trains_or_full_ci(self):
         workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
-        self.assertIn("branches: [main, 'train/**']", workflow)
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            text = path.read_text(encoding="utf-8")
+            if "\n  pull_request:\n    branches:" in text:
+                self.assertIn("\n  pull_request:\n    branches: [main, 'train/**']\n", text, path.name)
         self.assertIn("types: [opened, synchronize, reopened, labeled]", workflow)
         self.assertIn("FULL: ${{ github.base_ref == 'main' && (startsWith(github.head_ref, 'train/') || "
                       "contains(github.event.pull_request.labels.*.name, 'full-ci')) }}", workflow)

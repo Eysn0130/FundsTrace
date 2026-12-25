@@ -397,6 +397,26 @@ def investigated(session, revision, position, staged):
                and json.loads(r["counts_json"]) == expected for r in attempts)
 
 
+TWICE = "use_chosen_twice"
+
+
+def _chosen_twice(session, revision, position, staged):
+    """Whether another column of the same table is staged for a use that cannot stand beside this one.
+
+    A table has one transaction time, and an amount or its split, never both. The two answers contradict each
+    other, so neither enters unaided; the user may still take either."""
+    scope, covers = staged["scope"], table_import._MODEL_COVERS
+    for row in db.q_raw("""select decision_json from import_column_decisions
+                           where case_id=? and import_id=? and preview_revision=? and position<>?""",
+                        [session["case_id"], session["import_id"], revision, position]):
+        other = json.loads(row["decision_json"])
+        if (other.get("column") not in (None, staged["column"]) and other.get("field") in covers
+                and all(other["scope"].get(key) == scope[key] for key in ("member_path", "header_row"))
+                and (staged["field"] in covers[other["field"]] or other["field"] in covers[staged["field"]])):
+            return True
+    return False
+
+
 def suggestion(session, revision, position, staged):
     """Use the same eligibility for the visible action and the late batch."""
     if not investigated(session, revision, position, staged):
@@ -414,7 +434,11 @@ def suggestion(session, revision, position, staged):
             and (previous_question(staged) or staged["admission"] == "confirm_required")
             and not _confirmation_valid(session, revision, position, staged, explain_source=True)):
         return None
-    return import_agreement.current(staged)
+    now = import_agreement.current(staged)
+    if (now["admission"] == "auto" and now["proof"]["kind"] == "assessed_column"
+            and _chosen_twice(session, revision, position, staged)):
+        return import_agreement.suggested(staged, TWICE)
+    return now
 
 
 def _verify_assessed(case_id, import_id, session, position, staged):
@@ -532,7 +556,8 @@ def _staged(case_id, import_id, session, choice, revision):
                 case_id, import_id, session, staged):
             raise ServiceError(422, "column_decision_unproven", "余额链认定已失效，请重新预览")
     elif proof.get("kind") == import_assessed.KIND and not choice.confirmed_by_user:
-        if not _verify_assessed(case_id, import_id, session, choice.receipt_id, staged):
+        if (_chosen_twice(session, revision, choice.receipt_id, staged)
+                or not _verify_assessed(case_id, import_id, session, choice.receipt_id, staged)):
             # The evidence reader withholds a stale region just like a failed
             # proof. Preserve the source conflict at the confirmation API.
             imports._source(session)
