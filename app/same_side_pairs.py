@@ -53,7 +53,7 @@ from itertools import islice, product
 import json
 import re
 
-from . import counterparty, db, importer, table_import
+from . import counterparty, db, importer, posting_prints, table_import
 from .principal_ledger import KNOWN_CURRENCIES
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
@@ -877,8 +877,8 @@ def _numbers_differ(left_rows, right_rows):
 
 
 def _files(rows, flow_ids):
-    """The files whose rows state these flows."""
-    return {row["member_sha256"] for flow_id in flow_ids for row in rows[flow_id]}
+    """The files whose rows state these flows; the sheets of one workbook are one."""
+    return {_workbook(row) or row["member_sha256"] for flow_id in flow_ids for row in rows[flow_id]}
 
 
 def _two_ended(case_id):
@@ -1012,7 +1012,7 @@ def _two_ended(case_id):
             places.setdefault((clock(row), row["moment"], row["payer"], row["payee"]), ([], [peer for peer in alike if peer["own"]]))[0].append(row)
     for everyone, booked in places.values():
         everyone, booked = sorted(everyone, key=stated), sorted((row for row in booked if row["id"] in usable), key=stated)
-        for file in sorted(_files(rows, [row["id"] for row in everyone])):
+        for file in sorted(_files(rows, [row["id"] for row in everyone]), key=str):
             listed, used = [row for row in everyone if file in _files(rows, [row["id"]])], 0
             for side in ("payer", "payee"):
                 held = {flow_id for row in listed for flow_id in joined.members(row["id"])}
@@ -1045,15 +1045,40 @@ def _two_ended(case_id):
                    for place, first in enumerate(may) for second in may[:place]):
                 torn.add(row["id"])
     said = lambda row: {part.strip() for part in (row["summary"] or "").split("；")} - {""}
+
+    def even(row, other):
+        """Whether neither table states a number the other lacks, or the balance after both is one."""
+        if row["balance"] is not None and row["balance"] == other["balance"]:
+            return True
+        return (numbered(row) or None) == (numbered(other) or None) and all(
+            None not in (left["issued"], right["issued"]) and left["unnamed"] == right["unnamed"]
+            and vector_relation(left["issued"], right["issued"]) == "same"
+            for left in rows[row["id"]] for right in rows[other["id"]])
+
+    # A number that one of the two tables alone writes proves no one payment, unless one of them lists so many of the
+    # other's again, each at a second of its own.
+    lists = defaultdict(set)
+    for everyone, _ in places.values():
+        for turn, row in enumerate(everyone):
+            for other in everyone[:turn]:
+                if not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond) and one(row, other):
+                    for files in product(_files(rows, [row["id"]]), _files(rows, [other["id"]])):
+                        lists[frozenset(files)].add(clock(row))
+
+    def again(row, other):
+        return even(row, other) or any(len(lists[frozenset(files)]) >= posting_prints.SECONDS_SHOWN for files in product(
+            _files(rows, [row["id"]]), _files(rows, [other["id"]])))
+
     for everyone, _ in places.values():
         for turn, row in enumerate(everyone := sorted(everyone, key=stated)):
             clocked = not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond)
             for other in () if row["id"] in torn else everyone[:turn]:
                 if other["id"] not in torn and (clocked or numbered(row) and numbered(row) == numbered(other)
-                        or said(row) <= said(other) or said(other) <= said(row)) and one(row, other):
+                        or said(row) <= said(other) or said(other) <= said(row)) and one(row, other) and again(row, other):
                     bind(row, other)
     partial = {pair(row, other) for row, alike, near in met if row["id"] in usable
-               for other in (*near, *(other for other in alike if other["id"] in usable and (row["id"] in torn or not proved(row, other))))
+               for other in (*near, *(other for other in alike if other["id"] in usable and (
+                   row["id"] in torn or not proved(row, other) or not other["own"] and not again(row, other))))
                if other["id"] in usable and not stands(row) and (other["own"] or not stands(other)) and one(row, other, lambda *_: True)}
     full = {pair(facts[members[0]], facts[flow_id]) for members in joined.sets.values() for flow_id in members[1:]}
     return full, partial, rows, {row["id"] for row, _, _ in met}
