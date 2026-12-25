@@ -94,7 +94,9 @@ def test_an_original_stored_as_a_source_is_not_changed_by_the_upgrade(client, ma
         earlier.setattr(table_structure_reading, "mappable_when_unread", lambda: False)
         earlier.setattr(upgrade_reread, "REREAD_GENERATION", 65)
         assert complete(client, case, preview(client, case, content, "synthetic.csv"), ready=True)["stage"] == "done"
-    upgrade_reread.run_pending()
+    assert upgrade_reread.run_pending()["reread"] == 1
+    listed = [item["reason"] for item in client.get(f"/api/v1/cases/{case}/reread").json().get("needs_review") or ()]
+    assert listed == (["reread_needs_review"] if content != BARE else [])
     assert [row["parser_version"] for row in db.q_raw("select parser_version from import_sources where case_id=?", [case])] == [
         table_import.CSV_ALIGNED_DIRECTION_SOURCE_PROFILE]
     assert client.get(f"/api/v1/cases/{case}/flows").json()["items"] == []
@@ -105,6 +107,15 @@ def test_a_column_of_another_use_is_no_own_account(client, make_case, taken):
     case = make_case()
     refused = _choose(client, case, preview(client, case, _file(), "synthetic.csv"), self_account=taken)
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "invalid_mapping"
+
+
+def test_a_statement_that_names_only_the_payer_may_mean_its_own_account(client, make_case):
+    rows = [f"2026-01-0{n} 10:00:00,借,10.00,{1000 - 10 * n}.00,6200000000000701" for n in range(1, 7)]
+    case = make_case()
+    view = preview(client, case, "\n".join(["交易时间,借贷标志,交易金额,余额,付款方账号", *rows]).encode(), "synthetic.csv")
+    chosen = _choose(client, case, view, self_account="付款方账号")
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["table_summary"]["accepted"] == 6
 
 
 def test_a_clock_in_a_column_of_its_own_can_be_chosen(client, make_case):
