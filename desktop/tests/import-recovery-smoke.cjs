@@ -19,7 +19,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function syntheticCsv() {
   const rows = Array.from({ length: UNIQUE_ROWS }, (_, index) =>
-    `SYN-${String(index).padStart(6, '0')},2026-01-01 10:00:00,000SYN-A,000SYN-B,${index % 2 === 0 ? '123.45' : '0.55'},CNY,synthetic recovery`);
+    `SYN-${String(index).padStart(6, '0')},2026-01-01 ${new Date((36000 + index) * 1000).toISOString().slice(11, 19)},000SYN-A,000SYN-B,${index % 2 === 0 ? '123.45' : '0.55'},CNY,synthetic recovery`);
   return Buffer.from(['流水号,交易时间,付款账号,收款账号,交易金额,币种,摘要', ...rows, rows[0], rows[1], rows[0], ''].join('\n'), 'utf8');
 }
 
