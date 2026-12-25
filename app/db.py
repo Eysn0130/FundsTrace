@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 
 import duckdb
 
-from . import duckdb_engine, write_resources
+from . import duckdb_engine, foreground, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -57,7 +57,12 @@ class _WritersLock:
     def acquire(self, blocking=True, timeout=-1):
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
-        return self._inner.acquire(blocking, timeout)
+        if self._inner.acquire(blocking=False):
+            return True
+        if not blocking:
+            return False
+        with foreground.waiting():
+            return self._inner.acquire(timeout=timeout)
 
     def release(self):
         self._inner.release()
@@ -555,11 +560,24 @@ def canvas_write(operation, size=0):
     nobody else can write then, a case or canvas cannot be deleted, and the two transactions share no row.
     Once what was saved beside the holder reaches ``CANVASES_BESIDE``, or memory is short, it waits as before.
     """
-    global _canvases_beside
     _require_writable()
     if getattr(_transaction_state, "depth", 0):
         with transaction() as connection:
             return operation(connection)
+    with foreground.waiting():
+        taken, result = _canvas_beside(operation, size)
+    if not taken:
+        return result
+    try:
+        with transaction() as connection:
+            return operation(connection)
+    finally:
+        _lock.release()
+
+
+def _canvas_beside(operation, size):
+    """(False, the result) once saved beside the holder of the writers' lock, or (True, None) holding that lock."""
+    global _canvases_beside
     beside = True
     while not _lock.acquire(timeout=0.1 if beside else -1):
         with _canvas_gate:
@@ -571,16 +589,12 @@ def canvas_write(operation, size=0):
                 result = operation(connection)
                 _canvases_beside -= size
                 connection.execute("commit")
-                return result
+                return False, result
             except (duckdb.OutOfMemoryException, duckdb.TransactionException):
                 beside = False  # Rolled back. A commit short of memory is a TransactionException.
             finally:
                 connection.close()  # An open transaction is rolled back.
-    try:
-        with transaction() as connection:
-            return operation(connection)
-    finally:
-        _lock.release()
+    return True, None
 
 
 SCHEMA = """
