@@ -1379,3 +1379,58 @@ def test_a_balance_of_what_is_owed_moves_against_the_flag(rows, kept):
     row, asked = _open_end(["交易时间", "本方账号", "收付标志", "交易金额", "余额"],
                            [[f"2024-01-0{day} 10:00:00", OWN, *cells] for day, cells in enumerate(turned, 1)])
     assert row["balance"] is None and asked
+
+
+def _wide_record(width, cells):
+    row = [""] * width
+    for column, cell in cells.items():
+        row[column - 1] = cell
+    return row
+
+
+def _unproved_table():
+    """42 columns, the balance going on in neither order, account numbers of other lengths above."""
+    head = _wide_record(42, {
+        1: "交易卡号", 2: "交易账号", 3: "交易方户名", 4: "交易方证件号码", 5: "交易时间", 6: "交易金额", 7: "交易余额", 8: "收付标志", 9: "交易币种",
+        10: "交易类型", 11: "反馈时间", 12: "任务流水号", 13: "客户号", 14: "开户行", 15: "账户类别", 16: "渠道", 17: "渠道代码", 18: "交易流水号",
+        19: "对手户名", 20: "交易对方账号", 21: "交易对方卡号", 22: "对手身份证号", 23: "对手开户行", 24: "对手余额", 25: "摘要说明", 26: "交易网点名称",
+        27: "交易网点代码", 28: "日志号", 29: "传票号", 30: "凭证种类", 31: "凭证号", 32: "现金标志", 33: "终端号", 34: "交易是否成功", 35: "交易发生地",
+        36: "商户名称", 37: "商户号", 38: "IP地址", 39: "MAC地址", 40: "交易柜员号", 41: "备注", 42: "查询反馈"})
+
+    def line(day, flag, amount, balance, party, log):
+        return _wide_record(42, {1: CARD, 3: "甲", 5: f"2024-01-0{day} 09:00:00", 6: amount, 7: balance, 8: flag, 9: "CNY", 19: "乙乙", 20: party,
+                                 25: "转账", 27: "100200", 28: log, 34: "成功"})
+    rows = [line(4, "进", "10.00", "110.00", "62220000000001111", "123456781"), line(1, "出", "20.00", "990.00", "6222000000000000222", "123456782"),
+            line(7, "进", "5.00", "9.00", "62220000000003333", "123456783")]
+    return head, rows, line(3, "出", "15.00", "80.00", "1234567890123", "123456784"), 34, 20
+
+
+def _proved_table():
+    """27 columns, the balance going on, the counterparty's number written as account and as card."""
+    head = ["交易日期", "交易时间", "账号", "卡号", "户名", "借贷标志", "币种", "交易金额", "对手账号", "对手卡号", "交易余额", "对手户名", "对手身份证号",
+            "对手开户行", "摘要", "交易网点名称", "交易是否成功", "传票号", "IP地址", "MAC地址", "对手交易余额", "交易流水号", "日志号", "终端号",
+            "商户名称", "商户号", "备注"]
+
+    def line(day, flag, amount, balance, party, name, summary, voucher, log, note):
+        return _wide_record(27, {1: f"2024-01-0{day}", 2: "09:00:00", 3: CARD, 5: "甲", 6: flag, 7: "CNY", 8: amount, 9: party, 10: party, 11: balance,
+                                 12: name, 15: summary, 17: "00", 18: voucher, 23: log, 27: note})
+    rows = [line(3, "贷", "10.00", "110.00", "6222000000000000111", "乙乙乙", "转账", "A1234567", "123456781", "货款"),
+            line(4, "借", "20.00", "90.00", "6222000000000000222", "丙丙丙", "消费", "B1234567", "123456782", "备用"),
+            line(5, "贷", "5.00", "95.00", "622200000000333", "", "转存", "C1234567", "123456783", "")]
+    return head, rows, line(6, "借", "15.00", "80.00", "6222000000000000444", "丁丁丁", "", "12345678", "123456784", ""), 23, 9
+
+
+@pytest.mark.parametrize("table", [_unproved_table, _proved_table])
+@pytest.mark.parametrize("end", ["\r\n", ""])
+def test_a_new_counterparty_account_in_its_place_is_taken_from_a_cut_row(table, end):
+    head, rows, last, width, place = table()
+
+    def read_last(cells):
+        return _last(table_import.parse(("\r\n".join(",".join(row) for row in (head, *rows, cells)) + end).encode(), suffix=".csv",
+                                        _auto_event_profile=True, _structure_reading=True, _amount_sign=True))
+    record, row = read_last(last[:width])
+    assert (str(row["amount"]), row["payer_account"], row["payee_account"]) == ("15.00", CARD, last[place - 1])
+    assert "移来" not in json.dumps(record["details"], ensure_ascii=False)
+    # The account's cell itself missing, all to its right has moved: nothing of the row is booked.
+    record, row = read_last([*last[:place - 1], *last[place:width]])
+    assert row is None and record["disposition"] == "unresolved"

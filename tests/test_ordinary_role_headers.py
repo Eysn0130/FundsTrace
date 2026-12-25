@@ -126,7 +126,11 @@ def test_product_number_does_not_pick_the_ledger_owner(client, make_case):
     values = ["0011111111", "0099999999", "合成甲", "2041-01-01 10:00:11", "19.11", "借", "0002111122", "合成乙"]
     case = make_case("SYN product ledger")
     view = preview(client, case, lines(headings, values))
-    assert "self_account" not in view["mapping"] and view["stats"]["ok"] == 0
+    # From v15 on the account number beside it is the own account; before, the reading took neither.
+    assert view["mapping"]["self_account"] == "核算账号" and view["stats"]["ok"] == 1
+    assert _commit(client, case, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert (flow["payer_account"], flow["payee_account"]) == ("0011111111", "0002111122")
 
 
 def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(client, database, make_case):

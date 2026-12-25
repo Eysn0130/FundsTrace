@@ -31,6 +31,18 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F92 (v15, 2026-12-24): a 币种 beside 原币金额 is the currency of 原币金额 and
+  not of 变动金额, 交易金额 or an income or expense column. Where the figures
+  differ the balance says which one moved; where it does not, 原币金额 and its
+  currency are taken and the row is asked (original_currency).
+- F93 (v15, 2026-12-24): common ways to write a transaction time or amount
+  (importer.NEAR_SYNONYMS: 业务日期时间, 账面数额, a pair 存入数额 / 取出数额 ...)
+  are read where nothing else in the row names that item. A table without a
+  heading row by every rule before, with a row that names an account and either
+  a time or an amount beside a column that may be the other in words no rule
+  knows (办理日期, 钱数), is shown with that column open: the user, the
+  questions or a closing balance chain decide it, and no row is counted on the
+  look of a column alone.
 - F90 (v13, 2026-12-24): a timed row whose text names a kind before its total
   word (转账合计, 7月份货款合计) may be a payer's remark. It is a total only
   where its amount is the sum of the counted rows and its balance has not
@@ -135,6 +147,8 @@ PLAN_FLAG = "_table_structure_read"
 # amounts, the counterparty's two accounts and a time written twice (F86);
 # 原币金额 as the only amount, 2020-01-02-03.04.05.123456, the domestic currency
 # code 001 cell by cell, the unexplained status I or A and the flags I and O (F91).
+# It gives a currency column beside 原币金额 to 原币金额 (F92) and looks once more for the
+# heading row of a table that writes its date or its amounts in other words (F93).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = tuple(range(2, 15))
@@ -232,6 +246,16 @@ def open_currencies():
 
 def exported_codes():
     """F91."""
+    return _since(15)
+
+
+def original_currency():
+    """F92."""
+    return _since(15)
+
+
+def near_headings():
+    """F93."""
     return _since(15)
 
 
@@ -1269,3 +1293,22 @@ def running_total_cell(text):
     With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
     """
     return bool(_RUNNING_TOTAL_CELL.fullmatch(_total_text(text)))
+
+
+# A side of a posting, named in a cell above the heading: that cell may be the upper level of the heading.
+_SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方|第三方|关联|收方|付方|收款|付款|汇款|转入|转出|汇入|汇出|受益|商户|户主|单位")
+# The other side alone: a note may name the own side (本方账号：…) or a unit (单位：元), never this one.
+_OTHER_SIDE_WORD = re.compile("|".join(word for word in _SIDE_WORD.pattern.split("|")
+                                       if word not in ("本方", "我方", "本端", "单位")) + "|往来|他行")
+# A note listing column names (账号、户名) heads those columns.
+_LISTED_COLUMNS = re.compile(r"[:：].*(?:[账帐卡]号|[账帐]户|户名|姓名|名称)\s*(?:$|[、,，/和及])")
+_TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报表))\S*(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?")
+_NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
+
+
+def title_or_note(text):
+    """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
+    heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
+    text = unicodedata.normalize("NFKC", text).strip()
+    return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
+                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))

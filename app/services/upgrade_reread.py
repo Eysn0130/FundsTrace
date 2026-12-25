@@ -245,6 +245,13 @@ from .cases import ServiceError
 #      where its clock does not (20240105., 5).
 #      A counterparty number named twice in one heading, or as the payee or payer
 #      beside an own account, is the counterparty's.
+#      F92: a currency column beside 原币金额 is the currency of 原币金额. Another
+#      amount of the row that differs from it is read in the account's currency
+#      where the balances move by it, and otherwise 原币金额 is taken with its currency.
+#      F93: 业务日期时间, 账面数额, 存入数额 / 取出数额 ... are read as time and amounts where
+#      nothing else in the row names the item; a ledger whose time or amount is headed in
+#      words no rule knows is shown with that column open instead of not at all, and counts
+#      nothing until it is decided; an original the reading before could read is read alike.
 REREAD_GENERATION = 55
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

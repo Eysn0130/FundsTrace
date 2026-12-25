@@ -121,7 +121,7 @@ def test_a_two_ended_record_with_no_way_stated_is_neither_income_nor_expense(cli
     record = client.get(f"/api/context/{flow['id']}/record/{flow['id']}", params={"case_id": case_id},
                         headers={"X-FundsTrace-Review": opened["review"]["token"]})
     assert record.status_code == 200 and "付款方与收款方是同一账户" in record.json()["message"], record.text
-    assert "1 条本人账户内划转" in source_ledger.direction_question_export_note(0, source_ledger.question_counts(case_id))
+    assert "1 条本人账户内划转" in source_ledger.question_export_note(case_id)
     found = _get(client, f"/api/v1/cases/{case_id}/flows", granularity="observations", account=A)["items"]
     assert len(found) == 2
 
@@ -1083,6 +1083,25 @@ def test_a_leg_whose_other_print_names_the_other_party_keeps_that_party(client, 
             stamp + timedelta(hours=1), counter, "借", Decimal("12.34"), balance - Decimal("12.34"), serial)]))
     ends = db.q_raw("select distinct payer_account payer,payee_account payee,own_transfer from effective_flows where case_id=? and amount=12.34", [case_id])
     assert ends == [{"payer": ACCOUNT, "payee": party, "own_transfer": None}]
+
+
+def test_a_move_counted_on_neither_side_never_says_it_is_counted(client, database, make_case):
+    """Its state asks as well: neither the note of its dot nor the export says the row is in the sums."""
+    from app import source_ledger
+
+    case_id = make_case("SYN neither side")
+    _import(client, case_id, "two.csv", _csv(
+        ["交易时间", "付款账号", "收款账号", "交易金额", "币种", "交易类型", "交易是否成功（1成功 2处理中）"], [
+            ["2026-01-05 10:00:00", SHOP, A, "1000.00", "CNY", "转账", "1"],
+            ["2026-01-05 11:00:00", SHOP, A, "7.00", "CNY", "转账", "2"],
+            ["2026-01-06 10:00:00", A, A, "300.00", "CNY", "活期转定期", "2"]]))
+    assert _sums(client, case_id)[:3] == (3, "1007.00", "0.00")
+    ids = {str(row["amount"]): row["id"] for row in database.q_raw("select id,amount from effective_flows where case_id=?", [case_id])}
+    counted, neither = (source_ledger.direction_question_note(case_id, ids[amount]) for amount in ("7.00", "300.00"))
+    assert "本行已照常计入资金统计" in counted
+    assert "已照常计入" not in neither and "未计入收支" in neither and neither.count("原第 4 行") == 1 and "原第 3 行" not in neither
+    note = source_ledger.question_export_note(case_id)
+    assert "1 条记录是否动账待判定，已照常计入" in note and "本案 1 条本人账户内划转" in note
 
 
 @pytest.mark.parametrize("holder,name", [("张三", "张三"), (None, "整存整取户")])

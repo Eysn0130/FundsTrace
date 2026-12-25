@@ -83,6 +83,14 @@ def complete(client, cid, view, *, legacy=False, ready=False, timeout=60):
     raise AssertionError("synthetic task timed out")
 
 
+def staging_closed(stores, timeout=60):
+    """The task closes its staging just after the stage it reports can be read."""
+    deadline = time.monotonic() + timeout
+    while not all(store._closed for store in stores) and time.monotonic() < deadline:
+        time.sleep(.005)
+    return bool(stores) and all(store._closed for store in stores)
+
+
 def scoped(members, bank):
     result, has_tx = [], False
     for path, content in members:

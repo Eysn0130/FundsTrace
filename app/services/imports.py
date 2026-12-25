@@ -2895,7 +2895,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
                 raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
-            import_column_decision.supersede(request)
+            # A stated layout or edited columns name every column anew: nothing earlier is kept.
+            named = getattr(body, "mapping", None) if column_edits is None else None
+            earlier = json.loads(session["mapping_json"] or "{}") if named else {}
+            import_column_decision.supersede(request, {
+                field for field, column in (named or {}).items() if earlier.get(field) == column})
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
             released = import_column_decision.release_unqualified(request)

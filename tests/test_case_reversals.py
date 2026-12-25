@@ -44,7 +44,7 @@ def test_a_reversal_in_the_next_file_takes_its_original_back(client, make_case, 
     assert _money_flows(client, cid) == LEFT
     edges = _edges(client, cid)
     assert not any(edge.get("possible_reversal") for edge in edges) and sum(edge["cnt"] for edge in edges) == 3
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 0
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == 0
     pairs = db.q_raw("select flow_id,role from case_reversals where case_id=? and paired", [int(cid)])
     assert sorted(row["role"] for row in pairs) == ["reversal", "reversed"]
     notes = [source_ledger.direction_question_note(int(cid), row["flow_id"]) for row in pairs]
@@ -128,7 +128,7 @@ def test_one_half_that_nothing_proves_the_same_counts_with_a_dot(client, make_ca
     _load(client, cid, w=bare(WHOLE), a=bare([PAID]))
     assert _money_flows(client, cid).count(("0000SYNA", "0000SYNB", "300.00")) == 1
     [edge] = [edge for edge in _edges(client, cid) if edge.get("possible_reversal")]
-    assert edge["possible_reversal"]["count"] == 1 and source_ledger.question_counts(int(cid))["possible_reversal"] == 1
+    assert edge["possible_reversal"]["count"] == 1 and source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1
     assert "待判定" in source_ledger.direction_question_note(int(cid), int(edge["possible_reversal"]["ids"][0]))
 
 
@@ -138,8 +138,8 @@ def test_a_reversal_written_any_way_finds_its_original(client, make_case, way, a
     cid = make_case("冲正的写法")
     _load(client, cid, a=[*BEFORE, PAID], b=[_row("01-10 10:06:00", way, amount, balance, B, "冲正", "N4"), *AFTER])
     assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
-    counts = source_ledger.question_counts(int(cid))
-    assert not counts["direction"] and not counts["possible_reversal"]
+    counts = source_ledger.reversal_counts(int(cid))
+    assert not source_ledger.open_questions(int(cid)) and not counts["possible_reversal"]
 
 
 def test_a_restored_case_finds_the_pair_again(client, make_case):
@@ -342,10 +342,10 @@ def test_the_row_beside_a_reversal_is_asked_nothing_once_the_original_is_found(c
     cid, plain = make_case("旁边的行"), lambda row: [*row[:7], "", *row[8:]]
     beside = plain(_row("01-10 10:20:00", "", "300.00", "", C, "其他", "Q9"))
     _load(client, cid, b=[plain(BACK), beside, *map(plain, AFTER)])
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 2
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == 2
     _load(client, cid, a=[*map(plain, BEFORE), plain(PAID)])
-    counts = source_ledger.question_counts(int(cid))
-    assert counts["possible_reversal"] == 0 and counts["direction"] == 1
+    counts = source_ledger.reversal_counts(int(cid))
+    assert counts["possible_reversal"] == 0 and source_ledger.question_counts(source_ledger.open_questions(int(cid)), "field") == {"direction": 1}
 
 
 @pytest.mark.parametrize("name", ("a.pdf", "a.csv"))
@@ -430,7 +430,7 @@ def test_two_exports_of_one_ledger_stay_one_where_a_later_file_takes_a_payment_b
         assert len(joined) == 1 and not open_pairs, word
         pairs = db.q_raw("select paired from case_reversals where case_id=?", [int(cid)])
         assert [row["paired"] for row in pairs] == ([True] * 3 if word == "冲正" else [])
-        assert not source_ledger.question_counts(int(cid))["possible_reversal"]
+        assert not source_ledger.reversal_counts(int(cid))["possible_reversal"]
     assert (seen["转账"], seen["冲正"]) == (65, 63), seen
 
 
@@ -458,7 +458,7 @@ def test_a_row_not_successful_is_asked_before_a_payment_that_went_through(client
         assert ways == counted, why
         rows = db.q_raw("select paired from case_reversals where case_id=?", [int(cid)])
         assert sum(row["paired"] for row in rows) == paired, why
-        assert source_ledger.question_counts(int(cid))["possible_reversal"] == (0 if paired else 1), why
+        assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == (0 if paired else 1), why
 
 
 def test_the_reversal_of_a_row_not_successful_says_so_and_counts_again_without_it(client, make_case):
@@ -474,7 +474,7 @@ def test_the_reversal_of_a_row_not_successful_says_so_and_counts_again_without_i
     batch = db.q_raw("""select distinct s.batch_id from flow_sources fs join flows s on s.case_id=fs.case_id and s.id=fs.flow_id
         join import_sources p on p.case_id=fs.case_id and p.source_id=fs.source_id where fs.case_id=? and p.filename='a.csv'""", [int(cid)])[0]["batch_id"]
     imports.withdraw_batch(int(cid), batch)
-    assert _money_flows(client, cid) == [(B, A, "300.00")] and source_ledger.question_counts(int(cid))["possible_reversal"] == 1
+    assert _money_flows(client, cid) == [(B, A, "300.00")] and source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1
 
 
 @pytest.mark.parametrize("why,back,counted,dots", [
@@ -489,7 +489,7 @@ def test_an_offset_pairs_across_files_as_it_does_in_one(client, make_case, why, 
         cid = make_case(f"冲账 {'-'.join(files)}")
         _load(client, cid, **files)
         assert sum(flow[2] == "300.00" for flow in _money_flows(client, cid)) == counted, (why, *files)
-        assert source_ledger.question_counts(int(cid))["possible_reversal"] == dots, (why, *files)
+        assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == dots, (why, *files)
         if dots and len(files) == 2:
             [row] = db.q_raw("select flow_id from case_reversals where case_id=?", [int(cid)])
             assert "可能冲正《a.csv》" in case_reversals.note(int(cid), row["flow_id"])
