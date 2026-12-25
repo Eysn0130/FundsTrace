@@ -45,7 +45,9 @@ test('amounts, dates, accounts and serial numbers kept as text widen their colum
   const {settleSheets} = await load();
   const texts = ['12,345,678.90', '1234567890.12', '6222 0000 1111 2222 333', '2041-01-02 10:11:12', '2041年1月2日 上午', 'SN20410102000017', '¥1,234,567.89元', 'CNY 12,345.67', '6222****0000****17',
     '12,345,678.90\t', '6222000011112222333\u00a0', '2041-01-02\n10:11:12', '12,345,678.90贷', '借 12,345,678.90', '１２，３４５，６７８．９０',
-    '（12,345,678.90）', '−12,345,678.90', '6222…0017 0000', '6222••••00170000', '英镑 12,345.67', '2041/1/2 星期三', 'USD 1,234.56 @ 7.1234', '壹拾贰万叁仟肆佰元整'];
+    '（12,345,678.90）', '−12,345,678.90', '6222…0017 0000', '6222••••00170000', '英镑 12,345.67', '2041/1/2 星期三', 'USD 1,234.56 @ 7.1234', '壹拾贰万叁仟肆佰元整',
+    '人民币（大写）壹拾贰万叁仟肆佰元整', '壹拾貳萬參仟肆佰圓整', '二〇四一年一月二日', '6222 XXXX XXXX XXXX 0017', 'USD 1,234.56@7.1234', 'September 15, 2041', 'RMB500000万元',
+    '138****0000@example.com', '流水号ABCDEFGH01', '转账给合成测试有限责任公司 5 元'];
   for (const text of texts) {
     const config = {}, wide = at(0, 0, {v: text, m: text, ct: {fa: '@', t: 's'}, tb: '2'});
     settleSheets([sheet([wide], config)], measure);
@@ -67,10 +69,31 @@ test('a column does not grow with each row', async () => {
   assert.ok(config.columnlen[0] <= 73 + 35, String(config.columnlen[0]));
 });
 
+test('padding behind a text does not widen its column; a number merged over narrow columns stays shown', async () => {
+  const {settleSheets} = await load();
+  const config = {}, text = '6222000011112222333' + ' '.repeat(70);
+  settleSheets([sheet([at(0, 0, {v: text, m: text, ct: {t: 's'}, ht: 1})], config)], measure);
+  assert.equal(config.columnlen[0], 19 * 8 + 14);
+  const merged = at(0, 0, number(1, '1'.repeat(14), {mc: {r: 0, c: 0, rs: 1, cs: 10}}));
+  settleSheets([sheet([merged], {columnlen: Object.fromEntries(Array.from({length: 10}, (_, c) => [c, 12]))})], measure);
+  assert.equal(merged.v.m, '1'.repeat(14));
+});
+
+test('a heading with a date runs over empty cells and widens its column only when it cannot', async () => {
+  const {settleSheets} = await load();
+  const heading = () => at(0, 0, {v: '合成测试有限责任公司2041年1月流水明细', m: '合成测试有限责任公司2041年1月流水明细', ct: {t: 's'}, ht: 1});
+  const free = heading(), stopped = heading(), open = {}, narrow = {};
+  settleSheets([sheet([free], open), sheet([stopped, at(0, 1, number(1, '1.00'))], narrow)], measure);
+  assert.equal(free.v.tb, '1');
+  assert.equal(open.columnlen, undefined);
+  assert.ok(narrow.columnlen[0] >= 21 * 8);
+});
+
 test('ordinary text keeps its column', async () => {
   const {settleSheets} = await load();
   const config = {};
-  settleSheets([sheet(['合成测试有限责任公司', '第3季度合成报告说明文字', 'Report for 3 synthetic cases', 'someone1234567@example.com', 'https://example.com/20410102', '2041'].map((m, r) => at(r, 0, {v: m, m, ct: {t: 's'}, tb: '2'})), config)], measure);
+  settleSheets([sheet(['合成测试有限责任公司', '合成测试有限责任公司一般往来款项', '2041',
+    'A longer sentence about 3 synthetic cases that nobody reads as a number'].map((m, r) => at(r, 0, {v: m, m, ct: {t: 's'}, tb: '2'})), config)], measure);
   assert.equal(config.columnlen, undefined);
 });
 
