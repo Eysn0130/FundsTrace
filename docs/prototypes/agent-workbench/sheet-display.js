@@ -31,16 +31,13 @@ function numberCell(cell) {
 
 // Part of an amount, date, account or serial number reads like another one, and CSV files hold them only as text. There
 // is no telling them all apart by form, so every short text with a number in it counts; a wider column loses nothing.
-const NUMERAL=/\d|[零〇壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]|[一二三四五六七八九十][年月日]/;
+const NUMERAL=/\d|[零〇壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]|[一二两三四五六七八九十百千][一二两三四五六七八九十百千万亿萬億元圆圓角分年月日]/;
 function numberText(raw) {
   if (typeof raw!=='string' || raw.length>1000) return false;
   // Exports pad with tabs and spaces, and some write full-width digits.
   const text=raw.normalize('NFKC').trim();
   if (text.length>80 || !NUMERAL.test(text)) return false;
-  return text.length<=40 || /^[!-~]+$/.test(text) || !wordy(text);
-}
-function wordy(text) {
-  return (text.match(/\p{L}/gu)?.length || 0)>(text.match(/\p{Nd}/gu)?.length || 0);
+  return text.length<=40 || /^[!-~]+$/.test(text) || text.match(/\d/g)?.length>=(text.match(/\p{L}/gu)?.length || 0);
 }
 
 // A shortened text carries its full one behind it in Unicode tag characters, which have no glyph and no width. The view
@@ -88,18 +85,10 @@ export function settleSheets(sheets,measure) {
       while (hidden[c]!=null) c++;
       (config.columnlen ||= {})[c]=lengthOf(c)-1+Math.ceil(lack);
     };
-    const filled=new Set();
-    if (texts.length) for (const {r,c,v} of sheet.celldata) if (v && (v.mc || (v.v!==undefined && v.v!=='') || v.f!==undefined)) filled.add(r+'_'+c);
-    // Such a text is never cut and never ###: its column takes the missing width, and it stays on one line. A heading
-    // with a date in it runs on over the empty cells beside it, as in Excel, and leaves its column alone.
+    // Such a text is never cut and never ###: its column takes the missing width, and it stays on one line.
     for (const item of texts) {
-      const {r,c,v}=item, runs=v.ct?.t==='inlineStr' && v.ct.s, left=Number(v.ht)===1;
-      const lack=(runs ? runs.reduce((n,run)=>n+measure(run.v,fontOf(run)),0) : measure(left ? v.m.trimEnd() : v.m,fontOf(v)))-room(item);
-      if (lack>0 && left && !runs && !v.mc && wordy(v.m)) {
-        let free=0;
-        for (let next=c+1;free<lack && next<c+60 && !filled.has(r+'_'+next);next++) free+=Math.max(0,lengthOf(next)-2);
-        if (free>=lack) {v.tb='1';continue;}
-      }
+      const {c,v}=item, runs=v.ct?.t==='inlineStr' && v.ct.s;
+      const lack=(runs ? runs.reduce((n,run)=>n+measure(run.v,fontOf(run)),0) : measure(Number(v.ht)===1 ? v.m.trimEnd() : v.m,fontOf(v)))-room(item);
       if (lack>0) widen(c,lack);
       if (v.tb==='2') v.tb='0';
     }

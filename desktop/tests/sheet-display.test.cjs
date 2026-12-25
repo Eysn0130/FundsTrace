@@ -47,7 +47,7 @@ test('amounts, dates, accounts and serial numbers kept as text widen their colum
     '12,345,678.90\t', '6222000011112222333\u00a0', '2041-01-02\n10:11:12', '12,345,678.90贷', '借 12,345,678.90', '１２，３４５，６７８．９０',
     '（12,345,678.90）', '−12,345,678.90', '6222…0017 0000', '6222••••00170000', '英镑 12,345.67', '2041/1/2 星期三', 'USD 1,234.56 @ 7.1234', '壹拾贰万叁仟肆佰元整',
     '人民币（大写）壹拾贰万叁仟肆佰元整', '壹拾貳萬參仟肆佰圓整', '二〇四一年一月二日', '6222 XXXX XXXX XXXX 0017', 'USD 1,234.56@7.1234', 'September 15, 2041', 'RMB500000万元',
-    '138****0000@example.com', '流水号ABCDEFGH01', '转账给合成测试有限责任公司 5 元'];
+    '138****0000@example.com', '人民币一百二十万元整', '五十万元', '两百万元', '合成测试有限责任公司2041年1月流水明细', '流水号ABCDEFGH01', '转账给合成测试有限责任公司 5 元'];
   for (const text of texts) {
     const config = {}, wide = at(0, 0, {v: text, m: text, ct: {fa: '@', t: 's'}, tb: '2'});
     settleSheets([sheet([wide], config)], measure);
@@ -77,16 +77,6 @@ test('padding behind a text does not widen its column; a number merged over narr
   const merged = at(0, 0, number(1, '1'.repeat(14), {mc: {r: 0, c: 0, rs: 1, cs: 10}}));
   settleSheets([sheet([merged], {columnlen: Object.fromEntries(Array.from({length: 10}, (_, c) => [c, 12]))})], measure);
   assert.equal(merged.v.m, '1'.repeat(14));
-});
-
-test('a heading with a date runs over empty cells and widens its column only when it cannot', async () => {
-  const {settleSheets} = await load();
-  const heading = () => at(0, 0, {v: '合成测试有限责任公司2041年1月流水明细', m: '合成测试有限责任公司2041年1月流水明细', ct: {t: 's'}, ht: 1});
-  const free = heading(), stopped = heading(), open = {}, narrow = {};
-  settleSheets([sheet([free], open), sheet([stopped, at(0, 1, number(1, '1.00'))], narrow)], measure);
-  assert.equal(free.v.tb, '1');
-  assert.equal(open.columnlen, undefined);
-  assert.ok(narrow.columnlen[0] >= 21 * 8);
 });
 
 test('ordinary text keeps its column', async () => {
