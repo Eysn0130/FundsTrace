@@ -1035,10 +1035,19 @@ _OTHER_CURRENCY_NAMES = {
     "新加坡币": "新加坡元", "坡币": "新加坡元", "纽币": "新西兰元", "台币": "新台币", "韩元": "韩币", "泰币": "泰铢", "瑞郎": "瑞士法郎",
     "葡币": "澳门元", "马币": "林吉特", "令吉": "林吉特", "卢布": "俄罗斯卢布", "卢比": "印度卢比"}
 _OTHER_CURRENCY_WORDS = re.compile(
-    r"(?:(?<![\u4e00-\u9fff])|(?<=对公)|(?<=对私)|(?<=公司)|(?<=单位)|(?<=企业)|(?<=集团)|(?<=个人)|(?<=银行)|(?<=支行)|(?<=分行)|(?<=行)|(?<=户)|(?<=活期)|(?<=定期)|(?<=年)|(?<=月)"
+    r"(?:(?<![\u4e00-\u9fff])|(?<=对公)|(?<=对私)|(?<=公司)|(?<=单位)|(?<=企业)|(?<=集团)|(?<=个人)|(?<=银行)|(?<=支行)|(?<=分行)|(?<=行)(?<![进進发發执執]行)|(?<=户)|(?<=活期)|(?<=定期)|(?<=年)|(?<=月)"
     r"|(?<=离岸)|(?<=在岸)|(?<=境外)|(?<=境内)|(?<=理财)|(?<=外汇)|(?<=账户)|(?<=帐户)|(?<=结算)|(?<=往来)|(?<=一般)|(?<=基本)|(?<=专用)|(?<=人民币))"
     rf"(?:{'|'.join(sorted(_OTHER_CURRENCY_NAMES, key=len, reverse=True))})"
     r"(?=\s*(?:一般|基本|专用)?(?:[账帐]户|[账帐]号|专户|户(?!名)|存款|活期|定期|储蓄|现钞|现汇|外汇|资本金|保证金|待核查|理财|结算|卡(?!号)|交易|往来|流水|明细|对?[账帐]单))")
+
+
+# 美圆 not standing behind a surname alone: 张美圆 at the end of a word is a person.
+_YUAN_HOLDER = re.compile(
+    "(?<!(?<![\u4e00-\u9fff])[赵趙钱錢孙孫李周吴吳郑鄭王冯馮陈陳褚卫衛蒋蔣沈韩韓杨楊朱秦尤许許何吕呂施张張孔曹严嚴华華金魏陶姜戚谢謝邹鄒喻"
+    "柏水窦章云苏蘇潘葛范彭郎鲁魯韦馬马苗方俞任袁柳唐罗羅薛雷贺倪汤滕殷毕郝邬安常乐于時时傅齐康伍余元卜顾孟黄黃穆萧蕭尹姚邵汪祁毛狄米贝臧"
+    "戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季强贾路娄江童颜郭梅盛林刁钟鍾徐邱骆高夏蔡田樊胡凌霍万支柯管卢盧莫房裘缪解应丁宣邓鄧单洪包左石崔"
+    "吉龚程嵇邢裴陆陸荣翁荀甄曲家封储靳段焦牧山谷车侯全班仰秋仲宫宁仇栾甘厉祖武符刘劉景詹龙叶葉司黎白蒲赖卓蔺乔翟谭申冉牛温庄晏柴阎慕连习艾向古易廖"
+    "耿满国文广东欧聂游权肖涂岳覃代关關苟付闫尚商])美圆|美圆(?=[\u4e00-\u9fff])")
 
 
 def _closed_spaces(text):
@@ -1046,9 +1055,8 @@ def _closed_spaces(text):
     other common words for the yen and the dollar written as the usual ones."""
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
     text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text)
-    # 张美圆 is a holder; 美圆, 美圆户 and 对公美圆 are the dollar.
-    text = re.sub("(?<!(?<![\u4e00-\u9fff])[\u4e00-\u9fff])美圆|(?<=[为為系是均现現钞鈔汇匯存户戶币幣本])美圆|美圆(?=[\u4e00-\u9fff])",
-                  "美元", text)
+    # 张美圆 is a holder; 美圆, 折美圆, 美圆户 and 对公美圆 are the dollar.
+    text = _YUAN_HOLDER.sub("美元", text)
     text = _OTHER_CURRENCY_WORDS.sub(lambda found: _OTHER_CURRENCY_NAMES[found[0]], text)
     if not re.search(r"\s", text):
         return text
@@ -3755,14 +3763,14 @@ class _PageSums(dict):
     checks its own key, and the page ends when the block does.
 
     ``open_rows`` keeps the page's rows counted in a currency nobody can
-    read, (number, currency, {basis: [(value, direction)]}): the total of
+    read, currency -> (row numbers, {(basis, direction): sum}): the total of
     another currency may hold them. They are in no sum but their own.
     """
 
     def __init__(self):
         super().__init__()
         self.details, self.block = [], False
-        self.open_rows = []
+        self.open_rows = {}
         # (key, year, month) -> {basis: sum of the counted rows}, for a total that names a kind (F90).
         self.months = {}
 
@@ -3783,7 +3791,7 @@ class _PageSums(dict):
                     sums[kind][0] = Decimal(0)
             entry["rows"], entry["uncounted"] = 0, []
         self.details, self.block = [], False
-        self.open_rows = []
+        self.open_rows = {}
 
 
 # Page sums (F75): (currency, normalised direction) -> {"counted": [page,
@@ -3882,7 +3890,7 @@ def _booked_money(result):
 
 def _open_beside(sums, currency):
     """The page's rows counted in a currency nobody can read, other than the one a total states."""
-    return [item for item in getattr(sums, "open_rows", ()) if currency is not None and item[1] != currency]
+    return [rows for written, rows in getattr(sums, "open_rows", {}).items() if currency is not None and written != currency]
 
 
 def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
@@ -4014,7 +4022,7 @@ def _total_row_amounts(row, candidates, sums):
             def view(basis):
                 part = _sum_basis(entry, basis) if entry else None
                 with_open = ((part["listed"][0] if part else Decimal(0))
-                             + sum(amount for _, _, cells in beside for amount, side in cells[basis] if side == category)
+                             + sum(added.get((basis, category), 0) for _, added in beside)
                              if beside else None)
                 return {"open": with_open, "month": sums.months.get((*key, *month), {}).get(basis) if known and month else None,
                         "counted": (part["counted"][0] if part else Decimal(0)) if known else None,
@@ -4383,7 +4391,7 @@ def _total_row_note(row, candidates, sums, headers, previous=None, order=None, p
                for item in stated]
     uncounted = sorted({number for item in stated for number in item["uncounted"]}
                        | (set(getattr(sums, "details", ())) if match is None else set()))
-    beside = sorted({item[0] for each in stated for item in _open_beside(sums, each["key"][0])})
+    beside = sorted({number for each in stated for numbers, _ in _open_beside(sums, each["key"][0]) for number in numbers})
     note = {"direction": side, "currency": stated[0]["key"][0], "word_column": index + 1, "columns": columns}
     if match:
         # Which sums agreed: counted rows as booked, or cells as written with their signs.
@@ -17280,8 +17288,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     written = [(value, _sum_category(row, candidates, field)) for field in _FOOTER_MONEY_FIELDS
                                for item in candidates.get(field, ()) if (value := _money(_value(row, item), item)[0]) is not None]
                     money = _booked_money(result)
-                    page_sums.open_rows.append((index, currency, {
-                        "booked": [money] if money else [(abs(value), side) for value, side in written], "signed": written}))
+                    numbers, added = page_sums.open_rows.setdefault(currency, ([], {}))
+                    numbers.append(index)
+                    for basis, cells in (("booked", [money] if money else [(abs(value), side) for value, side in written]),
+                                         ("signed", written)):
+                        for value, side in cells:
+                            added[basis, side] = added.get((basis, side), Decimal(0)) + value
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)
