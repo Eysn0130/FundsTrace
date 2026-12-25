@@ -65,6 +65,34 @@ def test_the_one_flag_column_whose_reading_closes_is_the_direction(client, make_
     assert sum(row["payer_account"] == "SYN-A" for row in flows) == 8
 
 
+@pytest.mark.parametrize("codes", [("1", "2"), ("2", "1"), ("A", "B"), ("0", "1")])
+def test_two_codes_mean_what_the_balances_of_the_whole_table_allow(client, make_case, codes):
+    view = preview(client, make_case("two codes"), ledger(OPEN_DIRECTION, flags=codes))
+    assert frozen(view) == [("direction", 3, "rule_verified", "rule")]
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 24}
+    job = complete(client, view["case_id"], view, ready=True)
+    assert job["result"]["ok"] == 24
+    flows = client.get(f"/api/v1/cases/{view['case_id']}/flows?granularity=observations").json()["items"]
+    assert sum(row["payer_account"] == "SYN-A" for row in flows) == 8
+
+
+def _coded(change=lambda cells, n: cells, heading=OPEN_DIRECTION, **options):
+    head, *lines = ledger(heading, flags=("1", "2"), **options).decode().splitlines()
+    return ("\n".join([head, *(",".join(change(line.split(","), n)) for n, line in enumerate(lines))]) + "\n").encode()
+
+
+@pytest.mark.parametrize("content", [
+    _coded(rows=20),  # nineteen steps
+    _coded(lambda cells, n: [*cells[:2], "2" if n == 6 else cells[2], *cells[3:]]),  # one code against its balance
+    _coded(lambda cells, n: [*cells[:2], "3" if n == 6 else cells[2], *cells[3:]]),  # a third code
+    _coded(lambda cells, n: [*cells[:2], "" if n == 6 else cells[2], *cells[3:]]),  # a row without one
+    _coded(lambda cells, n: [*cells, cells[2]], OPEN_DIRECTION + ",另记"),  # two columns that say the same
+    _coded(heading=OPEN_DIRECTION.replace("余额", "本次余额数"))],  # codes bear out no balance
+    ids=["short", "contradicted", "third", "blank", "twice", "open balance"])
+def test_two_codes_the_balances_do_not_settle_are_left_open(client, make_case, content):
+    assert frozen(preview(client, make_case("open codes"), content)) == []
+
+
 def make_case_id(view):
     return view["case_id"]
 

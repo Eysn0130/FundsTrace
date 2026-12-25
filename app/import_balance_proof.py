@@ -29,7 +29,8 @@ from typing import NamedTuple
 
 from . import balance_chain
 
-POLICY = "import-balance-proof-v1"
+# v2 also tries a direction column of two codes no rule knows (1 / 2), read either way.
+POLICY = "import-balance-proof-v2"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 

@@ -12,6 +12,7 @@ from bisect import bisect_right
 import csv
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 import json
 import time
@@ -1258,6 +1259,18 @@ def _may_be_of_another_sum(region, moved, currency, others):
         for column, name in names.items())
 
 
+def _two_code_sides(region, column):
+    """Both readings of a column that writes one of two codes no rule knows (1 / 2) on every row, as cells the balance
+    chain reads: {virtual column: cells}. Empty for any other column."""
+    from .import_options import _FLAG_CODE
+
+    texts = [table_import._enum(text) if text is not None else "" for text in region.cells[column]]
+    codes = sorted(set(texts))
+    if len(codes) != 2 or not all(_FLAG_CODE.fullmatch(code) for code in codes) or any(map(_chain_flag, codes)):
+        return {}
+    return {(column, code): tuple("收" if text == code else "付" for text in texts) for code in codes}
+
+
 def balance_rule(region, fields, profile):
     """{field: column} the import's balance-chain rule proves in one region, the proof, or ({}, None).
 
@@ -1294,30 +1307,42 @@ def balance_rule(region, fields, profile):
     flags = ([by_field["direction"]] if "direction" in by_field else
              [c for c in sorted(region.cells) if c not in decided and (written := [
                  t for t in region.cells[c] if t is not None and str(t).strip()]) and all(_chain_flag(t) for t in written)])
-    combinations = []
+    coded = {}
+    if not flags and "direction" in open_fields and {"amount", "balance"} <= by_field.keys():
+        # Two codes mean what the balances of the whole region allow: only one of the two readings can close. They bear
+        # out no amount and no balance besides.
+        for column in sorted(region.cells):
+            if column not in decided:
+                coded.update(_two_code_sides(region, column))
+    combinations, by_code = [], []
     for balance in choices("balance"):
         for amount in choices("amount"):
             if amount != balance:
                 for flag in flags or [None]:
                     combinations.append(import_balance_proof.Combination(amount, None, None, balance, flag))
+                by_code.extend(import_balance_proof.Combination(amount, None, None, balance, flag) for flag in coded)
         for income in choices("income_amt"):
             for expense in choices("expense_amt"):
                 if len({income, expense, balance}) == 3:
                     combinations.append(import_balance_proof.Combination(None, income, expense, balance, None))
     if not combinations:
         return {}, None
-    rows = [{column: texts[index] for column, texts in region.cells.items()} for index in range(len(region.rows))]
+    rows = [{column: texts[index] for column, texts in (*region.cells.items(), *coded.items())} for index in range(len(region.rows))]
     keys = [column for column in (by_field.get("self_account"), by_field.get("currency")) if column is not None]
     clock = by_field.get("trade_time")
-    proof = import_balance_proof.prove(
-        rows, combinations, money=_chain_money, direction=_chain_flag,
+    prove = partial(
+        import_balance_proof.prove, rows, money=_chain_money, direction=_chain_flag,
         segment=(lambda row: tuple(row.get(column) for column in keys)) if keys else None,
         when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
         # Income and expense both from the chain: only the clock tells them from their swap.
         timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
                                    and "expense_amt" in open_fields))
+    # Amounts with a sign of their own, or income and expense columns, say it without the codes.
+    proof = prove(combinations) or prove(by_code)
     if proof is None:
         return {}, None
+    if proof.combination.direction in coded:
+        proof = proof._replace(combination=proof.combination._replace(direction=proof.combination.direction[0]))
     moved = {column for column in proof.combination[:3] if column is not None}
     if "currency" in by_field and moved - decided.keys() and _may_be_of_another_sum(
             region, moved, by_field["currency"], [c for c in region.cells if c not in decided and c != proof.combination.balance]):
@@ -1334,7 +1359,7 @@ def balance_rule(region, fields, profile):
     record = {"kind": BALANCE_PROOF, "version": import_balance_proof.POLICY, "steps": proof.steps,
               "rows": proof.rows, "breaks": 0, "amounts": proof.amounts, "order": proof.order,
               "columns": {field: column for field, column in proof.combination._asdict().items() if column},
-              "rivals": len(combinations) - 1, "fields": sorted(open_fields)}
+              "rivals": len(combinations) + len(by_code) - 1, "fields": sorted(open_fields)}
     return chosen, record
 
 
