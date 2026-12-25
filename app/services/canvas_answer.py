@@ -86,8 +86,13 @@ def _reminder(facts):
 
 def _whole(blocks):
     """Without the ones another carries whole, such as the same passages found by fewer words."""
-    return [one for one in blocks if not any(
-        one != other and (one in other or set(one.splitlines()) < set(other.splitlines())) for other in blocks)]
+    return [one for one in blocks if not any(_carries(other, one) for other in blocks)]
+
+
+def _carries(other, one):
+    # How many a list leaves out is no part of what it has: the first two of six are in the six.
+    lines, more = ({line for line in block.splitlines() if not line.startswith("以上按")} for block in (one, other))
+    return one != other and (one in other or lines < more)
 
 
 def answer(facts, text, other=False):
@@ -119,6 +124,7 @@ def _results(facts, cited):
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
     every = _whole(list(dict.fromkeys(facts.blocks)))
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
+    cited |= {one for one in every if any(_carries(one, block) for block in cited)}
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:]),
@@ -166,6 +172,4 @@ def _results(facts, cited):
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    if facts.unshown:
-        said.append("最后一次查询只得到汇总数字，没有对应的流水，没有列出。")
     return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), *said])) or NOTHING

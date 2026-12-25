@@ -556,6 +556,10 @@ try{
     const events=await agent.session.readEvents();
     const reference=events.find(e=>e.type==='user/message'&&e.data.source.kind==='session-reference');
     assert.ok(JSON.stringify(reference?.data.content)?.includes(marker));
+    // Taken from the model only: the panel shows appended events, so a reload finds the question and that it was stopped.
+    assert.deepEqual(events.filter(e=>e.type==='user/message'&&e.surfaceOp==='append'&&e.data.source.kind==='user')
+      .map(e=>e.data.content[0].text.startsWith('withheld ')),[true]);
+    assert.equal(events.findLast(e=>e.type==='turn/end').data.reason.kind,'aborted');
     assert.deepEqual(observed,[]);
     await ask('plain',null,randomUUID(),{ticket});await drain();
     // No tool calls: the original local events alone must exclude raw log contribution.

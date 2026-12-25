@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 
-from .. import counterparty
+from .. import counterparty, db as books
 from . import canvas_dates, canvas_pairs, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
@@ -21,6 +21,7 @@ ORDERS = {"不列明细": None, "金额从大到小": "amount desc nulls last", 
           "时间从早到晚": '"time" nulls last', "时间从晚到早": '"time" desc nulls last'}
 # The own side's part in words that read one way only, whoever the question is put from.
 MONEY = {"本方付出，别人收了本方的钱": "payer", "本方收入，别人给了本方钱": "payee"}
+_MOST = {"金额从大到小": "金额最大", "金额从小到大": "金额最小", "时间从早到晚": "最早", "时间从晚到早": "最晚"}
 GROUP_ROWS, LIST_ROWS, ORIGINALS = 40, 20, 3
 
 _TEXTS = {
@@ -199,6 +200,47 @@ def _text(value):
 
 def plain(text):
     return re.sub(r"(?<=\])(?=[(\[:])|(?<=!)(?=\[)", " ", text.replace("<", "＜").replace("`", "'"))
+
+
+# A place in an original, which the panel opens (static/app.js `FundsRecordLocate`). The model reads its words only.
+_LINK = re.compile(r"\[((?:\\.|[^\\\]])*)\]\(ftrow:\d+\)")
+
+
+def unlinked(text):
+    return _LINK.sub(lambda found: re.sub(r"\\(.)", r"\1", found[1]), text)
+
+
+def _linked(words, flow):
+    words = re.sub(r"([\\\[\]*_~])", r"\\\1", words)
+    return f"[{words}](ftrow:{flow})"
+
+
+def located(case_id, records):
+    """{(source, record): where it stands}, as whoever imported it knows it: the file's own name, the member of an
+    archive, the sheet, and the row. The case's own label for a file, and the names a lone table and a folder are kept
+    under, say nothing."""
+    if not records:
+        return {}
+    from . import imports
+    with database.committed(case_id):
+        rows = books.q_raw("""select r.source_id,r.record_no,s.filename,r.member_path,r.source_row,
+                json_extract_string(r.details_json,'$.sheet') sheet,json_extract_string(r.details_json,'$.document_page') page,
+                json_extract_string(r.details_json,'$.document_line') line,
+                json_extract_string(session.result_json,'$.table_summary.member_names') names
+            from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+            left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+            where r.case_id=? and r.source_id in (select unnest(?::varchar[])) and r.record_no in (select unnest(?::bigint[]))""",
+            [case_id, [source for source, _ in records], [record for _, record in records]])
+    found = {}
+    for row in rows:
+        path = re.sub(r"(?:^|/)worksheets/\d{4}$", "", row["member_path"] or "")
+        shown = json.loads(row["names"] or "{}")
+        shown = re.sub(r"(?:^|/)worksheets/\d{4}$", "", shown.get(row["member_path"], shown.get(path, path)))
+        parts = [*([row["filename"]] if row["filename"] != imports._DIRECTORY_ORIGINAL else []), *([shown] if path and path not in ("table.csv", row["filename"]) else []), None if row["page"] else row["sheet"]]
+        found[row["source_id"], row["record_no"]] = " · ".join(
+            database._cell(part, 120).replace("<", "＜").replace("`", "'") for part in parts if part) + (
+                f" 第 {row['page']} 页第 {row['line']} 笔" if row["page"] else f" 第 {row['source_row']} 行")
+    return found
 
 
 def _money(value):
@@ -391,7 +433,8 @@ def _where(given):
         add("(upper(trim(trade_no))=upper(?)" + (" or flow_no=?)" if number.isdecimal() and len(number) < 16 else ")"),
             [number, *([int(number)] if number.isdecimal() and len(number) < 16 else [])], f"流水号：{number}")
     if "file" in given:
-        add("(contains(coalesce(file,''),?) or contains(coalesce(sheet,''),?))", [given["file"]] * 2, f"文件含“{given['file']}”")
+        add("(contains(coalesce(file,''),?) or contains(coalesce(sheet,''),?) or source_id in (select unnest(?::varchar[])))",
+            [given["file"], given["file"], given.get("sources", [])], f"文件含“{given['file']}”")
     if "when" in given:
         spans = given["when"]
         add("(" + " or ".join(['"time"::date between ?::date and ?::date'] * len(spans)) + ")",
@@ -454,14 +497,16 @@ class Flows:
             raise database.QueryError("snapshot_closed", "案件已有新的变化，请重试。") from None
         self.facts.unfinished.discard(asked)
         # Outside the snapshot's lock: the retained original is reread and verified.
+        where = located(snap.case_id, [(place.source, place.record) for place in places])
         for place in places:
+            position = where.get((place.source, place.record)) or f"{_text(place.member)} 第 {place.row} 行"
             try:
                 cells = json.loads(drill._original(snap, place, database.CHAR_LIMIT).text)
             except database.QueryError as error:
-                block += f"\n\n第 {place.row} 行原件：{error}"
+                block += f"\n\n{position}原件：{error}"
                 continue
             self.opened(cells["source_id"])
-            block += (f"\n\n原件 {_text(place.member)} 第 {place.row} 行原格："
+            block += (f"\n\n原件 {position}原格："
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
         empty = block.startswith("**没有查到")
         self.facts.shown = self.facts.shown or self.paired
@@ -478,13 +523,18 @@ class Flows:
                 + "要看原件原格，用同样条件加 original 再查一次，不要去找文件。"
                 + ("先看条件是否填错，填错就改条件再查。" + (
                     self._parties()) if empty else ""))
-        return block + note
+        return unlinked(block) + note
 
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
         self.answers = self.paired = self.unsure = self.named_alone = False
         given = _settled(self._asked(db, given), facts.own, facts.parties)
+        if "file" in given:
+            # The books name a file by the case's own label, a person by the name it came under.
+            with database.committed(self.snap.case_id):
+                given["sources"] = [row["source_id"] for row in books.q_raw(
+                    "select source_id from import_sources where case_id=? and contains(lower(filename),lower(?))", [self.snap.case_id, given["file"]])]
         self._people(db, given)
         self._checked(db, given)
         if self.named_alone:
@@ -569,7 +619,8 @@ class Flows:
         if order is None and ("trade_no" in given or given.get("original")):
             order = ORDERS["金额从大到小"]
         if order:
-            listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
+            first, listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
+            parts[1:1] = first  # Asked which one it is, that one is named before all else.
             parts.append(listed)
         if back:
             # Asked for this very way, that there is none of it is the answer, and what went the other way comes after.
@@ -616,7 +667,7 @@ class Flows:
             return "没有查到 " + " 付给 ".join(sides) + " 的流水" + (f"（{'；'.join(kept)}）" if kept else "") + "。" + apart
         # A repayment is asked of the one side and stands on the other: so few are shown with their dates.
         return lead + "；".join(back) + "。" + self._undecided(db, sql, values)[0] + apart + (
-            "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[0] if few else "")
+            "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[1] if few else "")
 
     def _checked(self, db, given):
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
@@ -1097,27 +1148,37 @@ class Flows:
     def _listed(self, db, order, limit, where, params, original):
         by_amount = order.startswith("amount")
         window = "partition by currency " if by_amount else ""
+        # Those that stand level with it, or the first of several would pass for the only one.
+        level = "partition by currency,amount" if by_amount else 'partition by "time"'
         rows = db.execute(_BASE + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
                 order by flow_no) rn from base where {where}),
-            placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many
+            placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many,
+                count(*) over ({level}) alike
                 from chosen where rn=1)
             select flow_no,"time",payer_label,payee_label,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
-                fact_key is null conflicted,pending,place,many from placed where place<=?
+                fact_key is null conflicted,pending,place,many,alike from placed where place<=?
             order by {"currency nulls last," if by_amount else ""} place""", [*params, limit]).fetchall()
-        lines, places, many = [], [], {}
-        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count in rows:
+        named = next(name for name, sql in ORDERS.items() if sql == order)
+        asked = _asked_order(self.facts.question) == named
+        stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
+        lines, places, many, first = [], [], {}, []
+        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count, alike in rows:
             self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
+            position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
             lines.append([str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
                           _text(currency), "未写" if amount is None else format(amount, ",f"),
-                          _text(summary) + (f"（{state}）" if state else ""), _text(trade), f"{_text(sheet)} 第 {line} 行"])
+                          _text(summary) + (f"（{state}）" if state else ""), _text(trade), position])
+            if asked and place == 1 and (amount if by_amount else when) is not None:
+                one = f"{lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
+                most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
+                first.append(f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
                 places.append(drill.Place(flow, source, record, sheet, line))
         table = _table(["时间", "付款方", "收款方", "币种", "金额", "摘要", "交易流水号", "原件位置"], lines)
         left = sum(many.values()) - len(rows)
-        named = next(name for name, sql in ORDERS.items() if sql == order)
-        return table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
+        return first, table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
     def _returned(self, db, where, params, word=None, timed=False, person=None):
         other = "另一笔不限摘要" + ("，但也在同一时间内" if timed else "")
