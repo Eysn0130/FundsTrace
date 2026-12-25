@@ -109,7 +109,7 @@ def _books(case_id):
 # of a large case are slow to read (large reads), so a statement reads them once; and it holds no temp table, whose
 # memory a transaction keeps after the drop.
 _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nullif(endpoint_account,'')) number
-        from resolved_endpoints where case_id=? and role in ('payer','payee')),
+        from resolved_endpoints where case_id=? and role in ('payer','payee') and coalesce(nullif(endpoint_card,''),endpoint_account,'')<>''),
     left_out as (select unnest(?::bigint[]) flow_id,unnest(?::varchar[]) number,unnest(?::boolean[]) sure),
     moves as materialized (select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own,coalesce(j.ledger,m.other) as other),
             {_KEY.format("coalesce(e.number,nullif(m.raw,''),l.number)")} number,

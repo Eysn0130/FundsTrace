@@ -2734,11 +2734,13 @@ def _pending_candidates(case_id, used, classes=None):
                 where l.id in (select id from ambiguous)
                 union select partner,id from unnamed where partner in (select id from ambiguous)
                 union select id,peer_id from carded where id in (select id from ambiguous)
-                union select l.id,o.id from loose l join carded c on c.id=l.id join named n on n.own_name=l.counter_name
-                    join base o on case when o.paying then o.payer_account else o.payee_account end=n.account and o.amount=l.amount and o.currency=l.currency
-                    and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
-                             else o.payee_account=l.payee_account and o.payer_account=n.account end
-                where l.id in (select id from ambiguous) and l.counter not in (select account from own)
+                -- The few rows on the right, which is held.
+                union select l.id,o.id from base o join (
+                    select l.*,n.account from loose l join carded c on c.id=l.id join named n on n.own_name=l.counter_name
+                    where l.id in (select id from ambiguous) and l.counter not in (select account from own)) l
+                    on case when o.paying then o.payer_account else o.payee_account end=l.account and o.amount=l.amount and o.currency=l.currency
+                    and case when l.paying then o.payer_account=l.payer_account and o.payee_account=l.account
+                             else o.payee_account=l.payee_account and o.payer_account=l.account end
             ), linked as (
                 select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
                 where (l.counter not in (select account from own) or (l.id,n.account) in (select (id,account) from under))
