@@ -128,7 +128,46 @@ def test_two_payments_of_one_moment_stand_as_their_balances_say(client, make_cas
     assert [item["flow_id"] for item in _step(client, cid, anchor)["proof"]["allocations"]] == _step(client, cid, anchor)["row_ids"]
 
 
-@pytest.mark.parametrize("missing", _ROWS[:1] + _ROWS[-1:] + [(DAY + "10:30:00", E, "出", "7.00")], ids=["before", "after", "between"])
+def _earlier(clock, opening, amount):
+    [raw] = _files(opening, [row := (clock, E, "进", amount)], rows=[row])
+    return raw
+
+
+@pytest.mark.parametrize("opening,open_", [("9.00", False), ("8.50", True)], ids=["joins it", "does not"])
+def test_a_ledger_that_begins_with_the_credit_is_bounded_by_the_credits_own_balance(client, make_case, opening, open_):
+    """110.03 after a credit of 100.03: 10.00 was there before it, whatever had brought it in."""
+    [raw] = _files("10.00", [SECOND, AFTER, FIRST, CREDIT], rows=_ROWS[1:])
+    cid, ids, _ = _case(client, make_case, [raw])
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert _range(client, cid, anchor) == ("40.03", "50.03")
+    _reopen()
+    assert _range(client, cid, anchor) == ("40.03", "50.03")
+    # A record turning up before it must lead to that balance, or one of the two is wrong or a row is missing.
+    job = imported(client, cid, _earlier("2026-03-02 08:00:00", opening, "1.00"), "earlier.csv")["result"]
+    assert _range(client, cid, anchor) == (None if open_ else ("40.03", "50.03"))
+    client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _range(client, cid, anchor) == ("40.03", "50.03")
+
+
+def test_a_first_credit_at_the_time_of_the_next_record_begins_nothing(client, make_case):
+    rows = [CREDIT, (CREDIT[0], C, "出", "20.01"), SECOND, AFTER]
+    cid, ids, _ = _case(client, make_case, _files("10.00", [SECOND, AFTER, *rows[1::-1]], rows=rows))
+    trace(client, cid, ids[B, A, "100.03"])
+    assert _range(client, cid, ids[B, A, "100.03"]) is None
+
+
+def test_a_first_credit_whose_way_the_balances_told_begins_nothing(client, make_case, monkeypatch):
+    from app import balance_chain
+    ways = balance_chain._written_ways
+    cid, ids, _ = _case(client, make_case, _files("10.00", [SECOND, AFTER, FIRST, CREDIT], rows=_ROWS[1:]))
+    anchor = ids[B, A, "100.03"]
+    monkeypatch.setattr(balance_chain, "_written_ways", lambda case_id, flows: tuple(found - {int(anchor)} for found in ways(case_id, flows)))
+    trace(client, cid, anchor)
+    assert _range(client, cid, anchor) is None
+
+
+@pytest.mark.parametrize("missing", _ROWS[-1:] + [(DAY + "10:30:00", E, "出", "7.00")], ids=["after", "between"])
 def test_a_ledger_that_does_not_close_around_the_step_bounds_nothing(client, make_case, missing):
     rows = sorted({*_ROWS, missing})
     printed = [row for row in (SECOND, BEFORE, AFTER, FIRST, CREDIT) if row != missing]

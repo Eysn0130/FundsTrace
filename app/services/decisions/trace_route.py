@@ -815,26 +815,28 @@ def _rebuilt(case_id, rows, interval):
             or ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)
             or not ledger_navigation._once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))):
         return
-    if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=kept)[0]:
+    if not (near := ledger_navigation.closed_from(case_id, key, ids[0], min(written), max(written), index, kept)):
         return
     ledger = balance_chain.rebuilt_ledger(case_id, key, index, kept)
-    if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY for row_id in ids):
+    # Nothing stands before a ledger's first record, whose own balance says what it found (`closed_from`).
+    if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY
+                             for row_id in (ids if near == "before" else ids[1:])):
         return
     after, order = {ledger.proofs[row_id].prior: row_id for row_id in ids[1:]}, ids[:1]
     while order[-1] in after:
         order.append(after.pop(order[-1]))
-    span = ledger.span(min(clocks[row_id][0] for row_id in ids), spent)
+    span = ledger.span(min(clocks[row_id][0] for row_id in ids), spent) if near == "before" else ledger.since(ids[0], spent)
     if len(order) != len(ids) or span.state != ledger_sequences.CLOSED:
         return
-    prior = ledger.proofs[ids[0]].prior
-    keys = {prior, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
+    prior = [ledger.proofs[ids[0]].prior] if near == "before" else []
+    keys = {*prior, *ids, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
     beside = [row for row in records if row["id"] in keys]
     if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(
             row["balance"] is None or min(row["balance"], *(row["balance"] - move for move in balance_chain._moves(row))) < 0 for row in beside):
         return
-    followers = [row_id for row_id in keys - {prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
+    followers = [row_id for row_id in keys - {*prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
     if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
-            or not _declared_in_order(case_id, [prior, *order, *followers])):
+            or not _declared_in_order(case_id, [*prior, *order, *followers])):
         return
     found = {row["id"]: row for row in interval["rows"]}
     order = [str(row_id) for row_id in order]

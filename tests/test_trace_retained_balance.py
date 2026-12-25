@@ -86,7 +86,7 @@ def test_the_record_after_the_next_debit_is_part_of_the_proof(client, make_case)
     assert not graph(client, cid)["trace_pending"]
 
 
-@pytest.mark.parametrize("change", ["gap", "no_later_record", "no_opening", "overdraft", "no_balance", "day_only"])
+@pytest.mark.parametrize("change", ["gap", "no_later_record", "overdraft", "no_balance", "day_only"])
 def test_an_open_ledger_stays_undecided(client, make_case, change):
     cid = make_case("SYN not retained")
     rows = list(_ROWS)
@@ -94,8 +94,6 @@ def test_an_open_ledger_stays_undecided(client, make_case, change):
         rows[2] = (*rows[2][:4], "249.01")
     elif change == "no_later_record":
         rows.pop()
-    elif change == "no_opening":
-        rows.pop(0)
     elif change == "overdraft":
         rows = [(*row[:4], balance) for row, balance in zip(rows, ("-1.00", "99.00", "149.00", "29.00", "28.00"), strict=True)]
     elif change == "no_balance":
@@ -106,6 +104,14 @@ def test_an_open_ledger_stays_undecided(client, make_case, change):
     trace(client, cid, anchor)
     [step] = [item for item in review(client, cid, anchor)["review"]["trace_steps"]]
     assert "until" not in step and step["rule"] != "retained_until"
+
+
+def test_a_ledger_that_begins_with_the_inflow_shows_it_still_there(client, make_case):
+    """199.00 after 100.00 came in, and never less until the next payment: what came before the file does not matter."""
+    cid = make_case("SYN begins with it")
+    anchor = _start(client, cid, _ROWS[1:])
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
 
 
 NEAR = "2026-05-19 10:30:00"

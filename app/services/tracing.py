@@ -51,7 +51,8 @@ BATCH_STEP_LIMIT = 10
 # beyond them, is not proved whole; and a record that states only its day stands at any time of it, together with all
 # whose times touch it, no longer at midnight.
 # v26: a ledger whose flags all say the opposite of its balances is read from its own cells too.
-TRACE_POLICY = "trace-window-v26"
+# v27: a ledger that begins with the inflow needs no record before it: the inflow's own balance says what it found.
+TRACE_POLICY = "trace-window-v27"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
