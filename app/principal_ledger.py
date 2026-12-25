@@ -123,15 +123,17 @@ def unknown_currency(text):
 
 def _with_blanks(case_id, book):
     """``book`` with the zero rows whose original writes no currency in CNY, as the same rows that write 人民币."""
-    from .source_ledger import BLANK_CURRENCY
-    blank = [row["flow_id"] for row in db.q_raw("""with zero as materialized (
+    from .source_ledger import BLANK_CURRENCY, unread_currency_members
+    found = db.q_raw("""with zero as materialized (
             select f.id,fs.source_id,fs.source_row from flows f join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
             where f.case_id=? and trim(coalesce(f.currency,''))='' and f.amount=0)
-        select z.id flow_id from zero z join source_ledger_records r
+        select z.id flow_id,list(distinct struct_pack(s:=r.source_id,m:=r.member_path)) tables from zero z join source_ledger_records r
           on r.case_id=? and r.source_id=z.source_id and r.record_no=z.source_row
         group by z.id having bool_and(json_extract_string(r.ledger_evidence,'$.kind')='ledger'
           and json_extract_string(r.details_json,'$.currency_basis') in (select unnest(?::varchar[])))""",
-        [case_id, case_id, list(BLANK_CURRENCY)])]
+        [case_id, case_id, list(BLANK_CURRENCY)])
+    unread = unread_currency_members(case_id, {table["s"] for row in found for table in row["tables"]})
+    blank = [row["flow_id"] for row in found if not any((table["s"], table["m"]) in unread for table in row["tables"])]
     return (f"(select b.* replace(case when b.id in ({','.join(map(str, blank))}) then 'CNY' else b.currency end as currency)"
             f" from {book} b)") if blank else book
 

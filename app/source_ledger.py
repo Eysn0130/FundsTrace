@@ -98,6 +98,16 @@ def currency_of(evidence, basis=None):
     return "CNY" if basis in BLANK_CURRENCY and "invalid_currency" not in evidence["issues"] else ""
 
 
+def unread_currency_members(case_id, sources):
+    """The tables of these sources that write a currency somewhere nobody could read, such as a foreign one above the
+    header, as {(source_id, member_path)}: a blank of theirs says nothing. The import asks that of the rows that move
+    money only, and keeps the plain default on the zero ones."""
+    from .table_import import UNBOUND_CURRENCY_BASIS
+    return {(row["source_id"], row["member_path"]) for row in db.q_raw("""select distinct source_id,member_path from import_records
+        where case_id=? and source_id in (select unnest(?::varchar[])) and json_extract_string(details_json,'$.currency_basis')=?""",
+        [case_id, sorted(sources), UNBOUND_CURRENCY_BASIS])} if sources else set()
+
+
 def _iso():
     from . import table_import
     return table_import._ISO_CURRENCIES
@@ -886,9 +896,10 @@ def _record_pages(case_id, ids, *, members=(), originals=()):
             connection = db.con()
 
         def iterate():
+            unread = {}
             for source_id, numbers in _named_pages(connection, case_id, wanted, members, originals):
                 bounds = [case_id, source_id, numbers[0], numbers[-1], numbers]
-                rows = []
+                rows, blank = [], []
                 with db.raw_rows("""select r.case_id,r.source_id,r.record_no,r.member_path,r.source_row,
                     r.disposition,r.reason_code,r.ledger_evidence,s.flow_id,
                     json_extract_string(r.details_json,'$.currency_basis') currency_basis,
@@ -912,12 +923,19 @@ def _record_pages(case_id, ids, *, members=(), originals=()):
                             "policy", "kind", "header_scope", "source_currency", "direction", "own_card",
                             "signed_amount", "source_direction", "balance_before", "reported_status")}
                         row["evidence"]["currency"] = currency_of(evidence, row.pop("currency_basis"))
+                        if row["evidence"]["currency"] and not currency_of(evidence):
+                            blank.append(row)
                         row["evidence"]["row"] = {key: evidence["row"][key] for key in (
                             "self_account", "balance", "trade_time", "trade_time_utc")}
                         if "counterparty" in evidence:
                             row["evidence"]["counterparty"] = evidence["counterparty"]
                         rows.append(row)
                         del evidence
+                if blank and source_id not in unread:
+                    unread[source_id] = unread_currency_members(case_id, {source_id})
+                for row in blank:
+                    if (source_id, row["member_path"]) in unread[source_id]:
+                        row["evidence"]["currency"] = ""
                 yield rows
 
         pages = iterate()
@@ -939,7 +957,8 @@ _CHRONOLOGY = """with targets as materialized (
         -- The currency as ``currency_of`` reads it: a blank cell and 人民币 are one book.
         select source_id,member_path,record_no,e,[e[1],case when e[2]<>'' then e[2]
             when e[6]<>'ledger' and e[9] in (select unnest(?::varchar[])) then e[9]
-            when basis in (select unnest(?::varchar[])) and not contains(e[10],'"invalid_currency"') then 'CNY'
+            when basis in (select unnest(?::varchar[])) and not contains(e[10],'"invalid_currency"')
+                and (source_id,member_path) not in (select (unnest(?::varchar[]),unnest(?::varchar[]))) then 'CNY'
             else '' end,e[3],e[4]] scope from parsed
     ), book as materialized (
         select source_id,member_path,scope,record_no,e[6]='context' context,
@@ -973,9 +992,10 @@ def _neighbours(case_id, targets):
     scope = lambda e: [str(e["header_scope"]), e["currency"], e["row"]["self_account"], e["own_card"]]
     if not all(re.fullmatch(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d{1,6})?", clock(item["evidence"]["row"])) for item in targets):
         return None
+    unread = sorted(unread_currency_members(case_id, {item["source_id"] for item in targets}))
     rows = db.q_raw(_CHRONOLOGY, [[item["source_id"] for item in targets], [item["member_path"] for item in targets],
         [scope(item["evidence"]) for item in targets], [clock(item["evidence"]["row"]) for item in targets], case_id,
-        sorted(_iso()), list(BLANK_CURRENCY)])
+        sorted(_iso()), list(BLANK_CURRENCY), [source for source, _ in unread], [member for _, member in unread]])
     return None if any(row["odd"] for row in rows) else {(row["source_id"], row["record_no"]) for row in rows}
 
 
