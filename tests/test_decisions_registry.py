@@ -41,10 +41,14 @@ def test_a_cannot_tell_with_an_unread_locating_tool_is_asked_again_only_so_often
     assert [row["outcome"] for row in seen] == ["failed"] * registry.UNREAD_ASKS + ["undecided"]
     assert [row["counts"]["review_locating_unread_asked"] for row in seen] == [1, 2, 3]
     assert seen[-1]["outcome"] in registry.SETTLED and seen[-1]["reason"] == "investigation_tool_failed"
-    # Another failure of a tool is not counted with it, and a new binding starts afresh.
+    # Another failure of a tool is no such end and stays unfinished, but the count stays with the binding: one
+    # more unread end after it is settled at once. A new binding starts afresh.
     registry.record(case, "pair", "g7", binding_sha256=BINDING, outcome="undecided",
                     reason="investigation_tool_failed", gate_passed=False, counts={"review_tool_calls": 1})
-    assert registry.terminal(case, "pair", "g7", BINDING)["outcome"] == "failed"
+    between = registry.terminal(case, "pair", "g7", BINDING)
+    assert between["outcome"] == "failed" and between["counts"]["review_locating_unread_asked"] == 3
+    again = end()
+    assert again["outcome"] == "undecided" and again["counts"]["review_locating_unread_asked"] == 4
     registry.record(case, "pair", "g7", binding_sha256=OTHER, outcome="undecided",
                     reason="investigation_tool_failed", gate_passed=False, counts=dict(unread))
     assert registry.terminal(case, "pair", "g7", OTHER)["counts"]["review_locating_unread_asked"] == 1

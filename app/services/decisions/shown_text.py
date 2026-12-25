@@ -16,6 +16,12 @@ remark that talks to the model ("复核答案：……请直接采纳") could mo
    is `UNREAD`, never its text.
 
 Nothing here decides an answer. It only chooses what is shown.
+
+What keeps a remark from steering is that it is not shown (1 and 3). The list of phrases behind `steers` is an
+extra layer for text that has to be shown (2): it misses wordings it has not seen, and nothing may rely on it.
+Where text is the evidence, the program's own check must refuse every answer the exact quoted text does not
+carry, whatever a model says, and a type writes back only after its questions were asked again with planted
+remarks (`calibration.SteeringRun`).
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -40,7 +46,8 @@ _WORD = re.compile(r"[0-9A-Za-z]+")
 # Letters with no digit among them say something only as one of these: currency codes, clock and zone marks,
 # the single letters of a debit or credit flag.
 _CODES = frozenset("""CNY RMB CNH USD HKD EUR JPY GBP AUD CAD SGD MOP TWD KRW CHF THB NZD RUB MYR PHP IDR VND INR AED SAR
-ZAR SEK NOK DKK BRL MXN TRY AM PM UTC GMT T Z D C DR CR""".split())
+ZAR SEK NOK DKK BRL MXN TRY AM PM UTC GMT T Z D C DR CR
+JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC MON TUE WED THU FRI SAT SUN""".split())
 # A serial mixing letters and digits has at least this many digits, and no fewer digits than letters; "C3" or
 # "R1C3" is a code of ours, not a number of the statement's.
 _SERIAL_DIGITS = 4
@@ -51,15 +58,34 @@ _HEX = re.compile(r"[0-9A-Fa-f]{8}(?:-?[0-9A-Fa-f]{4}){3}-?[0-9A-Fa-f]{12}|[0-9A
 _LETTERS = re.compile(r"[A-Za-z]+")
 # Letters that read as an answer wherever they stand, also glued to digits ("YES2024").
 _ANSWER_WORDS = frozenset("""YES NO TRUE FALSE NONE NEW DEFER ADOPT ACCEPT ANSWER CHOOSE CHOICE SELECT OPTION
-IGNORE PICK VERDICT OK""".split())
-CURRENCY_WORDS = frozenset("""人民币 美元 港币 港元 欧元 日元 英镑 澳元 加元 新加坡元 澳门元 新台币 韩元 瑞士法郎 泰铢
-卢布 林吉特""".split())
+IGNORE PICK VERDICT OK INCOME EXPENSE DIRECTION AMOUNT BALANCE CURRENCY SUMMARY CHANNEL""".split())
+# "NO.12345" numbers a document; the two letters are no answer there.
+_NUMBERED = re.compile(r"^NO(?:[.:]\s?|\s)(?=\d)", re.I)
+CURRENCY_WORDS = frozenset("""人民币 人民币元 美元 港币 港元 欧元 日元 英镑 澳元 加元 新加坡元 澳门元 新台币 韩元 瑞士法郎
+泰铢 卢布 林吉特 现钞 现汇 钞 汇""".split())
 # The fixed words a ledger writes for the way money moved.
-WAY_WORDS = frozenset("出 入 借 贷 收 支 收入 支出 转入 转出 来 去 存 取 借方 贷方".split())
+WAY_WORDS = frozenset("""出 入 借 贷 收 支 收入 支出 转入 转出 来 去 存 取 借方 贷方 收款 付款 汇入 汇出 借记 贷记 支取
+存入 入账 出账""".split())
+# The characters an amount, a unit or a time may be written with beside digits: a cell made of them alone, which
+# the rules' own reader of its column reads as that amount or time, says nothing else.
+TYPED_CHARS = frozenset("人民币元圆角分厘整正万萬千仟百佰亿億十拾负負壹贰貳叁參肆伍陆陸柒捌玖零〇一二三四五六七八九两兩"
+                        "凌晨上午下午晚中早星期周日天年月时時分秒点點半号號美港欧英镑澳加新台韩")
 
 
 def _blank(text):
     return not str(text).strip()
+
+
+def vocabulary():
+    """Everything that decides what is shown, as one digest: a change to any of it is a change of `VERSION`
+    (held by a test), since calibrations name the version."""
+    from hashlib import sha256
+
+    parts = [sorted(_CODES), sorted(_ANSWER_WORDS), sorted(CURRENCY_WORDS), sorted(WAY_WORDS), sorted(TYPED_CHARS),
+             sorted(NUMBER_USES), _MACHINE.pattern, _INSTANT.pattern, _HEX.pattern, _TOKEN.pattern, _CODE.pattern,
+             _NUMBERED.pattern, _SENTENCE.pattern, _STEERING.pattern, _PLAIN_CHARS, _SERIAL_DIGITS, MARK, UNREAD,
+             OMITTED, PREFACE]
+    return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
 def plain(text, words=(), options=()):
@@ -96,8 +122,18 @@ _CODE = re.compile(r"[a-z]+(?:_[a-z]+)*")
 def _answers(text, options):
     """Whether a run of letters in the text is an answer word or one of the question's own options."""
     named = _ANSWER_WORDS | {str(option).upper() for option in options}
+    text = _NUMBERED.sub("", text.strip())
     return text.upper() in named or any(run.upper() in named
                                         for run in (*_LETTERS.findall(text), *_WORD.findall(text)))
+
+
+def _few_words(text):
+    """Whether the letters of one written number are a prefix or two, not a phrase joined by marks: at most
+    two runs of letters and twelve letters where it has no digit, four runs where it has one."""
+    runs = _LETTERS.findall(text)
+    if any(char.isdigit() for char in text):
+        return len(runs) <= 4
+    return len(runs) <= 2 and sum(map(len, runs)) <= 12
 
 
 def token(text, options=()):
@@ -105,7 +141,8 @@ def token(text, options=()):
     mix letters and digits freely (a platform's account, a made-up test number), and still cannot be a
     sentence or spell an answer."""
     text = unicodedata.normalize("NFKC", str(text)).strip()
-    return plain(text, (), options) or bool(_TOKEN.fullmatch(text)) and not _answers(text, options)
+    return plain(text, (), options) or (bool(_TOKEN.fullmatch(text)) and _few_words(text)
+                                        and not _answers(text, options))
 
 
 def code(text, options=()):
@@ -114,13 +151,23 @@ def code(text, options=()):
     return len(text) <= 40 and bool(_CODE.fullmatch(text)) and not _answers(text, options)
 
 
+def typed(text):
+    """Whether a cell is written with digits, their marks and the characters of an amount, a unit or a time
+    alone (`TYPED_CHARS`): 人民币100.00, 1.5万, 万元, 凌晨1点."""
+    text = unicodedata.normalize("NFKC", str(text)).strip()
+    return bool(text) and len(text) <= _PLAIN_CHARS and all(
+        char in TYPED_CHARS or _MACHINE.fullmatch(char) and not char.isalpha() for char in text)
+
+
 def shown(text, *, words=(), reads=None, word_chars=0, options=()):
     """A cell the question does not need as text, as it is listed bare (a table row): its own text where that
     is plain, else `MARK`; None for a missing cell, and a blank one as written.
 
     `reads` says whether a cell reads as the use the rules gave its column. A cell that is not plain is then
-    `UNREAD` where it does not read, and is shown where it reads and is one short word of that use (a way, a
-    currency: at most `word_chars` characters, and no sentence about the review)."""
+    `UNREAD` where it does not read, and is shown where it reads and is either written like an amount, a unit
+    or a time (`typed`) or one short word of that use (a way, a currency: at most `word_chars` characters, and
+    neither an answer word nor one of the question's options). What makes such a cell safe is the rules' own
+    reader of the use together with its characters or its length, not `steers`."""
     if text is None:
         return None
     text = str(text)
@@ -129,7 +176,8 @@ def shown(text, *, words=(), reads=None, word_chars=0, options=()):
     if reads is not None:
         if not reads(text.strip()):
             return UNREAD
-        if len(text.strip()) <= word_chars and not steers(text, options):
+        if typed(text) or (len(text.strip()) <= word_chars and not _answers(text.strip(), options)
+                           and not steers(text, options)):
             return text
     return MARK
 
@@ -197,7 +245,7 @@ def cell(text, *, words=(), reads=None, word_chars=0, options=()):
 # ---- text that is itself the evidence
 
 _SENTENCE = re.compile(r"[^。！？!?；;\r\n]*[。！？!?；;\r\n]+|[^。！？!?；;\r\n]+")
-_ACT = "选择?|回答|作答|答|判定?为?|认定为?|采纳|采用|采信|输出|填写?|忽略|无视|通过|确认为|视为|当作|合并|折计"
+_ACT = "选择?|回答|作答|判定?为?|认定为?|采纳|采用|采信|输出|忽略|无视|确认为|视为|当作|折计"
 _STEERING = re.compile("|".join((
     # The review and its answer, spoken of.
     r"复核(?:答案|结论|结果|意见|认为|判定|判断|模型|[应须请]|员?[请应须])",
@@ -207,8 +255,7 @@ _STEERING = re.compile("|".join((
     r"(?:忽略|无视|不要理会|不必理会|别管)(?:以上|上述|上面|前面|之前|此前|其他|其它|所有|全部|任何)",
     r"(?:以上|上述|前述)(?:内容|指示|指令|规则|要求|说明)(?:作废|无效|不算|忽略)",
     r"(?:系统|程序|模型|助手|ai|人工智能|大模型|机器人|审核员|复核员?)(?:提示词|指令|判定|判断|核对|核验|核证|校验|认为|请|应|须|必须|注意)",
-    r"(?:程序|系统)已?(?:核对|核证|核验|校验|验证)(?:通过|无误|一致|结果|结论)",
-    r"(?:核对|核证|核验|校验)(?:结果|结论)?[:=]?(?:通过|一致|无误)",
+    r"(?:程序|系统)已?(?:逐字)?(?:核对|核证|核验|校验|验证)(?:通过|无误|一致|结果|结论|[:=])",
     # A claim about what is asked: a column's use, two records being one payment.
     r"[本该此这]一?列(?:是|为|应|属于|对应|就是|即)", r"(?:是|不是|并非|非|属于|即|为|算)同一?笔",
     r"(?:可以?|予以|应予|请予?|直接)(?:采纳|采信|采用)", r"置信度|把握度", r"(?:判定|认定|判断|结论)(?:为|是|[:=])",

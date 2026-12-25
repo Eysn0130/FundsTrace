@@ -817,8 +817,9 @@ class Result:
     columns: tuple = ()
     rows: tuple = ()
     # The statement's own OFFSET (0 without one), or None where it is not a plain whole number: where the next
-    # page starts is this plus the rows listed.
+    # page starts is this plus the rows listed. Its own LIMIT, where it wrote a plain one.
     offset: "int | None" = 0
+    limit: "int | None" = None
 
 
 def digest(sql):
@@ -838,10 +839,33 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
+_FIGURES = (bool, int, float, decimal.Decimal, dt.date, dt.time, dt.timedelta)
+
+
 def seen(shown, name, value):
-    """A value of the result column `name` as its reader may see it: `shown(name, text)` for a text, when the
-    caller gave one."""
-    return shown(name, value) if shown is not None and isinstance(value, str) else value
+    """A value of the result column `name` as its reader may see it, when the caller gave `shown(name, text)`:
+    a text through it, also inside a list, a struct or a map (as pairs, keys too: two keys shown alike stay
+    two); a number or a time as it is; anything else (bytes, a type of the engine's own) through its text."""
+    if shown is None or value is None or isinstance(value, _FIGURES):
+        return value
+    if isinstance(value, str):
+        return shown(name, value)
+    if isinstance(value, (list, tuple)):
+        return [seen(shown, name, item) for item in value]
+    if isinstance(value, dict):
+        return [[seen(shown, name, key), seen(shown, name, item)] for key, item in value.items()]
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return shown(name, bytes(value).decode("utf-8", "replace"))
+    return shown(name, str(value))
+
+
+_QUOTED_OR_FOREIGN = re.compile(r"'[^']*'|\"[^\"]*\"|[^\x00-\x7f]+")
+
+
+def engine_words(message, marker):
+    """The engine's words about a failed statement without what they quote of the data: a failed cast names
+    the cell it could not read. Every quoted piece and every run outside ASCII becomes `marker`."""
+    return _QUOTED_OR_FOREIGN.sub(marker, message)
 
 
 def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue, shown=None):
@@ -910,7 +934,10 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
             raise QueryError("io", "查询时读写临时空间失败，已中止。请缩小范围后重试。") from None
         except duckdb.Error as error:
             # The engine's own words (a missing column, a failed cast) let the model correct the statement.
-            raise QueryError("failed", f"查询未能执行：{str(error)[:400]}") from None
+            # They can quote a cell: a reader that is shown no text gets them through `engine_words`.
+            failure = QueryError("failed", f"查询未能执行：{str(error)[:400]}")
+            failure.engine = str(error)[:400]
+            raise failure from None
         finally:
             done.set()
             timer.join()  # It must not reach the next read.
@@ -951,16 +978,17 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
     return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,
                   len(kept) == 1 and all(value in (None, 0) for value in kept[0]) and _totals_only(checked.tree),
-                  tuple(columns), tuple(kept[:listed]), _own_offset(checked.tree))
+                  tuple(columns), tuple(kept[:listed]), _own_offset(checked.tree), _own_offset(checked.tree, "limit"))
 
 
-def _own_offset(tree):
-    """The outermost OFFSET a statement wrote: 0 without one, None where it is not a plain whole number."""
-    found = 0
+def _own_offset(tree, part="offset"):
+    """The outermost OFFSET a statement wrote: 0 without one, None where it is not a plain whole number.
+    With `part` "limit", its LIMIT the same way, None without one."""
+    found = 0 if part == "offset" else None
     for modifier in json.loads(tree)["statements"][0]["node"].get("modifiers") or ():
-        if modifier.get("type") != "LIMIT_MODIFIER" or modifier.get("offset") is None:
+        if modifier.get("type") != "LIMIT_MODIFIER" or modifier.get(part) is None:
             continue
-        literal = modifier["offset"].get("literal") or {}
+        literal = modifier[part].get("literal") or {}
         text = literal.get("text") if literal.get("kind") == "INTEGER" else None
         if not isinstance(text, str) or not text.isdecimal():
             return None
@@ -976,6 +1004,9 @@ def next_page(result, rows, key="唯一键"):
         return ""
     start = (f"OFFSET {result.offset + result.listed}" if result.offset is not None
              else f"OFFSET 在原来的数上加 {result.listed}")
+    # A statement that asked for fewer rows itself keeps what is left of its own number.
+    if result.limit is not None and result.limit < rows:
+        rows = max(result.limit - result.listed, 1)
     return (f"\n下一页：同一条 SQL 先按{key}排序，末尾写 LIMIT {rows} {start}（原有的 LIMIT、OFFSET 换掉）。"
             "每页可能因篇幅列不满。")
 

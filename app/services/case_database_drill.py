@@ -159,7 +159,8 @@ def _original(snap, place, limit, seen=None):
                 and cell.get("header_row") == int(header) and label["present"]
                 and not import_identity.private(label["value"], cell["fields"])):
             required.discard((str(cell["column"]), cell["fields"][0]))
-            listed.append([cell["column"], label["value"], cell["value"] if cell["present"] else None])
+            listed.append([cell["column"], label["value"], cell["value"] if cell["present"] else None,
+                           cell["fields"][0]])
     if required:
         raise database.QueryError("incomplete", "登记的时钟、金额、余额、单位或币种原格未能全部核回，未查完。")
     if not listed:
@@ -171,8 +172,10 @@ def _original(snap, place, limit, seen=None):
         from .decisions import shown_text
 
         listed = [[column, shown_text.kept(label)[0] if isinstance(label, str) else label,
-                   seen("", value) if isinstance(value, str) else value] for column, label, value in listed]
+                   seen(field, value) if isinstance(value, str) else value, field]
+                  for column, label, value, field in listed]
         member = seen("sheet", member) if isinstance(member, str) else member
+    listed = [cell[:3] for cell in listed]
     payload = {"flow_no": str(place.flow), "source_id": place.source, "record_no": str(place.record),
                "成员": member, "表头行": int(header), "物理行": place.row, "列号、原表头、原值": listed}
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

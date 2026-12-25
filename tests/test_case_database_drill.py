@@ -128,7 +128,8 @@ def test_group(books, client):
         assert [11, "交易币种", "CNY"] in original["列号、原表头、原值"]
         assert "账号" not in str(original) and "SYN-A" not in str(original)
     assert len(observed) == 2
-    assert places == {(name, row) for name in ("payer.csv", "copy.csv") for row in (2, 3)}
+    # A file's name is text a background review is not shown: both files read as the marker.
+    assert places == {("〔有文字，未展示〕", row) for row in (2, 3)}
     # Original precision and a reverse transfer on the same ledger, not a third mirror candidate.
     incoming = _ask(tools, "query", sql="""select trade_no,payer_account,payee_account,time_precision
         from ledger_rows join source_records using(flow_no) where trade_no='SYN-R1'""")
@@ -277,7 +278,8 @@ def test_original_changed_after_location_is_not_replaced_by_a_different_support(
     tools = _tools(scope)
     _ask(tools, "schema")
     detail = _ask(tools, "drill", handle=_group(tools))
-    handle = next(line.split()[0] for line in _lines(detail) if "copy.csv" in line)
+    # The file's name is not shown to a background review: the copy is found by its source number.
+    handle = next(line.split()[0] for line in _lines(detail) if copy["source_id"] in line)
     source = json.loads(_ask(tools, "drill", handle=handle))["source_id"]
     assert source == copy["source_id"]
     # Only a temporary synthetic upload. Keep its size and database revision unchanged.
