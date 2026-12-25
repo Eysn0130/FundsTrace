@@ -15,19 +15,20 @@ _PAPER = re.compile(r"(?:借|还|付|退|收|汇|欠|贷|租|货)款(?:合同|�
                     r"|支付(?:期限|日期|方式|条件|时间|安排|计划|比例)|收据|收条|借条|欠条|退款登记|交易(?:条件|条款)")
 # Words that ask of money that moved, or of the books themselves.
 _BOOKS = re.compile(r"流水|实际|账上|账面|账户|账号|卡号|银行|到账|到帐|入账|进账|转账|汇款|打款|往来|来往|交易|对得上|对不上|一致|相符|相等|核对|核实|查得到|能查|原件|第几行"
-                    r"|(?:付|转|打|汇|还|退|收|给|支|花|借)(?:给|了|到|过|出|清|回|来|走|没|去|完|多少|几)|还没|支出|收入|付出|进来|出去|[付转打汇还退收]的?钱|笔(?!录|记|迹|误)|欠|余额|取现|提现|存入|存款|现金|消费|结清|付清|支付|兑现|履行|发生额|去向|对手|资金")
+                    r"|(?:付|转|打|汇|还|退|收|给|支|花|借)(?:给|了|到|过|出|清|回|来|走|没|去|完|多少|几)|还没|支出|收入|付出|进来|出去|[付转打汇还退收]的?钱|笔(?!录|记|迹|误)|欠|余额|取现|提现|存入|存款|现金|消费|结清|付清|支付|兑现|履行|发生额|去向|对手|拿|进了|资金")
 _CLAIM = re.compile("说|称|讲|表示|承认|陈述|供述|交代|自述|主张|提到|写")
 _OF_PAPERS = re.compile("资料|文档|纪要|催告函|函件|公函|见证人|登记表|发票|条款|利率|附件")
 # What is made, or handed over with the question, or known of papers in general, is no matter of the case's own papers.
 _ELSEWHERE = re.compile(r"起草|草拟|撰写|代写|仿写|[写拟做]一?[份个封篇]|生成|制作|翻译|上传|导入|怎么用|如何用|模板|文件|附件|这[份个张]|上面|刚才|@|\.\w{3,4}(?!\w)"
-                        r"|一般|通常|往往|法律|法规|民法|规定|以下|如下|下面|总结|概括|什么是|什么叫|区别|意思|含义|作用|有效|合法|应该|应当|怎样才|如果")
+                        r"|一般|通常|往往|法律|法规|民法|规定|以下|如下|下面|总结|概括|什么是|什么叫|区别|意思|含义|作用|有效|合法|应该|应当|怎样才|如果|起诉|立案|诈骗|纠纷|注意|能不能|可以|能解除|劳动合同")
 _DETAIL = re.compile("编号|见证|日期|期限|到期|利率|条款|约定|写的|写了|签|甲方|乙方|当事人|名称|内容")
 
 _PAYS = r"(?:支付|垫付|给付|付|退还|退回|退|归还|返还|偿还|还|转账|转|汇|打|交付|交给|出借|借出|借给)"
 # The same characters in words that pay no one.
 _NOT_PAYS = re.compile(r"还(?=[说讲称是有没在问要会能想可])|转(?=[述告达而让交])|打(?=电话|算|听|官司|工)|汇(?=报|总)|退(?=出|休)|[付收退还汇转]款(?:方|人|凭证|单)|借款(?:人|合同)|交(?=代|往|易)")
-_DENIED = re.compile(r"没有?(?!错|多久|几天|过多久|多长)|未(?!来)|不曾|并非|不是|从来不|拒绝|拒不|不肯|不愿|否认|不承认|不可能|不同意|尚欠|拖欠|仍欠|还欠|还差|下欠|欠")
-_OWED = re.compile("应(?!急|对|收账)|答应|承诺|保证|同意|约定|打算|准备|计划|愿意|需要?|须|要(?!好)|如果|假如|假使|倘若|若|只要|的话|想|催|请|将[于在会要]|会|可以|能|待|等到|以前|之前付|内付|内还")
+_DENIED = re.compile(r"没有?(?!错|多久|几天|过多久|多长)|未(?!来)|不曾|并非|不是|从来不|拒绝|拒不|不肯|不愿|否认|不承认|不可能|不同意|尚欠|拖欠|仍欠|还欠|还差|下欠|欠"
+                     r"|失败|退回来|被\S{0,8}?退|退票|撤销|撤回|不属实|不实|不符|不对|虚构|捏造|编造|假|作废|无效")
+_OWED = re.compile("判令|判决|裁定|裁决|请求|诉请|责令|应(?!急|对|收账)|答应|承诺|保证|同意|约定|打算|准备|计划|愿意|需要?|须|要(?!好)|如果|假如|假使|倘若|若|只要|的话|想|催|请|将[于在会要]|会|可以|能|待|等到|以前|之前付|内付|内还")
 _UNSURE = re.compile("记不|不清楚|不知道|不确定|不记得|说不|大概|大约|大致|可能|也许|好像|似乎|估计|左右|约(?!定)|差不多|听说|据说|多元|余元|来元|[多几余]万|[0-9][多余几]|是否|是不是|有没有|吗")
 _YES = re.compile(r"\s*(?:是的?|对的?|嗯|没错|属实|有的?|确实|确有此事)(?:啊|呀)?\s*(?=[，。,.；;！!\s]|$)")
 # Chinese numerals, or 1万5千, which no one amount can be read from.
@@ -59,6 +60,14 @@ def nothing_there(case, question):
     return library.EMPTY if library.empty(case) else ""
 
 
+def file_work(facts):
+    """Whether only something done to a file is asked for, as 把这份 Word 转成 PDF, and nothing of the books or the papers."""
+    question = facts.question
+    return bool(re.search(r"(?:转换?|换|改|另存|导出|保存|存)(?:成|为|到|出)?\s*(?:一[份个])?\s*(?:PDF|Word|Excel|PPT|docx?|xlsx?|pptx?|csv|txt|图片|文本)|合并|拆分|压缩|重命名|改名", question, re.I)) and not (
+        asks_books(re.sub("转(?:换|成|为|到)", "", question)) or re.search("多少|几笔|哪|谁|什么|查|列|统计|汇总|分析", question)
+        or any(len(name) > 1 and name in question for name in {*facts.parties, *facts.own}))
+
+
 def unasked(facts, block):
     """Whether these payments are none the question asks for: it asks what a paper says, and the paper is quoted."""
     question = facts.question
@@ -74,13 +83,13 @@ def unasked(facts, block):
 
 # What may stand between who pays and the word for it, and between that word and the amount, and names nobody. Any other
 # words there may be a person the books do not know, and then nothing is said of who paid whom.
-_PLAIN = (r"(?:[\d\s:：.,/%\-“”\"（）()]|于|在|年|月|日|号|时|分|当天|当日|后来|之后|然后|先后|随后|先|后|又|再|也|就|已经|已|曾经|曾|共计|总共|一共|合计|共|分别|分|[一两二三四五六七八九十几多]+[次笔天]|实际上?|确实|只|仅|一次性"
+_PLAIN = (r"(?:(?>[\d\s:：.,/%\-“”\"（）()]|于|在|年|月|日|号|时|分|当天|当日|后来|之后|然后|先后|随后|先|后|又|再|也|就|已经|已|曾经|曾|共计|总共|一共|合计|共|分别|分|[一两二三四五六七八九十几多]+[次笔天]|实际上?|确实|只|仅|一次性"
           r"|(?:通过|从|用|以)?(?:本人|自己|个人)?(?:的)?(?:银行卡?|手机银行|网银|微信|支付宝|现金|转账|电汇)(?:账户|方式|转账)?|过|了|应当|应该|应|尚未|从未|未|没有|没|拒绝|拒不|不肯|不愿意?|不可能|否认|不承认|答应|同意|承诺|保证|愿意|打算|准备|计划|需要|需|须|必须|要|会|想|将"
-          r"|可能|好像|大概|大约|全额|全部|全|按期|按约|如期|陆续|主动|直接|所|仍|尚|欠|还|把|钱|款项|借款|货款|本金|的)*?")
+          r"|可能|好像|大概|大约|全额|全部|全|按期|按约|如期|陆续|主动|直接|所|仍|尚|欠|还|把|钱|款项|借款|货款|本金|的))*?")
 _WHAT = (r"(?:[给了过到回还清完]|至)*\s*(?=$|[\d\s“”\"（）()，,。；;：:]|人民币|美元|美金|港币|欧元|元|CNY|USD|RMB|[一两二三四五六七八九十几百千万](?=[一两二三四五六七八九十几百千万亿元块笔次个])|全部|部分|其中|共|合计|总共|多少|的|[这那](?=[笔个些次])|该|上述|约|大概|大约|左右|吗"
          r"|(?:款项?|钱|货款|借款|欠款|本金|运费|定金|押金|现金|工程款|往来款|租金|利息|退款)(?=$|[\d\W]|人民币|美元|[共全的吗]|合计|多少)|收取|我(?!们?的)|本人|本方|我方|本公司|我公司)")
 _BESIDE = r"[和与及同跟、替代帮让叫请由被对向给]"
-_NOBODY = r"^(?:[\s\W]|答|问|今|现|兹|已经|已|其|他|她|对方|后来|之后|然后|随后|又|再|也|就|于|[\d年月日]|当天|当日|没多久|没几天|不久|第[一二三四五六七八九十]+条)*"
+_NOBODY = r"^(?:(?>[\s\W]|答|问|今|现|兹|已经|已|其|他|她|对方|后来|之后|然后|随后|又|再|也|就|于|[\d年月日]|当天|当日|没多久|没几天|不久|第[一二三四五六七八九十]+条))*"
 
 
 # Between 向乙 and 借 or 收, where 还借款 is a payment the other way.
@@ -103,7 +112,8 @@ def _direction(text, names):
     found = set()
     for shape, turned in ((rf"{one}{_PLAIN}(?:向|从|跟|找){one}处?{_BARE}(?:收|借(?![给出])|拿)", True), (rf"{one}{_PLAIN}收(?:到|取|了)了?{one}", True),
                           (rf"{one}{_PLAIN}(?:向|给|对){one}{_PLAIN}{_PAYS}{_WHAT}", False), (rf"{one}{_PLAIN}{_PAYS}(?:[给了过到回还清]|至|钱|款)*{one}(?!{_PLAIN}(?:向|给|{_PAYS}))", False),
-                          (rf"{one}{_PLAIN}{_PAYS}{_WHAT}[^{_STOP}一-鿿]*[\d.,]+\s*(?:万元|万|元|块)?钱?给{one}", False)):
+                          (rf"{one}{_PLAIN}{_PAYS}{_WHAT}[^{_STOP}一-鿿]*[\d.,]+\s*(?:万元|万|元|块)?钱?给{one}", False),
+                          (rf"{one}{_PLAIN}(?:将|把){_COUNT}{_SUM}{_PLAIN}{_PAYS}(?:[给了过到回还清]|至)*{one}", False)):
         found |= {((match[2], match[1]) if turned else (match[1], match[2])) + match.span() for match in re.finditer(shape, text) if match[1] != match[2]}
     if not found and len(said) == 1:
         for shape, turned in ((rf"{_NOBODY}收(?:到|取|了)了?{one}", False), (rf"{one}{_PLAIN}收(?:到|取|了)了?{_WHAT}", True), (rf"{one}{_PLAIN}{_PAYS}{_WHAT}", False)):
@@ -111,7 +121,7 @@ def _direction(text, names):
                 found = {((None, match[1]) if turned else (match[1], None)) + match.span()}
                 break
     ways = {one[:2] for one in found}
-    if len(ways) != 1:
+    if len(ways) != 1 or not found:
         return ()
     (payer, payee, start, end), *_ = sorted(found, key=lambda one: one[2])
     if re.search(_BESIDE + r"\s*$", text[:start]) or any(re.search(rf"{re.escape(name)}\s*(?:[和与及同、替代帮]|委托|通过(?!银行|微信|支付宝|手机))", text) for name in (payer, payee) if name):
@@ -121,6 +131,31 @@ def _direction(text, names):
     if not (payer and payee) and re.search(rf"(?<!付)(?<!退)(?<!还)[给向](?!了|过|我|本人|本方|本公司|{_PAYS})\s*[一-鿿]", text[end:]):
         return ()
     return payer, payee
+
+
+_MONEY_WORDS = "(?:借款|货款|欠款|款项?|钱|本金|运费|定金|押金|工程款|往来款|租金|利息|退款|现金)"
+_COUNT = r"(?:(?>\s+|人民币|共计|合计|一共|总共|共|[一两二三四五六七八九十\d]+[次笔]))*"
+_SUM = (r"(?:(?:人民币|美元|美金|港币|欧元|CNY|RMB|USD|HKD|EUR|￥|¥|\$)\s*)?\d[\d,]*(?:\.\d+)?\s*[万亿]?\s*(?:元人民币|元|块钱?|圆|美元|美金|港元|港币|欧元|CNY|RMB|USD|HKD|EUR)?整?"
+        rf"\s*(?:的?{_MONEY_WORDS})?\s*(?:[（(]大写[^（）()]*[）)])?")
+_NEUTRAL = re.compile(r"[\W\d]*+(?:(?>其中|金额|数额|一共|总共|共计|共|合计|总计|是|为|人民币|日期|时间|于|在|年|月|日|当天|元|万|块|整|美元|美金|港币|欧元|CNY|RMB|USD|HKD|EUR"
+                      r"|通过|银行|微信|支付宝|现金|转账|次|笔|一|两|二|三|钱|的|就|只|这|那|已经?(?:还|结|付)清了?|没有别的了?|没有其他的?了?)[\W\d]*+)*+")
+
+
+def _whole(clause, names):
+    """Whether every word of a clause on one payment is understood. What is left over may turn it into another's payment,
+    a limit, a thing or a promise: 付给甲的妻子, 不到 8,000 元, 8,000 元的设备. Then no verdict is given."""
+    one = "(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + ")"
+    who = f"(?:{one}|我|本人|本方|我方)"
+    lead = rf"{_NOBODY}(?:{one}?还?(?:{_CLAIM.pattern})[，,：:]?)?"
+    paid, count, amount = rf"{_PAYS}(?:[给了过到回还清至])*", _COUNT, f"(?:{_SUM})?"
+    word = rf"(?:的?{_MONEY_WORDS}了?)?"
+    end = r"[\s。；;！!”\"]*"
+    return any(re.fullmatch(lead + shape + end, clause.strip()) for shape in (
+        rf"(?:{one}{_PLAIN})?(?:(?:向|给|对){who}{_PLAIN})?{paid}{who}?{count}{word}{count}{amount}", rf"(?:{one}{_PLAIN})?{paid}{count}{_SUM}给{who}",
+        rf"{_PLAIN}{paid}{count}{word}{count}{amount}",
+        rf"(?:{one}{_PLAIN})?(?:将|把){count}{_SUM}{_PLAIN}{paid}{who}?",
+        rf"(?:{one}{_PLAIN})?收(?:到|取|了)了?(?:{one}{_PLAIN})?(?:{paid}|交来)?的?{count}{word}{count}{amount}",
+        rf"{one}{_PLAIN}(?:向|从|跟|找){one}处?{_BARE}(?:借|收|拿)(?:到|取|了|过|款)*{count}{word}{count}{amount}"))
 
 
 def _halves(passage):
@@ -133,43 +168,56 @@ def _state(sentence):
     return "denied" if _DENIED.search(sentence) else "owed" if _OWED.search(sentence) else "unsure" if _UNSURE.search(sentence) else ""
 
 
-def _statements(passage, names):
+def _statements(passage, names, after=""):
     """What a passage says was paid: [((payer, payee) or None, amount, state, days)]. An amount belongs to the words of its
     own clause, or to those before it that name the payment and nobody else since. None: who paid whom cannot be told.
-    `state` is "" for a plain statement, else denied, owed or unsure."""
+    `state` is "" where all of it is a plain statement; denied, owed or unsure; "part" where the clause has words that are
+    not understood, "beside" where only others near it do. `after` is the sentence that follows."""
     from .canvas_answer import amounts_of
     asked, told = _halves(passage)
     told = re.sub(r"^(?:\S{0,8}?答|A)\s*[：:]", "", told) if asked else told
-    before = _asked_way(re.sub(r"^(?:\S{0,8}?问|Q)\s*[：:]", "", asked), names)
-    found, last, days = [], before, set(_DAY.findall(told))
+    asked = re.sub(r"^(?:\S{0,8}?问|Q)\s*[：:]", "", asked)
+    put = re.sub("请(?:问|讲|说)|你说|有没有|是不是|是否|没有?(?=[？?])|[吗么]", "", asked)
+    before = _asked_way(asked, names)
+    found, last, given, odd, days = [], before, bool(before), False, set(_DAY.findall(told))
     for sentence in filter(str.strip, re.split(r"(?<=[。；;！!？?\n])", told)):
-        state = _state(sentence)
-        for clause in re.split("[，,](?!\\d{3})", sentence):
-            way = _direction(clause, names)
+        state = _state(sentence) or ("unsure" if re.search("[？?]", sentence) else "")
+        clauses = [one for one in re.split(r"[，,](?!\d{3})", sentence) if one.strip()]
+        ways = [_direction(one, names) for one in clauses]
+        if state and not any(ways) and not any(amounts_of(one) for one in clauses):
+            # 都没有付。但转账失败了。 is said of what came before.
+            found = [(way, one, was if was in _NOT_PAID else state, when) for way, one, was, when in found]
+        for clause, way in zip(clauses, ways):
+            neutral = bool(_NEUTRAL.fullmatch(clause.strip()))
+            whole = neutral or bool(names) and _whole(clause, names)
             if way is None:
-                # 金额是 8,000 元 goes on with what was said. 押金 3,000 元 or 合同总价 is of something else.
-                here = last if re.fullmatch(r"[\W\d]*(?:(?:其中|金额|数额|一共|总共|共计|共|合计|总计|是|为|大概|大约|约|左右|人民币|日期|时间|年|月|日|元|万|块|美元|美金|港币|欧元|现金|转账|次|笔|一|两|二|三|钱|的|多|余|几|千|百)[\W\d]*)*(?:[A-Z]{3}[\W\d]*)?", clause.strip()) else ()
+                here = last if neutral else ()
             elif way and last and all(a is None or b is None or a == b for a, b in zip(way, last)):
                 here = last = tuple(a or b for a, b in zip(way, last))
-            elif way == () and last and not any(name in clause for name in names) and re.search(
-                    rf"{_NOBODY}{_PLAIN}{_PAYS}{_WHAT}", _NOT_PAYS.sub("·", clause)):
+            elif way == () and last and whole and not any(name in clause for name in names) and not re.search("我|本人|本方", clause):
                 here = last  # 退过一次, of the one who was asked about.
             else:
                 here = last = way
-            amounts = [] if _FINE.search(clause) else [one for one in amounts_of(clause) if one[0] > 0]
-            if amounts and re.search(r"\d\s*[万千百]\s*\d", clause):
-                amounts = []
+                given = False
+            if way == () and here == ():
+                # Someone else's payment, or one that cannot be read: 不过是钱某付的.
+                found = [(was, one, before_ or "part", when) for was, one, before_, when in found]
+            odd = odd or not whole
+            amounts = [] if _FINE.search(clause) or re.search(r"\d\s*[万千百]\s*\d", clause) else [one for one in amounts_of(clause) if one[0] > 0]
             for one in amounts:
-                found.append((here if here and len(amounts) == 1 and here[0] != here[1] else None, one, state, days if len(days) == 1 else set()))
+                sure = here if here and len(amounts) == 1 and here[0] != here[1] else None
+                found.append((sure, one, state or given and _state(put) or ("" if whole else "part"), days if len(days) == 1 else set()))
     if not found and before and (yes := _YES.match(told)):
         rest = told[yes.end():]
-        put = re.sub("有没有|是不是|是否|没有?(?=[？?])|[吗么吧]", "", asked)
         amounts = [one for one in amounts_of(put) if one[0] > 0]
         if len(amounts) == 1 and not _DENIED.search(put) and not _state(rest):
-            found.append((before, amounts[0], _state(put), set(_DAY.findall(put))))
+            plain = _whole(re.sub("[？?，,吧]", "", put), names) and not rest.strip(" 。，,\n")
+            found.append((before, amounts[0], _state(put) or ("" if plain else "part"), set(_DAY.findall(put))))
     if not found:  # An amount only the one asking gave, and the answer does not bear out.
         found = [(None, one, "", set()) for one in amounts_of(asked) if one[0] > 0]
-    return found
+    if not asked and _state(after) == "denied" and not amounts_of(after):
+        found = [(way, one, state or "denied", when) for way, one, state, when in found]
+    return [(way, one, state or ("beside" if odd else ""), when) for way, one, state, when in found]
 
 
 def _spoken(clauses, names):
@@ -201,6 +249,12 @@ def _names_it(text, name, known):
     return library.named(text, name, known) or any(
         not canvas_pairs._LONGER.match(text[found.end():]) and not any(other != name and name in other and other in text for other in known)
         for found in re.finditer(re.escape(name), text))
+
+
+def _others(text, told, own):
+    """Whether the paper has a line for who pays or is paid, with someone else on it."""
+    return any(not any(name and written.startswith(name) for name in {*told, *(own if None in told else ())})
+               for written in re.findall(r"(?:收款|付款|汇款)(?:人|方|单位)?(?:户名|名称|姓名)?\s*[：:]\s*([^\s，,。；;]+)", text))
 
 
 def _asked_way(text, named):
@@ -250,11 +304,11 @@ def settle(case, facts, run, sides, stands):
             continue
         near = {name for name in others if len(name) > 1 and name in whole} | own
         alias = _spoken(clauses, near)
-        for passage in clauses:
+        for passage, after in zip(clauses, [*clauses[1:], ""]):
             words = passage
             for side, name in alias.items():
                 words = words.replace(side, name)
-            said = _statements(words, near)
+            said = _statements(words, near, after)
             worded = _WORDED.search(_halves(words)[1])
             if not said and not worded or not all(_names_it(words, name, near) for name in asked) or named and not any(name in words for name in named):
                 continue
@@ -277,6 +331,8 @@ def settle(case, facts, run, sides, stands):
             if not said:
                 unread.append(doc["name"])
             for told, amount, state, days in kept:
+                if told and _others(whole, told, own):
+                    state = state or "part"
                 if told:
                     lines.setdefault((doc["id"], told, amount, state), (doc, told, amount, state, days))
                 else:
@@ -304,7 +360,8 @@ def settle(case, facts, run, sides, stands):
     facts.against = "\n".join([TITLE, "", *said]) + "\n\n这里只比数字，是不是同一笔钱请看两边的原文。"
 
 
-_NOT_PAID = {"denied": "那一句说的是没有付、没有退或尚欠", "owed": "那一句说的是应付、约定或打算，没有说已经付了", "unsure": "那一句说得不确定"}
+_NOT_PAID = {"denied": "那一句说的是没有付、没有退或尚欠", "owed": "那一句说的是应付、约定或打算，没有说已经付了", "unsure": "那一句说得不确定",
+             "part": "那一句或同一份资料里还有没读懂的话，可能改变意思"}
 
 
 def _line(claim, own, facts, run, stands):
@@ -345,13 +402,16 @@ def _line(claim, own, facts, run, stands):
     lead += f"流水里 {who} 合计 " + "、".join(f"{code or '未写币种'} {total:,.2f}（{n} 笔）" for code, (n, total) in sorted(totals.items())) + "，"
     if why:
         return lead + "没有判断是否相等。"
+    beside = "原文里还有别的话没有读懂，请一并看原文。" if state == "beside" else ""
     code = (currency or (next(iter(totals)) if len(totals) == 1 else "")).upper()
     if code not in totals:
         return lead + ("**币种不同**，没有比对。" if currency else "资料没有写币种，没有比对。")
     n, total = totals[code]
+    if total == value and beside:
+        return lead + "数字相同，但" + beside + _dated(days, times)
     if total == value:
         return lead + "**两数相等**。" + _dated(days, times)
-    return lead + f"比资料{'多' if total > value else '少'} {code} {abs(total - value):,.2f}，**两数不相等**。" + (found if n > 1 else "")
+    return lead + f"比资料{'多' if total > value else '少'} {code} {abs(total - value):,.2f}，**两数不相等**。" + (found if n > 1 else "") + beside
 
 
 def _aside(doc, value):

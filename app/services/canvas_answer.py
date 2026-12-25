@@ -102,6 +102,8 @@ def _carries(other, one, facts):
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    if other and text and canvas_claims.file_work(facts):
+        return text + "\n\n以上不是查账结果。"  # The books were looked at on the way, for nothing the person asked.
     if facts.used or facts.unfinished or facts.unread:
         return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
@@ -139,12 +141,14 @@ def _results(facts, cited):
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
             *first}
     shown = [one for one in every if one in kept]
-    if listed := canvas_flows.listing(facts):
+    if (listed := canvas_flows.listing(facts)) and canvas_claims.unasked(facts, listed):
+        aside, listed = [*aside, listed], ""
+    if listed:
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
             one for one in shown if one in facts.documents]
     # The two people the question names, and the way it asks about, come before all else.
     shown.sort(key=lambda one: one not in first)
-    room, blocks, left = LARGEST, [], [one for one in found if one not in kept] + [one for one in aside if one in facts.found()]
+    room, blocks, left = LARGEST, [], [one for one in found if one not in kept] + [one for one in aside if one in facts.found() or one not in facts.blocks]
     for one in shown:
         room -= len(one.encode())
         if room < 0:

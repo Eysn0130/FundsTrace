@@ -163,10 +163,10 @@ def test_who_a_sentence_says_paid(text, told):
 
 @pytest.mark.parametrize("text, told", [
     ("甲某付给乙某 9,999.00 元。后来乙某向甲某转了 700.00 元。", [("甲某", "乙某", "9999.00", ""), ("乙某", "甲某", "700.00", "")]),
-    ("乙某退了 8,000.00 元。丙某付了 300.00 元。", [("乙某", None, "8000.00", ""), (None, None, "300.00", "")]),
-    ("问：乙某退给甲某多少？\n答：退了 8,000.00 元。\n设备押金 3,000.00 元", [("乙某", "甲某", "8000.00", "")]),
-    ("问：乙某退给甲某多少？\n答：我给了他 300.00 元。", [(None, None, "300.00", "")]),
-    ("问：是不是乙某退了 8,000.00 元？\n答：对这件事我不清楚。", [(None, None, "8000.00", "")]), ("问：是不是乙某退了 8,000.00 元？\n答：对方记不清了。", [(None, None, "8000.00", "")]),
+    ("乙某退了 8,000.00 元。丙某付了 300.00 元。", [("乙某", None, "8000.00", "part"), (None, None, "300.00", "part")]),
+    ("问：乙某退给甲某多少？\n答：退了 8,000.00 元。\n设备押金 3,000.00 元", [("乙某", "甲某", "8000.00", "beside")]),
+    ("问：乙某退给甲某多少？\n答：我给了他 300.00 元。", [(None, None, "300.00", "part")]),
+    ("问：是不是乙某退了 8,000.00 元？\n答：对这件事我不清楚。", [(None, None, "8000.00", "beside")]), ("问：是不是乙某退了 8,000.00 元？\n答：对方记不清了。", [(None, None, "8000.00", "beside")]),
     ("问：乙某没有退 8,000.00 元，是吗？\n答：是的。", [(None, None, "8000.00", "")]), ("问：乙某有没有退 8,000.00 元？\n答：是的。", [("乙某", None, "8000.00", "")]),
     ("问：乙某应不应该退 8,000.00 元？\n答：是的。", [(None, None, "8000.00", "")]),
     ("乙某拒绝退给甲某 8,000.00 元", [("乙某", "甲某", "8000.00", "denied")]), ("乙某答应退给甲某 8,000.00 元", [("乙某", "甲某", "8000.00", "owed")]),
@@ -209,3 +209,60 @@ def test_payments_of_a_party_the_question_names_are_kept_and_others_are_told_of(
     assert "3,000.00" in said and "| 合成丁 |" in said
     said = looked(ask, "设备押金是多少钱？", {"query": "设备押金"}, {"party": "合成丁"})[1]
     assert "付款方" not in said and "没有列出" in said
+
+
+@pytest.mark.parametrize("text", [
+    "问：乙某应付给甲某多少钱？\n答：8,000.00 元。", "问：乙某没有付给甲某多少钱？\n答：8,000.00 元。", "问：乙某付给甲某多少钱？\n答：一共 8,000.00 元。都没有付。",
+    "问：乙某付给甲某多少钱？\n答：8,000.00 元。不过是钱某付的。", *(f"乙某{one}。" for one in (
+        "转给甲某 8,000.00 元，但转账失败", "付给甲某 8,000.00 元一事不属实", "付给甲某 8,000.00 元纯属虚构", "付给甲某妻子 8,000.00 元", "付给甲某不到 8,000.00 元",
+        "付给甲某超过 8,000.00 元", "付给甲某至少 8,000.00 元", "付给甲某 8,000.00 元以上", "退还甲某 8,000.00 元的设备", "打给甲某 8,000.00 元的借条", "付给甲某 8,000.00 台币",
+        "付给甲某 8,000.00 元港币", "付给甲某 -8,000.00 元", "退了 8,000.00 元到钱某账户")),
+    "判令乙某返还甲某 8,000.00 元。", "钱某委托乙某付给甲某 8,000.00 元。", "钱某通过乙某付给甲某 8,000.00 元。", "今收到乙某付给钱某 8,000.00 元。"])
+def test_words_that_are_not_understood_are_never_passed_over(text):
+    found = canvas_claims._statements(text, {"甲某", "乙某"})
+    assert found and all(way is None or state not in ("", "beside") for way, _, state, _ in found)
+
+
+@pytest.mark.parametrize("text", [
+    "乙某于2026年3月19日通过银行转账付给甲某 8,000.00 元。", "2026年3月19日，乙某向甲某转账人民币 8,000.00 元。", "甲某收到乙某退回的 8,000.00 元。", "乙某已将 8,000.00 元退还甲某。",
+    "乙某把 8,000.00 元还给了甲某。", "乙某向甲某支付货款 8,000.00 元。", "乙某共向甲某转账两次，合计 8,000.00 元。", "问：乙某是否退过甲某钱？\n答：退过一次，金额是 8,000.00 元，日期为 2026-03-12。",
+    "乙某向甲某归还人民币 8,000.00 元（大写：捌仟元整）。"])
+def test_common_plain_statements_are_read(text):
+    (way, amount, state, _), = canvas_claims._statements(text, {"甲某", "乙某"})
+    assert (way, str(amount[0]), state) == (("乙某", "甲某"), "8000.00", "")
+
+
+def test_who_is_named_on_a_receipt_is_heard(ask, filed):  # noqa: F811
+    filed(["收条\n今收到合成丁 8,000.00 元。\n收款人：钱某"])
+    against = looked(ask, "收条里说合成丁付了多少钱？流水里实际是多少？")[0].facts.against
+    assert "8,000.00" in against and "**两数" not in against
+
+
+@pytest.mark.parametrize("text", ["乙某" + "先后" * 40 + "某", "乙某" + "需要" * 40 + "某", "乙某" + "通过本人的银行卡转账" * 40 + "某", "大概共计一共" * 60 + "某 8,000.00 元", "乙某" + "转账" * 100, "乙某" + "2026-03-01 8,000.00 " * 40])
+def test_odd_text_takes_no_time(text):
+    from time import perf_counter
+    began = perf_counter()
+    canvas_claims._statements(text, {"甲某", "乙某"})
+    assert perf_counter() - began < 2
+
+
+def test_work_on_a_file_brings_no_payments(ask):  # noqa: F811
+    asked = ask()
+    asked()
+    asked.facts.question = "把工作说明这个 Word 文件转成 PDF"
+    said = canvas_answer.answer(asked.facts, "已转换：工作说明.pdf", True)
+    assert "工作说明.pdf" in said and "付款方" not in said
+    for question in ("把付给合成丙物流的流水导出成 Excel", "合成丁一共付了多少？再转成 PDF", "统计每月支出并保存为 Excel"):
+        asked.facts.question = question
+        assert "付款方" in canvas_answer.answer(asked.facts, "好了", True), question
+
+
+def test_rows_of_a_free_query_are_left_out_like_any_other(ask, filed):  # noqa: F811
+    filed(COSTS)
+    asked, _ = looked(ask, "设备押金是多少钱？费用合计是多少？", {"query": "设备押金 费用合计"})
+    from unittest.mock import patch
+    with patch.object(canvas_answer.canvas_flows, "listing", lambda facts: "**查到的流水**\n\n| 日期 | 付款方 |"):
+        said = canvas_answer.answer(asked.facts, "")
+        assert "付款方" not in said and "没有列出：查到的流水" in said
+        asked.facts.question = "合成丁付了多少？"
+        assert "付款方" in canvas_answer.answer(asked.facts, "")
