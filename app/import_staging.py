@@ -765,6 +765,58 @@ class PlanStore:
                 "read_queries": self.read_queries, "write_batches": self.write_batches}
 
 
+class RowFacts(Mapping):
+    """One staged row to compare, at a fifth of the memory of the live record.
+
+    An upload's comparison needs every row at once. The rows of one table share
+    their field names, and rows near one another their accounts and names.
+    ``update`` writes the plan's own row and is the only way to change one.
+    """
+    __slots__ = "_rows", "_position", "_places", "_values"
+
+    def __init__(self, rows, position, places, values):
+        self._rows, self._position, self._places, self._values = rows, position, places, values
+
+    def update(self, values):
+        row = self._rows.at(self._position)
+        row.update(values)
+        self._places = {name: place for place, name in enumerate(row)}
+        self._values = tuple(dict.values(row))
+
+    def __getitem__(self, key):
+        return self._values[self._places[key]]
+
+    def get(self, key, default=None):
+        place = self._places.get(key)
+        return default if place is None else self._values[place]
+
+    def __contains__(self, key):
+        return key in self._places
+
+    def __iter__(self):
+        return iter(self._places)
+
+    def __len__(self):
+        return len(self._places)
+
+
+def row_facts(rows):
+    """Every staged row as ``RowFacts``; a plan held in memory stays as it is."""
+    if not isinstance(rows, StagedSequence):
+        return rows
+    shapes, met, facts = {}, {}, []
+    for row in rows:
+        names = tuple(row)
+        places = shapes.get(names)
+        if places is None:
+            places = shapes[names] = {name: place for place, name in enumerate(names)}
+        if len(met) > 4096:
+            met.clear()
+        facts.append(RowFacts(rows, row._staged_identity[1], places, tuple([met.setdefault(value, value) if type(value) is str else value
+                                                             for value in dict.values(row)])))
+    return facts
+
+
 class StagedSequence(Sequence):
     def __init__(self, store, kind):
         self.store, self.kind = store, kind
@@ -831,6 +883,19 @@ class StagedSequence(Sequence):
             "select position,payload,details_version,binding from items where kind=? order by position limit 1 offset ?",
             (self.kind, index)).fetchone()
         return store._track(self.kind, position, payload, version, binding)
+
+    def at(self, position):
+        """The live row stored at a position, whatever was removed before it."""
+        store, identity = self.store, (self.kind, position)
+        store._check()
+        if (live := store._live.get(identity)) is not None:
+            return live
+        store.flush()
+        store.read_queries += 1
+        found = store._con.execute("select payload,details_version,binding from items where kind=? and position=?", identity).fetchone()
+        if found is None:
+            raise KeyError(position)
+        return store._track(self.kind, position, *found)
 
     def select(self, *, member=None, lower=None, upper=None, disposition=None):
         store = self.store
