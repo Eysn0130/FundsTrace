@@ -674,7 +674,7 @@ def test_near_misses_of_names_cards_and_candidates(client, make_case):
     scene(0, "12", "张三", "-", book="张三丰")
     scene(0, "12", "张三", "张三", tied=((2, "李四光"),))
     # No other person's name.
-    for name, holder in (("支付宝", "张三"), ("阿里木·买买提", "阿里木买买提"), ("ZHANG SAN", "张三"), ("张三（工资）", "张三")):
+    for name, holder in (("支付宝", "张三"), ("阿里木·买买提", "阿里木买买提"), ("阿里木•买买提", "阿里木·买买提"), ("ZHANG SAN", "张三"), ("张三（工资）", "张三")):
         scene(1, "", name, holder)
     # The table gives the card to an account without a ledger too: only a receipt that names the payer says it was paid here.
     both = ((2, "合成乙"), (4, "合成乙"))
@@ -683,6 +683,11 @@ def test_near_misses_of_names_cards_and_candidates(client, make_case):
     # A payment to a card nobody explains is as good as one to nobody, or one of six hours before.
     scene(0, "112", payments=(("10:00:00", _nobodys(8100)), ("10:00:03", "")))
     scene(0, "112", payments=(("04:01:00", None), ("10:00:00", _nobodys(8101))))
+    # The mark within a name does not silence the question about an unknown card either.
+    scene(0, "12", "阿里木•买买提", "阿里木·买买提", payments=(("10:00:00", _nobodys(8102)),))
+    # The payer names 2's holder, who has another book here: the two wait with one suggestion already, and keep it.
+    scene(0, "12", "合成王五", "合成王五", payments=(("10:00:00", _nobodys(8103)),))
+    rows.append((own(len(wanted) - 1, 5), "", "11:00:00", "进", SHOP, "", 2, "合成王五"))
     cid = make_case("SYN near misses")
     accepted(client, cid, [_holders(*holders)], scope_bank=None)
     _plain(cid, client, "all", rows)
@@ -690,3 +695,21 @@ def test_near_misses_of_names_cards_and_candidates(client, make_case):
     folded = {row["amount"]: row["n"] for row in db.q_raw("""select f.amount::int amount,count(*) n from mirror_pairs p join flows f on f.id=p.flow_id
         where p.case_id=? and p.flow_id<>p.kept_id and p.rule='card' group by all""", [cid])}
     assert {amount: (folded.get(amount, 0), "".join(group[0] for group in groups.get(amount, ()))) for amount in wanted} == wanted
+    assert groups[max(wanted)][0][3] == 1
+
+
+def test_a_long_run_to_a_card_nobody_explains_is_read_in_a_small_memory(client, make_case):
+    """A payment a second for twenty minutes, and as many receipts that name the payer: each may be any of those near it."""
+    def book(own, card, flag, peer):
+        lines = ["交易时间,本方账号,本方卡号,对方账号,收付标志,交易金额,币种,交易流水号"]
+        lines += [f"2041-03-15 10:{at // 60:02d}:{at % 60:02d},{own},{card},{peer},{flag},100.00,CNY,SYN{own}{at}" for at in range(1200)]
+        return f"{own}.csv", "\n".join([*lines, ""]).encode()
+    cid = make_case("SYN dense run")
+    before = db.q_raw("select current_setting('memory_limit') n")[0]["n"]
+    db.x("set memory_limit='2GB'")
+    try:
+        for member in (book(A, CA, "出", _nobodys(8200)), book(B, CB, "进", A)):
+            register(client, cid, member, timeout=200)
+    finally:
+        db.x(f"set memory_limit='{before}'")
+    assert db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [cid])[0]["n"] == 1

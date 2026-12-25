@@ -208,10 +208,20 @@ def _holders(names):
     return {name for name in names if counterparty.given(name, name=True) and not account_identity._NO_HOLDER.search(name)}
 
 
+def _unmarked(name):
+    """A name without the mark between its parts (阿里木·买买提), which every bank writes in its own way or not at all."""
+    return re.sub(r"[\s·•・‧.]", "", unicodedata.normalize("NFKC", name))
+
+
+def _strange(name, holders):
+    """account_identity.strangers of a written name and a holder's, whatever mark stands within them."""
+    return account_identity.strangers({_unmarked(name)}, set(map(_unmarked, holders)))
+
+
 def _another_person(one, other):
-    """evidence_resolution._two_people, but for a mark between the parts of a name (阿里木·买买提) and a name spelled out in
-    Latin letters, which says nothing of one in Han."""
-    one, other = (re.sub(r"[\s·•・‧.]", "", unicodedata.normalize("NFKC", name)) for name in (one, other))
+    """evidence_resolution._two_people, but for the marks (_unmarked) and a name spelled out in Latin letters, which says
+    nothing of one in Han."""
+    one, other = _unmarked(one), _unmarked(other)
     return bool(account_identity._HAN.search(one)) == bool(account_identity._HAN.search(other)) and evidence_resolution._two_people((one, other))
 
 
@@ -228,7 +238,7 @@ class _Names:
     def __call__(self, name, row):
         key = name, row["self_account"], row["self_name"], row["payer_name" if _paying(row) else "payee_name"]
         if key not in self.answers:
-            self.answers[key] = bool(name) and account_identity.strangers({name}, _holders((*key[2:], *self.links.holders(key[1]))))
+            self.answers[key] = bool(name) and _strange(name, _holders((*key[2:], *self.links.holders(key[1]))))
         return self.answers[key]
 
 
@@ -334,26 +344,33 @@ def _dated(case_id, rows):
     return dated
 
 
-def _unknown(case_id, links, classes, settled, asked):
+def _unknown(case_id, links, classes, settled, asked, groups):
     """[(payment, receipt)] of which one names, as its other end, a card nothing in the case ties to an account, and the
     other, in another book within two minutes, names the first one's book. They wait: that the two rows met is no proof
     whose the card is. ``settled``: the records decided. ``asked``: those that wait already; such a one is asked about with
-    this one too, so that nobody is shown one of several, unless each like it has a row of its own that names its book."""
+    this one too, so that nobody is shown one of several, unless each like it has a row of its own that names its book.
+    ``groups``: {record: the group of another rule it waits in}; two that wait together there stay as they are asked."""
     tied = links.pairs()
-    beside = lambda book, named, paying, what: f"""select u.payer,u.payee,s.id,{what} what from said s join unknown u
-        on s.own=u.{book} and s.named=u.{named} and s.amount=u.amount and s.currency=u.currency and s.paying={paying}
-        and s.clock between u.clock-{_AROUND} and u.clock+{_AROUND}"""
+    key = "own,peer,payer_names,amount,currency,clock"
+    # Counted once for each row that names a book, not for each pair: a dense file has many pairs.
+    beside = lambda book, named, paying, outright: f"""select k.*,{outright} outright from said s join naming k
+        on s.own=k.{book} and s.named=k.{named} and s.amount=k.amount and s.currency=k.currency and s.paying={paying}
+        and s.clock between k.clock-{_AROUND} and k.clock+{_AROUND}"""
     found = [row for row in db.q_raw(f"""with {_MOVES},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
-                {_UNKNOWN}, said as (select id,own,paying,amount,currency,clock,other named from moves where coalesce(other,'')<>''
-                    union select m.id,m.own,m.paying,m.amount,m.currency,m.clock,t.account from moves m join tied t on t.card=m.number),
-                around as ({beside("own", "peer", "u.payer_names", "'own'")} union {beside("peer", "own", "not u.payer_names", "'peer'")})
-            select u.payer,u.payee,any_value(u.number) number,any_value(u.payer_names) payer_names,
-                list(distinct a.id) filter (where a.what='own') outright,list(distinct a.id) filter (where a.what='peer') alike
-            from around a right join unknown u on a.payer=u.payer and a.payee=u.payee group by u.payer,u.payee""",
-                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], sorted(links.known)])
+                {_UNKNOWN}, naming as materialized (select distinct {key} from unknown),
+                said as (select * from (select id,own,paying,amount,currency,clock,other named from moves where coalesce(other,'')<>''
+                    union select m.id,m.own,m.paying,m.amount,m.currency,m.clock,t.account from moves m join tied t on t.card=m.number)
+                    where id not in (select unnest(?::bigint[]))),
+                counts as (select {key},count(*) filter (where outright) outright,count(*) filter (where not outright) alike from (
+                    {beside("own", "peer", "k.payer_names", "true")} union all {beside("peer", "own", "not k.payer_names", "false")}) group by all)
+            select distinct u.payer,u.payee,u.number,u.payer_names,coalesce(c.outright,0)<coalesce(c.alike,0) short
+            from unknown u left join counts c using ({key})""",
+                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], sorted(links.known), sorted(settled)])
              if _is_card(row["number"]) and settled.isdisjoint((row["payer"], row["payee"]))
-             and (asked.isdisjoint((row["payer"], row["payee"]))
-                  or len(set(row["outright"] or ()) - settled) < len(set(row["alike"] or ()) - settled))]
+             and (asked.isdisjoint((row["payer"], row["payee"])) or row["short"])]
+    together = lambda row: row["payer"] in groups and groups[row["payer"]] == groups.get(row["payee"])
+    joined = {row[side] for row in found if not together(row) for side in ("payer", "payee")}
+    found = [row for row in found if not together(row) or not joined.isdisjoint((row["payer"], row["payee"]))]
     own = {row["flow_id"] for row in db.q_raw(
         """select flow_id from own_transfers where case_id=? and (own or direction='unknown')
             and flow_id in (select unnest(?::bigint[]))""",
@@ -484,8 +501,7 @@ class _Step:
         """Whether the name the row gives its other end is certainly not one the other's book bears."""
         key = row["payee_name" if _paying(row) else "payer_name"], other["self_account"]
         if key not in self.apart_names:
-            self.apart_names[key] = bool(key[0]) and account_identity.strangers(
-                {key[0]}, _holders(self.names[key[1]] | self.links.holders(key[1])))
+            self.apart_names[key] = bool(key[0]) and _strange(key[0], _holders(self.names[key[1]] | self.links.holders(key[1])))
         return self.apart_names[key]
 
     def _another(self, row, other):
@@ -722,17 +738,18 @@ def _held(case_id):
         "select flow_id,role,account,basis from mirror_card_ends where case_id=?", [case_id])}
 
 
-def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=frozenset()):
+def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=None):
     """([(payer row, payee row)] this rule proves one transfer, whether any two wait); stores what it read.
 
     ``settled``: the records a user or an older rule decided; ``apart``: the pairs told apart; ``withheld``: records
-    whose balances already speak against their pair; ``asked``: those that wait in a group already."""
+    whose balances already speak against their pair; ``asked``: {record: group} of those that wait in one already."""
+    asked = asked or {}
     answered = _held(case_id)
     step = _Step(case_id, classes, settled, apart, serials, withheld)
     found, waiting = step.pairs() if step.rows else ([], [])
     taken = {row["id"] for pair in found for row in pair} | settled
     # With what waits here already, so that a record several may belong to is asked about with all of them.
-    waiting += _unknown(case_id, step.links, classes, taken, asked | step.asked(waiting))
+    waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked)
     if not found and not waiting:
         return [], False
     _write(case_id, {**step._ends(found), **answered})
@@ -866,7 +883,7 @@ def rivals(case_id, same):
             return row["own"] in held
         if key in links.known:
             return False
-        if one["other_name"] and account_identity.strangers({one["other_name"]}, _holders(
+        if one["other_name"] and _strange(one["other_name"], _holders(
                 (row["self_name"], row["own_name"], *links.holders(row["own"])))):
             return False
         partial = account_keys.partial_number(number)
