@@ -75,10 +75,15 @@ def test_a_row_that_did_not_succeed_takes_no_part_in_a_reversal(yes, no):
     assert read(rows, columns) == "A-f-A"
 
 
-def test_a_failed_payment_and_its_reversal_leave_nothing_where_no_balance_tells():
-    columns = head("交易是否成功", "摘要")
-    rows = [flow(1, "进", "200.00", "", "01", ""), flow(2, "出", "100.00", "", "02", "代扣"), flow(3, "进", "100.00", "", "01", "冲正")]
+def test_a_failed_payment_and_its_reversal_leave_nothing_where_a_number_ties_them():
+    """With neither a number nor a balance the reversal counts and is marked, as beside a row that says 失败 (2026-12-24)."""
+    columns = head("交易是否成功", "摘要", "交易流水号")
+    rows = [flow(1, "进", "200.00", "", "01", "", "S1"), flow(2, "出", "100.00", "", "02", "代扣", "S2"),
+            flow(3, "进", "100.00", "", "01", "冲正", "S2")]
     assert read(rows, columns) == "A--"
+    plain = [cells[:-1] for cells in rows]
+    assert read(plain, columns[:-1]) == "AfA"
+    assert "原交易未定" in str(records(plain, columns[:-1])[2]["details"])
 
 
 def test_a_heading_that_lists_its_codes_is_read_by_them():

@@ -7880,6 +7880,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     status_places = [*(amount_sign or {}).get("status_columns", ())]
     if amount_sign is not None:
         status_override = amount_sign.get("status_override")
+        # A row that failed, read for what it would say had it happened (_parse).
+        supposed = status_override == "supposed"
+        if supposed:
+            status_override = "counted"
         if status_override == "void":
             return None, "non_transaction", table_status.LIMIT_CHANGE, {
                 "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
@@ -7937,7 +7941,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # The isolated trial's literal status policy reads the same way (F4).
         literal = bool(transaction_status_policy and any(item["source_name"] == source_transaction_status.COLUMN
                                                          for item in status_candidates))
-        if status_reading == "not_happened" and status_override != "counted" or status_override == "failed":
+        if status_reading == "not_happened" and not supposed or status_override == "failed":
             return None, "non_transaction", "failed_transaction", {
                 "financial_effect": "not_a_flow", "reported_status": "explicit_failure",
                 **({source_transaction_status.DETAIL_FIELD: transaction_status_policy} if literal else {})}
@@ -8183,10 +8187,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         sign = table_amount_sign.classify_columns(flag=direction, column="income" if income not in (None, 0) else "expense",
                                                   negative=split_negative, mark=reading.get("mark") == "reversal")
     sign = table_amount_sign.overridden(sign, reading.get("override") if reading is not None else None)
-    reversal_role = reading.get("role") if reading is not None else None
+    if (mode == "A" and amount_sign is not None and (override := amount_sign.get("override")) and override[0] == "pair"):
+        sign = {"status": table_amount_sign.PAIRED, "pair": override[1]}
+    reversal_role = amount_sign.get("role") if amount_sign is not None else None
     if reversal_role:
         # F69: the one reversal recognition, written where the direction is.
-        if reversal_role["role"]:
+        if reversal_role.get("role"):
             notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
         if reversal_role.get("note"):
             notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
@@ -8196,7 +8202,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # D6: one row of a reversal pair; the pair's partner holds the other.
         return None, "non_transaction", table_amount_sign.PAIRED, {
             **notes, "financial_effect": "not_a_flow", "reversal_pair_row": str(sign["pair"]),
-            "reason": table_amount_sign.PAIRED_REASON}
+            "reason": table_amount_sign.FAILED_REASON if reversal_role and reversal_role.get("note") == table_amount_sign.FAILED_NOTE
+            else table_amount_sign.PAIRED_REASON}
     # The coded trial CSV keeps its own reading unless pass two decided the row.
     coded_native = coded_amount and not (sign is not None and sign.get("forced"))
     if sign is not None and coded_native:
@@ -8652,7 +8659,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes.update(_asked_currency(row, candidates))
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
-    if reversal_role and reversal_role.get("suspect"):
+    if reversal_role and reversal_role.get("why"):
+        # A row counted by its flag, which may be money back: it has a dot and no reversal role.
+        notes[table_amount_sign.SUSPECT_FIELD] = ""
+        notes[table_amount_sign.SUSPECT_REASON_FIELD] = reversal_role["why"]
+    elif reversal_role and reversal_role.get("suspect"):
         # F69: a reversal whose original is not found counts by its proven
         # direction, and it and the row beside it say so.
         partner, why = reversal_role["suspect"]
@@ -8663,6 +8674,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
+        if (reading.get("book") or {}).get("card"):
+            notes[table_amount_sign.BOOK_NAMED_FIELD] = table_amount_sign.BOOK_TITLE
     if reading is not None:
         _amount_sign_fact(row, candidates, notes, sign, issues, amount=amount, fields=fields,
                           # M6: a blank currency counts as CNY for the chain as for booking.
@@ -8686,6 +8699,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # observation of the source ledger, is no question (amount-sign-reading-v13). A blank or a dash is
         # no zero (_money).
         issues = []
+    if amount_sign is not None and mode == "A" and amount and times and (
+            issues in ([], ["negative_amount"]) or doubt and issues == ["missing_identity"]):
+        words = _sign_words(row, candidates)
+        notes[table_amount_sign.FACT] = {
+            "ends": (fields["payer_account"], fields["payee_account"]), "amount": format(amount.copy_abs(), ".2f"),
+            "negative": amount < 0, "currency": currency or "CNY", "number": fields["trade_no"] or "",
+            "time": times[0].isoformat(sep=" "),
+            "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
+            "original_number": table_amount_sign.original_number(words), "waits": (state or doubt) if doubt else ""}
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -13055,6 +13077,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written = [], set(), set(), {}, {}
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
+    failed_facts, two_ended, idle_numbers, row_ends = [], [], set(), {}
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
@@ -14006,7 +14029,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
-                    if fact is not None:
+                    if fact is not None and "ends" in fact:
+                        fact["ends"] = row_ends.setdefault(fact["ends"], fact["ends"])
+                        two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **fact))
+                        if fact["waits"] and disposition == "unresolved":
+                            idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
+                            sign_unlocated.add(region)
+                    elif fact is not None:
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
                                            "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
@@ -14015,14 +14044,26 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                            "chain_balance": _chain_columns(candidates, headers)})
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
                             sign_unlocated.add(region)
+                    elif actual_mode == "A" and (disposition == "unresolved" or reason == "failed_transaction"):
+                        # Its number is taken: a 冲正 that bears it takes back no other row.
+                        idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
+                        if disposition == "unresolved":
+                            sign_unlocated.add(region)
+                        elif amount_sign_overrides is None and sheet["path"] not in adapted:
+                            sign_options = {**sign_options, "status_override": "supposed", "used": set()}
+                            if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None and "ends" in fact:
+                                two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **{**fact, "waits": ""}, failed=True))
                     elif disposition == "unresolved":
                         sign_unlocated.add(region)
                     elif reason == "failed_transaction" and actual_mode == "B" and sheet["path"] not in adapted:
-                        # What the row would say had it happened: a 冲正 of it may stand in another file.
-                        sign_options = {**sign_options, "status_override": "counted", "override": None, "role": None, "used": set()}
-                        fact = read_row(row)[0][3].get(table_amount_sign.FACT)
-                        if posting := fact and table_amount_sign.idle_posting({**fact, "path": region[0], "header": region[1], "row": index}):
-                            parsed_details[table_amount_sign.POSTING_FIELD] = posting
+                        # What the row would say had it happened: a 冲正 of it, here or in another file, took nothing back.
+                        sign_options = {**sign_options, "status_override": "supposed", "override": None, "role": None, "used": set()}
+                        if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None:
+                            fact = {**fact, "path": region[0], "header": region[1], "row": index}
+                            if amount_sign_overrides is None:
+                                failed_facts.append(fact)
+                            if posting := table_amount_sign.idle_posting(fact):
+                                parsed_details[table_amount_sign.POSTING_FIELD] = posting
                 if profile in SOURCE_LEDGER_PROFILES and "source_ledger_evidence" in parsed_details:
                     observation = json.loads(parsed_details["source_ledger_evidence"])
                     observation["header_scope"] = document["header_rows"][-1]
@@ -14336,7 +14377,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if sign_reading:
         overrides = amount_sign_overrides
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts)
+            if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
+                overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
+                for name, found in ended.items():
+                    overrides[name] = {**overrides[name], **found}
             fallback, held_marks, rescue, postings = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
                 if overrides else None for name in ("fallback", "held_marks", "rescue", "postings"))
