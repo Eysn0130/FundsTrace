@@ -1113,7 +1113,7 @@ def information(case_id, ids):
     if not visible:
         return across
     records = _records(case_id, sorted(map(int, visible)))
-    groups = defaultdict(list)
+    groups = defaultdict(Book)
     for record in records:
         if record["evidence"]["direction"] != "unknown":
             groups[_scope(record)].append(record)
