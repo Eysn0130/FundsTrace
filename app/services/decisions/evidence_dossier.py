@@ -204,6 +204,15 @@ def build(version, head, found, rivals, options, *, evidence=(), names=()):
     return done(text)
 
 
+def omitted(found, evidence):
+    """The cells ("R2C7") of a question's rows whose text the question is about and that were left out for a
+    sentence about the review (`shown_text.kept`). The domain's own check must refuse to settle anything
+    from such a cell, whatever a model answers: what was not shown is no evidence."""
+    uses = frozenset(evidence)
+    return tuple(f"{row.code}C{column}" for row in found for column, _heading, value, cell_uses in row.cells
+                 if value is not None and shown_text.by_use(value, cell_uses, evidence=uses)[1])
+
+
 def _cell_codes(found, registered_only):
     """Codes ("R2C10") of the shown, filled free-text cells, then of the undecided ones while the list is short."""
     def codes(wanted):

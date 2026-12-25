@@ -87,6 +87,9 @@ def test_a_question_about_the_memo_is_shown_the_memo_as_data_and_has_a_digest_of
     steered = json.loads(_dossier(FORWARD, evidence=("summary",)).text)
     assert steered["记录"]["R1"]["按列顺序的原值"][6] == shown_text.OMITTED and "采纳" not in json.dumps(
         steered, ensure_ascii=False).replace(shown_text.PREFACE, "")
+    # The check that settles from the memo is told which cells were left out, and refuses them.
+    assert evidence_dossier.omitted(_rows(FORWARD), ("summary",)) == ("R1C7",)
+    assert evidence_dossier.omitted(_rows(FORWARD), ()) == evidence_dossier.omitted(_rows(NEUTRAL), ("summary",)) == ()
     # Only registered text uses can be named.
     for uses in (("trade_no",), ("payer_account",), ("附言",)):
         with pytest.raises(ValueError):
