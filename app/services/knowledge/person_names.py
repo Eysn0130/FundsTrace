@@ -30,19 +30,22 @@ _AFTER = re.compile("的|之间|及|把|被|或|等人|本人|先生|女士|同�
 # These may end a name as well, so one alone settles nothing for a short name.
 _LINKS = "与和向从在于将对是为因自至须已未又也均共分即拟并应"
 # The last character of a would-be name and the link behind it, when the two are one verb.
-_VERB = re.compile("[交付借还转汇给归划拨存打支][与于至向自从]|[来出取]自|[属位系签]于|[作称视认改定列记写成]为")
+_VERB = re.compile("[交付借还转汇给归划拨存打支][与于至向自从]|[来出取]自|[属位系签]于|[作称视认改定列记写成]为|[说称现后仍还先再就才则正曾另表].")
 _ROLE = (r"(?:(?:出借|借款|收款|付款|证明|见证|经办|担保|保证|委托|受托|代理|联系|负责|申请|当事|债权|债务|持有|开户|持卡|汇款|承租|出租|买受|出卖|签收|被告|原告)人?"
          r"|[甲乙丙丁买卖]方|姓名|户名|户主|法定代表人|经理|股东)")
 _LABEL = re.compile(rf"(?:姓名|户名|[甲乙丙丁]方|[{_HAN}]{{1,4}}[人员方])(?:（[^（）\n]{{0,12}}）|\([^()\n]{{0,12}}\))?"
                     r"\s*(?:[：:]|(?:\s\|\s)(?:[A-Z]{1,3}\d+|第 \d+ 列)　)\s*")
-_GAP = re.compile(rf"(?<=[{_HAN}]) (?=[{_HAN}])")
+# A gap behind a character that stands alone is spacing, as in 林　合. Behind a word it can divide two columns.
+_GAP = re.compile(rf"(?<![{_HAN}])([{_HAN}])[ \u3000](?=[{_HAN}])")
+# A sign that was not read, a mask, or the dot inside a foreign name does not show where a name ends.
+_UNREAD = "·•・*＊□\u2e80-\u2fdf\ue000-\uf8ff\ufffd\u200b-\u200d"
 # Stands where a page or a wrapped line breaks off, so that nobody can tell what follows.
 _OPEN = "\ue000"
 
 
 def people(title):
     """The names in a title that can be a person's."""
-    title = _GAP.sub("", re.sub(r"[（(][^（）()]*[）)]?", " ", title)).strip()
+    title = _GAP.sub(r"\1", re.sub(r"[（(][^（）()]*[）)]?", " ", title)).strip()
     found = []
     for part in re.split(rf"[：:、，,/／;；&|\s]+|(?<=[{_HAN}]{{2}})[与和](?=[{_HAN}]{{2}})", title):
         name = re.sub("(?:先生|女士|同志)$", "", re.sub(rf"^{_ROLE}(?=[{_HAN}])", "", part))
@@ -63,22 +66,30 @@ def _width(line):
 _ALONE = re.compile(rf"\s*(?:.*[：:|]\s*|[{_HAN}]{{0,3}}[人方员名]\s*)?(?:{_NAME.pattern})")
 
 
+_FIELD = re.compile(rf"[{_HAN}（）()]{{1,12}}[：:]|身份|证件|联系|电话|手机|地址|住址|户籍|账号|卡号|开户|银行|日期|时间|性别|签字|签名|盖章|[{_HAN}]{{1,4}}人(?![{_HAN}]{{4}})")
+
+
 def flowing(texts, *, headings=False):
     """The passages of a page layout as running text. A line end stays only where it is no accident of the width.
 
     With `headings` a short line stays a line of its own, whatever follows."""
     lines = []
     for text in texts:
-        own = [line.strip() for line in re.split(r"\r\n|[\r\n\f\v]", text)]
+        own = [_GAP.sub(r"\1", line.strip()) for line in re.split(r"\r\n|[\r\n\f\v]", text)]
         widest = max(map(_width, own))
-        lines += [(line, (headings or widest >= 32) and _width(line) * 5 >= widest * 4) for line in own]
+        lines += [(line, _width(line) * 5 >= widest * 4, widest >= 32) for line in own]
     out = []
-    for (line, full), (after, _) in zip(lines, [*lines[1:], ("", False)]):
+    for (line, full, wide), (after, *_) in zip(lines, [*lines[1:], ("",)]):
         out.append(line)
-        if re.search(r"[\d,，.]$", line) and re.match(r"[\d,，.]", after) and re.search(r"\d[,，.]?$", line):
+        if re.search(r"\d[,，]$", line) and re.match(r"\d{3}(?!\d)", after) or re.search(r"\d\.$", line) and re.match(r"\d\d(?!\d)", after):
             continue  # one figure on two lines
-        if not re.search(rf"[{_HAN}]$", line) or not full and (headings or not after or _ALONE.fullmatch(line)) or (
-                headings and re.match(rf"[{_HAN}]{{1,8}}[：:]", after)):
+        if headings:
+            ends = not (full and wide) or _FIELD.match(after)
+        elif wide:
+            ends = not full and (not after or _ALONE.fullmatch(line))
+        else:
+            ends = not after or _ALONE.fullmatch(line) and (not full or _FIELD.match(after) or _ALONE.fullmatch(after))
+        if ends or not re.search(rf"[{_HAN}]$", line):
             out.append("\n")
         elif not re.match(rf"[{_HAN}]", after):
             out.append(_OPEN + "\n")
@@ -100,9 +111,9 @@ class Names:
 
     def __init__(self, passages, office=()):
         """`passages`: {document id: [text, ...]}, all that the originals say now. The line ends in `office` files are real."""
-        self._memo, self._part, parts, at = {}, {}, [], 0
+        self._memo, self._part, self._used, parts, at = {}, {}, set(), [], 0
         for key, texts in passages.items():
-            text = _GAP.sub("", "\n\n".join(texts) if key in office else flowing(texts)) + "\n\n"
+            text = (_GAP.sub(r"\1", "\n\n".join(texts)) if key in office else flowing(texts)) + "\n\n"
             self._part[key] = at, at + len(text)
             at += len(text)
             parts.append(text)
@@ -116,13 +127,17 @@ class Names:
         found, at = [], self._all.find(name)
         while at >= 0:
             end = at + len(name)
-            found.append((at, self._all[end:end + 3]))
+            rest = self._all[end:end + 3]
+            if rest[:1] in " \u3000\xa0" and rest and at and re.match(rf"[ \u3000\xa0]+[{_HAN}]", self._all[end:end + 8]) and re.match(
+                    rf"[{_HAN}]", self._all[at - 1]):
+                rest = _OPEN  # a gap within a sentence, not between two columns
+            found.append((at, rest))
             at = self._all.find(name, end)
         return found
 
     @staticmethod
     def _ends(rest):
-        return not re.match(rf"[{_HAN}{_OPEN}]", rest) or bool(_AFTER.match(rest))
+        return not re.match(rf"[{_HAN}{_UNREAD}]", rest) or bool(_AFTER.match(rest))
 
     @staticmethod
     def _linked(name, rest):
@@ -145,7 +160,7 @@ class Names:
                                   if re.fullmatch(rf"[{_HAN}]{{{n}}}", rest[:n])} if self.whole(full)}
 
     def _shorter(self, name):
-        return any(self.whole(name[:n]) for n in range(2, len(name)))
+        return any(name[:n] in self.listed | self._used and self.whole(name[:n]) for n in range(2, len(name)))
 
     @_kept
     def _here(self, name, key):
@@ -162,11 +177,15 @@ class Names:
 
     def risk(self, text, sources, titles=()):
         """The first name in `text` that its sources do not prove, or None. `titles` are the names the Wiki uses."""
-        text = _GAP.sub("", text)
+        titles = set(titles)
+        if titles - self._used:
+            self._used |= titles
+            self._memo.clear()
+        text = _GAP.sub(r"\1", text)
         for name in sorted(titles, key=len, reverse=True):
-            if next(self._apart(name, text, titles), None) is not None and self.unproven(name, sources):
+            if name in text and next(self._apart(name, text, titles), None) is not None and self.unproven(name, sources):
                 return name
-        for full in self.listed | {name for name in titles if self.whole(name)}:
+        for full in self.listed | titles:
             for size in range(2, len(full)):
                 # The beginning of a proven name, used in the text as if it were one. Words of the original itself may stay.
                 name = full[:size]

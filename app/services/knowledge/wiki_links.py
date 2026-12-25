@@ -33,7 +33,7 @@ def links(text, *, allow_helper=True):
 
 
 # Code, escapes and proper links stay as they are.
-_INTACT = re.compile(r"(^(?:```|~~~).*?(?:^(?:```|~~~)[^\n]*$|\Z)|\[\[[^\[\]\r\n]+\]\]|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|\\[\[\]])", re.S | re.M)
+_INTACT = re.compile(r"(^(?:```|~~~).*?(?:^(?:```|~~~)[^\n]*$|\Z)|\[\[[^\[\]\r\n]+\]\]|(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)(?P=ticks)(?!`)|\\[\[\]])", re.S | re.M)
 _KINDS = "entity|concept|summary|synthesis|comparison|index|overview|review|source"
 
 

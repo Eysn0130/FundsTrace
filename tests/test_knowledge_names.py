@@ -6,7 +6,7 @@ import pytest
 from knowledge_fixtures import document, page
 
 from app.services.knowledge import review
-from app.services.knowledge.person_names import Names, people
+from app.services.knowledge.person_names import Names, flowing, people
 from app.services.knowledge.wiki_links import without_broken
 
 RECEIPT = "今收到林合成交来借款人民币 120,000.00 元。"
@@ -65,8 +65,9 @@ def test_a_line_broken_by_the_page_width_is_no_end_of_a_name():
 @pytest.mark.parametrize("texts", [
     ["今 收 到 林 合 成 交 来 借 款"], ["今收到借款人林合\n成交来借款 100.00 元。"], ["今收到借款人林合\r\n成交来借款 100.00 元。"],
     ["双方经过充分协商一致同意于本日由出借人向借款人林合  \n成交付借款人民币壹拾贰万元整，双方确认。\n开户行 ICBC 账号 6222000000000000 2026-03-05 10:11:12"],
-    ["双方经过充分协商一致同意于本日由出借人向借款人林合", "成交付借款人民币壹拾贰万元整，双方确认以上内容无误。"], ["今收到林合𠮷交来借款"]],
-    ids=["spaced", "narrow", "crlf", "mixed widths", "page end", "rare character"])
+    ["双方经过充分协商一致同意于本日由出借人向借款人林合", "成交付借款人民币壹拾贰万元整，双方确认以上内容无误。"], ["今收到林合𠮷交来借款"],
+    ["兹有借款人：林合\n成因资金周转向出借人\n借款人民币五万元整。"], ["借款人：林合□来款"], ["借款人：林合·买提"], ["今收到林合 成交来借款"], ["林合现已归还，林合说将付款"]],
+    ids=["spaced", "narrow", "crlf", "mixed widths", "page end", "rare character", "narrow label", "unread sign", "dot", "gap", "verb"])
 def test_layout_proves_no_name(texts):
     assert not Names({"a": texts}).whole("林合")
 
@@ -176,3 +177,27 @@ def test_an_edit_may_link_to_a_held_entry(tmp_path):
                                      content=f"借款合同约定按月付息。参见[[entity/林合|{alias}]]")
         shown = review.project({**view, "page_edits": {"p-2": edit}}, tmp_path, workspace=True)["pages"][1]
         assert shown["edited"] and f"[[{shown['out_links'][0]}|{title}]]" in shown["content"] and not shown.get("revision_held")
+
+
+def test_columns_and_aligned_signatures_show_complete_names():
+    statement = "2025-03-05 转账 林合成 工商银行江北支行 5,000.00\n2025-03-06 转账 周测试 建设银行江北支行 6,000.00"
+    contract = "借款人（乙方）：周测试 身份证号：未提供\n担保人（丙方） 方明远 联系电话 未提供\n借款人（签字）：林　合"
+    names = Names({"a": [statement], "b": [contract]})
+    assert all(names.whole(name) for name in ("林合成", "周测试", "方明远", "林合"))
+
+
+def test_an_unproven_full_name_betrays_its_beginning():
+    names = Names({"a": [RECEIPT]})
+    assert names.risk("林合交来借款。", ("a",), {"林合成"}) == "林合" and names.risk("林合现已归还。", ("a",), {"林合现"}) == "林合现"
+
+
+def test_a_common_word_is_no_shorter_person():
+    names = Names({"a": ["借款人：高兴国。"], "b": ["今收到高兴国交来借款。"], "c": ["很高兴。"]})
+    assert names.risk("高兴国交来借款。", ("b",), {"高兴国"}) is None
+
+
+@pytest.mark.parametrize("text, title", [
+    ("林合成 5,000.00\n2025-03-06 周测试 6,000.00", "林合成 5,000.00"), ("设备款 5,000.00\n2 台设备运费另计", "设备款 5,000.00"),
+    ("设备款人民币 120,\n000.00 元", "设备款人民币 120,000.00 元")])
+def test_figures_on_two_lines_are_joined_only_when_unfinished(text, title):
+    assert review.source_title([("资料", flowing([text], headings=True))], title[:3], set()) == "待核：" + title
