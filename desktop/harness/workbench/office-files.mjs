@@ -54,8 +54,8 @@ function spoken(words) {
       digit = null; last = unit; gap = false;
     } else { const value = one in FIGURES ? FIGURES[one] * 100 : Math.round(Number(one) * 100); if (value === 0) gap = true; digit = value; }
   }
-  const total = whole + part + (digit ?? 0) + cents, out = [total];
-  // 三万五 is 35,000.
+  const total = whole + part + (digit ?? 0) + cents, out = cents ? [total, total - cents] : [total];
+  // 五万元五分利: the 分 is no money there. 三万五 is 35,000.
   if (digit !== null && last > 10 && !gap && !cents && digit < 1000) out.push(whole + part + digit * last / 10);
   return out.filter(one => Number.isSafeInteger(one) && one > 0).map(one => plain({units: BigInt(one), scale: 2}));
 }
@@ -582,7 +582,7 @@ function renameColumns(files, {part}, cells, wanted) {
     const range = source && attribute(element(source, 'table')?.tag ?? '', 'ref');
     if (!range || attribute(element(source, 'table').tag, 'headerRowCount') === '0') continue;
     const first = anchor(range), row = /\d+$/.exec(first)[0], columns = [...elements(source, 'tableColumn')];
-    const at = c => lettersOf(columnOf(first) - 1 + c) + row, names = new Set(columns.filter((_, c) => !wanted.has(at(c))).map(one => attribute(one.tag, 'name').toLowerCase()));
+    const at = c => lettersOf(columnOf(first) - 1 + c) + row, names = new Set(columns.filter((one, c) => !wanted.has(at(c)) || cells.get(at(c)).text && cells.get(at(c)).value === attribute(one.tag, 'name')).map(one => attribute(one.tag, 'name').toLowerCase()));
     for (let c = columns.length - 1; c >= 0; c--) {
       const ref = at(c), {start, tag} = columns[c], old = attribute(tag, 'name');
       if (!wanted.has(ref) || cells.get(ref).text && cells.get(ref).value === old) { names.add(old.toLowerCase()); continue; }

@@ -353,6 +353,7 @@ test('a file is called missing only when this answer says it was made, and it is
     '已根据流水.xlsx生成报告。', '已根据流水.xlsx和对账.xlsx生成报告。', '已把 流水.xlsx 转成 报告.docx 并保存。', '报告.docx 的内容已保存。']) assert.equal(missing(said), '', said);
   for (const said of ['已生成 汇总.xlsx。', '已保存 报告.docx 和 汇总.xlsx。', '根据 招行.xlsx 已生成 汇总.xlsx。', '汇总.xlsx 已保存到本案文件夹。', '已生成名为“汇总.xlsx”的表格。', '已生成名为 汇总.xlsx 的 Excel 文件，存入本案文件夹。',
     '已把 流水.xlsx 转成 汇总.xlsx 并保存。', '已由程序生成 汇总.xlsx。']) assert.equal(missing(said), '汇总.xlsx', said);
+  for (const name of ['按月汇总.xlsx', '对比表.xlsx', '从业人员名单.xlsx']) assert.equal(missing(`已生成 ${name}。`), name);
 });
 
 test('a workbook is read to its last sheet, with amounts as Office shows them and what stands beside the cells', async t => {
@@ -373,7 +374,7 @@ test('amounts said in words are known, and the last row is held to the rows abov
   const { createOfficeFile, deps } = await setup(t);
   const make = (said, columns, rows) => createOfficeFile({ file: '表.xlsx', sections: [{ heading: '表', table: { columns, rows } }] }, deps(said));
   for (const [said, value] of [['借给李四五万元', '50000'], ['借了三千块', '3000'], ['人民币伍万元整', '50000'], ['三万五千二百元', '35200'], ['1.25万元', '12500'], ['一亿二千万', '120000000'],
-    ['壹万贰仟叁佰肆拾伍元陆角柒分', '12345.67'], ['八百九十元五角', '890.5'], ['12元5分', '12.05']]) await make(said, ['借款人', '借款金额'], [['张三', value]]);
+    ['壹万贰仟叁佰肆拾伍元陆角柒分', '12345.67'], ['八百九十元五角', '890.5'], ['12元5分', '12.05'], ['借给李四五万元五分利', '50000'], ['二十万元三分之一归张三', '200000']]) await make(said, ['借款人', '借款金额'], [['张三', value]]);
   await assert.rejects(make('借给李四五万元', ['借款人', '借款金额'], [['张三', '60000']]), /找不到/);
   await assert.rejects(make('100 200 350', ['项目', '金额'], [['a', '100'], ['b', '200'], ['本月合计', '350']]), /合计写的是 350/);
   assert.match((await make('100 200 300', ['项目', '金额'], [['a', '100'], ['b', '200'], ['本月合计', '300']])).text, /合计公式已计算并与逐行相加核对一致/);
@@ -392,6 +393,7 @@ test('a heading of an Excel table changes in both places, and never to one that 
   const start = zip.zip(parts), edit = async (...changes) => { await fs.writeFile(file, start); await editOfficeFile({ file: 'a.xlsx', changes: changes.map(([cell, value]) => ({ cell, value })) }, deps()); };
   const names = async () => [...zip.unzip(await fs.readFile(file)).get('xl/tables/table1.xml').toString().matchAll(/name="([^"]+)"/g)].map(one => one[1]).join();
   await assert.rejects(edit(['C1', '金额']), /不重复/); assert.deepEqual(await fs.readFile(file), start);
+  await assert.rejects(edit(['B1', '金额'], ['C1', '金额']), /不重复/);
   await edit(['B1', '税'], ['C1', '金额']); assert.equal(await names(), '名称,税,金额');
   await edit(['A1', '项目']); assert.equal(await names(), '项目,金额,税');
   const sheet = parts.get('xl/worksheets/sheet1.xml').toString();

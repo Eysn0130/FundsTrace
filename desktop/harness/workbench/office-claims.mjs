@@ -5,7 +5,8 @@ const NOT_DONE = /(?:没有?|未能?|无法|不能|不会|失败|是否|如果|�
 const NAME = /[^\s"“”'‘’`《》<>|*?:：,，。；;！!()（）[\]【】]+\.(?:docx?|xlsx?|pptx?|pdf)(?![a-z0-9])/gi;
 const SOURCE = /(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从|由)\s*(?:[本这]\S{0,4}的?\s*)?["“《`「*]*$/, MOVED = /(?:把|将)\s*["“《`「*]*$/;
 // A name the words before it ran into: 已根据流水.xlsx. With a saving word inside, it is what was made.
-const RUN_IN = /^(?:我|现)?(?:已经?)?(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从)/;
+// 按月汇总 and 对比表 are names of their own.
+const RUN_IN = /^(?:(?:我|现)?已经?|我|现)(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从)|^(?:根据|依据|读取|读了|参照|基于|打开)/;
 const FILE = /文件|文档|表格|报告|报表|PPT|演示稿|幻灯片|Excel|Word|PDF/i;
 const flat = text => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
