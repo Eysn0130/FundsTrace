@@ -113,7 +113,7 @@ _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nul
     left_out as (select unnest(?::bigint[]) flow_id,unnest(?::varchar[]) number,unnest(?::boolean[]) sure),
     moves as materialized (select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own,coalesce(j.ledger,m.other) as other),
             {_KEY.format("coalesce(e.number,nullif(m.raw,''),l.number)")} number,
-            l.sure from (
+            l.sure,coalesce(x.own,false) inside from (
         select f.id,f.self_account own,case when f.self_account=f.payer_account then f.payee_account else f.payer_account end other,
             f.self_account=f.payer_account paying,f.amount,f.currency,
             coalesce(f.trade_time_utc,f.trade_time) clock,
@@ -124,12 +124,13 @@ _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nul
             and f.self_account in (f.payer_account,f.payee_account) and f.payer_account is distinct from f.payee_account) m
         left join typed e on e.flow_id=m.id and e.role=m.role
         left join left_out l on l.flow_id=m.id
+        left join own_transfers x on x.case_id=? and x.flow_id=m.id
         left join standing_ledger_identities i on i.case_id=? and i.member=m.own
         left join standing_ledger_identities j on j.case_id=? and j.member=m.other)"""
 
 def _moves_of(case_id):
     """The parameters of _MOVES."""
-    return [case_id, *_own_numbers(case_id), case_id, case_id, case_id]
+    return [case_id, *_own_numbers(case_id), case_id, case_id, case_id, case_id]
 
 
 def _own_numbers(case_id):
@@ -140,7 +141,7 @@ def _own_numbers(case_id):
     cell = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + name)} then c.{name} end"
                                   for name in ("card_value", "account_value", "joined_value")) + ")"
     wanted = """from own_transfers o join flow_sources s on s.case_id=o.case_id and s.flow_id=o.flow_id
-        where o.case_id=? and not o.own and o.direction<>'unknown'"""
+        where o.case_id=? and o.direction<>'unknown'"""
     found = {row["flow_id"]: (row["number"], True) for row in db.q_raw(f"""select w.flow_id,min({cell}) number
         from (select o.flow_id,s.source_id,s.source_row {wanted}) w join import_identity_cells c
           on c.case_id=? and c.source_id=w.source_id and c.record_no=w.source_row and c.side='counter'
@@ -204,7 +205,7 @@ def opposed(case_id, ids):
             named as materialized (
                 select id,own,paying,amount,currency,clock,other account,false carded from moves where coalesce(other,'')<>''
                 union all select m.id,m.own,m.paying,m.amount,m.currency,m.clock,t.account,true
-                    from moves m join tied t on t.card=m.number where t.account is distinct from m.other),
+                    from moves m join tied t on t.card=m.number where t.account is distinct from m.other and not m.inside),
             vague as (select id,own,paying,amount,currency,clock,number from moves
                 where coalesce(other,'') not in (select own from books)
                     -- A row that writes its own card says nobody else.
@@ -240,28 +241,29 @@ def opposed(case_id, ids):
 
 def _rows(case_id, links, settled):
     """Every open row that writes a card of a book here which books the same amount the other way near it, and every
-    row of either book that moves that amount near it. A move inside one account is no payment to anybody."""
+    row of either book that moves that amount near it. A move read as inside one account (``inside``, own_transfers) is
+    no payment to anybody, unless another book paid the very card it writes (_kind)."""
     tied = links.pairs()
     if not tied:
         return []
-    numbers = {row["id"]: (row["number"], row["sure"]) for row in db.q_raw(f"""with {_MOVES},
+    numbers = {row["id"]: (row["number"], row["sure"], row["inside"]) for row in db.q_raw(f"""with {_MOVES},
             tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             seeds as (select distinct m.own,t.account,m.amount,m.currency,m.clock from moves m
-                join tied t on t.card=m.number and t.account<>m.own
+                join tied t on t.card=m.number and t.account<>m.own and not m.inside
                 join moves o on o.own=t.account and o.amount=m.amount and o.currency=m.currency and o.paying<>m.paying
                     and o.clock between m.clock-interval 1 day and m.clock+interval 1 day
                 where m.id not in (select unnest(?::bigint[])) and o.id not in (select unnest(?::bigint[]))),
             ends as (select own,amount,currency,clock from seeds union select account,amount,currency,clock from seeds)
-        select distinct m.id,m.number,m.sure from moves m join ends s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
+        select distinct m.id,m.number,m.sure,m.inside from moves m join ends s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
             and m.clock between s.clock-interval {_NEAR.days} day and s.clock+interval {_NEAR.days} day
-        where not exists (select 1 from own_transfers o where o.case_id=? and o.flow_id=m.id and (o.own or o.direction='unknown'))""",
+        where not exists (select 1 from own_transfers o where o.case_id=? and o.flow_id=m.id and o.direction='unknown')""",
         [*_moves_of(case_id), *map(list, zip(*tied)), sorted(settled), sorted(settled), case_id])}
     return _read_open(case_id, numbers)
 
 
 def _read_open(case_id, numbers):
     """The records of ``numbers`` ({record: (the number its other end writes, whether that is read; None where it is not the
-    record's own (_own_numbers))}) in time order."""
+    record's own (_own_numbers), whether it is a move inside its account)}) in time order."""
     if not numbers:
         return []
     from . import scoped_flows
@@ -272,7 +274,7 @@ def _read_open(case_id, numbers):
             (select max(m.status) from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                 and m.status in ('confirmed','conflict')) event,{counterparty.sql_terminal_kind('f.summary', 'f.channel')} kind
         from {scoped_flows.among(case_id, numbers)} f where f.case_id=? order by clock,f.id""", [case_id])
-    return [{**row, **dict(zip(("number", "sure"), numbers[row["id"]]))} for row in rows]
+    return [{**row, **dict(zip(("number", "sure", "inside"), numbers[row["id"]]))} for row in rows]
 
 
 def _dated(case_id, rows):
@@ -298,7 +300,7 @@ def _unknown(case_id, links, classes, taken):
             and flow_id in (select unnest(?::bigint[]))""",
         [case_id, sorted({row[side] for row in found for side in ("payer", "payee")})])} if found else set()
     _, paired = classes.reversals
-    rows = {row["id"]: row for row in _read_open(case_id, {row[side]: (row["number"], None) for row in found for side in ("payee", "payer")})
+    rows = {row["id"]: row for row in _read_open(case_id, {row[side]: (row["number"], None, False) for row in found for side in ("payee", "payer")})
             if row["id"] not in own and row["id"] not in paired and row["event"] != "confirmed" and classes.rep(row["id"]) == row["id"]}
     if not rows:
         return []
@@ -348,22 +350,23 @@ class _Step:
             row["cls"] = row["id"]
             row["other"] = row["payee_account" if _paying(row) else "payer_account"]
             row["card"] = _whole(row["number"])
-            row["may"] = (self.links.of(row["card"]) | ({row["other"]} & self.links.own)) - {row["self_account"]}
+            row["may"] = set() if row["inside"] else (
+                self.links.of(row["card"]) | ({row["other"]} & self.links.own)) - {row["self_account"]}
             row["nobody"] = not row["may"] and row["card"] is None
             # Written by a card, though the case may read it as the account already.
             row["by_card"] = row["card"] is not None and bool(self.links.of(row["card"])) and row["other"] not in self.links.keyed.get(row["card"], ())
         self.extents = mirror_doubts._extents(case_id, {account for row in self.rows for account in
                                                         self.links.declared.get(row["card"], ())})
         self.index = self._index()
-        self.edges = list(self._edges())
+        self.edges = self._edges()
 
     def _index(self):
         """The rows by what their other end says: {(own, account it may be, amount, currency, paying): rows}, the account
-        None where it says nobody here. Each in order of the clock, those exact on one basis apart from the rest."""
+        None where it says nobody here, or its own card, which need not say another account of that card. Each in order of the clock, those exact on one basis apart from the rest."""
         index = defaultdict(lambda: defaultdict(list))
         for row in self.rows:
             row["exact"] = None if row["id"] in self.dated else row["basis"]
-            for account in row["may"] or (None,):
+            for account in (*row["may"], None) if row["sure"] is not None else row["may"] or (None,):
                 index[row["self_account"], account, row["amount"], row["currency"], _paying(row)][row["exact"]].append(row)
                 if account is None:
                     continue
@@ -373,23 +376,31 @@ class _Step:
     def _opposite(self, row, reach):
         """(row, kind) of every row that may be one transfer with this one, within ``reach`` where both clocks are exact
         on one basis and within _NEAR elsewhere. "card": each names the other's book, one of them by a card. "plain":
-        both by the account. "weak": one writes a number nobody explains. "blank": one writes none; it only competes."""
+        both by the account. "weak": one writes a number nobody explains, or its own card. "blank": one writes none; it only competes."""
         what = row["amount"], row["currency"], not _paying(row)
-        keys = ([(account, named, *what) for account in row["may"] for named in (row["self_account"], None)]
-                or [("named", row["self_account"], *what)])
+        keys = [(account, named, *what) for account in row["may"] for named in (row["self_account"], None)]
+        if row["sure"] is not None or not keys:
+            keys.append(("named", row["self_account"], *what))
+        met = set()
         for key in keys:
             for basis, (clocks, rows) in self.index.get(key, {}).items():
                 wide = _NEAR if basis is None or basis != row["exact"] else reach
                 for at in range(bisect_left(clocks, mirror_pairs._clamped(row["clock"], -wide)),
                                 bisect_right(clocks, mirror_pairs._clamped(row["clock"], wide))):
-                    if rows[at]["self_account"] != row["self_account"] and (kind := self._kind(row, rows[at])):
+                    if (rows[at]["self_account"] != row["self_account"] and rows[at]["id"] not in met
+                            and (kind := self._kind(row, rows[at]))):
+                        met.add(rows[at]["id"])
                         yield rows[at], kind
 
     def _kind(self, row, other):
         plain = [one["other"] == two["self_account"] and not one["by_card"] for one, two in ((row, other), (other, row))]
-        if row["may"] and other["may"]:
+        named = [two["self_account"] in one["may"] for one, two in ((row, other), (other, row))]
+        if all(named):
             return "plain" if all(plain) else "card"
-        names, says = (row, other) if row["may"] else (other, row)
+        names, says = (row, other) if named[0] else (other, row)
+        # A move inside an account speaks of this payment only where that is to the very card it writes.
+        if says["inside"] and (says["card"] is None or says["card"] != names["card"]):
+            return None
         if says["nobody"]:
             return "blank"
         if self._strangers(says, names):
@@ -397,7 +408,13 @@ class _Step:
         return "blank" if plain[0 if names is row else 1] else "weak"
 
     def _edges(self):
-        """(payment, receipt, kind) of every two rows that may be one transfer within two minutes."""
+        """(payment, receipt, kind) of every two rows that may be one transfer within two minutes. A move inside an
+        account counts beside a row nothing else may answer."""
+        found = list(self._near())
+        met = {row["id"] for payer, payee, _ in found if not (payer["inside"] or payee["inside"]) for row in (payer, payee)}
+        return [edge for edge in found if not (edge[0]["inside"] or edge[1]["inside"]) or met.isdisjoint((edge[0]["id"], edge[1]["id"]))]
+
+    def _near(self):
         for row in self.rows:
             if _paying(row):
                 for other, kind in self._opposite(row, mirror_pairs.TOLERANCE + timedelta(minutes=2)):
@@ -446,7 +463,9 @@ class _Step:
             self.case_id, [(row["self_account"], row["currency"], *span) for row, span in windows],
             account_claims=self.classes.ledger_claims[1], same_side=mirror_pairs.same_side_representatives(self.case_id),
             owed=self.classes.owed))
-        begins = self._begins([row for row, _ in windows])
+        # Nor may a row of the book that could not be entered stand before it.
+        begins = mirror_pairs._all_read(self.case_id, [(row, (mirror_pairs.datetime.min, high)) for row, (_, high) in windows],
+                                        self._begins([row for row, _ in windows]))
         return {pair[0]["id"] for number, pair in enumerate(asked) for one, two in [(2 * number, 2 * number + 1)]
                 if not (closed[one] and (closed[two] or begins[two]) or closed[two] and begins[one])}
 
@@ -465,7 +484,7 @@ class _Step:
             book = books[key := (row["self_account"], row["currency"])]
             first = [one for one in book if one["place"] == 1]
             if (key in self.classes.owed or row["id"] not in {one["id"] for one in first} or len(first) == len(book)
-                    or any(one["balance"] is None or (one["self_account"] == one["payer_account"])
+                    or any(one["balance"] is None or one["trade_time"] is None or (one["self_account"] == one["payer_account"])
                            == (one["self_account"] == one["payee_account"]) for one in book)):
                 return False
             moved = [one["amount"] if one["self_account"] == one["payee_account"] else -one["amount"] for one in first]
@@ -562,7 +581,7 @@ class _Step:
         """The pairs no lone row beside them could belong to (mirror_pairs._lone_nearby); one let go leaves two. Every
         lone row is met once with the pairs around it, whatever the order."""
         pair_of = {row["id"]: pair for pair in found for row in pair}
-        lone = [row for row in self.rows if row["id"] not in pair_of]
+        lone = [row for row in self.rows if row["id"] not in pair_of and not row["inside"]]
         beside = defaultdict(set)
         while lone:
             row = lone.pop()

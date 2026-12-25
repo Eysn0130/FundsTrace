@@ -479,12 +479,12 @@ def _shared_card(client, make_case, **opposite):
     ours = entries()[:2]
     for row in ours:
         row["交易对手账卡号"] = CARD
-    def book(own, tag, when, amount, other):
+    def book(own, tag, when, amount, other, name=""):
         first = dict(ours[0], **{"交易账号": own, "交易卡号": CARD, "交易对手账卡号": "SYN-SINGLE-A", "收付标志": "进",
                                  "交易时间": "2039-01-05 09:00:00", "交易余额": "500.00", "交易流水号": f"SYN-PREV-{tag}"})
         after = format(500 + float(amount), ".2f")
         return [first, dict(first, **{"交易流水号": f"SYN-{tag}", "交易时间": when, "交易金额": amount, "交易余额": after,
-                                      "交易对手账卡号": other})]
+                                      "交易对手账卡号": other, "对手户名": name})]
     receipt = {"when": "2039-04-05 09:00:31", "amount": "12.34", "other": "SYN-SINGLE-A", **opposite}
     add_source(client, cid, encoded(ours), "ours.csv")
     add_source(client, cid, encoded(book(THEIRS, "THEIRS", **receipt)), "theirs.csv")
@@ -497,9 +497,10 @@ def _confirmed(database, cid):
         and f.id=m.flow_id where m.case_id=? and m.status='confirmed'""", [cid])}
 
 
-@pytest.mark.parametrize("other", ["SYN-SINGLE-A", CARD], ids=["names the payer", "writes its own card"])
-def test_the_receipt_in_a_book_of_the_card_keeps_both_from_standing_alone(client, database, make_case, other):
-    cid = _shared_card(client, make_case, other=other)
+@pytest.mark.parametrize("other,name", [("SYN-SINGLE-A", ""), (CARD, ""), (CARD, "合成戊")],
+                         ids=["names the payer", "writes its own card", "writes its own card and a name"])
+def test_the_receipt_in_a_book_of_the_card_keeps_both_from_standing_alone(client, database, make_case, other, name):
+    cid = _shared_card(client, make_case, other=other, name=name)
     assert not {"SYN-SINGLE-1", "SYN-THEIRS"} & _confirmed(database, cid)
     assert (database.q_raw("select rule from mirror_pairs where case_id=?", [cid])
             or len(database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])) == 2)
