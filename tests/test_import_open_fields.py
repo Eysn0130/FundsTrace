@@ -141,6 +141,22 @@ def test_subject_limits_only_apply_to_the_complete_heading(heading, expected):
     assert import_queue._column_roles(heading, profile) == expected
 
 
+def test_a_party_column_left_open_keeps_its_place_once_the_marker_is_remembered(client, make_case, models):
+    _, rule = models
+    _replies(rule, {"C4": "direction", "C3": "NONE", "C6": "counter_account"})
+    data = ("交易日期,交易金额,业务附言,标记,本方账号,往来方编号,对方户名\n" + "".join(
+        f"2026-01-{n:02d},{n}.00,货款,{'收付'[n % 2]},SYN-A,SYN-{n},合成{n}\n" for n in range(1, 13))).encode()
+    case = make_case()
+    view = preview(client, case, data)
+    direction = [d for d in _decisions(client, case, view) if d["column"] == 4]
+    before = attempts(case)["c6"]
+    repreview(client, case, view, column_decisions=_confirm(direction)).raise_for_status()
+    other = make_case("Synthetic party column")
+    assert [d["basis"] for d in _decisions(client, other, preview(client, other, data)) if d["column"] == 4] == [
+        "remembered_confirmation"]
+    assert attempts(other)["c6"] == before
+
+
 def test_a_remembered_marker_is_offered_again_behind_a_column_with_fewer_choices(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C4": "direction", "C3": "NONE"})
