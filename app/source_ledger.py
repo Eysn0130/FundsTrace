@@ -566,26 +566,29 @@ def open_currency_twins_sql(case=None):
 
     The same own account, moment, amount, balance and way, out of no common original, and a transaction number or a
     clock to tell it by: two accounts of one number may open with the same sum on one day. One without a number is
-    one with a number where nothing else is alike. Several alike in one original are matched one to one with
-    another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
+    one with a number where nothing else is alike, and one without a balance is one with a balance where the other
+    party and the summary are as well, as between prints of one currency (import_posting_overlap). Several alike in
+    one original are matched one to one with another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
     withdrawing one gives the others back."""
     from .principal_ledger import KNOWN_CURRENCIES
     known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
     chosen = f"and f.case_id={case}" if case is not None else ""
     facts = ("coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,amount,balance,"
              "f.self_account=f.payer_account paid,coalesce(trade_no,'') number,"
-             "trade_time<>date_trunc('day',trade_time) clocked")
-    keys = "case_id,own,moment,zoned,amount,balance,paid"
+             "trade_time<>date_trunc('day',trade_time) clocked,f.payer_account,f.payee_account,"
+             "coalesce(f.payer_name,'') payer,coalesce(f.payee_name,'') payee,coalesce(f.summary,'') said")
+    keys = "case_id,own,moment,zoned,amount,paid"
     spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
     # The original of each comes by its own flow, never by source: every record of one would meet every record of it.
-    placed = f"""select *,row_number() over (partition by {keys},number,named,origin order by id) nth,
-            count(*) over (partition by {keys},named,origin)=1 alone
+    placed = f"""select *,row_number() over (partition by {keys},balance,number,named,origin order by id) nth,
+            count(*) over (partition by {keys},balance,named,origin)=1 alone,
+            count(*) over (partition by {keys},named,origin)=1 single
           from (select p.*,(select min(o.source_id) from flow_sources o where o.case_id=p.case_id and o.flow_id=p.id) origin"""
     return f"""
         with open_prints as materialized (
           {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
             where upper(trim(coalesce(f.currency,''))) not in {known} and trim(coalesce(f.currency,''))<>'' and amount>0
-              and balance is not null and coalesce(f.self_account,'')<>'' and trade_time is not null
+              and coalesce(f.self_account,'')<>'' and trade_time is not null
               and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}) p)
         ), named_prints as materialized (
           {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,f.currency named,{facts} from flows f {spelled}
@@ -593,8 +596,11 @@ def open_currency_twins_sql(case=None):
             semi join open_prints w using({keys}))
         ), print_pairs as materialized (
           select o.case_id,o.id flow_id,n.id named_id,n.named currency from open_prints o join named_prints n using({keys})
-          where o.number=n.number and o.nth=n.nth
-            or (o.number='')<>(n.number='') and o.clocked and o.alone and n.alone
+          where o.balance=n.balance and (o.number=n.number and o.nth=n.nth
+              or (o.number='')<>(n.number='') and o.clocked and o.alone and n.alone)
+            or (o.balance is null)<>(n.balance is null) and o.clocked and o.single and n.single
+              and (o.number=n.number or o.number='' or n.number='') and (o.payer_account,o.payee_account,o.payer,o.payee,o.said)
+                is not distinct from (n.payer_account,n.payee_account,n.payer,n.payee,n.said)
         ), print_origins as materialized (
           select p.case_id,p.flow_id,p.named_id,a.source_id from print_pairs p
           join flow_sources a on a.case_id=p.case_id and a.flow_id=p.flow_id

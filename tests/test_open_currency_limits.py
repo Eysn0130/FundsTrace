@@ -280,3 +280,15 @@ def test_a_ledger_printed_again_under_the_card_counts_once_beside_an_unread_curr
         register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
     stats = client.get("/api/stats", params={"case_id": cid}).json()
     assert stats["flows"] == 1 and [(t["currency"], t["amount"]) for t in stats["amount_totals"]] == [("CNY", "500.00")]
+
+
+@pytest.mark.parametrize("party,serial,counted", [(OTHER, "", 1), ("6222000000000034", "", 2), (OTHER, "SYN7002", 2)])
+@pytest.mark.parametrize("unread_first", [True, False])
+def test_a_print_without_a_balance_beside_an_unread_currency(client, make_case, unread_first, party, serial, counted):
+    """One lacks the balance and one the currency: one posting where all else is alike, two where a party or a number differs."""
+    cid, unread = make_case("缺余额"), _posting(OWN, "SYN-UNREAD")
+    named = [*unread[:3], party, *unread[4:7], "", "CNY", serial or unread[9]]
+    files = [("unread.csv", unread), ("named.csv", named)]
+    for name, row in files if unread_first else reversed(files):
+        register(client, cid, (name, _csv(TWICE, [row])))
+    assert client.get("/api/stats", params={"case_id": cid}).json()["flows"] == counted
