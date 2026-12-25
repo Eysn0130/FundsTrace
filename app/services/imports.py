@@ -4045,7 +4045,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # borrow it before the writers' lock (db._loans), through the completion report.
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
-            "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+            "import", relieve=upgrade_reread.models_give_way(session["case_id"], incoming=processed_total))
         limit = completing.enter_context(budget)
         completing.enter_context(db._lock)
         # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
@@ -5279,7 +5279,8 @@ def _withdrawal(case_id):
         # except where the rebuild needs the borrowed budget: a large case.
         # The loan (taken before the writers' lock, db._loans) is then None.
         large = upgrade_reread.large_write(cid)
-        limit = stack.enter_context(db.memory_headroom("import", relieve=large, wait=READER_WAIT_SECONDS if large else False))
+        limit = stack.enter_context(db.memory_headroom(
+            "import", relieve=upgrade_reread.models_give_way(cid), wait=READER_WAIT_SECONDS if large else False))
         stack.enter_context(db._lock)
         if limit is None or not db._read_admission.acquire(timeout=READER_WAIT_SECONDS if large else 0):
             stack.enter_context(db.transaction())

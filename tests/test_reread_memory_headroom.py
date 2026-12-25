@@ -478,6 +478,15 @@ def test_on_a_small_computer_a_large_write_holds_the_models_even_with_memory_to_
         assert held == []  # an ordinary write never asks
 
 
+@pytest.mark.parametrize("small,rows,asks", [(True, 99_999, False), (True, 100_000, True), (False, 100_000, False),
+                                             (False, 419_431, True)])
+def test_a_smaller_write_already_asks_on_a_small_computer(database, make_case, monkeypatch, small, rows, asks):
+    cid = make_case(f"Synthetic write of {rows} rows")
+    monkeypatch.setattr(db, "_relief_always", small)
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: rows - 10)
+    assert upgrade_reread.models_give_way(cid, incoming=10) is asks
+
+
 def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monkeypatch):
     db._set_memory_limit(db.con(), GiB)
     monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))

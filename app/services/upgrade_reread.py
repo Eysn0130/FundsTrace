@@ -1692,6 +1692,20 @@ def large_write(case_id, *, incoming=0):
     return (_record_count(case_id) + incoming) * 5120 >= LARGE_WRITE_BYTES
 
 
+# On a computer too small for all the models at once, from this many journal rows: a real archive of 325,082
+# transactions took 4.4 GB, which does not fit beside a loaded review model.
+SMALL_COMPUTER_ROWS = 100_000
+
+
+def models_give_way(case_id, *, incoming=0):
+    """Whether an import, a withdrawal or the account reading after it asks the local models for their memory
+    (db.memory_headroom ``relieve``). A single decision keeps ``large_write``: stopping and loading the models for
+    each adopted answer would cost more than it frees."""
+    if db._relief_always:
+        return _record_count(case_id) + incoming >= SMALL_COMPUTER_ROWS
+    return large_write(case_id, incoming=incoming)
+
+
 def serial_write(case_id, limit, *, incoming=0):
     """Budget 5 KiB per journal row before allowing parallel import workers."""
     return (_record_count(case_id) + incoming) * 5120 >= limit
