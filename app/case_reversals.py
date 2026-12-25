@@ -282,6 +282,7 @@ def _pairs(facts):
     printed = _in_order(facts)
     facts, idle = [fact for fact in printed if not fact["idle"]], [fact for fact in printed if fact["idle"]]
     known, found = [fact for fact in facts if fact["kept"]], {}
+    originals = {fact["record"]: fact for fact in known}
     known, doubles = _once(known)
     gone = {id(fact) for fact in doubles}
     # A row another file holds as one half of a pair goes with that pair.
@@ -295,8 +296,13 @@ def _pairs(facts):
         for posting, files in zip(known, covered):
             for fact in by_day.get((posting["time"][:10], posting["amount"]), ()):
                 dated = posting["midnight"] or fact["midnight"]
-                if (id(fact) in gone or fact["sources"] & files or posting["time"] != fact["time"] and not dated
-                        or not _alike(posting, fact) or _same_posting(posting, fact) != certain):
+                if id(fact) in gone or fact["sources"] & files or posting["time"] != fact["time"] and not dated:
+                    continue
+                unworded = posting["reversal"] and not fact["reversal"]
+                if unworded:
+                    if not _unworded(posting, originals.get(posting["partner"]), fact) or _printed_whole(posting, fact) != certain:
+                        continue
+                elif not _alike(posting, fact) or _same_posting(posting, fact) != certain:
                     continue
                 if not certain and dated and not fact["reversal"]:
                     continue  # A day alone says too little for a question. A reversal, though, looks for no other original.
@@ -373,6 +379,20 @@ def _alike(first, second):
             and all(not first[key] or not second[key] or first[key] == second[key] for key in ("number", "balance", "sub")))
 
 
+def _unworded(reversal, original, fact):
+    """Whether a row that does not say 冲正 may be this reversal, printed by a file without its wording: nothing both
+    write differs, and it moves the money back the way the original moved it."""
+    return (_printed_whole(reversal, fact) or original is not None and sign._read(original, {}) != sign._read(fact, {})) and (
+        sign._one_party(reversal, fact) and all(not reversal[key] or not fact[key] or reversal[key] == fact[key] for key in ("number", "balance", "sub")))
+
+
+def _printed_whole(reversal, fact):
+    """Whether two rows write one moment, number and balance after it: without the wording no less says that they are one."""
+    return bool(reversal["time"] == fact["time"] and reversal["number"] and reversal["number"] == fact["number"]
+                and not sign.placeholder_number(reversal["number"])
+                and None not in (reversal["balance"], fact["balance"]) and reversal["balance"] == fact["balance"])
+
+
 def _same_posting(first, second):
     # A balance written 0 is no evidence of one.
     return bool(first["balance"] and Decimal(first["balance"]) and first["balance"] == second["balance"]
@@ -428,4 +448,4 @@ def note(case_id, flow_id):
     if not row["reason_code"] or row["reason_code"] not in (sign.PAIRED, "matched_cancellation"):
         return f"本行可能冲正《{row['filename']}》第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
     return (f"《{row['filename']}》第 {row['source_row']} 行的时间、金额、对方与本行相同，在那份文件里已配成一对冲正；"
-            "没有相同的余额或流水号可证明是同一笔，本行照常计入，待判定。")
+            "余额和流水号还不足以证明是同一笔，本行照常计入，待判定。")
