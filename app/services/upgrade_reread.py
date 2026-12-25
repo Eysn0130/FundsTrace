@@ -274,17 +274,21 @@ from .cases import ServiceError
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
 #  62  amount-sign-reading-v18: a row printed again is known by its cells and its balance, however far it stands from
 #      its first print, and balances close over it once. Two alike of one second printed against their order close too.
-#  63  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
+#  63  amount-sign-reading-v19: a direction column that writes the two words of one pair and nothing else (来 / 去) says in and out;
+#      two words no rule knows mean what the balances of their whole table allow.
+#  64  table-structure-reading-v16: a balance whose heading names it by itself (本次余额) is read where nothing else
+#      of the row names one.
+#  65  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
 #      a digit, whatever its word, or of zeros alone states no number.
-REREAD_GENERATION = 63
+REREAD_GENERATION = 65
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {63: "37299d2ef21c1fd4a6fa4a410ac734bb"}
+READINGS_PINNED = {65: "1bf674517cb775a5f1acefb099b21d88"}
 
 
 def readings_digest():
@@ -1571,7 +1575,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     # the write budget. A prior fold or card alias may affect later reads.
     defer_events = serial and not any(
         db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id])
-        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases"))
+        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases", "mirror_card_ends"))
     for batch in batches:
         imports._withdraw_batch(case_id, batch, defer_projection=True)
     analysis_snapshot.invalidate(case_id)
@@ -2289,7 +2293,8 @@ def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from .. import account_identity
     from . import imports
-    with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
+    with (db.memory_headroom("upgrade_reread_revert", relieve=True) as limit, _rolled_back_cleanly(),
+          db.import_transaction(single_thread=serial_write(case_id, limit))):
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:

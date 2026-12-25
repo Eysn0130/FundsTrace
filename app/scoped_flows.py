@@ -111,6 +111,7 @@ _READERS = (
     ("left join resolution_entities ", "left join picked_entities ", 3),
     ("left join account_spellings ", "left join picked_spellings ", 3),
     ("left join account_partials ", "left join picked_partials ", 3),
+    ("left join mirror_card_ends ", "left join picked_card_ends ", 2),
 )
 
 
@@ -151,6 +152,7 @@ _ACCOUNT_IDS = """asked as materialized (
           select f.id from flows f where f.case_id=cid and (f.payer_account in (select account from asked_written)
             or f.payee_account in (select account from asked_written) or f.self_account in (select account from asked_written))
           union select p.flow_id from account_partials p where p.case_id=cid and p.account in (select account from asked_named)
+          union select m.flow_id from mirror_card_ends m where m.case_id=cid and m.account in (select account from asked)
           union select e.flow_id from resolved_endpoints e where e.case_id=cid and e.entity_id in (select account from asked)
           -- A record counted with another as one leg has the ends that one states.
           union select l.flow_id from standing_ledger_leg_folds l where l.case_id=cid
@@ -179,6 +181,8 @@ def _picked_sql(source_effective_sql):
           where e.case_id=cid and e.entity_id in (select entity_id from picked_endpoints)
         ), picked_partials as materialized (
           select p.* from account_partials p where p.case_id=cid and p.flow_id in (select id from wanted)
+        ), picked_card_ends as materialized (
+          select m.* from mirror_card_ends m where m.case_id=cid and m.flow_id in (select id from wanted)
         ), picked_numbers as materialized (
           select distinct unnest([payer_account,payee_account,self_account]) raw from picked_flows
         ), picked_spellings as materialized (

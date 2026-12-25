@@ -906,7 +906,8 @@ class DecisionQueue:
         from .. import tracing
         try:
             with (decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id),
-                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(), db.transaction()):
+                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(),
+                  db.case_transaction(item.case_id)):
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
                 if not decision.wiki.valid_for(item.case_id):

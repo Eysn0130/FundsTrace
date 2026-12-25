@@ -211,6 +211,13 @@ class DesktopBoundary:
                 self.canvas_queries = CanvasQueries()
                 self.application.state.canvas_queries = self.canvas_queries
             return await self.canvas_queries.serve(receive, reply)
+        if scope["path"] == "/__desktop/read-document" and scope["method"] == "POST":
+            # A file of the case folder, handed over by Main as bytes and read in a process of its own. No case is opened.
+            if (books or origins or values(b"x-ft-canvas-owner") != [b"desktop-main"]
+                    or any(name.lower().startswith(b"sec-fetch-") for name, _ in headers)):
+                return await reply(403, {"error": "desktop_main_required"})
+            from app.services.file_reading import serve
+            return await serve(receive, reply)
         return await self.application(scope, receive, secured_send)
 
 

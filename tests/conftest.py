@@ -40,6 +40,19 @@ def _database_lock_order(request):
     assert not found, f"database lock order: {found}"
 
 
+@pytest.fixture(autouse=True)
+def _originals_may_be_damaged(request):
+    """Many tests damage a kept original to see it refused; the read-only mark has tests of its own.
+
+    Not through the ``monkeypatch`` fixture: asked for here it would outlive ``tmp_path``, and a test that
+    replaces ``os.scandir`` would then break the removal of its own folder."""
+    with pytest.MonkeyPatch.context() as patch:
+        if request.node.path.name not in ("test_originals.py", "test_import_cleanup_cli.py"):
+            from app import originals
+            patch.setattr(originals, "keep", lambda path: None)
+        yield
+
+
 def pytest_terminal_summary(terminalreporter):
     for (kind, site), (count, first) in sorted(_SURVEY.items()):
         terminalreporter.write_line(f"LOCK-SURVEY {kind} {site} tests={count} first={first}")
