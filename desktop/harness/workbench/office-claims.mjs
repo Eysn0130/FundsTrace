@@ -7,6 +7,8 @@ const SOURCE = /(?:根据|按照?|依据|读取|读了|参照|对照|对比|基�
 // A name the words before it ran into: 已根据流水.xlsx. With a saving word inside, it is what was made.
 // 按月汇总 and 对比表 are names of their own.
 const RUN_IN = /^(?:(?:我|现)?已经?|我|现)(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从)|^(?:根据|按照|依据|读取|读了|参照|基于|打开)/;
+// Before a name that comes ahead of the saving word: 用流水.xlsx生成了报告.
+const FROM = /(?:按照?|从|根据|依据|参照|参考|结合|读取|基于|打开|通过|用|由|以|对)$/;
 const FILE = /文件|文档|表格|报告|报表|PPT|演示稿|幻灯片|Excel|Word|PDF/i;
 const flat = text => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
@@ -32,7 +34,7 @@ function done(clause) {
   return null;
 }
 /** Whether the name that ends here is one of these files, also where its own blanks or the words before it ran into it. */
-function known(upTo, files) {
+function known(upTo, files, source) {
   const text = upTo.normalize('NFKC').toLowerCase();
   return files.some(one => {
     const whole = flat(one.name);
@@ -40,7 +42,8 @@ function known(upTo, files) {
       let at = text.length, left = name.length;
       while (left && at) { const char = text[--at]; if (/\s/.test(char)) continue; if (char !== name[--left]) return false; }
       // A name that goes on to the left is another file's, unless what stands there is only how the sentence runs.
-      return !left && !/[\p{L}\p{N}_-]/u.test((text[at - 1] ?? '').replace(/[为到了成是在件名叫即把将作存出建入好和与及或档格告表稿份按照从比据取于]/, ''));
+      if (!left && source && FROM.test(text.slice(0, at))) return true;
+      return !left && !/[\p{L}\p{N}_-]/u.test((text[at - 1] ?? '').replace(/[为到了成是在件名叫即把将存出建入好和与及或档格告表稿份]/, ''));
     });
   });
 }
@@ -69,7 +72,7 @@ export function claims(text, files) {
     const chosen = after.length ? after : names.filter(one => (!isSource(one.before, one.name) || MOVED.test(one.before)) && !turned(one));
     if (names.length || new RegExp(NAME.source, 'i').test(clause)) named = true; else if (FILE.test(clause) && /已|了|完成|成功/.test(clause)) nameless = true;
     for (const {name, at} of chosen) {
-      if (known(clause.slice(0, at + name.length), files)) continue;
+      if (known(clause.slice(0, at + name.length), files, !listed && at + name.length <= verb)) continue;
       const last = name.split(/[\\/]/).at(-1), word = [...last.matchAll(VERB)].at(-1), bare = word ? last.slice(word.index + word[0].length).replace(/^[为到了成在]+/, '') || last : last;
       if (!missing.some(one => one.name === bare)) missing.push({name: bare, elsewhere: /桌面|下载|我的文档|[A-Za-z]\s*盘|[A-Za-z]:[\\/]|\\\\/.test(clause)});
     }
