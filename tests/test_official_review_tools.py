@@ -442,6 +442,26 @@ def test_an_optional_tool_whose_question_was_withdrawn_still_ends_the_review():
     assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", "stale")
 
 
+@pytest.mark.parametrize("code", ["investigation_timeout", "investigation_interrupted", "source_unavailable",
+                                  "source_unreadable", "source_changed", "source_missing"])
+def test_time_an_interruption_or_a_changed_original_ends_the_review_from_an_optional_tool_too(monkeypatch, code):
+    # None of these is a tool that merely could not answer: the review is not told "not searched" and does not
+    # go on. It ends under the code itself, at once, so that an interruption is asked again as one and a
+    # changed original is never followed by another read.
+    monkeypatch.setattr(gateway, "_RETRY_PAUSES", (0, 0))
+    tries = []
+
+    def fail(arguments):
+        tries.append(1)
+        raise _Failure(code)
+
+    tool, ran = _tool()
+    answer, provider, seen = _review([calls(LOOKUP, "G1"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
+                                     (tool, _lookup(fail)), tool_budget=4)
+    assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", code)
+    assert (len(tries), ran) == (1, [])
+
+
 def test_a_review_told_too_often_that_tools_are_unavailable_ends_as_a_failed_tool():
     def fail(arguments):
         raise _Failure("unclassified_fault")

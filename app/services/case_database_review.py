@@ -371,9 +371,10 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
             if canvas:
                 canvas.facts.unfinished.discard(asked)
         except evidence.Unavailable as error:
-            # Only a question that is no longer the one asked is closed for good. A failure that may pass (the
-            # snapshot closed under the read, the temporary space) leaves the grant, so the gate's retry can read.
-            revoked = revoked or (error.args[0] if error.args else None) in ("stale", "binding_invalid")
+            # A failure that may pass (the snapshot closed under the read, the temporary space) leaves the
+            # grant, so the gate's retry can read. Any other closes it for good: the question is no longer the
+            # one asked, or an original changed after it was located, and nothing more is read under it.
+            revoked = revoked or (error.args[0] if error.args else None) not in ("io", "snapshot_closed")
             raise
         except canvas_flows.Refused as error:
             result = evidence.Finding(str(error), {"refused": 1}, (), False)

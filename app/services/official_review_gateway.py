@@ -88,11 +88,17 @@ _LINE_UNITS = 96
 # A tool's own failure that may pass by itself: tried again after these pauses (seconds) before it counts. An
 # original that does not parse, or a case too large for the memory it may take, fails the same way again and
 # is not among them; nor is an attempt tried again that itself took longer than `_RETRY_WITHIN`.
-_TEMPORARY = frozenset({"busy", "io", "snapshot_closed", "source_unavailable", "knowledge_unavailable"})
+_TEMPORARY = frozenset({"busy", "io", "snapshot_closed", "knowledge_unavailable"})
 _RETRY_PAUSES = (.5, 2.0)
 _RETRY_WITHIN = 10.0
 # A failure that ends the review whatever the tool: the question itself is no longer the one that was asked.
 _REVOKED = frozenset({"stale", "binding_invalid"})
+# What ends a review whichever tool it comes from, an optional one included: the question is no longer the one
+# asked; the time ran out or the user (or a shutdown) interrupted, which is no fault of a tool and is asked
+# again under its own reason; or an original that changed or cannot be read back, after which nothing read
+# under this question can be trusted to be what was registered.
+_ENDS = _REVOKED | {"investigation_timeout", "investigation_interrupted", "source_unavailable", "source_unreadable",
+                    "source_changed", "source_missing"}
 
 
 class _ReviewExchange:
@@ -726,7 +732,7 @@ class _ReviewExchange:
                 code = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
             pause = next(pauses, None) if code in _TEMPORARY and monotonic() - tried <= _RETRY_WITHIN else None
             if pause is None or self.provider.deadline - monotonic() <= pause:
-                if getattr(tool, "optional", False) and code not in _REVOKED:
+                if getattr(tool, "optional", False) and code not in _ENDS:
                     return self._unavailable_call(tool, code, round(monotonic() - started, 3))
                 self.tool_failure = code
                 self._refuse("tool_failed", "Review tool failed")
