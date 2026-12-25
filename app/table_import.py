@@ -1028,11 +1028,36 @@ _SPACED_CODE = re.compile(r"(?<![A-Za-z])[A-Z]\s+[A-Z]\s+[A-Z](?![A-Za-z]|\s+[A-
 _INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
 
 
+# Everyday names of a currency, and those a person's name may hold (罗美金, 王瑞郎): before an account's word and at the
+# start of a word or behind one that says whose account it is, they are the usual name (对公美金账户交易明细).
+_OTHER_CURRENCY_NAMES = {
+    "美金": "美元", "美钞": "美元", "加元": "加拿大元", "加币": "加拿大元", "港纸": "港元", "英磅": "英镑", "欧罗": "欧元", "新币": "新加坡元",
+    "新加坡币": "新加坡元", "坡币": "新加坡元", "纽币": "新西兰元", "台币": "新台币", "韩元": "韩币", "泰币": "泰铢", "瑞郎": "瑞士法郎",
+    "葡币": "澳门元", "马币": "林吉特", "令吉": "林吉特", "卢布": "俄罗斯卢布", "卢比": "印度卢比"}
+_OTHER_CURRENCY_WORDS = re.compile(
+    r"(?:(?<![\u4e00-\u9fff])|(?<=对公)|(?<=对私)|(?<=公司)|(?<=单位)|(?<=企业)|(?<=集团)|(?<=个人)|(?<=银行)|(?<=支行)|(?<=分行)|(?<=行)(?<![进進执執]行)|(?<=户)|(?<=活期)|(?<=定期)|(?<=年)|(?<=月)"
+    r"|(?<=离岸)|(?<=在岸)|(?<=境外)|(?<=境内)|(?<=理财)|(?<=外汇)|(?<=账户)|(?<=帐户)|(?<=结算)|(?<=往来)|(?<=一般)|(?<=基本)|(?<=专用)|(?<=人民币))"
+    rf"(?:{'|'.join(sorted(_OTHER_CURRENCY_NAMES, key=len, reverse=True))})"
+    r"(?=\s*(?:一般|基本|专用)?(?:[账帐]户|[账帐]号|专户|户(?!名)|存款|活期|定期|储蓄|现钞|现汇|外汇|资本金|保证金|待核查|理财|结算|卡(?!号)|交易|往来|流水|明细|对?[账帐]单))")
+
+
+# 美圆 not standing behind a surname alone: 张美圆 at the end of a word is a person.
+_YUAN_HOLDER = re.compile(
+    "(?<!(?<![\u4e00-\u9fff])[赵趙钱錢孙孫李周吴吳郑鄭王冯馮陈陳褚卫衛蒋蔣沈韩韓杨楊朱秦尤许許何吕呂施张張孔曹严嚴华華金魏陶姜戚谢謝邹鄒喻"
+    "柏窦章云苏蘇潘葛范彭郎鲁魯韦馬马苗方俞任袁柳唐罗羅薛雷贺倪汤滕殷毕郝邬安常乐于傅齐康伍元卜顾孟黄黃穆萧蕭尹姚邵汪祁毛狄米贝臧"
+    "戴谈宋茅庞熊纪舒屈祝董梁杜阮蓝闵席季强贾路娄江童颜郭梅盛林刁钟鍾徐邱骆高夏蔡田樊胡凌霍万柯卢盧莫房裘缪丁宣邓鄧洪包左石崔"
+    "吉龚程嵇邢裴陆陸荣翁荀甄曲家封储靳段焦牧山谷车侯班仰秋仲宫宁仇栾甘厉祖武符刘劉景詹龙叶葉司黎白蒲赖卓蔺乔翟谭申冉牛温庄晏柴阎慕习艾古易廖"
+    "耿文广东欧聂游权肖涂岳覃苟闫尚])美圆|美圆(?=[\u4e00-\u9fff])")
+
+
 def _closed_spaces(text):
     """A note text without the blanks and zero-width characters written inside a label, a currency name or its code, the
     other common words for the yen and the dollar written as the usual ones."""
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
-    text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text).replace("美圆", "美元")
+    text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text)
+    # 张美圆 is a holder; 美圆, 折美圆, 美圆户 and 对公美圆 are the dollar.
+    text = _YUAN_HOLDER.sub("美元", text)
+    text = _OTHER_CURRENCY_WORDS.sub(lambda found: _OTHER_CURRENCY_NAMES[found[0]], text)
     if not re.search(r"\s", text):
         return text
     text = _SPACED_CHARACTERS.sub(lambda found: re.sub(r"\s+", "", found[0]), text)
@@ -3736,11 +3761,16 @@ class _PageSums(dict):
     invalid, pending, misaligned or unreadable amount): a timed total beside
     one is held, never counted. Consecutive totals form one block; each
     checks its own key, and the page ends when the block does.
+
+    ``open_rows`` keeps the page's rows counted in a currency nobody can
+    read, currency -> (row numbers, {(basis, direction): sum}): the total of
+    another currency may hold them. They are in no sum but their own.
     """
 
     def __init__(self):
         super().__init__()
         self.details, self.block = [], False
+        self.open_rows = {}
         # (key, year, month) -> {basis: sum of the counted rows}, for a total that names a kind (F90).
         self.months = {}
 
@@ -3761,6 +3791,7 @@ class _PageSums(dict):
                     sums[kind][0] = Decimal(0)
             entry["rows"], entry["uncounted"] = 0, []
         self.details, self.block = [], False
+        self.open_rows = {}
 
 
 # Page sums (F75): (currency, normalised direction) -> {"counted": [page,
@@ -3855,6 +3886,11 @@ def _booked_money(result):
             else "out" if own and own == result.get("payer_account") and own != result.get("payee_account") else None)
     amount = result.get("amount")
     return None if side is None or amount is None else (abs(Decimal(str(amount))), side)
+
+
+def _open_beside(sums, currency):
+    """The page's rows counted in a currency nobody can read, other than the one a total states."""
+    return [rows for written, rows in getattr(sums, "open_rows", {}).items() if currency is not None and written != currency]
 
 
 def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
@@ -3981,10 +4017,14 @@ def _total_row_amounts(row, candidates, sums):
             key = (currency, category)
             known = currency is not None and category
             entry = sums.get(key) if known else None
+            beside = _open_beside(sums, currency) if known else []
 
             def view(basis):
                 part = _sum_basis(entry, basis) if entry else None
-                return {"month": sums.months.get((*key, *month), {}).get(basis) if known and month else None,
+                with_open = ((part["listed"][0] if part else Decimal(0))
+                             + sum(added.get((basis, category), 0) for _, added in beside)
+                             if beside else None)
+                return {"open": with_open, "month": sums.months.get((*key, *month), {}).get(basis) if known and month else None,
                         "counted": (part["counted"][0] if part else Decimal(0)) if known else None,
                         "region": (part["counted"][1] if part else Decimal(0)) if known else None,
                         "listed": (part["listed"][0] if part else Decimal(0)) if known else None,
@@ -4015,12 +4055,12 @@ def _compared(item, kind, without):
 _KIND_SUMS = ("counted", "region", "month")
 
 
-def _total_match(stated, kinds=("counted", "listed", "region")):
+def _total_match(stated, kinds=("counted", "listed", "region", "open")):
     """How a total row's amounts meet its page: (kind, without, basis), or None.
 
-    kind is "counted", "listed" (with rows not counted) or "region" (a running
+    kind is "counted", "listed" (with rows not counted), "region" (a running
     total: every counted row of its currency and direction in the statement so
-    far). ``without`` is True when the sums match only once the timed 累计 and
+    far) or "open" (the listed rows and those of a currency nobody can read). ``without`` is True when the sums match only once the timed 累计 and
     总计 rows counted as transactions (X23) are left out: either way the
     total is not counted (F75). basis is "booked" when the sums take counted
     rows as booked (absolute amount, S0 direction), "signed" when they take
@@ -4317,7 +4357,8 @@ def _summary_total(row, candidates, sums, timed=True, previous=None, closes=lamb
         return "total_row"
     # A total of no tellable currency or direction, or beside a detail row not
     # counted, is held: it is counted only when its page is wholly known.
-    if any(item["counted"] is None for item in stated) or getattr(sums, "details", ()):
+    if (any(item["counted"] is None for item in stated) or getattr(sums, "details", ())
+            or any(_open_beside(sums, item["key"][0]) for item in stated)):
         return "total_pending"
     if judged and (moves is False or previous is None or not _own_clock(row, candidates, previous) and closes()):
         # With no transaction above it nothing tells it from the total of the rows below.
@@ -4350,6 +4391,7 @@ def _total_row_note(row, candidates, sums, headers, previous=None, order=None, p
                for item in stated]
     uncounted = sorted({number for item in stated for number in item["uncounted"]}
                        | (set(getattr(sums, "details", ())) if match is None else set()))
+    beside = sorted({number for each in stated for numbers, _ in _open_beside(sums, each["key"][0]) for number in numbers})
     note = {"direction": side, "currency": stated[0]["key"][0], "word_column": index + 1, "columns": columns}
     if match:
         # Which sums agreed: counted rows as booked, or cells as written with their signs.
@@ -4368,6 +4410,9 @@ def _total_row_note(row, candidates, sums, headers, previous=None, order=None, p
                else table_structure_reading.TOTAL_ONE_ROW_TEXT if match
                else "与本页计入行和列示行之和都对不上")
         rows = f"，本页有未计入的第 {'、'.join(map(str, uncounted))} 行" if uncounted else ""
+        if beside:
+            rows += f"，本页第 {'、'.join(map(str, beside))} 行币种认不出"
+            note["open_currency_rows"] = beside
         text = table_structure_reading.TOTAL_PENDING_TEXT.format(heading=heading or f"第 {index + 1} 列", word=word,
                                                                  amounts=amounts, why=why, rows=rows)
         note["uncounted_rows"] = uncounted
@@ -4376,6 +4421,11 @@ def _total_row_note(row, candidates, sums, headers, previous=None, order=None, p
             heading=heading or f"第 {index + 1} 列", word=word, side=side, amounts=amounts)
         if kind == "listed":
             text += f"（含未计入的第 {'、'.join(map(str, uncounted))} 行）"
+        elif kind == "open":
+            text += f"（含币种认不出的第 {'、'.join(map(str, beside))} 行）"
+            note["open_currency_rows"] = beside
+            if uncounted:
+                note["uncounted_rows"] = uncounted
         elif kind == "region":
             # A running total: the statement's counted rows so far, not this page's.
             text = text.replace("等于本页收付为", "等于本表区至今收付为") + "（累计）"
@@ -4402,7 +4452,7 @@ def _total_question(row, candidates, sums, previous=None, order=None, below=lamb
         return None
     stated = _total_row_amounts(row, candidates, sums)
     if not of_kind and (not stated or _total_match(stated) or any(item["counted"] is None for item in stated)
-            or getattr(sums, "details", ())):
+            or getattr(sums, "details", ()) or any(_open_beside(sums, item["key"][0]) for item in stated)):
         return None
     return {"code": table_structure_reading.TOTAL_QUESTION_CODE,
             "columns": [{"column": item["column"] + 1, "stated": format(item["value"], ".2f"),
@@ -7735,6 +7785,11 @@ def _historical_time(value, *, compact_dated_clock=False):
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")
         except ValueError:
             return None
+    if table_structure_reading.exported_codes():
+        # 2024年1月1日12:05:03 is the 1st at noon, never the 11th; 2024-1-112:05 says neither and is not read.
+        raw = re.sub(r"日(?=\d)", " ", raw)
+        if ":" in raw and table_time_formats.day_is_open(raw):
+            return None
     raw = raw.replace("年", "-").replace("月", "-").replace("日", "")
     # Year-first dates have an unambiguous day/month convention. No inference.
     match = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]?(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?", raw)
@@ -7894,11 +7949,17 @@ def _flags_name_foreign(rows, index, candidates, profile, headers_at=(), known=N
         return False
     columns = frozenset(item["index"] for item in candidates.get("direction", ()) if item.get("index") is not None)
     known = {} if known is None else known
-    if columns not in known:
-        known[columns] = [number for number, row in enumerate(rows) if any(
+    has_currency = any(item.get("index") is not None for item in candidates.get("currency", ()))
+    if (columns, has_currency) not in known:
+        known[columns, has_currency] = [number for number, row in enumerate(rows) if any(
             column < len(row or ()) and _writes_foreign(_enum(row[column]))
-            and (not table_structure_reading.exported_codes() or _flags_a_payment(row, column, candidates)) for column in columns)]
-    first = next((number for number in known[columns] if number >= index), None)
+            and (not table_structure_reading.exported_codes() or _flags_a_payment(row, column, candidates)
+                 # The value under 账户币种 of an account's own block (HKD, never 贷-美元) is no flag: where the table has
+                 # no currency column that block is read as a note.
+                 and not (number and not has_currency and _account_currency_row(rows[number - 1], row)
+                          and not (table_amount_sign.compound_flag(_enum(row[column])) or {}).get("direction")))
+            for column in columns)]
+    first = next((number for number in known[columns, has_currency] if number >= index), None)
     if first is None:
         return False
     # Of a header in two rows either may be printed again.
@@ -9636,7 +9697,8 @@ def _without_twins(row, candidates):
 # Any other word (小计, 已冲正) says what the row is.
 _NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
 # A day written whole, then a clock not read.
-_DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})[ T.]+[\d:：.]{1,8}")
+_DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})(?:(?:[ T.]+|(?<=日))(?:[\d:：.]{1,8}|\d{1,2}[:：]\d{1,2}[:：]\d{1,2}\.\d+)"
+                       r"|(?:[ T]+|(?<=日)|(?<=\d{8}))\d{1,2}[时時点點]\d{1,2}分(?:\d{1,2}秒?)?)")
 _MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
 
 
@@ -9661,6 +9723,12 @@ def _hundredth_clocks(candidates, rows, header_no):
         for field in ("trade_time", "time_part") if field in candidates}}
 
 
+def _writes_a_day(tail):
+    """Whether what stands behind a day is another day (2024-01-05 20240106), so the cell names no one day."""
+    other = _time(tail.strip(" T."))
+    return other is not None and 1900 <= other.year <= 2100
+
+
 def _certain_times(row, candidates):
     """The times without what a certain day makes needless (F91): a clock nobody can read, never guessed at,
     and a time to the minute that another cell writes to the second."""
@@ -9671,7 +9739,8 @@ def _certain_times(row, candidates):
     for field in fields:
         for item in candidates.get(field, ()):
             text = _text(_value(row, item)) if not item.get("time_format") else ""
-            if (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None:
+            if (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None and not (
+                    table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
     written = [(_norm(item.get("source_name", "")) in _CLOCK_HEADERS, _time(value).date()) for item in kept["trade_time"]
@@ -15656,6 +15725,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags = [], set(), set(), {}, {}, {}, {}
     asked_states = set()  # Members whose unexplained status codes were asked about.
+    open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
@@ -17130,6 +17200,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            debt = None
+            if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
+                    and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
+                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount", "explicit_parties"}
+                    and len(open_debts[debt_table := (sheet["path"], *document["header_rows"][-1:])]) < 50):
+                debt = table_amount_sign.question({"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
             if ask_account and structure and reason == "missing_identity" and disposition == "unresolved" and table_amount_sign.QUESTION not in details:
                 # One question for the part whose account nobody can tell, put at its first row (F89).
                 details[table_amount_sign.QUESTION] = table_amount_sign.question(
@@ -17160,6 +17236,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         line=line, typed=evidence[1])
             plan["records"].append(record)
+            if debt is not None:
+                open_debts[debt_table].append((record, debt))
             if repeats:
                 currency_again.setdefault((sheet["path"], code), (record, repeats))
             if of_code and disposition == "accepted":
@@ -17218,6 +17296,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  running=of_kind or counted and _total_candidate(
                                      row, candidates, table_structure_reading.running_total_cell),
                                  booked=_booked_money(result) if counted and result is not None else None)
+                if (counted and summable and result is not None and table_structure_reading.exported_codes()
+                        and (currency := result.get("currency")) and currency not in _ISO_CURRENCIES):
+                    written = [(value, _sum_category(row, candidates, field)) for field in _FOOTER_MONEY_FIELDS
+                               for item in candidates.get(field, ()) if (value := _money(_value(row, item), item)[0]) is not None]
+                    money = _booked_money(result)
+                    numbers, added = page_sums.open_rows.setdefault(currency, ([], {}))
+                    numbers.append(index)
+                    for basis, cells in (("booked", [money] if money else [(abs(value), side) for value, side in written]),
+                                         ("signed", written)):
+                        for value, side in cells:
+                            added[basis, side] = added.get((basis, side), Decimal(0)) + value
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)
@@ -17249,7 +17338,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 settle_titles()
                 sheet_transactions.add(index)
             elif (index - 1 in kept_notes and interpreted
-                  and not any("index" in item for item in row_candidates.get("currency", ()))
+                  # What a flag names has no column of its own: HKD under 账户币种 may stand in the flags' column.
+                  and not any((item.get("index") is not None) if table_structure_reading.exported_codes() else "index" in item
+                              for item in row_candidates.get("currency", ()))
                   and _account_currency_row(kept_notes[index - 1], row)):
                 # The strict note reader needs the value beneath the account
                 # block's currency label, even where the ledger columns align.
@@ -17464,6 +17555,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "amount_sign_overrides": {
                 **amount_sign_overrides, "status": {key: value for key, value in amount_sign_overrides["status"].items()
                                                     if not isinstance(value, tuple)}}})
+    for asking in open_debts.values():
+        # Once a table, at a row no note withheld.
+        if found := next(((record, debt) for record, debt in asking if record["disposition"] == "accepted"), None):
+            details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
+            found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)

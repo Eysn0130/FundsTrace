@@ -127,6 +127,9 @@ CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 OPPOSED_FLAG_REASON = "收付标志的字母与文字相反，余额核不出方向，先按文字计入"
+# Money held is what a balance is read as; words of a debt above the table or in its header (贷款账户明细, 欠款) may say
+# otherwise. Asked once for the table, at its first counted row that asks nothing else and writes no direction.
+DEBT_REASON = "表头或说明提到贷款、欠款，余额可能是欠款；全表没有写明收付的行先按存款计入，若是欠款账则方向相反"
 OPPOSED_BALANCE_REASON = "收付标志的字母与文字相反，先按本行交易前后余额计入"
 KIND_REASON = "交易类型写的收付与金额正负号相反，已按正负号计入：负为付出、正为收入"
 REPAID_REASON = "本表只有还款是负数，可能是信用卡账单；原表没有写明，已按负为付出、正为收入计入"

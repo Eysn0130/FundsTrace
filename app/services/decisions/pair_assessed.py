@@ -23,7 +23,7 @@ from typing import NamedTuple
 import unicodedata
 
 from ... import (account_identity, account_keys, balance_chain, counterparty, db, ledger_joinings, ledger_sequences,
-                 mirror_pairs, source_ledger, table_import, transaction_time, time_precision)
+                 mirror_pairs, principal_ledger, source_ledger, table_import, transaction_time, time_precision)
 from . import claims, pair_books, registry, unread_postings
 
 CLAIM = "PAIR-SAME-ASSESSED"
@@ -280,11 +280,16 @@ def _booked_elsewhere(read, ledgers, pair, rows, numbers):
     return all(_naming_others(read, asked))
 
 
+def _perhaps_in(currency, item):
+    """Whether this row's money may be in this currency: a currency nobody can read may be any."""
+    return item["currency"] == currency or principal_ledger.unknown_currency(item["currency"])
+
+
 def _paid_before(read, ledgers, payer, payee):
     """Whether the payee's ledger books this amount going out, perhaps to the payer, as far before the receipt as a
     pending group reaches: the receipt may be that payment sent back, whatever the payer's ledger answers."""
     out = [item for item in ledgers[payee["self_account"]] if item["amount"] == payee["amount"] and _paying(item)
-           and (item["currency"] or "") in ("", payee["currency"])
+           and _perhaps_in(payee["currency"], item)
            and (item["trade_time"] is None or _days(payee, WIDER)[0] <= item["trade_time"] <= payee["trade_time"])]
     names = _known_as(ledgers, payer["self_account"])
     return not all(_naming_others(read, [(item, "payee", payer["self_account"], names) for item in out],
@@ -305,7 +310,7 @@ def _sent_again(ledgers, payer, payee):
     def moved(row, paying, low, high):
         for item in ledgers[row["self_account"]]:
             if (item["id"] != row["id"] and item["amount"] == row["amount"] and _paying(item) == paying
-                    and (item["currency"] or "") in ("", row["currency"])):
+                    and _perhaps_in(row["currency"], item)):
                 first, last = _as_written(item["trade_time"]) if item["trade_time"] else (low, high)
                 if first <= high and last >= low:
                     return True
@@ -340,7 +345,7 @@ def _unanswered(read, ledgers, pair, row, low, high):
 
     def moved(ledger, way, low, high):
         return sorted((item for item in ledger if item["amount"] == row["amount"] and _paying(item) == way
-                       and (item["currency"] or "") in ("", row["currency"])
+                       and _perhaps_in(row["currency"], item)
                        and (item["trade_time"] is None or low <= item["trade_time"] <= high)),
                       key=lambda item: item["trade_time"] or datetime.max)
 
@@ -385,7 +390,7 @@ def _claimed(ledgers, pair, margin=0):
                and item["amount"] == row["amount"] and _paying(item) == _paying(row)]
         for item in sorted(ledgers.get(None, ()), key=lambda item: (item["trade_time"] or datetime.max, item["id"])):
             if (item[end + "_account"] != row["self_account"] or item["amount"] != row["amount"]
-                    or (item["currency"] or "") not in ("", row["currency"])
+                    or not _perhaps_in(row["currency"], item)
                     or item["trade_time"] and not low <= item["trade_time"] <= high):
                 continue
             answer = item["trade_time"] and next((
@@ -441,7 +446,7 @@ def competition(read, pair, margin=0):
         for item in ledgers[row["self_account"]]:
             stamp = item["trade_time"]
             if (item["id"] != row["id"] and item[side + "_account"] == row["self_account"]
-                    and (item["currency"] or "") in ("", row["currency"]) and item["amount"] == row["amount"]
+                    and _perhaps_in(row["currency"], item) and item["amount"] == row["amount"]
                     and (stamp is None or low <= stamp <= high
                          # One written in UTC and one in local time can be a day further apart.
                          or (item["trade_time_utc"] is None) != (row["trade_time_utc"] is None)
