@@ -277,6 +277,7 @@ from .cases import ServiceError
 #  63  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn.
+#      A copy also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies).
 REREAD_GENERATION = 63
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
