@@ -9506,8 +9506,9 @@ function renderCtxRows(rows, picked) {
     const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || row.trade_time);
     const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
-    const directionBasis = direction && fields.book_direction_basis === 'source_own_endpoint'
-      ? `<span class="context-ownership">${fields.book_direction === 'in' ? '据收款方' : '据付款方'}</span>` : '';
+    const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
+      user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
+    const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
