@@ -5,33 +5,27 @@ kept with the import (``import_column_decision.ROWS``) and read with its origina
 again as it was, every other choice of its import unchanged, and replaces that registration in one write
 (``imports.REREAD_REPLACES_KEY``), so that canvases, verdicts and the row's place in its original follow. The
 row's journal then holds the answer (``table_amount_sign.ANSWER``) in place of the question, and a new answer
-or none replaces it the same way. A row whose original settles its direction takes no answer, and one the
-original comes to settle, as under a later reading, goes by the original.
+or none replaces it the same way. The answer goes before what the user said of a flag of the whole column.
+A row whose original settles its direction takes no answer, and one the original comes to settle, as under a later reading, goes by the original.
 """
 import json
 import threading
 
-from app import db, table_amount_sign
+from app import db, source_ledger, table_amount_sign
 
 from . import import_column_decision, imports, upgrade_reread
 from .cases import ServiceError
 
 
-def _open_rows(case_id, source_id, places):
+def _answerable(case_id, source_id, places):
     """{(member, source row): its answer or None} of the rows among ``places`` that take one."""
     found = {}
     for row in db.q_raw("""select member_path,source_row,disposition,details_json from import_records
-            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))
-              and (contains(details_json,?) or contains(details_json,?))""",
-                        [case_id, source_id, sorted({row for _, row in places}),
-                         f'"{table_amount_sign.QUESTION}"', f'"{table_amount_sign.ANSWER}"']):
-        details, place = json.loads(row["details_json"]), (row["member_path"], int(row["source_row"]))
-        if given := table_amount_sign.answered(details.get(table_amount_sign.ANSWER)):
-            found[place] = given
-        elif row["disposition"] == "unresolved" and table_amount_sign.valid_question(details.get(table_amount_sign.QUESTION)):
-            if json.loads(details[table_amount_sign.QUESTION])["field"] == "direction":
-                found[place] = None
-    return found
+            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
+                        [case_id, source_id, sorted({row for _, row in places})]):
+        if (choice := table_amount_sign.choice(row["disposition"], json.loads(row["details_json"]))) is not None:
+            found[row["member_path"], int(row["source_row"])] = choice["direction"] if choice["answered"] else None
+    return {place: way for place, way in found.items() if place in places}
 
 
 def _original(case_id, source_id):
@@ -59,7 +53,7 @@ def answer(case_id, source_id, answers):
         old, _ = _original(case_id, source_id)
     with imports.original_again(old) as new_id, db.transaction():
         old, request = _original(case_id, source_id)
-        before = _open_rows(case_id, source_id, given)
+        before = _answerable(case_id, source_id, given)
         if len(before) != len(given):
             raise ServiceError(409, "row_direction_settled", "所选原行的收付方向已由原件认定，或不在这份导入中，请刷新后核对")
         changed = {place: way for place, way in given.items() if way != before[place]}
@@ -88,3 +82,16 @@ def answer(case_id, source_id, answers):
         db.x("delete from import_upload_staging where import_id=?", [new_id])
     threading.Thread(target=imports._run, args=(new_id,), daemon=True, name=f"import-{new_id[:8]}").start()
     return {"import_id": new_id, "started": True, "case_id": str(case_id)}
+
+
+PAGE_SIZE = 50
+
+
+def listed(case_id, page=1):
+    """One page of the case's rows whose direction the original leaves open: those that wait, then those answered."""
+    with db.read_lock():
+        items = [*({**row, "direction": None} for row in source_ledger.open_rows(case_id)), *source_ledger.answered_rows(case_id)]
+    fields = ("source_id", "record_no", "member_path", "source_row", "filename", "trade_time", "amount", "currency", "summary",
+              "note", "direction")
+    return {"case_id": str(case_id), "page": page, "page_size": PAGE_SIZE, "total": len(items),
+            "items": [{key: item[key] for key in fields} for item in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]}

@@ -32,6 +32,12 @@ class CurrencyCount(ContractModel):
     count: int
 
 
+class OpenRowTotal(ContractModel):
+    currency: str
+    count: int
+    amount: Amount | None
+
+
 class CaseListItem(Case):
     # Present only when asked for (with_counts).
     flow_count: int | None = None
@@ -183,6 +189,10 @@ class CaseStats(ContractModel):
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
     undecided_groups: list[CurrencyCount] | None = None
+    # The rows among them that count nowhere because their direction is open.
+    undecided_rows: list[OpenRowTotal] = Field(default_factory=list)
+    # The rows the user gave a direction.
+    answered_rows: int = 0
     import_coverage: ImportCoverage | None = None
 
 
@@ -966,6 +976,29 @@ class RowDirection(ContractModel):
     member_path: ReadyMember
     source_row: PhysicalPosition
     direction: Literal["in", "out"] | None
+
+
+class RowDirectionItem(ContractModel):
+    source_id: str
+    record_no: int
+    member_path: str
+    source_row: int
+    filename: str
+    trade_time: str | None
+    amount: Amount | None
+    currency: str
+    summary: str
+    note: str
+    direction: Literal["in", "out"] | None
+
+
+class RowDirectionPage(ContractModel):
+    """The rows whose direction their original leaves open, the ones the user answered among them."""
+    case_id: Identifier
+    page: int
+    page_size: int
+    total: int
+    items: list[RowDirectionItem]
 
 
 class RowDirectionsRequest(ContractModel):
@@ -1871,8 +1904,15 @@ class ModelTrialResult(ContractModel):
     source_balance_roles: list[ImportSourceBalanceRole] = Field(default_factory=list, exclude_if=lambda roles: not roles)
 
 
+class RowDirectionChoice(ContractModel):
+    """How a row whose direction its original leaves open stands; ``answered``: by an answer about this very row."""
+    direction: Literal["in", "out"] | None
+    answered: bool
+
+
 class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
+    row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):

@@ -9044,13 +9044,15 @@ def _chain_columns(candidates, headers):
 
 
 def _pending_row_facts(row, candidates, headers, candidate):
-    """Account, currency, amount and balance a pending row shows, where the
-    region has a balance column the chain reads (None otherwise). A blank or
+    """What ``_open_row_facts`` reads, where the region has a balance column the chain reads (None otherwise)."""
+    return _open_row_facts(row, candidates, headers, candidate) if _chain_columns(candidates, headers) else None
+
+
+def _open_row_facts(row, candidates, headers, candidate):
+    """Account, currency, amount and balance a pending row shows. A blank or
     unreadable balance or amount is None: the row then only breaks its own
     stream."""
     from . import balance_chain
-    if not _chain_columns(candidates, headers):
-        return None
     balance = _chain_balance(row, candidates.get("balance", ()), headers)
     if candidate is not None:
         result = candidate["result"]
@@ -13222,6 +13224,12 @@ def _row_answers(facts):
             if (way := readings.row_directions.get((_member_path(fact["path"]), fact["row"])))}
 
 
+def _row_answered(path, row):
+    """Whether the user gave this very row a direction, which goes before what a flag means in the whole column."""
+    readings = _REGION_READINGS.get()
+    return bool(readings) and (_member_path(path), row) in readings.row_directions
+
+
 def _stated_flags(path, header_row, candidates):
     """{flag: direction} the user gave the values of this region's one direction column."""
     readings, columns = _REGION_READINGS.get(), [item["index"] for item in candidates.get("direction", ()) if "index" in item]
@@ -16923,7 +16931,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      lambda flags: table_amount_sign.word_pair(flag for flag in flags if not _no_entry(_enum(flag))),
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_pairs, sheet["path"], row, whole=True),
-                                 "stated_flags": _stated_flags(sheet["path"], first_header(headers), candidates),
+                                 "stated_flags": {} if _row_answered(sheet["path"], index) else _stated_flags(
+                                     sheet["path"], first_header(headers), candidates),
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
@@ -16998,7 +17007,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             place = sheet["path"], first_header(headers), item["index"] + 1, _text(headers[item["index"]])
                             words = seen_flags.setdefault(place, {})
                             # Two writings of one word (Ab, AB) are one value, shown as first written.
-                            words.setdefault(_enum(flag), (flag, sign_options["stated_flags"].get(_enum(flag)), []))[2].append(index)
+                            words.setdefault(_enum(flag), (flag, _stated_flags(place[0], place[1], candidates).get(_enum(flag)), []))[2].append(index)
                 if adopted and adopted["direction"]:
                     outcome = (kept.get(("direction", adopted["direction"])) or read_row(money_row, adopted["direction"]))[0]
                     result, disposition, reason, parsed_details = outcome
@@ -17583,6 +17592,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details[table_amount_sign.QUESTION] = table_amount_sign.question(
                     {"above", "stated"}, _question_cells(row, candidates), OPEN_ACCOUNT_REASON, field="account")
                 ask_account = False
+            if (disposition == "unresolved" and interpreted and (asked := details.get(table_amount_sign.QUESTION))
+                    and json.loads(asked)["field"] == "direction"):
+                details[table_amount_sign.OPEN_ROW] = _open_row_facts(
+                    money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)))
             if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
                 asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:

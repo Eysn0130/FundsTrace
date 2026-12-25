@@ -125,6 +125,8 @@ PAIRED = "reversal_pair"
 REPREVIEW = "amount_sign_repreview"
 QUESTION = "amount_sign_question"
 # A row whose direction nothing in its original settles, as the user answers it (table_import.region_readings, row_directions).
+# What a row whose direction is open would move once it has one (balance_chain.pending_facts); it is listed with it.
+OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
@@ -247,7 +249,7 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, ANSWER))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
@@ -1157,6 +1159,23 @@ def answered(value):
             and item["direction"] in ("in", "out") and isinstance(item["cells"], list)
             and all(isinstance(cell, dict) for cell in item["cells"])):
         return item["direction"]
+    return None
+
+
+def choice(disposition, details, booked=None):
+    """What the user may say of a journal row's direction: None where its original settles it, else ``{direction,
+    answered}``. ``direction`` is how the row stands now, None while it waits; ``answered``: by an answer about this very
+    row, which taken back leaves what the user said of the whole column, or the open question. ``booked``: the direction
+    the row's record was booked in."""
+    if disposition == "removed":
+        return None
+    if given := answered(details.get(ANSWER)):
+        return {"direction": given, "answered": True}
+    if details.get("sign_convention") == STATED_CONVENTION:
+        return {"direction": booked, "answered": False}
+    if (disposition == "unresolved" and valid_question(details.get(QUESTION))
+            and json.loads(details[QUESTION])["field"] == "direction"):
+        return {"direction": None, "answered": False}
     return None
 
 

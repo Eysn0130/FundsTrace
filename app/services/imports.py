@@ -5655,6 +5655,14 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
         sessions = db.q_raw('select * from import_sessions where case_id=? and import_id=?', [cid, source_id])
         session = sessions[0] if sessions else None
         receipt = json.loads(session['result_json'] or '{}') if session else {}
+        if session and session['stage'] == 'done' and session['source_state'] == 'retained':
+            booked = {str(row['id']): row['way'] for row in db.q_raw('''select id,case when self_account=payer_account then 'out'
+                when self_account=payee_account then 'in' end way from flows
+                where case_id=? and id in (select unnest(?::bigint[])) and payer_account is distinct from payee_account''',
+                [cid, [int(item['flow_id']) for item in items if item['flow_id'] is not None]])}
+            for item in items:
+                if (choice := table_import.table_amount_sign.choice(item['disposition'], item['details'], booked.get(item['flow_id']))) is not None:
+                    item['row_direction'] = choice
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}

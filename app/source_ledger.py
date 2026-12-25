@@ -1535,6 +1535,103 @@ def open_questions(case_id, flow_ids=None):
     return found
 
 
+_ROW_DIRECTIONS = {}   # Last rows read for each case, by database, case and committed revision.
+
+
+def open_rows(case_id):
+    """The original rows that count nowhere because their direction is open, with what each would move: ``{source_id,
+    record_no, member_path, source_row, filename, currency, amount, account, trade_time, note, summary}``.
+    ``amount`` is None where the row writes none that can be read; ``account`` is the case's account of the row's own
+    number, None where nothing else of the case names it. In the order of their files and rows."""
+    return [dict(row) for row in _row_directions(case_id)[0]]
+
+
+def answered_rows(case_id):
+    """The original rows the user gave a direction, as ``open_rows`` lists the others, with their ``direction``."""
+    return [dict(row) for row in _row_directions(case_id)[1]]
+
+
+def _row_directions(case_id):
+    from . import analysis_snapshot
+    with db.read_lock():
+        key, revision = (str(db.DB_PATH), int(case_id)), analysis_snapshot.revision(case_id)
+        held = _ROW_DIRECTIONS.get(key)
+        if held is None or held[0] != revision:
+            held = _ROW_DIRECTIONS[key] = revision, (_open_rows(case_id), _answered_rows(case_id))
+        return held[1]
+
+
+def _answered_rows(case_id):
+    from .table_amount_sign import ANSWER, ANSWER_CONVENTION, answered
+    from .table_cancellation_links import active_support_sql
+    return [{**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename")},
+             "currency": row["currency"] or "", "amount": None if row["amount"] is None else format(row["amount"], ".2f"),
+             "trade_time": None if row["trade_time"] is None else row["trade_time"].isoformat(sep=" "),
+             "note": ANSWER_CONVENTION, "summary": row["summary"] or "", "direction": answered(row["answer"])}
+            for row in db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,p.filename,f.amount,f.currency,f.summary,
+                f.trade_time,json_extract_string(r.details_json,'$.{ANSWER}') answer
+            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            left join flows f on f.case_id=l.case_id and f.id=l.flow_id
+            where r.case_id=? and contains(r.details_json,'"{ANSWER}"') and r.disposition<>'removed' and {active_support_sql('p')}
+            order by p.filename,r.source_id,r.record_no""", [case_id])]
+
+
+def _open_rows(case_id):
+    from .table_amount_sign import OPEN_ROW, QUESTION
+    asked = [item for item in open_questions(case_id) if item["field"] == "direction" and item["state"] == "pending"]
+    if not asked:
+        return []
+    found = db.q_raw(f"""with asked as (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no,unnest(?::varchar[]) currency),
+        rows as materialized (
+            select r.source_id,r.record_no,r.member_path,r.source_row,s.filename,a.currency,
+                json_extract_string(r.details_json,'$.{QUESTION}') question,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(json_extract_string(r.details_json,'$.{OPEN_ROW}'),'$.amount') amount,
+                json_extract_string(json_extract_string(r.details_json,'$.{OPEN_ROW}'),'$.account') stream
+            from asked a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
+            join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+        )
+        select * from rows order by filename,source_id,record_no""",
+        [*([item[key] for item in asked] for key in ("source_id", "record_no", "currency")), case_id])
+    owners = _stream_owners(case_id, {row["stream"] for row in found} - {None})
+    items = []
+    for row in found:
+        question, clocks = json.loads(row["question"]), json.loads(row["clocks"] or "{}").get("values", ())
+        times = {clock["wall_clock"] or clock["raw"] for clock in clocks if clock["role"] in ("transaction", "unspecified")}
+        items.append({**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename", "currency")},
+                      "amount": None if row["amount"] is None else format(Decimal(row["amount"]), ".2f"),
+                      "account": owners.get(row["stream"]), "trade_time": times.pop() if len(times) == 1 else None,
+                      "note": question["reason"],
+                      "summary": next((cell["raw"] for cell in question["cells"] if cell["role"] == "summary" and cell["raw"]), "")})
+    return items
+
+
+def _stream_owners(case_id, streams):
+    """{the stored key of a number (balance_chain.account_key): the case's account it is read as}."""
+    if not streams:
+        return {}
+    from .balance_chain import account_key
+    return {key: row["account"] for row in db.q_raw("""with numbers as (
+            select distinct unnest([payer_account,payee_account,self_account]) raw from flows where case_id=?
+        ) select n.raw,coalesce(s.account,l.ledger,n.raw) account from numbers n
+        left join effective_account_subjects s on s.case_id=? and s.raw_account=n.raw
+        left join standing_ledger_identities l on l.case_id=? and l.member=n.raw
+        where coalesce(n.raw,'')<>'' order by n.raw""", [case_id] * 3) if (key := account_key(row["raw"])) in streams}
+
+
+def open_row_totals(rows):
+    """``[{currency, count, amount}]`` of ``open_rows``; ``amount`` is None where one of the rows states none."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["currency"], []).append(row["amount"])
+    with localcontext() as context:
+        context.prec = 50
+        return [{"currency": currency, "count": len(amounts),
+                 "amount": None if None in amounts else format(sum(map(Decimal, amounts)), ".2f")}
+                for currency, amounts in sorted(groups.items())]
+
+
 def question_counts(questions, key="currency"):
     """How many questions, each payment's once, by ``key`` (a currency is "" where none is stated)."""
     counts = {}
@@ -1656,6 +1753,9 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
              for field, count in counted([item for item in here if item["state"] != "counted"])]
     apart += [f"本案 {count} 条{'两端式记录' if field == 'orientation' else '原行'}{_subject(field)}未能认定"
               for field, count in counted([item for item in questions if item["flow_id"] is None])]
+    if amounts := open_row_totals(open_rows(case_id)):
+        apart.append("其中收付方向未定的原行金额 " + "、".join(
+            f"{item['amount'] or '待定'} {item['currency'] or '币种待定'}（{item['count']} 条）" for item in amounts))
     notes = ["另有 " + "，".join(apart) + "，均待判定，未计入资金统计"] if apart else []
     # A move inside one account whose direction nobody could tell counts on neither side, whatever else it asks.
     neither = {str(row["id"]) for row in db.q_raw(
