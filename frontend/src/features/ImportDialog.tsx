@@ -264,6 +264,8 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const selectedExamples = examples.filter(row => !selected?.path || selected.memberPaths.includes(row.member_path));
   const genericExamples = !classified ? (complete ? result?.bad_examples : preview?.stats.bad_examples) ?? [] : [];
   const originalAvailable = item?.job?.source_available ?? item?.resume?.source_available ?? false;
+  // A table's reading knows the separate clock column under its own name.
+  const clockField = preview?.table_summary ? 'time_part' : '_time2';
   const readonly = item?.phase !== 'ready' || state.running || !!preview?.feedback || hasFixedPdfLayout(preview);
   const mappingEditor = useRef<HTMLDetailsElement>(null);
   const mappingRows = evidence.length ? evidence : !classified && inspectable ? Object.entries(item?.mapping ?? {}).map(([field, column]) => ({ field, column, basis: '' } as Record<string, string>)) : [];
@@ -435,18 +437,18 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
             {item.replacement && item.phase === 'ready' && <p role="status">
               {item.replacement.rowsChanged && '可计入行数与原导入不同，请核对。'}确认导入后将替换原批次 {item.replacement.batchId}，目前仍保留原记录。
             </p>}
-            <ImportColumnMappings key={`${item.importId}:${preview?.ready_evidence?.revision}:${selected?.id}:${item.dirty}`}
+            <ImportColumnMappings key={`${item.importId}:${preview?.ready_evidence?.revision}:${selected?.id}`}
               item={item} documents={documents} mappingRows={mappingRows} classified={classified} flow={flow}
               disabled={processing || state.withdrawing || anyUnknown} canApply={!!client.previewLateColumns} canAsk={!!client.askColumn}
               onEdit={field => {
                 const editor = mappingEditor.current;
                 if (!editor) return;
                 editor.open = true;
-                const key = field === 'time_part' ? '_time2' : field;
+                const key = field === 'time_part' ? clockField : field;
                 const control = editor.querySelector<HTMLSelectElement>(`select[data-field="${key}"]`);
                 (control ?? editor.querySelector('select'))?.focus();
               }} />
-            {!complete && (preview?.automatic !== true || !!item.resume || item.phase === 'ready') && !preview?.feedback && <details ref={mappingEditor} className="ft-mapping-edit"><summary>调整字段映射</summary><label className="mode-field">文件类型<select aria-label="流水文件类型" disabled={readonly} value={item.mode} onChange={event => { const mode = event.target.value as 'A' | 'B'; flow?.edit(item.id, { mode, mapping: Object.fromEntries(Object.entries(item.mapping).filter(([field]) => modeFields[mode].has(field))) }); }}><option value="A">双边流水（付款方 → 收款方）</option><option value="B">单账户流水（本方与交易对手）</option></select></label><div className="ft-mapping-scroll ft-mapping-controls" role="region" tabIndex={0} aria-label="调整映射，可上下左右滚动">{(item.mode === 'A' ? fieldsA : fieldsB).map(field => <label key={field}>{fieldNames[field]}<small>{importFieldRequirement(field, item.mode, item.mapping).note}</small><select data-field={field} aria-label={`映射${fieldNames[field]}`} disabled={readonly} value={item.mapping[field] || ''} onChange={event => {
+            {!complete && (preview?.automatic !== true || !!item.resume || item.phase === 'ready') && !preview?.feedback && <details ref={mappingEditor} className="ft-mapping-edit"><summary>调整字段映射</summary><label className="mode-field">文件类型<select aria-label="流水文件类型" disabled={readonly} value={item.mode} onChange={event => { const mode = event.target.value as 'A' | 'B'; flow?.edit(item.id, { mode, mapping: Object.fromEntries(Object.entries(item.mapping).filter(([field]) => modeFields[mode].has(field))) }); }}><option value="A">双边流水（付款方 → 收款方）</option><option value="B">单账户流水（本方与交易对手）</option></select></label><div className="ft-mapping-scroll ft-mapping-controls" role="region" tabIndex={0} aria-label="调整映射，可上下左右滚动">{(item.mode === 'A' ? fieldsA : fieldsB).map(field => field === '_time2' ? clockField : field).map(field => <label key={field}>{field === clockField ? fieldNames._time2 : fieldNames[field]}<small>{importFieldRequirement(field, item.mode, item.mapping).note}</small><select data-field={field} aria-label={`映射${field === clockField ? fieldNames._time2 : fieldNames[field]}`} disabled={readonly} value={item.mapping[field] || ''} onChange={event => {
               const mapping = { ...item.mapping };
               if (event.target.value || !preview?.ready_evidence) mapping[field] = event.target.value;
               else delete mapping[field];

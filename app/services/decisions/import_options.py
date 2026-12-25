@@ -115,6 +115,7 @@ class Column:
         self.written = self._long = 0
         self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
+        self._numbers = table_import.RowNumbers() if "trade_no" in fields else None
         self._known = {}  # what a repeated text says, for this column's lifetime only
 
     def add(self, row, text, kind="text"):
@@ -124,6 +125,8 @@ class Column:
             return
         self.written += 1
         self._long += kind != "formula" and _long(text)
+        if self._numbers is not None:
+            self._numbers.add(text)
         if len(self.values) < 3:
             self.values.add(table_import._enum(text))
         said = self._known.get((kind, text))
@@ -143,6 +146,11 @@ class Column:
     def blank(self):
         return not self.written
 
+    @property
+    def counts_rows(self):
+        """Whether its numbers could only count rows (1, 2, 3): they are no posting's own, and no question."""
+        return self._numbers is not None and self._numbers.counts()
+
     def speaks_for(self, field):
         """Whether nearly every written cell reads as `field`, whatever the heading says."""
         return bool(self.written) and (self.unread[field] + self.untold[field]) * _FITTING <= self.written and self.allows(field)
@@ -156,6 +164,8 @@ class Column:
             return False  # long digits throughout: every later check of the column refuses them as sums
         if whole and field == "trade_no" and not untold and self.written > 2 and len(self.values) == 1:
             return False  # one number throughout is no posting's own
+        if whole and field == "trade_no" and self.counts_rows:
+            return False
         if field == "direction" and len(self.values) == 2 and all(map(_FLAG_CODE.fullmatch, self.values)):
             return True  # two codes no rule knows may still be the two directions
         if bad == self.written:
