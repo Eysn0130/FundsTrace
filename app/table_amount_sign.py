@@ -3862,8 +3862,13 @@ def decide(facts, unlocated, failed=()):
         chain.update((fact["row"], chain_direction(fact, proven, liability=True)) for fact in members if fact["row"] in owed)
         alone = {fact["row"]: fact for fact in members if _signed_alone(fact) and (fact["path"], fact["row"]) not in paired
                  and (fact["path"], fact["row"]) not in flagged and not codes.get(fact.get("code"))}
-        # Where the bank's own classes speak of money owed, or the balances deny them, no balance says what a word means.
-        named = {} if owed or unsure or doubted or denied else words.get(region, {})
+        # Where a title or the bank's own classes speak of money owed, or a class (还款 may be money either way) says
+        # otherwise of any row, the first of a ledger too, no balance says what a word means.
+        named = words.get(region, {})
+        if owed or unsure or doubted or denied or any(
+                fact.get("balance_kind") in {"owed", "unclear"} or fact.get("action_word") or fact.get("kind_way") and not fact.get("reversal")
+                and fact["kind_way"] != named.get(fact.get("code")) for fact in members):
+            named = {}
         # Books whose balance is a debt speak for their own signs, and one that may be for none.
         others = [fact for row, fact in alone.items() if row not in owed and row not in unsure]
         both, fresh = any(fact["sign"] == "-" for fact in alone.values()), printed_once(others)

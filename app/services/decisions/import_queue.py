@@ -1619,7 +1619,9 @@ def settle_readings(case_id, import_id, preview):
         size = size and size * 2
         for key in taken:
             del found[key]
-        preview["automatic"] = automatic_after_readings(case_id, before, preview)
+        # An upload that waits for the user's word on its direction values goes on waiting.
+        preview["automatic"] = automatic_after_readings(case_id, before, preview) and (
+            before.get("automatic") is True or not imports._words_wait(preview))
     return preview
 
 

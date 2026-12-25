@@ -99,6 +99,35 @@ def test_words_on_a_card_whose_balance_is_owed_are_never_turned(client, make_cas
         assert view["table_summary"]["accepted"] == rows - 2
 
 
+@pytest.mark.parametrize("flags, kind", [("甲乙甲乙甲甲甲", "消费"), ("乙甲乙甲乙乙乙", "还款")])
+@pytest.mark.parametrize("own", ["本方账号", "交易卡号"])
+def test_a_class_against_the_meaning_of_the_words_keeps_the_first_row_open(client, make_case, flags, kind, own):
+    amounts, balance, balances = [50, 20, 30, 10, 40, 5, 6], 500, []
+    for flag, amount in zip(flags, amounts):
+        balance += amount if flag == "甲" else -amount
+        balances.append(balance)
+    lines = table(flags, balances, amounts=amounts).decode().replace("本方账号", own).replace("SYN-A", "6200000000000701").splitlines()
+    lines = [line + "," + text for line, text in zip(lines, ["交易类型", kind, *["转账"] * 6])]
+    assert preview(client, make_case(), "\n".join(lines).encode())["table_summary"]["accepted"] == 6
+
+
+def test_a_title_that_speaks_of_a_loan_gives_the_words_no_meaning(client, make_case):
+    content = table("甲乙甲乙甲", [100, 80, 110, 100, 140], amounts=[50, 20, 30, 10, 40])
+    view = preview(client, make_case(), "贷款账户明细\n".encode() + content)
+    assert view["table_summary"]["accepted"] < 5
+
+
+def test_a_finished_file_of_two_pages_with_an_open_word_can_still_be_reviewed(client, make_case):
+    case, page = make_case(), table(["收", "付", "收"]).decode().splitlines()
+    content = "\n".join([*page, page[0], *(line.replace("2026-01", "2026-02") for line in page[1:])]).replace(",付,", ",甲,", 1).encode()
+    view = preview(client, case, content)
+    assert view["automatic"] is False
+    complete(client, case, view, ready=True)
+    again = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply", json={
+        "manual_review": True, "ready_revision": view["ready_evidence"]["revision"], "preview_only": True})
+    assert again.status_code == 200, again.text
+
+
 def test_a_minus_beside_the_words_is_read_as_before(client, make_case):
     signs, balance, balances = [50, 20, 30, 10, 40, 5, 6], 100, []
     for flag, amount in zip("甲乙甲乙甲甲甲", signs):

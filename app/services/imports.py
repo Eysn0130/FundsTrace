@@ -2794,6 +2794,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                     parsed = None  # The finite cache now owns this one original plan.
         result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
                                                              reference_choice_conflict=reference_choice_conflict)
+        if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
+            # The user's own upload waits for him. A file already imported is read again as before.
+            result["automatic"] = False
         if batch is not None:
             result["batch"] = {key: batch[key] for key in ("index", "original_filename", "original_sha256")}
         return result
@@ -2822,6 +2825,14 @@ def _unresolved_rows(plan):
     return {(record["member_path"], int(record["source_row"])) for record in found}
 
 
+def _words_wait(result):
+    """Whether a file of several tables has direction words only the user can explain: once imported it takes no answer."""
+    documents = (result.get("table_summary") or {}).get("documents") or ()
+    return ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
+            and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
+                    for value in column["values"]))
+
+
 def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
     """Whether a preview waits for the user rather than committing on its own."""
     from . import ordinary_posting_review as posting_owner
@@ -2841,12 +2852,6 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
     if (summary.get("unresolved") and not summary.get("accepted")
             and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
-        deliberate = True
-    documents = summary.get("documents") or ()
-    if ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
-            and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
-                    for value in column["values"])):
-        # Only the user can say what these words mean, and once imported a file of several tables takes no answer.
         deliberate = True
     return deliberate or reference_basis is not None or bool(
         result.get("reference_policy_available") and reference_choice_conflict)
