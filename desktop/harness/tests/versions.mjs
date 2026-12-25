@@ -208,7 +208,15 @@ book.save(sys.argv[1])
   assert.ok(uncovered.equals(await amounts()),'the saved amounts are whole and right-aligned beside long names');
   await cell(3,1);
   await until(async()=>/#{3,}/.test(await spoken()));
-  console.log('Saved amounts stay whole and aligned beside long names; a number wider than its column shows ###.');
+  // Read the copy as it leaves for the clipboard; the system clipboard is not used.
+  const frame=await (await accounts.elementHandle()).ownerFrame();
+  await frame.evaluate(()=>document.addEventListener('copy',event=>{
+    window.ftCopied=document.activeElement.innerText;event.preventDefault();
+  },{once:true}));
+  await page.keyboard.press('ControlOrMeta+c');
+  await until(()=>frame.evaluate(()=>window.ftCopied!==undefined));
+  assert.equal((await frame.evaluate(()=>window.ftCopied)).trim(),'1,234,567.89');
+  console.log('Saved amounts stay whole and aligned beside long names; a number wider than its column shows ### and copies in full.');
   // The address-box Enter must commit A1 before moving, without inserting
   // a newline into B1. Reopen the new file outside the rendering engine.
   const file=path.join(work,'grid.xlsx');

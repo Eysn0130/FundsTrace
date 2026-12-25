@@ -1,5 +1,5 @@
 import {versionViews} from './preview-versions.js';
-import {fullText,settleSheets,textMeasure,withoutGeneralAlignment} from './sheet-display.js';
+import {fullText,restoreCopied,settleSheets,textMeasure,withoutGeneralAlignment} from './sheet-display.js';
 // References belong to the displayed document occurrence. The parent owns the
 // conversation draft and assigns its numbers; this surface owns only anchors.
 const FILE = '[data-textpreview-state=text][data-textpreview-url^="dsh-resource://file/session/"]';
@@ -75,6 +75,7 @@ function selectedSheet(body) {
   if (!area || !address || !sheet) return null;
   return {grid,area,address,sheet};
 }
+const columnNumber=name=>[...name].reduce((n,ch)=>n*26+ch.charCodeAt(0)-64,0);
 // The read-only spreadsheet renderer already provides formatted display text
 // (m). Never interpret or send the underlying value, formula, or other sheets.
 function sheetExcerpt(sheets,{sheet,address}) {
@@ -82,8 +83,7 @@ function sheetExcerpt(sheets,{sheet,address}) {
   const selected=sheets?.filter(s=>s.name===sheet);
   if (!parts || !parts[1] && !parts[2] || !!parts[1]!==!!parts[3] || !!parts[2]!==!!parts[4] ||
       selected?.length!==1 || !Array.isArray(selected[0].celldata)) return null;
-  const column=name=>[...name].reduce((n,ch)=>n*26+ch.charCodeAt(0)-64,0);
-  const first=column(parts[1]) || 1, last=column(parts[3]) || 16384;
+  const first=columnNumber(parts[1]) || 1, last=columnNumber(parts[3]) || 16384;
   const top=Number(parts[2]) || 1, bottom=Number(parts[4]) || 1048576;
   if (first>last || top>bottom || last>16384 || bottom>1048576) return null;
   const {config,celldata}=selected[0];
@@ -108,7 +108,7 @@ function sheetExcerpt(sheets,{sheet,address}) {
 // The view speaks what it draws. A cell drawn shortened or as ### is quoted by its full display text.
 function cellExcerpt(sheets,{sheet,address}) {
   const selected=sheets?.filter(s=>s.name===sheet), [,letters,row]=/^([A-Z]+)(\d+)$/.exec(address);
-  const c=[...letters].reduce((n,ch)=>n*26+ch.charCodeAt(0)-64,0)-1;
+  const c=columnNumber(letters)-1;
   return selected?.length===1 ? fullText(selected[0].celldata?.find(item=>item.c===c && item.r===row-1)?.v) : undefined;
 }
 
@@ -316,7 +316,7 @@ export function mountPreviewAnnotations(ctx, React) {
           settleSheets(sheets,textWidth ||= textMeasure());
         },{capture:true,once:true,signal});
         const copy=message?.bytes;
-        if (copy instanceof Uint8Array && copy.byteLength<=8*1024*1024) {
+        if (copy instanceof Uint8Array && copy.byteLength<=message.limits.maxBytes) {
           for (const view of document.querySelectorAll('[data-ft-byte-body]')) {
             const bytes=previewBytes.get(view);
             const file=view.closest(FILE);
@@ -336,11 +336,19 @@ export function mountPreviewAnnotations(ctx, React) {
         withoutGeneralAlignment(copy).catch(()=>copy).then(bytes=>{
           if (bytes===copy || bytes.length>message.limits.maxBytes) post.call(worker,message,...rest);
           else post.call(worker,{...message,bytes},[bytes.buffer]);
-        });
+        }).catch(()=>worker.dispatchEvent(new Event('error')));
       };
       return worker;
     }});
     window.Worker=observe;
+    document.addEventListener('copy',()=>{
+      const table=document.activeElement?.closest('#fortune-copy-content')?.querySelector('table');
+      const body=table && [...document.querySelectorAll('[data-ft-byte-body]')].find(b=>visible(b.querySelector('[data-excel-preview]'))), at=body && selectedSheet(body);
+      const sheets=at && displayedSheets.get(body)?.sheets.filter(s=>s.name===at.sheet);
+      if (sheets?.length!==1) return;
+      const [,letters,row]=/^([A-Z]*)(\d*)/.exec(at.address);
+      restoreCopied(table.rows,sheets[0],(Number(row) || 1)-1,Math.max(1,columnNumber(letters))-1);
+    },{capture:true,signal});
     slotDisposers.push(()=>{if (window.Worker===observe) window.Worker=WorkerClass;});
   }
   function version(bytes) {
@@ -658,9 +666,10 @@ export function mountPreviewAnnotations(ctx, React) {
       source.excerpt=excerpt.text;
     } else if (loc.type==='sheet') {
       const display=displayedSheets.get(selected.root.querySelector('[data-ft-byte-body]'));
-      const full=display?.bytes===bytes ? cellExcerpt(display.sheets,loc) : undefined;
+      if (!display || display.bytes!==bytes) { unavailable();return; }
+      const full=cellExcerpt(display.sheets,loc);
+      if (full?.length>LIMIT) { unavailable('选区内容超过 4000 字，请缩小选区。');return; }
       if (full) source.excerpt=full;
-      else if (/^#+$/.test(source.excerpt)) { unavailable();return; }
     }
     let image=selected.image;
     if (bytes && loc.type==='region') {

@@ -2,6 +2,8 @@
 // it also cuts a number that is wider than its column. These two steps give it cells it draws as Excel does. The file,
 // the formula bar and what is quoted to the conversation keep the real values.
 const DIGIT=7, DRAWN_PADDING=3;
+// The view keeps its padding while it scales everything else: zoomed out to 50 %, a number needs this much spare width.
+const ZOOM_ROOM=5;
 const FALLBACK='"Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Heiti SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif';
 // The font string the view itself draws a cell with.
 function fontOf(cell) {
@@ -16,6 +18,12 @@ function excelWidth(text,cell) {
   for (const ch of text) digits+=/[.,:;'()\-/ ]/.test(ch) ? 0.5 : ch.charCodeAt(0)>0x2e7f ? 2 : 1;
   return digits*DIGIT*(cell.fs || 11)/11;
 }
+// Rounds the decimal text itself; a binary number would turn 1.005 into 1.00.
+function rounded(text,places) {
+  const [,sign,whole,decimals]=/^(-?)(\d+)\.(\d+)$/.exec(text);
+  const digits=String(BigInt(whole+decimals.slice(0,places))+(decimals[places]>='5' ? 1n : 0n)).padStart(places+1,'0');
+  return /[1-9]/.test(digits) ? sign+digits.slice(0,-places)+'.'+digits.slice(-places) : '';
+}
 function numberCell(cell) {
   return typeof cell?.v==='number' && cell.ct?.t!=='inlineStr' && !(cell.mc && cell.mc.rs===undefined);
 }
@@ -27,22 +35,23 @@ export function settleSheets(sheets,measure) {
     const room=({c,v})=>{
       let width=0;
       for (let i=0;i<(v.mc?.cs || 1);i++) width+=lengthOf(c+i);
-      return width-1-DRAWN_PADDING;
+      return width-1-DRAWN_PADDING-ZOOM_ROOM;
     };
     const numbers=[];
     for (const item of sheet.celldata || []) {
       const {v}=item;
       if (!v) continue;
       if (numberCell(v)) {
-        if (room(item)>0 && !Number(v.rt) && !Number(v.tr)) numbers.push(item);
+        // The view turns text upwards only; every other angle is drawn level.
+        if (room(item)>0 && !(v.rt>0) && !Number(v.tr)) numbers.push(item);
       } else if (typeof v.v==='boolean') v.v=String(v.v);
       // A formula without a stored result, or with an empty one, still fills its cell.
       else if (v.f!==undefined && (v.v===undefined || v.v==='')) v.v=' ';
     }
-    // A number that fits its column in Excel keeps showing: the column takes the extra pixels of the font drawn here.
+    // A number that fits its column, here or by Excel's measure, keeps showing: the column takes the missing pixels.
     for (const item of numbers) {
-      const {c,v}=item, width=measure(v.m,fontOf(v)), lack=width-room(item);
-      if (lack>0 && excelWidth(v.m,v)<=room(item)+DRAWN_PADDING) {
+      const {c,v}=item, width=measure(v.m,fontOf(v)), lack=width-room(item), column=room(item)+DRAWN_PADDING+ZOOM_ROOM;
+      if (lack>0 && (excelWidth(v.m,v)<=column || width<=column-DRAWN_PADDING)) {
         let first=c;
         while (hidden[first]!=null) first++;
         (config.columnlen ||= {})[first]=lengthOf(first)-1+Math.ceil(lack);
@@ -52,11 +61,11 @@ export function settleSheets(sheets,measure) {
       const {v}=item, font=fontOf(v), space=room(item);
       if (measure(v.m,font)<=space) continue;
       const full=v.m;
-      // Like Excel, a General number gives up decimals before it gives up showing, but never its cents.
-      if (v.ct?.fa==='General' && !/e/i.test(full)) {
-        for (let n=(full.split('.')[1] || '').length-1;n>=2;n--) {
-          const shorter=v.v.toFixed(n);
-          if (measure(shorter,font)<=space) {v.m=shorter;break;}
+      // Like Excel, a General number gives up decimals before it gives up showing, but never its cents, nor all that it says.
+      if (v.ct?.fa==='General' && /^-?\d+\.\d+$/.test(full)) {
+        for (let n=full.split('.')[1].length-1;n>=2;n--) {
+          const shorter=rounded(full,n);
+          if (shorter && measure(shorter,font)<=space) {v.m=shorter;break;}
         }
       }
       if (v.m===full) v.m='#'.repeat(Math.max(1,Math.floor(space/measure('#',font))));
@@ -71,6 +80,22 @@ export function settleSheets(sheets,measure) {
 }
 // What a cell says, whatever its column has room for.
 export const fullText=cell=>cell?.ftFull ?? cell?.m;
+
+// The view copies what it draws. Puts the full text back into its table, one row per sheet row from `top` and one cell
+// per column from `first`, where only the covered cells of a merge are left out.
+export function restoreCopied(rows,sheet,top,first) {
+  const cells=new Map(sheet.celldata.map(({r,c,v})=>[r+'_'+c,v]));
+  [...rows].forEach((row,i)=>{
+    let c=first;
+    for (const shown of row.cells) {
+      const at=()=>cells.get((top+i)+'_'+c);
+      while (at()?.mc && at().mc.rs===undefined) c++;
+      const cell=at();
+      if (cell?.ftFull!==undefined && shown.textContent===cell.m) shown.textContent=cell.ftFull;
+      c++;
+    }
+  });
+}
 
 export function textMeasure() {
   const canvas=document.createElement('canvas').getContext('2d'), fonts=new Map();
@@ -87,6 +112,7 @@ export function textMeasure() {
   };
 }
 
+const STYLES_LIMIT=32*1024*1024;
 function crc32(bytes) {
   let crc=-1;
   for (const byte of bytes) {
@@ -115,12 +141,22 @@ export async function withoutGeneralAlignment(bytes) {
   }
   if (found<0) return bytes;
   const method=view.getUint16(found+10,true), size=view.getUint32(found+20,true), local=view.getUint32(found+42,true);
-  if (view.getUint32(found+24,true)>32*1024*1024 || local+30>start || (method!==0 && method!==8)) return bytes;
+  if (local+30>start || (method!==0 && method!==8)) return bytes;
   const from=local+30+view.getUint16(local+26,true)+view.getUint16(local+28,true);
   let data=bytes.subarray(from,from+size);
-  if (method===8) data=new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  if (method===8) {
+    const chunks=[];
+    let length=0;
+    for (let reader=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(),part;!(part=await reader.read()).done;) {
+      if ((length+=part.value.length)>STYLES_LIMIT) {await reader.cancel();return bytes;}
+      chunks.push(part.value);
+    }
+    data=new Uint8Array(await new Blob(chunks).arrayBuffer());
+  }
   const xml=new TextDecoder('utf-8',{fatal:true}).decode(data);
-  const changed=xml.replace(/\shorizontal\s*=\s*(["'])general\1/g,'');
+  // An alignment left without any attribute would count as none, and its text would no longer run into empty cells.
+  const changed=xml.replace(/(alignment)\s+horizontal\s*=\s*(["'])general\2(\s*\/?>)/g,'$1 vertical="bottom"$3')
+    .replace(/\shorizontal\s*=\s*(["'])general\1/g,'');
   if (changed===xml) return bytes;
   const styles=new TextEncoder().encode(changed), name=bytes.subarray(found+46,found+46+view.getUint16(found+28,true));
   // The new styles follow the old parts; the directory then names them in place of the old ones.

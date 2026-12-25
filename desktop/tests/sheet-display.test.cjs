@@ -25,7 +25,7 @@ test('a number that does not fit shows only ###, and its full text stays availab
   const {settleSheets, fullText} = await load();
   const cells = [at(0, 0, number(-1234567.89, '-1,234,567.89')), at(1, 0, number(45292, '2024-01-01')), at(2, 0, number(5.5, '5.50'))];
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(({v}) => v.m), ['#####', '#####', '5.50']);
+  assert.deepEqual(cells.map(({v}) => v.m), ['####', '####', '5.50']);
   assert.deepEqual(cells.map(({v}) => fullText(v)), ['-1,234,567.89', '2024-01-01', '5.50']);
   assert.equal(cells[0].v.v, '-1234567.89');
 });
@@ -35,15 +35,21 @@ test('a number that fits its column in Excel widens the column instead', async (
   const cells = [at(0, 0, number(12345.678, '12,345.678'))], config = {};
   settleSheets([sheet(cells, config)], measure);
   assert.equal(cells[0].v.m, '12,345.678');
-  assert.equal(config.columnlen[0], 83);
+  assert.equal(config.columnlen[0], 88);
 });
 
-test('General shortens decimals but keeps at least two', async () => {
+test('General shortens decimals but keeps at least two, rounds the decimal text and never shows zero for a value', async () => {
   const {settleSheets} = await load();
   const general = v => ({v, m: String(v), ct: {fa: 'General', t: 'n'}, fs: 11});
   const cells = [at(0, 0, general(0.123456789)), at(1, 0, general(123456.789)), at(2, 0, general(12345.5))];
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(({v}) => v.m), ['0.123', '#####', '#####']);
+  assert.deepEqual(cells.map(({v}) => v.m), ['0.12', '####', '####']);
+  const shown = values => {
+    const list = values.map((v, r) => at(r, 0, general(v)));
+    settleSheets([sheet(list, {columnlen: {0: 48}})], text => text.length * 9);
+    return list.map(({v}) => v.m);
+  };
+  assert.deepEqual(shown([1.0051234, 8.5751234, 0.9961234, -0.0012345, 0.0000123456, 1.23456789e-7]), ['1.01', '8.58', '1.00', '####', '####', '####']);
 });
 
 test('merged cells use the visible width of the merge; hidden columns are left alone', async () => {
@@ -54,6 +60,22 @@ test('merged cells use the visible width of the merge; hidden columns are left a
   assert.equal(wide.v.m, '1,234,567.89');
   assert.match(half.v.m, /^#+$/);
   assert.equal(hidden.v.m, '1,234,567.89');
+});
+
+test('an angle the view draws level is checked like any other number; upright text is left alone', async () => {
+  const {settleSheets} = await load();
+  const cells = [-45, 45].map((rt, r) => at(r, 0, number(1234567.89, '1,234,567.89', {rt})));
+  settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
+  assert.deepEqual(cells.map(({v}) => v.m), ['####', '1,234,567.89']);
+});
+
+test('a copied table gets the full text back, beside merged cells too', async () => {
+  const {restoreCopied} = await load();
+  const cell = (r, c, m, ftFull, mc) => at(r, c, {m, ftFull, mc});
+  const source = sheet([cell(1, 1, '####', '1,234.56', {r: 1, c: 1, rs: 1, cs: 2}), at(1, 2, {mc: {r: 1, c: 1}}), cell(1, 3, '0.33', '0.3333333'), cell(2, 3, '####')]);
+  const rows = [['####', '0.33'], ['', '', '####']].map(texts => ({cells: texts.map(textContent => ({textContent}))}));
+  restoreCopied(rows, source, 1, 1);
+  assert.deepEqual(rows.map(row => row.cells.map(td => td.textContent)), [['1,234.56', '0.3333333'], ['', '', '####']]);
 });
 
 function zip(files) {
@@ -100,6 +122,12 @@ test('"general" is left out of the styles given to the view; every other part an
       'xl/styles.xml': styles.replace(' horizontal="general"', ''), 'xl/worksheets/sheet1.xml': '<c>12345.67</c>'});
     assert.deepEqual(source, before);
   }
+});
+
+test('an alignment that said only "general" stays one', async () => {
+  const {withoutGeneralAlignment} = await load();
+  const files = unzip(await withoutGeneralAlignment(zip([['xl/styles.xml', '<x:alignment horizontal="general"/>', 8]])));
+  assert.equal(files['xl/styles.xml'], '<x:alignment vertical="bottom"/>');
 });
 
 test('a workbook without "general", and anything that is not a plain zip, is passed on as it is', async () => {
