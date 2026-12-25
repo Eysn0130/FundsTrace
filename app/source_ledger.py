@@ -1472,7 +1472,7 @@ def reversal_counts(case_id):
         "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]}
 
 
-_QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种"}
+_QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号"}
 
 
 def _subject(field):

@@ -1045,11 +1045,12 @@ def test_trial_reads_a_blank_currency_cell_as_the_parser_does(client, make_case)
     ("户名：张福林", [("100.25", "CNY"), ("22.50", "CNY"), None]),
     ("币种：美元", [None, None, None]), ("币种：泰铢", [None, None, None]), ("币种：840", [("100.25", "CNY"), None, None]),
     ("币种：全部", [("100.25", "CNY"), ("22.50", "CNY"), None]),
-    ("美元账户交易明细", [("100.25", "CNY"), ("22.50", "CNY"), None])])
+    ("美元账户交易明细", [("100.25", "CNY"), None, None])])
 def test_trial_reads_an_unbound_currency_like_column_as_the_parser_does(client, make_case, cover, expected):
     # Without a bound currency column, 币种名称 is read on each row: 人民币 or
     # blank reads as a CNY column, 美元 is pending. Only a preamble label or
-    # amount statement naming a foreign currency contradicts the CNY rows.
+    # amount statement naming a foreign currency contradicts the CNY rows; the
+    # account's own (美元账户, unit-statement-reading-v4) a blank cell only.
     case = make_case()
     raw = (f"{cover}\n发生时点,已调单账户,对方账号,交易金额,收付标志,币种名称\n"
            "2026-01-01 10:00:00,SYN-A,SYN-B,100.25,出,人民币\n"

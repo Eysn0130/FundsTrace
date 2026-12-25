@@ -294,7 +294,8 @@ def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):
     plain = [["账号：" + SPACED + "/CNY"], ["账号：" + CARD + "-1", "对方账号：" + OTHER + "/USD"]]
     for above in ([f"账号：{SPACED}/USD"], ["账号", f"{CARD}-USD"], *plain):
         summary = preview(client, make_case(str(above)), lines(above, head, *rows))["table_summary"]
-        assert summary["currency_totals"] == ({"CNY": "120.00"} if above in plain else {}), above
+        # Ruling of 2026-12-24: without a currency column the rows count, in no currency.
+        assert summary["currency_totals"] == {"CNY" if above in plain else "": "120.00"}, above
     # A CNY column beside it is a contradiction, as 币种：美元 is.
     summary = preview(client, make_case("column"), lines([f"账号：{SPACED}/USD"], OWN_HEAD, *OWN_ROWS))["table_summary"]
     assert summary["currency_totals"] == {}

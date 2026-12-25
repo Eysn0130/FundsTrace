@@ -11187,6 +11187,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     notes.update(_asked_currency(row, candidates))
 
 
+OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"
+
+
 def _question_cells(row, candidates, status_columns=None, currency=False):
     """The original cells a question on a row names; ``status_columns``: given for a question on its status;
     ``currency``: for one on its currency."""
@@ -15471,7 +15474,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     current_mapping.pop(field, None)
                 candidates = bare
         # F89: the own account from a row on, and the lines since the last entry.
-        own_segments, lines_since = {}, []
+        own_segments, lines_since, ask_account = {}, [], False
 
         def splits(candidates):
             return (inherits and table_structure_reading.own_account_segments()
@@ -15499,7 +15502,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             first, segments = _own_segments(raw_rows, header_no, candidates, stated, profile, headers,
                                             strict=True, included=sheet.get("included_positions"))
             if segments and (first or any(segments.values())):
-                own_account, own_segments = first, segments
+                own_account, own_segments, ask_account = first, segments, first is None
             elif (stated and len(holders | {_party_name_key(item["source_component"]) for item in
                                           stated["candidates"].get("self_name", ())}) <= 1
                     and _own_account_goes_on(raw_rows, header_no, candidates, stated)):
@@ -15507,8 +15510,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     stated["candidates"].pop("self_name", None)
                 own_account = stated
         elif splits(candidates) and header_no is not None and not sections:
+            above = own_account
             own_account, own_segments = _own_segments(raw_rows, header_no, candidates, own_account, profile, headers,
                                                       included=sheet.get("included_positions"))
+            ask_account = above is not None and own_account is None
         if structure and header_no is not None and not sections and (queried := _query_owner_values(
                 raw_rows, header_no, candidates)):
             # A query condition column with several values is no own account (F48).
@@ -15694,6 +15699,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if index in own_segments:
                 # F89: the rows from here on are the account's that the lines above state, or nobody's that can be told.
                 own_account = own_segments[index]
+                ask_account = own_account is None
                 page_sums, previous_entry = page_sums.carried(), None
                 page_sums.months = {}
                 if own_account:
@@ -15913,10 +15919,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         note["details"].update(financial_effect="not_a_flow", reason="同一本方账号的续页说明，不计入资金统计")
                         note.update(disposition="auxiliary", reason_code="preamble")
                 if [_text(cell) for cell in row] != region_header:
+                    above = own_account
                     own_account, own_segments = (_own_segments(
                         raw_rows, index - 1, candidates, own_account, profile, headers,
                         above=[(line, texts) for line, _note, texts in lines_since], included=included)
                         if splits(candidates) else (own_account, {}))
+                    ask_account = above is not None and own_account is None
                 # A header reprinted alike starts a page of the same table:
                 # its running totals (累计) go on; another header starts anew.
                 page_sums = (page_sums.carried() if [_text(cell) for cell in row] == region_header
@@ -16714,6 +16722,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            if ask_account and structure and reason == "missing_identity" and disposition == "unresolved" and table_amount_sign.QUESTION not in details:
+                # One question for the part whose account nobody can tell, put at its first row (F89).
+                details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                    {"above", "stated"}, _question_cells(row, candidates), OPEN_ACCOUNT_REASON, field="account")
+                ask_account = False
             if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
                 asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:

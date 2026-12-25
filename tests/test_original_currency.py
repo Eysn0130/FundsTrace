@@ -481,6 +481,8 @@ def test_an_amount_beside_the_next_account_leaves_both_its_sides_to_nobody():
             *([row[0], *row[2:]] for row in second[1:])]
     plan = read(rows)
     assert plan["rows"] == [] and Counter(record["reason_code"] for record in plan["records"])["missing_identity"] == 18
+    # Held, never silent: one question for each part.
+    assert [item["field"] for item in questions(plan)] == ["account"] * 2
 
 
 @pytest.mark.parametrize("zone", ("+08:00", "Z", "+0800"))

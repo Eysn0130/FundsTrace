@@ -1028,7 +1028,8 @@ def question(candidates, cells, reason, field="direction"):
 
     field "direction" chooses the own account's in/out; "orientation" chooses
     whether a two-ended row moved as listed (payer to payee) or reversed;
-    "currency" whether the money is CNY."""
+    "currency" whether the money is CNY; "account" whose the rows are, the
+    account's of the part above or the one stated between the two."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -1041,7 +1042,8 @@ def valid_question(value):
     except (TypeError, ValueError):
         return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
-               "status": {"counted", "not_counted"}, "currency": {"cny", "other"}}.get(
+               "status": {"counted", "not_counted"}, "currency": {"cny", "other"},
+               "account": {"above", "stated"}}.get(
         item.get("field") if isinstance(item, dict) else None)
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices

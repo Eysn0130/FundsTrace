@@ -73,7 +73,7 @@ def _prepared_direction(original, session, request, member, header, row, profile
     question = next((r for r in plan["records"] if r["member_path"] == member and r["source_row"] == row
                      and r["disposition"] == "unresolved"
                      and table_amount_sign.valid_question(r["details"].get(table_amount_sign.QUESTION))), None)
-    if question is not None:
+    if question is not None and json.loads(question["details"][table_amount_sign.QUESTION])["field"] != "account":
         # D4 steps 4-5: the row the rules left undecided, registered for 2+1.
         return {"question": json.loads(question["details"][table_amount_sign.QUESTION])}
     record = next((r for r in plan["records"] if r["member_path"] == member and r["source_row"] == row
