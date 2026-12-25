@@ -545,13 +545,13 @@ def test_updated_whole_folder_cannot_silently_duplicate_unscoped_original(client
     cid = make_case("Synthetic forward context update")
     tx = table("transaction", [transaction()])
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx)], scope_bank=None)
-    response = client.post(f"/api/v1/cases/{cid}/imports/directory/preview", files=[
-        ("files", ("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx)),
-        ("files", ("accounts.csv", table("account", [account()]))),
-        ("files", ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}]))),
-    ])
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "evidence_context_overlap"
+    _, result = accepted(client, cid, [
+        ("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx),
+        ("accounts.csv", table("account", [account()])),
+        ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}])),
+    ], scope_bank=None)
+    # The statement is the one already imported; the account list and the manifest are new.
+    assert (result["ok"], result["rows_dup"]) == (0, 1)
     assert database.q_raw("select count(*) n,sum(amount) amount from flows where case_id=?", [cid]) == [{"n": 1, "amount": Decimal("10.25")}]
 
 
@@ -1118,7 +1118,7 @@ def test_history_uses_the_linked_member_record_not_another_members_same_physical
 
     def recheck(row):
         evidence_resolution.reject_historical_overlap(case, {
-            "profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
+            "profile": evidence_resolution.TABLE_PROFILE,
             "members": [{"member_path": "SYN-new.csv", "sha256": row["sha256"]}],
             "records": [{"record_no": 1, "member_path": "SYN-new.csv", "source_row": row["source_row"]}],
             "rows": [{"_source_row": 1, "_occurrence_scope": "unscoped:SYN-change"}],
@@ -1149,13 +1149,16 @@ def test_occurrence_history_matches_only_active_member_and_honors_replacement(
     assert rows[0]["sha256"] != rows[1]["sha256"]
     source = rows[0]["source_id"]
     plan = {"profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
-            "members": [{"sha256": row["sha256"]} for row in rows]}
+            "members": [{"member_path": f"{i}.csv", "sha256": row["sha256"]} for i, row in enumerate(rows)],
+            "records": [{"record_no": i, "member_path": f"{i - 1}.csv", "source_row": row["source_row"]}
+                        for i, row in enumerate(rows, 1)]}
     changed = [{**row, "_source_row": i, "_occurrence_scope": row["scope"],
                 "_occurrence_key": evidence_resolution.occurrence_key(row["sha256"], row["source_row"])}
                for i, row in enumerate(rows, 1)]
+    plan["rows"] = changed
     changed[1]["amount"] += Decimal("0.01")
     held = set()
-    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts: held.update(conflicts))
+    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts, **_: held.update(conflicts))
     with database.import_transaction(single_thread=True):
         imports._bind_occurrence_history(cid, plan, changed, {}, [source])
         assert not held

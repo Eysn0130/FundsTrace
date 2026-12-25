@@ -420,3 +420,131 @@ def test_a_short_number_with_its_balance_is_that_row(client, make_case):
     assert second["rows"][2]["disposition"] == "duplicate"
     assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
     assert supports(client, cid, first["rows"][2]["flow_id"]) == 2
+
+
+def same_side(client, cid):
+    from app import same_side_pairs
+    groups, _ = same_side_pairs._groups(int(cid))
+    return [len(group["members"]) for group in groups]
+
+
+@pytest.mark.parametrize("csv_first", [True, False])
+@pytest.mark.parametrize("whole_first", [False, True])
+def test_a_longer_export_adds_the_other_fee_of_one_second(client, make_case, csv_first, whole_first):
+    """The later file writes the number of the registered fee too, so its other fee is another payment."""
+    cid = make_case("Synthetic part and whole")
+    rows = [posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额="")
+            for number, amount, counter in (("PAY-1", "50.00", "10002"), ("PAY-1", "0.50", "10009"),
+                                            ("PAY-2", "60.00", "10003"), ("PAY-2", "0.50", "10009"))]
+    carriers = (csv_carrier, workbook_carrier) if csv_first else (workbook_carrier, csv_carrier)
+    for carrier, listed in zip(carriers, (rows, rows[:2]) if whole_first else (rows[:2], rows)):
+        register(client, cid, carrier(listed))
+    assert funds(client, cid) == (4, [{"currency": "CNY", "amount": "111.00"}])
+    assert same_side(client, cid) == []
+
+
+def test_a_number_shared_in_one_book_holds_nothing_of_the_other_partys(client, make_case):
+    cid = make_case("Synthetic two books")
+    ours = [posting("AAA-1", "2032-06-07 09:00:00", "50.00", "支", counter="10002", 本方卡号="", 交易余额=""),
+            posting("AAA-1", "2032-06-07 09:00:00", "0.50", "支", counter="10009", 本方卡号="", 交易余额="")]
+    theirs = [posting("BBB-7", "2032-06-07 09:00:00", "50.00", "收", counter="000810", 本方卡号="", 本方账号="10002", 交易余额="")]
+    register(client, cid, csv_carrier(ours))
+    second = register(client, cid, workbook_carrier(theirs))
+    assert second["rows"][2]["disposition"] == "imported"
+    assert "shared_number_question" not in second["rows"][2]["details"]
+
+
+@pytest.mark.parametrize("balance", ["", "0.00"], ids=["no balance", "every balance zero"])
+def test_two_fees_no_balance_tells_apart_both_count_and_are_asked(client, make_case, balance):
+    """Each file writes its number on a payment and its fee, and neither knows the other's (ruling of 2026-12-24)."""
+    cid = make_case("Synthetic fees of two files")
+    for carrier, number, amount, counter in ((csv_carrier, "PAY-1", "50.00", "10002"), (workbook_carrier, "PAY-2", "60.00", "10003")):
+        source = register(client, cid, carrier([
+            posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额=balance),
+            posting(number, "2032-06-07 09:00:00", "0.50", "支", counter="10009", 交易余额=balance)]))
+        assert {row["disposition"] for row in source["rows"].values()} == {"imported"}
+    assert funds(client, cid) == (4, [{"currency": "CNY", "amount": "111.00"}])
+    assert same_side(client, cid) == [2]
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content, "application/octet-stream")})
+    assert restored.status_code == 200, restored.text
+
+
+def test_a_voucher_in_another_column_too_is_no_transaction_number(client, make_case):
+    cid = make_case("Synthetic voucher twice")
+    register(client, cid, csv_carrier([posting("PAY-9", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777")]))
+    second = register(client, cid, workbook_carrier([
+        posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777", 传票号="777", 日志号="777")]))
+    assert funds(client, cid)[0] == 1, second["rows"]
+
+
+def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(client, make_case):
+    """A third file writes PAY-1 and PAY-2: they are two payments, and only PAY-9 may repeat either."""
+    from app import same_side_pairs
+    cid = make_case("Synthetic three files")
+    def fees(*numbers):
+        return [posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额="")
+                for n, number in enumerate(numbers) for amount, counter in ((f"{50 + n * 10 + int(number[4:])}.00", "10002"), ("0.50", "10009"))]
+    for carrier, numbers in ((csv_carrier, ("PAY-1",)), (workbook_carrier, ("PAY-9",)), (csv_carrier, ("PAY-1", "PAY-2"))):
+        register(client, cid, carrier(fees(*numbers)))
+    numbers = {int(row["id"]): row["trade_no"] for row in client.get(
+        f"/api/v1/cases/{cid}/flows?granularity=observations&page_size=100").json()["items"] if row["amount"] == "0.50"}
+    groups, _ = same_side_pairs._groups(int(cid))
+    pairs = {frozenset(numbers[flow] for flow in pair) for group in groups for pair in group["links"]}
+    assert sorted(numbers.values()) == ["PAY-1", "PAY-2", "PAY-9"]
+    assert frozenset(("PAY-1", "PAY-2")) not in pairs and frozenset(("PAY-1", "PAY-9")) in pairs
+
+
+def test_a_withdrawn_row_is_found_again_by_its_number_only(client, make_case):
+    """PAY-9 withdrawn: PAY-2 was asked about beside PAY-9 and PAY-1, and its own file states PAY-1 apart."""
+    from app import same_side_pairs
+    cid = make_case("Synthetic withdrawn third")
+    register(client, cid, csv_carrier(fees_of("PAY-1", "50.00", "10002")))
+    ninth = register(client, cid, workbook_carrier(fees_of("PAY-9", "59.00", "10004")))
+    register(client, cid, csv_carrier([*fees_of("PAY-1", "50.00", "10002"), *fees_of("PAY-2", "60.00", "10003")]))
+    assert withdraw(client, cid, ninth) == 200
+    numbers = {int(row["id"]): row["trade_no"] for row in client.get(
+        f"/api/v1/cases/{cid}/flows?granularity=observations&page_size=100").json()["items"]}
+    pairs = [{numbers[flow] for flow in pair} for group in same_side_pairs._groups(int(cid))[0] for pair in group["links"]]
+    assert {"PAY-1", "PAY-2"} not in pairs
+
+
+def fees_of(number, amount, counter, balance=""):
+    return [posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额=balance),
+            posting(number, "2032-06-07 09:00:00", "0.50", "支", counter="10009", 交易余额=balance)]
+
+
+def two_sheets(rows, other):
+    book = Workbook()
+    for sheet, listed in ((book.active, rows), (book.create_sheet("二"), other)):
+        sheet.append(list(HEADERS))
+        for row in listed:
+            sheet.append([row.get(column, "") for column in HEADERS])
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def test_a_table_of_zero_balances_beside_one_that_gives_them_states_none(client, make_case):
+    """Two workbooks, each with a sheet of real balances: the zeros of the other sheet still prove nothing."""
+    from test_transaction_status_rules import _import
+    cid = make_case("Synthetic zero sheets")
+    for name, number, amount, counter, day in (("a.xlsx", "PAY-1", "50.00", "10002", 8), ("b.xlsx", "PAY-2", "60.00", "10003", 9)):
+        other = [posting(f"REAL-{day}", f"2032-06-0{day} 09:00:00", "5.00", "支", 交易余额="77.00", 本方账号="000999", 本方卡号="")]
+        _import(client, cid, name, two_sheets(fees_of(number, amount, counter, "0.00"), other))
+    assert funds(client, cid)[1] == [{"currency": "CNY", "amount": "121.00"}]
+    assert same_side(client, cid) == [2]
+
+
+def test_an_answer_stands_when_the_named_row_is_withdrawn_and_another_file_still_states_it(client, make_case):
+    from app import same_side_pairs
+    cid = make_case("Synthetic withdrawn named row")
+    first = register(client, cid, csv_carrier(fees_of("PAY-7", "40.00", "10004")[1:]))
+    register(client, cid, workbook_carrier(fees_of("PAY-2", "60.00", "10003")))
+    again = [*fees_of("PAY-7", "40.00", "10004")[1:], posting("PAY-8", "2032-06-08 09:00:00", "9.00", "支", 交易余额="")]
+    third = register(client, cid, csv_carrier(again))
+    before = [len(group["members"]) for group in same_side_pairs._groups(int(cid))[0]]
+    assert before == [2]
+    assert third["rows"][2]["disposition"] == "duplicate"
+    assert withdraw(client, cid, first) == 200
+    assert same_side(client, cid) == [2]

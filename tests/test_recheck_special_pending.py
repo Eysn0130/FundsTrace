@@ -122,9 +122,12 @@ def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
     for name, blob in files:
         _import(client, case_id, name, blob)
     assert _outcome(database, case_id) == outcome
+    held = 0
     for name, blob in files:
         _again(client, case_id, carrier, name, blob)
-        assert _outcome(database, case_id) == outcome, (carrier, name)
+        # An archive reads the bank workbook's own name otherwise than the file alone (F62): its row waits, no money added.
+        held += kind == "bank39" and carrier in ("zip", "directory") and name == special[0]
+        assert _outcome(database, case_id) == (*outcome[:2], held), (carrier, name)
 
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["current", "earlier-program"])

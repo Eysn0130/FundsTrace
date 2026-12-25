@@ -396,6 +396,16 @@ class ImportMemberFailure(ContractModel):
     rows: int = 1
 
 
+class ImportMemberRepeat(ContractModel):
+    """A table whose bytes this case had already imported: it adds no flow."""
+    member_path: str
+    # The imported file it repeats, the archive that file came in (none alone or
+    # in a directory), and the path of the same table in that import.
+    filename: str
+    archive: str | None = Field(default=None, exclude_if=lambda archive: archive is None)
+    source_member: str
+
+
 class ExportLimitSuspect(ContractModel):
     """An account of a member, or a whole member, whose ledger rows number exactly what an export may stop at.
 
@@ -464,6 +474,7 @@ class TableSummary(ContractModel):
     question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
                                             description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    member_repeats: list[ImportMemberRepeat] = Field(default_factory=list, exclude_if=lambda repeats: not repeats)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
     export_limit_suspects: list[ExportLimitSuspect] = Field(default_factory=list, exclude_if=lambda found: not found)
@@ -1352,8 +1363,9 @@ class SameSidePairCandidate(ContractModel):
     # related number naming the other's own number while the other facts
     # match only in part ("related", F47); the same numbers on rows of two files
     # that a source read through its originals does not prove one row
-    # ("unproved", ruling 2026-12-04 item 1).
-    relation: Literal["possible", "related", "unproved"]
+    # ("unproved", ruling 2026-12-04 item 1); numbers that differ, one of them
+    # written on other payments too or a voucher's, and no balance ("shared").
+    relation: Literal["possible", "related", "unproved", "shared"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None

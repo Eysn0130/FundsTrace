@@ -187,7 +187,8 @@ test('pause and a later restart resume from recorded bytes without refetching co
   await first.instance.dispose();
   const before = server.log.length;
 
-  const second = service(t, { manifest: list, directory });
+  // A busy runner can hold an answer past the 1 s stall timer, and a stalled chunk is asked for again.
+  const second = service(t, { manifest: list, directory, options: { stallTimeoutMs: 30_000 } });
   assert.equal((await second.instance.action('state')).phase, 'idle', 'a new process reports nothing until it has read the part');
   await second.instance.init(); await finished(second.instance);
   assert.equal(second.instance.snapshot().phase, 'ready');

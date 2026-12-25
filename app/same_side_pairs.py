@@ -57,6 +57,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
+# "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
 # v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 POLICY = "same-side-pending-v12"
 # Number cells read from the originals of rows imported before the cells
@@ -80,7 +81,7 @@ VERDICTS = ("same", "separate", "open")
 # balance, and two rows alike but for the own card or holder name, count and are asked ("unproved") where they
 # state no number. The holder name written beside one own account keeps no two rows apart, nor does a summary:
 # rows alike but for it are asked wherever rows with one summary would be.
-RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
+RELATIONS = {"possible": "编号写法可能相同", "shared": "流水号还写在别的交易上，不能证明是不是同一笔", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
@@ -600,7 +601,8 @@ def _moved_in_both(case_id, groups, asked):
     by their balances: before it, or after it, the books of two of the numbers each hold a row of their own that it
     follows on from, straight or through others of the groups. One book listed in part under each number goes on from
     the one to the other, and what comes in and goes out again between two of the groups leaves one book too: a number's
-    own rows say nothing where the group also follows on from another group of that number that is one posting. ``asked``: rows that may be
+    own rows say nothing where the group also follows on from another group of that number that is one posting.
+    ``asked``: rows that may be
     one posting with a row of another number, so no number's own."""
     place = {flow_id: index for index, group in enumerate(groups) for flow_id in group.values()}
     place.update((flow_id, -1 - turn) for turn, flow_id in enumerate(sorted(asked - place.keys())))
@@ -671,6 +673,7 @@ def _moved_in_both(case_id, groups, asked):
 
     reach([step for step in waiting if free(step)])
     return twice
+
 
 def _two_numbers(case_id):
     """``(full, partial, rows)``: one posting that one table lists under several own numbers of one holder.
@@ -1003,6 +1006,58 @@ def _two_ended(case_id):
     return full, partial, rows, {row["id"] for row, _, _ in met}
 
 
+def _shared_numbers(case_id):
+    """``(pairs, rows)``: flows of equal facts whose differing transaction numbers prove no second payment.
+
+    The import marks such a row (``import_posting_overlap.NUMBER_QUESTION``): its number, or the registered row's,
+    stands beside other payments too, or is a voucher's, and no balance says more. Both count, a pending pair.
+    Two flows one file states apart are two payments (ruling D3), whatever their numbers."""
+    marked = db.q_raw("""
+            select distinct fs.flow_id,json_extract_string(r.details_json,?) said from import_records r
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            where r.case_id=? and r.disposition='imported' and contains(r.details_json,?)""",
+                      [f"$.{import_posting_overlap.NUMBER_QUESTION}", case_id, f'"{import_posting_overlap.NUMBER_QUESTION}"'])
+    asked = {(row["flow_id"], item[0], int(item[1]), item[2]) for row in marked for said in (row["said"] or "").split()
+             for item in (said.split(":"),) if len(item) == 3 and item[1].isascii() and item[1].isdigit() and len(item[1]) < 10}
+    if not asked:
+        return set(), {}
+    found = db.q_raw(f"""
+            with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row,
+                unnest(?::varchar[]) number),
+            named as (select distinct k.id as asked,k.sha,k.source_row,fs.flow_id from asked k
+                join import_members m on m.case_id=? and m.sha256=k.sha
+                join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
+                  and r.source_row=k.source_row
+                join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+                join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active),
+            -- A named row whose material was withdrawn: another file may still state its flow, found by its facts and number.
+            placed as (select asked,flow_id from named
+                union select k.id,f.id from asked k join flows a on a.case_id=? and a.id=k.id
+                join flows f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
+                  and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
+                  and left(sha256(coalesce(f.trade_no,'')),12)=k.number
+                  and (coalesce(f.self_account,'')='' or coalesce(a.self_account,'')='' or f.self_account=a.self_account)
+                where not exists (select 1 from named n where n.asked=k.id and n.sha=k.sha and n.source_row=k.source_row))
+            select a.id as asked,f.id from placed p join flows a on a.case_id=? and a.id=p.asked
+            join flows f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
+              and f.amount=a.amount and f.currency=a.currency
+              and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
+              and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
+              and coalesce(f.payer_account,'')=coalesce(a.payer_account,'')
+              and coalesce(f.payee_account,'')=coalesce(a.payee_account,'')
+            where f.id in (select id from {_standing_flows(case_id)} where case_id=?)
+              and a.id in (select id from {_standing_flows(case_id)} where case_id=?)""",
+                    [*map(list, zip(*sorted(asked))), case_id, case_id, case_id, case_id, case_id])
+    pairs = {(min(row["asked"], row["id"]), max(row["asked"], row["id"])) for row in found}
+    rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
+    files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}
+    confirmed = _confirmed(case_id, list(rows))
+    pairs = {(left, right) for left, right in pairs if left in files and right in files
+             and not files[left] & files[right] and not {left, right} & set(confirmed)}
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
+
+
 # The key the mapped transaction number takes in a row's number vector (F77):
 # an own number, as an unmapped 交易流水号 cell of another file would be.
 TRADE_KEY = "交易流水号"
@@ -1225,13 +1280,15 @@ def _groups(case_id):
     balanced, holders, texts, known = {}, {}, {}, set()
     candidates = _candidates(case_id, balanced, holders, texts, known)
     full, partial, link_rows = _links(case_id)
+    shared, shared_rows = _shared_numbers(case_id)
     halves, unproved, half_rows = _halves(case_id)
     dates, undecided, dated_rows, undated = _dated(case_id)
     unproved = unproved | undecided
     listed, near, listed_rows, repeats = _two_ended(case_id)
     carded, open_cards, carded_rows = _two_numbers(case_id)
     unproved = unproved | near | open_cards
-    full, links = full | halves | dates | listed | carded, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(partial, "related")}
+    full, links = full | halves | dates | listed | carded, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
+    link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in (*link_rows.items(), *half_rows.items(), *dated_rows.items(), *listed_rows.items(), *carded_rows.items()):
         rows.setdefault(flow_id, found)
@@ -2003,7 +2060,7 @@ def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
     parts = []
     if count:
-        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，或编号相同而原件比对未能证明是同一行），暂按原始记录分别计，待认定")
+        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，编号相同而原件比对未能证明是同一行，或流水号还写在别的交易上），暂按原始记录分别计，待认定")
     if outside:
         parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
     return "；".join(parts)
