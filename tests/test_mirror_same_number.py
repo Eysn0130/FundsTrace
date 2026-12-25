@@ -225,3 +225,11 @@ def test_a_serial_that_is_the_time_is_known_through_its_separators(number, morni
     for hour, told in ((9, morning), (21, evening)):
         row = {"id": 1, "trade_no": number, "trade_time": datetime(2041, 3, 15, hour, 7, 3), "trade_time_utc": None}
         assert mirror_same_number._only_time(row, mirror_pairs._Dated()) is told
+
+
+@pytest.mark.parametrize("word", ["网银转账", "TRANSFER"])
+def test_one_word_in_both_number_cells_folds_nothing(client, make_case, word):
+    """A bank writes such a word on every row. With a number in its place the pair folds (above)."""
+    named = lambda row: (*row[:9], word, *row[10:])
+    cid = _case(client, make_case, [BEFORE, named(PAID), AFTER], [named(GOT), SPENT])
+    assert _rules(cid) == [] and len(db.q_raw("select 1 from mirror_group_members where case_id=?", [cid])) == 2

@@ -101,7 +101,8 @@ from .table_import import _ISO_CURRENCIES
 # v50: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
 # other's only one (mirror_cards).
 # v51: two records neither of which names an account wait together when both write one bank number.
-POLICY = "ledger-mirror-pairs-v51"
+# v52: a serial cell without a digit is a word, no evidence for or against a pair in any rule.
+POLICY = "ledger-mirror-pairs-v52"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -180,9 +181,10 @@ def _meets(rule, row, other, dated=frozenset()):
 
 
 def _serial(value):
-    """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one."""
+    """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one. A cell without a
+    digit is a word that stands on every row, never a number (v52)."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
-    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text):
+    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text) or not any(map(str.isdigit, text)):
         return None
     return text
 
@@ -197,13 +199,6 @@ def _evident_serial(value):
     """_serial, unless a short all-digit one (a per-row counter): no evidence about a pair."""
     serial = _serial(value)
     return None if serial is None or serial.isdigit() and len(serial) < 6 else serial
-
-
-def _printed_number(value):
-    """What the questions of v51 call a bank number: _evident_serial with a digit in it. A word there stands on
-    every row of its bank."""
-    serial = _evident_serial(value)
-    return serial if serial and any(map(str.isdigit, serial)) else None
 
 
 class _Serials:
@@ -1597,7 +1592,8 @@ def _silent(payer, payee):
 def _plain_serial(row):
     """The record's own serial as written, when it can name a transfer (verbatim; no folding)."""
     text = (_own_number(row) or "").strip()
-    if not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text)) or text.isdigit() and len(text) < 6:
+    if (not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text))
+            or not any(map(str.isdigit, text)) or text.isdigit() and len(text) < 6):
         return None
     return text
 
@@ -3794,7 +3790,7 @@ def _note_unnamed(case_id, groups):
     members = sorted({flow_id for group in groups for flow_id in group["members"]})
     if not members:
         return
-    blank = {row["id"]: _printed_number(row["trade_no"]) for row in db.q_raw("""select id,trade_no from flows
+    blank = {row["id"]: _evident_serial(row["trade_no"]) for row in db.q_raw("""select id,trade_no from flows
         where case_id=? and id in (select unnest(?::bigint[]))
           and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''""",
         [case_id, members])}
@@ -3882,7 +3878,7 @@ def _meetings(case_id, classes, settled):
               -- A payment judged one with another of its ledger is read once.
               and id not in (select unnest(?::bigint[]))
         ), posted as materialized (
-            -- As _printed_number reads it, which has the last word: no digit, or a short count, is no number.
+            -- As _evident_serial reads it, which has the last word: no digit, or a short count, is no number.
             select * exclude(written),case when regexp_matches(written,'[0-9]') and not regexp_full_match(written,'[0-9]{{1,5}}')
                     then written else '' end number,
                 count(*) over (partition by own,paying,written)=1 once
@@ -3911,7 +3907,7 @@ def _meetings(case_id, classes, settled):
         ends = classes.rep(row["payer"]), classes.rep(row["payee"])
         if fixed.intersection((row["payer"], row["payee"], *ends)) or settled.intersection(ends) or ends[0] == ends[1]:
             continue
-        numbers = _printed_number(row["number"]), _printed_number(row["other_number"])
+        numbers = _evident_serial(row["number"]), _evident_serial(row["other_number"])
         equal = numbers[0] is not None and numbers[0] == numbers[1]
         same = equal and row["once"]
         # A name it writes must be the other holder's, unless one number says more.
