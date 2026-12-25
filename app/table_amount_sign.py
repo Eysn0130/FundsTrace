@@ -4109,8 +4109,8 @@ def decide(facts, unlocated, failed=()):
             outcomes[key] = told
             taken.pop(key, None)
             (minuses.add if first in minuses else minuses.discard)(key)
-            if status_final.get(first) in {"pending", "void", "failed", "refused"}:
-                status_final[key] = status_final[first]  # What does not count once does not count again.
+        if status_final.get(first) in {"pending", "void", "failed", "refused"}:
+            status_final[key] = status_final[first]  # What does not count once does not count again.
     twins = defaultdict(list)
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():
