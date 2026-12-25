@@ -13,13 +13,15 @@ GROUPS = ("python", "react", "desktop")
 # Full Python regressions run only on integration trains (head branch train/...) and
 # on PRs labelled full-ci. Other PRs that touch Python run the "affected" job and
 # report under the workflow's other name for this gate, so the "PR required" check
-# stays absent and main stays closed to them until a full run reports it.
+# stays absent and main stays closed to them until a full run reports it. So does
+# every PR into a train branch, whatever it touches.
 REQUIRED_CHECK = "PR required"
 JOBS = ("plan", "python", "affected", "upgrade", "react", "desktop")
 AWAIT_TRAIN = (
     "本 PR 的自身检查已通过。全量 Python 测试随集成车次（train/ 分支）或 full-ci 标签运行，"
     "之前 PR required 保持等待，不能合并。"
 )
+INTO_TRAIN = "本 PR 的自身检查已通过，可按复核结论并入车次分支。全量 Python 测试由该车次合入 main 前运行。"
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
 PYTHON_SHARDS = 32
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
@@ -238,6 +240,7 @@ def main(argv=None):
     gate = commands.add_parser("gate", help="validate CI_NEEDS job results")
     gate.add_argument("--check-name", required=True,
                       help="the name this result is reported under on the pull request")
+    gate.add_argument("--base-ref", required=True, help="the branch the pull request merges into")
     args = parser.parse_args(argv)
     try:
         root = Path(__file__).resolve().parents[1]
@@ -257,10 +260,13 @@ def main(argv=None):
                 f"{key}={outputs[key]}" for key in (*GROUPS, "full")
             ))
         else:
-            complete = check_gate(json.loads(os.environ.get("CI_NEEDS", "")))
+            # A check belongs to its commit, not to its pull request. A PR into a train branch is compared with that
+            # branch only, so its commit holds changes no full run has seen: it never reports the required check.
+            complete = check_gate(json.loads(os.environ.get("CI_NEEDS", ""))) and args.base_ref == "main"
             if complete != (args.check_name == REQUIRED_CHECK):
                 raise ValueError(f"{args.check_name!r} is the wrong name for this result")
-            print("CI gate passed" if complete else f"::notice title=等待集成车次::{AWAIT_TRAIN}")
+            waiting = AWAIT_TRAIN if args.base_ref == "main" else INTO_TRAIN
+            print("CI gate passed" if complete else f"::notice title=等待集成车次::{waiting}")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"CI {args.command} failed: {error}", file=sys.stderr)
         return 1
