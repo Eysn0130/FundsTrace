@@ -19,6 +19,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"]
 NUMBER = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9_/-]*\d)[A-Za-z]{1,8}[A-Za-z0-9]*(?:[-_/][A-Za-z0-9]+)+(?![A-Za-z0-9])")
 ABOUT = re.compile(r"合同(?!款)|协议|笔录|知识库|资料里|约定")
 _PRICE = re.compile(r"(?:合同|协议)?(?:总?价款|总价|总金额|总额)|合同金额|协议金额")
+_FIGURE = re.compile(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]")
 # A price that is still open, partial or of another agreement settles nothing.
 _OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约为|变更|调整|原定|原价|修订|补充|另行|若|如果|违约|赔偿|已付|未付|支付至|尾款|首付|预付|定金|%|％|不含|除外")
 # Said beside the price or anywhere else, these may change or divide it. The person is told which.
@@ -97,7 +98,13 @@ def _agreed(number, documents):
         return left("合同是图像识别稿，数字以原图为准")
     if numbers(text) != [number]:
         return left("资料里还写有别的合同编号")
-    priced = [one for one in clauses if _PRICE.search(one) and re.search(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]", one)]
+    rows = doc.get("locations") or ()
+    if any(row.get("aside") in ("hidden", "remark") and _PRICE.search(row["text"])
+           # The word can stand in a visible cell and the figure in the hidden one.
+           or _PRICE.search(row["text"]) and any(_PRICE.search(hidden) or _FIGURE.search(hidden) for hidden in (
+               row["text"][start:end] for start, end in row.get("veiled") or ())) for row in rows):
+        return left("批注或隐藏的内容里可能另有价款")
+    priced = [one for one in clauses if _PRICE.search(one) and _FIGURE.search(one)]
     found = set()
     for one in priced:
         amounts = set(amounts_of(one))
