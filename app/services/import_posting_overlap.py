@@ -2920,8 +2920,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart)
     prints.update(twice)
     prints.update(import_reprints.told_twice(
-        plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart))
-    prints.update(import_reprints.between_sheets(plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted))
+        case, plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart, excluded))
+    prints.update(import_reprints.between_sheets(
+        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded))
     for pos, (kept, _) in prints.items():
         if (card := own_card(kept)) is not None and not card[0] and (named := own_card(pos)) is not None and named[0]:
             carded[kept] = named

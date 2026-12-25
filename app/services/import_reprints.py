@@ -134,17 +134,34 @@ def _described(original, columns, named):
         if overlap._REMARK_HEADING.search(table._norm(heading)) and not any(index in found for found in columns.values())}
 
 
-def still_accounts(by_position, accounts):
-    """The own accounts whose written balance never follows their postings: always zero, or the same after every one.
-    A posting listed again is one."""
+def _instant(row):
+    return row.get("trade_time_utc") is not None, importer._tkey(row.get("trade_time_utc") or row["trade_time"])
+
+
+def still_accounts(by_position, accounts, case, excluded=()):
+    """The own accounts whose written balance never follows their postings, in this upload and in the case: always
+    zero, or the same after every one. A posting listed again is one."""
     seen, moved = defaultdict(set), defaultdict(set)
     for row in by_position.values():
         account = row.get("self_account")
         if account in accounts and (balance := same_ledger_repeat.decimal(row.get("balance"))) is not None and Decimal(str(row["amount"] or 0)):
             if len(moved[account]) < 2:
-                moved[account].add((overlap._key(row)[:3], _own_side(row)))
+                moved[account].add((*_instant(row), Decimal(str(row["amount"])), _own_side(row) == "payer"))
             if len(seen[account]) < 2:
                 seen[account].add(balance)
+    # Whichever file came first: what the case holds of an account that has one balance here tells as well.
+    if asked := sorted(account for account, balances in seen.items() if len(balances) == 1):
+        for row in db.q_raw("""
+                select v.self_account account,min(v.balance) low,max(v.balance) high,{postings} from flows v
+                where v.case_id=? and v.self_account in (select unnest(?::varchar[])) and v.balance is not null and v.amount<>0
+                  and exists (select 1 from flow_sources f where f.case_id=v.case_id and f.flow_id=v.id
+                              and f.source_id not in (select unnest(?::varchar[]))) group by 1""".replace("{postings}", ",".join(
+                f"{pick}((v.trade_time_utc is not null,coalesce(v.trade_time_utc,v.trade_time),v.amount,v.payer_account=v.self_account)) {name}"
+                for pick, name in (("min", "first"), ("max", "last")))), [case, asked, sorted(excluded)]):
+            seen[row["account"]] |= {row["low"], row["high"]}
+            for posting in (row["first"], row["last"]):
+                utc, stamp, amount, paid = posting.values() if isinstance(posting, dict) else posting
+                moved[row["account"]].add((utc, importer._tkey(stamp), amount, paid))
     return {account for account, balances in seen.items() if len(balances) == 1 and (len(moved[account]) > 1 or balances == {0})}
 
 
@@ -307,7 +324,7 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
                 if len({name for _, (_, name) in rows}) > 1:
                     holders.add(key[1])
     holders = _holders(case, holders) if holders else {}
-    still = still_accounts(by_position, {key[1] for key in alike})
+    still = still_accounts(by_position, {key[1] for key in alike}, case)
     undated = defaultdict(list)
 
     joined = defaultdict(set)
@@ -509,13 +526,13 @@ def _several(plan, groups, by_position, numbers):
     return told
 
 
-def told_twice(plan, groups, by_position, records, numbers, taken, moved, apart):
+def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, apart, excluded):
     """``{position: (position, note)}`` of ``restated``: the number is one, and nothing else both rows write tells
     them apart but names and texts, nor the other account where the balance after both is one. Without a balance
     both have to write the second. The row that writes most of them is the posting. ``moved`` takes the rows that the
     balances around them prove to be postings all the same."""
     found = {}
-    still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions})
+    still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions}, case, excluded)
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
     # A bank may print a reversal under the number, moment and side of what it takes back: no second print of it.
     takes_back = lambda pos: any(sign.reversal(text) or sign.offset(text) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
@@ -943,7 +960,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 del found[pos]
     if not found:
         return {}
-    still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found})
+    still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found}, case, excluded)
     renumbered = written_numbers(case, priors, excluded)
     texts = {flow: _written({**prior, **({"trade_no": renumbered[flow]} if flow in renumbered else {}), **{
         field: min(values) for field, values in more.get(flow, {}).items() if len(values) == 1}}, still) for flow, prior in priors.items() if flow in rows}
@@ -974,7 +991,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 if (taker := next((pos for pos in mine if not apart(pos, flow)), None)) is not None:
                     claimed.add(flow)
                     mine.remove(taker)
-        edges, reasons = {}, {}
+        edges, reasons, coarse = {}, {}, set()
         for pos in sorted(positions):
             mine, told = _written(by_position[pos], still), numbers(pos)
             clock = clocks[pos]
@@ -985,6 +1002,11 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 timed = clock is not None and flow not in minutes
                 if (timed or reason in ("posting", "number") or reason != "text" and mine["account"] == texts[flow]["account"]) and _told(reason, told, others):
                     reasons[pos, flow] = reason
+                    if reason == "balance" and not timed:
+                        coarse.add(pos)
+        # A balance beside a date or a minute tells one posting only where the account cannot have come back to it.
+        for pos, flow in _unproved(case, plan, by_position, reasons, coarse, excluded):
+            del reasons[pos, flow]
         # The amount moved back at that very time may have moved again: then another issued number tells a second posting.
         apart_too = [(pos, flow) for (pos, flow), reason in reasons.items() if reason == "posting" and not _told(
             "number", numbers(pos), [stored[place][1] if place in stored else None for place in rows[flow]])]
@@ -998,10 +1020,17 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
             if kinds & {"account", "balance"} or reasons[pos, flow] in ("blank", "text"):
                 del reasons[pos, flow]
         for pos in sorted(positions):
-            edges[pos] = sorted((flow for flow in found[pos] if (pos, flow) in reasons), key=lambda flow: (_SURE[reasons[pos, flow]], flow))
+            edges[pos] = sorted((flow for flow in found[pos] if (pos, flow) in reasons),
+                                key=lambda flow: (_SURE[reasons[pos, flow]], (pos, flow) in apart_too, flow))
         booked.update({pos: (flow, priors[flow], _NOTES[reasons[pos, flow]]) for pos, flow in posting_prints.paired(
             dict(sorted(edges.items(), key=lambda item: min((_SURE[reasons[item[0], flow]] for flow in item[1]), default=9)))).items()})
     return booked
+
+
+def _unproved(case, plan, by_position, reasons, coarse, excluded):
+    """The pairs of ``coarse`` rows, which write no second, that one balance does not tell to be one posting."""
+    turned = _turned_back(case, plan, by_position, sorted(coarse), excluded)
+    return [pair for pair, reason in reasons.items() if reason == "balance" and pair[0] in turned]
 
 
 def printed_again(row, flows, beside, order, *, seconds, still=frozenset(), told=lambda flow: True):
@@ -1026,10 +1055,57 @@ def printed_again(row, flows, beside, order, *, seconds, still=frozenset(), told
     return None
 
 
+def _turned_back(case, plan, by_position, positions, excluded=()):
+    """Of these rows, those whose account took in (or paid out) as much as the row's amount again within the day or the
+    minute the row writes, by one file of the upload or by the case: two postings may then have left one balance. Without
+    that they cannot, and the balance tells one posting although no second is written."""
+    wanted = {}
+    for pos in positions:
+        row = by_position[pos]
+        (basis, stamp), dated = same_ledger_repeat.moment(row)
+        first = stamp.replace(second=0, microsecond=0)
+        wanted[pos] = (row["self_account"], row.get("currency") or "CNY", _own_side(row) != "payer", basis == "utc", first,
+                       first + (dt.timedelta(days=1) if dated else dt.timedelta(minutes=1)))
+    if not wanted:
+        return set()
+    spans = defaultdict(set)
+    for span in wanted.values():
+        spans[span[:4]].add(span[4:])
+    totals = defaultdict(Counter)    # {span: {(instant, amount): times}}, the most of any one file
+    files = defaultdict(lambda: defaultdict(Counter))
+    for pos, row in by_position.items():
+        key = row.get("self_account"), row.get("currency") or "CNY", _own_side(row) == "payer", row.get("trade_time_utc") is not None
+        if key in spans and _own_side(row) and row.get("trade_time"):
+            stamp = same_ledger_repeat.moment(row)[0][1]
+            for first, end in spans[key]:
+                if first <= stamp < end:
+                    files[plan["records"][pos - 1]["member_path"]][(*key, first, end)][stamp, Decimal(str(row["amount"]))] += 1
+    for found in files.values():
+        for span, postings in found.items():
+            totals[span] |= postings
+    own, currency, paid, utc, first, end = map(list, zip(*dict.fromkeys(wanted.values())))
+    registered = defaultdict(Counter)
+    for row in db.q_raw("""
+            with w as (select unnest(?::varchar[]) own,unnest(?::varchar[]) currency,unnest(?::boolean[]) paid,unnest(?::boolean[]) utc,
+                unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi)
+            select w.*,coalesce(v.trade_time_utc,v.trade_time) stamp,v.amount,count(*) times from w join flows v
+              on v.self_account=w.own and v.currency=w.currency and (v.trade_time_utc is not null)=w.utc
+                and coalesce(v.trade_time_utc,v.trade_time)>=w.lo and coalesce(v.trade_time_utc,v.trade_time)<w.hi
+            where v.case_id=? and v.payer_account is distinct from v.payee_account and (v.payer_account=v.self_account)=w.paid
+              and exists (select 1 from flow_sources f where f.case_id=v.case_id and f.flow_id=v.id
+                          and f.source_id not in (select unnest(?::varchar[]))) group by all""",
+            [own, currency, paid, utc, first, end, case, sorted(excluded)]):
+        registered[row["own"], row["currency"], row["paid"], row["utc"], row["lo"], row["hi"]][row["stamp"], row["amount"]] = row["times"]
+    for span, postings in registered.items():
+        totals[span] |= postings
+    return {pos for pos, span in wanted.items() if sum(
+        amount * times for (_, amount), times in totals[span].items()) >= Decimal(str(by_position[pos]["amount"]))}
+
+
 def balance_tells_nothing(case, by_position, positions, excluded=()):
     """Of these rows, those whose balance proves no one posting: their account's never moves, or the same amount moved
     the other way at the written time (a day where the row writes the day alone), here or among the registered flows."""
-    still = still_accounts(by_position, {by_position[pos].get("self_account") for pos in positions})
+    still = still_accounts(by_position, {by_position[pos].get("self_account") for pos in positions}, case, excluded)
 
     def slot(row, side):
         return (row.get("trade_time_utc") is not None, row.get("trade_time_utc") or row["trade_time"], Decimal(str(row["amount"] or 0)),
@@ -1065,7 +1141,7 @@ def registered(case, waiting, by_position, incoming, history, numbers, stored, p
     states again (``printed_again``). ``stored``: the numbers of a registered row; ``order``: flows in their stable order."""
     minutes = time_precision.whole_minutes(case, {
         entry[0]: entry[1]["trade_time"] for pos in waiting for entry in history[overlap._key(by_position[pos])]}) if waiting else ()
-    still = still_accounts(by_position, {by_position[pos].get("self_account") for pos in waiting}) if waiting else ()
+    still = still_accounts(by_position, {by_position[pos].get("self_account") for pos in waiting}, case, excluded) if waiting else ()
 
     def told(pos, prints):
         return _told("number", numbers(pos), [(stored(entry) or (None, None))[1] for entry in prints])
@@ -1132,14 +1208,15 @@ def sheets(plan, incoming, file_of):
     return [found for found in groups.values() if len(found) > 1]
 
 
-def between_sheets(plan, groups, by_position, numbers, taken, moved, apart, parted):
+def between_sheets(case, plan, groups, by_position, numbers, taken, moved, apart, parted, excluded):
     """``{position: (position, note)}``: rows of a sheet that print a posting an earlier sheet of the workbook states.
 
     The sheets of one workbook are one file (H2), whose rows are matched one to one as those of two files are where a
     number or the balance after the posting tells; without them only so many seconds alike show a sheet listed again.
     """
     order = {entry["member_path"]: turn for turn, entry in enumerate(plan["members"])}
-    found, alike = _between(plan, groups, taken, by_position, numbers, order, moved, apart, parted, sheets=True), defaultdict(list)
+    found, alike = _between(
+        case, plan, groups, taken, by_position, numbers, order, moved, apart, parted, excluded, sheets=True), defaultdict(list)
     note = lambda reason: _NOTES[reason].replace("已登记来源", "同一工作簿的另一张表").replace("的另一份导出", "")
     member = lambda pos: plan["records"][pos - 1]["member_path"]
     for pos, (peer, reason) in found.items():
@@ -1159,17 +1236,55 @@ def _known(row):
     return [said for said in (("number", number or None), ("balance", balance)) if said[1] is not None]
 
 
-def _between(plan, groups, settled, by_position, numbers, order, moved, apart, parted, sheets=False):
+def _joined(written):
+    """What the rows told to be one posting write between them: what the first leaves blank, as the others that say it
+    say it. A further row is one payment with all of them, not with a blank between two that differ."""
+    first, *others = written
+    said = dict(first)
+    for field in ("number", "digits", "account", "name", "balance"):
+        if said[field] in (None, ""):
+            values = {row[field] for row in others} - {None, ""}
+            if len(values) == 1:
+                [said[field]] = values
+    said["texts"] = tuple(text or next(filter(None, (row["texts"][at] for row in others)), "") for at, text in enumerate(first["texts"]))
+    return said
+
+
+def _repeated_numbers(plan, by_position, where):
+    """``{file: {number}}``: the numbers a file of the upload writes beside different postings."""
+    first, found = {}, defaultdict(set)
+    for pos, row in by_position.items():
+        if number := overlap.stated_trade_no(row):
+            path = where(plan["records"][pos - 1]["member_path"])
+            if first.setdefault((path, number), key := hash(overlap._key(row))) != key:
+                found[path].add(number)
+    return found
+
+
+def _between(case, plan, groups, settled, by_position, numbers, order, moved, apart, parted, excluded, sheets=False, where=lambda member: member):
     """``{position: (position, reason)}``: rows of one file of the upload that print a posting of an earlier one.
 
     ``sheets``: the files are sheets of one workbook, whose rows of the very same facts nothing has matched."""
     found = {}
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
-    still = still_accounts(by_position, {by_position[pos]["self_account"] for files in groups for rows in files.values() for pos in rows})
+    still = still_accounts(by_position, {by_position[pos]["self_account"] for files in groups for rows in files.values() for pos in rows}, case, excluded)
+    repeated, trade = _repeated_numbers(plan, by_position, where) if groups else {}, lambda pos: overlap.stated_trade_no(by_position[pos])
+    path_of = lambda pos: where(plan["records"][pos - 1]["member_path"])
     for files in groups:
         # Of a crowd, only the rows of one number or balance are compared.
         crowd = sum(map(len, files.values())) ** 2 > 4 * PAIR_LIMIT
-        kept = []
+        # Of each posting kept, the rows told to state it, its own first.
+        kept, stands = [], defaultdict(list)
+        written = {pos: _written(by_position[pos], still) for rows in files.values() for pos in rows}
+        listed = {path: {trade(pos) for pos in rows} for path, rows in files.items()}
+
+        def unnumbered(pos, peer):
+            """Whether the two numbers tell nothing: one file writes one of them beside different postings, and
+            neither file writes both here (``_UntellingNumbers``)."""
+            one, other, here, there = trade(pos), trade(peer), path_of(pos), path_of(peer)
+            return bool(one and other and one != other and other not in listed.get(here, ()) and one not in listed.get(there, ())
+                        and (one in repeated.get(here, ()) or other in repeated.get(there, ())))
+
         for path in sorted(files, key=lambda path: order.get(path, 0)):
             free, mine, alike, near = dict.fromkeys(kept), [], defaultdict(list), defaultdict(list)
             for peer in kept:
@@ -1180,21 +1295,39 @@ def _between(plan, groups, settled, by_position, numbers, order, moved, apart, p
                                                  and not _told_apart(numbers(pos), numbers(peer))), None)
                 if same is not None:
                     del free[same]
+                    stands[same].append(pos)
                 elif pos not in settled:
                     mine.append(pos)
             for peer in free if crowd else ():
                 for said in _known(by_position[peer]):
                     near[said].append(peer)
-            edges, reasons = {}, {}
+            edges, reasons, coarse = {}, {}, set()
+            states = {peer: _joined([written[at] for at in (peer, *stands[peer])]) for peer in free}
             for pos in mine:
                 for peer in dict.fromkeys(peer for said in _known(by_position[pos]) if len(near.get(said, ())) ** 2 <= PAIR_LIMIT
                                           for peer in near.get(said, ())) if crowd else free:
-                    ours, theirs = _written(by_position[pos], still), _written(by_position[peer], still)
+                    ours, theirs = written[pos], states[peer]
                     reason = posting_prints.agree(ours, theirs)
-                    if reason and (reason in ("posting", "number") or not sheets and reason != "text" and ours["account"] == theirs["account"] or None not in (
-                            clock(pos), clock(peer))) and _told(reason, numbers(pos), [numbers(peer)]):
+                    if reason is None and unnumbered(pos, peer) and posting_prints.agree(
+                            {**ours, "number": "", "digits": ""}, {**theirs, "number": "", "digits": ""}) == "balance":
+                        reason = "balance"
+                    timed = None not in (clock(pos), clock(peer))
+                    if reason and (timed or reason in ("posting", "number", "balance") and (reason != "balance" or ours["account"] == theirs["account"])
+                                   or not sheets and reason != "text" and ours["account"] == theirs["account"]) and _told(
+                                       reason, numbers(pos), [numbers(at) for at in (peer, *stands[peer])]):
                         reasons[pos, peer] = reason
-                edges[pos] = sorted((peer for peer in free if (pos, peer) in reasons), key=lambda peer: (_SURE[reasons[pos, peer]], peer))
+                        if reason == "balance" and not timed:
+                            coarse.add(pos)
+            for pair in _unproved(case, plan, by_position, reasons, coarse, excluded):
+                del reasons[pair]
+            # As ``_by_facts`` reads it: another issued number tells a second posting where the amount moved back at that time.
+            apart_too = {(pos, peer) for (pos, peer), reason in reasons.items() if reason == "posting" and not _told(
+                "number", numbers(pos), [numbers(at) for at in (peer, *stands[peer])])}
+            back = balance_tells_nothing(case, by_position, sorted({pos for pos, _ in apart_too}), excluded) if apart_too else ()
+            reasons = {pair: reason for pair, reason in reasons.items() if pair not in apart_too or pair[0] not in back}
+            for pos in mine:
+                edges[pos] = sorted((peer for peer in free if (pos, peer) in reasons),
+                                    key=lambda peer: (_SURE[reasons[pos, peer]], (pos, peer) in apart_too, peer))
             pairs = posting_prints.paired(dict(sorted(edges.items(), key=lambda item: min(
                 (_SURE[reasons[item[0], peer]] for peer in item[1]), default=9))))
             # What the file prints twice, number and all, is the one posting its first row was told to be.
@@ -1202,6 +1335,7 @@ def _between(plan, groups, settled, by_position, numbers, order, moved, apart, p
             for pos in mine:
                 if (told := pos if pos in pairs else again.get(pos, (None,))[0]) is not None:
                     found[pos] = pairs[told], reasons[told, pairs[told]]
+                    stands[pairs[told]].append(pos)
                 else:
                     kept.append(pos)
     return found
@@ -1249,7 +1383,7 @@ def across(case, plan, incoming, by_position, found, groups, numbers, originals,
     groups = [{path: [pos for pos in positions if pos in rows and pos not in again] for path, positions in files.items()}
               for files in groups]
     prints = {pos: (peer, _NOTES[reason].replace("已登记来源", "本次上传的另一份文件")) for pos, (peer, reason) in _between(
-        plan, groups, booked, by_position, numbers, order, moved, apart, parted).items()}
+        case, plan, groups, booked, by_position, numbers, order, moved, apart, parted, excluded, where=file_of).items()}
     return booked, {**prints, **again}
 
 

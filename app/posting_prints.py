@@ -376,7 +376,8 @@ def agree(one, other):
     named = apart(one["name"], other["name"]) and not _masked(one["name"], other["name"])
     if apart(one["account"], other["account"]) or not (one["account"] and other["account"]) and named:
         return None
-    if number or balance:
+    # An account paid out ends at zero after any payment: that balance alone names none.
+    if number or balance and balances[0]:
         return "number" if number else "balance"
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
     if one["number"] or other["number"] or named:
