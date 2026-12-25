@@ -10516,6 +10516,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     flag_code, letter, opposed = None, None, None
     for candidate in candidates.get("direction", []):
         raw = _value(row, candidate)
+        meant, stated = _flag_meant(raw, amount_sign)
         if candidate.get("coded_bank_csv") or (candidate.get("declared_dc")
                                                and _text(raw) in table_source_roles.CODED_BANK_DIRECTIONS):
             marker = _text(raw)
@@ -10527,7 +10528,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         value = _enum(raw)
         if _no_entry(value) and not (value == "-" and amount_sign is not None and amount_sign.get("plus_written")):
             continue
-        if (candidate.get("literal_payment_direction") and value not in _PAYMENT_DIRECTION_VALUES
+        if (candidate.get("literal_payment_direction") and not meant and value not in _PAYMENT_DIRECTION_VALUES
                 and not (amount_sign is not None and value.isdigit())):
             unproved_payment_marker |= bool(value)
             continue
@@ -10537,6 +10538,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             direction_values.append("in")
         elif value in _OUT:
             direction_values.append("out")
+        elif meant:
+            direction_values.append(meant)
+            if stated:
+                notes["sign_convention"] = table_amount_sign.STATED_CONVENTION
+            _sign_used(amount_sign, "flag_word")
         elif (value and amount_sign is not None and amount_sign.get("report_codes")
               and table_amount_sign.letter_code(value) in table_amount_sign.REPORT_CODES):
             direction_values.append(table_amount_sign.REPORT_CODES[table_amount_sign.letter_code(value)])
@@ -11319,23 +11325,71 @@ def _report_layout(headers, candidates):
             and not candidates.get("balance") and table_amount_sign.REPORT_FIELDS <= {_norm(_text(header)) for header in headers})
 
 
-def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current):
-    """Whether ``told`` of the flags of the timed rows, up to a header that moves their column."""
+def _flag_meant(raw, reading):
+    """(the direction a flag of the whole column's own pair, or of the user's word for it, means; whether the user
+    said so). A word a rule reads by itself is never asked here: the user's word does not turn it."""
+    if reading is None or not (text := _enum(raw)):
+        return None, False
+    if way := (reading.get("word_pair") or {}).get(table_amount_sign.letter_code(text).replace("帐", "账")):
+        return way, False
+    way = (reading.get("stated_flags") or {}).get(text)
+    return (way, True) if way and not _flag_read(raw, reading) else (None, False)
+
+
+def _flag_read(raw, reading):
+    """Whether a rule reads this flag from its writing alone, the user's word aside."""
+    value = _enum(raw)
+    code = table_amount_sign.letter_code(value)
+    return bool(value in _IN or value in _OUT or code.replace("帐", "账") in (reading.get("word_pair") or {})
+                or reading.get("report_codes") and code in table_amount_sign.REPORT_CODES
+                or (reading.get("letters") if code in table_amount_sign.LETTERS else table_amount_sign.flag_word(value)))
+
+
+FLAG_VALUES, FLAG_VALUE_LENGTH = 24, 32
+OPEN_FLAGS = "direction_values"
+
+
+def _open_flags(seen, plan):
+    """Keep on each document the flags of its direction columns that no rule reads: [{header_row, column, heading,
+    values}], each value with its rows, how many of them wait, and what the user said it means. A table whose
+    balances read them all has nothing to say."""
+    waiting = {(record["member_path"], record["source_row"]) for record in plan["records"] if record["disposition"] == "unresolved"
+               and {"invalid_direction", "missing_direction"} & {record["reason_code"], *(record["details"].get("validation_issues") or "").split(",")}}
+    documents = {document["member_path"]: document for document in plan["documents"]}
+    for (path, header_row, column, heading), words in seen.items():
+        values = [{"value": text, "rows": len(rows), "waiting": sum((path, row) in waiting for row in rows), "direction": way}
+                  for text, way, rows in words.values()]
+        if any(item["waiting"] or item["direction"] for item in values) and len(values) <= FLAG_VALUES and all(
+                len(item["value"]) <= FLAG_VALUE_LENGTH for item in values) and path in documents:
+            documents[path].setdefault(OPEN_FLAGS, []).append(
+                {"header_row": header_row, "column": column, "heading": heading, "values": values})
+
+
+def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current, *, whole=False):
+    """What ``told`` finds in the flags of the timed rows, up to a header that moves their column; ``whole``: and
+    again from where that column's own header returns."""
     columns = tuple(item["index"] for item in candidates.get("direction", ()) if "index" in item)
     key = path, columns, tuple(map(_text, headers))
     if key not in cache:
         names = {_text(headers[index]) for index in columns if index < len(headers)}
 
         def written():
+            moved = False
             for cells in (current, *raw_rows[header:]):
                 if not cells:
                     continue
                 if any(_text(cell) in names and index not in columns for index, cell in enumerate(cells)):
-                    return
+                    if not whole:
+                        return
+                    moved = True
+                elif moved and columns and all(index < len(cells) and _text(cells[index]) == _text(headers[index]) for index in columns):
+                    moved = False
+                if moved:
+                    continue
                 flags = [text for index in columns if index < len(cells) and (text := _text(cells[index])) and text not in names]
                 if flags and any(_time(_value(cells, item)) is not None for item in candidates.get("trade_time", ())):
                     yield from flags
-        cache[key] = bool(columns) and told(written())
+        cache[key] = told(written()) if columns else False
     return cache[key]
 
 
@@ -11843,7 +11897,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "declared": declared, "flagged_negative": bool(sign and sign.get("flagged_negative")),
         "wording": table_amount_sign.spending(text), "kind_wording": table_amount_sign.spending(book.get("type")),
         "earned": table_amount_sign.earned(text, book.get("type")),
-        "names_debt": table_amount_sign.names_debt(text, book.get("type")),
+        "names_debt": table_amount_sign.names_debt(text, book.get("type")), "kind_debt": table_amount_sign.names_debt(*book.get("kinds", ())),
         "cash": table_amount_sign.cash_drawn(book.get("type")),
         "any_interest": table_amount_sign.names_interest(text, book.get("type")),
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
@@ -12943,7 +12997,9 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows):
+    def __init__(self, units, day_orders, header_rows, flag_values):
+        # What the user said the flags of a direction column mean; it applies while that column is the direction.
+        self.flag_values = {place: {_enum(text): way for text, way in words.items()} for place, words in (flag_values or {}).items()}
         self.units = {region: dict(columns) for region, columns in (units or {}).items() if columns}
         self.day_orders = {region: dict(columns) for region, columns in (day_orders or {}).items() if columns}
         self.header_rows = {path: tuple(sorted(rows)) for path, rows in (header_rows or {}).items() if rows}
@@ -13062,19 +13118,20 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 
 @contextlib.contextmanager
-def region_readings(units=None, day_orders=None, header_rows=None):
+def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
     names no unit or one that cannot be read. ``day_orders``: the same key, {column: "dmy" or "mdy"}, for
     a column whose dates do not prove their order. ``header_rows``: {member_path: [row]}, for a member
     in which no header was recognised; what each column means is still the rules' and model_columns'.
+    ``flag_values``: {(member_path, header_row, column): {a flag no rule reads: "in" or "out"}}, the user's word.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows)
-    token = _REGION_READINGS.set(readings if readings.wanted else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values else None)
     try:
         yield
     finally:
@@ -13201,6 +13258,14 @@ def _stated_day_orders(path, header_row, headers, candidates):
     readings.met.add(("day", (_member_path(path), header_row)))
     region = (path, tuple(_text(header) for header in headers))
     return {(*region, column - 1): order for column, order in stated.items()}
+
+
+def _stated_flags(path, header_row, candidates):
+    """{flag: direction} the user gave the values of this region's one direction column."""
+    readings, columns = _REGION_READINGS.get(), [item["index"] for item in candidates.get("direction", ()) if "index" in item]
+    if not readings or not header_row or len(columns) != 1:
+        return {}
+    return readings.flag_values.get((_member_path(path), header_row, columns[0] + 1), {})
 
 
 def _model_region(path, header_row):
@@ -16069,7 +16134,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
-    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags = [], set(), set(), {}, {}, {}, {}
+    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs = [], set(), set(), {}, {}, {}, {}, {}
+    # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
+    seen_flags, first_headers = {}, {}
+
+    def first_header(headers):
+        """The first header row of this member that reads as this one does: a header printed again heads one column."""
+        own = document["header_rows"][-1] if document["header_rows"] else 0
+        return first_headers.setdefault((sheet["path"], tuple(map(_text, headers))), own)
     asked_states = set()  # Members whose unexplained status codes were asked about.
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
@@ -16913,6 +16985,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "letters": exported_codes and not letters_turned and _flags_all(
                                      table_amount_sign.paired_letters, raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_letters, sheet["path"], row),
+                                 "word_pair": _flags_all(
+                                     lambda flags: table_amount_sign.word_pair(flag for flag in flags if not _no_entry(_enum(flag))),
+                                     raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                     candidates, headers, flag_pairs, sheet["path"], row, whole=True),
+                                 "stated_flags": _stated_flags(sheet["path"], first_header(headers), candidates),
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
@@ -16981,6 +17058,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         money_row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if sign_options is not None and actual_mode == "B":
+                    for item in row_money_candidates.get("direction", ()):
+                        if "index" in item and (flag := _text(_value(money_row, item))) and not _no_entry(_enum(flag)) and not _flag_read(flag, sign_options):
+                            place = sheet["path"], first_header(headers), item["index"] + 1, _text(headers[item["index"]])
+                            words = seen_flags.setdefault(place, {})
+                            # Two writings of one word (Ab, AB) are one value, shown as first written.
+                            words.setdefault(_enum(flag), (flag, sign_options["stated_flags"].get(_enum(flag)), []))[2].append(index)
                 if adopted and adopted["direction"]:
                     outcome = (kept.get(("direction", adopted["direction"])) or read_row(money_row, adopted["direction"]))[0]
                     result, disposition, reason, parsed_details = outcome
@@ -17943,6 +18027,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         retained_directions.retain_ordinary_codes(plan, sheets[0])
     if identity_rows:
         _identity_balance_alert(plan, identity_rows)
+    if seen_flags:
+        _open_flags(seen_flags, plan)
     refresh_stats(plan)
     if (prove_previous_money and plan["profile"] == VOUCHER_REFERENCE_PROFILE
             and len(plan["documents"]) == 1 and plan["documents"][0]["header_rows"] == [1]

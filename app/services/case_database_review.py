@@ -13,6 +13,8 @@ SCHEMA_TOOL = "case_db_schema"
 QUERY_TOOL = "case_db_query"
 SUMMARY_TOOL = "case_db_summary"
 DRILL_TOOL = "case_db_drill"
+# Never offered to the model: the host asks it for the records a file of the Agent is to hold.
+EXPORT_TOOL = "case_db_export"
 # The tools as a review meets them: their columns, groups, limits and texts. Part of the reviewer's name
 # (decisions.review.REVIEW_VERSION), so a change of any of them is measured anew.
 VERSION = "case-tools-v2"
@@ -188,6 +190,17 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
     flows = canvas_flows.Flows(canvas_flows.Facts() if facts is None else facts, opened, scope["canvas_id"])
     tools = _bound(scope, active, lambda flow: True, canvas=flows)
     summary = tools.pop(SUMMARY_TOOL)
+    export = tools.pop(EXPORT_TOOL)
+
+    def carry(conditions):
+        flows.carried = None
+        try:
+            refused = export.run(scope, conditions).text
+        except evidence.Unavailable as error:
+            raise investigate.ReviewToolFailure(error.args[0] if error.args else "unavailable") from None
+        return flows.carried, refused
+
+    flows.facts.carry = carry
     lent = official_review_wire.check_tools(
         investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope))
 
@@ -278,6 +291,9 @@ def _bound(scope, active, permitted, *, canvas):
                 result = _query_result(snap, target, bound=True, canvas=canvas)
             elif canvas and name == SUMMARY_TOOL:
                 result = evidence.Finding(canvas.read(snap, target), {}, (), False)
+            elif canvas and name == EXPORT_TOOL:
+                canvas.carried = canvas.rows(snap, target)
+                result = evidence.Finding("", {}, (), False)
             else:
                 result = pages.read(snap, target)
                 if canvas:
@@ -298,7 +314,7 @@ def _bound(scope, active, permitted, *, canvas):
                 raise evidence.Unavailable(error.code) from None
             if canvas and error.code == "busy":
                 canvas.facts.unread = str(error)
-            if canvas and name != SUMMARY_TOOL and error.code in ("memory", "timeout"):
+            if canvas and name not in (SUMMARY_TOOL, EXPORT_TOOL) and error.code in ("memory", "timeout"):
                 canvas.facts.unfinished.add(asked)  # The summary keeps its own.
             text, cut = evidence.render(str(error), limit)
             result = evidence.Finding(text, {"refused": 1}, (), cut)
@@ -314,6 +330,7 @@ def _bound(scope, active, permitted, *, canvas):
         return result
 
     return {
+        **({EXPORT_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, EXPORT_TOOL), "", _SUMMARY)} if canvas else {}),
         SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(
             limit=CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT, run=lambda b, t: read(b, t, SCHEMA_TOOL),
             **({"description": "只在要自己写 SQL 时用，列出表和列。查金额、笔数、来往、流水号和原件直接用 case_db_summary。"} if canvas else {})),

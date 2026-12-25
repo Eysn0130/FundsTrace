@@ -1,0 +1,16 @@
+[package]
+name = "agent-guard"
+version = "0.2.1"
+edition = "2021"
+rust-version = "1.85"
+description = "Starts an Agent Host that Windows itself keeps out of the app's data"
+publish = false
+
+# No dependencies: the few Win32 calls are declared in src/win.rs.
+[dependencies]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -118,6 +118,9 @@ describe('columns the background models suggest', () => {
       client.preview = vi.fn(async () => ({ ...preview, table_summary: { ...preview.table_summary!, reason_counts: { [reason]: 2 } } }) as ImportPreview);
       show(client);
       await screen.findByLabelText('映射本方账号');
+      // The line is held back while the models are asked, and the selects are there before their answer.
+      await waitFor(() => expect(client.columnDecisions).toHaveBeenCalled());
+      await waitFor(() => expect(screen.queryByText(/正在识别/)).toBeNull());
       expect(screen.queryAllByText(/^尚缺/)).toHaveLength(lines);
     });
 
@@ -691,4 +694,66 @@ it('shows restored locations without using the old withdrawal or confirmation', 
   expect(screen.queryByRole('button', { name: /撤回.*摘要/ })).toBeNull();
   expect(screen.getByRole('button', { name: /继续导入/ })).toBeTruthy();
   expect(client.repreview).not.toHaveBeenCalled();
+});
+
+describe('what the values of a direction column mean', () => {
+  const headings = [...columns, 'SYN-标记'];
+  const withFlags = (directions: Record<string, 'in' | 'out' | null>, waiting: number) => {
+    const base = summary(preview.mapping);
+    return { ...preview, columns: headings, column_questions: 0, mapping: { ...preview.mapping, direction: headings[3] },
+      table_summary: { ...base, documents: [{ ...base.documents[0], columns: headings, direction_values: [{ header_row: 1, column: 4, heading: headings[3],
+        values: Object.entries(directions).map(([value, direction]) => ({ value, rows: 5, waiting, direction })) }] }],
+        mapping_evidence: [...base.mapping_evidence, { member_path: 'table.csv', header_row: '1', field: 'direction', column: headings[3],
+          column_index: '4', basis: 'manual_override', candidate_count: '1' }] } } as unknown as ImportPreview;
+  };
+  it('lets the user give each value a direction, sends them in one preview, and shows what was said', async () => {
+    const client = clientFor([{ pending: 0 }]);
+    client.preview = vi.fn(async () => withFlags({ 甲: null, 乙: null }, 5));
+    client.repreview = vi.fn(async () => withFlags({ 甲: 'in', 乙: 'out' }, 0));
+    show(client);
+    fireEvent.change(await screen.findByRole('combobox', { name: /“甲”的收支含义/ }), { target: { value: 'in' } });
+    expect(row(headings[3]).textContent).toContain('收支含义待指定');
+    fireEvent.change(screen.getByRole('combobox', { name: /“乙”的收支含义/ }), { target: { value: 'out' } });
+    expect(row(headings[3]).textContent).not.toContain('待指定');
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, expect.objectContaining({
+      direction_values: [{ member_path: 'table.csv', header_row: 1, column: 4, values: { 甲: 'in', 乙: 'out' } }] }), expect.any(AbortSignal)));
+    const said = await screen.findByRole('combobox', { name: /“甲”的收支含义/ }) as HTMLSelectElement;
+    await waitFor(() => expect(said.disabled).toBe(false));
+    expect(said.value).toBe('in');
+    // Taking one back sends the other alone.
+    fireEvent.change(said, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenLastCalledWith(preview.import_id, expect.objectContaining({
+      direction_values: [{ member_path: 'table.csv', header_row: 1, column: 4, values: { 乙: 'out' } }] }), expect.any(AbortSignal)));
+  });
+  it('shows the values of a later table under other headings and keeps the words said for a table not shown', async () => {
+    const client = clientFor([{ pending: 0 }]), told = withFlags({ 甲: null }, 5);
+    const [first] = told.table_summary!.documents as Record<string, unknown>[];
+    const said = { value: '丙', rows: 2, waiting: 0, direction: 'out' };
+    told.table_summary!.documents = [{ ...first, header_rows: [1, 9], region_columns: { 9: ['SYN-另一', 'SYN-方向'] },
+      direction_values: [...first.direction_values as object[], { header_row: 9, column: 2, heading: 'SYN-方向', values: [said] }] },
+      { ...first, member_path: 'other.csv', role: 'attachment', direction_values: [{ header_row: 1, column: 4, heading: headings[3], values: [said] }] }] as never;
+    client.preview = vi.fn(async () => told);
+    show(client);
+    const choice = await screen.findByRole('combobox', { name: /“甲”的收支含义/ });
+    expect(row('SYN-方向')).toBeTruthy();
+    choice.focus();
+    fireEvent.change(choice, { target: { value: 'in' } });
+    expect(document.activeElement).toBe(screen.getByRole('combobox', { name: /“甲”的收支含义/ }));
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalled());
+    const sent = vi.mocked(client.repreview).mock.calls[0][1].direction_values!;
+    expect(sent.map(item => [item.member_path, item.header_row, item.values])).toEqual(expect.arrayContaining([
+      ['table.csv', 1, { 甲: 'in' }], ['table.csv', 9, { 丙: 'out' }], ['other.csv', 1, { 丙: 'out' }]]));
+  });
+  it('stops saying a column is confirmed once the confirmation is taken back', async () => {
+    const client = clientFor([{ pending: 0 }]);
+    client.preview = vi.fn(async () => withFlags({ 甲: null }, 5));
+    show(client);
+    fireEvent.click(await screen.findByRole('button', { name: /撤销确认，收支方向/ }));
+    expect(row(headings[3]).textContent).toContain('已撤销 · 待重新预览');
+    expect(row(headings[3]).textContent).not.toContain('已确认');
+    expect(screen.queryByRole('combobox', { name: /的收支含义/ })).toBeNull();
+  });
 });
