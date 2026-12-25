@@ -280,15 +280,23 @@ def test_expired_upload_cleanup_releases_registered_cache(client, database, make
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
 
 
-def test_case_modified_preview_is_ineligible_for_reuse(client, database, make_case, monkeypatch):
+def test_what_the_case_wrote_into_a_preview_is_not_reused(client, database, make_case, monkeypatch):
     cid = make_case('Synthetic impure preview')
     original = imports._bind_table_plan
+    outcomes = iter(('Synthetic outcome at the preview', 'Synthetic outcome at the commit'))
     def change(case_id, parsed, **kwargs):
+        record = parsed[0].attrs['table_plan']['records'][0]
+        assert 'Synthetic outcome' not in str(record['details'])
         original(case_id, parsed, **kwargs)
-        parsed[0].attrs['table_plan']['records'][0]['details']['reason'] = 'Synthetic case-bound outcome'
+        record = parsed[0].attrs['table_plan']['records'][0]
+        record['details']['reason'] = next(outcomes)
     monkeypatch.setattr(imports, '_bind_table_plan', change)
-    view(client, cid)
-    assert cache._slot is None
+    preview = view(client, cid)
+    assert 'Synthetic outcome' not in str(cache._slot[1][0].attrs['table_plan']['records'][0]['details'])
+    monkeypatch.setattr(imports, '_parse', no_parse)
+    assert complete(client, cid, preview)['stage'] == 'done'
+    details = database.q_raw('select details_json from import_records where case_id=?', [cid])[0]['details_json']
+    assert 'at the commit' in details and 'at the preview' not in details
 
 
 def test_withdrawal_between_preview_and_commit_is_revalidated(client, database, make_case, monkeypatch):
