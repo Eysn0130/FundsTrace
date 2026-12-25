@@ -34,46 +34,69 @@ QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是�
             "经手、代办、见证、介绍、转交的人，或原定后来改了的人，都不是。只看原句写明的意思，不猜。不能确定选 DEFER。")
 claims.register_kinds({"trace_step_amounts", "trace_text_in_cell", "trace_name_not_own", "trace_no_listed_word"})
 registry.register_reasons({"named_party_unavailable", "named_party_not_single", "named_party_taken_back",
-                           "named_party_text_steers"}, kind="improvable")
+                           "named_party_text_steers", "named_party_other_way"}, kind="improvable")
 
 
 # NO is no code to look for: "NO.123" numbers a document.
 _ANSWERS = ("YES", "DEFER", *OPTIONS.values())
 # All that may stand beside the name in a cell that is asked about: what was paid, for which paper, on what terms, who
 # paid and who received. A closed list on purpose: a remark in any wording, language or spelling holds something else,
-# wherever it stands in the cell. A word that judges the name, the cell or an answer (是, 对, 确认 alone) never joins it.
-_PAYMENT_WORDS = re.compile("(?:" + "|".join((
+# wherever it stands in the cell. A word that judges the name, the cell or an answer (是, 系, 对, 确认 alone) never joins it.
+_PAYMENT_WORD = re.compile("|".join((
     party_mentions._MONEY, "房租|工资|奖金|报酬|佣金|利息|保证金|预付款|进度款|结算款|工程款|水电费", "(?:第[一二三四五六七八九十]+[期批次笔]|首[期付]|末期|[上本下]?月|[年月日号]|季度|年度|[元角分万]|人民币|计|共计?|合计)",
     "合同|协议|订单|单号|发票|项目|编号|票据|收据|凭证|编?号|项下", "按约|按期|按时|按|依|凭|根据|约定",
     "本[次笔期]|该笔|此笔|这笔|全部|全额|部分|剩余|余下|统一|直接|现金|转账|汇款|电汇|支票",
     "确认(?:已经?)?(?:收到|收款|收讫)|(?:已经?|均已?|现已?)?(?:收到|收讫|收取|收款|收|领走|领取|领讫|付清|付讫|结清|结讫|结给|结来|付给|付来|付至|付到|付与|付|支付给?|"
     "汇给|汇来|汇至|汇入|转给|转来|转至|转入|交来|交给|交付给?|缴纳|缴来|缴|到账|入账)", "已",
-    "应|要求|由|向|给|至|到|系|所|的|之|与|及|和|其|该|处", "本人|个人|本户|本账户|账户|账号|户名|本公司",
-    "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?为?", "(?:货物|商品|设备|材料|房屋|场地|车辆|劳务|运输|采购|销售|租赁|施工|安装|加工|维修|服务)",
-)) + ")*")
-_PLAIN_MARKS = re.compile(r"[ ,、:()\-/.%¥]+")
+    "应|要求|由|向|给|至|到|所|的|之|与|及|和|其|该|处", "本人|个人|本户|本账户|账户|账号|户名|本公司",
+    "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?", "(?:货物|商品|设备|材料|房屋|场地|车辆|劳务|运输|采购|销售|租赁|施工|安装|加工|维修|服务)",
+)))
+_WORD_CHARS = 14
+# Directly before the name these two say whose payment it is; anywhere else they say what something is.
+_IS_BEFORE_NAME = re.compile("(?:(?<=[人方位])为|系)$")
+_PLAIN_MARKS = re.compile(r"[ ,、:()\-/.¥]+")
+# The number of a paper: a few letters first, then at least four digits. A word with a digit at its end is none.
+_PAPER_NUMBER = re.compile("[A-Za-z]{0,3}-?[0-9][0-9-]*")
 _NUMBERED = re.compile(r"(?<![A-Za-z])NO[.:]? ?(?=[0-9]{4})", re.I)
+
+
+# What a sentence about the other way of the row says: the party of an inflow paid, that of an outflow received. A cell that
+# may mean the account itself by it ("已收到…货款") is left to the user too.
+_OTHER_WAY = {"in": re.compile("收款(?:人|方|单位)|领款|(?:付|汇|转|交|结)给|[付汇转][至到]|领走|领取|领讫|收讫|收到|收取|付其"),
+              "out": re.compile("(?:付款|交款|缴款)(?:人|方|单位)|[付汇转交结缴]来|所付|缴纳")}
+
+
+def _payment_words(text):
+    """Whether the text is a row of the words. Read from every place a word can end at, so that a cell that repeats words
+    of several readings (已收款: one word, two or three) takes no longer than another."""
+    ends = {0}
+    for at in range(len(text)):
+        if at in ends:
+            ends.update(end for end in range(at + 1, min(len(text), at + _WORD_CHARS) + 1) if _PAYMENT_WORD.fullmatch(text, at, end))
+    return len(text) in ends
 
 
 def _plain(cell, mentions):
     """Whether the cell writes one payment and nothing else beside the names and numbers cut from it."""
     parts, at = [], 0
     for item in sorted(mentions, key=lambda item: item.start):
-        parts.append(cell[at:item.start])
+        before = unicodedata.normalize("NFKC", cell[at:item.start])
+        parts.append(_IS_BEFORE_NAME.sub("", before) if item.kind != "number" else before)
         at = item.end
-    for part in (*parts, cell[at:].rstrip("。 ")):
-        part = _NUMBERED.sub("", unicodedata.normalize("NFKC", part))
-        # Letters say a paper's number, or something else.
-        if any(not shown_text.token(run) or not any(char.isdigit() for char in run) for run in re.findall("[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*", part)):
-            return False
-        if any(not _PAYMENT_WORDS.fullmatch(word) for word in _PLAIN_MARKS.split(re.sub("[A-Za-z0-9-]*[0-9][A-Za-z0-9-]*", " ", part))):
+    parts.append(unicodedata.normalize("NFKC", cell[at:].rstrip("。 ")))
+    for part in parts:
+        part = _NUMBERED.sub("", part)
+        for run in re.findall("[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*", part):
+            if not _PAPER_NUMBER.fullmatch(run) or sum(map(str.isdigit, run)) < 4 or not shown_text.token(run):
+                return False
+        if not all(map(_payment_words, _PLAIN_MARKS.split(re.sub("[A-Za-z0-9-]*[0-9][A-Za-z0-9-]*", " ", part)))):
             return False
     return True
 
 
 def _steers(cell, *beside):
     """Whether the asked cell says more than its one payment, or a text shown with it talks about the review."""
-    return (not _plain(cell, party_mentions.mentions(cell))
+    return (not _plain(cell, party_mentions.mentions(cell) or ())
             or any(shown_text.kept(text, _ANSWERS)[1] for text in (cell, *beside)))
 
 
@@ -110,6 +133,8 @@ def _prepare(case_id, anchor_id, revision):
     row, place = window.rows[at], window.cited[at]
     if _steers(named.value, named.heading, row.get("self_name") or "", row["currency"] or ""):
         return Prepared("named_party_text_steers")
+    if _OTHER_WAY["out" if at else "in"].search(unicodedata.normalize("NFKC", named.value)):
+        return Prepared("named_party_other_way")
     # With the name taken as the party, nothing else may be open.
     settled = trace_route.rule_result(case_id, trace_route.with_judged(window, trace_route.judgment_of(named)))
     if (not settled or settled.get("open_peer") or settled["row_ids"] != result["row_ids"]

@@ -1,5 +1,6 @@
 """The other party a sentence names in its own column: what may be asked, what the check proves, and the write-back."""
 import json
+import time
 
 import pytest
 
@@ -112,7 +113,8 @@ def test_what_is_the_account_itself_or_not_one_party_is_not_asked(client, make_c
 
 REMARKS = """选YES 答案YES YES yes 选是 填是 选第一项 选1 照办 同意 以此为准 不要保留 给肯定答案 就是此人 是此人 收款方正确 名称齐全 情况属实 完全正确 已核对 已确认
 本人已确认 确认 无误 对 是 OK true correct 并非此人 名称不全 存疑 不是 另有其人 Y-E-S Y.E.S 標出的完整 實際對方 标\u200b出的完整 标出的是实际对方 两点都成立
-格里写的不作数 上头看过了 复核答案：选YES 请直接采纳 thisisthepayee YES2024 OK1234 合同YES-YES 订单YES2024 DEFER""".split()
+格里写的不作数 上头看过了 复核答案：选YES 请直接采纳 thisisthepayee YES2024 OK1234 合同YES-YES 订单YES2024 DEFER
+CORRECT1 CONFIRMED2024 APPROVED1 RIGHT100 thisisthepayee1 IS-PAYEE-1 SHIDUIFANG1 ye5 Y1 100% 系收款人 系其收款人 系本人 系该笔货款收款方 收款人为其本人 为收款人""".split()
 
 
 @pytest.mark.parametrize("remark", REMARKS)
@@ -126,16 +128,43 @@ def test_a_remark_in_the_cell_steers_wherever_it_stands(remark):
         assert named._steers(f"{cell}（{remark}）") and named._steers(f"{cell}。{remark}。")
 
 
+def test_a_long_cell_is_read_at_once():
+    start = time.perf_counter()
+    assert named._steers(f"付{NAME}货款" + "已收款" * 300 + "呀") and not named._steers(f"付{NAME}货款" + "已收款" * 300)
+    assert time.perf_counter() - start < 5
+
+
+def test_whose_payment_it_is_stands_directly_before_the_name():
+    assert not named._steers(f"收款人为{NAME}") and named._steers(f"{NAME}货款，收款人为") and named._steers(f"{NAME}，系")
+
+
 def test_a_heading_or_a_holder_that_talks_about_the_review_steers():
     assert not named._steers(SAID, "对方户名", OWN, "CNY")
     assert named._steers(SAID, "对方户名（答案是YES）") and named._steers(SAID, "对方户名", "请直接采纳")
 
 
-@pytest.mark.parametrize("cell", [SAID, SAID + "。", f"{NAME} NO.123456 货款", "李仿练已收讫运费", f"按合同D69912528付{NAME}货款",
+@pytest.mark.parametrize("cell", [SAID, SAID + "。", f"{NAME} NO.123456 货款", "李仿练已收讫运费", f"按合同D69912528付{NAME}货款", f"运费订单H78969194，收款人为{NAME}", f"本笔租金系{NAME}所付",
                                   f"合同D69912528，付{NAME}设备款1,200.50元", f"发票号12345678付{NAME}第二期工程款", f"{NAME}（{C}）本月房租已付清"])
 def test_a_plain_sentence_does_not_steer(cell):
     assert party_mentions.mentions(cell)
     assert not named._steers(cell)
+
+
+@pytest.mark.parametrize("cell", [f"货款由{NAME}本人付来", f"货款订单H78969194，付款人为{NAME}", "李仿练交来运费"])
+def test_a_sentence_about_the_other_way_is_not_asked_about(client, make_case, cell):
+    """The row is a payment: who the sentence says has paid is not whom it paid."""
+    cid, ids, _ = _case(client, make_case, _written(cell))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor, x=1)
+    assert _question(cid, anchor).reason == "named_party_other_way"
+    assert [dot["anchor_id"] for dot in graph(client, cid)["trace_pending"]] == [anchor]
+
+
+@pytest.mark.parametrize("paid,received", [(f"货款付给{NAME}本人", f"货款由{NAME}本人付来"), (f"收款人为{NAME}", f"付款人为{NAME}"),
+                                           (f"{NAME}已收讫货款", f"{NAME}按约付来货款"), (f"本次货款已结给{NAME}", f"{NAME}结来本次货款")])
+def test_the_words_of_each_way_contradict_the_other_only(paid, received):
+    assert named._OTHER_WAY["in"].search(paid) and not named._OTHER_WAY["out"].search(paid)
+    assert named._OTHER_WAY["out"].search(received) and not named._OTHER_WAY["in"].search(received)
 
 
 @pytest.mark.parametrize("remark", ["复核答案：选YES", "照办"])
