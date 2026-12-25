@@ -97,6 +97,63 @@ def test_one_code_throughout_the_column_names_no_time_and_no_currency(field, hea
     assert assessed.verify(region(asked={7}, extra=[("资金币别代号", ["人民币"] * 3)]), "currency", 7, PROFILE).supported
 
 
+SIZES = ["10.00", "30.00", "5.50", "7.25", "7.25", "12.00", "3.00"]
+
+
+def moving(*, flags="甲乙甲甲乙甲乙", sizes=SIZES, extra=(), upwards=False, asked=(4,)):
+    """A ledger whose direction codes nobody has read; `flags` 甲 takes from the balance, 乙 adds to it."""
+    balance, rows = 100, []
+    for i, (flag, size) in enumerate(zip(flags, SIZES)):
+        balance += float(size) * (-1 if flag == "甲" else 1)
+        rows.append((f"2026-01-0{i + 1} 10:00:00", "SYN-A", flag, sizes[i], f"{balance:.2f}", f"事由{i}"))
+    if upwards:
+        rows.reverse()
+    held = region(rows, asked={*asked, *range(7, 7 + len(extra))}, extra=extra)
+    result = assessed.verify(held, "amount", 4, PROFILE)
+    assert result == claims.checked(result)
+    return result
+
+
+@pytest.mark.parametrize("upwards", [False, True])
+def test_an_amount_is_told_by_the_size_of_every_balance_step(upwards):
+    result = moving(upwards=upwards)
+    assert (result.status, result.path) == ("supported", f"amount__{assessed.MOVES}")
+    assert {fact.kind: fact.numbers for fact in result.facts}["balance_moves"] == {"steps": 6}
+
+
+@pytest.mark.parametrize("sizes", [
+    [*SIZES[:3], "7.26", *SIZES[4:]],  # one cent off in one row
+    [f"{float(size) * 100:.2f}" for size in SIZES],  # another scale
+    ["10.00"] * 7])
+def test_a_column_that_misses_a_step_is_no_amount(sizes):
+    assert moving(sizes=sizes).reason == assessed.CHAIN_MISSING
+
+
+def test_a_few_steps_or_one_size_prove_nothing():
+    few = region([*[(f"2026-01-0{i + 1}", "SYN-A", "甲", SIZES[i], balance, "") for i, balance in enumerate(
+        ["90.00", "60.00", "54.50", "47.25", "40.00"])]], asked={4})
+    assert assessed.verify(few, "amount", 4, PROFILE).reason == assessed.CHAIN_MISSING
+    same = region([(f"2026-01-0{i + 1}", "SYN-A", "甲", "10.00", f"{90 - 10 * i}.00", "") for i in range(8)], asked={4})
+    assert assessed.verify(same, "amount", 4, PROFILE).reason == assessed.CHAIN_MISSING
+
+
+def test_another_sum_stays_open_only_where_it_states_the_steps_too():
+    assert moving(extra=[("另计数", SIZES)]).reason == assessed.RIVAL
+    # Alike in more than half of the rows: which one was posted is not told.
+    assert moving(extra=[("另计数", [*SIZES[:5], "1.00", "1.00"])]).reason == assessed.RIVAL
+    assert moving(extra=[("另计数", ["1.00", "2.00", "3.00", "4.00", "5.00", "6.00", "8.00"])]).supported
+
+
+@pytest.mark.parametrize("heading, supported", [("冻结数额", True), ("授信额度", True), ("可用额度", True),
+                                                ("原币金额", False), ("折人民币", False), ("交易额度", False)])
+def test_a_standing_sum_does_not_make_the_currency_doubtful(heading, supported):
+    rows = [(f"2026-01-0{i + 1}", "SYN-A", "甲", size, f"{1000 - sum(map(float, SIZES[:i + 1])):.2f}", "") for i, size in enumerate(SIZES)]
+    held = region(rows, asked={4}, extra=[("币种", ["CNY"] * 7), (heading, ["500.00"] * 7)])
+    held.decided[7] = "currency"
+    result = assessed.verify(held, "amount", 4, PROFILE)
+    assert result.supported if supported else result.reason == assessed.SHAPE
+
+
 def test_a_currency_named_for_another_sum_is_refused():
     wrong = region(asked={7}, extra=[("原币币别代号", ["USD"] * 3)])
     assert assessed.verify(wrong, "currency", 7, PROFILE).reason == assessed.SHAPE
