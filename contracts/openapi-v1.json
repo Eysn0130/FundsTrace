@@ -1520,6 +1520,21 @@
             ],
             "title": "Column Edits"
           },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -1924,6 +1939,55 @@
           "out"
         ],
         "title": "DirectionAmounts",
+        "type": "object"
+      },
+      "DirectionValues": {
+        "additionalProperties": false,
+        "description": "What the user says the values of one direction column mean: only values the preview lists as open\n(`documents[].direction_values`).",
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "enum": [
+                "in",
+                "out"
+              ],
+              "type": "string"
+            },
+            "maxProperties": 24,
+            "minProperties": 1,
+            "propertyNames": {
+              "maxLength": 32,
+              "minLength": 1
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "values"
+        ],
+        "title": "DirectionValues",
         "type": "object"
       },
       "EventSummary": {
@@ -9043,6 +9107,21 @@
             ],
             "title": "Column Edits"
           },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -11281,6 +11360,21 @@
               }
             ],
             "title": "Column Edits"
+          },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
           },
           "mapping": {
             "additionalProperties": {

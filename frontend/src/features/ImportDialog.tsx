@@ -435,7 +435,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
             {item.replacement && item.phase === 'ready' && <p role="status">
               {item.replacement.rowsChanged && '可计入行数与原导入不同，请核对。'}确认导入后将替换原批次 {item.replacement.batchId}，目前仍保留原记录。
             </p>}
-            <ImportColumnMappings key={`${item.importId}:${preview?.ready_evidence?.revision}:${selected?.id}:${item.dirty}`}
+            <ImportColumnMappings key={`${item.importId}:${preview?.ready_evidence?.revision}:${selected?.id}`}
               item={item} documents={documents} mappingRows={mappingRows} classified={classified} flow={flow}
               disabled={processing || state.withdrawing || anyUnknown} canApply={!!client.previewLateColumns} canAsk={!!client.askColumn}
               onEdit={field => {

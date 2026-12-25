@@ -477,8 +477,8 @@ def test_nonempty_session_listing_matches_public_contract(client, database, make
     assert expected == {"mode": preview["mode"], "mapping": preview["mapping"],
                         "ready_revision": preview["ready_evidence"]["revision"]}
     # The public saved request includes CommitRequest's optional defaults.
-    expected.update(reference_policy=None, column_edits=None, column_decisions=None, material_group_id=None,
-                    self_accounts=[], mark_accounts=None, reference_policy_basis=None)
+    expected.update(reference_policy=None, column_edits=None, column_decisions=None, direction_values=None,
+                    material_group_id=None, self_accounts=[], mark_accounts=None, reference_policy_basis=None)
     assert response.json() == listing
 
 
