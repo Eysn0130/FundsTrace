@@ -25,7 +25,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
-from itertools import accumulate, product
+from itertools import accumulate, combinations, product
 from math import prod
 from typing import NamedTuple
 import hashlib
@@ -365,11 +365,19 @@ def joined(rows):
     return said
 
 
+def named_apart(one, other):
+    """Whether two rows name two counterparties: by account, or by name where one of them writes no account."""
+    return bool(one["account"] and other["account"] and one["account"] != other["account"]
+                or not (one["account"] and other["account"]) and one["name"] and other["name"] and one["name"] != other["name"]
+                and not _masked(one["name"], other["name"]))
+
+
 def agree_all(row, rows):
     """``agree`` of a row and a posting that several rows state: with all of them, and with what they say together.
 
     One of them may prove the row that posting. None that writes otherwise may stand in the way: a cell the first
-    of them leaves blank, a shorter summary or a masked name would else join two rows that differ.
+    of them leaves blank, a shorter summary or a masked name would else join two rows that differ. Where number and
+    balance have joined rows that name two counterparties already, the one they name tells nothing any more.
     """
     if len(rows) == 1:
         return agree(row, rows[0])
@@ -380,10 +388,8 @@ def agree_all(row, rows):
     reasons = [agree(row, one) for one in every]
     for proof in ("posting", "number", "balance"):
         if proof in reasons:
-            if proof != "posting" and any(
-                    row["account"] and one["account"] and row["account"] != one["account"]
-                    or not (row["account"] and one["account"]) and row["name"] and one["name"] and row["name"] != one["name"]
-                    and not _masked(row["name"], one["name"]) for one in every):
+            if proof != "posting" and any(named_apart(row, one) for one in every) and not any(
+                    named_apart(one, other) for one, other in combinations(rows, 2)):
                 return None
             return proof
     return None if None in reasons else "text" if "text" in reasons else "blank"

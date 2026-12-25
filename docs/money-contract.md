@@ -77,8 +77,8 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 
 | What the rows write | Payments | Question |
 | --- | --- | --- |
-| 1. Two different transaction numbers, two different balances, or two different holders | two | none; two holders under one card are asked |
-| 2. One transaction number and one balance after the payment | one, whatever else differs. Two where the balances of a table show that the account paid twice, or where the amount moved back at that time and another issued number differs | none for one; two rows of one table are asked, those of two files with different issued numbers are not |
+| 1. Two different transaction numbers, two different balances, or two different holders | two | none, but these are asked: two transaction numbers of two files where the balance after both is one, not zero; two such numbers where a balance is missing and one file writes one of them beside a different payment too, unless they name two counterparties; two holders under one card |
+| 2. One transaction number and one balance after the payment | one, whatever else differs. Two where another issued number of one kind differs between two files, or where the balances of a table show that the account paid twice | none for one; two are asked |
 | 3. One transaction number, a balance missing | one, where the second is written or the ends agree, no issued number differs, and the table does not list the return under that number | the others |
 | 4. One balance, a number missing | one, where the balance is not zero, the counterparties agree, and the account cannot have come back to that balance: the second is written, or the day (the minute) the row writes holds less moved the other way than the amount | the others |
 | 5. Every cell of two rows of one table alike, the balance written | one, unless the balances show that the account moved twice. A row that writes only the day or the minute needs the balances on both sides of it, and one to the second the balance right before it where the table shows that its bank prints the closing balance of a second beside each row | the others |
@@ -89,11 +89,11 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 10. One row states a number or a balance, and the other states neither | two | yes |
 
 - Rows 2 to 4 are proof, the others are not. What is not proved is counted. A summary, a branch or a bank name proves neither one payment nor two.
-- Of two different numbers, one that a file also writes beside a different payment is no number: the rows are read as in row 4, and without a proof they count and are asked. The same number in both rows proves what row 2 or 3 says.
+- Two different real numbers of one kind are never joined by a balance (ruling of 2026-12-25): both rows count, and are asked. A voucher number beside a transaction number is of another kind and contradicts nothing, and a placeholder is no number.
 - A payment is what all the rows joined to it state together. A row that differs from any of them is not joined to it, though the row that came first left that cell blank, wrote less of a summary or masked the name.
 - A further issued number that only one of the two rows writes does not tell them apart.
-- Rows are matched one to one within each file. A pair whose issued numbers are the same goes before a pair that differs in one.
-- The table is the same for separate files in any order, a folder, a ZIP and the sheets of a workbook, with two exceptions. An import judges by what the case holds then: a file imported later that shows the balance never moving, or the money coming back, does not part two rows joined before it (a known limit, see [import lifecycle](import-lifecycle.md)). The other is row 8. Files are exports of a ledger, while the sheets of one workbook usually divide it, so without a number or a balance a match of a few rows is not taken for a copy.
+- Rows are matched one to one within each file. A row of the very facts of a registered payment is that payment before anything else is compared.
+- The table is the same for separate files in any order, a folder, a ZIP and the sheets of a workbook, with one exception, row 8. A file imported later may show that a balance proves nothing, because it never moves or the money came back within the day or the minute written: a row joined by that balance alone then counts on its own again, and is asked. Files are exports of a ledger, while the sheets of one workbook usually divide it, so without a number or a balance a match of a few rows is not taken for a copy.
 
 **两侧账本同一笔**（`ledger-mirror-pairs-v40`）。流水号原值保留。判断它能否作证时沿用账号占位词表，暂无、未知、不详、NaN 等不能证明两份账本对应。依赖余额闭合时，核对覆盖原账号、出具机构、币种和期间的余额声明。明确为可用余额等非账面余额，或者同币种相关账簿有时刻不明的有效记录时，不能仅凭该链折计。撤回相应来源后随案重算。
 

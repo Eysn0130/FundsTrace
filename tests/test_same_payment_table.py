@@ -51,7 +51,7 @@ def dated(*entries):
 NUMBERED = [but(BEFORE, paid="0"), but(PAY, paid="1"), but(BACK, paid="2"), but(PAY, paid="3"), but(NEXT, paid="4")]
 TABLE = {
     # Row of the table and what is special: (files, payments, questions), and the last two where sheets of one workbook differ.
-    "1 two numbers": ([[PAY, NEXT], [but(PAY, number="7")]], 3, 0),
+    "1 two numbers": ([[PAY, NEXT], [but(PAY, number="7")]], 3, 1),
     "1 two balances": ([[unnumbered(PAY)], [but(PAY, number="", balance="800.00")]], 2, 0),
     "1 two holders under one card": ([[but(PAY, card=OWN_CARD), but(NEXT, card=OWN_CARD)], [but(PAY, own=OWN_CARD, holder="合成丙")]], 3, 1),
     "2 number and balance": ([[but(PAY, note="货款", branch="一支行")], [but(PAY, note="往来", branch="二支行", **STRANGER)]], 1, 0),
@@ -59,11 +59,24 @@ TABLE = {
     "2 the first of the two": ([NUMBERED, [but(PAY, paid="1")]], 5, 0),
     "2 the balance moved twice": ([[but(BEFORE, balance="1100.00"), but(PAY, paid="1"), but(PAY, paid="2"), NEXT], [but(PAY, paid="2")]], 4, 0),
     "2 a return in the other file only": ([[PAY, PAY], [PAY, BACK]], 2, 0),
-    "2 between three files": ([[but(PAY, number="1")], [unnumbered(PAY)], [but(PAY, number="9")]], 2, 0),
+    "2 between three files": ([[but(PAY, number="1")], [unnumbered(PAY)], [but(PAY, number="9")]], 2, 1),
     "2 between three files, two balances": ([[but(PAY, balance="")], [PAY], [but(PAY, balance="800.00")]], 2, 0),
     "2 a number column one file leaves blank": ([[but(PAY, paid="1"), but(NEXT, paid="2")], [PAY, NEXT]], 2, 0),
-    "2 two payments, a return and a blank": ([[PAY, BACK], [but(PAY, paid="1", note="货款"), BACK], [but(PAY, paid="2", note="往来"), BACK]], 3, 0),
+    "2 two payments, a return and a blank": ([[PAY, BACK], [but(PAY, paid="1", note="货款"), BACK], [but(PAY, paid="2", note="往来"), BACK]], 3, 1),
     "3 a number column one file leaves blank": ([[but(PAY, paid="1", balance="")], [but(PAY, balance="")]], 1, 0),
+    "2 the return in a file of its own": ([[but(PAY, paid="1")], [but(PAY, paid="2")], [BACK]], 3, 1),
+    "2 three files, two counterparties": ([[but(PAY, **STRANGER)], [PAY], [but(PAY, balance="")]], 1, 0),
+    "2 three names, two counterparties": ([[but(PAY, other=("", "合成丁"))], [but(PAY, other=("", "合成乙"))], [but(unnumbered(PAY), other=("", "合成乙"))]], 1, 0),
+    "2 two numbers, each beside another payment": ([[PAY, but(PAY, number="9")], [but(PAY, **NAMELESS), row("11:00:00", "7.00", "893.00")],
+                                                    [but(PAY, number="9", **NAMELESS)]], 3, 0),
+    "2 two numbers and three summaries": ([[but(PAY, note="甲"), but(PAY, number="9", note="乙")], [PAY, row("11:00:00", "7.00", "893.00")],
+                                           [but(PAY, number="9", note="丙")]], 3, 0),
+    "4 a balance that a further file never moves": ([[PAY], [unnumbered(PAY)], [row("11:00:00", "7.00", "900.00", "5")]], 3, 1),
+    "4 the day alone, the return in a file of its own": ([dated(PAY), dated(unnumbered(PAY)), dated(unnumbered(BACK), NEXT)], 4, 1),
+    "4 a repeated number without a balance": ([[but(PAY, number="9"), OTHER_9], [but(PAY, balance="")]], 3, 1),
+    "4 a number of its return too": ([[PAY, BACK], [but(PAY, number="2", balance="")]], 3, 1),
+    "4 a repeated number, no counterparty": ([[but(PAY, number="9"), OTHER_9], [but(PAY, balance="", **NAMELESS)]], 3, 1),
+    "4 a repeated number and two files": ([[PAY, BACK], [but(PAY, **NAMELESS), BACK], [but(PAY, number="2", balance="")]], 3, 1),
     "3 a number without a balance": ([[PAY, NEXT], [but(PAY, balance="")]], 2, 0),
     "4 a balance without a number": ([[PAY, NEXT], [unnumbered(PAY), unnumbered(NEXT)]], 2, 0),
     "4 an account written in groups": ([[PAY, NEXT], [but(PAY, number="", own="groups")]], 2, 0),
@@ -71,10 +84,10 @@ TABLE = {
     "4 zero": ([[row("09:00:00", balance="100.00", side="进", number="5"), row(balance="0.00")], [row(balance="0.00", number="")]], 3, 1),
     "4 a balance that never moves": ([[PAY, but(NEXT, balance="900.00")], [unnumbered(PAY)]], 3, 1),
     "4 one number beside two payments": ([[but(PAY, number="9"), OTHER_9],
-                                          [but(PAY, number="1"), row("11:00:00", "7.00", "893.00", "2")]], 2, 0),
+                                          [but(PAY, number="1"), row("11:00:00", "7.00", "893.00", "2")]], 4, 2),
     "4 between three files": ([[unnumbered(PAY)], [but(PAY, number="", **NAMELESS)], [but(PAY, number="", **STRANGER)]], 2, 0),
-    "4 a repeated number between three files": ([[but(PAY, number="9"), OTHER_9], [but(PAY, number="1")], [but(PAY, number="2")]], 3, 0),
-    "4 a repeated number and a blank": ([[but(PAY, number="9"), OTHER_9], [unnumbered(PAY)], [but(PAY, number="2")]], 2, 0),
+    "4 a repeated number between three files": ([[but(PAY, number="9"), OTHER_9], [but(PAY, number="1")], [but(PAY, number="2")]], 4, 3),
+    "4 a repeated number and a blank": ([[but(PAY, number="9"), OTHER_9], [unnumbered(PAY)], [but(PAY, number="2")]], 3, 1),
     "4 a number column one file leaves blank": ([[but(PAY, number="", paid="1")], [unnumbered(PAY)]], 1, 0),
     "4 the day alone": ([dated(PAY, NEXT), dated(unnumbered(PAY), unnumbered(NEXT))], 2, 0),
     "4 the day alone, returned within it": ([dated(BEFORE, PAY), dated(*map(unnumbered, (BACK, PAY, NEXT)))], 5, 1),
@@ -185,11 +198,24 @@ def test_every_carrier_and_order_answers_by_the_table(client, make_case, names, 
     assert {name: found[name] for name in names if found[name] != wanted[name]} == {}
 
 
-def test_a_return_that_only_a_later_file_shows_does_not_part_two_rows_joined_before_it(client, make_case, monkeypatch):
-    # Known limit (docs/import-lifecycle.md): listed first, the return tells the two numbers to be two payments.
-    late = "2 two payments, the return in a file of its own"
-    monkeypatch.setitem(TABLE, late, ([[but(PAY, paid="1")], [but(PAY, paid="2")], [BACK]], 3, 0))
-    for order, counted in (((2, 0, 1), 3), ((0, 1, 2), 2)):
-        case, files = make_case(f"SYN late {order}"), _files([late])
-        _hand_in(client, case, "files", [files[at] for at in order])
-        assert _state(case, [late]) == {late: (counted, 0)}
+@pytest.mark.parametrize("names", [PLAIN, THREE], ids=["two files", "three files"])
+def test_the_same_files_again_change_nothing(client, make_case, names):
+    case, files = make_case("SYN again"), _files(names)
+    _hand_in(client, case, "files", files)
+    first = _state(case, names)
+    _hand_in(client, case, "zip", files)
+    assert _state(case, names) == first == _expected(names, "zip")
+
+
+def test_a_return_beside_rows_that_name_a_counterparty_or_none_reads_beside_other_repeats(client, make_case):
+    # The rows of a payment and its return under one number are no rows the overlap check reads by itself.
+    names = ["a payment, its return and another counterparty", "two rows alike"]
+    TABLE_HERE = {names[0]: ([[but(PAY, **NAMELESS), PAY, BACK]],), names[1]: ([[BARE, BARE]],)}
+    case = make_case("SYN beside")
+    TABLE.update(TABLE_HERE)
+    try:
+        _hand_in(client, case, "files", _files(names))
+    finally:
+        for name in names:
+            del TABLE[name]
+    assert _state(case, names)[names[0]][0] == 3
