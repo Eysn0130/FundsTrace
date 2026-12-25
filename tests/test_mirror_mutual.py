@@ -449,10 +449,14 @@ def test_a_name_that_is_somebody_elses_leaves_the_pair_waiting(client, make_case
     assert len(waiting) == (0 if folded else 2)
 
 
-def test_the_other_books_say_who_holds_an_account_whose_own_never_does(client, make_case, monkeypatch):
+@pytest.mark.parametrize("book_of", [A, C])
+def test_other_records_say_who_holds_an_account_whose_own_book_never_does(client, make_case, monkeypatch, book_of):
+    # The very book that writes the strange name here may write the holder's everywhere else.
     monkeypatch.setitem(NAMES, B, "")
     paid = ("10:00:00", B, -43, {"name": "张三丰"})
-    cid = _case(client, make_case, [paid], [R])
-    assert _rules(cid) == ["mutual"]
-    register(client, cid, book("c.csv", _ledger(C, [("2041-03-10 10:00:00", B, -8, {"name": "合成乙"})]), head=HEAD))
+    told = ("2041-03-10 10:00:00", B, -8, {"name": "合成乙"})
+    cid = _case(client, make_case, [paid, *([told] if book_of == A else [])], [R])
+    if book_of == C:
+        assert _rules(cid) == ["mutual"]
+        register(client, cid, book("c.csv", _ledger(C, [told]), head=HEAD))
     assert _rules(cid) == []

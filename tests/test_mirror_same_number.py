@@ -68,7 +68,7 @@ def _lacking(own, sign, clock, balances=True):
     """A book of a payment (or its receipt) between two rows, where its balances leave out another 43 beside it."""
     peer, start = (B if own == A else A), 1000
     figures = [start, start + sign * 86, start + sign * 86 - 7] if balances else [""] * 3
-    return [_row(own, OTHER, 1, "2041-03-14 09:00:00", "500.00", str(figures[0]), f"SYN-{own[-1]}1"),
+    return [_row(own, OTHER, 1, "2041-03-05 09:00:00", "500.00", str(figures[0]), f"SYN-{own[-1]}1"),
             _row(own, peer, sign, clock, balance=str(figures[1])),
             _row(own, OTHER, -1, "2041-03-24 09:00:00", "7.00", str(figures[2]), f"SYN-{own[-1]}2")]
 
