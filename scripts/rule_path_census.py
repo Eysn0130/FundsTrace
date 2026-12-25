@@ -105,8 +105,24 @@ def swaps(region, field, covers, open_uses):
 
 
 def _same(region, column, field):
+    """这一列与真列的读数是否逐行相同：时间不论写法，日期与时刻分列的合起来比；币种空格即人民币。"""
+    from app import table_financial, table_import
+
     def written(n):
-        return [str(text or "").strip() for text in region.cells[n]]
+        texts = [str(text or "").strip() for text in region.cells[n]]
+        if field == "currency":
+            return [table_import._source_currency(text) if text else "CNY" for text in texts]
+        if field != "trade_time":
+            return texts
+        clocks = [other for other, use in region.decided.items() if use == "time_part"]
+        found = []
+        for i, text in enumerate(texts):
+            stamp = table_import._time(text) if text else None
+            if stamp is not None and table_import._date_only(text) and len(clocks) == 1 and (
+                    clock := table_financial.clock(str(region.cells[clocks[0]][i] or "").strip())):
+                stamp = stamp.combine(stamp.date(), clock)
+            found.append(text if stamp is None else stamp.replace(microsecond=0))
+        return found
 
     return any(use == field and written(n) == written(column) for n, use in region.decided.items())
 
@@ -142,14 +158,24 @@ class Census:
                 if true:
                     found["true_columns"] += 1
                     found["true_supported"] += status == "supported"
+                    if status == "supported":
+                        found["true_on:" + check.path.split("__")[1]] += 1
                     if status != "supported":
                         self.missed[field].update(_why(check, changed, open_uses))
                     continue
                 if status == "supported" and _same(region, column, field):
                     found["same_values"] += 1
                     continue
+                if status == "supported" and check.path.endswith("only_date"):
+                    # 这条路径的依据就是表头写明了本笔交易，换上去的表头不能算数：换回原表头再核一次。
+                    found["by_given_heading"] += 1
+                    own = changed._replace(headings={**changed.headings, column: region.headings.get(column, "")})
+                    check = verify(own, field, column)
+                    status = check.status
                 found["wrong_columns"] += 1
                 found["wrong_" + status] += 1
+                if status == "supported":
+                    found["wrong_on:" + check.path.split("__")[1]] += 1
                 self.families[field][family] += 1
                 if holds(changed, field, column):
                     found["near_columns"] += 1

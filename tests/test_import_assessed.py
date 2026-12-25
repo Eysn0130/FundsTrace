@@ -120,3 +120,70 @@ def test_an_unreadable_region_or_identity_use_is_never_supported():
     assert assessed.verify((), "summary", 6, PROFILE).reason == assessed.UNREADABLE
     assert assessed.verify(region(asked={2}), "self_account", 2, PROFILE).reason == assessed.UNREADABLE
     assert assessed.verify(region(asked=set()), "summary", 6, PROFILE).reason == assessed.SHAPE
+
+
+def dated(heading, times, *, extra=(), rows=len(ROWS)):
+    """A closing ledger of `rows` postings whose only undecided columns are its times under `heading` and `extra`."""
+    lines, balance = [], 100
+    for i in range(rows):
+        balance += 10
+        lines.append([times(i), "SYN-A", "贷", "10.00", f"{balance}.00", "货款"])
+    return region(lines, [heading, *HEAD[1:]], asked={1, *range(7, 7 + len(extra))},
+                  extra=[(name, [value(i) for i in range(rows)]) for name, value in extra])
+
+
+def day(i, shift=0):
+    return f"2026-01-{i + 1 + shift:02d}"
+
+
+def clocked(i):
+    return f"{day(i)} 10:{i:02d}:00"
+
+
+@pytest.mark.parametrize("heading", ["起息日", "清算日期", "交收日", "受理日期", "复核时间", "提交日期", "申请时间", "导入时间",
+                                     "交易提交时间", "VALUE_DT", "对账日期"])
+def test_a_heading_that_names_another_day_is_never_the_time_of_the_posting(heading):
+    # The only times in the table, and the chain closes in their order: it may state no time of its postings at all.
+    result = assessed.verify(dated(heading, clocked, rows=12), "trade_time", 1, PROFILE)
+    assert (result.status, result.reason) == ("refuted", assessed.SHAPE)
+
+
+@pytest.mark.parametrize("heading, supported", [("款项发生日", True), ("走账日期", True), ("TXN_WHEN", True),
+                                                ("业务日期", True), ("经办日", False), ("记录日", False), ("时间戳", False)])
+def test_days_alone_are_taken_only_under_a_heading_that_names_the_posting(heading, supported):
+    result = assessed.verify(dated(heading, day), "trade_time", 1, PROFILE)
+    assert result.supported is supported
+    assert result.path.endswith(assessed.ONLY_DATE) if supported else result.reason == assessed.DAY_UNWITNESSED
+
+
+def test_the_days_written_in_the_serial_numbers_bear_a_time_out_or_refute_it():
+    def number(i, shift=0):
+        return f"SN{day(i, shift).replace('-', '')}{i:06d}"
+
+    agreed = assessed.verify(dated("经办日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE)
+    assert agreed.path == "trade_time__unfamiliar_whole_column" and "days_in_numbers" in {fact.kind for fact in agreed.facts}
+    for heading in ("经办日", "业务日期"):
+        other = assessed.verify(dated(heading, day, extra=[("流水号", lambda i: number(i, 1))], rows=6), "trade_time", 1, PROFILE)
+        assert (other.status, other.reason) == ("refuted", assessed.OTHER_DAY)
+
+
+def test_clocks_the_balance_closes_in_the_order_of_bear_a_time_out():
+    result = assessed.verify(dated("经办时间", clocked, rows=12), "trade_time", 1, PROFILE)
+    assert result.supported and "clock_follows_chain" in {fact.kind for fact in result.facts}
+    short = assessed.verify(dated("经办时间", clocked, rows=6), "trade_time", 1, PROFILE)
+    assert short.reason == assessed.DAY_UNWITNESSED
+
+
+def test_a_second_date_gives_way_only_where_its_heading_names_another_day_or_its_rows_state_one():
+    def verify(name, value):
+        return assessed.verify(dated("款项发生日", day, extra=[(name, value)], rows=6), "trade_time", 1, PROFILE)
+
+    assert verify("起息日", day).supported
+    assert verify("处理日", lambda i: day(i, 1)).supported
+    assert verify("处理日", day).reason == assessed.RIVAL
+    assert verify("划款日期", lambda i: day(i, 1)).reason == assessed.RIVAL
+
+
+def test_a_success_flag_is_no_currency():
+    flagged = region(asked={7}, extra=[("交易是否成功", ["CNY"] * 3)])
+    assert assessed.verify(flagged, "currency", 7, PROFILE).reason == assessed.SHAPE
