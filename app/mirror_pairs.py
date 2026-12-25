@@ -4600,7 +4600,8 @@ def rebuild(case_id):
     # Last, the records no rule above folds: a card paid here, its account's own book there.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held
     carded, waiting = mirror_cards.folds(case_id, classes, settled, classes.expand(frozenset(apart)), serials, balance_conflicts,
-                                         {classes.rep(flow_id) for group in (*groups, *locked) for flow_id in group["members"]})
+                                         {classes.rep(flow_id) for group in (*groups, *locked)
+                                          if group["verdict"] != "separate" for flow_id in group["members"]})
     if carded or waiting:
         found += _keeping([(mirror_cards.RULE, *((row["cls"], _clock(row)) for row in pair)) for pair in carded], classes)
         settled |= {row["cls"] for pair in carded for row in pair}

@@ -75,9 +75,15 @@ def test_the_card_paid_is_the_account_whose_book_has_the_receipt(client, make_ca
     assert (kept["payer_account"], kept["payee_account"]) == (owns[A], owns[B])
 
 
-def test_payments_two_minutes_apart_pair_each_with_its_own_receipt(client, make_case):
-    cid = _case(client, make_case, _book(A, CA, PAID, ("10:05:00", *PAID[1:])), _book(B, CB, GOT, ("10:05:02", *GOT[1:])))
-    assert _state(client, cid) == (["card", "card"], 2, 0)
+@pytest.mark.parametrize("whole,after", [(True, (["card", "card"], 4, 0)), (False, ([], 6, 1))])
+def test_payments_minutes_apart_pair_each_with_its_own_receipt_where_one_book_is_whole(client, make_case, whole, after):
+    """Without balances each receipt may be the one of the payment five minutes before."""
+    moves = [("2041-03-10 09:00:00", "进", SHOP, "1.00"), PAID, ("10:05:00", *PAID[1:]), ("2041-03-20 09:00:00", "进", SHOP, "1.00")]
+    book = _book(A, CA, *((*move, {"交易余额": left if whole else ""})
+                          for move, left in zip(moves, ("1001.00", "701.00", "401.00", "402.00"))))
+    cid = _case(client, make_case, book, _book(B, "", GOT, ("10:05:02", *GOT[1:])), SEVERAL)
+    rules, count, waiting = _state(client, cid)
+    assert (rules, count + 2, waiting) == after
 
 
 @pytest.mark.parametrize("members,count", [
@@ -207,6 +213,40 @@ def test_the_user_answers_whose_the_unknown_card_is_for_that_payment_alone(clien
     [other] = db.q_raw("select payee_account from effective_flows where case_id=? and amount=70", [cid])
     [own] = db.q_raw("select distinct self_account from effective_flows where case_id=? and raw_self_account=?", [cid, B])
     assert other["payee_account"] != own["self_account"]
+
+
+@pytest.mark.parametrize("payments,receipts", [
+    ([PAID, ("06:00:00", *PAID[1:])], [GOT]),
+    ([("10:00:00", "出", B, "300.00"), ("10:00:20", *TO_UNKNOWN[1:])], [GOT]),
+    ([PAID], [GOT, ("14:00:00", *GOT[1:])]),
+], ids=["earlier-payment", "unknown-card", "later-receipt"])
+def test_what_a_record_told_apart_may_still_be_waits(client, make_case, payments, receipts):
+    """10:00:00 and 10:00:02 are two transfers, says the user: the third row may be the other half of either."""
+    from app import analysis_snapshot
+    cid = _case(client, make_case, _book(A, CA, *payments), _book(B, CB, *receipts))
+    ids = [row["id"] for row in db.q_raw("""select id from flows where case_id=? and amount=300
+        and strftime(trade_time,'%H:%M:%S') in ('10:00:00','10:00:02')""", [cid])]
+    held = db.q_raw("select group_key from mirror_group_members where case_id=? and flow_id=?", [cid, ids[0]])
+    key = held[0]["group_key"] if held else mirror_pairs.rule_groups(cid, ids)[0]["group_key"]
+    mirror_pairs.decide(cid, key, ids, "separate", analysis_snapshot.revision(cid), scope="pair" if held else "group")
+    assert _state(client, cid) == ([], 3, 1)
+
+
+def test_an_answer_stands_when_the_card_is_registered_to_another_account_later(client, make_case):
+    cid = _case(client, make_case, _book(A, "", TO_UNKNOWN), _book(B, "", GOT))
+    _answer(client, cid, "same")
+    accepted(client, cid, [_holders((SHOP, UNKNOWN, "合成丁"))], scope_bank=None)
+    assert _state(client, cid) == (["decided_same"], 1, 0)
+
+
+def test_an_answer_stands_when_what_tied_the_card_is_withdrawn(client, make_case):
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, "", ("10:00:02", "进", UNKNOWN, "300.00")), SEVERAL)
+    _answer(client, cid, "same")
+    [source] = db.q_raw("""select o.source_id,o.batch_id from import_source_operations o where o.case_id=?
+        and o.source_id not in (select source_id from flow_sources where case_id=o.case_id)""", [cid])
+    client.delete(f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
+                  params={"expected_batch_id": str(source["batch_id"])}).raise_for_status()
+    assert _state(client, cid) == (["decided_same"], 1, 0)
 
 
 # Review of 28090c2b.

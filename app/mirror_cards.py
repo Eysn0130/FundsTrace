@@ -137,13 +137,26 @@ def _is_card(number):
     return bool(_whole(number)) and account_keys.luhn(number)
 
 
+class _Names:
+    """Whether a name written for the other end is certainly none a record's own book bears, each asked once."""
+
+    def __init__(self, links):
+        self.links, self.answers = links, {}
+
+    def __call__(self, name, row):
+        key = name, row["self_account"], row["self_name"], row["payer_name" if _paying(row) else "payee_name"]
+        if key not in self.answers:
+            self.answers[key] = bool(name) and account_identity.strangers(
+                {name}, {own for own in (*key[2:], *self.links.names[key[1]]) if own})
+        return self.answers[key]
+
+
 def opposed(case_id, ids):
     """The records among ``ids`` that may be one transfer with an opposite row of the amount in the other end's own book:
     the book of the account the case reads that end as, or of any account a source ties its card to. That row names this
     book back likewise, as near as it would wait beside the record; or, where a card names its book, it writes a number
     nobody here is known by, within two minutes (_edges, "weak" and "blank"); or it is the receipt of a payment to a card
-nothing explains (_UNKNOWN). It says only that the record is not known
-    to stand alone, never that the two are one."""
+    nothing explains (_UNKNOWN). It says only that the record is not known to stand alone, never that the two are one."""
     if not ids:
         return set()
     links = _Links(case_id)
@@ -179,12 +192,10 @@ nothing explains (_UNKNOWN). It says only that the record is not known
         from . import scoped_flows
         own = {row["id"]: row for row in db.q_raw(f"""select id,self_account,self_name,payer_account,payer_name,payee_name
             from {scoped_flows.among(case_id, {flow_id for pair in unnamed for flow_id in pair})} where case_id=?""", [case_id])}
+        apart = _Names(links)
         for one, other in unnamed:
             row, peer = own.get(one), own.get(other)
-            if row and peer and not account_identity.strangers(
-                    {name for name in [peer["payee_name" if _paying(peer) else "payer_name"]] if name},
-                    {name for name in (row["self_name"], row["payer_name" if _paying(row) else "payee_name"],
-                                       *links.names[row["self_account"]]) if name}):
+            if row and peer and not apart(peer["payee_name" if _paying(peer) else "payer_name"], row):
                 found |= {one, other}
     return found & set(ids)
 
@@ -254,14 +265,13 @@ def _unknown(case_id, links, classes, taken):
     from . import event_resolution
     dated = _dated(case_id, list(rows.values()))
     references = event_resolution.declared_references(case_id, list(rows))
-    pairs = []
+    pairs, apart = [], _Names(links)
     for one in found:
         payer, payee = rows.get(one["payer"]), rows.get(one["payee"])
         if (payer and payee and dated.isdisjoint((payer["id"], payee["id"])) and payer["basis"] == payee["basis"]
                 and mirror_pairs._may_meet(payer, payee, dated)
                 and not mirror_pairs._numbers_contradict(references, payer["id"], payee["id"])
-                and not (payer["payee_name"] and account_identity.strangers({payer["payee_name"]}, {
-                    name for name in (payee["self_name"], payee["payee_name"], *links.names[payee["self_account"]]) if name}))):
+                and not apart(payer["payee_name"], payee)):
             pairs.append(({**payer, "other": payer["payee_account"]}, {**payee, "other": payee["payer_account"]}))
     return pairs
 
@@ -420,7 +430,11 @@ class _Step:
         taken = {row["id"] for pair in found for row in pair}
         waiting = [(payer, payee) for payer, payee, kind in self.edges
                    if kind in ("card", "weak") and taken.isdisjoint((payer["id"], payee["id"]))]
-        return found, waiting + self._late(taken.union(row["id"] for pair in waiting for row in pair))
+        return found, waiting + self._late(taken | self.asked(waiting))
+
+    def asked(self, waiting):
+        """The records of the pairs that wait and are not told apart: what one told apart may still be is asked anew."""
+        return {row["id"] for pair in waiting if frozenset(row["id"] for row in pair) not in self.apart for row in pair}
 
     def _relations(self, read):
         """{relation of a read pair: the open rows that may stand on it, read on it}."""
@@ -517,7 +531,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     answered = _held(case_id)
     step = _Step(case_id, classes, settled, apart, serials, withheld)
     found, waiting = step.pairs() if step.rows else ([], [])
-    taken = {row["id"] for pair in (*found, *waiting) for row in pair}
+    taken = {row["id"] for pair in found for row in pair} | step.asked(waiting)
     waiting += _unknown(case_id, step.links, classes, taken | settled | asked)
     if not found and not waiting:
         return [], False
@@ -543,7 +557,8 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
 
 def answer(case_id, same):
     """Read the cards of the pairs the user judged one (``same``: (payer, payee) record pairs) as the other's account:
-    a card the case ties to that account, or that nothing in the case explains, on that record alone."""
+    on that record alone. What the case says of the card may change later; the answer about these two records stands,
+    but for an end that names another book here."""
     if not same:
         return
     links = _Links(case_id)
@@ -562,11 +577,7 @@ def answer(case_id, same):
         off = [(row, other, role) for row, other, role in ((payer, payee, "payee"), (payee, payer, "payer"))
                if row[role + "_account"] != other["self_account"]]
         tied = [other["self_account"] in links.of(_whole(row["number"])) for row, other, _ in off]
-        # A payment to a card nothing explains, where the receipt names the payer's account (_unknown).
-        if len(off) == 1 and off[0][2] == "payee" and _is_card(number := _whole(payer["number"])) and number not in links.known:
-            tied = [True]
-        # One end by its card, the other by a number nobody here is known by: the answer reads both, or neither.
-        if not any(tied) or any(not known and row[role + "_account"] in links.own for known, (row, _, role) in zip(tied, off)):
+        if any(not known and row[role + "_account"] in links.own for known, (row, _, role) in zip(tied, off)):
             continue
         for row, other, role in off:
             ends[row["id"], role] = other["self_account"], (
