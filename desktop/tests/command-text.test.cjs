@@ -50,11 +50,27 @@ test('names are never changed: rare characters, every ending, both encodings, cu
   assert.deepEqual(wrong.slice(0, 5), []);
 });
 
+test('what is readable UTF-8 stays, and a character cut within a line is marked', async () => {
+  const {decode} = await load();
+  const signs = ['5 μm', 'α=0.05', '10 Ω', 'β', 'он, она', '£600', '±5', '×××', '····', 'café', '收款人：周测试'];
+  for (const one of signs) {
+    assert.equal(decode(Buffer.from(one)), one);
+    assert.equal(decode(Buffer.concat([gbk('收款人：周测试，付款\n'), Buffer.from(one)])), '收款人：周测试，付款\n' + one);
+  }
+  assert.equal(decode(gbk('600元')), '600元');
+  const silent = [];
+  for (const a of '测建国小丽伟芳娜敏静军洋勇艳杰') for (const b of '试明华红强平刚桂英磊超秀霞兰') for (const cut of [1, 2]) for (const [front, back] of [['今收到本案收款人周', ' 600.00\n'], ['王', '...'], ['收款人：周', '，600 元'], ['周', ' 600.00\n付款']]) {
+    const text = decode(Buffer.concat([Buffer.from(front + a + b).subarray(0, -cut), Buffer.from(back)]));
+    if (text !== front + a + '\ufffd' + back) silent.push(front + a + b + back + ' ' + text);
+  }
+  assert.deepEqual([silent.length, silent.slice(0, 4)], [0, []]);
+});
+
 test('long output takes no noticeable time', async () => {
   const {decode, mark} = await load();
   const start = performance.now();
-  for (const text of ['かな', '璐虹', '鍛ㄦ祴璇', 'Привет', 'ÖÜ²âÊÔ', '\ufffd', 'a\ufffd', '×', '周测试，', '锟斤拷'].map(t => t.repeat(64000 / t.length))) {
-    mark(text); decode(Buffer.from(text)); decode(gbk(text.replace(/[^\u4e00-\u9fff]/g, '')));
+  for (const text of ['かな', '璐虹', '鍛ㄦ祴璇', 'Привет', 'ÖÜ²âÊÔ', '\ufffd', 'a\ufffd', '×', '周测试，', '锟斤拷', '\u3042\u3044', '鑫淼'].map(t => t.repeat(64000 / t.length))) {
+    mark(text); decode(Buffer.from(text)); decode(Buffer.concat([Buffer.from(text), Buffer.from([0xff])])); decode(gbk(text.replace(/[^\u4e00-\u9fff]/g, '')));
   }
   assert.ok(performance.now() - start < 8000, String(performance.now() - start));
 });
@@ -145,4 +161,30 @@ test('what the review found passes no more, and correct answers are left alone',
   assert.equal(note([user('写个脚本'), ...used('write', {text:'x'}, 'ok')], '超过 1024 KB 时，默认端口 808080'), '');
   assert.equal(note([user('看代码'), ...used('read', {file_path:'a/server.py'}, 'PORT=5000')], 'HTTP 404，端口 500000'), '');
   assert.deepEqual(missing('返回 HTTP 404，端口 8080，Python 3.10 以上，占 12.5%'), []);
+});
+
+test('the ways an invention is put, the ways a correct answer is put', async () => {
+  const {unconfirmed, note, DAMAGED} = await load();
+  const file = text => [user('读一下 收据.pdf'), ...used('pwsh', {command:'python read.py'}, text)];
+  const source = file('收据\n日期 2026年3月5日\n付款单位：北京测试贸易有限公司\n收款人：周测试\n金额 8,600.00 元\n开户行：中国工商银行\n账号 6222000011117890');
+  const missing = (said, from = source) => unconfirmed(from, said).missing;
+  for (const said of ['金额：9600', '¥9600', '￥9600', '人民币 9600', '合计 9600', '9600块', '9600 美元', '| 项目 | 金额 |\n| --- | --- |\n| 货款 | 9600 |', '| 金额 | 9600 |', 'USD 9,600.00', 'RMB 9,600.00', 'CNY9600.00',
+    '开户行：中国银行', '付款方：无锡假造贸易有限公司', '在万家超市购买', '上海世家酒店', '上海测试贸易有限公司', '无锡测试贸易有限公司', '通过建设银行转账',
+    '收款人为：\n- 张三', '收款人\n张三', '收款人 — 张三', '收款人 -> 张三', '这笔钱付给了张三', '由张三经手', '张三于3月5日付款', '法人：张三', '受益人：张三', '股东：张三', '被告：张三', '收款人：张 三',
+    '日期是 2026年4月9日', '尾号 7891']) assert.equal(missing(said).length, 1, said + ' ' + missing(said));
+  for (const said of ['收据显示北京测试贸易有限公司支付了 8,600.00 元', '付款单位北京测试贸易有限公司', '付款方（北京测试贸易有限公司）', '这是一份北京测试贸易有限公司的收据', '盖有北京测试贸易有限公司印章', '通过工商银行转账', '使用工商银行账户',
+    '请提供公司名称', '去当地医院核实', '这家公司和对方公司', '合计 12 笔', '金额：8600', '| 金额 | 8,600.00 |', '账号 6222****7890', '尾号 7890', '2026.03.05', '20260305', '2026-03-05 付款', '收款人：手写', '收款人：原件未写', '经办人：同经办人',
+    '收款人\n\n另外请核对', '人民币捌仟陆佰元整', '约 0.86 万元']) assert.deepEqual(missing(said), [], said);
+  // What the Agent itself put in comes back as no evidence.
+  const own = [user('读一下 收据.pdf'), ...used('pwsh', {command:'name="张建国"; print("收款人："+name, "金额 %.2f 元" % 9600)'}, '收款人：张建国 金额 9600.00 元')];
+  assert.deepEqual(missing('收款人：张建国，9,600.00 元', own).sort(), ['9,600.00 元', '张建国'].sort());
+  const back = [user('总结'), ...used('write', {text:'收款人：张建国\n金额 9600'}, 'ok'), ...used('read', {path:'a.txt'}, '1: 收款人：张建国\n2: 金额 9600')];
+  assert.deepEqual(missing('收款人：张建国，9,600.00 元', back).sort(), ['9,600.00 元', '张建国'].sort());
+  // Read first, written afterwards; and named by the person, then searched for.
+  assert.deepEqual(missing('收款人：周测试，8,600.00 元', [...source, ...used('write', {text:'周测试 8600'}, 'ok'), ...used('read', {path:'a.txt'}, '周测试 8600')]), []);
+  assert.deepEqual(missing('收款人：周测试，600.00 元', [user('周测试收了多少？'), ...used('grep', {pattern:'周测试'}, '收款人：周测试 600.00 元')]), []);
+  // An earlier question stays a question.
+  assert.deepEqual(missing('收款人：张建国', [user('收款人是张建国吗？'), ...used('pwsh', {command:'a'}, '收据 金额'), user('再仔细看一遍'), ...used('pwsh', {command:'a'}, '收据 金额')]), ['张建国']);
+  assert.match(note([user('读'), ...used('pwsh', {command:'a'}, '收款人：' + DAMAGED), ...used('pwsh', {command:'b'}, '已保存')], '已成功读取，内容完整'), /已损坏/);
+  assert.deepEqual(missing('实付 5,000,000 元', file('实付 500 元 单价（万元）')), ['5,000,000 元']);
 });
