@@ -296,3 +296,96 @@ def test_two_rows_alike_that_moved_the_balance_twice_both_count_and_are_asked(cl
     for upload in files:
         load(client, case, upload)
     assert (counted(client, case), asked(client, case)) == ((4, [("CNY", "280.00")]), 1)
+
+
+SHEET = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", "交易流水号", "交易网点名称", "摘要", "备注"]
+AT = "2036-08-22 09:11:12"
+
+
+def paid(branch="合成一支行", texts=("货款", ""), balance="983.00", number="SYN-P1", at=AT):
+    return [at, "SYN-A", "SYN-B", "付", "17.00", balance, number, branch, *texts]
+
+
+def returned(balance="1000.00", number="SYN-P1", at=AT):
+    return [at, "SYN-A", "SYN-B", "收", "17.00", balance, number, "合成一支行", "货款", ""]
+
+
+BEFORE = ["2036-08-22 09:00:00", "SYN-A", "SYN-C", "收", "1000.00", "1000.00", "SYN-P0", "合成一支行", "货款", ""]
+
+
+def after(balance):
+    return ["2036-08-22 09:20:00", "SYN-A", "SYN-C", "付", "3.00", balance, "SYN-P9", "合成一支行", "货款", ""]
+
+
+OTHER_BRANCH = {"branch": "合成二支行"}
+AGAIN = {
+    # The balances before and after say how often the account was charged, whatever the cells of the two rows.
+    "balances say twice": ([BEFORE, paid(), returned(), paid(**OTHER_BRANCH), after("980.00")], 5, 1),
+    "balances say twice, alike": ([BEFORE, paid(), returned(), paid(), after("980.00")], 5, 1),
+    "balances say once": ([BEFORE, paid(), paid(**OTHER_BRANCH), returned(), after("997.00")], 4, 0),
+    "balances say once, alike": ([BEFORE, paid(), paid(), returned(), after("997.00")], 4, 0),
+    # Nothing around them tells: a row alike in every cell, its balance included, is a reprint; others count and are asked.
+    "nothing tells": ([paid(), returned(), paid(**OTHER_BRANCH)], 3, 1),
+    "nothing tells, alike": ([paid(), returned(), paid()], 2, 0),
+    "no balance": ([paid(balance=""), returned(""), paid(balance="")], 3, 1),
+    # The whole listed again: the balances are met by the payment and its return once each, and prove no more.
+    "payment and return printed twice": ([BEFORE, paid(), returned(), paid(), returned(), after("997.00")], 4, 0),
+    "payment, return, payment and a reprint": ([BEFORE, paid(), returned(), paid(), paid(), after("980.00")], 5, 1),
+    "payment, return, payment, printed twice": (
+        [BEFORE, paid(), returned(), paid(), paid(), returned(), paid(), after("980.00")], 5, 1),
+    # A summary tells no two postings apart: the pair is asked about as with another branch.
+    "nothing tells, another summary": ([paid(), returned(), paid(texts=("往来", ""))], 3, 1),
+    "balances say twice, another summary": ([BEFORE, paid(), returned(), paid(texts=("往来", "")), after("980.00")], 5, 1),
+    # A ledger that writes 0 in every row states no balance.
+    "every balance zero": ([paid(balance="0.00"), returned("0.00"), paid(balance="0.00")], 3, 1),
+}
+
+
+@pytest.mark.parametrize("carrier", ["csv", "zip"])
+@pytest.mark.parametrize("notes", [1, 2])
+@pytest.mark.parametrize("rows,flows,questions", AGAIN.values(), ids=AGAIN)
+def test_a_payment_its_return_and_the_payment_again_in_one_second(client, make_case, carrier, notes, rows, flows, questions):
+    """One number names all three (rulings of 2026-12-25)."""
+    case, width = make_case(), 8 + notes
+    [upload] = carried(carrier, [(SHEET[:width], [row[:width] for row in rows])])
+    assert load(client, case, upload)["table_summary"]["unresolved"] == 0
+    assert (counted(client, case)[0], asked(client, case)) == (flows, questions)
+
+
+NOTES = {
+    "one number, other notes": ([paid(), paid(texts=("往来", "二"))], 1, 0),
+    "one number, another branch": ([paid(), paid(**OTHER_BRANCH)], 1, 0),
+    "one number, no balance": ([paid(balance=""), paid(balance="", **OTHER_BRANCH)], 1, 0),
+    "another number": ([paid(), paid(number="SYN-P2")], 2, 0),
+    "another balance": ([paid(), paid(balance="966.00")], 2, 0),
+    "another number, no balance": ([paid(balance=""), paid(balance="", number="SYN-P2")], 2, 0),
+    "neither number nor balance": ([paid(balance="", number=""), paid(balance="", number="", texts=("货款", "二"))], 2, None),
+}
+
+
+@pytest.mark.parametrize("carrier", ["csv", "zip"])
+@pytest.mark.parametrize("rows,flows,questions", NOTES.values(), ids=NOTES)
+@pytest.mark.parametrize("notes", [1, 2])
+def test_two_columns_of_notes_neither_join_nor_part_two_rows(client, make_case, carrier, notes, rows, flows, questions):
+    """What proves one posting beside one column of notes proves it beside two, and nothing else does (rulings of 2026-12-25)."""
+    case, width = make_case(), 8 + notes
+    [upload] = carried(carrier, [(SHEET[:width], [row[:width] for row in rows])])
+    load(client, case, upload)
+    assert counted(client, case)[0] == flows
+    assert questions is None or asked(client, case) == questions
+
+
+UNREAD = {
+    # The balances around a moment prove nothing where a row between them could not be booked.
+    "it hides the second payment": ([BEFORE, paid(), returned(), paid(**OTHER_BRANCH), returned(number="SYN-P5", at=""), after("997.00")], 5, 1),
+    "it makes a reprint look paid": ([BEFORE, paid(), returned(), paid(), paid(number="SYN-P5", at=""), after("980.00")], 4, 0),
+}
+
+
+@pytest.mark.parametrize("notes", [1, 2])
+@pytest.mark.parametrize("rows,flows,questions", UNREAD.values(), ids=UNREAD)
+def test_a_row_without_a_time_leaves_the_balances_around_it_unproved(client, make_case, notes, rows, flows, questions):
+    case, width = make_case(), 8 + notes
+    [upload] = carried("csv", [(SHEET[:width], [row[:width] for row in rows])])
+    assert load(client, case, upload)["table_summary"]["unresolved"] == 1
+    assert (counted(client, case)[0], asked(client, case)) == (flows, questions)
