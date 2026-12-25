@@ -204,6 +204,11 @@ def mcp(store, tool=None, args=None):
         return body["result"]
 
 
+# How long the engine lets one embedding request take, in seconds. While a conversation or the review has the model,
+# the relay holds the request; the engine's own 60 seconds and three repeats would end the import instead.
+EMBEDDING_WAIT = 21600
+
+
 class WeKnora:
     """REST control plane. Keys are unique to this workspace."""
     def __init__(self, root, engine):
@@ -242,8 +247,11 @@ class WeKnora:
                 shutil.copytree(self.engine / name, dest)
         config = self.root / "config/config.yaml"
         cfg = config.read_text("utf8")
-        if 'host: "0.0.0.0"' in cfg:
-            config.write_text(cfg.replace('host: "0.0.0.0"', 'host: "127.0.0.1"', 1), encoding="utf8")
+        # One document may wait for the model for hours (EMBEDDING_WAIT).
+        local = cfg.replace('host: "0.0.0.0"', 'host: "127.0.0.1"', 1).replace(
+            "document_process_timeout: 2h\n", "document_process_timeout: 24h\n", 1)
+        if local != cfg:
+            config.write_text(local, encoding="utf8")
         if 'host: "127.0.0.1"' not in config.read_text("utf8"):
             raise RuntimeError("Missing local-only server configuration")
         env = self.environment(keys, register=register)
@@ -295,7 +303,8 @@ class WeKnora:
         if embedding:
             emb = self.api("/models", {"name": embedding, "type": "Embedding", "source": "remote",
                 "parameters": {"provider": "openai", "base_url": f"http://{LOOP}:{gateway}/v1",
-                               "api_key": key, "embedding_parameters": {"dimension": 1024}}})
+                               "api_key": key, "embedding_parameters": {"dimension": 1024},
+                               "spec": {"compat": {"request_timeout_seconds": EMBEDDING_WAIT}}}})
             embed_id = emb["id"]
         knowledge = self.api("/knowledge-bases", {
             "embedding_model_id": embed_id,

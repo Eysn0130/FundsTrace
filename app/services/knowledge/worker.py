@@ -21,7 +21,7 @@ from .relay import Relay
 KNOWN = {"Insufficient space": "capacity", "Stale review": "stale", "Changed source": "source",
          "No evidence-backed DSH reply": "no_evidence", "DSH exit": "harness_exit",
          "No generated Wiki page": "missing_wiki", "Manual note would change": "protected_note",
-         "Incomplete model request": "model_budget", "Ungraceful shutdown": "shutdown",
+         "Incomplete model request": "model_budget", "Unanswered model request": "model_unanswered", "Ungraceful shutdown": "shutdown",
          "Source exceeds trial context": "length", "PDF needs OCR": "ocr",
          "Backlink not saved": "dangling_link", "Unexpected stored note": "note_changed",
          "Local model failed repeatedly": "model_failed"}

@@ -852,6 +852,7 @@ class KnowledgeService:
                         work["event"] = "finalizing" if "wiki:finalize" in (message.get("wiki_tasks") or {}) else event
                         if event == "uploaded":
                             work.update(part=message.get("part"), parts=message.get("parts"))
+                        work["waiting"] = message.get("waiting") is True
                         if event == "chunks":
                             work["finished"] += 1
                             work.update(part=None, parts=None)

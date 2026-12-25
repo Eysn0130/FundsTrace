@@ -48,6 +48,8 @@ class Relay:
         # Consecutive model process failures; set to fail the task at MODEL_FAILURES.
         self.failures = 0
         self.model_failed = False
+        # True while other work has the model and requests of this task are held.
+        self.waiting = False
         self.tool_evidence = []
         self.verified_ids = []
         self.positions = {}
@@ -89,6 +91,21 @@ class Relay:
                 "embedding": sum(c["role"] == "embedding" for c in self.calls),
                 "wiki": sum(c["role"] == "wiki" for c in self.calls),
                 "dsh": sum(c["role"] == "dsh" for c in self.calls)}
+
+
+def unanswered(calls):
+    """Why the engine lacks a model answer: "length" (cut at the token limit), "request" (never answered) or None.
+
+    The engine repeats a request that broke off with the same body, so only a body without any whole answer counts."""
+    pending = {}
+    for call in calls:
+        key = call["role"], call.get("sha256")
+        if pending.get(key, "") is None:
+            continue
+        pending[key] = (("length" if call.get("finish") == "length" else None)
+                        if call.get("code") == 200 and not call.get("transport") else "request")
+    left = set(pending.values()) - {None}
+    return "length" if "length" in left else "request" if left else None
 
 
 def _observe(event, payload):
@@ -203,6 +220,7 @@ class _Handler(BaseHTTPRequestHandler):
             with owner.serial:
                 try:
                     res = owner.upstream(role, self.path, params)
+                    owner.waiting = False
                     try:
                         kind = res.getheader("Content-Type", "application/json")
                         stream = "text/event-stream" in kind
@@ -218,6 +236,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 except Yield as yielded:
                     wait = yielded.retry_after
+                    owner.waiting = yielded.busy
                     if yielded.failed:
                         owner.failures += 1
                         event["failed"] = event.get("failed", 0) + 1

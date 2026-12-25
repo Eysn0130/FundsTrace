@@ -54,7 +54,7 @@ function Progress({task,stop}){
   return <div className="work-progress">
     <progress aria-label="当前任务正在进行"/>
     <span role="status">{task.parts>1?'第 '+task.part+' / '+task.parts+' 段　':''}{task.total>1?'第 '+Math.min(task.total,task.finished+1)+' / '+task.total+' 份　':''}
-      {task.action==='review'?'正在保存核对决定':task.index_only&&task.event==='processing'?'正在建立原文索引':stages[task.event] || '处理中'}</span>
+      {task.waiting?'本机模型正忙，等候中，空闲后自动继续':task.action==='review'?'正在保存核对决定':task.index_only&&task.event==='processing'?'正在建立原文索引':stages[task.event] || '处理中'}</span>
     {task.seconds>0&&<small>{Math.floor(task.seconds/60)} 分 {task.seconds%60} 秒</small>}
     {task.run&&<button type="button" onClick={stop}><Stop size={13} weight="fill" aria-hidden/>停止</button>}
   </div>

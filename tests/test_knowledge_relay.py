@@ -6,7 +6,7 @@ import socket
 import pytest
 
 from app.services.knowledge.models import Yield, fixed_params
-from app.services.knowledge.relay import Relay
+from app.services.knowledge.relay import Relay, unanswered
 
 
 class Reply:
@@ -240,3 +240,33 @@ def test_bad_stats_never_mask_truncation_or_copy_raw_values(timings):
                                 "choices": [{"finish_reason": "length"}]}))
     _observe(event, b'{"choices":[{"finish_reason":"raw"}],"usage":["prompt_tokens"]}')
     assert timeline([event], 1) == [{"role": "wiki", "finish": "length"}]
+
+
+def test_only_a_request_without_any_whole_answer_is_missing():
+    def call(sha, code=200, **more):
+        return {"role": "embedding", "sha256": sha, "code": code, **more}
+
+    # The engine broke off after its own limit and asked again with the same body.
+    assert unanswered([call("a", transport="BrokenPipeError"), call("a", 503), call("a"), call("b")]) is None
+    assert unanswered([call("a"), call("a", transport="BrokenPipeError")]) is None
+    assert unanswered([call("a"), call("b", 503)]) == "request"
+    assert unanswered([call("a", finish="length"), call("b", 502)]) == "length"
+    assert unanswered([call("a", 503), {"role": "wiki", "sha256": "a", "code": 200}]) == "request"
+    assert unanswered([{"role": "embedding", "sha256": "a"}]) == "request"
+
+
+def test_a_request_held_for_other_work_shows_as_waiting():
+    relay = Relay(None, "engine-key", model="chat-m", embedding="embed-m", priority="batch")
+    seen = []
+
+    def upstream(role, path, body):
+        seen.append(relay.waiting)
+        if len(seen) < 3:
+            raise Yield(0.1, busy=len(seen) == 1)
+        return Reply()
+
+    relay.upstream = upstream
+    with relay:
+        assert post(relay, "/v1/embeddings", {"input": "x"}, "engine-key")[0] == 200
+    # Refused for other work, then for a model that is still loading, then answered.
+    assert seen == [False, True, False] and relay.waiting is False

@@ -12,6 +12,7 @@ import re
 from . import paths
 from .evidence import check_citations
 from .materials import READER, carriers, reread, save_original, read_original
+from .relay import unanswered
 from .review import StoredRevision, folded_slug, page_base, project
 from .engine import WeKnora, read, write, port
 
@@ -152,16 +153,22 @@ def wait_document(store, did, provider, progress, timeout=2700):
     deadline = time.monotonic() + timeout
     seen = None
     settled = 0
+    looked = time.monotonic()
     while time.monotonic() < deadline:
         if getattr(provider, "model_failed", False):
             raise RuntimeError("Local model failed repeatedly")
         row = store.api("/knowledge/" + did)
         phase = row["parse_status"]
         calls = provider.summarize()
+        waiting = bool(getattr(provider, "waiting", False))
+        now = time.monotonic()
+        if waiting:
+            deadline += now - looked  # the limit is for the work, not for the wait for the model
+        looked = now
         tasks = pending(store) if phase == "completed" else {}
-        current = (phase, row.get("pending_subtasks_count"), calls["count"], calls["inflight"], tasks)
+        current = (phase, row.get("pending_subtasks_count"), calls["count"], calls["inflight"], tasks, waiting)
         if current != seen:
-            progress("processing", phase=phase, pending=current[1], calls=calls, wiki_tasks=tasks)
+            progress("processing", phase=phase, pending=current[1], calls=calls, wiki_tasks=tasks, waiting=waiting)
             seen = current
         if phase in ("failed", "cancelled", "deleting"):
             error = row.get("error_message", "").lower()
@@ -388,9 +395,10 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         if any(part["id"] not in grounded for d in docs if not d.get("index_only") for part in d.get("parts") or [d]):
             raise RuntimeError("No generated Wiki page with this document as a source")
     verify_candidate(root, head, view, engine=engine)
-    if any(c.get("code") != 200 or c.get("finish") == "length" or c.get("transport")
-           for c in provider.calls[call_start:] if c["role"] in ("wiki", "embedding")):
-        raise RuntimeError("Incomplete model request in this batch")
+    lacking = unanswered([c for c in provider.calls[call_start:] if c["role"] in ("wiki", "embedding")])
+    if lacking:
+        raise RuntimeError("Incomplete model request in this batch" if lacking == "length" else
+                           "Unanswered model request in this batch")
     progress("cold_verified", **counts)
     if before != state(root):
         raise RuntimeError("Library changed before publication")
