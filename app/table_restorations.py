@@ -95,8 +95,11 @@ def _printed_apart(tables, found):
 
     The page of one ledger is read moment by moment. A row that stands in two places with another moment between is
     printed twice. Within one moment a payment, its return and the payment again read so too: there it is a copy only
-    where the balances from the moment before to the one after close without it, or cannot close with it."""
+    where the balances from the moment before to the one after close without it and not with it, or cannot close with
+    it at all; where they close either way, in a ledger a third of which is printed again."""
     for path, facts in tables.items():
+        if not any(fact.get("balance") is not None for fact in facts):
+            continue
         ledgers = defaultdict(list)
         for fact in facts:
             if fact.get("time"):
@@ -110,10 +113,10 @@ def _printed_apart(tables, found):
                 ledger, key=lambda fact: fact["time"][:10] if fact["time"][:10] in days else fact["time"])]
             firsts, waiting = {}, []
             for at, rows in enumerate(groups):
-                once, again = [], []
+                once, again, seen = [], [], set()
                 for fact in rows:
-                    (again if alike[fact["cells"]] > 1 and any(one["cells"] == fact["cells"] for one in once)
-                     else once).append(fact)
+                    (again if alike[fact["cells"]] > 1 and fact["cells"] in seen else once).append(fact)
+                    seen.add(fact["cells"])
                 if again:
                     closed = _closes_once(rows, once, groups[at - 1] if at else [], groups[at + 1] if at + 1 < len(groups) else [])
                     if closed is None:
@@ -121,7 +124,7 @@ def _printed_apart(tables, found):
                     if not closed:
                         once, again = rows, []
                 _name(path, once, again, firsts, found)
-            # At either end of a page nothing tells: there the ledger does, where it prints most of its rows again.
+            # Where the balances close either way the ledger tells: whether it prints much of itself again.
             if waiting and sum((path, fact["row"]) in found for fact in ledger) * 3 > len(ledger):
                 for rows, again in waiting:
                     apart = {fact["row"] for fact in again}
@@ -132,12 +135,12 @@ def _printed_apart(tables, found):
 def _name(path, once, again, firsts, found):
     """Name the first print of every row of one moment: the nth alike in it is the nth alike of the first moment that
     prints it (``firsts``)."""
-    nth = Counter()
+    nth, apart = Counter(), {fact["row"] for fact in again}
     for fact in (*once, *again):
         if fact.get("balance") is None:
             continue
         cells = fact["cells"]
-        key = cells, 0 if any(fact is one for one in again) else nth[cells]
+        key = cells, 0 if fact["row"] in apart else nth[cells]
         nth[cells] += 1
         first = firsts.setdefault(key, found.get((path, fact["row"]), fact["row"]))
         if first != fact["row"]:
@@ -145,16 +148,16 @@ def _name(path, once, again, firsts, found):
 
 
 def _closes_once(rows, once, before, after):
-    """Whether the rows of a moment are printed again within it: True, False, or None where the page ends beside them
-    and either way closes. ``once``: without the copies."""
+    """Whether the rows of a moment are printed again within it: True, False, or None where the balances close either
+    way. ``once``: without the copies."""
     def closes(rows, down):
         rows = rows if down else rows[::-1]
         return all(None not in (one.get("balance"), two.get("balance"), two.get("amount"))
                    and abs(Decimal(two["balance"]) - Decimal(one["balance"])) == abs(Decimal(two["amount"]))
                    for one, two in zip(rows, rows[1:]))
     if any(closes([*before[-1:], *once, *after[:1]], down) for down in (True, False)):
-        # Between a row before and one after nothing but the copies can be too many.
-        return True if before and after else True if not any(closes(rows, down) for down in (True, False)) else None
+        # Where the rows close as printed too, the balances here do not tell.
+        return True if not any(closes([*before[-1:], *rows, *after[:1]], down) for down in (True, False)) else None
     return not any(closes(rows, down) for down in (True, False)) and any(closes(once, down) for down in (True, False))
 
 

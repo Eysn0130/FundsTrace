@@ -91,7 +91,8 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 16: no direction is silent without evidence (_ask_unproved): a row only its sign reads counts and asks, and a
 # table whose signs nothing explains asks once.
 # 17: a row whose table heads its balance otherwise than a running balance says so (BALANCE_ASIDE_FIELD).
-VERSION = 17
+# 18: a row printed again is known by its cells and balance, however far from its first print (table_restorations.copies).
+VERSION = 18
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
 READING = "amount-sign-reading-v18"
@@ -1853,16 +1854,16 @@ class _Ledgers:
         """Rows of one moment that a page prints against its order: turned where every balance then follows, and
         the next moment too."""
         runs, start = [list(run) for _, run in groupby(rows, key=self.moment)], 0
-        for run, later in zip(runs, runs[1:]):
+        for run, later in zip(runs, [*runs[1:], []]):
             end, before = start + len(run), rows[max(start - 1, 0):start]
-            if (len(run) > 1 and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]])
+            if (len(run) > 1 and later and self.follows([*before, *run]) < len(before) + len(run) - 1 == self.follows([*before, *run[::-1]])
                     # Of a whole day without clocks, any one row may follow by chance.
                     and (any(self.follows([run[0], *way]) == len(way) for way in (later, later[::-1]))
                          or len(self.moment(later[0])) > 10 and any(self.follows([run[0], fact]) for fact in later))):
                 rows[start:end] = run[::-1]
             elif (len(run) > 1 and before and any(fact["flag"] == "out" and fact["sign"] == "-" for fact in run)
                     # 出 beside a minus may have moved either way: the amounts alone must close, one way only.
-                    and self.joins([*before, *run[::-1], later[0]]) and not self.joins([*before, *run, later[0]])):
+                    and self.joins([*before, *run[::-1], *later[:1]]) and not self.joins([*before, *run, *later[:1]])):
                 rows[start:end] = run[::-1]
             start = end
 

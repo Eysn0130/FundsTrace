@@ -624,3 +624,12 @@ def test_a_payment_its_return_and_the_payment_again_are_no_copies(flag):
         cut = [[*row[:4], *row[5:]] for row in paid_twice]
         plan = table_import.parse(_csv([*HEADERS[:4], *HEADERS[5:]], cut), suffix=".csv", _amount_sign=True, _structure_reading=True)
         assert ["in" if row["payee_account"] == A else "out" for row in plan["rows"]] == ["out", "out", "out", "in", "out"]
+
+
+@pytest.mark.parametrize("clock", [False, True])
+def test_a_payment_tried_again_is_no_copy_where_the_balances_close_either_way(clock):
+    """Half of it came back the next day: without the second payment the balances would close too, with that half paid."""
+    rows = [_row(18, C, "5.00", "出", "99500.00"), _row(19, B, "200.00", "出", "99300.00"), _row(19, B, "-200.00", "出", "99500.00"),
+            _row(19, B, "200.00", "出", "99300.00"), _row(20, B, "-100.00", "出", "99400.00"), _row(21, C, "7.00", "出", "99393.00")]
+    rows = rows if clock else [[row[0][:10], *row[1:]] for row in rows]
+    assert _ways(rows) == ["out", "out", "in", "out", "in", "out"]
