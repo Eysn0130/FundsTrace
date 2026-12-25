@@ -5,11 +5,11 @@ import subprocess
 from . import paths
 from .engine import NO_WINDOW, clean_env
 
-_PATTERN = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
+ANY_LINK = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
 
 
 def links(text, *, allow_helper=True):
-    matches = list(_PATTERN.finditer(text))
+    matches = list(ANY_LINK.finditer(text))
     # Code after the final link (e.g. an exported digest) cannot enclose it.
     # Parse the full input if a fence could precede a candidate.
     if not matches:

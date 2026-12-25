@@ -3,6 +3,7 @@ import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {build} from 'vite'
+import {checkOriginal} from './check-original.mjs'
 import {checkHistory} from './check-history.mjs'
 import assert from 'node:assert/strict'
 import {readingText,matchRanges,snippet,passageText,pageOf} from './find.mjs'
@@ -385,3 +386,4 @@ w.close()
 console.log('Library interaction checks',checks.length,'passed')
 window.close()
 await checkHistory(bundle)
+await checkOriginal(bundle)

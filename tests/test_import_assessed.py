@@ -2,7 +2,7 @@
 import pytest
 
 from app import table_import
-from app.services.decisions import claims, import_assessed as assessed
+from app.services.decisions import claims, import_assessed as assessed, import_queue
 from app.services.decisions.evidence_import import Region
 
 PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
@@ -10,6 +10,14 @@ HEAD = ("交易时间", "本方账号", "借贷标志", "交易金额", "账面�
 ROWS = [("2026-01-01 10:00:00", "SYN-A", "借", "10.00", "90.00", "货款"),
         ("2026-01-02 10:00:00", "SYN-A", "贷", "30.00", "120.00", "退回货款"),
         ("2026-01-03 10:00:00", "SYN-A", "借", "5.50", "114.50", "房租")]
+
+
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # The tables here are shorter than any whose amount is taken; one test holds the length itself.
+    monkeypatch.setattr(assessed, "_MOVE_STEPS", 5)
+
+
 RULED = {1: "trade_time", 2: "self_account", 3: "direction", 4: "amount", 5: "balance", 6: "summary"}
 
 
@@ -30,7 +38,7 @@ def check(field, column, **options):
 
 
 @pytest.mark.parametrize("field, column, path", [
-    ("balance", 5, "balance__chain_closed"), ("amount", 4, "amount__chain_closed"),
+    ("balance", 5, "balance__chain_closed"),
     ("direction", 3, "direction__chain_closed"), ("summary", 6, "summary__whole_column")])
 def test_a_short_table_is_assessed_with_every_other_column_excluded(field, column, path):
     result = check(field, column)
@@ -63,8 +71,7 @@ def test_a_second_column_that_closes_the_chain_too_stays_a_competitor():
 
 
 def test_a_rival_whose_chain_cannot_be_read_is_not_excluded():
-    result = check("amount", 4, extra=[("计价数", ["10.00", "", "5.50"])])
-    assert result.reason == assessed.RIVAL
+    assert moving(extra=[("计价数", [SIZES[0], "", *SIZES[2:]])]).reason == assessed.RIVAL
 
 
 def test_another_note_or_unfamiliar_text_competes_with_a_summary():
@@ -95,6 +102,216 @@ def test_one_code_throughout_the_column_names_no_time_and_no_currency(field, hea
     result = assessed.verify(region(asked=asked, extra=[(heading, [value] * 3)]), field, 7, PROFILE)
     assert (result.status, result.reason) == ("refuted", assessed.SHAPE)
     assert assessed.verify(region(asked={7}, extra=[("资金币别代号", ["人民币"] * 3)]), "currency", 7, PROFILE).supported
+
+
+SIZES = ["10.00", "30.00", "5.50", "7.25", "7.25", "12.00", "3.00"]
+
+
+def moving(*, flags="甲乙甲甲乙甲乙", marks=None, head=HEAD, sizes=SIZES, extra=(), upwards=False, asked=(4,)):
+    """A ledger of seven postings; `flags` 甲 takes from the balance, 乙 adds to it, and `marks` are what it writes."""
+    balance, rows, marks = 100, [], marks or flags.replace("甲", "借").replace("乙", "贷")
+    for i, (flag, size) in enumerate(zip(flags, SIZES)):
+        balance += float(size) * (-1 if flag == "甲" else 1)
+        rows.append((f"2026-01-0{i // 4 + 1} 1{i}:00:00", "SYN-A", marks[i], sizes[i], f"{balance:.2f}", f"事由{i}"))
+    if upwards:
+        rows.reverse()
+    held = region(rows, head, asked={*asked, *range(7, 7 + len(extra))}, extra=extra)
+    result = assessed.verify(held, "amount", 4, PROFILE)
+    assert result == claims.checked(result)
+    return result
+
+
+@pytest.mark.parametrize("upwards", [False, True])
+def test_an_amount_is_told_by_the_size_of_every_balance_step(upwards):
+    result = moving(upwards=upwards)
+    assert (result.status, result.path) == ("supported", "amount__chain_closed")
+    assert {fact.kind: fact.numbers for fact in result.facts}["balance_moves"] == {"steps": 6}
+
+
+@pytest.mark.parametrize("sizes", [
+    [*SIZES[:3], "7.26", *SIZES[4:]],  # one cent off in one row
+    [f"{float(size) * 100:.2f}" for size in SIZES],  # another scale
+    ["10.00"] * 7])
+def test_a_column_that_misses_a_step_is_no_amount(sizes):
+    assert not moving(sizes=sizes).supported
+
+
+def test_a_table_of_few_postings_proves_no_amount(monkeypatch):
+    monkeypatch.undo()
+    assert assessed._MOVE_STEPS == 12 and moving().reason == assessed.CHAIN_MISSING
+
+
+def test_a_few_steps_or_one_size_prove_nothing():
+    few = region([*[(f"2026-01-0{i + 1}", "SYN-A", "甲", SIZES[i], balance, "") for i, balance in enumerate(
+        ["90.00", "60.00", "54.50", "47.25", "40.00"])]], asked={4})
+    assert assessed.verify(few, "amount", 4, PROFILE).reason == assessed.CHAIN_MISSING
+    same = region([(f"2026-01-0{i + 1}", "SYN-A", "甲", "10.00", f"{90 - 10 * i}.00", "") for i in range(8)], asked={4})
+    assert assessed.verify(same, "amount", 4, PROFILE).reason == assessed.CHAIN_MISSING
+
+
+def test_another_sum_stays_open_only_where_it_states_the_steps_too():
+    assert moving(extra=[("另计数", SIZES)]).reason == assessed.RIVAL
+    # Alike in more than half of the rows: which one was posted is not told.
+    assert moving(extra=[("另计数", [*SIZES[:5], "1.00", "1.00"])]).reason == assessed.RIVAL
+    assert moving(extra=[("另计数", ["1.00", "2.00", "3.00", "4.00", "5.00", "6.00", "8.00"])]).reason == assessed.NOT_ITS_OWN
+
+
+@pytest.mark.parametrize("heading, values, supported", [
+    ("本次数", ["0.00"] * 7, True), ("行次", list("1234567"), True), ("SEQ_NO", list("1234567"), True),
+    ("操作柜员", ["80012"] * 7, True), ("另计数", list("1234567"), False), ("行次", ["1.50"] * 7, False),
+    ("利息", ["0.30"] * 7, False), ("可用金额", ["500.00"] * 7, False),
+    ("利息", ["--", "无", "--", "12.50", "-", "3.20", "--"], False), ("另计数", ["0.333333333333"] * 7, False),
+    *(("另计数", [text] * 7, False) for text in ("人民币1,250.00元", "人民币1250", "USD 1,250.00", "1,250.00美元", "$1,250",
+                                                "1.25万元", "3万", "(1,250.00)", "1 250.00", "1,250.00-", "-¥1,250.00", "−1,250.00", "０．５０")),
+    ("ORG_AMT", ["5000"] * 7, False), ("机构实扣金额", ["5000"] * 7, False), ("还款金额(分)", ["12500000"] * 7, False),
+    ("产品种类", ["P4"] * 7, True), ("终端", ["T009"] * 7, True), ("另计数", ["20260101"] * 7, True), ("地址", ["10.1.2.3"] * 7, True)])
+def test_an_amount_is_taken_only_where_no_other_open_column_may_hold_sums(heading, values, supported):
+    # The principal's share moves an owed balance; the payment, or the interest, stands in the column beside it.
+    result = moving(extra=[(heading, values)])
+    assert result.supported if supported else result.reason == assessed.NOT_ITS_OWN
+
+
+def test_the_net_change_of_a_day_and_an_unread_direction_are_no_amount():
+    daily = [(f"2026-01-0{i + 1} 23:59:59", "SYN-A", flag, size, f"{left:.2f}", "")
+             for i, (flag, size, left) in enumerate(zip("借贷借借贷借贷", SIZES, BALANCES))]
+    assert assessed.verify(region(daily, asked={4}), "amount", 4, PROFILE).reason == assessed.NOT_ITS_OWN
+    # Nor are the two totals of a day, one line for what came in and one for what went out.
+    sides, left = [], 1000
+    for i in range(12):
+        left += (i + 1) * (1 if i % 2 else -1)
+        sides.append((f"2026-01-{i // 2 + 1:02d} 23:59:{i:02d}", "SYN-A", "贷" if i % 2 else "借", f"{i + 1}.00", f"{left:.2f}", ""))
+    assert assessed.verify(region(sides, asked={4}), "amount", 4, PROFILE).reason == assessed.NOT_ITS_OWN
+    # Two accounts closed on the same days have two rows a day, but none has two postings.
+    pair = [(day, account, "借", size, f"{left:.2f}", "") for day, account, size, left in (
+        ("2026-01-01", "SYN-A", "1.00", 99), ("2026-01-01", "SYN-B", "2.00", 498), ("2026-01-02", "SYN-A", "3.00", 96),
+        ("2026-01-02", "SYN-B", "4.00", 494), ("2026-01-03", "SYN-A", "5.00", 91), ("2026-01-03", "SYN-B", "6.00", 488),
+        ("2026-01-04", "SYN-A", "7.00", 84), ("2026-01-04", "SYN-B", "8.00", 480))]
+    assert assessed.verify(region(pair, asked={4}), "amount", 4, PROFILE).reason == assessed.NOT_ITS_OWN
+    # Without a direction nothing tells the rows of two unstated sub-accounts from one ledger.
+    assert moving(marks="甲乙甲甲乙甲乙").reason == assessed.NOT_ITS_OWN
+
+
+@pytest.mark.parametrize("heading, supported", [("冻结数额", True), ("授信金额", True), ("可用金额", True),
+                                                ("原币金额", False), ("折人民币", False), ("清算金额", False),
+                                                ("CREDIT_AMT", False), ("CreditAmount", False), ("透支金额", False)])
+def test_a_standing_sum_does_not_make_the_currency_doubtful(heading, supported):
+    rows = [(f"2026-01-0{i + 1}", "SYN-A", "甲", size, f"{1000 - sum(map(float, SIZES[:i + 1])):.2f}", "") for i, size in enumerate(SIZES)]
+    held = region(rows, asked={4}, extra=[("币种", ["CNY"] * 7), (heading, ["500.00"] * 7)])
+    held.decided[7] = "currency"
+    result = assessed.verify(held, "amount", 4, PROFILE)
+    assert result.reason == (assessed.NOT_ITS_OWN if supported else assessed.SHAPE)
+    # The balance rule adopts by itself and keeps every such sum as a doubt.
+    assert not assessed.one_sum(held, {4}, standing=True)
+    assert import_queue._may_be_of_another_sum(held, {4}, 7, {8})
+
+
+BALANCES = [90.00, 120.00, 114.50, 107.25, 114.50, 102.50, 105.50]  # of moving(), in the order of the postings
+READ = "借贷借借贷借贷"  # and which way each went
+STEPS_MISSED = {assessed.CHAIN_BROKEN, assessed.CHAIN_MISSING}
+
+
+def ledger(columns, *, upwards=False, accounts=("SYN-A",) * 7, balances=BALANCES, own=True, clock=True, beside=(), flags="甲" * 7):
+    """The postings of moving() with `columns` {heading: values in the printed order}; the first is asked about."""
+    printed = [(f"2026-01-0{i // 4 + 1} 1{i}:00:00", accounts[i], flags[i], balances[i]) for i in range(7)]
+    if upwards:
+        printed.reverse()
+    head = ("交易时间", "本方账号", "标识", "账面余额", *columns)
+    rows = [[time, account, flag, f"{left:.2f}", *(values[i] for values in columns.values())]
+            for i, (time, account, flag, left) in enumerate(printed)]
+    decided = {1: "trade_time", 2: "self_account", 3: "direction", 4: "balance"}
+    decided = {n: role for n, role in decided.items() if (own or n != 2) and (clock or n != 1)}
+    if beside:  # (heading, values) of one more column nobody has read
+        head, rows = (*head, beside[0]), [[*row, value] for row, value in zip(rows, beside[1])]
+    numbers = tuple(range(2, 9))
+    held = Region("table.csv", 1, dict(enumerate(head, 1)), numbers, {n: tuple(row[n - 1] for row in rows) for n in range(1, len(head) + 1)},
+                  decided=decided, accepted_rows=frozenset(numbers))
+    return assessed.verify(held, "amount", 5, PROFILE)
+
+
+def test_a_difference_from_the_line_above_is_no_amount_in_a_statement_printed_newest_first():
+    above = ["0.00", "3.00", "12.00", "7.25", "7.25", "5.50", "30.00"]
+    assert ledger({"差额": above}, upwards=True, flags=READ).reason in STEPS_MISSED
+    assert ledger({"差额": above, "计价数": SIZES[::-1]}, upwards=True, flags=READ).reason in STEPS_MISSED
+    # The very order of printing is not enough: without the times nobody knows which way the statement runs.
+    assert ledger({"本次数额": SIZES[::-1]}, upwards=True, flags=READ).supported
+    assert ledger({"本次数额": SIZES[::-1]}, upwards=True, clock=False).reason == assessed.CHAIN_MISSING
+    assert ledger({"差额": SIZES[::-1]}, upwards=True, flags=READ).supported  # it is the values that refuse, not the heading
+    # Beside the true amount it states the steps of the wrong reading, so the choice stays open.
+    assert ledger({"计价数": SIZES[::-1], "差额": above}, upwards=True).reason == assessed.RIVAL
+
+
+def test_a_difference_across_two_accounts_is_no_amount_where_the_account_is_not_settled():
+    balances = [90.00, 500.00, 85.00, 470.00, 78.00, 458.00, 66.00]
+    across = ["7.00", *(f"{abs(b - a):.2f}" for a, b in zip(balances, balances[1:]))]
+    accounts = ("SYN-A", "SYN-B") * 3 + ("SYN-A",)
+    alternating = "借贷借贷借贷借"  # as the differences run, not as the money went
+    assert ledger({"差额": across}, accounts=accounts, balances=balances, own=False, flags=alternating).reason == assessed.CHAIN_MISSING
+    assert ledger({"差额": across}, accounts=accounts, balances=balances, flags="借" * 7).reason in STEPS_MISSED
+    # One account number throughout, and what parts its ledger in two stands under a heading nobody has read.
+    for heading in ("子账号", "子帐号", "子账序号", "储种", "钞汇标志", "分户"):
+        for second in ("2", ""):  # the main account may stand there as a blank
+            parted = ledger({"差额": across}, balances=balances, beside=(heading, ("1", second) * 3 + ("1",)))
+            assert parted.reason == assessed.CHAIN_MISSING, (heading, second)
+    assert ledger({"计价数": SIZES}, beside=("子账号", ("1",) * 7), flags=READ).supported
+    for home in ("CNY", ""):
+        assert ledger({"计价数": SIZES}, beside=("记账币别", (home, "USD") * 3 + (home,))).reason == assessed.CHAIN_MISSING
+    true = ["10.00", "30.00", "5.00", "30.00", "7.00", "12.00", "12.00"]
+    assert ledger({"计价数": true}, accounts=accounts, balances=balances, flags="借" * 7).supported
+    assert ledger({"计价数": true, "差额": across}, accounts=accounts, balances=balances, flags="借" * 7).reason == assessed.NOT_ITS_OWN
+
+
+@pytest.mark.parametrize("first", ["0.00", "90.00"])
+def test_a_row_no_step_reaches_must_not_look_like_a_computed_difference(first):
+    assert ledger({"计价数": SIZES}, flags=READ).supported
+    assert ledger({"计价数": [first, *SIZES[1:]]}, flags=READ).reason == assessed.CHAIN_MISSING
+
+
+def test_an_order_only_the_times_tell_is_enough_beside_a_readable_direction():
+    # The second account goes down by ten and up again: its two balances read the same either way.
+    result = ledger({"计价数": ["10.00", "30.00", "5.50", "7.25", "7.25", "10.00", "10.00"]}, flags=READ,
+                    accounts=("SYN-A",) * 5 + ("SYN-B",) * 2, balances=[90.00, 120.00, 114.50, 107.25, 114.50, 90.00, 100.00])
+    assert result.path == f"amount__unfamiliar_{assessed.MOVES}"
+
+
+@pytest.mark.parametrize("blank", ["", "0.00"])
+def test_an_income_column_empty_where_money_went_out_stays_a_competitor(blank):
+    income = [SIZES[0], *(size if later > before else blank for size, before, later in zip(SIZES[1:], BALANCES, BALANCES[1:]))]
+    for heading in ("收入金额", "计价数"):
+        assert ledger({"差额": SIZES, heading: income}).reason == assessed.RIVAL, heading
+
+
+def test_a_fee_a_running_total_or_a_second_balance_beside_the_amount_is_never_taken():
+    total = [f"{sum(map(float, SIZES[:i + 1])):.2f}" for i in range(7)]
+    fees = ["0.50", "1.00", "0.20", "0.30", "0.30", "0.60", "0.10"]
+    left = [f"{balance - 5:.2f}" for balance in BALANCES]
+    for values in (total, fees, left):
+        assert ledger({"计价数": values}, flags=READ).reason in STEPS_MISSED
+        assert ledger({"计价数": SIZES, "另计数": values}, flags=READ).reason == assessed.NOT_ITS_OWN
+    assert ledger({"计价数": SIZES, "另计数": SIZES}).reason == assessed.RIVAL
+    for heading in ("手续费", "可用余额", "累计金额"):
+        assert ledger({heading: SIZES}, flags=READ).reason == assessed.SHAPE, heading
+
+
+def test_a_readable_direction_that_contradicts_its_step_refuses_the_amount():
+    # 冲 is not read; the others are, and the last of them runs against the balance.
+    assert moving(flags="甲乙甲甲乙甲乙", marks="借贷借借贷冲借").reason == assessed.CHAIN_MISSING
+    assert moving(flags="甲乙甲甲乙甲乙", marks="借贷借借贷冲贷").reason == assessed.NOT_ITS_OWN
+    assert moving(marks="借贷借借贷借贷").supported
+
+
+def test_an_owed_balance_and_another_unit_prove_no_amount():
+    for heading in ("贷款余额", "欠款余额", "应还余额", "贷 款 余 额"):
+        assert moving(head=(*HEAD[:4], heading, HEAD[5])).reason == assessed.CHAIN_MISSING, heading
+    assert not moving(head=(*HEAD[:3], "还本数额", *HEAD[4:])).supported
+    assert not moving(head=(*HEAD[:3], "计价数（万元）", *HEAD[4:])).supported
+
+
+def test_two_orders_of_time_and_half_of_the_steps():
+    assert moving(extra=[("另计数", [*SIZES[:4], "1.00", "1.00", "1.00"])]).reason == assessed.RIVAL
+    # Every size fits its step; only the days run forwards and back.
+    mixed = region([(f"2026-01-0{day} 10:00:00", "SYN-A", "甲", size, f"{left:.2f}", "")
+                    for day, size, left in zip((1, 2, 3, 7, 6, 5, 4), SIZES, BALANCES)], asked={4})
+    assert assessed.verify(mixed, "amount", 4, PROFILE).reason == assessed.CHAIN_MISSING
 
 
 def test_a_currency_named_for_another_sum_is_refused():
@@ -161,8 +378,11 @@ def test_the_days_written_in_the_serial_numbers_bear_a_time_out_or_refute_it():
     def number(i, shift=0):
         return f"SN{day(i, shift).replace('-', '')}{i:06d}"
 
-    agreed = assessed.verify(dated("经办日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE)
+    agreed = assessed.verify(dated("款项发生日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE)
     assert agreed.path == "trade_time__unfamiliar_whole_column" and "days_in_numbers" in {fact.kind for fact in agreed.facts}
+    # The number may be given by the run that wrote the column: it vouches for no heading that does not name the posting.
+    for heading in ("经办日", "日期一", "DT"):
+        assert assessed.verify(dated(heading, day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE).reason == assessed.DAY_UNWITNESSED
     for heading in ("经办日", "业务日期"):
         other = assessed.verify(dated(heading, day, extra=[("流水号", lambda i: number(i, 1))], rows=6), "trade_time", 1, PROFILE)
         assert (other.status, other.reason) == ("refuted", assessed.OTHER_DAY)
@@ -182,11 +402,35 @@ def test_the_order_of_the_balance_never_shows_which_day_a_time_is(times):
     assert time_of("经办时间", times).reason == assessed.DAY_UNWITNESSED
 
 
-def test_a_clock_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
+@pytest.mark.parametrize("heading", ["时间栏", "日期一", "DATE_COL", "DT", "时点", "时刻", "年月日时"])
+@pytest.mark.parametrize("times", [
+    clocked, lambda i: f"{day(i, 1)} 02:{i:02d}:00",  # its own clock, or a run in the same order the night after
+    lambda i: f"{day(i // 4 * 4 + 3)} 23:30:00", lambda i: "2026-03-01 08:00:00"])  # one stamp for several rows, a print
+def test_a_heading_that_names_no_event_leaves_the_time_to_the_user(heading, times):
+    constant, shifted = times(0) == times(11), times(0)[:10] != day(0)
+    assert time_of(heading, times).reason == (assessed.SHAPE if constant else assessed.DAY_UNWITNESSED)
+    assert time_of(heading, times, ("流水号", serial())).reason == (
+        assessed.SHAPE if constant else assessed.OTHER_DAY if shifted else assessed.DAY_UNWITNESSED)
+    # Nor does it take the place of a time whose heading names the posting.
+    beside = assessed.verify(dated("款项发生时间", clocked, extra=[(heading, times)], rows=12), "trade_time", 7, PROFILE)
+    assert not beside.supported
+
+
+@pytest.mark.parametrize("heading, supported", [("时刻", False), ("时点", False), ("时分秒", False), ("时分", False),
+                                                ("业务时刻", True), ("本笔时点", True), ("交易时分秒", True)])
+def test_a_clock_of_its_own_column_needs_a_heading_that_says_whose_it_is(heading, supported):
+    # The run of the evening, beside the day of the posting.
+    table = region([[day(i), "SYN-A", "贷", "10.00", f"{100 + i * 10}.00", "货款"] for i in range(12)],
+                   asked={7}, extra=[(heading, [f"23:{30 + i}:05" for i in range(12)])])
+    result = assessed.verify(table, "time_part", 7, PROFILE)
+    assert result.supported if supported else result.reason == assessed.DAY_UNWITNESSED
+
+
+def test_a_time_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
     number = ("流水号", serial())
-    assert time_of("经办时间", clocked, number).path == "trade_time__unfamiliar_day_in_number"
+    assert time_of("经办时间", clocked, number).reason == assessed.DAY_UNWITNESSED
     assert time_of("款项发生时间", clocked, number).path.endswith("whole_column")
-    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).path == "trade_time__unfamiliar_whole_column"
+    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).reason == assessed.DAY_UNWITNESSED
 
 
 @pytest.mark.parametrize("name", ["批次号", "合同编号", "清算流水号", "商户订单号", "原交易流水号", "备注"])

@@ -74,6 +74,7 @@ def inspect(root, version, docs, uploads, *, run=run_isolated):
     known = {doc["sha256"] for doc in docs}
     if not 1 <= len(uploads) <= materials.COUNT_LIMIT:
         raise ValueError("请一次选择 1 至 12 份文件。")
+    gone = {doc["sha256"] for doc in docs if doc.get("unavailable")}
     receipt, candidates = [], []
     total = 0
     for i, upload in enumerate(uploads):
@@ -86,7 +87,8 @@ def inspect(root, version, docs, uploads, *, run=run_isolated):
             raise ValueError("单批总大小不能超过 32 MiB，请分批添加。")
         digest = sha256(data).hexdigest()
         if digest in known:
-            row["error"] = "本库或这批文件已有相同内容。"
+            row["error"] = ("这份资料已在库中，但原件已损坏或缺失。请在原始文档中打开它补回原件。" if digest in gone
+                            else "本库或这批文件已有相同内容。")
             continue
         try:
             materials.validate(name, data)
