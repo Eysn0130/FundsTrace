@@ -332,7 +332,7 @@ def test_two_equal_payments_meet_a_file_that_writes_no_balance(client, make_case
     assert counted(client, case) == (3, [("CNY", "30.00")])
 
 
-@pytest.mark.parametrize("change", [{"交易流水号": "SYN-OTHER"}, {"交易后余额": "5.00"}])
+@pytest.mark.parametrize("change", [{"交易流水号": "SYN-OTHER1"}, {"交易后余额": "5.00"}])
 @pytest.mark.parametrize("carrier", ["csv", "zip"])
 def test_cells_both_write_and_differ_are_two_postings(client, make_case, change, carrier):
     case = make_case()
@@ -350,7 +350,7 @@ def test_cells_both_write_and_differ_are_two_postings(client, make_case, change,
     ({"对方账号": "6222000088880"}, "0.00", 2),
     # One number on another second, amount or balance is another posting.
     ({"交易时间": "2025-01-03 10:00:08"}, "0.00", 2), ({"交易金额": "11.00"}, "0.00", 2), ({"交易后余额": "1020.00"}, "1010.00", 2),
-    ({"交易流水号": "SYN-OTHER"}, "0.00", 2), ({"交易流水号": "", "摘要": "往来"}, "0.00", 2)])
+    ({"交易流水号": "SYN-OTHER1"}, "0.00", 2), ({"交易流水号": "", "摘要": "往来"}, "0.00", 2)])
 @pytest.mark.parametrize("fuller", ["first", "last"])
 @pytest.mark.parametrize("carrier", ["one table", "csv", "zip"])
 def test_a_number_printed_twice_is_one_posting(client, make_case, change, balance, counts, fuller, carrier):

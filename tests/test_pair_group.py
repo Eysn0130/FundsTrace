@@ -72,8 +72,8 @@ def _books(client, make_case, mode="linked"):
         entries = [native(交易时间=stamp, 交易账号=own, 交易卡号="", 交易方户名=name, 交易对手账卡号=other,
                           对手户名=peer, 收付标志="出" if marker == "借" else "入", 交易金额=amount,
                           交易余额=balance, 交易流水号=serial, 凭证号="", 摘要说明=summary, 交易类型=kind,
-                          传票号="SYN-SLIP" if amount == "43.00" and not serial else "",
-                          日志号="SYN-LOG" if amount == "43.00" and not serial else "")
+                          传票号="SYN-SLIP1" if amount == "43.00" and not serial else "",
+                          日志号="SYN-LOG1" if amount == "43.00" and not serial else "")
                    for stamp, own, name, other, peer, marker, amount, balance, _, serial, kind, summary in paid]
         left = register(client, cid, ("debit.csv", payload(entries)))
         assert left["rows"][4]["details"]["trade_no_basis"] == "none"
@@ -210,7 +210,7 @@ def test_clock_matching_must_be_forced_in_the_complete_closed_books(
         assert set(runtime.seen[0][2]) == {"R2", "R4", "DEFER"}
         assert len(json.loads(runtime.seen[0][1])["记录"]) == 4
     if mode == "forced-empty":
-        assert "SYN-SLIP" in runtime.seen[0][1] and "SYN-LOG" in runtime.seen[0][1]
+        assert "SYN-SLIP1" in runtime.seen[0][1] and "SYN-LOG1" in runtime.seen[0][1]
     if accepted:
         # Two debits, two credits, four one-unit bookends, the distant receipt. Only the first
         # pair was proposed. The other one is now isolated and folds by rule.
@@ -362,7 +362,7 @@ def test_closed_posting_uses_the_frozen_transaction_and_untrimmed_summary(client
     summary = "  SYN原摘要  " if paying else ""
     changes = {"摘要说明": summary, "备注": "SYN independent remark", "收付标志": "出" if paying else "入"}
     if paying:
-        changes.update({"日志号": "SYN-LOG", "传票号": "SYN-SLIP", "凭证种类": "SYN-TYPE"})
+        changes.update({"日志号": "SYN-LOG1", "传票号": "SYN-SLIP1", "凭证种类": "SYN-TYPE"})
     data = payload(changes=changes, postings=POSTINGS[:1])
     if native28:
         _, line = csv.reader(io.StringIO(data.decode("utf-8-sig")))
@@ -393,7 +393,7 @@ def test_closed_posting_uses_the_frozen_transaction_and_untrimmed_summary(client
         others = [item for item in evidence if item is not entry]
         rejected(others)
         for patch in ({"column_index": 0}, {"column_index": float(entry["column_index"])},
-                      {"column": "SYN-other"}, {"raw": entry["raw"] + " "}, {"field": "other"},
+                      {"column": "SYN-other1"}, {"raw": entry["raw"] + " "}, {"field": "other"},
                       {"role": "source_transaction_id" if entry != primary else "source_log_reference"}):
             rejected([*others, {**entry, **patch}])
         pos = entry["column_index"] - 1
@@ -408,7 +408,7 @@ def test_closed_posting_uses_the_frozen_transaction_and_untrimmed_summary(client
             assert not pair_group._posting(posting, paying, damaged)
 
     for patch in ({"summary": summary.strip()}, {"summary": "SYN independent remark"},
-                  {"trade_no": "SYN-SLIP"}, {"trade_no": "SYN-LOG"}, {"trade_no": "SYN-VOUCHER"}):
+                  {"trade_no": "SYN-SLIP1"}, {"trade_no": "SYN-LOG1"}, {"trade_no": "SYN-VOUCHER1"}):
         if patch == {"summary": summary}:
             continue
         ledger = json.loads(locator["ledger_evidence"])
@@ -422,7 +422,7 @@ def test_unserialled_posting_does_not_require_reference_excerpts_or_borrow_a_sli
     from test_source_contract_68 import POSTINGS, payload
 
     case = make_case("SYN blank primary")
-    data = payload(changes={"交易流水号": "", "凭证号": "", "传票号": "SYN-SLIP", "日志号": "SYN-LOG",
+    data = payload(changes={"交易流水号": "", "凭证号": "", "传票号": "SYN-SLIP1", "日志号": "SYN-LOG1",
                             "摘要说明": "SYN ordinary"}, postings=POSTINGS[:1])
     source = register(client, case, ("empty.csv", data))
     flow = int(source["rows"][2]["flow_id"])
@@ -432,7 +432,7 @@ def test_unserialled_posting_does_not_require_reference_excerpts_or_borrow_a_sli
     locator, cells, raw = evidence_pair.originals(case, records)[flow]
     assert pair_group._posting(posting, True, (locator, cells, raw))
     assert pair_group._posting(posting, True, ({**locator, "field_evidence": None}, cells, raw))
-    for serial in ("SYN-SLIP", "SYN-LOG"):
+    for serial in ("SYN-SLIP1", "SYN-LOG1"):
         ledger = json.loads(locator["ledger_evidence"])
         ledger["row"]["trade_no"] = serial
         changed = {**locator, "ledger_evidence": json.dumps(ledger)}

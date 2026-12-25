@@ -31,7 +31,7 @@ def content(rows=None, *, headers=HEADERS):
     writer.writerow(headers)
     writer.writerows(rows if rows is not None else [
         ["2026-02-01 10:00:00", "SYN-OWN", "SYN-OTHER", "12.34", "CNY", "100", "87.66"],
-        ["2026-02-01 11:00:00", "SYN-OWN", "SYN-USD", "5.00", "USD", "-10.00", "-5.00"],
+        ["2026-02-01 11:00:00", "SYN-OWN", "SYN-USD1", "5.00", "USD", "-10.00", "-5.00"],
     ])
     return stream.getvalue().encode()
 
@@ -91,7 +91,7 @@ def test_transaction_balance_pair_recovers_actual_direction_and_round_trips_with
     assert [(row["payer_account"], row["payee_account"], row["amount"], row["balance"], row["currency"])
             for row in before] == [
         ("SYN-OWN", "SYN-OTHER", Decimal("12.34"), Decimal("87.66"), "CNY"),
-        ("SYN-USD", "SYN-OWN", Decimal("5.00"), Decimal("-5.00"), "USD"),
+        ("SYN-USD1", "SYN-OWN", Decimal("5.00"), Decimal("-5.00"), "USD"),
     ]
     records = source_records(client, cid, view["import_id"])
     assert all(record["disposition"] == "imported" and record["flow_id"] for record in records)

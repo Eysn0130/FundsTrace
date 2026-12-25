@@ -228,8 +228,8 @@ def test_report_cards_are_aliases_not_money_rows_and_withdrawn_source_does_not_r
 
 
 def test_report_long_period_buckets_cover_entire_range_and_mixed_time_domains(client,make_case):
-    rows=[row('SYN-FIRST','收入','1.01',stamp='2000-01-01 00:00:00'),
-          row('SYN-LAST','收入','2.02',stamp='2026-11-13 12:00:00'),
+    rows=[row('SYN-FIRST1','收入','1.01',stamp='2000-01-01 00:00:00'),
+          row('SYN-LAST1','收入','2.02',stamp='2026-11-13 12:00:00'),
           row('SYN-UTC','收入','3.03',stamp='2026-11-13T12:00:00+08:00')]
     base,_=complete(client,make_case('Synthetic time domain report'),payload(rows))
     result=client.get(base+'/report',params={'member_path':'table.csv'})
@@ -343,7 +343,7 @@ def test_report_overview_counts_full_scope_names_numbers_and_offpage_selection(c
         '交易方户名':'合成同一登记户名' if i<34 else '', '交易流水号':f'SYN-{i}',
         '交易时间':f'2026-11-13 09:{i:02}:00','交易金额':'1.01','交易余额':'100.00',
         '交易对手账卡号':'SYN-PEER'} for i in range(35)]
-    values.append({**values[0],'交易卡号':'SYN-CARD-EXTRA','交易流水号':'SYN-EXTRA',
+    values.append({**values[0],'交易卡号':'SYN-CARD-EXTRA','交易流水号':'SYN-EXTRA1',
                    '交易时间':'2026-11-13 10:00:00','交易金额':'2.02'})
     base,_=complete(client,make_case('Synthetic full report overview'),encoded(values))
     response=client.get(base+'/report',params={'member_path':'table.csv'})

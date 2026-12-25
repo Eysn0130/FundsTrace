@@ -45,10 +45,10 @@ def test_account_option_count_and_pages_share_selection_and_keep_empty_page_tota
     cid = make_case("Synthetic shared account pages")
     values = [row("SYN-" + own, "支出", "0.01", own=own, name="Synthetic MATCH")
               for own in ("000SYN-C", "000SYN-A", "000SYN-B")]
-    values.append(row("SYN-USD", "支出", "0.02", own="000SYN-USD", currency="USD", name="Synthetic MATCH"))
+    values.append(row("SYN-USD1", "支出", "0.02", own="000SYN-USD", currency="USD", name="Synthetic MATCH"))
     base, _ = complete(client, cid, archive([
         ("selected.csv", values),
-        ("other.csv", [row("SYN-OUTSIDE", "支出", "0.03", own="000SYN-0", name="Synthetic MATCH")]),
+        ("other.csv", [row("SYN-OUTSIDE1", "支出", "0.03", own="000SYN-0", name="Synthetic MATCH")]),
     ]), "synthetic.zip")
     report = client.get(base + "/report", params={"member_path": "selected.csv"}).json()
     params = {"member_path": "selected.csv", "expected_revision": report["analysis_revision"],
@@ -76,14 +76,14 @@ def test_record_pages_keep_duplicate_sources_exact_previews_and_all_filters(clie
     cid = make_case("Synthetic shared record pages")
     first = row("SYN-DUP", "支出", "9999999999999999.99", stamp="2026-02-01 00:00:00.123456", name="Synthetic MATCH")
     values = [first, list(first),
-              row("SYN-LAST", "支出", "0.01", stamp="2026-02-28 23:59:59.999999", name="Synthetic MATCH"),
+              row("SYN-LAST1", "支出", "0.01", stamp="2026-02-28 23:59:59.999999", name="Synthetic MATCH"),
               row("SYN-END", "支出", "0.02", stamp="2026-03-01 00:00:00", name="Synthetic MATCH"),
-              row("SYN-USD", "支出", "0.03", stamp="2026-02-01 00:00:00", currency="USD", name="Synthetic MATCH"),
+              row("SYN-USD1", "支出", "0.03", stamp="2026-02-01 00:00:00", currency="USD", name="Synthetic MATCH"),
               row("SYN-OTHER-OWN", "支出", "0.04", stamp="2026-02-01 00:00:00", own="000SYN-C", name="Synthetic MATCH"),
               row("SYN-UTC", "支出", "0.05", stamp="2026-02-01T00:00:00.654321+00:00", name="Synthetic MATCH")]
     raw = archive([
         ("selected.csv", values),
-        ("other.csv", [row("SYN-OUTSIDE", "支出", "0.06", stamp="2026-02-01 00:00:00", name="Synthetic MATCH")]),
+        ("other.csv", [row("SYN-OUTSIDE1", "支出", "0.06", stamp="2026-02-01 00:00:00", name="Synthetic MATCH")]),
     ])
     complete(client, cid, raw, "synthetic-first.zip")
     base, _ = complete(client, cid, raw, "synthetic-copy.zip")

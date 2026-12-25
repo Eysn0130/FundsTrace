@@ -99,7 +99,7 @@ def mixed_workbook(reverse):
     ])
     usd = ('Synthetic foreign currency', [
         ['currency', 'account', 'transaction time', 'counterparty account', 'credit amount'],
-        ['USD', 'SYN-OWN', '2026-01-03 11:00:00', 'SYN-USD', '4.56'],
+        ['USD', 'SYN-OWN', '2026-01-03 11:00:00', 'SYN-USD1', '4.56'],
     ])
     transactions = [parties, own] if reverse else [own, parties]
     return encoded([('Synthetic empty', []), ('Synthetic auxiliary', [ACCOUNT, [''] * len(ACCOUNT)]),
@@ -133,7 +133,7 @@ def test_mixed_sheets_append_repreview_full_validation_and_analysis_stay_case_bo
     assert {(row['payer_account'], row['payee_account'], row['amount']) for row in original} == {
         ('SYN-OWN', 'SYN-C1', Decimal('1.23')),
         ('SYN-PAYER', 'SYN-PAYEE', Decimal('2.34')),
-        ('SYN-USD', 'SYN-OWN', Decimal('4.56'))}
+        ('SYN-USD1', 'SYN-OWN', Decimal('4.56'))}
     old_records = source_records(client, cid, first['import_id'])
     assert len({row['member_path'] for row in old_records}) == 4
     assert all(row['source_row'] == 2 for row in old_records)

@@ -324,7 +324,7 @@ def test_an_unlinked_current_interpretation_does_not_inherit_another_reading(
     data = _file([*CREDIT[:-1], "17.00"], [*CREDIT[:-1], "17.00"], [*DEBIT[:-1], "9.00"],
                  head=[*HEAD[:-1], "复核数额"])
     old = _earlier(client, cid, monkeypatch, data)
-    name = "SYN-other.csv"
+    name = "SYN-other1.csv"
     view = _send(client, cid, name, data)
     source = view["import_id"]
     revised = client.post(f"/api/v1/cases/{cid}/imports/{source}/preview", json={

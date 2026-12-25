@@ -498,7 +498,7 @@ def test_money_each_book_took_in_and_passed_on_between_two_common_rows_parts_the
             if number == 40:
                 rows += [(stamp + timedelta(seconds=came), f"SYN-GUEST-{label}", amount, f"SYN-{label}-IN"),
                          (stamp + timedelta(seconds=went), "SYN-POOL", -amount, f"SYN-{label}-OUT")]
-        return _legs([(at - timedelta(days=1), "SYN-OWNER", 90000, "SYN-FIRST"), *rows])
+        return _legs([(at - timedelta(days=1), "SYN-OWNER", 90000, "SYN-FIRST1"), *rows])
 
     ours, theirs = book(31, "X"), book(47, "Y")
     assert len(set(ours) & set(theirs)) == 121
@@ -607,7 +607,7 @@ def _shared_out(days, own=0, label="X"):
         amount = 20 + 3 * number + (label == "X")
         rows += [(at, f"SYN-GUEST-{label}-{number}", amount, f"SYN-{label}-IN-{number}"),
                  (at + timedelta(seconds=1), "SYN-POOL", -amount, f"SYN-{label}-OUT-{number}")]
-    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST"), *sorted(rows)])
+    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST1"), *sorted(rows)])
 
 
 @pytest.mark.parametrize("days,own", [(60, 0), (60, 5), (60, 100), (200, 300)])
@@ -644,7 +644,7 @@ def _swept_hourly(days, platforms, own, label="X"):
         amount = 31 + 3 * number + (label == "X")
         rows += [(at, f"SYN-GUEST-{label}-{number}", amount, f"SYN-{label}-IN-{number}"),
                  (at + timedelta(minutes=20), "SYN-POOL", -amount, f"SYN-{label}-OUT-{number}")]
-    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST"), *sorted(rows)])
+    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST1"), *sorted(rows)])
 
 
 @pytest.mark.parametrize("platforms,own", [(4, 1), (4, 4), (8, 8), (8, 30)])
@@ -857,7 +857,7 @@ def test_what_one_export_leaves_blank_contradicts_nothing():
         found = account_identity.copies(left, right)
         assert found[:5] == ("same", None, 0, 0, 0) and len(found.paired) == 80
         assert {one.posting().clock == other.posting().clock for one, other, _ in found.paired} == {True}
-    for change in ({"counter": "SYN-OTHER"}, {"balance": Decimal(7)}, {"serial": "SYN-OTHER"}):
+    for change in ({"counter": "SYN-OTHER"}, {"balance": Decimal(7)}, {"serial": "SYN-OTHER1"}):
         other = [leg._replace(**change) if number == 33 else leg for number, leg in enumerate(full)]
         found = account_identity.copies([leg._replace(serial=None) for leg in full] if "serial" not in change else full,
                                         [leg._replace(serial=None) for leg in other] if "serial" not in change else other)

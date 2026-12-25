@@ -283,8 +283,8 @@ def test_the_own_side_of_a_payment_does_not_give_way(client, database, make_case
     content = _package(client, case)
     turned = "payer_account=payee_account,payee_account=payer_account,payer_name=payee_name,payee_name=payer_name,payer_bank=payee_bank,payee_bank=payer_bank"
     kept = head is not None and "收付标志" not in head
-    changes = (turned,) if kept else (turned, "payer_account='SYN-ELSE'", "payer_account=''", "self_account='SYN-ELSE'",
-                                      "payer_account='SYN-ELSE',self_account='SYN-ELSE'")
+    changes = (turned,) if kept else (turned, "payer_account='SYN-ELSE1'", "payer_account=''", "self_account='SYN-ELSE1'",
+                                      "payer_account='SYN-ELSE1',self_account='SYN-ELSE1'")
     cases = database.q_raw("select count(*) n from cases")[0]["n"]
     for change in changes:
         for sealed in (True, False):
@@ -390,8 +390,8 @@ def test_a_forged_payment_is_refused_with_every_digest_worked_out_again(client, 
     other = "payee" if flow["paid"] else "payer"
     turned = "payer_account=payee_account,payee_account=payer_account,payer_name=payee_name,payee_name=payer_name"
     cases = database.q_raw("select count(*) n from cases")[0]["n"]
-    for change in ("amount=11", "balance=1", "currency='USD'", "trade_time=trade_time+interval 1 day", turned, f"{other}_account='SYN-ELSE'",
-                   f"{other}_name='合成另一人'", "self_account='SYN-ELSE'", "self_account=''"):
+    for change in ("amount=11", "balance=1", "currency='USD'", "trade_time=trade_time+interval 1 day", turned, f"{other}_account='SYN-ELSE1'",
+                   f"{other}_name='合成另一人'", "self_account='SYN-ELSE1'", "self_account=''"):
         for sealed in (True, False):
             answer = _restore(client, _forged(content, change, sealed=sealed))
             assert answer.status_code == 400, (change, sealed, answer.text)
@@ -451,7 +451,7 @@ def test_an_own_side_the_case_keeps_after_its_import_was_withdrawn_restores(clie
     assert _restore(client, _changed(content, meta=lambda meta: meta.pop("own_sides_kept"))).status_code == 400
     for change in ("self_account='6222000088880008'", "self_account=''", "self_account='6222000088880008',self_name='合成另一人'"):
         assert _restore(client, _forged(content, change, sealed=True)).status_code == 400, change
-    assert _restore(client, _forged(content, "payee_account='SYN-ELSE'", sealed=True)).status_code == 400
+    assert _restore(client, _forged(content, "payee_account='SYN-ELSE1'", sealed=True)).status_code == 400
 
 
 @pytest.mark.parametrize("how", ["alone", "zip", "directory"])

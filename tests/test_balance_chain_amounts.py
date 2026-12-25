@@ -29,7 +29,7 @@ def imported(client, cid, rows, balance=True):
 def rows(third_balance="1100.01", amount="100.005", order=1):
     ledger = [("2026-05-01 09:00:00", "SYN-EXT1", "收", "50.00", "1000.00"),
               ("2026-05-01 09:10:00", "SYN-EXT2", "收", amount, third_balance),
-              ("2026-05-01 09:20:00", "SYN-OUT", "付", "0.01", "1100.00" if third_balance == "1100.01" else "1100.01")]
+              ("2026-05-01 09:20:00", "SYN-OUT1", "付", "0.01", "1100.00" if third_balance == "1100.01" else "1100.01")]
     return ledger[::order]
 
 

@@ -1055,8 +1055,8 @@ def test_trial_complete39_keeps_source_holder_in_both_directions_and_replays_pin
     from test_ready_import_evidence import check, position
     from test_table_multisheet_append import encoded
 
-    values = [source_row(**{"交易流水号": "SYN-OUT"}), source_row(**{
-        "交易流水号": "SYN-IN", "交易时间": "2026-09-01 10:01:00", "交易净额": "25.30",
+    values = [source_row(**{"交易流水号": "SYN-OUT1"}), source_row(**{
+        "交易流水号": "SYN-IN1", "交易时间": "2026-09-01 10:01:00", "交易净额": "25.30",
         "交易金额": "25.30", "交易余额": "925.30", "收付标志": "进", "对手交易余额": "111.11",
     })]
     raw = encoded([("Synthetic39", [COLUMNS, *[tuple(row.get(key, "") for key in COLUMNS) for row in values]])], ".xlsx")
@@ -1067,7 +1067,7 @@ def test_trial_complete39_keeps_source_holder_in_both_directions_and_replays_pin
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     new = preview(client, case, raw, "synthetic.xlsx")
-    expected = {"SYN-OUT": ("Synthetic own", "Synthetic own", "Synthetic counter", "100.00", "900.00"),
+    expected = {"SYN-OUT1": ("Synthetic own", "Synthetic own", "Synthetic counter", "100.00", "900.00"),
                 "SYN-IN": ("Synthetic own", "Synthetic counter", "Synthetic own", "25.30", "925.30")}
     keys = ("self_name", "payer_name", "payee_name", "amount", "balance")
     assert {row["trade_no"]: tuple(row[key] for key in keys) for row in new["preview"]} == expected
@@ -1115,14 +1115,14 @@ def test_trial_complete39_does_not_share_holder_rule_with_neighboring_near_match
     near = (*COLUMNS[:-1], "姓名(查询条件)")
     full_row = source_row()
     near_row = source_row(**{"主户名": "Synthetic unsupported", "姓名(查询条件)": "Synthetic query name",
-                             "交易流水号": "SYN-NEAR", "凭证号": "SYN-NEAR"})
+                             "交易流水号": "SYN-NEAR1", "凭证号": "SYN-NEAR1"})
     raw = encoded([("Near", [near, tuple(near_row.get(key, "") for key in near)]),
                    ("Complete", [COLUMNS, tuple(full_row.get(key, "") for key in COLUMNS)])], ".xlsx")
     case = make_case("Synthetic neighboring table")
     new = preview(client, case, raw, "synthetic.xlsx")
     assert new["table_summary"]["profile"] == "funds-trace-table-v95"
     assert {row["trade_no"]: row["self_name"] for row in new["preview"]} == {
-        "SYN-TRANSACTION": "Synthetic own", "SYN-NEAR": ""}
+        "SYN-TRANSACTION1": "Synthetic own", "SYN-NEAR1": ""}
     assert [(item["member_path"], item["column_index"], item["column"])
             for item in new["table_summary"]["mapping_evidence"] if item["field"] == "self_name"] == [
                 ("worksheets/0002", "3", "主户名")]

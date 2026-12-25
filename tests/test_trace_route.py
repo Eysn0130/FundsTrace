@@ -441,7 +441,7 @@ def test_disjoint_printed_blocks_revoke_when_another_book_exposes_a_gap(client, 
     # apparent debit even though the four own-book balances still match.
     competing = statement(E, ("2026-05-04 09:05:15", A, "进", "70.00"),
                            ("2026-05-04 10:15:03", A, "出", "70.00"))
-    batch = imported(client, cid, competing, "SYN-other.csv")["result"]["batch_id"]
+    batch = imported(client, cid, competing, "SYN-other1.csv")["result"]["batch_id"]
     for cold in (False, True):
         if cold:
             _reopen()

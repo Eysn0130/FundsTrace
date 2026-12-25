@@ -191,7 +191,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
     def append(direction, amount, key, selected):
         nonlocal balance
         balance += amount if direction == "in" else -amount
-        payer, payee = ("SYN-PREV", "B") if direction == "in" else ("B", "SYN-NEXT")
+        payer, payee = ("SYN-PREV1", "B") if direction == "in" else ("B", "SYN-NEXT1")
         if not selected:
             payer, payee = ("SYN-COMPETING-PAYER", "B") if direction == "in" else ("B", "SYN-COMPETING-PAYEE")
         rows.append(book_row("B", payer, payee, f"{amount}.00", f"{balance}.00", len(rows), len(rows) + 1, key))
@@ -205,7 +205,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
     received = 0
     for i, value in enumerate(debits):
         received += value
-        mirrors.append(book_row("SYN-NEXT", "B", "SYN-NEXT", f"{value}.00", f"{received}.00",
+        mirrors.append(book_row("SYN-NEXT1", "B", "SYN-NEXT1", f"{value}.00", f"{received}.00",
                                 len(rows), i + 1, f"DEBIT{i}"))
         append("out", value, f"DEBIT{i}", True)
     observed = import_books(client, cid, rows + mirrors)
@@ -241,7 +241,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
 def test_voucher_collision_is_observed_without_merged_or_more_permissive_tracking(client, make_case):
     cid = make_case("Synthetic voucher collision")
     left = payload()
-    right = payload(changes={"交易流水号": "SYN-OTHER", "交易金额": "10.56", "交易时间": "2026-01-01 10:04:00"}, missing_peer=True)
+    right = payload(changes={"交易流水号": "SYN-OTHER1", "交易金额": "10.56", "交易时间": "2026-01-01 10:04:00"}, missing_peer=True)
     raw = left + right.splitlines(keepends=True)[1]
     assert complete(client, cid, preview(client, cid, raw, "synthetic-vouchers.csv"))["stage"] == "done"
     data = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()
@@ -259,7 +259,7 @@ def test_voucher_collision_is_observed_without_merged_or_more_permissive_trackin
 def test_voucher_placeholders_with_source_tabs_do_not_find_a_candidate(client, make_case, placeholder):
     cid = make_case("Synthetic missing voucher")
     left = payload(changes={"凭证号": placeholder})
-    right = payload(changes={"凭证号": placeholder, "交易流水号": "SYN-OTHER",
+    right = payload(changes={"凭证号": placeholder, "交易流水号": "SYN-OTHER1",
                              "交易金额": "15.29", "交易时间": "2026-01-01 10:04:00"})
     raw = left + right.splitlines(keepends=True)[1]
     assert complete(client, cid, preview(client, cid, raw, "synthetic-empty-vouchers.csv"))["stage"] == "done"

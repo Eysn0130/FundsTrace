@@ -69,7 +69,7 @@ IDS = ["blank-wu", "dash-na", "nocolumn-dash", "emdash-null", "blank-real", "das
                          ids=IDS)
 def test_a_placeholder_number_meets_other_files_as_a_blank_one(client, make_case, carrier, order, first, second,
                                                                expected):
-    files = [("SYN-first.csv", _file(first)), ("SYN-second.csv", _file(second))]
+    files = [("SYN-first.csv", _file(first)), ("SYN-second1.csv", _file(second))]
     if order == "reverse":
         files.reverse()
     case_id = make_case(f"Synthetic placeholder pair {carrier} {order} {first!r} {second!r}")
@@ -84,7 +84,7 @@ def test_a_placeholder_number_reads_alike_after_a_package(client, make_case, fir
     _upload(client, original, "SYN-first.csv", _file(first))
     _, restored = export_import(client, original)
     for case_id in (original, restored):
-        _upload(client, case_id, "SYN-second.csv", _file(second))
+        _upload(client, case_id, "SYN-second1.csv", _file(second))
         assert _paid(client, case_id) == expected
 
 

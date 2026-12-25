@@ -80,13 +80,13 @@ def test_current_negative_ledger_can_witness_a_proved_chain_without_hiding_chang
 def payload(*, archive=False, reverse=False, zero_status="01"):
     rows = []
     for number, stamp, value, balance, counter, label, status in [
-        ("SYN-WITNESS", "2037-02-03 09:00:00", "10.00", "100.00", "000B", "转账", "成功"),
+        ("SYN-WITNESS1", "2037-02-03 09:00:00", "10.00", "100.00", "000B", "转账", "成功"),
         ("SYN-NEGATIVE", "2037-02-03 09:00:01", "-5.00", "105.00", "000B", "退费", "成功"),
         ("", "2037-02-03 09:00:02", "0.00", "105.00", "", "柜台", zero_status),
     ]:
         values = {"交易账号": "000A", "交易方户名": "SYN owner", "交易时间": stamp,
                   "交易金额": value, "交易余额": balance, "收付标志": "出", "交易对手账卡号": counter,
-                  "交易流水号": number, "凭证号": "SYN independent voucher" if number else "",
+                  "交易流水号": number, "凭证号": "SYN independent voucher1" if number else "",
                   "交易币种": "CNY", "交易是否成功": status, "交易类型": label,
                   "摘要说明": "SYN original " + label, "备注": "SYN independent remark"}
         rows.append([values.get(header, "") for header in HEADERS])
@@ -184,7 +184,7 @@ def test_account_source_read_keeps_its_balance_context_without_unrelated_members
     from app import source_ledger
     cid = make_case("SYN selected source context")
     add_source(client, cid, payload())
-    other = changed_payload([(0, {"交易账号": "SYN-UNRELATED", "交易流水号": "SYN-OTHER"})], selected=[0])
+    other = changed_payload([(0, {"交易账号": "SYN-UNRELATED", "交易流水号": "SYN-OTHER1"})], selected=[0])
     add_source(client, cid, other, "other.csv")
     validated = []
     validate = source_ledger.validate
@@ -395,7 +395,7 @@ def test_real_semantic_conflicts_do_not_gain_normal_ledger_admission(client, mak
 
 def test_unknown_currency_is_not_defaulted_and_duplicate_voucher_does_not_pair(client, make_case):
     cid = make_case("SYN source currency and voucher")
-    add_source(client, cid, changed_payload([(1, {"交易币种": "", "交易流水号": "SYN-WITNESS", "摘要说明": "冲正"})]))
+    add_source(client, cid, changed_payload([(1, {"交易币种": "", "交易流水号": "SYN-WITNESS1", "摘要说明": "冲正"})]))
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     negative = next(row for row in rows if row["amount"] == "-5.00")
     assert negative["currency"] == "" and negative["source_ledger"]["economic_effect"] == "unknown"

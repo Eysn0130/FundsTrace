@@ -284,7 +284,7 @@ def test_public_occurrence_write_failure_closes_staging_and_preserves_case(clien
     from test_import_chunk_transactions import snapshot
     cid = make_case("Synthetic occurrence binding write failure")
     view = preview(client, cid, [("rows.csv", source([transaction()])[0]),
-        ("second.csv", source([transaction(**{"交易流水号": "SYN-SECOND"})])[0])], scope_bank=None)
+        ("second.csv", source([transaction(**{"交易流水号": "SYN-SECOND1"})])[0])], scope_bank=None)
     # Exercise the still-supported cache-miss parser/write failure path.
     # Cache-hit corruption and writer rollback have separate public regressions.
     from app import import_preview_cache
@@ -469,7 +469,7 @@ def test_merged_statistics_match_independent_complete_journal_totals(database):
     from collections import Counter
     from test_archive_binding_once import members
     content = archive([*members('nested'), ('extra.csv', source([
-        transaction(**{'交易流水号':'SYN-USD', '交易币种':'USD', '交易金额':'9007199254740993.01'}),
+        transaction(**{'交易流水号':'SYN-USD1', '交易币种':'USD', '交易金额':'9007199254740993.01'}),
         transaction(**{'交易时间':'invalid'}), transaction(**{'交易金额':'0'}),
         transaction(**{'交易时间':'invalid-again'})])[0])])
     plan = table_archive.parse(io.BytesIO(content), profile=table_archive.EVIDENCE_PROFILE, _stage=True)

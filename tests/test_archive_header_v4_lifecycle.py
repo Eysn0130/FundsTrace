@@ -604,8 +604,8 @@ def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independen
 
     rows = round_trip()
     rows += [
-        transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT"}),
-        transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT"}),
+        transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT1"}),
+        transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT1"}),
     ]
     rows += [row | {"交易账号": "SYN-INDEPENDENT"} for row in round_trip()]
     for row in rows:
@@ -689,7 +689,7 @@ def test_v4_nonwitness_observer_history_conflict_keeps_valid_pair_and_old_observ
 
     rows = round_trip() + [transaction(**{
         "交易时间": "2026-01-01 10:03:00", "交易金额": "2.00", "交易余额": "98.00",
-        "交易流水号": "SYN-OBSERVER", "凭证号": "SYN-OBSERVER"})]
+        "交易流水号": "SYN-OBSERVER1", "凭证号": "SYN-OBSERVER1"})]
     for row in rows:
         row["凭证号"] = row["交易流水号"]
         row["商户名称"] = row["交易流水号"]
