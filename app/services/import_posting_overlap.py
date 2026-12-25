@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 from zipfile import BadZipFile
 
-from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, same_ledger_repeat, table_archive, table_import as table, time_precision
+from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, pdf_tables, same_ledger_repeat, table_archive, table_import as table, time_precision
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -146,7 +146,7 @@ def source_merged_columns(case, source):
     return _Lazy(read)
 
 
-def _decode_table(raw, suffix, profile, readings, *, pdf=False):
+def _decode_table(raw, suffix, profile, readings):
     """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
     decode, decoded_as = table.table_structure_reading.decoded_by(readings)
     # A table selected into a dedicated family is decoded as its import decoded it (F74).
@@ -162,7 +162,7 @@ def _decode_table(raw, suffix, profile, readings, *, pdf=False):
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
                 return [sheet] if sheet else []
             return table._csv(raw, suffix, profile)
-        return table._excel(raw, suffix, mark_errors=True, pdf=pdf)
+        return table._excel(raw, suffix, mark_errors=True, pdf=True)
 
 
 def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, readings, unreadable):
@@ -181,9 +181,9 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
 
     def sheets_of(leaf, read, kind):
         if decoded is None:
-            return _decode_table(read(), kind, profile, readings, pdf=leaf is None)
+            return _decode_table(read(), kind, profile, readings)
         if (leaf, kind, profile, recorded) not in decoded:
-            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings, pdf=leaf is None)
+            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings)
         return decoded[leaf, kind, profile, recorded]
 
     if suffix != _ZIP:
@@ -200,14 +200,14 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
     # An inner worksheet has its own member path and logical digest.
     leaves = {table.archive_workbook_path(path) or path for path in wanted}
     for leaf in sorted(leaves):
-        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | set(table_archive.table_xls.READING_NAMES):
+        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | {".pdf"} | set(table_archive.table_xls.READING_NAMES):
             continue
         try:
             stream.seek(0)
             with import_originals._member(stream, leaf) as payload:
                 raw = payload.read()
             # The reader the import chose for this member: by its leading bytes for a workbook name.
-            kind = table_archive.member_reading(leaf, raw[:4096])
+            kind = ".xls" if pdf_tables.is_pdf(raw) else table_archive.member_reading(leaf, raw[:4096])
             if kind not in _TABLE_SUFFIXES:
                 continue
             sheets = sheets_of(leaf, lambda: raw, kind)

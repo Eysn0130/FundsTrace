@@ -746,7 +746,8 @@ def _rewritten(content, table, select):
                 with open(after, "rb") as stream:
                     data = stream.read()
             archive.writestr(item.filename, data)
-    return target.getvalue()
+    from package_formats import resealed
+    return resealed(target.getvalue())
 
 
 NULLABLE = {"source_number_cells": ("source_row", "header_row", "header_width", "column_index", "heading", "literal"),

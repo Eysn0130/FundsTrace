@@ -66,6 +66,8 @@ _BATCH = "_upload_batch_v1"
 # How a file, or each archive member, was read (biff, ooxml, html, spreadsheetml, docx, text).
 _READING = "_reading"
 _MEMBER_READINGS = "_member_readings"
+_PDF_MEMBERS = table_archive.PDF_MEMBERS_KEY
+PDF_INTERRUPTED = "pdf_read_interrupted"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 # Set on a frozen commit request when startup redoes it once (maintainer decision P6).
 _RESUMED_AFTER_RESTART = "_resumed_after_restart"
@@ -132,6 +134,7 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
+           "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -140,6 +143,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            pdf_tables.REPREVIEW: pdf_tables.REPREVIEW_MESSAGE,
+           PDF_INTERRUPTED: "有 PDF 这次没有读完或读出的结果与预览时不同，本次未写入任何资金。请重新预览后再确认。",
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
@@ -728,7 +732,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
     frame, _sheet, _mode, _mapping, rows, stats = parsed
     plan = frame.attrs.get("feedback_plan")
     if case_id is not None:
-        evidence_resolution.reject_historical_overlap(case_id, plan)
+        evidence_resolution.reject_historical_overlap(case_id, plan, excluded)
     if (case_id is None or plan is None
             or not (rows or plan.get("cancelled_rows"))):
         return
@@ -1622,7 +1626,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         plan["_trial_occurrence_links"] = links
     else:
         plan.pop("_trial_occurrence_links", None)
-    evidence_resolution.reject_historical_overlap(case_id, plan)
+    evidence_resolution.reject_historical_overlap(case_id, plan, excluded_sources)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
@@ -2449,8 +2453,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                     or evidence_resolution.declared_auxiliary_family(source))
                 readings = table_archive.leaf_readings(source)
                 archive_profile = table_archive.evidence_profile(source)
-                if archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings and ".xls" in readings:
-                    # A member read as BIFF by its bytes, whatever its name, needs the XLS-capable reading.
+                if (archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings
+                        and (".xls" in readings or ".pdf" in readings and not intake_trial)):
+                    # A member read as BIFF by its bytes, whatever its name, or as a PDF needs the XLS-capable reading.
                     archive_profile = table_archive.BANK_SOURCE_XLS_PROFILE
             # A table archive with members beyond the CSV-only reading (XLS,
             # XLSX, text, attachments) is read like a directory.
@@ -2570,8 +2575,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_PDF_MEMBER_OBSERVATIONS] = True
         if member_isolation:
             request[_MEMBER_ISOLATION] = member_isolation
-            if readings := (parsed[0].attrs.get("table_plan") or {}).get("_member_readings"):
-                request[_MEMBER_READINGS] = readings
+            _remember_member_readings(request, parsed)
         if reading:
             request[_READING] = reading
         if batch is not None:
@@ -3051,6 +3055,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
         refresh_tab_bank_role = table_import.needs_tab_counter_bank_refresh(columns, profile)
         if refresh_tab_bank_role:
             profile = table_import.COUNTER_BANK_NAME_TAB_PROFILE
+        refresh_pdf_members = False
         with _source(session, snapshot=True) as source:
             try:
                 refresh_endpoints = _old_reported_endpoint_scope(session, profile) and (
@@ -3064,6 +3069,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(422, "invalid_table_file", str(exc)) from exc
             if refresh_endpoints:
                 profile = refresh_endpoints
+            if (profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and request.get(_MEMBER_ISOLATION)
+                    and not request.keys() & {_INTAKE_KEY, _PDF_MEMBER_OBSERVATIONS}
+                    and ".pdf" in (table_archive.leaf_readings(source) or ())):
+                # Previewed when a PDF in an archive was only kept, not read.
+                profile, refresh_pdf_members = table_archive.BANK_SOURCE_XLS_PROFILE, True
             source.seek(0)
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
             overrides = bool(layout) or is_table and (_table_overrides(session) or body.mode != session["mode"]
@@ -3177,6 +3187,10 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 request[READINGS_KEY] = _current_readings()
+                if request.get(_MEMBER_ISOLATION):
+                    _remember_member_readings(request, parsed)
+                if str(request.get(_READING, "")).startswith("pdf-"):
+                    request[_READING] = pdf_tables.READING
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -3189,7 +3203,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 if (previous_ordinary_money or previous_generic_archive or refresh_endpoints or refresh_direct_endpoints or refresh_bank_workbook
                         or refresh_tab_bank_role or refresh_short_header or refresh_source_scope or refresh_direction_book
                         or refresh_reported_header or refresh_reported_marker or refresh_account_feedback
-                        or refresh_account_listing):
+                        or refresh_account_listing or refresh_pdf_members):
                     request["_table_profile"] = parsed[0].attrs["table_plan"]["profile"]
                 if previous_ordinary_money and surface == "v1":
                     request[_REFRESHED_MONEY_READY] = True
@@ -3570,6 +3584,30 @@ def _refuse_same_ledger_repeats(request, plan, import_id):
         _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
 
 
+def _remember_member_readings(request, parsed):
+    """How this preview read each member; an earlier preview's record goes."""
+    plan = parsed[0].attrs.get("table_plan") or {}
+    for key in (_MEMBER_READINGS, _PDF_MEMBERS):
+        request.pop(key, None)
+        if plan.get(key):
+            request[key] = plan[key]
+
+
+def pdf_cut_short(request):
+    """Whether a preview left a PDF member out because it was not read to its end this time."""
+    return bool(pdf_glyphs.PASSING & {*(request.get(_PDF_MEMBERS) or {}).values()})
+
+
+def _require_previewed_pdfs(request, plan):
+    """Refuse to write where a PDF member is not read as the preview showed it."""
+    before, now = request.get(_PDF_MEMBERS) or {}, (plan or {}).get(_PDF_MEMBERS) or {}
+    if now == before and table_archive.PDF_MEMBER_KEPT not in now.values():
+        return
+    kept = table_archive.PDF_MEMBER_KEPT in now.values() or before.keys() != now.keys()
+    code = pdf_tables.REPREVIEW if kept else PDF_INTERRUPTED
+    raise ServiceError(409, code, _errors[code])
+
+
 def _parse_committed(session, request):
     """Read a committed session's retained original as its frozen request states."""
     from . import ordinary_posting_review as posting_owner
@@ -3682,7 +3720,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if financial_scope:
             posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
-        if str(request.get(_READING, "")).startswith("pdf-") and request[_READING] != pdf_tables.READING:
+        if any(str(reading).startswith("pdf-") and reading != pdf_tables.READING
+               for reading in (request.get(_READING), *(request.get(_MEMBER_READINGS) or {}).values())):
             raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
@@ -3695,6 +3734,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
         table_plan = _frame.attrs.get("table_plan")
+        _require_previewed_pdfs(request, table_plan)
         if import_column_decision.frozen(request):
             # The receipt names only column uses this task actually read.
             import_column_decision.check_applied(request, table_plan)
@@ -4596,7 +4636,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request[key] = source_roles
             if stored.get(_PDF_MEMBER_OBSERVATIONS) is True:
                 request[_PDF_MEMBER_OBSERVATIONS] = True
-            for key in (_MEMBER_ISOLATION, _MEMBER_READINGS, _READING, _BATCH):
+            for key in (_MEMBER_ISOLATION, _MEMBER_READINGS, _PDF_MEMBERS, _READING, _BATCH):
                 if key in stored:
                     request[key] = stored[key]
             if stored.get(_NARRATIVE_DECISIONS) is True:
@@ -5996,6 +6036,11 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                 raise _NotRedone()
             # The interrupted session takes the new preview's state, as a preview again by the user would.
             taken = {key: value for key, value in json.loads(new["request_json"] or "{}").items() if key != _REDO_PROBE_OF}
+            confirmed, now_read = frozen.get(_PDF_MEMBERS) or {}, taken.get(_PDF_MEMBERS) or {}
+            if pdf_cut_short(taken) or any(reading.startswith("pdf-") and not now_read.get(path, "").startswith("pdf-")
+                                           for path, reading in confirmed.items()):
+                # The user confirmed more than this preview read.
+                raise ServiceError(409, PDF_INTERRUPTED, _errors[PDF_INTERRUPTED])
             if replaced:
                 # A failed check rolls this temporary manifest back before
                 # deferred revocation runs. Match the original acceptance.
@@ -6026,7 +6071,7 @@ def _commit_after_update(case_id, import_id, surface, frozen):
         return _leave_interrupted(import_id)
     except ServiceError as error:
         code = _replacement_read_error(frozen, error.code)
-        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed"):
+        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed", PDF_INTERRUPTED):
             return _leave_interrupted(import_id, code or error.code)
         return _leave_interrupted(import_id)
     finally:

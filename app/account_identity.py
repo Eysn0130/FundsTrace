@@ -1036,7 +1036,7 @@ _OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no
         coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
         case when payee_account=self_account then payer_name else payee_name end counter_name,
         trim(coalesce(self_name,'')) own_name
-    from ledger_key_flows where case_id=? and coalesce(self_account,'')<>''"""
+    from ledger_book_flows where case_id=? and coalesce(self_account,'')<>''"""
 # What makes two records one leg, and a compact key of it for the first pass over a case.
 _SLOT = "trade_time,trade_time_utc,amount,currency,balance,dir"
 _COUNTED = "trade_time is not null and balance is not null and amount>0 and dir is not null"
@@ -1490,7 +1490,7 @@ def _joined(case_id, withheld):
     between = {}
     for row in _query(
             """select payer_account,payee_account,self_account,trade_time,trade_time_utc,amount,balance,currency,
-                 case when payee_account=self_account then 1 else -1 end dir from ledger_key_flows where case_id=?
+                 case when payee_account=self_account then 1 else -1 end dir from ledger_book_flows where case_id=?
                  and payer_account in (select unnest(?::varchar[])) and payee_account in (select unnest(?::varchar[]))
                  and payer_account<>payee_account""", [case_id, keys, keys]):
         pair = frozenset((row["payer_account"], row["payee_account"]))
@@ -1507,7 +1507,7 @@ def _joined(case_id, withheld):
         from (select coalesce(trim(trade_no),'') serial,self_account k,trade_time,amount,balance,currency,
                 case when payee_account=self_account then payer_account else payee_account end other,
                 payee_account=self_account credit
-            from ledger_key_flows where case_id=? and coalesce(trim(trade_no),'')<>''
+            from ledger_book_flows where case_id=? and coalesce(trim(trade_no),'')<>''
                 and payer_account<>payee_account and self_account in (payer_account,payee_account))
         where other in (select unnest(?::varchar[]))
         group by serial,currency,k,credit having min(other)<>max(other)""", [case_id, keys]):
@@ -2003,7 +2003,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
     # books still standing apart cannot play that role, even under the same name.
     peer_books = set()
     if differing:
-        for row in _query("""select distinct self_account from ledger_key_flows where case_id=?
+        for row in _query("""select distinct self_account from ledger_book_flows where case_id=?
                 and self_account in (select unnest(?::varchar[]))""", [case_id, sorted(differing)]):
             peer = row["self_account"]
             peer_books.add(joined.get(peer, (peer,))[0])
@@ -2385,7 +2385,7 @@ def _print(case_id):
                  f.self_account, f.amount, f.balance, f.currency, f.payer_name, f.payee_name, f.self_name,
                  f.trade_time_utc,fs.source_id,fs.source_row,
                  f.id in (select unnest(?::bigint[])))::hugeint) digest
-        from ledger_key_flows f
+        from ledger_book_flows f
         left join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
@@ -2536,7 +2536,7 @@ def _sources(case_id, numbers):
     """The sources with a record naming any of ``numbers``, in any role, as its keys read them."""
     from . import db
     return sorted(row["source_id"] for row in db.q_raw("""
-        select distinct fs.source_id from ledger_key_flows f
+        select distinct fs.source_id from ledger_book_flows f
         join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
         where f.case_id=? and (f.self_account in (select unnest(?::varchar[]))
           or f.payer_account in (select unnest(?::varchar[])) or f.payee_account in (select unnest(?::varchar[])))""",

@@ -499,6 +499,8 @@ def test_on_the_desktop_the_reread_begins_after_the_workbench_first_screen(clien
 
 # A process that imports with the old reading, one stopped inside its re-read's
 # write, and a further start: the case is as before and nothing is left behind.
+# It ends as the program does, by db.close(): an import leaves a worker reading the ledger's
+# identities, and the engine refuses to close a connection a thread is using.
 STOPPED = r"""
 import asyncio,io,json,os,sys
 from fastapi import UploadFile
@@ -542,8 +544,7 @@ facts={'flows':db.q_raw("select cast(amount as varchar) a from flows order by al
                    if upgrade_reread.revision_root().exists() else [],
        'state':[row['state'] for row in db.q_raw('select state from case_rereads')]}
 print(json.dumps(facts))
-db._con.close()
-db._con=None
+db.close()
 """
 
 

@@ -838,7 +838,7 @@ def _ledger_key(books, r, default_currency=""):
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
 # v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty,
 # v9 for an own number above the header read whole, v10 for totals and party headings of two rows,
-# v12 for columns kept to what their headings say). "cell_reading": the cell
+# v12 for columns kept to what their headings say, v13 for totals naming their period and own columns left blank). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -850,7 +850,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v5", "table-structure-reading-v6",
                                             "table-structure-reading-v7", "table-structure-reading-v8",
                                             "table-structure-reading-v9", "table-structure-reading-v10",
-                                            "table-structure-reading-v11", "table-structure-reading-v12"}),
+                                            "table-structure-reading-v11", "table-structure-reading-v12",
+                                            "table-structure-reading-v13"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -868,7 +869,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v3", "amount-sign-reading-v4",
                                              "amount-sign-reading-v5", "amount-sign-reading-v6",
                                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
-                                             "amount-sign-reading-v10", "amount-sign-reading-v11"}),
+                                             "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
+                                             "amount-sign-reading-v13", "amount-sign-reading-v14"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read

@@ -1742,7 +1742,8 @@ class DecisionStatus(ContractModel):
     the rest (a key changes with its members or canvas). Import cells are in
     the import's column decisions (`questions`). `listing` is true while the
     case's same-pair and trace questions are being listed: `busy` is then true
-    and `pending` may not name them yet, so read again shortly. `waiting` says what the pending
+    and `pending` may not name them yet, so read again shortly. No domain lists its
+    questions by itself in this release, so it stays false. `waiting` says what the pending
     work waits for: "conversation" (the foreground conversation has the review
     model), "write" (a large write holds the models' memory), or null when it is
     being worked on or nothing is pending."""

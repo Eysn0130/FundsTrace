@@ -753,8 +753,7 @@ with TestClient(app) as client:
         assert [row['amount'] for row in facts(client,cid)]==['1.23']
         result.append({'flows':stats['flows'],'amount_totals':stats['amount_totals'],'funds':stats['funds']})
 print('D01_RESULT='+json.dumps({'database':str(db.DB_PATH),'cases':result}))
-db._con.close()
-db._con=None
+db.close()
 '''
 
 

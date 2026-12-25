@@ -1804,12 +1804,13 @@ def contextualize(evidence):
     return _ContextualEvidence(evidence)
 
 
-def reject_historical_overlap(case_id, plan):
+def reject_historical_overlap(case_id, plan, excluded=()):
     """Do not silently count the same member under incompatible old semantics.
 
     Historical journals can lack the institution/type contract needed to migrate
     a flow safely. Their original rows/receipts remain usable. A new evidence
     import must use a separate case when such a financial occurrence overlaps.
+    ``excluded``: registered sources an upgrade re-read replaces; their rows are not met.
     """
     if not plan or plan["profile"] not in OCCURRENCE_PROFILES or not plan["rows"]:
         return
@@ -1827,6 +1828,7 @@ def reject_historical_overlap(case_id, plan):
             select m.case_id,m.source_id,m.member_path,m.sha256,s.parser_version
             from import_members m join import_sources s using(case_id,source_id)
             where m.case_id=$cid and m.sha256 in (select unnest($digests::varchar[]))
+              and m.source_id not in (select unnest($excluded::varchar[]))
         ), links as materialized (
             select source_id,source_row from flow_sources
             where case_id=$cid and source_id in (select source_id from wanted)
@@ -1836,7 +1838,7 @@ def reject_historical_overlap(case_id, plan):
         where r.case_id=$cid and w.parser_version """
     cursor = db.con().execute(history + "select distinct w.sha256,r.source_row,w.parser_version"
         + linked + "not in (select unnest($profiles::varchar[]))",
-        {"cid": case_id, "digests": digests, "profiles": sorted(OCCURRENCE_PROFILES)})
+        {"cid": case_id, "digests": digests, "excluded": sorted(excluded), "profiles": sorted(OCCURRENCE_PROFILES)})
     while batch := cursor.fetchmany(1024):
         for digest, position, source_profile in batch:
             key = digest, position
@@ -1846,7 +1848,7 @@ def reject_historical_overlap(case_id, plan):
     cursor = db.con().execute(history + """select distinct w.sha256,r.source_row,w.parser_version,
             json_extract_string(r.details_json,'$.occurrence_scope') occurrence_scope"""
         + linked + "in (select unnest($profiles::varchar[]))",
-        {"cid": case_id, "digests": digests, "profiles": sorted(PROFILES)})
+        {"cid": case_id, "digests": digests, "excluded": sorted(excluded), "profiles": sorted(PROFILES)})
     prior_scopes = store.mapping() if store is not None else {}
     while batch := cursor.fetchmany(1024):
         for digest, position, source_profile, scope in batch:
@@ -1863,7 +1865,7 @@ def reject_historical_overlap(case_id, plan):
                     continue
                 if current_scope != old_scope and (not current_scope or not old_scope or current_scope.startswith("unscoped:") or old_scope.startswith("unscoped:")):
                     from .services.cases import ServiceError
-                    raise ServiceError(409, "evidence_context_overlap", "相同原件已有未确定的来源范围，本次补充上下文无法安全衔接，未重复入账；请仅补辅助资料，或在新案件导入完整目录")
+                    raise ServiceError(409, "evidence_context_overlap", f"相同原件（{record['member_path']}）已有未确定的来源范围，本次补充上下文无法安全衔接，未重复入账；请仅补辅助资料，或在新案件导入完整目录")
     if previous:
         for row in plan["rows"]:
             record = records[row["_source_row"]]

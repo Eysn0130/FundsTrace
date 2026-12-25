@@ -58,7 +58,8 @@ def archive_of(entries):
     with zipfile.ZipFile(output, "w") as archive:
         for name, content in entries.items():
             archive.writestr(name, content)
-    return output.getvalue()
+    from package_formats import resealed
+    return resealed(output.getvalue())
 
 
 def rewrite_parquet(entries, table, sql, tmp_path):

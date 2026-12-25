@@ -1134,6 +1134,13 @@ create table if not exists same_side_group_pairs (
     relation varchar not null, judged varchar,
     primary key (case_id, left_id, right_id)
 );
+-- Reversals whose original is in another file (case_reversals.py), derived on every import and withdrawal.
+create table if not exists case_reversals (
+    -- A row whose way is still asked may have no flow, so source_id and record_no name it.
+    case_id integer not null, source_id varchar not null, record_no bigint not null, flow_id bigint,
+    role varchar not null, paired boolean not null, partner_source varchar not null, partner_record bigint not null,
+    primary key (case_id, source_id, record_no)
+);
 create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
     primary key (case_id, flow_id)
@@ -1498,26 +1505,48 @@ def con():
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
                 source_ledger.install_source_views(candidate)
-                def source_effective_sql(case=None, rows="flows", *, cancellations=True):
+                def source_effective_sql(case=None, rows="flows", *, cancellations=True, paired=False):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
                     every lookup started from that case's rows (the same rows as filtering the whole);
                     ``rows``: the relation of the records wanted, when not all of them (scoped_flows).
 
                     Without ``cancellations``, those of a case holding no import record of the disposition
                     'cancelled'. Every cancelled flow below is derived from one (a02_roots, table_cancel_proofs
-                    and feedback_proofs all start there): such a case has none, and need not look."""
+                    and feedback_proofs all start there): such a case has none, and need not look.
+                    ``paired``: with the rows of a pair that stands in two files (case_reversals)."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    across = "" if paired else """anti join (select case_id,flow_id from case_reversals
+                      where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id"""
                     nonfinancial = f"""nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join {rows} f
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
                     select f.* from {rows} f
-                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id"""
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    {across}"""
                     chosen = f"where f.case_id={case}" if case is not None else ""
                     if not cancellations:
                         return f"with {nonfinancial} {chosen}"
-                    return f"""with recursive {table_cancellation_links.ctes(case=case)},
+                    # A proof cancels a link to the record it names by its key, or to an ordinary CSV with
+                    # the digest of its member. Of some records only the proofs their own links can meet are
+                    # read: a proof is a JSON document, and finding what it speaks of reads those of the case.
+                    linked, copies, met = "", None, ""
+                    if rows != "flows":
+                        copies, met = "linked_copies", "and c.record_key in (select record_key from linked_records)"
+                        linked = f"""linked_positions as materialized (
+                          select fs.case_id,fs.source_id,fs.source_row from flow_sources fs
+                          join {rows} f on f.case_id=fs.case_id and f.id=fs.flow_id
+                        ), linked_records as materialized (
+                          select distinct r.record_key from import_records r
+                          join linked_positions k on r.case_id=k.case_id and r.source_id=k.source_id and r.record_no=k.source_row
+                        ), linked_copies as materialized (
+                          select distinct m.sha256 from import_sources s
+                          join import_members m on m.case_id=s.case_id and m.source_id=s.source_id
+                          where (s.case_id,s.source_id) in (select case_id,source_id from linked_positions)
+                            and {table_cancellation_links.ordinary_sql()}
+                        ), """
+                    return f"""with recursive {linked}{table_cancellation_links.ctes(case=case, copies=copies)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
                       from import_records c
@@ -1526,7 +1555,7 @@ def con():
                         and cm.member_path=c.member_path
                       where p.row_kind='table_record' and p.parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)})
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
-                        and {table_cancellation_links.active_support_sql('p')} {scope('c')}
+                        and {table_cancellation_links.active_support_sql('p')} {scope('c')} {met}
                     ), table_cancel_positions as materialized (
                       select c.*,rm.source_id
                       from table_cancel_proofs c
@@ -1581,7 +1610,7 @@ def con():
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
-                        {scope('c')}
+                        {scope('c')} {met}
                     ), feedback_records as materialized (
                       select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
                       from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
@@ -1597,6 +1626,9 @@ def con():
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {chosen}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
+                # balances, though they leave the totals.
+                candidate.execute("create or replace view source_ledger_flows as " + source_effective_sql(paired=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, source_effective_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
@@ -1716,14 +1748,16 @@ def con():
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
-                candidate.execute(f"""create or replace view ledger_key_flows as
-                    with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account),
-                      {account_keys_sql},
-                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
-                    from source_effective_flows f
-                    {endpoint_joins}
-                    {key_joins}""")
+                # ledger_book_flows: the same of every row that stands in a ledger's balances.
+                for keyed, kept in (("ledger_key_flows", "source_effective_flows"), ("ledger_book_flows", "source_ledger_flows")):
+                    candidate.execute(f"""create or replace view {keyed} as
+                        with aliases as materialized (select * from card_account_aliases)
+                        select f.* exclude(payer_account,payee_account,self_account),
+                          {account_keys_sql},
+                          f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                        from {kept} f
+                        {endpoint_joins}
+                        {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.

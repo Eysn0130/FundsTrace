@@ -11,7 +11,7 @@ from test_automatic_table_import import preview
 from test_feedback31_reference import payload
 from test_feedback_import_api import complete
 from test_folder_evidence import accepted
-from test_uniform37_reference import COLUMNS as PADDED_COLUMNS, row
+from test_uniform37_reference import COLUMNS as PADDED_COLUMNS, asked, counted, row
 
 
 COLUMNS = PADDED_COLUMNS[:-2]
@@ -65,18 +65,29 @@ def test_whole35_workbook_preserves_references_and_reads_physical_rows(client, m
 
 @pytest.mark.parametrize("headers", [COLUMNS[:-1], COLUMNS + ("extra",),
     tuple("交易流水号" if name == "备注" else name for name in COLUMNS), COLUMNS + ("Unnamed: 35",)])
-def test_only_the_exact35_signature_inherits_reference_roles(client, make_case, headers):
-    _, result = accepted(client, make_case("Synthetic non-contract workbook"), [("rows.xlsx", workbook([row()], headers, True))], scope_bank=None)
-    assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 1
+def test_a_layout_beside_the_exact35_signature_counts_the_payment_once(client, make_case, headers):
+    """Ruling of 2026-12-24: the headings say what each column is, whatever columns the layout lacks or adds."""
+    cid = make_case("Synthetic non-contract workbook")
+    _, result = accepted(client, cid, [("rows.xlsx", workbook([row()], headers, True))], scope_bank=None)
+    assert result["ok"] == 1 and result["table_summary"]["unresolved"] == 0
+    assert counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
 
 
 # D4 (2026-12-04): a negative with 出 agrees and is booked; one against 进 is
 # a sign conflict, still not admitted.
 @pytest.mark.parametrize("changes", [{"交易金额": "-12.34", "借贷标志": "进"}, {"交易金额": "12.345"}, {"币种": "unknown"},
-    {"借贷标志": "unknown"}, {"交易时间": "unknown"}, {"交易是否成功": "unknown"}])
+    {"借贷标志": "unknown"}, {"交易时间": "unknown"}])
 def test_35_reference_roles_do_not_relax_core_values(client, make_case, changes):
     _, result = accepted(client, make_case("Synthetic workbook admission controls"), [("rows.xlsx", workbook([row(**changes)], stale=True))], scope_bank=None)
     assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 1
+
+
+def test_35_status_nobody_can_read_counts_and_is_asked_about(client, make_case):
+    """Ruling of 2026-12-24: only a written failure is one."""
+    cid = make_case("Synthetic workbook unread status")
+    _, result = accepted(client, cid, [("rows.xlsx", workbook([row(**{"交易是否成功": "unknown"})], stale=True))], scope_bank=None)
+    assert result["ok"] == 1 and counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
+    assert asked(client, cid, result) == ["status"]
 
 
 def test_35_query_columns_stand_for_blank_own_columns_only_under_the_identity_reading(client, make_case):
@@ -98,10 +109,12 @@ def test_legacy_profile_does_not_inherit35_reference_roles():
 
 
 @pytest.mark.parametrize("padding", [("SYN-NONEMPTY", ""), ("", "SYN-NONEMPTY"), (0, ""), ("", "=1+1"), ("",), ("", "", "")])
-def test_only_two_empty_trailing_workbook_coordinates_inherit35_roles(client, make_case, padding):
-    _, result = accepted(client, make_case("Synthetic worksheet padding controls"),
-                         [("rows.xlsx", workbook([row()], stale=True, padding=padding))], scope_bank=None)
-    assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 1
+def test_cells_under_no_heading_keep_no_payment_out(client, make_case, padding):
+    """Ruling of 2026-12-24: a cell without a heading means nothing the table states."""
+    cid = make_case("Synthetic worksheet padding controls")
+    _, result = accepted(client, cid, [("rows.xlsx", workbook([row()], stale=True, padding=padding))], scope_bank=None)
+    assert result["ok"] == 1 and result["table_summary"]["unresolved"] == 0
+    assert counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
 
 
 @pytest.mark.parametrize(("headers", "padding"), [(COLUMNS, None), (COLUMNS[::-1], ("", ""))])
@@ -158,10 +171,11 @@ def test_new_trial_upload_persists_source_reference_choice_before_confirming(
 
 
 def test_reference_choice_respects_old_ready_explicit_disable_and_manual_enable(client, make_case, monkeypatch):
+    # Which number stands for the payment is the policy's to choose; whether it counts is not (ruling of 2026-12-24).
     raw = workbook([row()])
     old = preview(client, make_case("Old reference session"), raw, "synthetic.xlsx")
     assert old["reference_policy"] is old["reference_policy_basis"] is None
-    assert old["table_summary"]["unresolved"] == 1
+    assert old["table_summary"]["unresolved"] == 0
 
     def repreview(view, **overrides):
         base = f"/api/v1/cases/{view['case_id']}/imports/{view['import_id']}"
@@ -171,7 +185,7 @@ def test_reference_choice_respects_old_ready_explicit_disable_and_manual_enable(
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     old_again = repreview(old)
     assert old_again["reference_policy"] is old_again["reference_policy_basis"] is None
-    assert old_again["table_summary"]["unresolved"] == 1
+    assert old_again["table_summary"]["unresolved"] == 0
     view = preview(client, make_case("New reference session"), raw, "synthetic.xlsx")
     assert view["reference_policy_basis"] == "uniform35_source_header"
     base = f"/api/v1/cases/{view['case_id']}/imports/{view['import_id']}"
@@ -184,7 +198,7 @@ def test_reference_choice_respects_old_ready_explicit_disable_and_manual_enable(
     assert user_confirmed["reference_policy_basis"] is None
     cleared = repreview(user_confirmed, reference_policy=None)
     assert cleared["reference_policy"] is cleared["reference_policy_basis"] is None
-    assert cleared["table_summary"]["unresolved"] == 1
+    assert cleared["table_summary"]["unresolved"] == 0
     still_cleared = repreview(cleared)
     assert still_cleared["reference_policy"] is still_cleared["reference_policy_basis"] is None
     manual = repreview(still_cleared, reference_policy="transaction-reference-v1")
@@ -224,4 +238,5 @@ def test_other_workbooks_do_not_select_reference_policy(client, make_case, monke
             "mode": view["mode"], "mapping": view["mapping"], "reference_policy": "transaction-reference-v1",
         }).raise_for_status().json()
         assert manual["reference_policy_basis"] is None
-        assert manual["table_summary"]["reason_counts"] == {"conflicting_field": 1}
+        # Two numbers that differ keep no payment out (ruling of 2026-12-24).
+        assert manual["table_summary"]["reason_counts"] == {"transaction_valid": 1}
