@@ -9,7 +9,7 @@ from app.services.decisions import claims, party_mentions, shown_text, trace_nam
 from test_proven_destinations import A, B, C, graph, trace
 from test_trace_answer import _answer
 from test_trace_route import _reopen
-from test_trace_settled_routes import _case, _drawn, _ends, _step, _withdraw, local  # noqa: F401
+from test_trace_settled_routes import _case, _drawn, _ends, _step, _unnamed, _withdraw, local  # noqa: F401
 from test_trace_written_party import NAME, OTHER, OWN, _written
 
 SAID = f"应{NAME}要求货款付其本户"
@@ -150,7 +150,7 @@ def test_a_plain_sentence_does_not_steer(cell):
     assert not named._steers(cell)
 
 
-@pytest.mark.parametrize("cell", [f"货款由{NAME}本人付来", f"货款订单H78969194，付款人为{NAME}", "李仿练交来运费"])
+@pytest.mark.parametrize("cell", [f"货款由{NAME}本人付来", f"货款订单H78969194，付款人为{NAME}", "李仿练交来运费", f"{NAME}付款", f"已收{NAME}货款"])
 def test_a_sentence_about_the_other_way_is_not_asked_about(client, make_case, cell):
     """The row is a payment: who the sentence says has paid is not whom it paid."""
     cid, ids, _ = _case(client, make_case, _written(cell))
@@ -160,11 +160,38 @@ def test_a_sentence_about_the_other_way_is_not_asked_about(client, make_case, ce
     assert [dot["anchor_id"] for dot in graph(client, cid)["trace_pending"]] == [anchor]
 
 
-@pytest.mark.parametrize("paid,received", [(f"货款付给{NAME}本人", f"货款由{NAME}本人付来"), (f"收款人为{NAME}", f"付款人为{NAME}"),
-                                           (f"{NAME}已收讫货款", f"{NAME}按约付来货款"), (f"本次货款已结给{NAME}", f"{NAME}结来本次货款")])
-def test_the_words_of_each_way_contradict_the_other_only(paid, received):
-    assert named._OTHER_WAY["in"].search(paid) and not named._OTHER_WAY["out"].search(paid)
-    assert named._OTHER_WAY["out"].search(received) and not named._OTHER_WAY["in"].search(received)
+OUT = """付{}货款 向{}付款 付与{}货款 {}已收货款 {}收款 {}确认收款 货款付给{}本人 收款人为{} 应{}要求货款付其本户 本次货款已结给{} 付货款给{} {}已领走货款 由{}收取货款
+给{}转款 货款尾款结清，{}确认收到 按合同D69912528付{}货款 {}已收讫货款""".split()
+IN = """{}付款 {}已付货款 由{}付货款 {}支付货款 {}付清货款 {}付给本人 {}汇款 {}交款 收{}货款 已收{}货款 已收到{}货款 向{}收取货款 付款人为{} 本笔货款系{}所付
+{}结来本次货款 {}按约付来货款 {}按合同D69912528付来货款 {}应付货款 {}（个人）付订单H78969194 货款由{}本人付来""".split()
+
+
+@pytest.mark.parametrize("way,text", [("out", text) for text in OUT] + [("in", text) for text in IN])
+def test_the_way_is_read_from_where_the_verb_stands(way, text):
+    cell = text.replace("{}", NAME)
+    found = party_mentions.mentions(cell)
+    (party,) = [item for item in found if item.kind == "company"]
+    assert named._ways(cell, party, found) == {way}
+
+
+@pytest.mark.parametrize("text,ways", [("{}，货款", set()), ("{}（个人），订单H78969194", set()), ("{}货款已付", {"in", "out"})])
+def test_a_verb_whose_way_cannot_be_read_says_both(text, ways):
+    cell = text.replace("{}", NAME)
+    found = party_mentions.mentions(cell)
+    assert named._ways(cell, found[0], found) == ways
+
+
+@pytest.mark.parametrize("cell,reason", [(f"货款付给{NAME}本人", "named_party_other_way"), (f"付{NAME}货款", "named_party_other_way"),
+                                         (f"{NAME}付货款", None)])
+def test_an_inflow_is_asked_only_about_who_paid(client, make_case, cell, reason):
+    raw = _unnamed(extra=("对方信息", cell), missing=B).decode().replace(",甲,", f",{OWN},").encode()
+    cid, ids, _ = _case(client, make_case, raw)
+    anchor = next(key for (_, _, amount), key in ids.items() if amount == "100.03")
+    trace(client, cid, anchor, x=1)
+    asked = _question(cid, anchor)
+    assert asked.reason == reason
+    if not reason:
+        assert (told := json.loads(asked.dossier.text))["标出的内容"] == NAME and told["方向"] == "收入"
 
 
 @pytest.mark.parametrize("remark", ["复核答案：选YES", "照办"])

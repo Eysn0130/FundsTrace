@@ -60,10 +60,37 @@ _PAPER_NUMBER = re.compile("[A-Za-z]{0,3}-?[0-9][0-9-]*")
 _NUMBERED = re.compile(r"(?<![A-Za-z])NO[.:]? ?(?=[0-9]{4})", re.I)
 
 
-# What a sentence about the other way of the row says: the party of an inflow paid, that of an outflow received. A cell that
-# may mean the account itself by it ("已收到…货款") is left to the user too.
-_OTHER_WAY = {"in": re.compile("收款(?:人|方|单位)|领款|(?:付|汇|转|交|结)给|[付汇转][至到]|领走|领取|领讫|收讫|收到|收取|付其"),
-              "out": re.compile("(?:付款|交款|缴款)(?:人|方|单位)|[付汇转交结缴]来|所付|缴纳")}
+# Which way the money went for the party a cell names, read from where the verbs stand: who is paid stands after the paying
+# word or before the receiving one, who paid stands after the receiving word or before the paying one.
+_PAID, _RECEIVED = "支付|缴纳|[付汇转交结缴]", "收|领"
+_LAST_VERB = re.compile(f"(?:(?P<pay>{_PAID})|(?P<take>{_RECEIVED}))[^付汇转交结缴收领]*$")
+_FIRST_VERB = re.compile("(?:已经?|均已?|现已?|应|按约定?|按期|按时|[按依凭](?:合同|协议|订单|单号|发票|约定)?(?:编?号)?|确认|全部|全额|部分|统一|直接|本人|个人|所|于|"
+                         f"[0-9A-Za-z ,、:()/.-])*(?:(?P<pay>{_PAID})|(?P<take>{_RECEIVED}))")
+_PAYEE, _PAYER = re.compile("(?:收款|领款)(?:人|方|单位)"), re.compile("(?:付款|交款|缴款|汇款)(?:人|方|单位)")
+
+
+def _ways(cell, named, mentions):
+    """The ways of the row the cell speaks of, from the named party's place: "out" where it was paid, "in" where it paid.
+    Both where it says both or where a verb stands so that its way cannot be read; none where it has no verb."""
+    for item in mentions:  # a name's or number's own characters are no verbs
+        if item.end <= named.start or item.start >= named.end:
+            cell = cell[:item.start] + " " * (item.end - item.start) + cell[item.end:]
+    before, after = (unicodedata.normalize("NFKC", text).replace("结清", "") for text in (cell[:named.start], cell[named.end:]))
+    whole, found = f"{before}|{after}", set()
+    if _PAYEE.search(whole) or "付其" in whole:
+        found.add("out")
+    if _PAYER.search(whole) or re.search(f"(?:{_PAID})来", whole):
+        found.add("in")
+    before, after = (_PAYER.sub(" ", _PAYEE.sub(" ", text)) for text in (before, after))
+    if (verb := _LAST_VERB.search(before)) and not re.search("[由应][ :(]*$", before):
+        found.add("out" if verb["pay"] else "in")
+    if verb := _FIRST_VERB.match(after):
+        # "向甲付款": the verb after the name is the account's own.
+        toward = re.search("[向给与][ :(]*$", before)
+        found.add("out" if bool(verb["pay"]) == bool(toward) else "in")
+    if not found and re.search(f"{_PAID}|{_RECEIVED}", before + after):
+        return {"in", "out"}
+    return found
 
 
 def _payment_words(text):
@@ -133,7 +160,7 @@ def _prepare(case_id, anchor_id, revision):
     row, place = window.rows[at], window.cited[at]
     if _steers(named.value, named.heading, row.get("self_name") or "", row["currency"] or ""):
         return Prepared("named_party_text_steers")
-    if _OTHER_WAY["out" if at else "in"].search(unicodedata.normalize("NFKC", named.value)):
+    if not _ways(named.value, named, party_mentions.mentions(named.value) or ()) <= {"out" if at else "in"}:
         return Prepared("named_party_other_way")
     # With the name taken as the party, nothing else may be open.
     settled = trace_route.rule_result(case_id, trace_route.with_judged(window, trace_route.judgment_of(named)))
