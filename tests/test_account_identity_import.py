@@ -131,7 +131,7 @@ def test_workbook_skips_wide_notes_and_imports_first_matching_sheet(client, data
     workbook.active.cell(row=1, column=257, value="合成说明")
     first = workbook.create_sheet("第一份对照表")
     first.append(["卡号", "身份证号"])
-    first.append(["SYN-FIRST", "111111111111111"])
+    first.append(["SYN-FIRST1", "111111111111111"])
     second = workbook.create_sheet("第二份对照表")
     second.append(["卡号", "身份证号"])
     second.append(["SYN-SECOND", "222222222222222"])
@@ -139,7 +139,7 @@ def test_workbook_skips_wide_notes_and_imports_first_matching_sheet(client, data
     response = upload_workbook(client, case_id, workbook)
 
     assert response.status_code == 200, response.text
-    assert identities(client, case_id) == {"SYN-FIRST": "111111111111111"}
+    assert identities(client, case_id) == {"SYN-FIRST1": "111111111111111"}
     assert_uploads_clean(database)
 
 
@@ -167,7 +167,7 @@ def test_workbook_rejects_first_matching_header_beyond_column_limit(client, data
     first = workbook.active
     first.cell(row=1, column=257, value="卡号")
     first.cell(row=1, column=258, value="身份证号")
-    first.cell(row=2, column=257, value="SYN-FIRST")
+    first.cell(row=2, column=257, value="SYN-FIRST1")
     first.cell(row=2, column=258, value="111111111111111")
     second = workbook.create_sheet("第二份对照表")
     second.append(["卡号", "身份证号"])
@@ -191,7 +191,7 @@ def test_workbook_treats_excel_errors_as_empty_and_keeps_the_same_text(client, d
     sheet.append(["#DIV/0!", "222222222222222"])
     sheet["A3"].data_type = "s"
     sheet.append(["SYN-KEEP", "#VALUE!"])
-    sheet.append(["SYN-INVALID", "#VALUE!"])
+    sheet.append(["SYN-INVALID1", "#VALUE!"])
     sheet["B5"].data_type = "s"
 
     response = upload_workbook(client, case_id, workbook)

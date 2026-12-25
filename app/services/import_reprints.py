@@ -138,10 +138,9 @@ def _instant(row):
     return row.get("trade_time_utc") is not None, importer._tkey(row.get("trade_time_utc") or row["trade_time"])
 
 
-def still_accounts(by_position, accounts, case, excluded=(), unseen=False):
+def still_accounts(by_position, accounts, case, excluded=()):
     """The own accounts whose written balance never follows their postings, in this upload and in the case: always
-    zero, or the same after every one. A posting listed again is one. ``unseen``: those too that show one posting
-    alone, whose balance nothing has shown to follow it yet."""
+    zero, or the same after every one. A posting listed again is one."""
     seen, moved = defaultdict(set), defaultdict(set)
     for row in by_position.values():
         account = row.get("self_account")
@@ -163,7 +162,7 @@ def still_accounts(by_position, accounts, case, excluded=(), unseen=False):
             for posting in (row["first"], row["last"]):
                 utc, stamp, amount, paid = posting.values() if isinstance(posting, dict) else posting
                 moved[row["account"]].add((utc, importer._tkey(stamp), amount, paid))
-    return {account for account, balances in seen.items() if len(balances) == 1 and (unseen or len(moved[account]) > 1 or balances == {0})}
+    return {account for account, balances in seen.items() if len(balances) == 1 and (len(moved[account]) > 1 or balances == {0})}
 
 
 def _blocks(groups, by_position, actual, records):
@@ -608,7 +607,7 @@ def adopt(plan, by_position, pos, facts, note):
         kept = {field: _plain(field, row[field]) for end in ("payer", "payee") for field in (end + "_account", end + "_name")
                 if field in taken and row.get(field) and (end != own or not facts.get(field))}
         # So is a row with neither number nor balance by its summary (posting_prints.agree).
-        if "summary" in taken and row.get("summary") and row.get("balance") is None and not overlap.stated_trade_no(row):
+        if "summary" in taken and row.get("summary") and not overlap.stated_trade_no(row):
             text = row["summary"]
             kept["summary"] = text if len(text.encode("utf-8")) <= SUMMARY_KEPT else posting_prints.digested(text)
         if "trade_no" in taken and _stated(facts, "trade_no") and (number := overlap.stated_trade_no(row)):
@@ -1033,7 +1032,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 replays.add(pos)
     if not found:
         return {}
-    still, unseen = (still_accounts(by_position, {by_position[pos]["self_account"] for pos in found}, case, excluded, unseen) for unseen in (False, True))
+    still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found}, case, excluded)
     # Every row that states a flow, those of this upload added file by file: a further one meets them all.
     stating = {flow: [(source, row, _written(row, still)) for source, row in entries] for flow, entries in _stating(case, priors, rows, excluded).items()}
     texts = {flow: posting_prints.joined([written for *_, written in entries]) for flow, entries in stating.items()}
@@ -1075,7 +1074,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 if flow not in texts or flow in claimed:
                     continue
                 reason = _reason(wrote[pos], [written for *_, written in stating[flow]], numbers(pos), issued[flow], clocks[pos] is not None and flow not in minutes, lambda pos=pos: doubt.turned(pos))
-                if reason == "balance" and (clocks[pos] is None or flow in minutes or by_position[pos]["self_account"] in unseen):
+                if reason == "balance":
                     waiting.add(pos)
                 elif reason:
                     reasons[pos, flow] = reason
@@ -1380,8 +1379,7 @@ def _between(case, plan, groups, settled, by_position, numbers, order, moved, ap
     ``sheets``: the files are sheets of one workbook, whose rows of the very same facts nothing has matched."""
     found = {}
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
-    still, unseen = (still_accounts(by_position, {by_position[pos]["self_account"] for files in groups for rows in files.values() for pos in rows},
-                                    case, excluded, unseen) for unseen in (False, True))
+    still = still_accounts(by_position, {by_position[pos]["self_account"] for files in groups for rows in files.values() for pos in rows}, case, excluded)
     doubt = _Doubt(case, plan, by_position, {pos for files in groups for rows in files.values() for pos in rows}, excluded)
     for files in groups:
         # Of a crowd, only the rows of one number or balance are compared.
@@ -1415,7 +1413,7 @@ def _between(case, plan, groups, settled, by_position, numbers, order, moved, ap
                     one = (peer, *stands[peer])
                     reason = _reason(written[pos], [written[at] for at in one],
                                      numbers(pos), list(map(numbers, one)), None not in (clock(pos), clock(peer)), lambda pos=pos: doubt.turned(pos), sheets)
-                    if reason == "balance" and (None in (clock(pos), clock(peer)) or by_position[pos]["self_account"] in unseen):
+                    if reason == "balance":
                         waiting[pos] = peer    # As ``_by_facts`` reads it.
                     elif reason:
                         reasons[pos, peer] = reason

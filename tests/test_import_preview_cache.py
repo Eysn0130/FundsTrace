@@ -26,7 +26,7 @@ def isolated_cache():
     cache.discard()
 
 
-def view(client, cid, number='SYN-CACHE'):
+def view(client, cid, number='SYN-CACHE1'):
     return preview(client, cid, [('rows.csv', source([transaction(**{
         '交易流水号': number, '交易时间': '2026-01-01 10:00:00.123456', '交易金额': '100.01'})])[0])], scope_bank=None)
 
@@ -37,8 +37,8 @@ def no_parse(*args, **kwargs):
 
 def standalone_content(kind):
     rows = [["交易流水号", "date", "payer_account", "payee_account", "amount", "currency"],
-            ["SYN-CACHE-ONE", "2026-01-01 10:00:00.123456", "000001", "SYN-B", "1.01", "CNY"],
-            ["SYN-CACHE-TWO", "2026-01-02 10:00:00.123456", "000001", "SYN-C", "2.03", "USD"]]
+            ["SYN-CACHE-ONE1", "2026-01-01 10:00:00.123456", "000001", "SYN-B", "1.01", "CNY"],
+            ["SYN-CACHE-TWO1", "2026-01-02 10:00:00.123456", "000001", "SYN-C", "2.03", "USD"]]
     if kind == "csv":
         import csv
         stream = io.StringIO(newline="")
@@ -76,8 +76,8 @@ def test_public_standalone_commit_reuses_sealed_preview_and_preserves_facts_and_
         assert (job["result"]["ok"], job["result"]["rows_dup"]) == ((2, 0) if attempt == 0 else (0, 2))
         assert store._closed and cache._slot is None
         assert database.q_raw("select trade_no,trade_time,payer_account,payee_account,amount,currency from flows where case_id=? order by trade_no", [cid]) == [
-            {"trade_no": "SYN-CACHE-ONE", "trade_time": dt.datetime(2026, 1, 1, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-B", "amount": Decimal("1.01"), "currency": "CNY"},
-            {"trade_no": "SYN-CACHE-TWO", "trade_time": dt.datetime(2026, 1, 2, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-C", "amount": Decimal("2.03"), "currency": "USD"}]
+            {"trade_no": "SYN-CACHE-ONE1", "trade_time": dt.datetime(2026, 1, 1, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-B", "amount": Decimal("1.01"), "currency": "CNY"},
+            {"trade_no": "SYN-CACHE-TWO1", "trade_time": dt.datetime(2026, 1, 2, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-C", "amount": Decimal("2.03"), "currency": "USD"}]
         records = database.q_raw("select source_row,disposition,reason_code from import_records where case_id=? and source_id=? order by record_no", [cid, v["import_id"]])
         assert records == [{"source_row": number, "disposition": "imported" if attempt == 0 else "duplicate", "reason_code": "transaction_valid"} for number in (2, 3)] + (
             [{"source_row": 4, "disposition": "unresolved", "reason_code": "formula_value"}] if kind == "xlsx" else [])
@@ -374,7 +374,7 @@ from app.services import imports
 from app.table_import import BANK_FEEDBACK_32_COLUMNS
 import csv
 stream=io.StringIO(newline=''); writer=csv.DictWriter(stream,fieldnames=sorted(BANK_FEEDBACK_32_COLUMNS));writer.writeheader()
-writer.writerow({'交易账号':'SYN-A','交易对手账卡号':'SYN-B','交易时间':'2026-01-01 10:00:00','交易金额':'100.01','交易币种':'CNY','收付标志':'出','交易是否成功':'1','交易流水号':'SYN-CACHE'})
+writer.writerow({'交易账号':'SYN-A','交易对手账卡号':'SYN-B','交易时间':'2026-01-01 10:00:00','交易金额':'100.01','交易币种':'CNY','收付标志':'出','交易是否成功':'1','交易流水号':'SYN-CACHE1'})
 content=io.BytesIO()
 with zipfile.ZipFile(content,'w') as archive:archive.writestr('rows.csv',stream.getvalue().encode())
 cid=db.q("insert into cases(name) values ('Synthetic process cache') returning id")[0]['id']

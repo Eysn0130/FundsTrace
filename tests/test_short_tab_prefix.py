@@ -171,7 +171,7 @@ def cut_case(case):
         rows[-1].pop(5)
         rows[-1].append("SYN-T")
     elif case == "wrong_currency":
-        rows[2][8] = "SYN-UNKNOWN"
+        rows[2][8] = "SYN-UNKNOWN1"
     elif case == "wrong_direction":
         rows[2][5] = "未知"
     elif case == "lost_metadata":

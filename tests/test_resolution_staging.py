@@ -145,7 +145,7 @@ def assert_same_projection(database, cid):
 def test_public_late_declarations_conflicts_deletion_and_restore_match_original_replay(client, database, make_case):
     cid = make_case("Synthetic disk identity replay")
     accepted(client, cid, [("transactions.csv", table("transaction", [transaction(**{"交易账号": ""}),
-        transaction(**{"交易账号": "", "交易流水号": "SYN-SECOND", "交易金额": "4.01"})]))])
+        transaction(**{"交易账号": "", "交易流水号": "SYN-SECOND1", "交易金额": "4.01"})]))])
     assert_same_projection(database, cid)
     _, declaration = accepted(client, cid, [("accounts.csv", table("account", [account()]))])
     assert_same_projection(database, cid)
@@ -197,7 +197,7 @@ def test_private_endpoint_write_failure_rolls_back_case_and_closes_store(client,
     cid = make_case("Synthetic identity staging rollback")
     accepted(client, cid, [("old.csv", table("transaction", [transaction()]))])
     before = snapshot(database, cid)
-    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-NEW"})]))])
+    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-NEW1"})]))])
     owners = []
     original = e._ResolutionStaging.flush
     def fail(self):

@@ -29,7 +29,7 @@ def test_direction_headers_complete_automatically_preserve_signs_and_round_trip(
     cid = make_case("Synthetic complete direction declarations")
     payload = encoded_table((*OWN, "signed amount/分", alias, "currency"), [
         [*ROW, "-123", "DEBIT", "CNY"],
-        ["2026-03-01 11:00:00", "SYN-OWN", "SYN-USD", "234", "CREDIT", "USD"],
+        ["2026-03-01 11:00:00", "SYN-OWN", "SYN-USD1", "234", "CREDIT", "USD"],
     ], suffix)
     view = preview(client, cid, payload, "synthetic" + suffix)
     assert view["automatic"] and view["table_summary"]["profile"] == "funds-trace-table-v69"
@@ -40,7 +40,7 @@ def test_direction_headers_complete_automatically_preserve_signs_and_round_trip(
     assert [(row["payer_account"], row["payee_account"], row["amount"], row["currency"])
             for row in expected] == [
         ("SYN-OWN", "SYN-OTHER", Decimal("1.23"), "CNY"),
-        ("SYN-USD", "SYN-OWN", Decimal("2.34"), "USD"),
+        ("SYN-USD1", "SYN-OWN", Decimal("2.34"), "USD"),
     ]
     records = source_records(client, cid, view["import_id"])
     assert all(record["disposition"] == "imported" and record["flow_id"] for record in records)
@@ -170,7 +170,7 @@ def test_new_direction_header_does_not_erase_unproven_historical_financial_gaps(
     cid = make_case("Synthetic unrelated historical financial gap")
     alias = "debit/credit indicator"
     payload = encoded_table((*OWN, "amount", alias, "synthetic extra"),
-                            [[*ROW, "1.23", "CREDIT", "SYN-EXTRA"]])
+                            [[*ROW, "1.23", "CREDIT", "SYN-EXTRA1"]])
     old = profile_preview(client, cid, payload, monkeypatch, "funds-trace-table-v8")
     assert complete(client, cid, old)["stage"] == "done"
     assert complete(client, cid, preview(client, cid, payload))["stage"] == "done"

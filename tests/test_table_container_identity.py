@@ -86,7 +86,7 @@ def test_exact_csv_bytes_in_renamed_zip_member_reuse_standalone_flow_ids(
         client, database, make_case, nested):
     cid = make_case("Synthetic exact-byte container identity")
     payload = csv_bytes([
-        transaction("SYN-ONE", "SYN-ONE", "123.45"),
+        transaction("SYN-ONE1", "SYN-ONE1", "123.45"),
         transaction("SYN-TWO", "SYN-TWO", "2.03", **{"交易时间": "2026-01-02 10:00:00"}),
         transaction("SYN-THREE", "SYN-THREE", "4.56", **{"交易时间": "2026-01-03 10:00:00", "交易币种": "USD"}),
     ])

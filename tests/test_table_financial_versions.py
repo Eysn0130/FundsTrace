@@ -52,7 +52,7 @@ def test_ready_v6_repreview_and_commit_keep_old_money_after_v11_is_default(clien
 
 
 FACTS = {
-    "trade_no": "SYN-REF", "trade_time": "2026-01-01 10:00:00",
+    "trade_no": "SYN-REF1", "trade_time": "2026-01-01 10:00:00",
     "payer_name": "Synthetic payer", "payer_account": "SYN-A", "payer_bank": "Synthetic payer bank",
     "payee_name": "Synthetic payee", "payee_account": "SYN-B", "payee_bank": "Synthetic payee bank",
     "amount": "1.01", "balance": "100.00", "currency": "CNY", "summary": "Synthetic memo", "channel": "Synthetic channel",

@@ -221,7 +221,7 @@ def test_an_unnumbered_print_and_the_card_print_count_the_payment_once(client, d
     assert _facts(client, database, cid)[:2] == (1, "500.00")
     register(client, cid, ("card.csv", _csv([*head, "交易流水号"], [[row[0], CARD, *row[2:], "SYN7001"]])))
     assert _facts(client, database, cid)[:2] == (1, "500.00")
-    assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
+    assert not database.q_raw("select 1 from same_side_group_pairs where case_id=? and judged is null", [cid])
 
 
 @pytest.mark.parametrize("separator", [" ", "-"])

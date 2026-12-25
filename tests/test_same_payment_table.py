@@ -119,6 +119,13 @@ TABLE = {
     "a word for a number: beside a real one": ([[PAY, NEXT], [but(PAY, number=WORD)]], 2, 0),
     "a word for a number: beside a real one, no balance": ([[PAY], [but(PAY, number=WORD, balance="")]], 2, 1),
     "a word for a number: in a column no field reads": ([[but(PAY, paid=WORD)], [but(PAY, paid=OTHER_WORD)]], 1, 0),
+    "4 the card of the account, three files": ([[but(PAY, card=OWN_CARD), but(NEXT, card=OWN_CARD)], [but(PAY, number="", own=OWN_CARD)],
+                                                [but(PAY, number="", own=OWN_CARD, **NAMELESS)]], 2, 0),
+    "4 a balance names one of two counterparties": ([[but(PAY, **NAMELESS)], [unnumbered(PAY), NEXT], [but(PAY, **STRANGER)]], 3, 1),
+    "4 two halves and a balance that never moves": ([[but(PAY, balance="")], [unnumbered(PAY)], [PAY, row("11:00:00", "7.00", "900.00", "5")]], 3, 1),
+    "9 three summaries and a balance of zero": ([[but(BARE, balance="0.00", note=note)] for note in ("", "往来", "货款")], 2, 1, 3, 3),
+    "9 two summaries and a balance that never moves": ([[unnumbered(PAY)], [but(PAY, number="", note="往来"), row("11:00:00", "7.00", "900.00", "5")],
+                                                        [but(PAY, number="", note="货款")]], 3, 1, 4, 3),
     "10 one row states neither": ([[PAY], [BARE]], 2, 1),
     "10 a number and a balance": ([[unnumbered(PAY)], [but(PAY, balance="")]], 2, 1),
 }

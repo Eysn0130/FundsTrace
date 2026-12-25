@@ -35,8 +35,8 @@ def test_real_native_formats_preserve_source_fields_observations_and_own_node(cl
     flows = {item["trade_no"]: item for item in page["items"]}
     assert {key: item["amount"] for key, item in flows.items()} == dict(zip(expected["primary_references"], expected["signed_amounts"]))
     assert flows["0"]["summary"] == expected["summary0"]
-    assert flows["SYN-NEG"]["source_ledger"]["economic_effect"] == "unknown"
-    assert flows["SYN-ZERO"]["source_ledger"]["economic_effect"] == "no_movement"
+    assert flows["SYN-NEG1"]["source_ledger"]["economic_effect"] == "unknown"
+    assert flows["SYN-ZERO1"]["source_ledger"]["economic_effect"] == "no_movement"
     stats = client.get(base + "/stats").json()
     assert stats["amount_total"] is None
     assert stats["source_ledger"]["count"] == expected["source_ledger_count"]

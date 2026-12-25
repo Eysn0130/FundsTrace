@@ -116,23 +116,23 @@ def test_matching_local_serials_can_belong_to_different_transfers(client, make_c
     graph = tracked_graph(client, cid, observed)
     assert (graph["transaction_count"], graph["edges"][0]["total"]) == (2, "74.82")
     # Both complete books balance to the cent, including the previously
-    # visible 1.00 postings. The 37.41 debit and credit with SYN-PAIR
+    # visible 1.00 postings. The 37.41 debit and credit with SYN-PAIR1
     # are respectively the second and first payment.
     rest = [
-        {**original[0], "交易流水号": "SYN-PREV-OPEN-A", "交易时间": "2038-02-04 08:51:00",
+        {**original[0], "交易流水号": "SYN-PREV-OPEN-A1", "交易时间": "2038-02-04 08:51:00",
          "交易金额": "2.00", "交易余额": "1038.41"},
-        {**original[1], "交易流水号": "SYN-FIRST-DEBIT", "交易时间": "2038-02-04 08:58:20", "交易余额": "1001.00"},
-        {**original[0], "交易流水号": "SYN-PREV-CLOSE-A", "交易时间": "2038-02-04 09:11:00",
+        {**original[1], "交易流水号": "SYN-FIRST-DEBIT1", "交易时间": "2038-02-04 08:58:20", "交易余额": "1001.00"},
+        {**original[0], "交易流水号": "SYN-PREV-CLOSE-A1", "交易时间": "2038-02-04 09:11:00",
          "交易金额": "4.00", "交易余额": "958.59"},
-        {**original[2], "交易流水号": "SYN-PREV-OPEN-B", "交易时间": "2038-02-04 08:51:00",
+        {**original[2], "交易流水号": "SYN-PREV-OPEN-B1", "交易时间": "2038-02-04 08:51:00",
          "交易金额": "3.00", "交易余额": "1999.00"},
-        {**original[3], "交易流水号": "SYN-SECOND-CREDIT", "交易时间": "2038-02-04 09:01:42", "交易余额": "2074.82"},
-        {**original[2], "交易流水号": "SYN-PREV-CLOSE-B", "交易时间": "2038-02-04 09:11:00",
+        {**original[3], "交易流水号": "SYN-SECOND-CREDIT1", "交易时间": "2038-02-04 09:01:42", "交易余额": "2074.82"},
+        {**original[2], "交易流水号": "SYN-PREV-CLOSE-B1", "交易时间": "2038-02-04 09:11:00",
          "交易金额": "5.00", "交易余额": "2079.82"},
     ]
     add_source(client, cid, encoded(rest), "other-postings.csv")
     all_four = targets(client, cid)
-    assert sorted(row["trade_no"] for row in all_four) == ["SYN-FIRST-DEBIT", "SYN-PAIR", "SYN-PAIR", "SYN-SECOND-CREDIT"]
+    assert sorted(row["trade_no"] for row in all_four) == ["SYN-FIRST-DEBIT1", "SYN-PAIR1", "SYN-PAIR1", "SYN-SECOND-CREDIT1"]
     current = client.get("/api/graph", params={"case_id": cid}).json()
     edge, = current["edges"]
     assert set(map(str, edge["ids"])) == {row["id"] for row in observed}
@@ -155,7 +155,7 @@ def test_third_book_can_disprove_a_native_balance_movement(
     add_source(client, cid, encoded(rows))
     _check_reused_pair(client, cid, folded=True)
     extra = {**rows[0], "交易账号": "SYN-C", "交易卡号": "SYN-C", "交易对手账卡号": account,
-             "交易时间": "2038-02-04 " + stamp, "交易流水号": "SYN-OTHER-OP", "交易币种": unit,
+             "交易时间": "2038-02-04 " + stamp, "交易流水号": "SYN-OTHER-OP1", "交易币种": unit,
              "交易金额": "5.00", "交易余额": "995.00", "收付标志": direction}
     _, source = add_source(client, cid, encoded([extra]), "third.csv")
     _check_reused_pair(client, cid, folded=folded)
@@ -176,10 +176,10 @@ def test_third_book_receipts_cannot_share_one_corresponding_posting(client, make
     assert balance_chain.closed_by_time(cid, spans) == [False, False]
     # The debit of 23.54 preceding the target can explain only one receipt.
     first = {**rows[0], "交易账号": "SYN-C", "交易卡号": "SYN-C", "交易对手账卡号": "SYN-A",
-             "交易时间": "2038-02-04 08:50:05", "交易流水号": "SYN-C-FIRST",
+             "交易时间": "2038-02-04 08:50:05", "交易流水号": "SYN-C-FIRST1",
              "交易余额": "1023.54", "收付标志": "进"}
     add_source(client, cid, encoded([first]), "first.csv")
     _check_reused_pair(client, cid, folded=True)
-    second = {**first, "交易时间": "2038-02-04 08:50:06", "交易流水号": "SYN-C-SECOND", "交易余额": "1047.08"}
+    second = {**first, "交易时间": "2038-02-04 08:50:06", "交易流水号": "SYN-C-SECOND1", "交易余额": "1047.08"}
     add_source(client, cid, encoded([second]), "second.csv")
     _check_reused_pair(client, cid, folded=False)

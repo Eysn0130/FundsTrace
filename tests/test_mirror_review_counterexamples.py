@@ -56,10 +56,10 @@ def test_a_date_only_payment_naming_a_receipts_order_takes_part_in_its_window(cl
     the 08:00:09 payment's serial. Neither summary proves a pair: four observations of 20.00 and four coverage rows (1+1+2+2)."""
     cid = make_case("SYN date-only order")
     register(client, cid, book("payer.csv", HEAD, [
-        line("2041-03-01 08:00:00", "P", ["101.00", "SYN-LEFT", "转账", ""], "1.00", C),
+        line("2041-03-01 08:00:00", "P", ["101.00", "SYN-LEFT1", "转账", ""], "1.00", C),
         line("08:00:09", "P", ["81.00", "SYN-P2", "转账", ""]),
         line(DAY, "P", ["61.00", "SYN-P1", "转账", "订单号 PAY-0001"]),
-        line("2041-03-03 08:00:00", "P", ["60.00", "SYN-RIGHT", "转账", ""], "1.00", C)]))
+        line("2041-03-03 08:00:00", "P", ["60.00", "SYN-RIGHT1", "转账", ""], "1.00", C)]))
     register(client, cid, book("payee.csv", HEAD, [
         line("2041-03-01 08:00:00", "R", ["100.00", "SYN-START", "转账", ""], "2.00"),
         line("08:00:10", "R", ["120.00", "SYN-B1", "转账", "订单号 PAY-0001"]),

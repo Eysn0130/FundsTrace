@@ -382,7 +382,7 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
             archive.writestr("synthetic.csv", table)
         return held.getvalue()
     genuine, witness = row("01 09:00:00", "10.00", "101.00", "SYN-P0"), row("01 10:00:00", "1.00", "100.00", "SYN-W")
-    paid, back = row("01 10:01:00", "10.00", "90.00", "SYN-PAIR"), row("01 10:02:00", "-10.00", balance, "SYN-PAIR", 摘要说明="冲正")
+    paid, back = row("01 10:01:00", "10.00", "90.00", "SYN-PAIR1"), row("01 10:02:00", "-10.00", balance, "SYN-PAIR1", 摘要说明="冲正")
     after = [row("02 10:02:00", "3.00", "97.00", "SYN-N"), row("02 11:02:00", "4.00", "93.00", "SYN-N2")]
     cid, suffix = make_case("严格配对"), "zip" if zipped else "csv"
     _import(client, cid, f"w.{suffix}", blob([genuine, witness, paid, back]))

@@ -96,7 +96,7 @@ def record_page_fixture(database, make_case):
             database.x('insert into event_members values (?,?,?,?,?,?)', [cid, fid, event_id, status, reason, pending])
         database.x('insert into flow_sources values (?,?,?,?,?)', [cid, source_id, number, fid, disposition])
     for case, source in ((cid, 'b' * 32), (foreign, 'c' * 32)):
-        database.x("insert into import_records values (?,?,5,'A.csv',2,'SYN-other','imported','SYN-reason','{}')", [case, source])
+        database.x("insert into import_records values (?,?,5,'A.csv',2,'SYN-other1','imported','SYN-reason','{}')", [case, source])
     return cid, source_id, numbers, single
 
 
@@ -275,7 +275,7 @@ def test_review_duplicate_and_normal_exclusions_remain_distinct(client, make_cas
     headers = [*HEADERS, '交易是否成功']
     payload = encoded([headers,
         ['SYN-OK', '2026-11-13', '000SYN-A', '000SYN-B', '出', '1.23', 'CNY', '交易成功'],
-        ['SYN-FAIL', '2026-11-13', '000SYN-A', '000SYN-B', '出', '2.34', 'CNY', '交易失败']])
+        ['SYN-FAIL1', '2026-11-13', '000SYN-A', '000SYN-B', '出', '2.34', 'CNY', '交易失败']])
     complete(client, cid, payload)
     base, _, _ = complete(client, cid, payload, 'synthetic-copy.csv')
     page = client.get(base + '/review', params={'member_path': 'table.csv'}).json()

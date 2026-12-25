@@ -352,7 +352,7 @@ def test_native_postings_beside_the_workbook_form_keep_their_pair_proof(client, 
     assert statistics(client, right) == statistics(client, left)
     for cid in (left, right):
         paired = [item for item in client.get(f"/api/v1/cases/{cid}/flows", params={
-            "granularity": "observations", "page_size": 100}).json()["items"] if item["trade_no"] == "SYN-PAIR"]
+            "granularity": "observations", "page_size": 100}).json()["items"] if item["trade_no"] == "SYN-PAIR1"]
         graph = tracked_graph(client, cid, paired)
         assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, "37.41")
         assert graph["funds"]["status"] == "exact" and graph["funds"]["observation_count"] == 2

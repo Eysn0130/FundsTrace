@@ -363,10 +363,10 @@ def test_a_row_without_a_number_beside_two_numbered_rows_is_pending_with_both(cl
     # L3: spaces separate; full-width characters read as their ASCII forms.
     ("SYN 0001", "SYN0001", "same"), ("ＳＹＮ０００１", "SYN0001", "same"),
     # M2: one spelling may hide a boundary or leading zeros of a digit run.
-    ("PAY123", "PAY-1-23", "possible"), ("PAY123", "PAY-12-3", "possible"), ("ABCDEF", "ABC-DEF", "possible"),
+    ("PAY123", "PAY-1-23", "possible"), ("PAY123", "PAY-12-3", "possible"), ("ABCDEF1", "ABC-DEF1", "possible"), ("ABCDEF", "ABC-GHI", "same"),
     ("PAY-01-23", "PAY-1-23", "possible"), ("PAY0001", "PAY1", "possible"), ("0012-3456", "00123456", "possible"),
     ("01-23", "0123", "possible"), ("000-123", "000123", "possible"), ("PAY-01-23", "PAY123", "possible"),
-    ("PAY-1-23", "PAY0123", "possible"), ("付款一号", "付款二号", "possible"), ("付款一号", "付款一号", "same"),
+    ("PAY-1-23", "PAY0123", "possible"), ("付款1号", "付款2号", "possible"), ("付款一号", "付款二号", "same"),
     ("PAY-1-23", "PAY-12-3", "possible"),  # ruling 2026-12-04, item 2 (formerly "distinct")
     ("NOVA1", "VA1", "distinct"), ("SYN-A1", "SYN-A2", "distinct"),
 ])

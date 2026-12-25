@@ -29,7 +29,7 @@ def payload(delimiter=",", changes=None, unknown=False, postings=POSTINGS):
             "交易时间": stamp, "交易金额": amount, "交易余额": balance, "收付标志": side,
             "交易对手账卡号": other, "对手户名": "SYN-BETA", "对手开户银行": "SYN-BANK",
             "摘要说明": 'alpha\t,beta;quoted "evidence"', "交易币种": "CNY",
-            "交易流水号": number, "凭证号": "SYN-VOUCHER", "交易网点名称": branch}
+            "交易流水号": number, "凭证号": "SYN-VOUCHER1", "交易网点名称": branch}
         row.update(changes or {})
         rows.append([row.get(h, "") for h in HEADERS])
     stream = io.StringIO(newline="")
@@ -110,7 +110,7 @@ def test_trial_v78_still_reviews_mixed_issues_or_workbook(client, make_case, mon
     reasons = {"transaction_valid": 1, "negative_amount": 1}
     if suffix == ".csv":
         third = list(csv.reader(io.StringIO(payload().decode("utf-8-sig"), newline="")))[-1]
-        third[HEADERS.index("交易金额")] = "SYN-UNKNOWN"
+        third[HEADERS.index("交易金额")] = "SYN-UNKNOWN1"
         cells.append(third)
         reasons["invalid_amount"] = 1
     view = preview(client, cid, encoded([("SYN source", cells)], suffix), "source" + suffix)
@@ -283,7 +283,7 @@ def test_complete_source_postings_keep_roles_originals_and_two_supports(client, 
     assert all(r["details"]["reported_status"] == "unknown" for r in records)
     evidence = json.loads(records[0]["details"]["source_field_evidence"])
     assert {(x["role"], x["raw"]) for x in evidence if x["field"] == "trade_no"} == {
-        ("source_transaction_id", "SYN-P1"), ("independent_voucher_reference", "SYN-VOUCHER"),
+        ("source_transaction_id", "SYN-P1"), ("independent_voucher_reference", "SYN-VOUCHER1"),
         ("source_slip_reference", ""), ("source_log_reference", "")}
 
 
