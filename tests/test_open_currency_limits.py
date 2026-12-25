@@ -281,3 +281,46 @@ def test_a_ledger_printed_again_under_the_card_counts_once_beside_an_unread_curr
         register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
     stats = client.get("/api/stats", params={"case_id": cid}).json()
     assert stats["flows"] == 1 and [(t["currency"], t["amount"]) for t in stats["amount_totals"]] == [("CNY", "500.00")]
+
+
+_FLAGGED = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额,摘要"
+_BLOCK_TITLE = "开户日期,账号,户名,账户币种,余额,,"
+
+
+def _sheet_of(lines, structure=True):
+    plan = table_import.parse(("\n".join(lines) + "\n").encode(), suffix=".csv", _structure_reading=structure, _amount_sign=True,
+                              _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True)
+    return [row["currency"] for row in plan["rows"]]
+
+
+def _paid(day, flag, amount, balance, tail=""):
+    return f"2026-01-0{day} 10:00:00,6222000000000001,622200000000900{day},{flag},{amount},{balance},转账{tail}"
+
+
+@pytest.mark.parametrize("label", [",,,币种,,,", ",,,账户币种,,,", "户名,账号,,账户币种,,,"])
+def test_a_payment_s_foreign_flag_below_a_currency_label_is_still_a_flag(label):
+    assert _sheet_of([_FLAGGED, _paid(2, "贷", "100.00", "1100.00"), _paid(3, "借", "50.00", "1050.00"), label,
+                      _paid(4, "贷-美元", "10.00", "1060.00"), _paid(5, "借", "20.00", "1040.00")]) == [
+        "币种待定", "币种待定", "USD", "币种待定"]
+
+
+def test_a_foreign_flag_below_a_second_header_row_is_still_a_flag():
+    assert _sheet_of([_FLAGGED, ",,,币种,,,", _paid(4, "贷-美元", "10.00", "1060.00"), _paid(5, "借", "20.00", "1040.00")]) == [
+        "USD", "币种待定"]
+
+
+@pytest.mark.parametrize("currency", ["HKD", "美元"])
+def test_an_account_block_in_a_foreign_currency_leaves_a_blank_currency_column_open(currency):
+    assert _sheet_of([_FLAGGED + ",币种", _paid(2, "贷", "100.00", "1100.00", ","), _paid(3, "借", "50.00", "1050.00", ","),
+                      _BLOCK_TITLE + ",", f"2020-01-01,6222000000000002,合成户,{currency},1000.00,,,",
+                      _paid(4, "贷", "10.00", "1060.00", ","), _paid(5, "借", "20.00", "1040.00", ",")]) == ["币种待定"] * 4
+
+
+@pytest.mark.parametrize("structure, expected", [
+    (True, ["", "", "", ""]), (14, ["币种待定", "币种待定", "CNY", "CNY"]), (13, ["CNY", "CNY"]), (12, ["CNY", "CNY"])])
+def test_an_account_block_before_a_part_of_other_columns_reads_as_each_version_did(structure, expected):
+    assert _sheet_of([_FLAGGED, _paid(2, "贷", "100.00", "1100.00"), _paid(3, "借", "50.00", "1050.00"),
+                      _BLOCK_TITLE, "2020-01-01,6222000000000002,合成户,HKD,1000.00,,",
+                      "对方账号,交易时间,借贷标志,本方账号,余额,交易金额,摘要",
+                      "6222000000009004,2026-01-04 10:00:00,贷,6222000000000001,1060.00,10.00,转账",
+                      "6222000000009005,2026-01-05 10:00:00,借,6222000000000001,1040.00,20.00,转账"], structure) == expected
