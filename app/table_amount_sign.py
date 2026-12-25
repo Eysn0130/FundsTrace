@@ -90,10 +90,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # table that writes both ends of a row pairs its 冲正 as well (two_ended).
 # 16: no direction is silent without evidence (_ask_unproved): a row only its sign reads counts and asks, and a
 # table whose signs nothing explains asks once.
-VERSION = 16
+# 17: a row whose table heads its balance otherwise than a running balance says so (BALANCE_ASIDE_FIELD).
+VERSION = 17
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v16"
+READING = "amount-sign-reading-v17"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -103,7 +104,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
                              "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
-                             "amount-sign-reading-v16"))
+                             "amount-sign-reading-v16", "amount-sign-reading-v17"))
 
 
 def session_read(request):
@@ -206,6 +207,19 @@ FAILED_NOTE = "冲正行，原交易在原表中写明没有办成"
 FAILED_REASON = "原交易在原表中写明没有办成，没有动账；这条冲正保留原行，不计入统计和画布"
 # The currency of a row that is asked about and has no flow to state it.
 CURRENCY_FIELD = "canonical_currency"
+# "true" on a row whose table heads its balance otherwise than a running balance is headed (balance_chain.eligible_heading):
+# an upload of several tables keeps the headings of one, and the case-wide pairing asks each table's own.
+BALANCE_ASIDE_FIELD = "source_balance_aside"
+_ASIDE_SINCE = 17
+
+
+def tells_balances_aside(readings_json):
+    """Whether a source with these recorded readings marks such rows (BALANCE_ASIDE_FIELD), so that a row without the
+    mark has a running balance; an earlier one leaves only the heading registered for the whole source."""
+    found = re.fullmatch(r"amount-sign-reading-v([0-9]+)", str(json.loads(readings_json or "{}").get(RECEIPT_KEY) or ""))
+    return bool(found) and int(found[1]) >= _ASIDE_SINCE
+
+
 # A counted row whose columns write different numbers for the other party: the question, its cells and the dot.
 PARTY_FIELD = "party_account_question"
 PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
@@ -218,7 +232,7 @@ CARD_ROW_REASON = "本行写的消费、还款与正负号在本账单里的含�
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
-DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
+DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
                             POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD))

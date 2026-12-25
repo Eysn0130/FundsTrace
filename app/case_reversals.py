@@ -10,6 +10,9 @@ ends when one of its files leaves. ``case_reversals`` holds the flows concerned:
 ``source_effective_flows`` (db.py), as the rows of a pair within one file never enter it; the others count and
 bear the yellow dot.
 
+A file is one table: each member of an archive or a folder, and each sheet of a workbook, is one, as where the same
+tables come one upload at a time (``_file``).
+
 One posting printed in two exports is one posting here: the records judged one payment (``same_side_folds``) are
 read once, and a row that repeats a posting another file already holds with its counterpart (``reversal_posting``)
 goes with that posting, where the balance or the number says that it is the same.
@@ -18,12 +21,14 @@ A row recorded as not successful moved nothing, so a reversal of it takes nothin
 payment that went through, as in one file (``table_amount_sign._never_moved``), and the reversal leaves the totals.
 """
 import json
+import re
 from collections import defaultdict
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
 from .principal_ledger import KNOWN_CURRENCIES
 from .source_ledger import open_currency_twins_sql, settled_flows_sql
+from .table_archive import DIRECTORY_ORIGINAL
 from .table_cancellation_links import active_support_sql
 
 
@@ -100,24 +105,31 @@ def rebuild(case_id):
 
 def _accounts(case_id, keys, alone, kept, idle):
     """The own accounts, as the case's keys name them, whose books hold a row in another file that may answer one."""
-    wanted = {(keys.get(row["own"], row["own"]), row["amount"], row["source_id"]) for row in (*alone, *kept)
+    wanted = {(keys.get(row["own"], row["own"]), row["amount"], *_file(row)) for row in (*alone, *kept)
               if row["own"] and row["amount"] and row["time"]}
     if not wanted:
         return set()
     raws = defaultdict(set)
     for raw, key in keys.items():
         raws[key].add(raw)
-    asked = sorted({(raw, amount, source) for key, amount, source in wanted for raw in raws.get(key, ()) or (key,)})
-    met = db.q_raw("""select distinct f.self_account own from flows f
-        join (select unnest(?::varchar[]) own,unnest(?::varchar[])::decimal(38,2) amount,unnest(?::varchar[]) source_id) w
-          on w.own=f.self_account and w.amount=abs(f.amount)
-        join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id and s.source_id<>w.source_id
-        where f.case_id=?""", [*map(list, zip(*asked)), case_id])
+    asked = sorted({(raw, amount, *file) for key, amount, *file in wanted for raw in raws.get(key, ()) or (key,)})
+    # The records stream past the narrow side: an import joins in the declared order.
+    met = db.q_raw("""with links as materialized (
+            select f.self_account own,s.source_id,s.source_row,w.source_id wanted_source,w.member_path wanted_member from flows f
+            join (select unnest(?::varchar[]) own,unnest(?::varchar[])::decimal(38,2) amount,unnest(?::varchar[]) source_id,
+                    unnest(?::varchar[]) member_path) w
+              on w.own=f.self_account and w.amount=abs(f.amount)
+            join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            where f.case_id=?)
+        select distinct own from links where source_id<>wanted_source
+        union select l.own from import_records r join links l
+            on r.source_id=l.source_id and r.record_no=l.source_row and l.source_id=l.wanted_source and r.member_path<>l.wanted_member
+        where r.case_id=?""", [*map(list, zip(*asked)), case_id, case_id])
     failed = defaultdict(set)
     for row in idle:
-        failed[keys.get(row["own"], row["own"]), row["amount"]].add(row["source_id"])
+        failed[keys.get(row["own"], row["own"]), row["amount"]].add(_file(row))
     return {keys.get(row["own"], row["own"]) for row in met} | {
-        key for key, amount, source in wanted if failed.get((key, amount), set()) - {source}}
+        key for key, amount, *file in wanted if failed.get((key, amount), set()) - {tuple(file)}}
 
 
 def _keys(case_id):
@@ -170,6 +182,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('p')})
             select s.flow_id,r.source_id,r.record_no,r.member_path,r.source_row,r.disposition,r.reason_code,
                 contains(r.details_json,'"{sign.BOOK_KIND_FIELD}":"{sign.LIABILITY_BOOK}"') owed,
+                contains(r.details_json,'"{sign.BALANCE_ASIDE_FIELD}"') aside,
                 contains(r.details_json,'\\"field\\":\\"status\\"') asked,
                 case when r.disposition='unresolved' then json_extract_string(r.details_json,'$.source_ledger_evidence') end evidence
             from import_records r join links s on s.source_id=r.source_id and s.source_row=r.record_no
@@ -179,15 +192,11 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             links[row["flow_id"]].append(row)
     prints = {(row["source_id"], row["member_path"]): (row["sha256"], row["size_bytes"]) for row in db.q_raw(
         "select source_id,member_path,sha256,size_bytes from import_members where case_id=?", [case_id])}
-    mappings = {row["source_id"]: row["mapping_json"] for row in db.q_raw(
-        "select source_id,mapping_json from import_sources where case_id=?", [case_id])}
-    eligible = {}
-
-    def chained(mapping):
-        if mapping not in eligible:
-            heading = balance_chain._balance_heading(mapping)
-            eligible[mapping] = heading is None or balance_chain.eligible_heading(heading)
-        return eligible[mapping]
+    # A source registers the headings of one of its tables: where its rows tell a balance of another kind, they speak
+    # for each table, and for each part of one.
+    eligible = {row["source_id"]: sign.tells_balances_aside(row["readings_json"])
+                or (heading := balance_chain._balance_heading(row["mapping_json"])) is None or balance_chain.eligible_heading(heading)
+                for row in db.q_raw("select source_id,mapping_json,readings_json from import_sources where case_id=?", [case_id])}
     said = {(row["source_id"], row["record_no"]): row for row in alone}
     books, classes, met = defaultdict(list), defaultdict(list), set()
     for flow_id in flows:
@@ -213,9 +222,9 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 # As the row writes it: a minus counted by its flag is a plus among the flows.
                 fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
             fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
-                        sources={link["source_id"] for link in rows}, own=own,
-                        told={row["source_id"] for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
-                        chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
+                        sources={_file(link) for link in rows}, own=own,
+                        told={_file(row) for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
+                        chain_balance=eligible[balanced["source_id"]] and not balanced["aside"], owed=any(link["owed"] for link in rows),
                         reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                         reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
                         original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
@@ -229,7 +238,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
                                              "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
-                sources={row["source_id"]}, told={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
+                sources={_file(row)}, told={_file(row)}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
     _name_currencies(books)
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
@@ -239,6 +248,11 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             for fact in facts:
                 fact["owed"] = True
     return books
+
+
+def _file(row):
+    """The table a row stands in: a member of an upload is a file of its own."""
+    return row["source_id"], row["member_path"]
 
 
 def _name_currencies(books):
@@ -458,28 +472,49 @@ def _undecided(case_id, flows):
     if not asked:
         return set()
     sources = defaultdict(set)
-    for row in db.q_raw("""select flow_id,source_id from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))""",
-                        [case_id, sorted({flow_id for pair in asked for flow_id in pair})]):
-        sources[row["flow_id"]].add(row["source_id"])
+    for row in db.q_raw("""with links as materialized (select flow_id,source_id,source_row from flow_sources
+                where case_id=? and flow_id in (select unnest(?::bigint[])))
+            select l.flow_id,l.source_id,coalesce(r.member_path,'') member_path
+            from (select source_id,record_no,member_path from import_records where case_id=?) r
+            right join links l on r.source_id=l.source_id and r.record_no=l.source_row""",
+                        [case_id, sorted({flow_id for pair in asked for flow_id in pair}), case_id]):
+        sources[row["flow_id"]].add(_file(row))
     return {flow_id for pair in asked if not sources[pair[0]] & sources[pair[1]] for flow_id in pair}
+
+
+def _name(case_id, row):
+    """The file a row stands in, as its reader knows it: of an upload of several tables, which one."""
+    if db.q_raw("select count(distinct member_path) n from import_records where case_id=? and source_id=?",
+                [case_id, row["source_id"]])[0]["n"] < 2:
+        return f"《{row['filename']}》"
+    path = row["member_path"]
+    shown = db.q_raw("""select json_extract_string(result_json,'$.table_summary.member_names') names from import_sessions
+        where case_id=? and import_id=?""", [case_id, row["source_id"]])
+    # A name an old packer wrote in GBK is shown as the import showed it.
+    path = json.loads(shown[0]["names"] or "{}").get(path, path) if shown else path
+    member, sheet = re.fullmatch(r"(.*?)/?(?:worksheets/([0-9]{4}))?", path).groups()
+    # A folder is no file its reader chose.
+    names = [name for name in (row["filename"], member) if name and name != DIRECTORY_ORIGINAL]
+    return "内".join(f"《{name}》" for name in names) + (f"第 {int(sheet)} 张表" if sheet else "")
 
 
 def note(case_id, flow_id):
     """What the detail of a flow found here says: its own row, the row it pairs with and the file that holds it."""
-    rows = db.q_raw("""select x.paired,r.source_row,r.reason_code,p.filename
+    rows = db.q_raw("""select x.paired,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename
         from case_reversals x join import_records r on r.case_id=x.case_id and r.source_id=x.partner_source and r.record_no=x.partner_record
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
         return None
     row = rows[0]
+    file = _name(case_id, row)
     if row["paired"] and row["reason_code"] == "failed_transaction":
-        return (f"本行冲正的是《{row['filename']}》第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"
+        return (f"本行冲正的是{file}第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"
                 "本行保留原行，不计入统计和画布。")
     if row["paired"]:
-        return (f"本行与《{row['filename']}》第 {row['source_row']} 行是同一对冲正（跨文件配对），"
+        return (f"本行与{file}第 {row['source_row']} 行是同一对冲正（跨文件配对），"
                 "两条都保留原行，不计入统计和画布。")
     if not row["reason_code"] or row["reason_code"] not in (sign.PAIRED, "matched_cancellation"):
-        return f"本行可能冲正《{row['filename']}》第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
-    return (f"《{row['filename']}》第 {row['source_row']} 行与本行时间对得上、金额相同，在那份文件里已配成一对冲正；"
+        return f"本行可能冲正{file}第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
+    return (f"{file}第 {row['source_row']} 行与本行时间对得上、金额相同，在那份文件里已配成一对冲正；"
             "时间、余额和流水号还不足以证明是同一笔，本行照常计入，待判定。")
