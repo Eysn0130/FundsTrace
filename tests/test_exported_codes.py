@@ -8,11 +8,13 @@ import csv
 import io
 import json
 
+import openpyxl
 import pytest
 
 from app import table_amount_sign, table_import, table_status, table_structure_reading
 from test_cut_tails_and_twin_headings import booked
 from test_automatic_table_import import preview
+from test_feedback_import_api import complete
 
 OWN, OTHER = "10010000000000000018", "20010000000000000026"
 HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "币种", "交易金额"]
@@ -653,3 +655,69 @@ def test_codes_listed_one_to_a_row_are_read_together():
     (("02", "03"), {}), (("1", "2"), {}), (("02", "01"), {"note": "01付 02收"}), (("02", "01"), {"head": [*REPORT, "余额"]})])
 def test_the_codes_of_any_other_table_are_not_read_so(codes, options):
     assert _report(*codes, **options) == []
+
+
+def _flagged(heading, flags, balances=None):
+    head = ["交易时间", "本方账号", "对方账号", heading, "交易金额", *(["余额"] if balances else [])]
+    return head, *([f"2024-01-0{day} 10:00:00", OWN, OTHER, flag, amount, *([balances[day - 1]] if balances else [])]
+                   for day, (flag, amount) in enumerate(zip(flags, ("10.00", "20.00", "30.00", "5.00")), 1))
+
+
+@pytest.mark.parametrize("balances", (None, ("110.00", "90.00", "120.00", "115.00")))
+@pytest.mark.parametrize("flags", (("C-收入", "D-支出", "C-收入", "D-支出"), ("C:收", "D:支", "C:收", "D:支"), ("收入", "支出", "收入", "支出")))
+@pytest.mark.parametrize("heading", ("收入/支出", "支出/收入", "收/支", "收付标志", "借贷标志"))
+def test_a_flag_that_writes_a_letter_and_its_word_says_the_side(heading, flags, balances):
+    plan = _read(*_flagged(heading, flags, balances))
+    assert _money(plan) == [("CNY", "10.00", "in"), ("CNY", "20.00", "out"), ("CNY", "30.00", "in"), ("CNY", "5.00", "out")]
+    assert _held(plan) == [] and _asked(plan) == []
+
+
+@pytest.mark.parametrize("heading", ("收入/支出", "收付标志"))
+def test_a_flag_whose_letter_and_word_disagree_goes_by_the_balance_or_counts_and_asks(heading):
+    flags = ("C-收入", "D-支出", "D-收入", "C-支出")
+    # The balances say in, then out: the word was right and nothing is open.
+    plan = _read(*_flagged(heading, flags, ("110.00", "90.00", "120.00", "115.00")))
+    assert _money(plan) == [("CNY", "10.00", "in"), ("CNY", "20.00", "out"), ("CNY", "30.00", "in"), ("CNY", "5.00", "out")]
+    assert _held(plan) == [] and _asked(plan) == []
+    # They say the other way round: the letter was.
+    plan = _read(*_flagged(heading, flags, ("110.00", "90.00", "60.00", "65.00")))
+    assert _money(plan)[2:] == [("CNY", "30.00", "out"), ("CNY", "5.00", "in")] and _held(plan) == []
+    # No balance: counted by the word, and each such row asks which way.
+    plan = _read(*_flagged(heading, flags))
+    assert _money(plan)[2:] == [("CNY", "30.00", "in"), ("CNY", "5.00", "out")] and _held(plan) == []
+    questions = [json.loads(record["details"][table_amount_sign.QUESTION]) for record in plan["records"]
+                 if table_amount_sign.QUESTION in record["details"]]
+    assert [(item["field"], item["candidates"], item["reason"]) for item in questions] == [
+        ("direction", ["in", "out"], table_amount_sign.OPPOSED_FLAG_REASON)] * 2
+
+
+def test_an_either_way_heading_over_money_or_beside_a_flag_is_no_flag():
+    for flags in (("10.00", "-20.00", "30.00", "-5.00"), ("C-收入", "D-支出", "3", "D-支出")):
+        plan = _read(*_flagged("收入/支出", flags))
+        assert plan["rows"] == [] and len(_held(plan)) == 4
+    # An unknown word leaves its own row alone.
+    plan = _read(*_flagged("收入/支出", ("C-收入", "D-支出", "不计收支", "D-支出")))
+    assert [money[1:] for money in _money(plan)] == [("10.00", "in"), ("20.00", "out"), ("5.00", "out")] and len(_held(plan)) == 1
+    # As before F91 where an earlier version is replayed.
+    assert _read(*_flagged("收入/支出", ("C-收入", "D-支出", "C-收入", "D-支出")), version=13)["rows"] == []
+
+
+@pytest.mark.parametrize("suffix", ("csv", "xlsx"))
+def test_an_either_way_heading_counts_through_the_api_and_again_after_a_new_preview(client, make_case, suffix):
+    cid, rows = make_case("SYN either way"), _flagged("收入/支出", ("C-收入", "D-支出", "D-收入", "D-支出"))
+    raw = _csv(*rows)
+    if suffix == "xlsx":
+        book, out = openpyxl.Workbook(), io.BytesIO()
+        for row in rows:
+            book.active.append(row)
+        book.save(out)
+        raw = out.getvalue()
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (f"synthetic.{suffix}", raw)}).raise_for_status().json()
+    assert view["table_summary"]["accepted"] == 4
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    again = client.post(path + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]}).raise_for_status().json()
+    assert again["table_summary"]["accepted"] == 4 and again["mapping"] == view["mapping"]
+    assert complete(client, cid, again)["result"]["ok"] == 4
+    flows = client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["items"]
+    assert sorted((flow["amount"], flow["payer_account"] == OWN) for flow in flows) == [
+        ("10.00", False), ("20.00", True), ("30.00", False), ("5.00", True)]

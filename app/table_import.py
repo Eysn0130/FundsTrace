@@ -1032,7 +1032,7 @@ def _closed_spaces(text):
     """A note text without the blanks and zero-width characters written inside a label, a currency name or its code, the
     other common words for the yen and the dollar written as the usual ones."""
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
-    text = re.sub("(?<![当每今明同])日币", "日元", text).replace("美圆", "美元")
+    text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text).replace("美圆", "美元")
     if not re.search(r"\s", text):
         return text
     text = _SPACED_CHARACTERS.sub(lambda found: re.sub(r"\s+", "", found[0]), text)
@@ -1139,7 +1139,8 @@ def _without_guidance(text):
             rf"|(?:1\s*)?{currency}\s*[/=]\s*(?:(?:人民币|CNY|RMB)\s*[:=]?\s*\d+\.\d+|\d+\.\d+\s*(?:人民币|CNY|RMB))"
             rf"|{currency}\s+(?i:(?:transactions?|deposits?)\s+(?:are|is)\s+(?:not\s+)?(?:converted|protected|insured))[^,;。!?]*"
             # 本行支持外币账户, 如需开通美元账户请联系客户经理: what the bank offers. 本账户可结汇美元 speaks of the account.
-            rf"|(?:本行|我行|您)?(?:可以?(?!用)|能够?|支持|如需|如有|如要|欲)[^\s,;。!?:=\d]*?{currency}[^\s,;。!?:=\d]*"
+            rf"|(?:本行|我行|您)?(?:可以?|能够?|支持|如需|如有|如要|欲)(?:为您|在线|直接|同时)?(?:办理|开立|开通|开设|受理|提供|申请|申办|查询|打印|兑换|使用)?"
+            rf"{currency}(?:现钞|现汇|账户|户|卡|存款|交易|业务|服务|兑换|结汇|购汇)*(?:{ask})?"
             r")(?=$|[\s,;。!?)])"))
         _GUIDANCE.append(re.compile(rf"(?:(?:参考|当日|交易)*{rate}|(?i:exchange\s+rate))\s*:?\s*[\d.]+(?!\d|\s*[=/])"))
         # 币种 美元汇率 7.10: the label's value is no notice.
@@ -2944,6 +2945,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _paired_split_columns(headers, found, profile)
     if reading and not query_owner and region_rows is not None and table_structure_reading.role_headers():
         _ordinary_role_columns(headers, profile, found, region_rows)
+    if reading and region_rows is not None and table_structure_reading.exported_codes():
+        _either_way_flags(headers, profile, found, region_rows)
     if reading and table_structure_reading.stated_totals_and_parties():
         _late_headings(headers, profile, found)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -3020,6 +3023,37 @@ def _numbers_follow_names(named):
     """Whether a party met again brings its number again, as an account does and an order or invoice number does not."""
     again = [values for values in named.values() if len(values) > 1]
     return len(again) >= 2 and sum(len(set(values)) < len(values) for values in again) * 5 >= len(again) * 4
+
+
+def _either_way_flags(headers, profile, found, region_rows):
+    """收入/支出 beside one amount column is the flag's column where its cells write flags and no money (F91)."""
+    paired, amounts = direction_alternative_columns(headers, profile, found)
+    if len(paired) != 1 or len(amounts) != 1 or found.get("direction"):
+        return
+    rows, first = region_rows[:2]
+    read = False
+    for row in rows[first:]:
+        if not row or len(row) != len(headers):
+            continue
+        if not any(_time(_value(row, item)) is not None for item in found.get("trade_time", ())):
+            if _later_header(row, found, profile, checking_roles=True):
+                break
+            continue
+        value = _enum(row[paired[0]])
+        if _no_entry(value):
+            continue
+        if any(character.isdigit() for character in value):
+            return
+        read = read or bool(value in _IN or value in _OUT or table_amount_sign.flag_word(value) or table_amount_sign.opposed_flag(value))
+    if not read:
+        return
+    for field in ("income_amt", "expense_amt"):
+        if remaining := [item for item in found.get(field, ()) if item["index"] != paired[0]]:
+            found[field] = remaining
+        else:
+            found.pop(field, None)
+    found["direction"] = [{"index": paired[0], "factor": Decimal(1), "unit": "", "signed": False, "unit_currency": "",
+                           "basis": table_structure_reading.EITHER_WAY_BASIS}]
 
 
 def _party_account(headers, profile, found, region_rows):
@@ -10071,7 +10105,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         split_amount = Decimal("0.00")
     direction_values = []
     unproved_payment_marker = unread_flag = False
-    flag_code, letter = None, None
+    flag_code, letter, opposed = None, None, None
     for candidate in candidates.get("direction", []):
         raw = _value(row, candidate)
         if candidate.get("coded_bank_csv") or (candidate.get("declared_dc")
@@ -10120,6 +10154,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # leaves its own row to the balances. Neither is read meanwhile.
             flag_code = value
             unread_flag |= not value.isdigit()
+            opposed = table_amount_sign.opposed_flag(value) if table_structure_reading.exported_codes() else None
             _sign_used(amount_sign, "flag_code")
         elif value:
             issues.append("invalid_direction")
@@ -10230,6 +10265,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     amount = amount if amount is not None else split_amount
     if amount is None:
         issues.append("missing_amount")
+    if (opposed and mode == "B" and not direction and sign is not None and sign["status"] == table_amount_sign.UNDECIDED
+            and not sign_negative and len(candidates["direction"]) == 1 and not source_contract):
+        # D-收入: nothing but the flag says the side, and its words are plainer than its letter. The row asks (F91).
+        direction, sign = opposed, {**sign, "doubt": table_amount_sign.OPPOSED_FLAG_REASON}
     if mode == "B" and not direction and amount != 0 and not source_contract:
         issues.append("invalid_direction" if unproved_payment_marker or unread_flag else "missing_direction")
     if mode is None:
@@ -10404,6 +10443,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             notes["direction_basis"] = sign["basis"]
         if sign is not None and witness:
             sign["witness"] = witness
+        if (opposed and mode == "B" and not direction and sign is not None and sign["status"] == table_amount_sign.UNDECIDED
+                and not sign_negative and len(candidates["direction"]) == 1):
+            # D-收入: nothing but the flag says the side, and its words are plainer than its letter. The row asks (F91).
+            direction, sign = opposed, {**sign, "doubt": table_amount_sign.OPPOSED_FLAG_REASON}
         if mode == "B" and not direction and amount != 0:
             issues.append("invalid_direction" if unproved_payment_marker or unread_flag else "missing_direction")
     # Compare only after the normal split/sign/chain reading has resolved

@@ -274,6 +274,11 @@ def fixes_headings(version):
     return version is True or version in range(12, VERSION)
 
 
+def reads_exported_codes(version):
+    """Whether a session read by ``version`` (True for the current one) reads F91."""
+    return version is True or version in range(15, VERSION)
+
+
 def dated_totals():
     """F87."""
     return _since(13)
@@ -335,6 +340,7 @@ AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 SYNONYM_BASIS = "reading_header_alias"
 PARTY_BASIS = "party_word_and_values"
+EITHER_WAY_BASIS = "either_way_heading_over_flags"
 QUERY_OWNER_BASIS = "query_condition_owner"
 NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"

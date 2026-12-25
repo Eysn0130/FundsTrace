@@ -198,7 +198,8 @@ def test_two_currencies_without_a_code_ask_apart(first, then):
 
 
 @pytest.mark.parametrize("words", ["美元收款账户", "美元账户、结汇", "美元账户(结汇)", "美元贷款账户", "结售汇美元账户", "美元账户利息按季结算", "转入美元账户",
-                                   "美元(现汇)", "账户为美元", "该账户为美元", "全部为美元", "日币账户", "美元卡", "本账户可结汇美元"])
+                                   "美元(现汇)", "账户为美元", "该账户为美元", "全部为美元", "日币账户", "美元卡", "本账户可结汇美元", "可疑交易美元账户明细", "可疑交易报告(美元账户)", "能源集团美元账户明细",
+                                   "可结汇美元账户", "支持结汇的美元账户", "如有疑问以上金额均为美元", "2024年1月31日币种美元"])
 def test_a_line_outside_the_table_that_names_a_foreign_account_is_always_asked_about(words):
     rows = _row(day=1)[:5], _row(day=2)[:5]
     for text in (words, "备注：" + words):
