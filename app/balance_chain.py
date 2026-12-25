@@ -120,7 +120,7 @@ amount (F13): offer both cent values and adopt ``movement[i]``.
 """
 from __future__ import annotations
 
-from collections import Counter, OrderedDict, defaultdict, namedtuple
+from collections import OrderedDict, defaultdict, namedtuple
 from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
@@ -1040,7 +1040,7 @@ class _Movements(defaultdict):
         """Whether a ledger's record books the movement another book records: the ledger's own end the same, and
         at the other ``end`` a number stated for the other book's account. As others may hold that number too,
         the records must also say whose it is here: the same holder's name on both, or, where a name is
-        missing, the number printed beside the account on the very row, or one serial on both records."""
+        missing, the number printed beside the account on the very row."""
         from . import account_keys
         from .account_identity import _holder_conflict, holder
         (_, _, movement, one), (_, _, transfer, two) = own, other
@@ -1058,19 +1058,17 @@ class _Movements(defaultdict):
         if _holder_conflict(set(names)):
             return False
         return (all(counterparty.given(name, name=True) and holder(name)[0] for name in names)
-                or account_keys.spelling_key(number) in self.words.get(beside, _SILENT).numbers[end]
-                or one.serial is not None and one.serial == two.serial)
+                or (account_keys.spelling_key(number) or number) in self.words.get(beside, _SILENT).numbers[end])
 
 
-# What a record says of its (payer, payee): their names, the numbers printed for each, and its serial.
-_Words = namedtuple("_Words", "names numbers serial")
-_SILENT = _Words(("", ""), (frozenset(), frozenset()), None)
+# What a record says of its (payer, payee): their names and the numbers printed for each.
+_Words = namedtuple("_Words", "names numbers")
+_SILENT = _Words(("", ""), (frozenset(), frozenset()))
 
 
 def _claimed_cards(case_id, records):
     """``cards`` and ``words`` of these records (``_Movements``)."""
     from . import account_keys, db
-    from .mirror_pairs import _plain_serial
     ends = {end for row in records for end in (row["payer_account"], row["payee_account"]) if end}
     cards = defaultdict(set)
     for row in db.q_raw("""with claims as (select card,account from card_accounts where case_id=? and card<>account
@@ -1084,7 +1082,7 @@ def _claimed_cards(case_id, records):
     asked = sorted({int(row["id"]) for row in records if not either.isdisjoint((row["payer_account"], row["payee_account"]))})
     # A name cell filled with a placeholder names nobody: the ledger's own holder is still the one it states.
     name = """coalesce(case when {given} then {side}_name end,case when self_account={side}_account then self_name end,'') {side}"""
-    rows = db.q_raw("select id,self_account,trade_no," + ",".join(
+    rows = db.q_raw("select id," + ",".join(
         name.format(side=side, given=counterparty.sql_given(side + "_name", name=True)) for side in ("payer", "payee"))
         + " from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, asked])
     numbers = defaultdict(lambda: {"payer": set(), "payee": set()})
@@ -1098,13 +1096,9 @@ def _claimed_cards(case_id, records):
             union select flow_id,role,unnest([counter_card,counter_account]) from flow_counter_cards
                 where case_id=? and flow_id in (select id from asked)""", [asked, case_id, case_id, case_id]):
         if row["role"] in ("payer", "payee") and row["number"]:
-            numbers[row["id"]][row["role"]].add(account_keys.spelling_key(row["number"]))
-    # A number one ledger gives to several of these records names none of them.
-    serials = {row["id"]: _plain_serial(row) for row in rows}
-    used = Counter((row["self_account"], serials[row["id"]]) for row in rows)
-    return dict(cards), {row["id"]: _Words(
-        (row["payer"], row["payee"]), (frozenset(numbers[row["id"]]["payer"]), frozenset(numbers[row["id"]]["payee"])),
-        serials[row["id"]] if used[row["self_account"], serials[row["id"]]] == 1 else None) for row in rows}
+            numbers[row["id"]][row["role"]].add(account_keys.spelling_key(row["number"]) or row["number"])
+    return dict(cards), {row["id"]: _Words((row["payer"], row["payee"]), tuple(
+        frozenset(numbers[row["id"]][side]) for side in ("payer", "payee"))) for row in rows}
 
 
 def _missing_movements(key, start, end, rows, intervals, reserved):

@@ -431,9 +431,9 @@ def test_a_ledger_that_writes_the_others_card_lacks_no_record_of_it(claims, writ
     assert balance_chain._missing_movements(key, at, at, rows, intervals, ()) is True
 
 
-def _words(names, printed=(), serial=None):
-    from app import account_keys, balance_chain
-    return balance_chain._Words(names, (frozenset(), frozenset(map(account_keys.spelling_key, printed))), serial)
+def _words(names, printed=()):
+    from app import balance_chain
+    return balance_chain._Words(names, (frozenset(), frozenset(printed)))
 
 
 @pytest.mark.parametrize("ledger,own,movement,own_says,says,missing", [
@@ -445,11 +445,9 @@ def _words(names, printed=(), serial=None):
     (B, (B, CARD), (B, A), _words(("乙", "甲")), _words(("乙", "甲")), False),
     (B, (B, CARD), (B, A), _words(("乙", "")), _words(("乙", "甲")), True),
     (B, (B, CARD), (B, A), _words(("乙", "-")), _words(("乙", "甲")), True),
-    # Where a name is missing: A's row prints the card itself, or both rows one serial; another name still parts them.
+    # Where a name is missing, A's row prints the card itself; another name still parts them.
     (B, (B, CARD), (B, A), _words(("乙", "")), _words(("乙", ""), [CARD]), False),
     (B, (B, CARD), (B, A), _words(("乙", ""), [CARD]), _words(("乙", "")), True),
-    (B, (B, CARD), (B, A), _words(("乙", ""), serial="SYN-000001"), _words(("乙", ""), serial="SYN-000001"), False),
-    (B, (B, CARD), (B, A), _words(("乙", ""), serial="SYN-000001"), _words(("乙", ""), serial="SYN-000002"), True),
     (B, (B, CARD), (B, A), _words(("乙", "戊")), _words(("乙", "甲"), [CARD]), True)])
 def test_a_record_answers_for_no_movement_the_other_way_or_of_another_holder(ledger, own, movement, own_says, says, missing):
     from collections import defaultdict
@@ -485,5 +483,23 @@ def test_a_card_of_two_accounts_stands_for_one_only_where_the_records_say_so(cli
     _plain(client, cid, "b.csv", [
         ("2026-01-05 08:00:00", "进", "5000.00", "5000.00", SHOP, "丁"), ("2026-01-06 10:00:00", "出", "500.00", "4500.00", A, "甲"),
         ("2026-01-06 10:00:40", "出", "300.00", "4200.00", CARD, named), ("2026-01-07 12:00:00", "进", "5.00", "4205.00", SHOP, "丁")], B)
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
+    assert (stats["flows"], stats["amount_totals"][0]["amount"]) == facts
+
+
+@pytest.mark.parametrize("beside,facts", [("_1", (10, "7136.00")), ("_2", (11, "7636.00"))])
+def test_a_card_written_with_a_mark_is_not_another_card_so_written(client, database, make_case, beside, facts):
+    """Two ledgers print one card; B pays it 300, naming nobody. A's row of 300 prints that card, or another one."""
+    cid = make_case(f"SYN marked card {beside}")
+    _plain(client, cid, "early.csv", [("2026-01-03 08:00:00", "进", "950.00", "950.00", SHOP, "丁")], A, CARD + "_1", serial="AF")
+    _plain(client, cid, "other.csv", [("2026-01-05 08:00:00", "进", "70.00", "70.00", SHOP, "丁"),
+                                      ("2026-01-07 12:00:00", "进", "5.00", "75.00", SHOP, "丁")], OTHER, CARD + "_1")
+    _plain(client, cid, "a.csv", [
+        ("2026-01-05 08:00:00", "进", "1.00", "951.00", SHOP, "丁"), ("2026-01-06 10:00:20", "进", "500.00", "1451.00", B, "乙"),
+        ("2026-01-06 10:00:50", "进", "300.00", "1751.00", B, "乙"), ("2026-01-07 12:00:00", "进", "5.00", "1756.00", SHOP, "丁")],
+        A, CARD + beside, serial="AX")
+    _plain(client, cid, "b.csv", [
+        ("2026-01-05 08:00:00", "进", "5000.00", "5000.00", SHOP, "丁"), ("2026-01-06 10:00:00", "出", "500.00", "4500.00", A, "甲"),
+        ("2026-01-06 10:00:40", "出", "300.00", "4200.00", CARD + "_1", ""), ("2026-01-07 12:00:00", "进", "5.00", "4205.00", SHOP, "丁")], B)
     stats = client.get("/api/stats", params={"case_id": cid}).json()
     assert (stats["flows"], stats["amount_totals"][0]["amount"]) == facts
