@@ -12,16 +12,16 @@ import {caseRelative} from './outputs.mjs';
 export const inject = ['tools', 'llm', 'agents'];
 // Tools that change no file of the case, or whose own calls pass here one by one. All others are looked after, also
 // the ones a later version or a plugin brings.
-const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_list|terminal_list|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
+const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
 const TEXT = new Set(['write', 'edit', 'str_replace_editor', 'apply_patch']);
-const LATER = /background|后台/i;
-const REMOVES = /删|去掉|去除|移除|清空|清除|不要|合并|remove|delete/i;
+const REMOVES = /删|去掉|去除|移除|清空|清除|合并|[只仅]\s*(?:保留|留|要)|不要(?!.{0,4}[动改变碰影])|remove|delete/i;
 
 /** The files a plain-text tool is about to write, or null when the tool is another one. */
 export function textTargets(name, args) {
   if (!TEXT.has(name) || name === 'str_replace_editor' && args?.command === 'view') return null;
-  if (name === 'apply_patch') return [...String(args?.input ?? args?.patch ?? '').matchAll(/^\*\*\* (Add|Update|Delete) File: (.+?)\s*$|^\*\*\* (Move) to: (.+?)\s*$/gm)].map(one => ({file:one[2] ?? one[4], removes:one[1] === 'Delete'}));
-  return [{file:String(args?.file_path ?? args?.path ?? '')}];
+  if (name !== 'apply_patch') return [{file:String(args?.file_path ?? args?.path ?? '')}];
+  // Upstream trims each header line.
+  return [...String(args?.input ?? args?.patch ?? '').matchAll(/^[^\S\n]*\*\*\* (?:(Add|Update|Delete) File|Move to):(.*)$/gm)].map(one => ({file:one[2].trim(), removes:one[1] === 'Delete'}));
 }
 async function holdsNoText(file) {
   let handle;
@@ -71,60 +71,79 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
       return true;
     } catch (error) { return ['invalid-document', 'failed'].includes(error?.code) ? false : null; }
   }
-  const copies = fileCopies(root, store, {opens}), running = new Set(), notes = new Map();
-  // A command can go on after its call has ended. From then on a change between calls may be its work.
-  let later = await copies.resume(), dirty = later;
-  const session = exec => exec.agent?.session.id;
+  const copies = fileCopies(root, store, {opens}), running = new Set(), terminals = new Set(), notes = new Map();
+  const report = (what, error) => ctx.logger?.warn?.(what + ': ' + String(error?.code ?? error?.message).slice(0, 100));
+  // A command can go on after its call has ended: what changes until it stops may be its work or the person's.
+  const working = () => {
+    try { return terminals.size > 0 || ctx.agents.list().some(agent => ctx.get('jobs')?.list(agent.id).some(job => job.status === 'running')); }
+    catch (error) { report('Background commands could not be listed', error); return false; }
+  };
+  // `open`: something was at work since the copies were taken.
+  let open = await copies.resume(), loose = open;
   const said = agent => { try { return agent.session.deriveMessages().filter(one => one.role === 'user' && ['user', 'retry'].includes(one.source?.kind)).slice(-3)
     .flatMap(one => one.content).filter(one => one.type === 'text').map(one => one.text).join('\n'); } catch { return ''; } };
+  // A sub-agent's answer is not what the person reads: its notes wait for the next one that is.
+  const key = agent => agent?.session.header?.origin === 'subagent' ? '' : agent?.session.id ?? '';
 
-  async function look(id, agent) {
-    if (!dirty) return [];
-    const alone = running.size === 0, lines = [];
-    for (const one of await copies.settle({alone, mayDrop:REMOVES.test(agent ? said(agent) : '')})) {
-      const person = one.restored ? `${one.id} 改后${one.why}，已恢复成改之前的文件。`
-        : one.copy ? `${one.id} ${one.why ? '改后' + one.why + '，' : one.gone ? '已不在原处，' : '已改动，'}改之前的文件留在本案文件里：${one.copy}` : '';
-      if (person && id) notes.set(id, [...notes.get(id) ?? [], person]);
-      lines.push([person || `${one.id} 已改动。`, one.change].filter(Boolean).join('\n'));
+  async function look(agent, {certain = false, mentions} = {}) {
+    if (!open || running.size) return [];
+    const lines = [], results = await copies.settle({certain, mentions, mayDrop:REMOVES.test(agent ? said(agent) : '')});
+    for (const one of results) {
+      const person = one.failed ? `${one.id} 没能核对，改之前的内容程序仍留着，请关闭正在使用它的程序。`
+        : one.restored ? `${one.id} 改后${one.why}，已恢复成改之前的文件。${one.copy ? `没有采用的一份在：${one.copy}` : ''}`
+        : one.copy ? `${one.id} ${one.gone ? '已不在原处' : '已改动'}，改之前的文件留在本案文件里：${one.copy}` : '';
+      if (person) notes.set(key(agent), [...notes.get(key(agent)) ?? [], person]);
+      if (one.invalid) lines.push(`${one.id} 不是有效的${binaryKind(one.id)}，用户打不开。`);
+      else if (person || certain) lines.push([person || `${one.id} ${one.gone ? '已删除。' : '已改动。'}`, one.change].filter(Boolean).join('\n'));
     }
-    for (const bad of await copies.added()) lines.push(`${bad} 不是有效的${binaryKind(bad)}，用户打不开。`);
-    if (alone && !later) { await copies.settled(); dirty = false; }
+    // What could not be dealt with keeps its copy and is tried again.
+    if (!results.some(one => one.failed)) { open = false; loose = working(); if (loose) { await copies.take({mentions:() => false}); open = true; } else await copies.rest(); }
     return lines;
   }
-  if (dirty) await look();
+  if (open) await look().catch(error => report('Files could not be checked at the start', error));
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (HARMLESS.test(exec.name)) return next();
-    const targets = textTargets(exec.name, exec.arguments);
+    const targets = textTargets(exec.name, exec.arguments), named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
+    const cwd = exec.agent?.session.header?.cwd ?? root, more = [];
     for (const {file, removes} of targets ?? []) {
-      if (removes || !file) continue;
-      const name = path.basename(file.replaceAll('\\', '/')), kind = binaryKind(name) ?? (await holdsNoText(path.resolve(root, file)) ? '二进制文件' : null);
+      if (!file) continue;
+      // A link leads to another file; that one is written.
+      const full = path.resolve(cwd, file), real = await realpath(full).catch(async () => path.join(await realpath(path.dirname(full)).catch(() => path.dirname(full)), path.basename(full)));
+      const id = caseRelative(root, real);
+      if (id) more.push(id);
+      if (removes) continue;
+      const name = path.basename(file.replaceAll('\\', '/')), kind = binaryKind(name) ?? binaryKind(real) ?? (await holdsNoText(real) ? '二进制文件' : null);
       if (kind) return {kind:'deny', reason:`${name} 是${kind}，${exec.name} 只能写纯文本，会毁掉这个文件，没有执行。`
         + (/Word|Excel|PowerPoint/.test(kind) ? '请先加载 office 技能，用它说明的 Python 库打开原文件，只改要改的地方，另存成新文件，核对后再替换。' : '请用能处理这种文件的程序，另存成新文件。')};
     }
-    // What another program did meanwhile belongs to the person, unless a command may still be at work.
+    const mentions = id => more.includes(id) || named.includes(path.posix.basename(id).normalize('NFC'));
     try {
-      if (later) await look(session(exec), exec.agent);
-      if (!running.size) {
-        const ids = targets?.map(one => caseRelative(root, path.resolve(root, one.file))).filter(Boolean);
-        await copies.take(ids);
-      }
+      // First what is still open from before: a call that was cut off, a check that failed, a command that went on.
+      if (open && !running.size) await look(exec.agent);
+      if (open && !running.size && !loose) throw Error('An earlier change is not dealt with');
+      await copies.take({more, mentions, running:running.size > 0});
     } catch (error) {
-      ctx.logger?.warn?.('Files could not be copied before a tool: ' + String(error?.code ?? error?.message).slice(0, 100));
-      return {kind:'deny', reason:'程序没能先给本案文件留副本（文件正被其他程序写入，或磁盘空间不足），没有执行。请稍后再试。'};
+      report('Files could not be copied before a tool', error);
+      return {kind:'deny', reason:'程序没能先给本案文件留副本（文件正被其他程序使用，或磁盘空间不足），没有执行。请稍后再试。'};
     }
     running.add(exec);
-    dirty = true;
-    const decision = await next();
-    if (decision?.kind === 'deny') running.delete(exec);
-    return decision;
+    open = true;
+    try {
+      const decision = await next();
+      if (decision?.kind === 'deny') running.delete(exec);
+      return decision;
+    } catch (error) { running.delete(exec); throw error; }
   }, {prepend:true});
   ctx.on('tools/post-execute', async (exec, result, next) => {
-    const decision = await next();
+    if (exec.name === 'terminal_open') terminals.add(exec);
+    if (exec.name === 'terminal_close') terminals.delete([...terminals].at(-1));
+    let decision;
+    try { decision = await next(); } catch (error) { running.delete(exec); throw error; }
     if (!running.delete(exec)) return decision;
-    const text = (result.content ?? []).filter(one => one.type === 'text').map(one => one.text).join('\n').slice(-2000);
-    if (exec.arguments?.run_in_background || exec.name.startsWith('terminal_') || LATER.test(text)) later = true;
-    const lines = await look(session(exec), exec.agent).catch(error => { ctx.logger?.warn?.('Files could not be checked after a tool: ' + String(error?.code ?? error?.message).slice(0, 100)); return ['程序没能核对本案文件，不能告诉用户已改好。']; });
+    const text = (result.content ?? []).filter(one => one.type === 'text').map(one => one.text).join('\n'), named = (JSON.stringify(exec.arguments ?? '') + text).normalize('NFC');
+    const lines = await look(exec.agent, {certain:!loose && !working(), mentions:id => named.includes(path.posix.basename(id).normalize('NFC'))})
+      .catch(error => { report('Files could not be checked after a tool', error); return ['程序没能核对本案文件，不能告诉用户已改好。']; });
     if (!lines.length || decision.kind !== 'accept' || decision.value !== undefined) return decision;
     return {...decision, content:[...(decision.content ?? result.content), {type:'text', text:'程序核对：' + lines.join('\n')}]};
   });
@@ -132,10 +151,11 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
   ctx.on('tools/result', exec => { running.delete(exec); });
   atTheEnd(ctx, isAgentLoopRequest, async id => {
     const agent = ctx.agents.list().find(one => one.session.id === id);
-    await look(id, agent).catch(() => {});
-    const lines = notes.get(id);
-    notes.delete(id);
-    return lines ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
+    await look(agent).catch(() => {});
+    if (key(agent) === '') return '';
+    const lines = [...notes.get(id) ?? [], ...notes.get('') ?? []];
+    notes.delete(id); notes.delete('');
+    return lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
   });
-  ctx.on('agent/status', ({agent, status}) => { if (status === 'idle') void look(agent.session.id, agent).catch(() => {}); });
+  ctx.on('agent/status', ({agent, status}) => { if (status === 'idle') void look(agent).catch(() => {}); });
 }

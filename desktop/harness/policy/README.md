@@ -18,7 +18,7 @@
 | 新会话默认权限 | 设置档首次启动时写为完全权限（seed v2），之后以用户选择为准 | 用户要求 |
 | 「工作区内修改」 | 显示为「案件内修改」，功能不变 | 用户要求（案件即项目） |
 | 案件只读工具 `fundstrace-case-query` | 仅在案件 Host 装入[画布适配器](../workbench/canvas-plugin.mjs)，从当前窗口的 `session/prompt` 关联本次任务，按 DSH Agent 作用域提供四个 MCP 工具和查证规程，核对本机模型路由 | [本案查证、撤销、升级与合成回归](../../../docs/case-database-tools.md#画布会话与上游升级) |
-| 文件保护 `fundstrace-file-guard` | 仅在案件 Host 装入[保护插件](../workbench/file-guard.mjs)，用公开的 `tools/pre-execute`、`tools/post-execute`、`tools/result` 和 `llm/stream` 事件。拒绝用纯文本工具写 Office、PDF、图片和压缩包。其他会写文件的工具运行前给本案文件留副本，运行后核对，写坏的恢复，改过的在旁边留下“修改前”的一份。上游工具和权限不变 | [保护范围与升级核对](../../../docs/case-database-tools.md#本案文件的保护) |
+| 文件保护 `fundstrace-file-guard` | 仅在案件 Host 装入[保护插件](../workbench/file-guard.mjs)，用公开的 `tools/pre-execute`、`tools/post-execute`、`tools/result` 和 `llm/stream` 事件。拒绝用纯文本工具写 Office、PDF、图片和压缩包。其他会写文件的工具运行前给本案文件留副本，运行后核对，写坏的恢复，改过的在旁边留下“保存前”的一份。上游工具和权限不变 | [保护范围与升级核对](../../../docs/case-database-tools.md#本案文件的保护) |
 | 白板插件 `fundstrace-canvas`（`client/canvas`） | 多插一个客户端插件：经上游公开的 `documentPreviews.register` 和 `sidebar.right.tab.document` 槽位，让 `.canvas`（JSON Canvas）在上游文档标签里以白板打开；React 取上游模块表 | 用户要求 0.2.1 带白板；上游没有这个文件类型 |
 | 网关多两条路由 `outputs/save`、`outputs/read`（及 `outputs/create`） | 只对案件目录里已有的 `.canvas` 整份替换或读取，保存带基线哈希，别处改过就不覆盖；新建只建带编号的空白板 | 白板的保存；不是上游接口 |
 | 工具角色的 Host（`role:'tools'`） | 每个窗口一个，承载「···」里的浏览器、终端；工作区不属于任何案件，换案件不关；只复制设置，不复制凭据和 agents；Host 停止后其 home 与关闭的案件一样清理 | 用户要求浏览器、终端不受案件限制 |

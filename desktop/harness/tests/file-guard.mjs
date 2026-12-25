@@ -68,8 +68,8 @@ try {
   // A sound change stays, and the former version is there to open.
   const second = await ask([copy(source, file), '已改好。']);
   assert.match(second.results.at(-1), /内容改动 2 处.*4,321\.00.*5,432\.10/);
-  const names = await readdir(host.work), kept = names.find(name => name.includes('修改前'));
-  assert.deepEqual(names.sort(), ['说明.docx', kept].sort()); assert.deepEqual(await readFile(path.join(host.work, kept)), original);
+  const names = await readdir(host.work), kept = names.find(name => name.includes('保存前'));
+  assert.deepEqual(names.filter(name => !name.includes('未采用')).sort(), ['说明.docx', kept].sort()); assert.deepEqual(await readFile(path.join(host.work, kept)), original);
   assert.ok(second.answer.includes(kept));
   console.log('file guard: a broken Word file is put back, a sound change keeps the former version beside it');
 } finally {
