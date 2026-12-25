@@ -1698,11 +1698,11 @@ SMALL_COMPUTER_ROWS = 100_000
 
 
 def models_give_way(case_id, *, incoming=0):
-    """Whether an import, a withdrawal or the account reading after it asks the local models for their memory
-    (db.memory_headroom ``relieve``). A single decision keeps ``large_write``: stopping and loading the models for
-    each adopted answer would cost more than it frees."""
-    if db._relief_always:
-        return _record_count(case_id) + incoming >= SMALL_COMPUTER_ROWS
+    """How an import, a withdrawal, a re-read or the account reading after it asks the local models for their memory
+    (db.memory_headroom ``relieve``): on a small computer whatever is free when it starts. A single decision keeps
+    ``large_write``: stopping and loading the models for each adopted answer would cost more than it frees."""
+    if db._relief_always and _record_count(case_id) + incoming >= SMALL_COMPUTER_ROWS:
+        return db.GIVE_WAY
     return large_write(case_id, incoming=incoming)
 
 
@@ -1883,7 +1883,7 @@ def _reread_pass(case_id, gives_way, left):
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
         from .. import case_reversals, event_resolution
-        with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
+        with (db.memory_headroom("upgrade_reread", relieve=models_give_way(case_id) or True) as limit, _rolled_back_cleanly(),
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit))) as connection):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
@@ -2528,7 +2528,7 @@ def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from .. import account_identity
     from . import imports
-    with (db.memory_headroom("upgrade_reread_revert", relieve=True) as limit, _rolled_back_cleanly(),
+    with (db.memory_headroom("upgrade_reread_revert", relieve=models_give_way(case_id) or True) as limit, _rolled_back_cleanly(),
           db.import_transaction(single_thread=serial_write(case_id, limit))):
         _require_case(case_id)
         row = _row(case_id)

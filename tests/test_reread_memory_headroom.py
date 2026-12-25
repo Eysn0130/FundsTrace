@@ -13,7 +13,7 @@ import json
 import pytest
 
 from app import db, diagnostics
-from app.services import upgrade_reread
+from app.services import imports, upgrade_reread
 from test_upgrade_reread import revert_current, HEADER, ROWS, load, status, upgrade
 
 GiB = 1024**3
@@ -469,22 +469,47 @@ def test_on_a_small_computer_a_large_write_holds_the_models_even_with_memory_to_
     monkeypatch.setattr(db, "_memory_relief", None)
     monkeypatch.setattr(db, "_relief_always", False)
     db.set_memory_relief(hold, always=True)
-    with db.memory_headroom("test", relieve=True) as limit:
+    with db.memory_headroom("test", relieve=db.GIVE_WAY) as limit:
         assert held == [True] and limit == 4 * GiB
-        with db.memory_headroom("test", relieve=True):
+        with db.memory_headroom("test", relieve=db.GIVE_WAY):
             assert held == [True]  # the same write asks once
     assert held == []
     with db.memory_headroom("test"):
         assert held == []  # an ordinary write never asks
+    with db.memory_headroom("test", relieve=True):
+        assert held == []  # nor a single decision that has its memory
 
 
-@pytest.mark.parametrize("small,rows,asks", [(True, 99_999, False), (True, 100_000, True), (False, 100_000, False),
+@pytest.mark.parametrize("small,rows,asks", [(True, 99_999, False), (True, 100_000, db.GIVE_WAY), (False, 100_000, False),
                                              (False, 419_431, True)])
 def test_a_smaller_write_already_asks_on_a_small_computer(database, make_case, monkeypatch, small, rows, asks):
     cid = make_case(f"Synthetic write of {rows} rows")
     monkeypatch.setattr(db, "_relief_always", small)
     monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: rows - 10)
-    assert upgrade_reread.models_give_way(cid, incoming=10) is asks
+    assert upgrade_reread.models_give_way(cid, incoming=10) == asks
+
+
+def test_an_import_its_accounts_and_its_withdrawal_ask_as_a_small_computer_does(client, make_case, monkeypatch):
+    """The callers themselves: each asks through the row limit, not only when memory is short."""
+    from contextlib import contextmanager
+    monkeypatch.setattr(db, "_relief_always", True)
+    monkeypatch.setattr(upgrade_reread, "SMALL_COMPUTER_ROWS", 1)
+    asked, headroom = {}, db.memory_headroom
+
+    @contextmanager
+    def seen(reason, *, relieve=False, **options):
+        asked.setdefault(reason, []).append(relieve)
+        with headroom(reason, relieve=relieve, **options) as limit:
+            yield limit
+
+    monkeypatch.setattr(db, "memory_headroom", seen)
+    cid = make_case("Synthetic write on a small computer")
+    load(client, cid, HEADER + ROWS)
+    assert asked["import"] and set(asked["import"]) == {db.GIVE_WAY}
+    asked.clear()
+    with imports._withdrawal(cid):
+        pass
+    assert asked == {"import": [db.GIVE_WAY]}
 
 
 def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monkeypatch):
