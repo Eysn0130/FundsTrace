@@ -929,9 +929,14 @@ def _two_ended(case_id):
         return set(), set(), {}, set()
     found = db.q_raw(f"""
             with legs as materialized (
-              select f.id,coalesce(f.self_account,'') own,coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,
+              -- A number written in groups is that number.
+              select f.id,coalesce(os.account,f.self_account,'') own,coalesce(ps.account,f.payer_account,'') payer,coalesce(es.account,f.payee_account,'') payee,
                      f.payer_name,f.payee_name,f.summary,f.amount,f.currency,f.balance,coalesce(trim(f.trade_no),'') number,f.trade_time,f.trade_time_utc
-              from {_book(case_id)} f where f.case_id=? and f.trade_time is not null and f.amount<>0
+              from {_book(case_id)} f
+              left join account_spellings os on os.case_id=f.case_id and os.raw=f.self_account
+              left join account_spellings ps on ps.case_id=f.case_id and ps.raw=f.payer_account
+              left join account_spellings es on es.case_id=f.case_id and es.raw=f.payee_account
+              where f.case_id=? and f.trade_time is not null and f.amount<>0
                 and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'')
                 and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
             )
