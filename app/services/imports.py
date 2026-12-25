@@ -393,6 +393,47 @@ def _retire_source_grants(session):
             [session["case_id"], [r["import_id"] for r in affected], [r["revision"] for r in affected]])
 
 
+# On a computer too small for all the models at once, an original this large when unpacked is read without them: the
+# tables of a large archive took 6.4 GB, part of it before the write. A table of 100,000 rows
+# (upgrade_reread.SMALL_COMPUTER_ROWS) is seldom smaller.
+LARGE_READING_BYTES = 16 * 1024 * 1024
+# A packed member's own unpacked size is not listed; tables pack to about a tenth.
+_PACKED = {".zip", ".xlsx", ".rar", ".7z"}
+
+
+def _unpacked_size(source, suffix):
+    """About how many bytes an original unpacks to, from its size and its member list. Reads no member."""
+    size = _upload_size(source)
+    if suffix not in _PACKED:
+        return size
+    try:
+        with zipfile.ZipFile(source) as archive:
+            return sum(info.file_size * (10 if Path(info.filename).suffix.lower() in _PACKED else 1)
+                       for info in archive.infolist())
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        return size * 10  # RAR, 7z, or damaged: the reader says so.
+    finally:
+        source.seek(0)
+
+
+def _read_without_models(source, suffix):
+    """Reading this original: a large one keeps the local models stopped on a small computer (db.models_away)."""
+    large = db._relief_always and _unpacked_size(source, suffix) >= LARGE_READING_BYTES
+    return db.models_away("import_reading") if large else nullcontext()
+
+
+def _retained_without_models(import_id):
+    """``_read_without_models`` for a session's retained original; one that is missing is refused by its reader."""
+    if not db._relief_always:
+        return nullcontext()
+    found = db.q_raw("select suffix from import_sessions where import_id=?", [import_id])
+    try:
+        with _path(import_id, found[0]["suffix"]).open("rb") as source:
+            return _read_without_models(source, found[0]["suffix"])
+    except (IndexError, OSError):
+        return nullcontext()
+
+
 def _source(session, *, snapshot=False):
     """Verify bytes from one no-follow FD; optionally retain that exact stream.
 
@@ -2593,7 +2634,13 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
     return first
 
 
-def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
+def _upload_sync(cancelled, case_id, source, filename, *args, **options):
+    """``_read_upload``; a large original is read without the local models on a small computer."""
+    with _read_without_models(source, Path(filename or "").suffix.lower()):
+        return _read_upload(cancelled, case_id, source, filename, *args, **options)
+
+
+def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
                  batch=None, collect=None, redo_probe_of=None, replacing=(), review_of=None, review_binding=None, held_out=None):
     """``held_out``: a set that receives the original rows (member, physical row) this
     preview leaves for review; an upgrade re-read's write must find no others."""
@@ -3066,7 +3113,13 @@ def _before_reference_rule(source, session, request, proof):
         _close_staging(baseline)
 
 
-def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_physical_layout=False, trial_roles=False,
+def _repreview(case_id, import_id, *args, **options):
+    """``_read_again``; a large original is read without the local models on a small computer."""
+    with _retained_without_models(import_id):
+        return _read_again(case_id, import_id, *args, **options)
+
+
+def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply_physical_layout=False, trial_roles=False,
                trial_layout_decision=None, field_note_policy=None, reference_trial=None, reference_rule=False, subaccount_choice=None, posting_ballot=None):
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
@@ -3875,6 +3928,12 @@ def _require_previewed_pdfs(request, plan):
 
 
 def _parse_committed(session, request):
+    """``_read_committed``; a large original is read without the local models on a small computer."""
+    with _retained_without_models(session["import_id"]):
+        return _read_committed(session, request)
+
+
+def _read_committed(session, request):
     """Read a committed session's retained original as its frozen request states."""
     from . import ordinary_posting_review as posting_owner
     import_id = session["import_id"]
@@ -3996,6 +4055,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         pdf_source_only = is_pdf and not is_pdf_text
         is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
         if parsed is None:
+            # Until the write has ended: what was read stays in memory for it.
+            completing.enter_context(_retained_without_models(import_id))
             parsed = _parse_committed(session, request)
         _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")

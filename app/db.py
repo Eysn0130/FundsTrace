@@ -442,6 +442,20 @@ def set_memory_relief(factory, *, always=False):
 
 
 @contextmanager
+def models_away(reason: str):
+    """On a small computer, keep the local models stopped for a long step that is no write (reading a large original);
+    nested in or around ``memory_headroom`` it asks nothing more. Elsewhere, or when the release fails, nothing."""
+    with ExitStack() as relief:
+        if _relief_always and _memory_relief is not None:
+            try:
+                relief.enter_context(_memory_relief())
+            except Exception as error:  # noqa: BLE001 - the step goes on beside the models, as it did before
+                from . import diagnostics
+                diagnostics.record("memory_relief_failed", error=error, code=reason)
+        yield
+
+
+@contextmanager
 def memory_headroom(reason: str, *, relieve=False, wait=True):
     """Raise DuckDB's buffer budget for one long write and put back the value it had before.
 
