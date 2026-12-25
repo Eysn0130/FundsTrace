@@ -40,7 +40,7 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     _replies(rule, choices)
     case = make_case()
     data = _ledger("业务附言,办理渠道,交易流水标识,交易时点,记账币别,本次账面余额（分）,无关附项",
-                   ["合成说明一,网银,800017,10:01:02,USD,21035,测试", "合成说明二,分行,800005,10:02:03,USD,11010,测试"])
+                   ["合成说明一,网银,70000017,10:01:02,USD,21035,测试", "合成说明二,分行,70000005,10:02:03,USD,11010,测试"])
     view = preview(client, case, data)
     decisions = _decisions(client, case, view)
     assert {f"C{d['column']}": d["field"] for d in decisions} == choices
@@ -73,8 +73,8 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     rows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
     assert sorted((r["trade_no"], r["summary"], r["channel"], r["trade_time"], r["balance"], r["currency"],
                    r["amount"]) for r in rows) == [
-        ("800005", "合成说明二", "分行", "2026-01-02 10:02:03", "110.10", "USD", "100.25"),
-        ("800017", "合成说明一", "网银", "2026-01-01 10:01:02", "210.35", "USD", "100.25")]
+        ("70000005", "合成说明二", "分行", "2026-01-02 10:02:03", "110.10", "USD", "100.25"),
+        ("70000017", "合成说明一", "网银", "2026-01-01 10:01:02", "210.35", "USD", "100.25")]
     readback = client.get(base + f"/imports/{view['import_id']}/review",
                           params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
     assert [[cell["value"] for cell in record["original"]] for record in readback] == [
