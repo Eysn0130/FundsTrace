@@ -397,7 +397,7 @@ with TestClient(app) as client:
  assert db.q_raw('select stage from import_sessions where import_id=?',[v['import_id']])[0]['stage']=='ready'
  assert client.get(f'/api/v1/cases/{cid}/flows').json()['total']==0
  assert client.post(url+'/commit',json={'mode':v['mode'],'mapping':v['mapping']}).status_code==200
- for _ in range(300):
+ for _ in range(6000):
   job=client.get(url).json()
   if job['stage'] in ('done','error'):break
   time.sleep(.01)

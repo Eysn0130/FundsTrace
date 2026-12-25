@@ -27,11 +27,11 @@ function rememberCanvas(caseId, canvasId) {
   try { if (text) preferenceStorage.setItem('fund_last_canvas', text); else preferenceStorage.removeItem('fund_last_canvas'); }
   catch (_) { /* The canvas opens all the same. */ }
 }
-window.FundsRecordLocate = locateFlowRecord;
 window.FundsCanvasMemory = Object.freeze({ last: rememberedCanvas, remember: rememberCanvas });
 let linkedCanvas = false;
 let cancelGraphImageExport = null;
 let exportWorkspace = null;
+window.FundsRecordLocate = locateFlowRecord;
 let caseWorkspace = null;
 let dataToolsWorkspace = null;
 let mainAccountsWorkspace = null;
