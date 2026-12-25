@@ -3,6 +3,8 @@
 A pays B 43 at 10:00:00. One ledger writes the other's account; the other leaves the cell empty. Counted apart in
 silence, the transfer would be two with nothing to say so.
 """
+import random
+
 import pytest
 
 from app import db, mirror_pairs
@@ -237,6 +239,28 @@ def test_two_copies_judged_one_ask_once_about_the_receipt_that_names_nobody(clie
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["count"]["upper"] == 1
 
 
+@pytest.mark.parametrize("numbered", [2, 3])
+@pytest.mark.parametrize("named", [True, False])
+def test_the_number_of_a_payment_may_stand_on_either_of_its_prints(client, make_case, numbered, named):
+    """Two prints of one payment, judged one; only one of them writes the bank's number. Both books name a clearing
+    account, or nobody."""
+    from test_same_side_mirror_b2 import PAYEE, PAYER
+    from test_same_side_pending import _decide
+    peer = b",SYN-Z-0009," if named else b",,"
+    head, *rows = PAYER[1].decode().splitlines()
+    rows = [f"{row},{'SYN-XFER-77' if number == numbered else ''}" for number, row in enumerate(rows, 2)]
+    payer = "\n".join([head + ",交易流水号", *rows, ""]).encode().replace(b",SYN-B-0002,", peer)
+    head, row = PAYEE[1].decode().splitlines()
+    payee = f"{head},交易流水号\n{row},SYN-XFER-77\n".encode().replace(b",SYN-A-0001,", peer)
+    cid = make_case("Synthetic number on one print")
+    register(client, cid, (PAYER[0], payer))
+    register(client, cid, (PAYEE[0], payee))
+    assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    [group] = db.q_raw("""select count(*) members,json_extract_string(any_value(g.facts_json),'$.unnamed') unnamed
+        from mirror_group_members m join mirror_groups g using(case_id,group_key) where case_id=? group by group_key""", [cid])
+    assert (group["members"], group["unnamed"]) == (2, None if named else "same_number")
+
+
 @pytest.mark.parametrize("written", ["不详", "-", ""])
 def test_a_placeholder_never_becomes_a_card_of_the_account(client, make_case, written):
     cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], _3=written), SPENT])
@@ -357,3 +381,85 @@ def test_a_time_window_marks_only_the_records_it_counts(client, make_case, scope
     day = PAID[0][:10]
     assert set(waiting(start=f"{day} 00:00:00", end=f"{day} 23:59:59")) == {payer, payee}
     assert set(waiting(start=f"{day} 00:00:00", end=PAID[0])) == {payer}
+
+
+def _meets(one, other, window):
+    """Whether a payment and a receipt that write no account may be one, each pair looked at by itself."""
+    (own, _, moments, names, holders, numbers), (book, _, others, written, holder, noted) = one, other
+    return (own != book and any(left[:3] == right[:3] and abs(left[3] - right[3]) <= window for left in moments for right in others)
+            and all(name == held for name in names for held in holder) and all(name == held for name in written for held in holders)
+            and bool(numbers & noted or not numbers or not noted or names and written))
+
+
+def test_the_pairs_listed_join_the_records_that_all_pairs_join():
+    """Equal rows are looked at once: the questions are those that every pair, compared with every other, would give."""
+    draw = random.Random(20261226)
+    for size in [3, 5, 8, 14] * 400 + [260] * 4:
+        books, payments, large = ["甲", "乙", "丙"], {}, size > 100
+        for payment in range(size):
+            own = draw.choice(books[:2] if large else books)
+            payments[payment] = (own, own == "甲" if large else draw.random() < 0.5,
+                                 {(draw.choice([1, 1, 2]), "CNY", False, draw.choice([0, 0, 3, 11, 13, 25]))
+                                  for _ in range(draw.choice([1, 1, 1, 2]))},
+                                 set(draw.sample(books, draw.choice([0, 0, 1]))), {own},
+                                 set(draw.sample(["N1", "N2", "N3"], draw.choice([0, 0, 1, 1, 2]))))
+        true = {(one, other) for one in payments for other in payments
+                if payments[one][1] and not payments[other][1] and _meets(payments[one], payments[other], 10)}
+        apart = {frozenset(pair) for pair in draw.sample(sorted(true), min(len(true), draw.choice([0, 0, 1, 2])))}
+        listed = set(mirror_pairs._joining(payments, 10, apart))
+        assert listed <= true and {pair for pair in true if frozenset(pair) in apart} <= listed
+
+        def questions(pairs):
+            joined = mirror_pairs._Union(payments)
+            for one, other in pairs:
+                if frozenset((one, other)) not in apart:
+                    joined.union(one, other)
+            found = {}
+            for payment in payments:
+                found.setdefault(joined.find(payment), set()).add(payment)
+            return {frozenset(members) for members in found.values()}
+
+        assert questions(listed) == questions(true)
+
+
+@pytest.mark.parametrize("payers,payees,told", [(3, 3, 2), (64, 64, 3), (65, 64, 3), (40, 110, 3), (300, 300, 32)])
+def test_pairs_told_apart_do_not_split_the_question_of_the_others(payers, payees, told):
+    payments = {n: ("甲" if n < payers else "乙", n < payers, {(1, "CNY", False, 0)}, set(), {""}, set())
+                for n in range(payers + payees)}
+    apart = {frozenset((payer, payers + payee)) for payer in range(told) for payee in range(told)}
+    listed = set(mirror_pairs._joining(payments, 10, apart))
+    joined = mirror_pairs._Union(payments)
+    for pair in listed:
+        if frozenset(pair) not in apart:
+            joined.union(*pair)
+    assert len({joined.find(payment) for payment in payments}) == 1
+    assert apart <= set(map(frozenset, listed)) and len(listed) < payers + payees + len(apart)
+
+
+@pytest.mark.parametrize("holders,asked", [(("合成甲", ""), True), (("", "合成甲"), True), (("合成甲", "合成甲"), True),
+                                           (("合成别人", "合成别人"), False)])
+def test_a_print_that_leaves_its_holder_out_contradicts_no_name(client, make_case, holders, asked):
+    """Two prints of one payment, judged one. The receipt writes the payer's name and no account."""
+    from test_same_side_mirror_b2 import PAYEE, PAYER
+    from test_same_side_pending import _decide
+    head, *rows = PAYER[1].decode().splitlines()
+    payer = "\n".join([head + ",本方户名", *(f"{row},{holder}" for row, holder in zip(rows, holders, strict=True)), ""])
+    head, row = PAYEE[1].decode().splitlines()
+    cid = make_case("Synthetic print without a holder")
+    register(client, cid, (PAYER[0], payer.replace(",SYN-B-0002,", ",,").encode()))
+    register(client, cid, (PAYEE[0], f"{head},对方户名\n{row},合成甲\n".replace(",SYN-A-0001,", ",,").encode()))
+    assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    assert [len(members) for members in _groups(cid)] == ([2] if asked else [])
+
+
+@pytest.mark.parametrize("named,numbered", [(False, False), (True, True)])
+def test_many_equal_rows_in_one_second_make_one_question(client, make_case, monkeypatch, named, numbered):
+    """400 equal payments and 400 equal receipts: each meets each, and only as many pairs are listed as join them."""
+    listed, meetings = [], mirror_pairs._meetings
+    monkeypatch.setattr(mirror_pairs, "_meetings", lambda *args: listed.append(meetings(*args)) or listed[-1])
+    ours, theirs = ([_blank(_row(own, other, sign, balance=f"{start + sign * 43 * (n + 1)}.00",
+                                 number=f"SYN-{sign}-{1000 + n}" if numbered else ""), NAMES[other] if named else "")
+                     for n in range(400)] for own, other, sign, start in ((A, B, -1, 10**6), (B, A, 1, 0)))
+    cid = _case(client, make_case, ours, theirs)
+    assert db.q_raw("select count(*) n from mirror_group_members where case_id=? group by group_key", [cid]) == [{"n": 800}]
+    assert len(listed[-1]) < 800
