@@ -7,6 +7,7 @@ import pytest
 
 from app import db, mirror_pairs
 from test_cross_source_support import register
+from test_folder_evidence import accepted, account, table
 from test_mirror_mutual import A, B, C, NAMES, OTHER, _rules
 from app.services.decisions import pair_group
 from test_mirror_pending_groups import decide
@@ -135,3 +136,59 @@ def test_only_ledgers_whose_record_still_waits_are_counted(client, make_case):
     assert _rules(cid) == ["serial"]
     [group] = db.q_raw("select facts_json from mirror_groups where case_id=?", [cid])
     assert '"pair_count": 1' in group["facts_json"] and "ambiguous_accounts" not in group["facts_json"]
+
+
+# ---- A card of one of a holder's accounts, and a record that names nobody ----
+
+CARD_A, CARD_B, CARD_C, SHARED, SHOP = ("6222000000000018", "6222000000000026", "6222000000000034", "6230000000000101",
+                                        "6222000000000042")
+
+
+def _card_books(client, make_case, ours, paid, theirs=None, *, shared=True, named="甲"):
+    """The register gives SHARED to CARD_A. CARD_A pays CARD_C 43 (``ours``: when, and whom it names); CARD_C books it
+    from the card (``paid``: when); CARD_B, whose rows bear the card too when ``shared``, pays CARD_C 43 at ``theirs``."""
+    cid, card = make_case("SYN card of two accounts"), SHARED if shared else ""
+
+    def book(name, *rows):
+        head = "交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,币种\n"
+        return name, (head + "\n".join(rows) + "\n").encode()
+
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=CARD_A, card=SHARED, **{"账户开户名称": "甲"})]))])
+    register(client, cid, book("a.csv", f"2026-03-01 09:00:00,{CARD_A},{card},甲,{SHOP},丁,进,900.00,CNY",
+                               f"{ours[0]},{CARD_A},{card},甲,{ours[1]},{'丙' if ours[1] else ''},出,43.00,CNY"))
+    register(client, cid, book("c.csv", f"2026-03-01 08:00:00,{CARD_C},,丙,{SHOP},丁,进,1.00,CNY",
+                               f"{paid},{CARD_C},,丙,{SHARED},{named},进,43.00,CNY"))
+    if shared:
+        rows = [f"{theirs},{CARD_B},{card},甲,{CARD_C},丙,出,43.00,CNY"] if theirs else []
+        register(client, cid, book("b.csv", f"2026-03-01 09:30:00,{CARD_B},{card},甲,{SHOP},丁,进,800.00,CNY", *rows))
+    return cid
+
+
+@pytest.mark.parametrize("ours,paid,theirs,together", [
+    (("2026-03-10 10:00:00", ""), "2026-03-10 10:00:30", None, "AC"),
+    (("2026-03-10 10:00:00", ""), "2026-03-10 10:00:30", "2026-03-10 10:00:40", "ACB"),
+    (("2026-03-10 10:00:00", ""), "2026-03-10 10:00:30", "2026-10-01 10:00:00", "AC"),
+    (("2026-03-10 10:00:00", CARD_C), "2026-03-11 10:00:30", "2026-10-01 10:00:00", "AC"),
+    (("2026-03-10 10:00:00", CARD_C), "2026-03-11 10:00:30", "2026-03-11 11:00:00", "ACB"),
+])
+def test_a_payment_to_a_shared_card_leaves_neither_account(client, make_case, ours, paid, theirs, together):
+    """It may be of the account it is read as or of the other one under the card: it waits with whichever is near."""
+    cid = _card_books(client, make_case, ours, paid, theirs)
+    whose = {CARD_A: "A", CARD_B: "B", CARD_C: "C"}
+    ids = {whose[row["self_account"]]: row["id"] for row in db.q_raw(
+        "select id,self_account from flows where case_id=? and amount=43", [cid])}
+    assert _rules(cid) == [] and _groups(cid) == [sorted(ids[name] for name in together)]
+    assert len(track_all(client, cid)["mirror_pending"]) == 1
+
+
+def test_a_card_kept_apart_waits_with_the_record_that_names_nobody(client, make_case):
+    """The receipt names another holder for the card, so the card stays a node of its own; the account's record names
+    nobody. The two still wait together, and the answer holds."""
+    cid = _card_books(client, make_case, ("2026-03-10 10:00:00", ""), "2026-03-10 10:00:30", shared=False, named="乙")
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
+    [group] = track_all(client, cid)["mirror_pending"]
+    flows = lambda: client.get(f"/api/v1/cases/{cid}/stats").json()["flows"]
+    assert flows() == 4
+    for answer, count in (("same", 3), ("separate", 4), ("same", 3)):
+        assert decide(client, cid, group, answer).status_code == 200
+        assert flows() == count and track_all(client, cid)["mirror_pending"] == []

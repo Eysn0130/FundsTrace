@@ -2626,7 +2626,7 @@ def _pending_candidates(case_id, used, classes=None):
     # reading every flow whole held about 1 GiB). The names its ledgers state come first, by
     # themselves: the statement then holds one row per possible candidate, and of the number
     # and the name it writes only its counterparty's (1.5 million records, 2026-12-24).
-    # All three reads see one transaction.
+    # All of these reads see one transaction.
     with nullcontext() if db.in_read_snapshot() else db.transaction():
         classes = classes or _Classes(case_id)
         source, params = mirror_relations.comparison_source(classes.books, case_id)
@@ -2637,11 +2637,11 @@ def _pending_candidates(case_id, used, classes=None):
             from {source} where case_id=? and coalesce(self_account,'')<>''""", [*params, case_id])
         # Several accounts of one holder may stand under one card: whose card it is, one of them, says
         # nothing of a payment to the card that another of them books.
-        beside = db.q_raw(f"""select distinct {evidence_resolution.sql_key('c.own_card')} card,e.self_account account
-            from flow_source_cards c join {source} e on e.id=c.flow_id
-            where e.case_id=? and c.case_id=? and c.own_card<>e.self_account""", [*params, case_id, case_id])
+        beside = db.q_raw(f"""select distinct {evidence_resolution.sql_key('own_card')} card,account from (
+                select distinct c.own_card,e.self_account account from flow_source_cards c join {source} e on e.id=c.flow_id
+                where e.case_id=? and c.case_id=? and c.own_card<>e.self_account)""", [*params, case_id, case_id])
         chosen = db.q_raw(f"""with unnamed as materialized (
-                select unnest(?::bigint[]) id,unnest(?::bigint[]) partner,unnest(?::varchar[]) account
+                select unnest(?::bigint[]) id,unnest(?::bigint[]) partner,unnest(?::varchar[]) account,unnest(?::varchar[]) own
             ), base as materialized (
                 select e.id,e.payer_account,e.payee_account,e.self_account=e.payer_account paying,e.amount,e.currency,
                     case when e.self_account=e.payer_account then e.raw_payee_account else e.raw_payer_account end raw_counter,
@@ -2679,13 +2679,27 @@ def _pending_candidates(case_id, used, classes=None):
             ), beside as (
                 select unnest(?::varchar[]) card,unnest(?::varchar[]) account
             ), under as (
-                select l.id,s.account from loose l join beside s on s.card={evidence_resolution.sql_key('l.raw_counter')}
-                where s.account<>l.counter
-                union select l.id,d.account from loose l join disputed d on d.card=l.counter
+                -- Of those, the accounts whose ledger holds an opposite record, one that names nobody (v49) included.
+                select u.id,u.account from (
+                    select l.*,s.account from loose l join beside s on s.card={evidence_resolution.sql_key('l.raw_counter')}
+                    where s.account<>l.counter
+                    union select l.*,d.account from loose l join disputed d on d.card=l.counter and d.account<>l.counter) u
+                where (u.id,u.account) in (select (partner,own) from unnamed)
+                    or exists (select 1 from base o where o.paying<>u.paying and o.amount=u.amount and o.currency=u.currency
+                        and o.payer_account=case when u.paying then u.payer_account else u.account end
+                        and o.payee_account=case when u.paying then u.account else u.payee_account end)
+            ), contested as (
+                -- The ledger of the account it is read as holds an opposite record too: it may be either's, so it
+                -- waits with both (``ambiguous``) and is taken from neither.
+                select u.id,unnest([u.account,l.counter]) account from under u join loose l on l.id=u.id
+                where l.counter in (select account from own) and (l.id in (select partner from unnamed)
+                    or exists (select 1 from base o where o.paying<>l.paying and o.payer_account=l.payer_account
+                        and o.payee_account=l.payee_account and o.amount=l.amount and o.currency=l.currency))
             ), ambiguous as (
                 select id from digits group by id having count(distinct account)>1
+                union select id from contested
             ), opposite as (
-                select l.id partial_id,o.id from loose l join digits d on d.id=l.id
+                select l.id partial_id,o.id from loose l join (from digits union from contested) d on d.id=l.id
                     join base o on case when o.paying then o.payer_account else o.payee_account end=d.account
                     and o.amount=l.amount and o.currency=l.currency
                     and case when l.paying then o.payer_account=l.payer_account and o.payee_account=d.account
@@ -2705,10 +2719,11 @@ def _pending_candidates(case_id, used, classes=None):
                 where (l.counter not in (select account from own) or (l.id,n.account) in (select (id,account) from under))
                   and n.account<>l.counter
                   and l.id not in (select id from ambiguous)
-                  and exists (select 1 from base o where case when o.paying then o.payer_account else o.payee_account end=n.account
+                  and (exists (select 1 from base o where case when o.paying then o.payer_account else o.payee_account end=n.account
                       and o.amount=l.amount and o.currency=l.currency
                       and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
                                else o.payee_account=l.payee_account and o.payer_account=n.account end)
+                    or (l.id,n.account) in (select (partner,own) from unnamed))
                 group by l.id,l.paying having count(distinct n.account)=1
             ), keyed as (
                 select b.id,b.payer_account,b.payee_account,b.paying,b.amount,b.currency,
@@ -2751,11 +2766,15 @@ def _pending_candidates(case_id, used, classes=None):
 
 
 def _unnamed_partners(case_id, source, params):
-    """(IDs, partner IDs, partner ledgers), side by side: each record that names no other account, and each opposite
-    record it may be (``_pending_candidates``). Read apart from the other candidates and narrow: most records of a
+    """(IDs, partner IDs, partner ledgers, own ledgers), side by side: each record that names no other account, and
+    each opposite record it may be (``_pending_candidates``). Read apart from the other candidates and narrow: most records of a
     large case name somebody without a ledger, and few that name nobody have an opposite record."""
     ledgers = [row["account"] for row in db.q_raw(
         f"select distinct self_account account from {source} where case_id=? and self_account<>''", [*params, case_id])]
+    # A card kept apart from the account the register gives it to (disputed_cards) may still be that account.
+    disputed = [(row["card"], row["account"]) for row in db.q_raw("""select entity_id account,
+            unnest(json_extract_string(details_json,'$.disputed_cards[*]')) card
+        from resolution_entities where case_id=? and contains(details_json,'"disputed_cards"')""", [case_id])]
     met = db.q_raw(f"""with near as materialized (
             select id,self_account own,self_account=payer_account paying,amount,currency,trade_time_utc is not null utc,
                 epoch_us(coalesce(trade_time_utc,trade_time)) clock,
@@ -2765,11 +2784,16 @@ def _unnamed_partners(case_id, source, params):
               and payer_account is distinct from payee_account
               and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')
                   in (select unnest(?::varchar[]))
-        ) select b.id,o.id partner,o.own account from near b
-            join near o on o.other=b.own and o.paying<>b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
-        where b.other='' and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers], TOLERANCE // timedelta(microseconds=1)])
+        ), kept_apart as (
+            select unnest(?::varchar[]) card,unnest(?::varchar[]) account
+        ), met as (
+            from near union all select n.* replace(d.account as other) from near n join kept_apart d on d.card=n.other
+        ) select b.id,o.id partner,o.own account,b.own from near b
+            join met o on o.other=b.own and o.paying<>b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
+        where b.other='' and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers, *(card for card, _ in disputed)],
+                            [card for card, _ in disputed], [account for _, account in disputed], TOLERANCE // timedelta(microseconds=1)])
     if not met:
-        return [], [], []
+        return [], [], [], []
     rows = {row["id"]: row for row in db.q_raw(f"""select id,trim(coalesce(trade_no,'')) number,
             trim(coalesce(case when self_account=payer_account then payee_name else payer_name end,'')) peer
         from {source} f where case_id=? and id in (select unnest(?::bigint[])) and not exists (
@@ -2780,11 +2804,11 @@ def _unnamed_partners(case_id, source, params):
         f"""select distinct self_account account,trim(self_name) own_name from {source}
             where case_id=? and self_account in (select unnest(?::varchar[]))""",
         [*params, case_id, sorted({pair["account"] for pair in met})])}
-    kept = sorted((pair["id"], pair["partner"], pair["account"]) for pair in met
+    kept = sorted((pair["id"], pair["partner"], pair["account"], pair["own"]) for pair in met
                   if pair["id"] in rows and pair["partner"] in rows and (
                       not (peer := rows[pair["id"]]["peer"]) or (pair["account"], peer) in names
                       or rows[pair["id"]]["number"] and rows[pair["id"]]["number"] == rows[pair["partner"]]["number"]))
-    return tuple(map(list, zip(*kept))) if kept else ([], [], [])
+    return tuple(map(list, zip(*kept))) if kept else ([], [], [], [])
 
 
 class _Union:
