@@ -12541,8 +12541,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         titles = {}  # Lines alone in a first column of names, until a header (a heading line) or a payment (a name) follows.
 
         def settle_titles():
-            if titles and document["header_rows"] and document["header_rows"][-1] > max(titles):
-                kept = sorted({**kept_notes, **titles}.items())
+            header = document["header_rows"][-1] if document["header_rows"] else 0
+            if above := {at: cells for at, cells in titles.items() if at < header}:
+                kept = sorted({**kept_notes, **above}.items())
                 kept_notes.clear()
                 kept_notes.update(kept)
             titles.clear()
@@ -13650,6 +13651,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             if name != "交易网点名称"]
                 result["_source_posting_repeat_key"] = hashlib.sha256(json.dumps(observed, ensure_ascii=False,
                     separators=(",", ":"), default=str).encode()).hexdigest()
+            if line == PAYMENT:
+                settle_titles()
             if result is not None:
                 result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
                 plan["rows"].append(result)
@@ -13686,8 +13689,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # 美元账户 below a payment goes on from a name, or heads the part whose header comes next (人民币 above,
                     # dollars below), over blank lines and lines of its account and period.
                     titles[index] = list(row)
-            elif line == PAYMENT:
-                settle_titles()
             member_count += 1
         settle_titles()
         if len(document["header_rows"]) > 1:

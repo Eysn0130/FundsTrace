@@ -774,18 +774,31 @@ def test_a_name_that_goes_on_below_a_payment_is_no_heading_though_the_header_com
     assert _parts(first, [], names=["美元账户"]) == ["CNY"] * 4
 
 
-def _part_rows(first, lines, names=()):
+def test_a_held_payment_below_the_name_ends_it_too():
+    rows = _part_rows("户名", [], names=["美元账户"])
+    rows[3] = ["罗美金", "", *rows[3][2:]]  # The payment right below it writes no time.
+    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == ["CNY"] * 3
+
+
+@pytest.mark.parametrize("below", ["美元活期", "美元账户", "账号：1"])
+def test_a_line_below_the_header_takes_nothing_from_the_heading_above_it(below):
+    assert "CNY" not in _parts("户名", ["美元账户"], below=[below])
+
+
+def _part_rows(first, lines, names=(), below=()):
     """Two payments, ``names`` between them, ``lines`` alone in the first column, the header again, two payments."""
     head = [first, *(name for name in ("交易时间", "本方账号", "对方账号", "收付标志", "交易金额") if name != first)]
     def paid(day):
         cells = {"交易时间": f"2026-01-0{day} 10:00:00", "本方账号": "SYN-OWN-0001", "对方账号": "SYN-OTHER-0003", "收付标志": "出", "交易金额": "1.03"}
         return [cells.get(name, "合成支行") for name in head]
     alone = lambda words: [words, *[""] * (len(head) - 1)]
-    return [head, paid(1), *map(alone, names), paid(2), *map(alone, lines), head, paid(3), paid(4)]
+    return [head, paid(1), *map(alone, names), paid(2), *map(alone, lines), head, *map(alone, below), paid(3), paid(4)]
 
 
-def _parts(first, lines, names=()):
-    plan = table_import.parse(_encode(_part_rows(first, lines, names), ".csv"), suffix=".csv", _ordinary_source_posting=True,
+def _parts(first, lines, names=(), below=()):
+    plan = table_import.parse(_encode(_part_rows(first, lines, names, below), ".csv"), suffix=".csv", _ordinary_source_posting=True,
                               _amount_sign=True, _structure_reading=True)
     return [row["currency"] for row in plan["rows"]]
 
