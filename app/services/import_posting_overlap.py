@@ -595,6 +595,9 @@ def _states_another(row, prior, *, numbers=True):
 # the registered rows it may repeat, each "member digest:physical row:digest of its number".
 NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
+# On rows of one table alike in every cell, at one written clock, with no balance and no number: the first such row. Both
+# count, and the pair is asked (ruling of 2026-12-25).
+ALIKE_ROWS = "alike_rows"
 SHARED_NUMBER_NOTE = "与已登记来源同账户、同一时间、同金额、同方向，交易后余额相同，只有流水号不同，而这个流水号在原件里还写在别的交易上，不能说明是另一笔；按同一笔的另一份导出，不新增资金。"
 # In place of a number's digest: the named row stands in the same file under another card of the account.
 SAME_FILE = "card"
@@ -4360,6 +4363,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
+    alike = defaultdict(list)
+    for pos in sorted(collision_records.keys() - held - prints.keys()):
+        row, record = by_position[pos], collision_records[pos]
+        original = actual.get((record.member, record.number))
+        if row["balance"] is None and row["amount"] and (when := same_ledger_repeat.moment(row)) and not when[1] and original and original[2]:
+            alike[record.member, original[0], tuple(original[2][1])].append(pos)
+    for found in alike.values():
+        for pos in found if len(found) > 1 else ():
+            plan["records"][pos - 1]["details"][ALIKE_ROWS] = str(collision_records[found[0]].number)
     for pos in sorted((number_questions.keys() | card_questions.keys()) - held - copied_rows):
         # A row met again asks as well: the source that asked first may be withdrawn.
         if pos not in card_questions and (pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {})):

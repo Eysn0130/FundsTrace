@@ -125,13 +125,13 @@ def _written_own(case_id, flow_ids):
         [case_id, sorted(flow_ids), case_id])} if flow_ids else {}
 
 
-def _candidates(case_id, balanced=None, holders=None, texts=None, known=None, clocked=None):
+def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one.
 
     ``balanced`` receives ``{flow: balance}`` of those that move money at a written clock, state the balance after it
     and meet no movement of their own account the other way at that clock: one of two such flows with one balance
     is not a posting of its own. ``holders`` receives ``{flow: holder}`` as written beside the own account,
-    ``texts`` ``{flow: (group, summary)}``, ``known`` the flows that state a balance, ``clocked`` those that write a clock.
+    ``texts`` ``{flow: (group, summary)}``, ``known`` the flows that state a balance.
     """
     holders, texts = {} if holders is None else holders, {} if texts is None else texts
     fields = ",".join("f." + name for name in _FACT_FIELDS)
@@ -149,8 +149,6 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None, cl
         clock = row["trade_time_utc"] is not None or row["trade_time"].time() != time.min
         if balanced is not None and row["balance"] is not None and row["amount"] and clock:
             balanced[row["id"]] = row["balance"]
-        if clocked is not None and clock and row["amount"]:
-            clocked.add(row["id"])
         # The transaction number aside: it is read with the number cells (``_rows``). One account is one ledger
         # whatever holder name a row writes for it, and a summary tells no two payments apart (v11).
         own = row["self_account"] or ""
@@ -233,6 +231,7 @@ def _rows(case_id, flow_ids):
                    case when r.disposition='duplicate' and coalesce(trim(fs.flow_trade_no),'')='' and contains(r.details_json,'{ALSO_STATES}') then
                      json_extract_string(json_extract_string(r.details_json,'$.{table_import.table_structure_reading.DETAIL_FIELD}'),
                                          '$.duplicate_support.{ALSO_STATES}.trade_no') end own_trade_no,
+                   json_extract_string(r.details_json,'$.{import_posting_overlap.ALIKE_ROWS}') alike,
                    json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.own_card') as own_card
             from import_records r
             join selected fs on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
@@ -1314,9 +1313,9 @@ def _row_relation(left, right, aligned=()):
             return None    # Two cards that each keep a balance; the import marks what it could not tell ("shared").
         return "unproved"
     # Two rows of one table with no number of their own: one balance after both, or two cards or two holder
-    # names of one account, is more likely one posting listed again than two (v11). Alike at one second in what
-    # both write and silent about the balance, they may be either (ruling of 2026-12-25): both count, and one is asked.
-    if (not left["known"] and not right["known"] and left.get("clocked") and left["text"] == right["text"]
+    # names of one account, is more likely one posting listed again than two (v11). Alike at one second in every
+    # cell (``import_posting_overlap.ALIKE_ROWS``) and silent about the balance, they may be either (ruling of 2026-12-25): both count, and one is asked.
+    if (not left["known"] and not right["known"] and left["alike"] is not None and left["alike"] == right["alike"] and left["text"] == right["text"]
             or left["balanced"] is not None and left["balanced"] == right["balanced"]
             or left["own_card"] and right["own_card"] and left["own_card"] != right["own_card"]
             or left["holder"] and right["holder"] and left["holder"] != right["holder"]):
@@ -1349,8 +1348,8 @@ def _bucket(row):
     return ("cells", row["region"], tuple(sorted(_vector(row).items())), row["kind"],
             row["verified"], row["scope"],
             row["member_sha256"] if (row["kind"] == "special" or row["unnamed"] or row["own_card"] or row["holder"]
-                                     or row["text"] or row["own"] or row["balanced"] is not None) else None,
-            row["unnamed"], row["balanced"], row["known"], row["own_card"] or "", row["holder"], row["text"], row["own"],
+                                     or row["text"] or row["own"] or row["alike"] is not None or row["balanced"] is not None) else None,
+            row["unnamed"], row["balanced"], row["known"], row["own_card"] or "", row["holder"], row["text"], row["own"], row["alike"],
             (_workbook(row), row["member_path"]) if _workbook(row) else None)
 
 
@@ -1449,8 +1448,8 @@ def _groups(case_id, printed=None):
     that counts the two as one payment (``rule``, applied by ``_resolve``). ``printed`` takes the records printed under
     several numbers of one account (``_one_account``).
     """
-    balanced, holders, texts, known, clocked = {}, {}, {}, set(), set()
-    candidates = _candidates(case_id, balanced, holders, texts, known, clocked)
+    balanced, holders, texts, known = {}, {}, {}, set()
+    candidates = _candidates(case_id, balanced, holders, texts, known)
     full, partial, link_rows = _links(case_id)
     shared, shared_rows = _shared_numbers(case_id)
     halves, unproved, half_rows = _halves(case_id)
@@ -1477,7 +1476,7 @@ def _groups(case_id, printed=None):
             row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats
             row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
             row["known"] = flow_id in known
-            row["own"], row["clocked"] = owns.get(flow_id), flow_id in clocked
+            row["own"] = owns.get(flow_id)
     groups = []
     for ids in candidates:
         # Flows whose rows read alike relate alike: compare one flow per
