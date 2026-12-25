@@ -473,6 +473,17 @@ else {
           windows.delete(win); owned.delete(contentsId); shells.delete(win);
         });
         contents.on('will-attach-webview', event => event.preventDefault());
+        // A site that refuses to be embedded, or an address that cannot be reached, leaves the browser tab's frame blank
+        // and tells the page nothing. Only the tab's position is passed on; the app's own document says what happened.
+        contents.on('did-fail-load', (_event, code, _description, _url, isMainFrame, processId, routingId) => {
+          const aborted = -3;
+          if (isMainFrame || code === aborted || !agentGateway) return;
+          try {
+            const frame = webFrameMain.fromId(processId, routingId), owner = frame?.parent;
+            if (owner?.parent !== contents.mainFrame || !owner.url.startsWith(agentGateway.origin + '/__agent/') || !owner.url.includes('#ft-preview=')) return;
+            void owner.executeJavaScript(`window.FundsWebPageFailed?.(${owner.frames.indexOf(frame)})`).catch(() => {});
+          } catch { /* the frame is already gone */ }
+        });
         // WebRTC never sends UDP around the request rules (no direct peer or STUN traffic to local addresses).
         contents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp');
         contents.on('will-navigate', (event, url) => {
