@@ -585,7 +585,8 @@ _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（
 def compound_flag(value):
     """What each part of a flag of several parts writes out (借-人民币, C-贷-CNY, 贷-冲正, 借:转账); None for one part.
 
-    currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$).
+    currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$), whose
+    writing is ``unread``.
     direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
     借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances."""
     from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency, _simplified
@@ -596,15 +597,18 @@ def compound_flag(value):
     text = re.sub(rf"非[\W_]*(?:{named})", "|其他币种|", text)
     parts = [part for part in _FLAG_PARTS.split(re.sub(f"({named})", r"|\1|", _FLAG_MARKED.sub(r"|\1|", text))) if part]
 
-    def foreign(part):
+    def bare(part):
         way = "(?:[借贷](?:方|记)?|收入|支出|[收付](?:款|方)?|[支出入进]|转[入出]|[DC](?=[0-9])|(?<=[0-9])[DC])"
-        name = re.sub(f"(?<=.){way}$", "", re.sub(f"^{way}(?=.)", "", part))
+        return re.sub(f"(?<=.){way}$", "", re.sub(f"^{way}(?=.)", "", part))
+
+    def foreign(part):
+        name = bare(part)
         return (_format_text_names_other_currency(part)
                 or not _FLAG_OWN_CURRENCY.fullmatch(name) and bool(_FLAG_FOREIGN.fullmatch(name)))
 
     if len(parts) < 2 and (text.isdigit() or not any(map(foreign, parts))):
         return None
-    sides, currencies, marks, known, coded = set(), set(), set(), True, False
+    sides, currencies, marks, unread, known, coded = set(), set(), set(), [], True, False
     # A letter that is no flag (the A of A/C) is a bank's code only beside a word.
     code = r"[A-Z]|[0-9]{1,3}" if any(flag_word(part, beside=False) for part in parts if not part.isascii()) else r"[0-9]{1,3}"
     for part in parts:
@@ -618,13 +622,17 @@ def compound_flag(value):
             coded = True
         elif foreign(part):
             currencies.add(None)
-            known &= bool(_FLAG_FOREIGN.fullmatch(part))  # No more than the currency: 韩元, US$; not 韩元未付.
+            unread.append(bare(part))
+            name = bare(part)
+            known &= bool(_FLAG_FOREIGN.fullmatch(name))  # No more than the currency: 韩元, US$; not 韩元未付.
+            if name != part and (side := flag_word(part.replace(name, "", 1).lower(), beside=False)):
+                sides.add(side)  # 借日币, 840借
         elif part not in _FLAG_BESIDE:
             known = False  # Neither a word above nor a bank's own code.
     # Beside a word of reversal a code may be its answer: 冲正:N, 冲正0.
     known = known and len(sides) == 1 and len(currencies) < 2 and len(marks) < 2 and not (marks and coded)
     return {"direction": next(iter(sides)) if known else None, "mark": next(iter(marks), None) if known else None,
-            "currencies": tuple(sorted(currencies, key=str))}
+            "currencies": tuple(sorted(currencies, key=str)), "unread": " ".join(unread)}
 
 
 def flag_word(value, *, beside=None):

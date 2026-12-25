@@ -6336,17 +6336,23 @@ def _writes_foreign(text):
     return bool(stated and set(stated["currencies"]) - {"CNY"})
 
 
-# What a currency cell read off a flag holds where the flag names none, or none this reader knows: no currency.
+# What stands for the currency of a row whose flag names none among flags that name a foreign one: it is open.
 _FLAG_WITHOUT_CURRENCY = "收付标志未写明币种"
+_ANY_FOREIGN = re.compile("外汇|外币|其[他它]币种")
 
 
 def _flag_currency_candidates(row, candidates, headers, cache, foreign):
     """This row's candidates, the currency its flag writes (贷-美元) added like a currency cell's.
 
-    In a table that has a foreign flag, a row whose flag and currency column write none is not known to be yuan: it is
-    asked about. A currency-like column left unbound (账户币种) must write what the flag does."""
-    found = [(item, currency or _FLAG_WITHOUT_CURRENCY) for item in candidates.get("direction", ())
-             if (stated := table_amount_sign.compound_flag(_enum(_value(row, item)))) for currency in stated["currencies"]]
+    In a table that has a foreign flag, a row whose flag and currency column write none is not known to be yuan: it
+    counts, its currency open, as one whose flag writes a foreign currency nobody can read (借-韩元) does (ruling of
+    2026-12-24). A currency-like column left unbound (账户币种) must write what the flag does."""
+    found, unread = [], set()
+    for item in candidates.get("direction", ()):
+        stated = table_amount_sign.compound_flag(_enum(_value(row, item)))
+        for currency in stated["currencies"] if stated else ():
+            found.append((item, currency or stated["unread"]))
+            unread |= set() if currency else {stated["unread"]}
     if not found and not foreign:
         return candidates
     bound = {_source_currency(text) for item in candidates.get("currency", ())
@@ -6360,6 +6366,14 @@ def _flag_currency_candidates(row, candidates, headers, cache, foreign):
             return {**candidates, "currency": [{**item, "named_currency": min(named)} for item in candidates["currency"]]}
     unbound = [_text(row[column - 1]) for column, _ in _unbound_currency_cells(row, headers, candidates, cache, deselected=True)]
     beside = [text for text in unbound if text and not _no_entry(text)]
+    # A foreign currency nobody can read, beside one that is named: 外汇 is any but yuan, 韩元 is another.
+    others = {_source_currency(text) for text in beside} | {text for _, text in found if text not in unread} | bound
+    if others & _ISO_CURRENCIES and unread and "CNY" not in others and all(map(_ANY_FOREIGN.fullmatch, unread)):
+        found, unread = [(item, text) for item, text in found if text not in unread], set()
+        if not found and not beside:
+            return candidates
+        found = found or [(item, beside[0]) for item in candidates["direction"][:1]]
+    opposed = bool(unread and others & _ISO_CURRENCIES)
     if found:
         found += [(found[0][0], text) for text in beside]
     elif not beside and not bound:
@@ -6368,7 +6382,7 @@ def _flag_currency_candidates(row, candidates, headers, cache, foreign):
         return candidates
     return {**candidates, "currency": [*candidates.get("currency", ()), *(
         {"index": None, "source_component": text, "source_name": item.get("source_name", ""), "factor": Decimal(1),
-         "unit": "", "signed": False} for item, text in found)]}
+         "unit": "", "signed": False, "unread": text in unread, "opposed": opposed} for item, text in found)]}
 
 
 def _flag_mark(row, candidates):
@@ -7678,13 +7692,14 @@ def _open_currency(row, currency_candidates, named):
     A cell that writes a scale too (人民币万元, CNY K) leaves the amount open, not the currency alone, and two
     currencies named on one row contradict each other: both wait."""
     if not table_structure_reading.fixed_headings() or len(set(named)) > 1 or any(
-            item.get("required_source_currency") for item in currency_candidates):
+            item.get("required_source_currency") or item.get("opposed") for item in currency_candidates):
         return None
     texts = [text for item in currency_candidates if (text := _text(_value(row, item))) and not _no_entry(text)]
     unread = [unicodedata.normalize("NFKC", text) for item in currency_candidates
               if (text := _text(_value(row, item))) and not _no_entry(text) and item.get("proved_code") != text
               and not item.get("named_currency")
-              and not (item.get("country_code") and text.upper() == "CN") and _source_currency(text) not in _ISO_CURRENCIES]
+              and not (item.get("country_code") and text.upper() == "CN")
+              and (item.get("unread") or _source_currency(text) not in _ISO_CURRENCIES)]
     if not unread or any(not (cell := unicodedata.normalize("NFKC", text).strip()).isdecimal() and _SCALE_IN_CURRENCY.search(cell)
                          for text in texts):
         return None
@@ -8594,7 +8609,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         coded = candidate.get("proved_code") == value
         coded_only = coded_only and coded
         aliased = aliased or (value if _aliased_cny(value) or _worded_cny(value) else None)
-        currency = "CNY" if country or coded else _source_currency(value)
+        currency = "" if candidate.get("unread") else "CNY" if country or coded else _source_currency(value)
         if currency not in _ISO_CURRENCIES and candidate.get("named_currency"):
             currency, named_beside = candidate["named_currency"], value
         if currency not in _ISO_CURRENCIES:
