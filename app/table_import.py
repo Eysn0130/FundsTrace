@@ -28,7 +28,7 @@ import typing
 import unicodedata
 import zipfile
 
-from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
+from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, PLAIN_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import direction_totals, import_progress, money
 from .table_mapping import (
@@ -1866,6 +1866,7 @@ _ENDPOINT_ACCOUNTS = {_norm(word): field for field, words in ENDPOINT_ACCOUNT_SY
 _ONLY_ORIGINAL_FIELDS = {_norm(word): field for field, words in ORIGINAL_AMOUNT_SYNONYMS.items() for word in words}
 # F93: the same, for more words that name this posting's date or amount.
 _NEAR_FIELDS = {_norm(word): field for field, words in NEAR_SYNONYMS.items() for word in words}
+_PLAIN_FIELDS = {_norm(word): field for field, words in PLAIN_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
 # F79: each split heading with a suffix of its own side, and of the other side (never read).
 _SPLIT_SUFFIXED = {_norm(stem + separator + suffix): (field if side == field else None)
@@ -2965,6 +2966,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _either_way_flags(headers, profile, found, region_rows)
     if reading and table_structure_reading.stated_totals_and_parties():
         _late_headings(headers, profile, found)
+    if reading and region_rows is not None and table_structure_reading.plain_headings():
+        _late_fields(headers, profile, found, _serial_numbers(headers, profile, found, region_rows))
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading:
@@ -3084,6 +3087,44 @@ def _either_way_flags(headers, profile, found, region_rows):
                            "basis": table_structure_reading.EITHER_WAY_BASIS}]
 
 
+def counts_the_rows(texts):
+    """Whether the numbers of a column, in row order, only count the rows: each one more (or less) than the one before,
+    or 1 again on a new page. Such a number says nothing of the posting beside it."""
+    numbers = []
+    for text in texts:
+        if not (text := _text(text).strip()):
+            continue
+        if not re.fullmatch(r"\d{1,9}", text):
+            return False
+        numbers.append(int(text))
+    if not numbers:
+        return False
+    step = -1 if len(numbers) > 1 and numbers[1] == numbers[0] - 1 else 1
+    follows = sum(after == before + step or after == 1 or step < 0 and before == 1 for before, after in zip(numbers, numbers[1:]))
+    return follows == len(numbers) - 1 and (len(numbers) > 1 or numbers[0] < 1000)
+
+
+def _serial_numbers(headers, profile, found, region_rows):
+    """The headings that name a balance or a serial number by themselves, less each serial that only counts the rows."""
+    fields = {}
+    for index, header in enumerate(headers):
+        base = _header_parts(header, profile)[0]
+        field = _PLAIN_FIELDS.get(base)
+        if field is None or found.get(field):
+            continue
+        if field == "trade_no":
+            known = region_rows[3] if len(region_rows) > 3 and region_rows[3] is not None else {}
+            key = ("serial", index, tuple(map(_text, headers)))
+            if key not in known:
+                known[key] = counts_the_rows(row[index] for row in region_rows[0][region_rows[1]:]
+                                             if row and len(row) == len(headers)
+                                             and any(_time(_value(row, item)) is not None for item in found.get("trade_time", ())))
+            if known[key]:
+                continue
+        fields[base] = field
+    return fields
+
+
 def _party_account(headers, profile, found, region_rows):
     """The other party's account under a heading of no known meaning, told by its heading and its values together (F85).
 
@@ -3149,7 +3190,7 @@ _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt",
                "counter_name": ("counter_name", "payer_name", "payee_name"),
                "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
-               "currency": ("currency",),
+               "currency": ("currency",), "trade_no": ("trade_no", "voucher_reference"),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt")}
 _SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate"
                        r"|^(?:人民币|美元|港币|港元|欧元|日元|外汇)$")
@@ -3584,7 +3625,7 @@ _ITEM_WORD = {"trade_time": re.compile(r"日|时|date|time|when|day"),
               "amount": re.compile(r"钱|款|金|额|元|数|值|收支|收付|进出|出入|发生|money|sum|amt|amount|val|paid")}
 # Headings that name another event than the posting, or a number that is no sum the posting moved.
 _OTHER_ITEM = {"trade_time": re.compile(
-    r"开户|开卡|销户|销卡|登录|登陆|注册|生日|出生|到期|起息|有效|失效|查询|打印|申请|审批|审核|下单|创建|更新|修改|起始|开始|截止|结束|反馈|"
+    r"开户|开卡|销户|销卡|登录|登陆|注册|(?<!发)生日|出生|到期|起息|有效|失效|查询|打印|申请|审批|审核|下单|创建|更新|修改|起始|开始|截止|结束|反馈|"
     r"发证|签发|签订|签约|合同|订单|开票|发票|发放|首次|首笔|末次|末笔|最近|最早|最晚|最后|统计|汇总|冻结|解冻|"
     r"计划|预计|期望|约定|应付|应收|应还|还款|"
     r"birth|expir|login|open|creat|updat|print|query|first|last|order|contract|invoice"),

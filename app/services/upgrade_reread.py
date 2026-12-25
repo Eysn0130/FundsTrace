@@ -272,13 +272,15 @@ from .cases import ServiceError
 #      Balances close over a block printed again once, and 出 -x alike in every cell moves one way.
 #  61  amount-sign-reading-v17: a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
-REREAD_GENERATION = 61
+#  65  table-structure-reading-v16: a balance or a serial number whose heading names it by itself (账面余额, 业务流水) is read
+#      where nothing else of the row names it; one that only counts the rows is no serial number. 62 to 64 are other lines'.
+REREAD_GENERATION = 65
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {61: "fb501e3edbfd4b781ec99e0806cba348"}
+READINGS_PINNED = {65: "8a5bcf886db8ae20fa77286631863e4d"}
 
 
 def readings_digest():

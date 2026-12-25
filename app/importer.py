@@ -119,6 +119,15 @@ NEAR_SYNONYMS = {
     "expense_amt": ["取出数额", "转出数额", "支出数额", "出账数额", "借方数额", "取出额", "支取数额", "支取额", "支出额", "转出额"],
 }
 
+# 同样只在本表区没有该项的其他列名时才读（table-structure-reading-v16）：表头已写明是本笔的余额或流水号，不必再问模型。
+# 流水号一类另看整列：逐行加一的只是行次，不是交易的编号（table_import._serial_numbers）。
+PLAIN_SYNONYMS = {
+    "balance": ["本次余额", "本笔余额", "结存余额", "账面余额", "当前余额", "当前账面余额", "结存账面余额"],
+    "trade_no": ["业务流水", "银行流水", "账务流水", "系统流水", "记账流水", "核心流水", "业务流水号", "银行流水号", "账务流水号",
+                 "系统流水号", "记账流水号", "核心流水号", "本笔流水号", "流水序号", "交易流水序号", "业务流水序号", "银行流水序号",
+                 "账务流水序号", "系统流水序号", "记账流水序号"],
+}
+
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
 # 前面带“对方、对端、对手”的写法不在此列；查询条件仍按原规则（F48）；
@@ -886,7 +895,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v9", "table-structure-reading-v10",
                                             "table-structure-reading-v11", "table-structure-reading-v12",
                                             "table-structure-reading-v13", "table-structure-reading-v14",
-                                            "table-structure-reading-v15"}),
+                                            "table-structure-reading-v15", "table-structure-reading-v16"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",

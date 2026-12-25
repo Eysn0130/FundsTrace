@@ -115,6 +115,7 @@ class Column:
         self.written = self._long = 0
         self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
+        self._serials = [] if "trade_no" in fields else None  # until one is no short number
         self._known = {}  # what a repeated text says, for this column's lifetime only
 
     def add(self, row, text, kind="text"):
@@ -124,6 +125,11 @@ class Column:
             return
         self.written += 1
         self._long += kind != "formula" and _long(text)
+        if self._serials is not None:
+            if re.fullmatch(r"\d{1,9}", text):
+                self._serials.append(text)
+            else:
+                self._serials = None
         if len(self.values) < 3:
             self.values.add(table_import._enum(text))
         said = self._known.get((kind, text))
@@ -143,6 +149,11 @@ class Column:
     def blank(self):
         return not self.written
 
+    @property
+    def counts_rows(self):
+        """Whether its numbers only count the rows (1, 2, 3): the program knows that without a question."""
+        return bool(self._serials) and table_import.counts_the_rows(self._serials)
+
     def speaks_for(self, field):
         """Whether nearly every written cell reads as `field`, whatever the heading says."""
         return self.unread[field] + self.untold[field] < self.written and self.allows(field)
@@ -156,6 +167,8 @@ class Column:
             return False  # long digits throughout: every later check of the column refuses them as sums
         if whole and field == "trade_no" and not untold and self.written > 2 and len(self.values) == 1:
             return False  # one number throughout is no posting's own
+        if whole and field == "trade_no" and self.counts_rows:
+            return False
         if field == "direction" and len(self.values) == 2 and all(map(_FLAG_CODE.fullmatch, self.values)):
             return True  # two codes no rule knows may still be the two directions
         if bad == self.written:

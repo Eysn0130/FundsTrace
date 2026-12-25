@@ -343,3 +343,30 @@ def test_a_sheet_or_a_file_named_after_the_account_names_the_own_side():
         data.seek(0)
         plan = table_import.parse(data, suffix=".xlsx", _source_name=file, _structure_reading=True, _amount_sign=True)
         assert {row["self_account"] for row in plan["rows"]} == {STATED} and len(plan["rows"]) == 4, (sheet, file)
+
+
+# Balances and serial numbers named by their own heading (table-structure-reading-v16)
+@pytest.mark.parametrize("name", ["本次余额", "结存余额", "账面余额", "当前余额", "账面余额(元)"])
+def test_a_heading_that_names_the_balance_is_read_without_a_question(name):
+    known, plain = _read(_head(结余="余额")), _read(_head(结余=name))
+    assert [row["balance"] for row in plain["rows"]] == [row["balance"] for row in known["rows"]]
+    assert all(row["balance"] is not None for row in plain["rows"])
+
+
+@pytest.mark.parametrize("name", ["业务流水", "银行流水", "账务流水", "系统流水", "流水序号", "交易流水序号", "业务流水序号"])
+def test_a_heading_that_names_the_serial_number_is_read_unless_it_counts_the_rows(name):
+    head, number = _head(name, 凭证号="柜员"), lambda i: (f"8{i * 37:06d}",)
+    assert [row["trade_no"] for row in _read(head, number)["rows"]] == [number(i)[0] for i in range(40)]
+    assert not any(row["trade_no"] for row in _read(head, number, version=15)["rows"])
+    for count in (lambda i: (str(i),), lambda i: (str(100 - i),), lambda i: (f"{i % 10 + 1:04d}",)):
+        assert not any(row["trade_no"] for row in _read(head, count)["rows"])
+
+
+def test_neither_competes_with_a_registered_heading_nor_with_its_own_kind():
+    beside = _read(_head("账面余额", "业务流水", 结余="余额"), lambda i: ("9.00", f"B{i:04d}"))
+    known = _read(_head(结余="余额"))
+    assert [row["balance"] for row in beside["rows"]] == [row["balance"] for row in known["rows"]]
+    assert all(row["trade_no"].startswith("V") for row in beside["rows"])
+    # Two of them, and nothing says which: neither is taken.
+    twins = _read(_head("业务流水", "系统流水", 凭证号="柜员"), lambda i: (f"B{i:04d}", f"A{i:04d}"))
+    assert len(twins["rows"]) == len(known["rows"]) and not any(row["trade_no"] for row in twins["rows"])

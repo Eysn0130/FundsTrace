@@ -39,7 +39,7 @@ def test_the_item_a_table_lacks_is_offered_only_where_the_values_can_state_it(cl
 
 WRONG = {
     # heading that suggests the use, known column taken away, use, values that contradict it
-    "balance": ("本次余额", "余额", "2026-01-02"), "currency": ("资金币别代号", None, "成功"),
+    "balance": ("本次账面余额", "余额", "2026-01-02"), "currency": ("资金币别代号", None, "成功"),
     "summary": ("业务事由", None, "120.50"), "channel": ("柜台通道信息", None, "2026-01-02 10:00:00"),
     "trade_no": ("账务流水标识", None, "货款"), "direction": ("标记", "收支标志", "货款"),
 }
@@ -56,7 +56,7 @@ def test_values_that_contradict_a_use_take_it_off_and_leave_nothing_to_ask(clien
 
 
 RIGHT = {
-    "balance": ("本次余额", "余额", lambda i: f"{i}.00"), "currency": ("资金币别代号", None, lambda i: "人民币"),
+    "balance": ("本次账面余额", "余额", lambda i: f"{i}.00"), "currency": ("资金币别代号", None, lambda i: "人民币"),
     "summary": ("业务事由", None, lambda i: "货款"), "channel": ("柜台通道信息", None, lambda i: "网银"),
     "trade_no": ("账务流水标识", None, lambda i: f"N{i:04d}"), "amount": ("实际金额", "交易金额", lambda i: "1.00"),
     "trade_time": ("业务时间戳", "交易时间", lambda i: f"2026-01-{i:02d}"),
@@ -182,3 +182,8 @@ def test_a_survey_stops_when_its_preview_is_no_longer_the_live_one(client, make_
     wanted = {(member, 1): (13, {7: ("summary",)})}
     assert import_options.survey(session, wanted)[member, 1][7].written == 12
     assert import_options.survey(session, wanted, lambda: False) == {}
+
+
+def test_a_row_counter_is_neither_asked_about_nor_left_open(client, make_case):
+    asked, skipped, _ = _plan(client, make_case, _table(["流水序号"], [[str(i)] for i in range(1, 25)]))
+    assert "C7" not in asked and "C7" not in skipped
