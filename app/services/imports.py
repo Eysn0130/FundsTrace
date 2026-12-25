@@ -4187,7 +4187,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 phase("核对账户")
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
                 if defer_events:
-                    from .. import account_keys
+                    from .. import account_keys, counterparty_copies
+                    counterparty_copies.refresh(session["case_id"])
                     account_keys.refresh(session["case_id"])
                 else:
                     from .. import event_resolution

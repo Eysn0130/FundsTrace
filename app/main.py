@@ -1132,7 +1132,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
     if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
         traced = {item["anchor_id"] for item in trace_pending}
-        dots = _terminal_dots(source, params, traced | asked)
+        from . import counterparty_copies
+        dots = _terminal_dots(source, params, traced | asked | counterparty_copies.held_flows(case_id, tracked))
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]

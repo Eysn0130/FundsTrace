@@ -31,6 +31,8 @@ SUMMARY_KEPT = 200
 OWN_NAME = "own_name"
 # And the transaction number it writes where the posting was booked under another one.
 OWN_NUMBER = "own_number"
+# And the other party it writes, account and name, where the posting was booked with another or a blank (counterparty_copies).
+PARTY = "party"
 # Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
 WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
@@ -584,7 +586,12 @@ def adopt(plan, by_position, pos, facts, note):
         if "self_name" in taken:
             # Blank too: this table names nobody here, whoever the posting was booked with.
             basis["duplicate_support"][OWN_NAME] = row.get("self_name") or ""
+        counter = {"payer": "payee", "payee": "payer"}.get(_own_side(facts))
+        if counter and taken.keys() & {counter + "_account", counter + "_name"}:
+            basis["duplicate_support"][PARTY] = [row.get(counter + "_account") or "", row.get(counter + "_name") or ""]
         text = table.table_structure_reading.detail(basis)
+        if len(text.encode("utf-8")) > 1024 and basis["duplicate_support"].pop(PARTY, None):
+            text = table.table_structure_reading.detail(basis)
         if len(text.encode("utf-8")) > 1024:
             return False
         if encoded := details.get(source_ledger.FIELD):
