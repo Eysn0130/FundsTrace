@@ -29,7 +29,7 @@ from urllib.parse import urlencode
 
 import anyio
 
-from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
+from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
@@ -2696,6 +2696,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 if stream.write(block) != len(block):
                     raise OSError("Incomplete retained upload write")
                 digest.update(block)
+        originals.keep(path)
         now = _now()
         session = {"case_id": cid, "import_id": import_id, "filename": filename, "surface": surface,
                    "suffix": suffix, "size_bytes": size, "sha256": digest.hexdigest()}
@@ -2812,6 +2813,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     except BaseException:
         if created:
             import_preview_cache.discard(import_id)
+            originals.release(path)
             path.unlink(missing_ok=True)
         if staged:
             _unstage_upload(import_id)
@@ -6009,6 +6011,7 @@ def recover_interrupted():
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    _keep_uploads()
     recover_staged_uploads()  # originals a stop left before their session existed
     purge_deleted_case_uploads()  # also the copies of retired probes, before any new preview
     queued = {item[1] for item in queue}
@@ -6066,6 +6069,17 @@ def _unstage_upload(import_id):
             db.x("delete from import_upload_staging where import_id=?", [import_id])
     except Exception:
         pass  # the registration stays for the next start
+
+
+def _keep_uploads():
+    """Every retained upload is read-only again: one from before the mark, or one whose other name was deleted."""
+    try:
+        for entry in os.scandir(_directory()):
+            if re.fullmatch(r"[0-9a-f]{32}\.\w+", entry.name) and entry.is_file(follow_symlinks=False):
+                if entry.stat(follow_symlinks=False).st_mode & stat.S_IWUSR:
+                    originals.keep(entry.path)
+    except (OSError, ServiceError):
+        pass  # The mark is a help; no start fails on it.
 
 
 def recover_staged_uploads():
@@ -6177,6 +6191,7 @@ def share_original(old, new_id):
             return False
         linked = target.with_name(target.name + ".link")
         os.link(source, linked)
+        originals.release(target)
         os.replace(linked, target)
         return True
     except OSError:
@@ -6476,6 +6491,7 @@ def _purge_queued(queued, now, counts, *, dry_run):
                         raise OSError("Registered upload changed")
                 # Delete only bytes matching the durable queue, preserving
                 # a replaced path for inspection and a later explicit retry.
+                originals.release(path)
             path.unlink(missing_ok=True)
         except (OSError, ServiceError):
             counts["failed"] += 1

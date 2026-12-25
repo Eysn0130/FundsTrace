@@ -29,7 +29,7 @@ export function zip(parts) {
 const unread = () => Object.assign(Error('zip not read'), {unread:true});
 
 /** Map of name to Buffer. Throws on anything that is not a whole, plain zip; `unread` on one that may well be. */
-export function unzip(bytes) {
+export function unzip(bytes, limit = LIMIT) {
   bytes = Buffer.from(bytes.buffer ?? bytes, bytes.byteOffset ?? 0, bytes.byteLength);
   const end = bytes.lastIndexOf('PK\x05\x06', undefined, 'latin1');
   if (end < 0) throw Error('not a zip');
@@ -42,7 +42,7 @@ export function unzip(bytes) {
     const names = bytes.readUInt16LE(at + 28), local = bytes.readUInt32LE(at + 42);
     const name = bytes.toString('utf8', at + 46, at + 46 + names);
     total += size;
-    if (total > LIMIT || parts.size > 10_000 || bytes.readUInt16LE(at + 8) & 1 || ![0, 8].includes(method)) throw unread();
+    if (total > limit || parts.size > 10_000 || bytes.readUInt16LE(at + 8) & 1 || ![0, 8].includes(method)) throw unread();
     const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28), raw = bytes.subarray(start, start + packed);
     const data = method === 8 ? inflateRawSync(raw, {maxOutputLength: Math.max(size, 1)}) : raw;
     if (data.length !== size || crc32(data) !== crc) throw Error('damaged zip');

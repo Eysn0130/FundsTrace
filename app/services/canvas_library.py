@@ -8,7 +8,7 @@ from decimal import Decimal
 import re
 
 from .canvas_flows import plain
-from .knowledge import library, lookup
+from .knowledge import library, lookup, materials
 
 NAME = "case_library_search"
 DESCRIPTION = ("查本案知识库里的合同、协议、笔录等文字资料，返回资料名和原文。问题提到合同、编号或约定时用它，不要用命令或读文件去找。"
@@ -56,7 +56,7 @@ def _clauses(text):
     return [one.strip() for one in re.split(r"(?<=[。；;])|\n+", text) if one.strip()]
 
 
-def _agreed(number, documents):
+def _agreed(number, documents, gone=()):
     from .canvas_answer import amounts_of
 
     def left(why):
@@ -64,6 +64,8 @@ def _agreed(number, documents):
 
     if not documents:
         return None
+    if gone:
+        return left("有资料的原件已损坏或缺失，不能确定价款只有一处")
     if len(documents) != 1:
         return left("写有这个编号的资料不止一份")
     doc, clauses = documents[0]
@@ -119,6 +121,27 @@ def named(text, name, known):
     return False
 
 
+def _registered(grant):
+    """The documents of the edition. One whose original is missing or damaged keeps its name only."""
+    documents = library.snapshot(grant.root, grant.head)["documents"]
+    gone = materials.lost(grant.root / grant.head, documents)
+    return [{**doc, "chunks": [], "unavailable": True} if doc["id"] in gone else doc for doc in documents]
+
+
+def _gone(documents):
+    return [doc for doc in documents if doc.get("unavailable")]
+
+
+def _unread(gone):
+    names = "、".join("《" + re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"]) + "》" for doc in gone[:DOCUMENTS])
+    more = f"等 {len(gone)} 份" if len(gone) > DOCUMENTS else ""
+    return f"**资料{names}{more}的原件已损坏或缺失，这次没有查到其中的内容**，以上不能当作本案资料的全部。请在知识库的原始文档中补回原件。"
+
+
+def _absent(what, gone):
+    return f"**读得到的资料里没有出现 {what}**，有资料读不了，不能说明本案没有。" if gone else f"**本案知识库里没有出现 {what}**。"
+
+
 def _quoted(doc, clauses):
     clauses = [plain(one) for one in clauses]
     cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
@@ -134,13 +157,16 @@ def look(case, query, facts):
     facts.absent = {*contracts(facts.question)}
     if grant is None or not grant.head:
         return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
-    documents = library.snapshot(grant.root, grant.head)["documents"]
+    documents = _registered(grant)
+    gone = _gone(documents)
     # The person's own words decide which contract is meant, over a number the model may have mistyped.
     asked = numbers(facts.question) or numbers(query)
     words = [one for one in re.split(r"[\s，、,]+", NUMBER.sub(" ", query)) if len(one) > 1]
     found = []
     if asked:
         for doc in documents:
+            if doc in gone:
+                continue
             clauses = list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))
             if set(asked) & set(numbers("\n".join([doc["name"], *clauses]))):
                 found.append((doc, clauses))
@@ -148,21 +174,25 @@ def look(case, query, facts):
                                 or any(word in one for word in words)])
                   for doc, clauses in found[:DOCUMENTS]]
         if len(asked) == 1:
-            facts.agreed = _agreed(asked[0], found)
+            facts.agreed = _agreed(asked[0], found, gone)
         missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
-        facts.absent = set() if found else facts.absent
+        facts.absent = set() if found or gone else facts.absent
         if missing:
-            blocks.append(f"**本案知识库里没有出现 {'、'.join(missing)}**。")
+            blocks.append(_absent("、".join(missing), gone))
         if len(found) > DOCUMENTS:
             blocks.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
     else:
         by_id = {doc["id"]: doc for doc in documents}
         hits = {}
         for hit in lookup.search(case, query, 4, binding=grant):
+            if hit.get("unavailable"):
+                continue
             hits.setdefault(hit["document"], []).extend(
                 [one for one in _clauses(hit["text"]) if any(word in one for word in words)] or _clauses(hit["text"])[:2])
         blocks = [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
-        blocks = blocks or [f"**本案知识库里没有查到“{' '.join(words) or query}”**。"]
+        blocks = blocks or [f"**{'读得到的资料' if gone else '本案知识库'}里没有查到“{' '.join(words) or query}”**。"]
+        facts.absent = set() if gone else facts.absent
+    blocks += [_unread(gone)] * bool(gone)
     if lookup.bind(case) != grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
     return "\n\n".join(blocks)
@@ -236,7 +266,7 @@ def documents(case):
     """[(document, its clauses)] of the published edition with the grant they were read under, None where it cannot be read."""
     try:
         grant = lookup.bind(case)
-        known = library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
+        known = _registered(grant) if grant and grant.head else []
     except (lookup.Unavailable, ValueError, OSError):
         return None
     return Known(grant, [(doc, list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))) for doc in known])
@@ -264,6 +294,7 @@ def ahead(case, known, facts, whole, short, loose, others):
             say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
         return [], whole
     texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
+    gone = _gone(doc for doc, _ in known.all)
     if asked:
         stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
                   for one in asked}
@@ -286,13 +317,14 @@ def ahead(case, known, facts, whole, short, loose, others):
     if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
     if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):
-        facts.agreed = _agreed(whole[0], found)
-    facts.absent = {one for one in missing if one in whole} if not found else set()
-    said = [_quoted(doc, clauses if len(clauses) <= CLAUSES else telling([(doc, clauses)], facts.question, whole) or clauses[:2]) for doc, clauses in found[:DOCUMENTS]]
+        facts.agreed = _agreed(whole[0], [one for one in found if one[0] not in gone], gone)
+    facts.absent = {one for one in missing if one in whole} if not found and not gone else set()
+    said = [_quoted(doc, clauses if len(clauses) <= CLAUSES else telling([(doc, clauses)], facts.question, whole) or clauses[:2]) for doc, clauses in found[:DOCUMENTS] if doc not in gone]
     if missing:
-        said.append("**本案知识库里" + (f"没有出现 {'、'.join(missing)}**。" if known else f"还没有资料**，{'、'.join(missing)} 的内容无从查起。"))
+        said.append(_absent("、".join(missing), gone) if known else f"**本案知识库里还没有资料**，{'、'.join(missing)} 的内容无从查起。")
     if len(found) > DOCUMENTS:
         said.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
+    said += [_unread(gone)] * bool(gone)
     say("\n\n".join(said))
     return found[:DOCUMENTS], whole
 

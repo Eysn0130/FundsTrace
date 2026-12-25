@@ -195,11 +195,13 @@ def test_a_number_that_is_nowhere_is_read_once_and_not_hunted_for(books, desktop
 
 def test_a_greeting_in_a_case_with_documents_is_no_look_at_the_books(books, desktop, client, monkeypatch):
     from types import SimpleNamespace
-    from app.services.knowledge import library, lookup
+    from pathlib import Path
+    from app.services.knowledge import library, lookup, materials
     known = {"pages": [], "documents": [{"id": "a", "name": "退款登记表.docx", "scans": {}, "chunks": [{"id": "a1", "chunk_index": 0, "content": "退款登记表\n登记编号：QH-RX-739"}]}]}
-    grant = SimpleNamespace(root="synthetic", head="edition")
+    grant = SimpleNamespace(root=Path("synthetic"), head="edition")
     monkeypatch.setattr(lookup, "bind", lambda case: grant)
     monkeypatch.setattr(library, "snapshot", lambda root, head: known)
+    monkeypatch.setattr(materials, "lost", lambda folder, documents: set())
     task = register(desktop, binding(client, books[0]))
     reply = send(desktop, {"method": "tools/call", "grant": task, "params": {
         "name": "case_db_answer", "arguments": {"text": "您好，有什么可以帮您？"}, "question": "你好"}})

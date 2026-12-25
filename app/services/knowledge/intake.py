@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import materials
+from . import materials, reading
 from ... import paths as app_paths
 
 
@@ -37,6 +37,9 @@ def parse_batch(inputs):
         name = item["name"]
         suffix = Path(name).suffix.lower()
         raw = base64.b64decode(item["data"], validate=True)
+        if "from" in item:
+            results.append(reading.read(name, raw, item["from"]))
+            continue
         scans, unread = {}, []
         try:
             parts, blocks = materials.carriers(name, raw, scans=scans, unread=unread)
@@ -49,7 +52,7 @@ def parse_batch(inputs):
     return results
 
 
-def run_isolated(candidates):
+def run_isolated(candidates, patience=480):
     """Parse in a separate interpreter that owns PDFium and OCR, and return one result per candidate."""
     if getattr(sys, "frozen", False):
         # desktop_backend.py runs main() for this argument, before it reads any bootstrap.
@@ -62,7 +65,7 @@ def run_isolated(candidates):
     process = subprocess.run(
         command,
         input=json.dumps(candidates).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        cwd=app_paths.ROOT, timeout=480, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        cwd=app_paths.ROOT, timeout=patience, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         check=True)
     return json.loads(process.stdout)
 
@@ -71,6 +74,7 @@ def inspect(root, version, docs, uploads, *, run=run_isolated):
     known = {doc["sha256"] for doc in docs}
     if not 1 <= len(uploads) <= materials.COUNT_LIMIT:
         raise ValueError("请一次选择 1 至 12 份文件。")
+    gone = {doc["sha256"] for doc in docs if doc.get("unavailable")}
     receipt, candidates = [], []
     total = 0
     for i, upload in enumerate(uploads):
@@ -83,7 +87,8 @@ def inspect(root, version, docs, uploads, *, run=run_isolated):
             raise ValueError("单批总大小不能超过 32 MiB，请分批添加。")
         digest = sha256(data).hexdigest()
         if digest in known:
-            row["error"] = "本库或这批文件已有相同内容。"
+            row["error"] = ("这份资料已在库中，但原件已损坏或缺失。请在原始文档中打开它补回原件。" if digest in gone
+                            else "本库或这批文件已有相同内容。")
             continue
         try:
             materials.validate(name, data)

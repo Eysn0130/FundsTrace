@@ -19,12 +19,19 @@ PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
 AMOUNTS = ("100.25", "22.50", "3.00", "48.10", "7.77")
 
 
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Six postings stand for a ledger here; test_import_assessed holds how many an amount really needs.
+    monkeypatch.setattr(import_assessed, "_MOVE_STEPS", 5)
+
+
+
 @pytest.fixture
 def opened(monkeypatch):
     def install(*fields, least_rows=3):
         monkeypatch.setattr(calibration, "RULE_PATHS", calibration._rule_table(*(calibration.RulePath(
-            "import", import_assessed.CLAIM, import_verified.path(field), import_assessed.RULE_VERSION,
-            300, 0, least_rows, "0" * 64) for field in fields)))
+            "import", import_assessed.CLAIM, path, import_assessed.RULE_VERSION,
+            300, 0, least_rows, "0" * 64) for field in fields for path in import_verified.paths(field))))
     install(*import_verified.FIELDS)
     return install
 
@@ -42,7 +49,7 @@ def book(rows=6, *, currency="币种", values=("人民币",), amount="交易金�
         money, out = Decimal(AMOUNTS[n % 5]), n % 3 == 2
         balance += -money if out else money
         moved = (["", str(money)] if out else [str(money), ""]) if split else ["付" if out else "收", str(money)]
-        lines.append(",".join([f"2026-01-{n + 1:02d} 10:00:{n:02d}", account, f"SYN-{n % 4}", *moved, str(balance),
+        lines.append(",".join([f"2026-01-{n // 2 + 1:02d} 10:00:{n:02d}", account, f"SYN-{n % 4}", *moved, str(balance),
                                values[n % len(values)], *(str(value(n)) for _, value in extra)]))
     return "\n".join(lines) + "\n"
 
@@ -101,7 +108,8 @@ KNOWN = {"交易日期": "trade_time", "本方账号": "self_account", "对方�
 
 
 def settle(text, *fields, decided=KNOWN, least=3):
-    found = import_verified.settle(told(text, decided=decided), fields, PROFILE, dict.fromkeys(import_verified.FIELDS, least))
+    found = import_verified.settle(told(text, decided=decided), fields, PROFILE, {
+        path: least for field in import_verified.FIELDS for path in import_verified.paths(field)})
     return import_verified.columns(found)
 
 

@@ -28,7 +28,7 @@ import typing
 import unicodedata
 import zipfile
 
-from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
+from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, PLAIN_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import direction_totals, import_progress, money
 from .table_mapping import (
@@ -1944,6 +1944,7 @@ _ENDPOINT_ACCOUNTS = {_norm(word): field for field, words in ENDPOINT_ACCOUNT_SY
 _ONLY_ORIGINAL_FIELDS = {_norm(word): field for field, words in ORIGINAL_AMOUNT_SYNONYMS.items() for word in words}
 # F93: the same, for more words that name this posting's date or amount.
 _NEAR_FIELDS = {_norm(word): field for field, words in NEAR_SYNONYMS.items() for word in words}
+_PLAIN_FIELDS = {_norm(word): field for field, words in PLAIN_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
 # F79: each split heading with a suffix of its own side, and of the other side (never read).
 _SPLIT_SUFFIXED = {_norm(stem + separator + suffix): (field if side == field else None)
@@ -3045,6 +3046,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _either_way_flags(headers, profile, found, region_rows)
     if reading and table_structure_reading.stated_totals_and_parties():
         _late_headings(headers, profile, found)
+    if reading and region_rows is not None and table_structure_reading.plain_headings():
+        _late_fields(headers, profile, found, {base: field for header in headers
+                                               if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading:
@@ -3162,6 +3166,45 @@ def _either_way_flags(headers, profile, found, region_rows):
             found.pop(field, None)
     found["direction"] = [{"index": paired[0], "factor": Decimal(1), "unit": "", "signed": False, "unit_currency": "",
                            "basis": table_structure_reading.EITHER_WAY_BASIS}]
+
+
+def _bare_number(text):
+    """A cell of a number column without what a spreadsheet puts round it: ="1", '1, 1.0, 1,000. None: nothing written."""
+    text = unicodedata.normalize("NFKC", _text(text)).strip()
+    if wrapped := re.fullmatch(r'="?([^"]*)"?', text):
+        text = wrapped[1].strip()
+    text = text.lstrip("'")
+    if not text or text.casefold() in _NO_ENTRY or not re.search(r"\w", text):
+        return None
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.0+)?", text):
+        text = text.replace(",", "")
+    return re.sub(r"(?<=\d)\.0+$", "", text)
+
+
+class RowNumbers:
+    """Whether the numbers of a column, in row order, could only count rows: they are short, or each is one more or
+    less than the one before down to a low number. A few blank, broken or unreadable cells change nothing."""
+    LOW = 100_000
+
+    def __init__(self):
+        self.numbers = self.others = self.low = self.steps = 0
+        self.least = self.last = None
+
+    def add(self, text):
+        if (text := _bare_number(text)) is None:
+            return
+        if not re.fullmatch(r"\d{1,15}", text):
+            self.others += 1
+            return
+        number = int(text)
+        self.numbers += 1
+        self.low += number < self.LOW
+        self.steps += self.last is not None and abs(number - self.last) == 1
+        self.least, self.last = number if self.least is None else min(self.least, number), number
+
+    def counts(self):
+        return bool(self.numbers and self.others * 5 <= self.numbers + self.others and (
+            self.low * 5 >= self.numbers * 4 or self.least < self.LOW and self.steps * 5 >= self.numbers * 4))
 
 
 def _party_account(headers, profile, found, region_rows):
@@ -3685,7 +3728,8 @@ def unfamiliar_use(heading, decided, profile):
     if timed == paid or _model_confirm_headings(heading, profile, READING_PROFILES):
         return None
     field, base = "amount" if timed else "trade_time", _header_parts(heading, profile)[0]
-    if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(base)
+    if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(
+            base.replace("发生日", "") if field == "trade_time" and table_structure_reading.plain_headings() else base)
             or not _ITEM_WORD[field].search(base) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
         return None
     return field
