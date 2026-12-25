@@ -199,11 +199,19 @@ def test_incomplete_unknown_or_duplicate31_headers_do_not_inherit_reference_cont
 @pytest.mark.parametrize("changes,disposition", [({"交易金额": "0"}, "non_monetary"),
     ({"交易金额": "-12.34", "收付标志": "进"}, "unresolved"), ({"交易金额": "12.345"}, "unresolved"),
     ({"收付标志": "unknown"}, "unresolved"),
-    ({"交易币种": "unknown"}, "unresolved"), ({"交易时间": "unknown"}, "unresolved")])
+    ({"交易时间": "unknown"}, "unresolved")])
 def test_reference_roles_never_relax_financial_admission(client, make_case, changes, disposition):
     cid = make_case("Synthetic reference financial controls")
     _, receipt = accepted(client, cid, [("rows.csv", payload([row(**changes)]))], scope_bank=None)
     assert receipt["ok"] == 0 and receipt["table_summary"][disposition] == 1
+
+
+def test_a_currency_that_cannot_be_read_counts_with_it_open(client, make_case):
+    """Ruling of 2026-12-24: how a currency is written keeps no payment out."""
+    cid = make_case("Synthetic unread currency")
+    _, receipt = accepted(client, cid, [("rows.csv", payload([row(**{"交易币种": "unknown"})]))], scope_bank=None)
+    assert receipt["ok"] == 1
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["currency"] == "UNKNOWN"
 
 
 def test_a_status_that_cannot_be_read_counts_and_is_asked_about(client, make_case):

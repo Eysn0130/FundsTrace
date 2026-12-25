@@ -74,7 +74,8 @@ jobs:
           tests/test_details_pool_memory_policy.py tests/test_staged_items_layout.py tests/test_staged_identity_index.py
           tests/test_staged_binding_costs.py tests/test_preview_binding_cache.py tests/test_journal_spool.py
           tests/test_import_auto_resume.py tests/test_spreadsheet_xml_path.py tests/test_review_xlsx_date_cells.py
-          tests/test_formula_results.py tests/test_workflow_ui.py tests/test_diagnostics.py tests/test_table_xls_reader.py -q
+          tests/test_formula_results.py tests/test_workflow_ui.py tests/test_diagnostics.py tests/test_table_xls_reader.py
+          tests/test_reversal_needs_evidence.py tests/test_open_currency.py -q
         env:
           FUNDS_TRACE_NATIVE: '1'
 

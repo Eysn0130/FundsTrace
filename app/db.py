@@ -6,7 +6,7 @@ import json
 import os
 import sys
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 
 import duckdb
 
@@ -564,6 +564,23 @@ def single_thread_transaction():
                     c.execute("set threads=?", [threads])
 
 
+def _rollback(connection):
+    """End the open transaction, also while ``interrupt`` ends this thread's statements: a rollback it
+    ends leaves the transaction aborted on the shared connection, and every later statement of any
+    thread would fail."""
+    interrupted = False
+    while True:
+        try:
+            connection.execute("rollback")
+            return
+        except duckdb.InterruptException:
+            interrupted = True
+        except duckdb.TransactionException:
+            if interrupted:
+                return  # The one that was ended had already rolled back.
+            raise
+
+
 @contextmanager
 def transaction():
     """Hold the shared connection lock for one atomic, reentrant operation.
@@ -578,7 +595,13 @@ def transaction():
         state = _transaction_state
         outermost = getattr(state, "depth", 0) == 0
         if outermost:
-            c.execute("begin transaction")
+            try:
+                c.execute("begin transaction")
+            except duckdb.InterruptException:
+                # Ended after it began, or before: either way nothing stays open.
+                with suppress(duckdb.TransactionException):
+                    _rollback(c)
+                raise
             state.after = after
             state.rollback_only = False
         state.depth = getattr(state, "depth", 0) + 1
@@ -594,7 +617,7 @@ def transaction():
             if outermost:
                 try:
                     if state.rollback_only:
-                        c.execute("rollback")
+                        _rollback(c)
                         if not body_failed:
                             raise TransactionRollbackError(
                                 "Transaction is rollback-only because a nested operation failed"
@@ -603,10 +626,8 @@ def transaction():
                         try:
                             c.execute("commit")
                         except BaseException:
-                            try:
-                                c.execute("rollback")
-                            except Exception:
-                                pass
+                            with suppress(Exception):
+                                _rollback(c)
                             raise
                 finally:
                     state.rollback_only = False
@@ -1540,9 +1561,11 @@ def con():
                       select l.case_id,l.flow_id from source_ledger_index l join {rows} f
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
-                    )
-                    select f.* from {rows} f
+                    ), printed_twins as materialized ({source_ledger.open_currency_twins_sql(case)})
+                    select f.* replace(coalesce(twin.currency,f.currency) as currency) from {rows} f
+                    left join printed_twins twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    anti join (select * from printed_twins where flow_id<>kept_id) again on again.case_id=f.case_id and again.flow_id=f.id
                     {across}"""
                     chosen = f"where f.case_id={case}" if case is not None else ""
                     if not cancellations:
@@ -1791,7 +1814,7 @@ def con():
                                   + scoped_flows.qualified(candidate, case_projection))
                 # All that is seen of a case whose source-effective records the reader already has (case_book).
                 seen = source_ledger.source_visible_sql("(select * from flows where case_id=cid)",
-                                                        effective="(select cid case_id,unnest(effective::bigint[]) id)")
+                                                        effective="(select cid case_id,unnest(effective::bigint[]) id)", case="cid")
                 text = "from case_source_effective_flows(cid) f"
                 if case_projection.count(text) != 1:
                     raise RuntimeError("case_visible_flows: the case projection no longer reads its records once")

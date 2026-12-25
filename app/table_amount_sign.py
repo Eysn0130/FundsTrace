@@ -199,6 +199,9 @@ FAILED_NOTE = "冲正行，原交易在原表中写明没有办成"
 FAILED_REASON = "原交易在原表中写明没有办成，没有动账；这条冲正保留原行，不计入统计和画布"
 # The currency of a row that is asked about and has no flow to state it.
 CURRENCY_FIELD = "canonical_currency"
+# A counted row whose columns write different numbers for the other party: the question, its cells and the dot.
+PARTY_FIELD = "party_account_question"
+PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
@@ -206,8 +209,8 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -577,6 +580,119 @@ _FLAG_NOTE = re.compile(r"^(?P<main>[^()（）]+)[(（](?P<note>[^()（）]+)[)�
 _FLAG_CODED = re.compile(r"(?P<code>[0-9A-Z]{1,3})(?P<mark>[-_:：.．、|~—–/]*)(?P<word>\D+)|(?P<word2>\D+?)(?P<mark2>[-_:：.．、|~—–/]*)(?P<code2>[0-9A-Z]{1,3})", re.I)
 
 
+# The export flags I and O: in and out where a column writes both and nothing else (paired_letters).
+LETTERS = {"i": "in", "o": "out"}
+LETTER_BREAK_NOTE = "收付标志 I、O 与余额链不符，方向按余额计，待核"
+
+
+def paired_letters(values):
+    """Whether a flag column writes I and O and, blanks apart, nothing else."""
+    found = set()
+    for value in values:
+        if value := letter_code(value):
+            found.add(value)
+            if value not in LETTERS:
+                return False
+    return found == set(LETTERS)
+
+
+# A suspicious-transaction report writes 资金收付标志 as 01 received, 02 paid: 《银行业金融机构反洗钱现场检查数据接口规范
+# （试行）》, table 15 (tb_sus_report), field TSDR「01：收；02：付」. Told by its heading beside the other fields of that table.
+REPORT_CODES = {"01": "in", "02": "out"}
+REPORT_FLAG = "资金收付标志"
+REPORT_FIELDS = frozenset({"交易金额折人民币", "交易金额折美元", "涉外收支交易分类与代码"})
+
+
+def report_codes(values):
+    """Whether a flag column writes 01 and 02 as that report does, and, blanks apart, nothing else."""
+    found = {value for value in map(letter_code, values) if value}
+    return bool(found) and found <= set(REPORT_CODES)
+
+
+def turns_report_codes(rows):
+    """Whether the notes among these rows may say of 01 or 02 anything but received and paid.
+
+    What says 01 received and 02 paid is taken out, and so are dates and the number of a page, a teller or an
+    attachment. A code still standing there then speaks against it: in a note whatever stands beside it, in a row that
+    writes an amount or a number of its own only within a cell of words or beside a word that names a side."""
+    def left(text):
+        text = _TWO_SIDED.sub(" ", unicodedata.normalize("NFKC", text))
+        return _NUMBERED.sub(" ", _CODES_RIGHT.sub(" ", _DATED.sub(" ", text)))
+    for cells in rows:
+        rest = left(" ".join(cells))
+        if _CODE.search(rest) and ("收付标志" in "".join(cells) or not any(_FIGURE.fullmatch(cell.strip()) for cell in cells) or _ANY_SIDE.search(_NO_SIDES.sub(" ", rest))
+                                   or any(_CODE.search(left(cell)) for cell in cells if re.search(r"[^\W\d_]", cell))):
+            return True
+        # A single figure is a code only beside nothing but a side (1-付), or where 1 and 2 are both given a meaning.
+        if _FIGURE_TURNED.search(rest) or {found[1] for found in _FIGURE_MEANS.finditer(rest)} == {"1", "2"}:
+            return True
+    return False
+
+
+def letter_code(value):
+    """A flag as a code: without spaces, small and in half width."""
+    return unicodedata.normalize("NFKC", re.sub(r"\s+", "", value or "")).lower()
+
+
+_LETTER = r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9类型])"
+_SAID_IN = (r"(?:收入|收款|转入|汇入|存入|流入|入账|到账|来账|贷方|收方|进账|增加|(?<![A-Za-z])(?:in(?:come|flow)?|credit|cr?)(?![A-Za-z])|[收进贷入存])")
+_SAID_OUT = (r"(?:支出|支付|付款|转出|汇出|支取|流出|出账|扣款|往账|借方|付方|减少|(?<![A-Za-z])(?:out(?:flow)?|debit|dr?)(?![A-Za-z])|[支付借出扣取])")
+_SAYS = r"[\s\-:=(\"'“”]*(?:分别)?(?:表示|代表|为|是)?[\s\-:=(\"'“”]*"
+_LETTERS_FIRST = re.compile(rf"{_LETTER % 'I'}[\s、,/]*{_LETTER % 'O'}{_SAYS}{_SAID_IN}[\s、,/]*{_SAID_OUT}"
+                            rf"|{_LETTER % 'I'}{_SAYS}{_SAID_IN}|{_LETTER % 'O'}{_SAYS}{_SAID_OUT}", re.I)
+_WORDS_FIRST = re.compile(rf"{_SAID_IN}[\s\-:=(]*{_LETTER % 'I'}|{_SAID_OUT}[\s\-:=(]*{_LETTER % 'O'}", re.I)
+_ANY_LETTER, _ANY_SIDE = re.compile(_LETTER % "[IO]", re.I), re.compile(f"{_SAID_IN}|{_SAID_OUT}", re.I)
+_LINK = r"(?:\s|[\-:=.、—–~>)\]】\"'“”]|分别|表示|代表|为|是|指)*(?:资金|款项)?"
+# Nothing but the side: 收费, 付息 and 转入他行 say something else.
+_WHOLE = r"(?:[款到方出入类项]|资金|金额)*(?![^\W\d_])"
+_CODES_RIGHT = re.compile(rf"(?<![\d.])[(\[【]?0?1\s*[、,/和及]\s*0?2(?!\d){_LINK}{_SAID_IN}\s*[、,/和及]\s*{_SAID_OUT}{_WHOLE}"
+                          rf"|(?<![\d.])[(\[【]?0?1(?!\d){_LINK}{_SAID_IN}{_WHOLE}|(?<![\d.])[(\[【]?0?2(?!\d){_LINK}{_SAID_OUT}{_WHOLE}", re.I)
+_DATED = re.compile(r"\d{4}-\d{3,}|\d{4}\s*[-/.年]\s*\d{1,2}(?!\d)(?:\s*[-/.月]\s*\d{1,2}(?!\d)日?|月)?(?:[\sT]*\d{1,2}:\d{2}(?::\d{2})?(?!\d))?"
+                    r"|(?<!\d)\d{8}\s*\d{1,2}:\d{2}(?::\d{2})?(?!\d)|\d{1,2}:\d{2}:\d{2}|(?:时间|时刻|日期)[\s:]*\d{1,2}:\d{2}(?::\d{2})?(?!\d)"
+                    r"|\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\d{1,2}\s*[时点]\s*\d{1,2}\s*分(?:\s*\d{1,2}\s*秒)?|页码[\s:]*0*\d+\s*/\s*0*\d+")
+_NUMBERED = re.compile(r"(?:柜员|操作员|机构|网点|附件|附表|第)号?\s*[:：]?\s*0*[12](?!\d)|共\s*0*[12]\s*[页笔条张份]")
+_CODE = re.compile(r"(?:(?<!\d)(?<!\d\.)|(?<=\d\.)(?=\d+\s*[^\W\d_元万]))0{1,3}[12](?![\d%]|[.,]\d)")
+_FIGURE = re.compile(r"\d{6,}|[-+]?[\d,]*\.\d\d")
+_NO_SIDES = re.compile(r"支行|[借贷]记卡|信用卡|存款账户|存[单折]|贷款")
+_FIGURE_TURNED = re.compile(rf"(?<![\d.A-Za-z])(?<!\d,)[12](?![\d%]|[.,]\d){_LINK}(?:{_SAID_IN}|{_SAID_OUT})(?!\w)"
+                            rf"|(?:{_SAID_IN}|{_SAID_OUT})\s*[-:=(]\s*[12](?![\d%]|[.,]\d)", re.I)
+_FIGURE_MEANS = re.compile(rf"(?<![\d.A-Za-z])(?<!\d,)([12])(?![\d%]|[.,]\d)(?:\s*(?:[-:=(—]|表示|代表|为)\s*[^\W\d_]|(?:{_SAID_IN}|{_SAID_OUT}))", re.I)
+_TWO_SIDED = re.compile(r"(?:收付|收支|借贷|进出|出入|收款付款)(?:款)?(?:标志|标识|方向)?|录入|输入|导入|导出|输出")
+# Words that name the column, or no side (收付标志, 录入).
+_NO_SIDE = re.compile(r"(?:收付|收支|借贷|进出|出入|收款付款)(?:款)?(?:标志|标识|方向)?|\S{1,4}(?:标志|标识)|录入|输入|导入|导出|输出")
+
+
+def names_letter(text):
+    return bool(_ANY_LETTER.search(unicodedata.normalize("NFKC", text)))
+
+
+def turns_letters(texts):
+    """Whether a note says of I or O anything but in and out (I：借 O：贷, 支出(I)).
+
+    A note that writes one of them beside a word of a side must say, for each
+    letter, that I is in or O is out, all with the letter first or all with
+    the word first; else the letters are not taken for a pair."""
+    for text in texts:
+        if not isinstance(text, str) or not ("I" in text or "O" in text or "i" in text or "o" in text or not text.isascii()):
+            continue
+        text = _NO_SIDE.sub(" ", unicodedata.normalize("NFKC", text))
+        if not _ANY_LETTER.search(text) or not _ANY_SIDE.search(text):
+            continue
+        if not _ANY_LETTER.search(_LETTERS_FIRST.sub(" ", text)):
+            continue
+        rest = _WORDS_FIRST.sub(" ", text)
+        if _ANY_LETTER.search(rest) or _ANY_SIDE.search(rest):
+            return True
+    return False
+
+
+def coded_direction(value):
+    """'in' or 'out' for a flag written as a bank's own code (01 and 02 of the report, I and O), else None. Whether a
+    column may be read so is told where it is read (report_codes, paired_letters); what the code means only here."""
+    code = letter_code(value)
+    return REPORT_CODES.get(code) or LETTERS.get(code)
+
+
 # What a flag may write beside its direction and say nothing of it: the kind of posting, or (_FLAG_ORDINARY) that it
 # is an ordinary one, which no reversal is.
 _FLAG_BESIDE = frozenset(("转账", "轉賬", "转帐", "汇款", "现金", "現金", "现钞", "现汇", "钞", "汇", "交易", "记账",
@@ -592,30 +708,41 @@ _FLAG_OWN_CURRENCY = re.compile(
 _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（）<>《》\[\]【】+\s]+")
 
 
-@lru_cache(4096)
 def compound_flag(value):
+    from . import table_structure_reading
+    return _compound_flag(value, table_structure_reading.open_currencies())
+
+
+@lru_cache(4096)
+def _compound_flag(value, joined):
     """What each part of a flag of several parts writes out (借-人民币, C-贷-CNY, 贷-冲正, 借:转账); None for one part.
 
-    currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$).
+    currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$), whose
+    writing is ``unread``.
     direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
-    借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances."""
+    借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances. ``joined``: a word of direction
+    is read off the currency it is written onto (840借), since table-structure-reading-v14."""
     from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency, _simplified
     names = {**dict.fromkeys(_ISO_CURRENCIES), **_CURRENCY}
     text = _simplified(unicodedata.normalize("NFKC", value or "")).strip().upper()
     named = "|".join(re.escape(name) if not name.isascii() else rf"(?<![A-Z]){name}(?![A-Z])"
                      for name in sorted(names, key=len, reverse=True))
+    written = text
     text = re.sub(rf"非[\W_]*(?:{named})", "|其他币种|", text)
     parts = [part for part in _FLAG_PARTS.split(re.sub(f"({named})", r"|\1|", _FLAG_MARKED.sub(r"|\1|", text))) if part]
 
-    def foreign(part):
+    def bare(part):
         way = "(?:[借贷](?:方|记)?|收入|支出|[收付](?:款|方)?|[支出入进]|转[入出]|[DC](?=[0-9])|(?<=[0-9])[DC])"
-        name = re.sub(f"(?<=.){way}$", "", re.sub(f"^{way}(?=.)", "", part))
+        return re.sub(f"(?<=.){way}$", "", re.sub(f"^{way}(?=.)", "", part))
+
+    def foreign(part):
+        name = bare(part)
         return (_format_text_names_other_currency(part)
                 or not _FLAG_OWN_CURRENCY.fullmatch(name) and bool(_FLAG_FOREIGN.fullmatch(name)))
 
     if len(parts) < 2 and (text.isdigit() or not any(map(foreign, parts))):
         return None
-    sides, currencies, marks, known, coded = set(), set(), set(), True, False
+    sides, currencies, marks, unread, known, coded = set(), set(), set(), [], True, False
     # A letter that is no flag (the A of A/C) is a bank's code only beside a word.
     code = r"[A-Z]|[0-9]{1,3}" if any(flag_word(part, beside=False) for part in parts if not part.isascii()) else r"[0-9]{1,3}"
     for part in parts:
@@ -629,13 +756,17 @@ def compound_flag(value):
             coded = True
         elif foreign(part):
             currencies.add(None)
-            known &= bool(_FLAG_FOREIGN.fullmatch(part))  # No more than the currency: 韩元, US$; not 韩元未付.
+            unread.append(bare(part))
+            name = bare(part)
+            known &= bool(_FLAG_FOREIGN.fullmatch(name if joined else part))  # No more than the currency: 韩元, US$; not 韩元未付.
+            if joined and name != part and (side := flag_word(part.replace(name, "", 1).lower(), beside=False)):
+                sides.add(side)  # 借日币, 840借
         elif part not in _FLAG_BESIDE:
             known = False  # Neither a word above nor a bank's own code.
     # Beside a word of reversal a code may be its answer: 冲正:N, 冲正0.
     known = known and len(sides) == 1 and len(currencies) < 2 and len(marks) < 2 and not (marks and coded)
     return {"direction": next(iter(sides)) if known else None, "mark": next(iter(marks), None) if known else None,
-            "currencies": tuple(sorted(currencies, key=str))}
+            "currencies": tuple(sorted(currencies, key=str)), "unread": " ".join(unread)}
 
 
 def flag_word(value, *, beside=None):
@@ -643,17 +774,18 @@ def flag_word(value, *, beside=None):
 
     beside: also what two words of one meaning or a code beside a word say; by default as the reading in force does."""
     from .table_import import _IN, _OUT
+    from .table_structure_reading import fixed_headings
+
     def plain(text):
         word = re.sub(r"\s+", "", text or "")
         return ("in" if word in _IN or word in FLAG_IN else "out" if word in _OUT or word in FLAG_OUT else None)
-    word = plain(value)
+    word = plain(value) or LETTERS.get(letter_code(value))
     if word:
         return word
     found = _FLAG_NOTE.match(re.sub(r"\s+", "", value or ""))
     if found and plain(found["main"]) and plain(found["main"]) == plain(found["note"]):
         return plain(found["main"])
     # 贷/收, 借/付: two words of one meaning, under a heading that asks for it.
-    from .table_structure_reading import fixed_headings
     if not (fixed_headings() if beside is None else beside):
         return None
     parts = {plain(part) for part in (value or "").split("/")} if "/" in (value or "") else ()
@@ -806,8 +938,9 @@ def _standing(facts, unlocated, proven):
     tables = defaultdict(list)
     for fact in facts:
         tables[fact["path"], fact.get("columns")].append(fact)
-    blank = {table for table, rows in tables.items() if len(rows) > 2 and rows[0].get("state")
-             and all(fact.get("state") == rows[0]["state"] and balance(fact) == 0 for fact in rows)}
+    blank = {table for table, rows in tables.items() if len(rows) > 2 and all(balance(fact) == 0 for fact in rows) and (
+        rows[0].get("state") and all(fact.get("state") == rows[0]["state"] for fact in rows)
+        or all(fact.get("doubt") == "unexplained" for fact in rows))}
     found = set()
     for members in _scopes([fact for fact in facts if (fact["path"], fact["header"]) not in unlocated]):
         if not any(fact.get("doubt") for fact in members):
@@ -921,7 +1054,9 @@ def question(candidates, cells, reason, field="direction"):
 
     field "direction" chooses the own account's in/out; "orientation" chooses
     whether a two-ended row moved as listed (payer to payee) or reversed;
-    "currency" whether the money is CNY."""
+    "currency" whether the money is CNY; "account" whose the rows are, the
+    account's of the part above or the one stated between the two; "party" which
+    column's number is the other party's own."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -934,8 +1069,12 @@ def valid_question(value):
     except (TypeError, ValueError):
         return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
-               "status": {"counted", "not_counted"}, "currency": {"cny", "other"}}.get(
+               "status": {"counted", "not_counted"}, "currency": {"cny", "other"},
+               "account": {"above", "stated"}}.get(
         item.get("field") if isinstance(item, dict) else None)
+    if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
+            and all(isinstance(cell, dict) for cell in item["cells"])):
+        choices = {f"column_{cell.get('column')}" for cell in item["cells"]}
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))
@@ -1102,7 +1241,7 @@ def placeholder_number(number):
 
 def _book(fact):
     """One own account and currency of one file, whichever printed header a row stands under."""
-    return fact["path"], fact["own"], fact["currency"]
+    return fact["path"], fact["own"], fact["currency"] or fact.get("open_currency") or ""
 
 
 def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
@@ -1814,7 +1953,7 @@ class _Ledgers:
         nobody explains, the same on every row of the book (00), tells none from another; 处理中 on this one does."""
         return (fact["sign"] in {"+", "-"} and not _says(fact) and fact["status"] != "other"
                 and (fact["path"], fact["row"]) not in self.unpaid
-                and (not fact.get("doubt") or fact["doubt"] == "status" and self.one_code(_book(fact))))
+                and (fact.get("doubt") in {None, "unexplained"} or fact["doubt"] == "status" and self.one_code(_book(fact))))
 
     def one_code(self, book):
         if book not in self.codes:
@@ -1904,6 +2043,12 @@ class _Ledgers:
                 return ways[0]
         return None
 
+    def step(self, fact):
+        """What the balance moved by from the row above, where that is the row's own amount one way or the other."""
+        balance, above = self.balance(fact), self.above(fact)
+        moved = None if None in (balance, above) else balance - above
+        return moved if moved and abs(moved) == Decimal(fact["amount"]) else None
+
     def returned(self, original, back):
         """Whether the reversal leaves what stood before its original."""
         paid, left = self.balance(original), self.balance(back)
@@ -1913,6 +2058,8 @@ class _Ledgers:
     def refuted(self, original, back):
         """Whether the balances say the original moved the other way, or both rows moved the money one way."""
         if original.get("sub") and back.get("sub") and original["sub"] != back["sub"]:
+            return True
+        if None not in (steps := [self.step(original), self.step(back)]) and steps[0] == steps[1]:
             return True
         moved, paid, left = self.change(original, self.way(original)), self.balance(original), self.balance(back)
         if paid is not None:
@@ -2171,8 +2318,14 @@ def _column_majorities(facts, way=None):
     return usual, asked
 
 
+def _file_code(code):
+    """Whether a flag is a number, or an I or O no pair explains."""
+    from .table_structure_reading import exported_codes
+    return bool(code) and (code.isdigit() or code in LETTERS and exported_codes())
+
+
 def _code_meanings(facts, unlocated, proven):
-    """F6: numeric flag codes with one meaning for the whole file.
+    """F6: numeric flag codes, and a lone I or O (F91), with one meaning for the whole file.
 
     A code means a direction when every row carrying it whose balance chain
     decides reads that direction, at least one does, and no two codes read
@@ -2185,7 +2338,7 @@ def _code_meanings(facts, unlocated, proven):
         regions[fact["path"], fact["header"]].append(fact)
     votes, read = defaultdict(Counter), []
     for region, members in regions.items():
-        coded = [fact for fact in members if (fact.get("code") or "").isdigit()]
+        coded = [fact for fact in members if _file_code(fact.get("code"))]
         if region in unlocated or not coded:
             continue
         card = _card_region(members)
@@ -2197,7 +2350,7 @@ def _code_meanings(facts, unlocated, proven):
     meanings = {code: next(iter(found)) for code, found in votes.items() if len(found) == 1}
     if len(set(meanings.values())) != len(meanings):
         return {}
-    codes = sorted({fact["code"] for fact in facts if (fact.get("code") or "").isdigit()})
+    codes = sorted({fact["code"] for fact in facts if _file_code(fact.get("code"))})
     if len(codes) == 2 and len(meanings) < 2 and all(len(found) == 1 for found in votes.values()):
         return _two_codes(read, codes) or meanings
     return meanings
@@ -2424,6 +2577,22 @@ def _stands_before(ledger):
               [rows, rows[::-1]])
     return max(sum(Decimal(fact["balance"]) + _written(fact) == Decimal(after["balance"])
                    for fact, after in zip(order, order[1:])) for order in orders)
+
+
+def one_currency(facts):
+    """Take the currency nobody can read from the rows of an account whose table writes another beside it, and return
+    the (path, header) they stand under. One balance column may then run through both, and the rows of either
+    alone would close by chance."""
+    written = defaultdict(set)
+    for fact in facts:
+        written[fact["path"], fact["own"]].add(fact["currency"])
+    regions = set()
+    for fact in facts:
+        if fact.get("open_currency") and len(written[fact["path"], fact["own"]]) > 1:
+            fact["currency"] = ""
+            if fact["sign"] != "0":
+                regions.add((fact["path"], fact["header"]))
+    return regions
 
 
 def flagged_books(facts):
@@ -3457,6 +3626,11 @@ def decide(facts, unlocated, failed=()):
             spoken = [fact for fact in members if fact["row"] in against | agree and not fact["flag"]]
             if any(fact["row"] in against for fact in spoken):
                 columns_asked.update(_asked(spoken, against, any(fact["row"] in agree for fact in spoken)))
+        # Whether the balances confirm (True) or deny (False) each flag I or O, in the order of its own ledger.
+        lettered = defaultdict(list)
+        for fact in sorted((fact for fact in members if fact.get("letter")), key=lambda fact: (fact["time"] or "", fact["row"])):
+            moved = chain[fact["row"]][0]
+            lettered[_ledger(fact)].append((fact["row"], None if moved is None else moved == fact["flag"]))
         for fact in members:
             key = fact["path"], fact["row"]
             if fact["status"] == "other":
@@ -3468,10 +3642,18 @@ def decide(facts, unlocated, failed=()):
             if key in returned:
                 outcomes[key] = ("direction", returned[key], RUNNING_BASIS)
                 continue
+            direction, basis = chain[fact["row"]]
+            if (direction and direction != fact["flag"] and not fact.get("reversal")
+                    and (ledger := lettered[_ledger(fact)] if fact.get("letter") else ())):
+                # I and O say less than a word: between two rows that follow them the balances overrule
+                # one, with a question. Elsewhere the row is read as with 进 and 出.
+                place = [row for row, _told in ledger].index(fact["row"])
+                if 0 < place < len(ledger) - 1 and ledger[place - 1][1] and ledger[place + 1][1]:
+                    outcomes[key] = ("direction", direction, basis, True, LETTER_BREAK_NOTE)
+                    continue
             if key in flagged:
                 outcomes[key] = flagged[key]
                 continue
-            direction, basis = chain[fact["row"]]
             doubt = None if (turn := opposed.get(key)) is None or not direction else OWED_REASON if turn else OPPOSED_REASON
             code = fact.get("code")
             if code is not None and not fact["column"] and not fact["held"]:

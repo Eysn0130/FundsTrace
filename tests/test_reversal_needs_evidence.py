@@ -554,3 +554,27 @@ def test_a_table_of_two_amount_columns_with_an_unsuccessful_row_and_no_balance_i
     paired, flows, records = _read(client, make_case, rows, headers)
     assert not paired and sorted(flows) == sorted([(C, A, "10.00"), (A, C, "3.00"), (B, A, "7.00")])
     assert table_amount_sign.SUSPECT_FIELD in records[5]["details"]
+
+
+@pytest.mark.parametrize("word", ["冲正", "撤销", "冲账"])
+@pytest.mark.parametrize("flags", ["出出", "进进", "出进", "进出"])
+@pytest.mark.parametrize("clock", ["09:00:00", "09:00:40"], ids=["one moment", "later"])
+def test_two_rows_the_balance_moves_one_way_are_no_reversal(client, make_case, word, flags, clock):
+    """300 in and 300 in again: whatever the second says, nothing came back; both count and it is marked."""
+    def row(time, amount, way, balance, text="转账"):
+        return [f"2030-06-01 {time}", A, "", amount, way, balance, "CNY", "", text]
+    table = [row("08:00:00", "700.00", "进", "88700.00"), row("09:00:00", "300.00", flags[0], "89000.00"),
+             row(clock, "300.00", flags[1], "89300.00", word)]
+    paired, flows, records = _read(client, make_case, table)
+    assert not paired and [flow[-1] for flow in flows].count("300.00") == 2, flows
+    # 冲账 is also a word for settling a debt: alone it says no reversal and is not marked.
+    assert (table_amount_sign.SUSPECT_FIELD in records[4]["details"]) == (word != "冲账")
+
+
+def test_a_reversal_of_one_moment_that_returns_the_balance_still_pairs(client, make_case):
+    def row(time, amount, way, balance, text="转账"):
+        return [f"2030-06-01 {time}", A, "", amount, way, balance, "CNY", "", text]
+    paired, flows, _ = _read(client, make_case, [
+        row("08:00:00", "700.00", "进", "88700.00"), row("09:00:00", "300.00", "出", "88400.00"),
+        row("09:00:00", "300.00", "出", "88700.00", "冲正")])
+    assert paired == {3, 4} and len(flows) == 1

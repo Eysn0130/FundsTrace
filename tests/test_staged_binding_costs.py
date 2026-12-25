@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from app import evidence_resolution, import_staging as staging, table_archive, table_import
-from test_folder_evidence import account, archive, complete, preview, table, transaction
+from test_folder_evidence import account, archive, complete, preview, staging_closed, table, transaction
 from test_table_cancellations import source
 
 
@@ -300,7 +300,7 @@ def test_public_occurrence_write_failure_closes_staging_and_preserves_case(clien
     job = complete(client, cid, view)
     assert job["stage"] == "error"
     assert snapshot(database, cid) == before
-    assert stores and all(store._closed for store in stores)
+    assert staging_closed(stores)
 
 
 def test_staging_serializes_packed_notes_with_one_read_per_record(database, monkeypatch):

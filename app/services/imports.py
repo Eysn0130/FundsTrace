@@ -1201,7 +1201,7 @@ READING_HISTORY_LINKS = "_reading_history_links"
 def _reading_facts(row):
     """The money facts a structure reading must agree on: time, amount, currency and both accounts."""
     from .import_posting_overlap import _key
-    return _key({**row, "currency": row.get("currency") or "CNY"})
+    return _key({**row, "currency": importer._currency_or(row.get("currency"), "CNY")})
 
 
 def _local_reading_sources(case_id, sources):
@@ -1278,7 +1278,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     additions = store.mapping() if store is not None else {}
     sources = set()
     descriptions = structure.description_regions(plan)
-    excluded_regions = descriptions | {
+    excluded_regions = set(descriptions) | {
         (entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
         if entry.get("basis") == "manual_override"}
     headers = {d["member_path"]: d.get("header_rows", ()) for d in plan["documents"]} if excluded_regions else {}
@@ -3053,7 +3053,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
                 raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
-            import_column_decision.supersede(request)
+            # A stated layout or edited columns name every column anew: nothing earlier is kept.
+            named = getattr(body, "mapping", None) if column_edits is None else None
+            earlier = json.loads(session["mapping_json"] or "{}") if named else {}
+            import_column_decision.supersede(request, {
+                field for field, column in (named or {}).items() if earlier.get(field) == column})
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
             released = import_column_decision.release_unqualified(request)
@@ -3522,9 +3526,13 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 # Structure reading v2 (F75) marks a counted row that reads like a total its
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
-_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
+_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
+    table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
+    table_structure_reading.TAIL_QUESTION_FIELD}
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
+# Unit-statement reading v4 asks which currency a heading line leaves open.
+_READING_DETAILS[unit_statement_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {unit_statement_reading.CURRENCY_QUESTION_FIELD}
 # I1 (H3): the columns a row's own identity came from, its marks, and its own
 # card (in the source-ledger observation) are compared too.
 _READING_DETAILS[identity_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {

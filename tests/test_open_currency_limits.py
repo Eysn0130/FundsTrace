@@ -1,0 +1,197 @@
+"""What names an open currency and what does not, how it is asked about, and that older readings stand as they were."""
+import io
+import json
+
+from openpyxl import Workbook
+import pytest
+
+from app import source_ledger, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
+from app.services import cases
+from test_card_ledger_direction import _csv, _import
+
+OWN, OTHER = "6222000000000018", "6222000000000026"
+HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "账户币种"]
+
+
+def _row(flag="借", currency="人民币", account="", day=2, amount="50.00"):
+    return [f"2024-01-0{day} 10:00:00", OWN, OTHER, flag, amount, currency, account]
+
+
+def _read(head, *rows, above=(), **readings):
+    text = "".join(",".join(line) + "\n" for line in above).encode() + _csv(head, list(rows))
+    return table_import.parse(text, suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              **{"_structure_reading": True, **readings})
+
+
+def _booked(plan):
+    return [(str(row["amount"]), row["currency"]) for row in plan["rows"]]
+
+
+def _asked(plan):
+    return [record["source_row"] for record in plan["records"] if table_amount_sign.QUESTION in record["details"]]
+
+
+@pytest.mark.parametrize("cell,account,counted", [
+    ("01", "人民币", "CNY"), ("XX", "美元", "USD"), ("韩元", "韩元", "韩元"), ("840", "美元", "USD"), ("港元户", "港币", "HKD"),
+    ("840", "人民币", "840"), ("韩元", "人民币", "韩元"), ("日币", "人民币", "日币"), ("美钞", "人民币", "美钞"),
+    ("港元户", "人民币", "港元户"), ("韩元", "美元", "韩元"), ("0840", "美元", "USD"), ("0840", "人民币", "0840"),
+    *((cell, "人民币", cell) for cell in ("578", "挪威克朗", "外币", "外汇", "非人民币", "其他币种", "美元(现钞)", "美元-840", "HK$", "€", "$",
+                                          "USD/CNY", "韩元(KRW)", "US", "现汇", "KZT", "USD1", "840USD", "DOLLAR", "USA", "OTHER",
+                                          "NON-CNY", "XYZ", "398", "104", "012", "KZT/CNY", "人民币KZT", "人民币/坚戈", "CNY/398",
+                                          "除人民币外", "不是人民币", "EX-CNY")),
+    *((cell, "美元", cell) for cell in ("美元/KZT", "USD/398", "非美元", "NON-USD", "除美元外")),
+    ("美元(现钞)", "美元", "USD"), ("USD/CNY", "美元", "USD/CNY"), ("A1", "人民币", "CNY"), ("未知", "人民币", "CNY"),
+    ("人民币万元", "人民币", None), ("万元", "人民币", None), ("人民币万元", "美元", None)])
+def test_another_column_names_no_cell_that_speaks_of_another_currency_or_writes_a_scale(cell, account, counted):
+    plan = _read(HEAD, _row(currency=cell, account=account))
+    assert _booked(plan) == ([("50.00", counted)] if counted else [])
+    if counted not in ("CNY", "USD", "HKD"):
+        assert counted is None or _asked(plan) == [2]
+
+
+@pytest.mark.parametrize("cell", ["840", "韩元", "美钞", "人民币万元", "578", "美元(现钞)", "外币", "€"])
+def test_a_flag_or_the_heading_of_the_amount_against_the_currency_cell_waits(cell):
+    """As 币种 美元 beside 借-韩元 does; 01 speaks of nothing and is named by either."""
+    head = HEAD[:6]
+    yuan = [*head[:4], "交易金额(人民币)", "币种"]
+    for names, flag in ((head, "借-人民币"), (yuan, "借")):
+        assert not _booked(_read(names, _row(flag, cell)[:6]))
+        assert _booked(_read(names, _row(flag, "01")[:6])) == [("50.00", "CNY")]
+    assert not _booked(_read(head, _row("借-美元", "韩元")[:6]))
+    assert _booked(_read(head, _row("借-美元", "840")[:6])) == [("50.00", "USD")]
+
+
+def test_a_sum_never_takes_in_the_cell_that_speaks_of_another_currency(client, make_case):
+    cid = make_case("SYN-币种不点名")
+    _import(client, cid, "a.csv", _csv(HEAD, [_row(day=1, amount="15.00"), _row(currency="840", account="人民币"),
+                                              _row(currency="人民币万元", account="人民币", day=3)]))
+    totals = {item["currency"]: item["amount"] for item in client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]}
+    assert totals["CNY"] == "15.00" and totals["840"] == "50.00"
+    assert {group["currency"]: group["count"] for group in cases.undecided_groups(int(cid))}["840"] == 1
+
+
+@pytest.mark.parametrize("version", [12, 13])
+def test_older_readings_read_what_they_read(version):
+    booked = [*HEAD[:6], "入账金额", "入账币种"]
+    old = {"_structure_reading": version, "_unit_statement": 3}
+    assert table_structure_reading.VERSION == 15 and unit_statement_reading.VERSION == 4
+    assert _booked(_read(booked, [*_row(currency="美元", amount="10.00")[:6], "72.00", "-"], **old)) == [("10.00", "USD")]
+    assert _booked(_read(booked, [*_row(currency="美元", amount="10.00")[:6], "72.00", "-"])) != [("10.00", "USD")]
+    assert not _booked(_read(HEAD[:6], _row("借-人民币", "840")[:6], **old))
+    assert not _booked(_read(HEAD[:6], _row("借-人民币", "01")[:6], **old))
+    opposed = _read(HEAD[:6], _row("借-美元", "人民币")[:6], **old)
+    assert not opposed["rows"] and not _asked(opposed) and _asked(_read(HEAD[:6], _row("借-美元", "人民币")[:6]))
+    assert not _booked(_read([*HEAD[:5], "账户币种"], [*_row("借-非美元")[:5], "美元"], **old))
+    assert not _booked(_read(HEAD[:6], _row("840借", "美元")[:6], **old))
+    assert _booked(_read(HEAD[:6], _row("840借", "美元")[:6])) == [("50.00", "USD")]
+
+
+@pytest.mark.parametrize("above", ["账号：" + OWN + " 美元", "币种：美元"])
+@pytest.mark.parametrize("flag", ["借-美元", "借-韩元", "借-非美元"])
+def test_a_flag_that_names_no_currency_counts_below_a_line_that_names_one(above, flag):
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+    plan = _read(head, _row(flag)[:5], _row("贷", day=3)[:5], above=[[above]])
+    assert _booked(plan)[-1][1] not in ("CNY", "USD") and _asked(plan)
+    assert plan["records"][-1]["disposition"] == "accepted" and plan["records"][-1]["source_row"] == 4
+
+
+@pytest.mark.parametrize("line", ["美元账户交易明细", "备注：美元账户", "备注：币种：美元", "备注:USD"])
+def test_a_currency_named_beside_the_table_is_one_question_of_the_case(client, make_case, line):
+    head, cid = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"], make_case("SYN-表外币种")
+    _import(client, cid, "a.csv", (line + "\n").encode() + _csv(head, [_row(day=day)[:5] for day in (1, 2, 3)]))
+    questions = source_ledger.open_questions(int(cid))
+    assert [(item["field"], item["state"], item["currency"]) for item in questions] == [("currency", "counted", "")]
+    assert cases.undecided_groups(int(cid)) == [{"currency": "", "count": 1}]
+    assert "1 条记录币种待判定，已照常计入" in source_ledger.question_export_note(int(cid))
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "", "amount": "150.00"}]
+
+
+def test_a_payment_s_own_remark_names_no_currency():
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "备注"]
+    for words in ("美元账户", "币种：美元", "备注：美元账户"):
+        assert _booked(_read(head, [*_row()[:5], words], [*_row(day=3)[:5], ""])) == [("50.00", "CNY")] * 2
+
+
+def test_each_sheet_that_names_a_foreign_currency_asks_once():
+    book = Workbook()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+    for number, sheet in enumerate((book.active, book.create_sheet("二"))):
+        for line in (["美元账户交易明细"], head, *([row[0], OWN[:-1] + str(number), *row[2:5]] for row in (_row(day=1), _row(day=3)))):
+            sheet.append(line)
+    raw = io.BytesIO()
+    book.save(raw)
+    plan = table_import.parse(raw.getvalue(), suffix=".xlsx", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == [""] * 4 and _asked(plan) == [3, 3]
+
+
+def _plain(*lines):
+    width = max(map(len, lines))
+    return table_import.parse("\n".join(",".join([*line, *[""] * (width - len(line))]) for line in lines).encode(), suffix=".csv",
+                              _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+
+
+PLAIN = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+
+
+def _currencies(plan):
+    return [row["currency"] for row in plan["rows"]]
+
+
+def test_a_foreign_flag_is_seen_whatever_its_row_lacks_and_wherever_the_columns_stand():
+    near, far = _row(day=1)[:5], _row(day=2)[:5]
+    other = [["本方账号", "对方账号", "交易时间", "收付标志", "摘要", "交易金额"],
+             [OWN, near[2], "2024-01-03 10:00:00", "借-美元", "货款", "50.00"], [OWN, near[2], "2024-01-04 10:00:00", "贷", "货款", "50.00"]]
+    assert _currencies(_plain(PLAIN, near, far, *other))[-1] == "币种待定"
+    for flag in ("借-韩元", "借-外汇"):
+        plan = _plain(PLAIN, near, ["不详", OWN, near[2], flag, ""], far)
+        assert _currencies(plan) == ["币种待定"] * 2 and _asked(plan)
+
+
+@pytest.mark.parametrize("words", ["美元活期账户", "美元帐户", "对公美元账户", "本公司美元账户", "此账户为美元户", "美元往来户", "美元流水", "以美元计",
+                                   "按美元计价", "美元(USD)", "USD(美元)", "本外币账户", "美元账户，结汇", "美元账户 利息按季结算", "美元账户；费用另计",
+                                   "美元账户。收款请注明", "美元户 代发工资", "美元账户（工资户）", "美元理财账户", "学校美元账户"])
+def test_a_remark_outside_the_table_is_read_as_the_words_without_its_label(words):
+    rows = _row(day=1)[:5], _row(day=2)[:5]
+    for lines in ([["备注：" + words], PLAIN, *rows], [["备注：", words], PLAIN, *rows], [PLAIN, *rows, ["备注：" + words]]):
+        plan = _plain(*lines)
+        assert _currencies(plan) == [""] * 2 and len(_asked(plan)) == 1
+    for words in ("购汇美元", "美元结汇", "美元货款", "汇出 USD 100", "购汇 USD", "转入美元账户"):
+        assert _currencies(_plain(["备注：" + words], PLAIN, *rows)) == ["CNY"] * 2
+
+
+@pytest.mark.parametrize("column", [3, 6])
+def test_an_unread_payment_s_own_words_leave_the_table_in_yuan(column):
+    head = [*PLAIN[:3], "对方户名", *PLAIN[3:], "备注"]
+    first, last = ([*row[:3], "合成", *row[3:5], ""] for row in (_row(day=1), _row(day=3)))
+    broken = ["", OWN, first[2], "合成", "借", "见附件", ""]
+    broken[column] = "美元账户"
+    assert _currencies(_plain(head, first, broken, last)) == ["CNY"] * 2
+
+
+def test_each_foreign_currency_of_a_sheet_asks_with_its_own_line():
+    parts = [([f"{name}账户交易明细"], PLAIN, _row(day=day)[:5]) for day, name in enumerate(("美元", "港币", "美元"), 1)]
+    plan = _plain(*(line for part in parts for line in part))
+    assert _currencies(plan) == [""] * 3 and _asked(plan) == [3, 6]
+    questions = [json.loads(record["details"][unit_statement_reading.CURRENCY_QUESTION_FIELD]) for record in plan["records"]
+                 if record["details"].get(unit_statement_reading.CURRENCY_QUESTION_FIELD)]
+    assert [(question["line"], question["candidates"]) for question in questions] == [(1, ["CNY", "USD"]), (4, ["CNY", "HKD"]), (7, ["CNY", "USD"])]
+
+
+@pytest.mark.parametrize("line", ["打印人：李元", "经办：张美元", "制表人 王元", "客户经理：李元，电话95588", "外币业务请咨询95588", "本对账单不含外币账户",
+                                  "USD/CNY 7.10", "备注：购汇美元"])
+def test_a_footer_in_the_column_of_the_flags_is_no_flag(line):
+    rows = [[flag, f"2024-01-0{day} 10:00:00", OWN, OTHER, "50.00"] for day, flag in enumerate("借贷", 1)]
+    assert _currencies(_plain(["借贷标志", "交易时间", "本方账号", "对方账号", "交易金额"], *rows, [line])) == ["CNY"] * 2
+
+
+@pytest.mark.parametrize("amount", ["US$50.00", "USD 50.00", "€50.00"])
+def test_an_unread_payment_s_foreign_amount_keeps_the_table_open(amount):
+    rows = _row(day=1)[:5], ["", OWN, OTHER, "借", amount], _row(day=3)[:5]
+    plan = _plain(PLAIN, *rows)
+    assert _currencies(plan) == [""] * 2 and _asked(plan)
+
+
+@pytest.mark.parametrize("first,then", [("韩元账户交易明细", "泰铢账户交易明细"), ("币种：XYZ", "币种：ABC")])
+def test_two_currencies_without_a_code_ask_apart(first, then):
+    plan = _plain([first], PLAIN, _row(day=1)[:5], [then], PLAIN, _row(day=2)[:5])
+    assert _currencies(plan) == [""] * 2 and _asked(plan) == [3, 6]

@@ -126,6 +126,11 @@ def _optional_summary_groups(case_id, rows, special, scope):
     return extra
 
 
+def _book(case_id, **asked):
+    from .source_ledger import settled_flows_sql
+    return settled_flows_sql(case_id, **asked)
+
+
 def _standing_flows(case_id):
     """The effective flows, and those a reversal of another file takes back: that pair rests on which records
     are one payment (case_reversals.py), so their groups and answers stand while it does."""
@@ -135,13 +140,13 @@ def _standing_flows(case_id):
 
 def _candidates(case_id, summary_scope=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one."""
-    fields = ",".join("f." + name for name in _FACT_FIELDS)
+    fields, book = ",".join("f." + name for name in _FACT_FIELDS), _book(case_id)
     rows = db.q_raw(f"""with dup as materialized (
-            select id from flows where case_id=?
+            select id from {book} where case_id=?
             qualify count(*) over (partition by trade_time_utc is not null,coalesce(trade_time_utc,trade_time),
                 amount,currency,coalesce(payer_account,''),coalesce(payee_account,''),
                 coalesce(self_account,''),coalesce(self_name,''))>1)
-        select f.id,{fields} from flows f join dup d on d.id=f.id
+        select f.id,{fields} from {book} f join dup d on d.id=f.id
         where f.case_id=? and f.id in (select id from {_standing_flows(case_id)} where case_id=? and id in (select id from dup))
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
@@ -158,7 +163,7 @@ def _candidates(case_id, summary_scope=None):
     special = db.q_raw(f"""with coarse as materialized (
             select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
                    coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
-            from flows where case_id=? and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            from {book} where case_id=? and id in (select id from {_standing_flows(case_id)} where case_id=?)
             qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
         flagged as (select distinct fs.flow_id from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
@@ -333,12 +338,13 @@ def _links(case_id):
                                                               [case_id, headings, case_id])]
     if not linked:
         return set(), set(), {}
+    book = _book(case_id)
     flows = {row["id"]: row for row in db.q_raw(f"""
             with linked as materialized (
-              select * from flows where case_id=? and id in (select unnest(?::bigint[])))
+              select * from {book} where case_id=? and id in (select unnest(?::bigint[])))
             select distinct f.id,f.trade_no,f.trade_time,f.trade_time_utc,f.amount,f.currency,
                    coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,coalesce(f.self_account,'') own
-            from flows f join linked l on f.case_id=l.case_id and f.currency=l.currency
+            from {book} f join linked l on f.case_id=l.case_id and f.currency=l.currency
               and coalesce(f.payer_account,'')=coalesce(l.payer_account,'')
               and coalesce(f.payee_account,'')=coalesce(l.payee_account,'')
               and coalesce(f.self_account,'')=coalesce(l.self_account,'')
@@ -410,6 +416,7 @@ def _shared_numbers(case_id):
              for item in (said.split(":"),) if len(item) == 3 and item[1].isascii() and item[1].isdigit() and len(item[1]) < 10}
     if not asked:
         return set(), {}
+    book = _book(case_id)
     found = db.q_raw(f"""
             with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row,
                 unnest(?::varchar[]) number),
@@ -421,14 +428,14 @@ def _shared_numbers(case_id):
                 join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active),
             -- A named row whose material was withdrawn: another file may still state its flow, found by its facts and number.
             placed as (select asked,flow_id from named
-                union select k.id,f.id from asked k join flows a on a.case_id=? and a.id=k.id
-                join flows f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
+                union select k.id,f.id from asked k join {book} a on a.case_id=? and a.id=k.id
+                join {book} f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
                   and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
                   and left(sha256(coalesce(f.trade_no,'')),12)=k.number
                   and (coalesce(f.self_account,'')='' or coalesce(a.self_account,'')='' or f.self_account=a.self_account)
                 where not exists (select 1 from named n where n.asked=k.id and n.sha=k.sha and n.source_row=k.source_row))
-            select a.id as asked,f.id from placed p join flows a on a.case_id=? and a.id=p.asked
-            join flows f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
+            select a.id as asked,f.id from placed p join {book} a on a.case_id=? and a.id=p.asked
+            join {book} f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
               and f.amount=a.amount and f.currency=a.currency
               and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
               and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
@@ -1507,7 +1514,7 @@ def _records(case_id, flow_ids, rows=None):
     if not flow_ids:
         return {}
     flows = {row["id"]: row for row in db.q_raw(
-        """select id,trade_time,amount,currency,summary,trade_no,balance from flows
+        f"""select id,trade_time,amount,currency,summary,trade_no,balance from {_book(case_id, every=True)}
            where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])}
     if rows is None or any(flow_id not in rows for flow_id in flow_ids):
         rows = _rows(case_id, flow_ids)

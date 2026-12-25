@@ -2221,9 +2221,10 @@ def _covered_balances(case_id):
     statements = balance_chain._statements(case_id)
     if not statements:
         return set()
-    scopes = {(item["account"], item["currency"]) for item in statements}
+    from .source_ledger import settled_flows_sql
+    scopes, book = {(item["account"], item["currency"]) for item in statements}, settled_flows_sql(case_id, every=True)
     keys = {}
-    for row in _query("""select distinct self_account,currency from flows
+    for row in _query(f"""select distinct self_account,currency from {book}
             where case_id=? and currency in (select unnest(?::varchar[]))""",
                       [case_id, sorted({item["currency"] for item in statements})]):
         key = balance_chain.account_key(row["self_account"])
@@ -2233,7 +2234,7 @@ def _covered_balances(case_id):
         return set()
     spans = {}
     whole = {}
-    for row in _query("""select id,self_account,currency,trade_time,trade_time_utc from flows
+    for row in _query(f"""select id,self_account,currency,trade_time,trade_time_utc from {book}
             where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, list(keys)]):
         scope = keys[row["self_account"]], row["currency"]
         if scope not in scopes or not (span := balance_chain._wall_span(row)):

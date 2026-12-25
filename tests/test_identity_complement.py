@@ -916,9 +916,9 @@ def test_old_automatic_card_echo_never_becomes_an_account_on_summary_edit(client
     changed = remap(client, case, view, summary="自定附录")
     assert "self_account" not in changed["mapping"]
     # Read again, the query card is the own one and the bare card only marks it.
-    assert changed["table_summary"]["reason_counts"] == {"transaction_valid": 1, "invalid_currency": 1}
+    assert changed["table_summary"]["reason_counts"] == {"transaction_valid": 2}  # ??? counts, its currency open (2026-12-24).
     job, flows, _stats = committed(client, case, changed)
-    assert [f["raw_self_account"] for f in flows] == ["SYN-QUERY-12"]
+    assert [f["raw_self_account"] for f in flows if f["currency"] == "CNY"] == ["SYN-QUERY-12"]
     assert job["result"]["readings"][key] == identity_complement.POLICY
 
 
@@ -988,12 +988,11 @@ def test_v1_cleared_account_cannot_restore_an_alias_when_committing_or_editing(c
     assert not db.q("select id from flows where case_id=?", [case])
     changed = remap(client, case, saved, revision=saved["ready_evidence"]["revision"], summary="自定附录")
     assert "self_account" not in changed["mapping"]
-    if not row_proved:
-        # Two cards that differ withhold nothing: the query card is the own one.
-        expected = {"transaction_valid": 1}
+    # Two cards that differ withhold nothing: the query card is the own one. Nor does a currency written ???.
+    expected = {"missing_identity": 1, "transaction_valid": 1} if row_proved else {"transaction_valid": 1}
     assert changed["table_summary"]["reason_counts"] == expected
     _job, flows, _stats = committed(client, case, changed)
-    assert [f["raw_self_account"] for f in flows] == ([] if row_proved else ["SYN-QUERY-12"])
+    assert [f["raw_self_account"] for f in flows] == (["234567891010"] if row_proved else ["SYN-QUERY-12"])
 
 
 def test_manual_v1_account_choice_survives_summary_edit(client, make_case, monkeypatch):
