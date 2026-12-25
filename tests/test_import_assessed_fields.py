@@ -37,7 +37,8 @@ CASES = {"balance": ("本次账面余额", 6, "balance__chain_closed"),
          "amount, unfamiliar": ("钱数", 5, "amount__unfamiliar_chain_closed"),
          "trade_time": ("业务时间戳", 1, "trade_time__only_date"),
          "trade_time, unfamiliar": ("款项发生时间", 1, "trade_time__unfamiliar_only_date"),
-         "trade_time, answered": ("款子划走时间", 1, "trade_time__unfamiliar_heading_answered")}
+         "trade_time, answered": ("款子划走时间", 1, "trade_time__unfamiliar_heading_answered"),
+         "trade_time, abbreviated": ("DONGZHANGSJ", 1, "trade_time__unfamiliar_heading_answered")}
 
 
 def _table(field):

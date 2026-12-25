@@ -3727,10 +3727,12 @@ _OTHER_ITEM = {"trade_time": re.compile(
 _OTHER_LIST = re.compile(r"合同|协议编号|订单(?!号)|发票|笔数|次数|审批|报销|采购|供应商|单价|数量|持仓|授信|日均")
 
 
-def unfamiliar_use(heading, decided, profile):
+def unfamiliar_use(heading, decided, profile, *, written=False):
     """The use a heading no rule knows may still have in a region that states no time, or no money, at all (F93).
 
-    `decided` holds the region's fields. It only lets the column be asked about; what it holds never decides it."""
+    `decided` holds the region's fields. It only lets the column be asked about; what it holds never decides it.
+    `written`: every posting writes a day in this column. Then its heading (DONGZHANGSJ, TRF_TS) needs no word for one,
+    as long as it names no other event."""
     fields = set(decided)
     timed, paid = "trade_time" in fields, bool(fields.intersection((*_POSTED_MONEY, *_MODEL_COVERS["amount"])))
     if timed == paid or _model_confirm_headings(heading, profile, READING_PROFILES):
@@ -3738,7 +3740,8 @@ def unfamiliar_use(heading, decided, profile):
     field, base = "amount" if timed else "trade_time", _header_parts(heading, profile)[0]
     if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(
             base.replace("发生日", "") if field == "trade_time" and table_structure_reading.plain_headings() else base)
-            or not _ITEM_WORD[field].search(base) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
+            or not _ITEM_WORD[field].search(base) and not (
+                field == "trade_time" and written and table_structure_reading.days_under_any_heading()) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
         return None
     return field
 
@@ -3778,11 +3781,12 @@ def _can_state(heading, column, postings, candidates, profile):
     heading = _text(_literal_tier_cell(heading))
     hints = _model_confirm_headings(heading, profile, READING_PROFILES)
     lacking = _POSTED_MONEY if candidates.get("trade_time") else ("trade_time",)
-    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile) is None:
-        return False
     cells = [line[column] if column < len(line) else None for line in postings]
+    timed = lacking == ("trade_time",) and all(_time(cell) is not None for cell in cells)
+    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile, written=timed) is None:
+        return False
     if lacking == ("trade_time",):
-        return all(_time(cell) is not None for cell in cells)
+        return timed
     written = [cell for cell in cells if _cell_present(cell)]
     return bool(written) and all(_money_cell(cell) and not re.fullmatch(r"\d{8,}", _text(cell)) for cell in written)
 
@@ -13464,7 +13468,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
-                and field != unfamiliar_use(_text(headers[index]), candidates, profile)
+                and field != unfamiliar_use(_text(headers[index]), candidates, profile, written=True)
                 # The user may name the time or the amount of a table that has none, whatever its heading says.
                 and not (basis == "manual_override" and field in ("trade_time", "amount"))
                 or field == "trade_no" and query_owner):

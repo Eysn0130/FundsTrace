@@ -132,6 +132,22 @@ def test_a_table_that_lacks_one_of_the_two_is_opened_and_held_for_that_column(he
     assert _held(_read(head, version=12)) == ([], {"unknown_table": 41})
 
 
+@pytest.mark.parametrize("name", ["DONGZHANGSJ", "TRF_TS", "RQ", "打款那天"])
+def test_a_column_of_days_under_a_heading_without_a_day_word_opens_the_table(name):
+    plan = _read(_head(交易日期=name))
+    assert not plan["rows"] and _held(plan) == ([1], {"missing_time": 40})
+    assert _held(_read(_head(交易日期=name), version=18)) == ([], {"unknown_table": 41})
+    # One row without a day, and the column is no time of the postings.
+    lines = _rows(_head(交易日期=name))
+    lines[7][0] = "见附件"
+    assert _held(_plan(lines)) == ([], {"unknown_table": 41})
+
+
+@pytest.mark.parametrize("name", ["OPEN_DT", "EXPIRE_TS", "发证时点"])
+def test_a_column_of_days_whose_heading_names_another_event_opens_nothing(name):
+    assert _held(_read(_head(交易日期=name))) == ([], {"unknown_table": 41})
+
+
 @pytest.mark.parametrize("head", [
     _head(交易日期="开户日期"), _head(发生额="积分"), _head(交易日期="办理日期", 发生额="钱数"),
     # Neither side's account is named: an approval list or a contract, no ledger.
