@@ -72,7 +72,8 @@ def file_work(facts):
     if not changed:
         return False
     # The file stands before the word for the work, or right behind it: 合并这两个 PDF, and not 合并成一个 PDF.
-    behind = re.match(rf"(?:合并|拆分|拆开|压缩|重命名)[^成为到进在放给和，,。]{{0,8}}(?:{_FILE})", question[changed.start():], re.I)
+    behind = not re.search("[把将]", question[:changed.start()]) and re.match(
+        rf"(?:合并|拆分|拆开|压缩|重命名)(?:一下|[这那两二三四五几\d个份些张的\s])*(?:{_FILE})", question[changed.start():], re.I)
     if not behind and not re.search(_FILE, question[:changed.start()], re.I):
         return False
     return not (asks_books(re.sub("转(?:换|成|为|到)", "", question)) or re.search("多少|几笔|哪|谁|什么|查|列|统计|汇总|分析|明细|款|金额|总额|数额|收支|进出|账|结果|记录|数据", question)

@@ -316,7 +316,8 @@ def test_work_on_a_file_is_told_from_the_books_as_a_file(ask, question, only):  
 @pytest.mark.parametrize("question, only", [
     ("把大额的合并成一个 Excel", False), ("把 3 月的合并成一个 Excel 文件", False), ("把每个人的改成 Excel", False), ("把老李的合并到一个 Excel", False),
     ("把大额的合并成一张 Excel 表", False), ("把大额的合并成 1 个 Excel", False), ("把大额的合并成同一个 Excel", False), ("把大额的合并进 Excel", False), ("把大额的合并后放进一个 Excel", False),
-    ("把大额的合并在一个 Excel 里", False), ("把大额的合并，给我一个 Excel", False), ("把大额的合并成 PDF 和 Excel", False),
+    ("把大额的合并在一个 Excel 里", False), ("把大额的合并，给我一个 Excel", False), ("把大额的合并成 PDF 和 Excel", False), ("把大额的合并导出 Excel", False), ("把大额的合并做一个 Excel", False), ("把大额的合并 Excel 发我", False), ("把大额的拆分 3 个 Excel", False),
+    ("大额的合并导出 Excel", False), ("合并一下这几个 PDF", True),
     ("合并这两个 PDF", True), ("把这两个 PDF 合并成一个 PDF", True), ("把附件压缩", True), ("压缩这个文件", True), ("把附件里的两张图片合并成 PDF", True)])
 def test_the_file_that_is_made_is_not_the_one_changed(ask, question, only):  # noqa: F811
     asked = ask()
