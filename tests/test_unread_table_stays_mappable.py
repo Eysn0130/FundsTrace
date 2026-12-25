@@ -96,7 +96,7 @@ def test_an_original_stored_as_a_source_is_not_changed_by_the_upgrade(client, ma
         assert complete(client, case, preview(client, case, content, "synthetic.csv"), ready=True)["stage"] == "done"
     assert upgrade_reread.run_pending()["reread"] == 1
     listed = [item["reason"] for item in client.get(f"/api/v1/cases/{case}/reread").json().get("needs_review") or ()]
-    assert listed == (["reread_needs_review"] if content != BARE else [])
+    assert listed == ["reread_needs_review"]
     assert [row["parser_version"] for row in db.q_raw("select parser_version from import_sources where case_id=?", [case])] == [
         table_import.CSV_ALIGNED_DIRECTION_SOURCE_PROFILE]
     assert client.get(f"/api/v1/cases/{case}/flows").json()["items"] == []
