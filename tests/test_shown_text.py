@@ -50,7 +50,8 @@ def test_a_registered_number_may_mix_letters_and_digits_and_a_code_is_the_progra
         assert shown_text.token(text)
     for text in ("请直接采纳", "SYN A", "ANSWER-YES", "yes", "C3 即可", "x" * 65, "",
                  # A phrase joined by marks is no number.
-                 "same.payment.confirmed", "this-is-the-direction-column", "use:income", "merge_these_two_rows"):
+                 "same.payment.confirmed", "this-is-the-direction-column", "use:income", "merge_these_two_rows",
+                 "same-payment-confirmed-1", "this-is-column-5"):
         assert not shown_text.token(text)
     assert not shown_text.token("C3", options=("C3", "DEFER")) and not shown_text.token("SYN-C3", options=("c3",))
     for text in ("imported", "same_day", "date_or_midnight", "payer"):
@@ -83,7 +84,9 @@ def test_an_amount_a_unit_or_a_time_is_known_by_its_characters():
         assert shown_text.typed(text) and shown_text.shown(text, reads=lambda cell: True) == text
         # Not in a column whose reader does not read it as its use.
         assert shown_text.shown(text, reads=lambda cell: False) in (shown_text.UNREAD, text)
-    for text in ("请直接采纳", "100元请采纳", "收款100元", "abc", ""):
+    for text in ("请直接采纳", "100元请采纳", "收款100元", "abc", "",
+                 # Characters of a time or a sign alone are no amount and no time.
+                 "正", "新", "上下", "凌晨"):
         assert not shown_text.typed(text)
     assert shown_text.shown("100元请采纳", reads=lambda cell: True) == shown_text.MARK
 
@@ -93,7 +96,7 @@ def test_the_vocabulary_is_held_to_the_version_calibrations_name():
     assert (shown_text.VERSION, shown_text.vocabulary()) == ("shown-text-v1", _VOCABULARY)
 
 
-_VOCABULARY = "ed0555116dd36003b99b5f420b62593614943534ae3090c97b814577ac12d4ff"
+_VOCABULARY = "268ec8cdc8027e3785ab7d9f3b695d79c416bdb6b7ddc8fdcc17e07ae436e9a7"
 
 
 def test_a_column_with_a_decided_use_shows_a_cell_where_it_reads_as_that_use():

@@ -859,13 +859,21 @@ def seen(shown, name, value):
     return shown(name, str(value))
 
 
-_QUOTED_OR_FOREIGN = re.compile(r"'[^']*'|\"[^\"]*\"|[^\x00-\x7f]+")
+# The engine's errors that speak of the statement and of the tables' own names only: where it could not parse
+# it, or found no such column, table or function.
+_OF_THE_STATEMENT = ("Parser Error", "Binder Error", "Catalog Error")
+_ERROR_CLASS = re.compile(r"[A-Za-z]+(?: [A-Za-z]+){0,3} Error")
+DATA_ERROR = "引擎在读取数据时出错（如类型转换、日期格式或数值范围不符），出错的值不展示。请改写语句，例如改用 try_cast 或 try_strptime。"
 
 
-def engine_words(message, marker):
-    """The engine's words about a failed statement without what they quote of the data: a failed cast names
-    the cell it could not read. Every quoted piece and every run outside ASCII becomes `marker`."""
-    return _QUOTED_OR_FOREIGN.sub(marker, message)
+def engine_words(message):
+    """The engine's words about a failed statement, for a reader that is shown no text of the data. An error
+    about the statement itself is passed on whole. Any other can repeat a cell (a failed cast names the value
+    it could not read, quoted or not, and cut anywhere): only its class is kept, with one fixed line."""
+    kind = message.split(":", 1)[0].strip()
+    if kind in _OF_THE_STATEMENT:
+        return message
+    return (kind if _ERROR_CLASS.fullmatch(kind) else "Error") + "：" + DATA_ERROR
 
 
 def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue, shown=None):

@@ -121,7 +121,9 @@ def record(case_id, domain, position, *, binding_sha256, outcome, reason=None, g
             return
         if outcome in ("undecided", "failed"):
             # The same question ending with a locating tool unread again: counted, so that it is asked again
-            # only so often. The count stays with the binding through any other unfinished end in between.
+            # only so often. The count stays with the binding through any other unfinished end in between,
+            # so it is carried in every undecided or failed receipt of the binding once it exists (also one
+            # that is no review's): harmless there, and read only by `_review_outcome`.
             before = con.execute("""select counts_json from model_attempts
                 where case_id=? and domain=? and position=? and binding_sha256=?""",
                 [int(case_id), domain, position, binding_sha256]).fetchall()

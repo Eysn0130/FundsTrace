@@ -122,14 +122,15 @@ def test_group(books, client):
         original = json.loads(_ask(tools, "drill", handle=handle))
         assert (original["flow_no"], original["source_id"], original["record_no"]) == (flow, sid, record)
         assert (original["成员"], original["表头行"], original["物理行"]) == (member, 1, int(physical))
-        places.add((member, int(physical)))
+        places.add((sid, int(physical)))
         assert fields["trade_no"] == ("SYN-P1" if physical == "2" else "SYN-P2")
         assert [9, "交易金额", "100.01"] in original["列号、原表头、原值"]
         assert [11, "交易币种", "CNY"] in original["列号、原表头、原值"]
         assert "账号" not in str(original) and "SYN-A" not in str(original)
     assert len(observed) == 2
-    # A file's name is text a background review is not shown: both files read as the marker.
-    assert places == {("〔有文字，未展示〕", row) for row in (2, 3)}
+    # Both files were reached, each at both rows. A file's name is text a background review is not shown
+    # (the member read as the marker above), so the files are told apart by their source numbers.
+    assert len(places) == 4 and len({source for source, _ in places}) == 2 and {row for _, row in places} == {2, 3}
     # Original precision and a reverse transfer on the same ledger, not a third mirror candidate.
     incoming = _ask(tools, "query", sql="""select trade_no,payer_account,payee_account,time_precision
         from ledger_rows join source_records using(flow_no) where trade_no='SYN-R1'""")
