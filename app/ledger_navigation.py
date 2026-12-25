@@ -837,14 +837,16 @@ def closed_from(case_id, key, credit_id, start, end, index, rebuilt):
 
     What the account held before its first record is that record's written balance less its amount, and what is not in
     the ledger left before it. So the credit is its own near end, where its original states the way: one the balances
-    told, or a flag turned by them, states none. Where a record stands before the credit and does not join it, one of
+    told, or a flag turned by them, states none, and a reversal's flag may be that of the payment it takes back
+    (``balance_chain.off_chain``). No balance before it confirms its way or amount: both rest on its own cells. Where a record stands before the credit and does not join it, one of
     their balances or amounts says otherwise, and nothing is closed."""
     from . import balance_chain
     if balance_chain.closed_by_time(case_id, [(*key, start, end)], index=index, rebuilt=rebuilt)[0]:
         return "before"
     records, reach = index[0].get(key, ([], []))[1], index[4]
     if (not records or records[0]["id"] != credit_id or len(records) > 1 and _overlap(reach(records[0]), reach(records[1]))
-            or credit_id not in balance_chain._written_ways(case_id, [credit_id])[0]):
+            or credit_id not in balance_chain._written_ways(case_id, [credit_id])[0]
+            or balance_chain.off_chain(case_id, [credit_id])):
         return None
     after = reach(records[0])[1] + timedelta(microseconds=1)
     return "credit" if after <= end and balance_chain.closed_by_time(

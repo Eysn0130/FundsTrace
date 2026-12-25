@@ -112,6 +112,26 @@ def test_a_ledger_that_begins_with_the_inflow_shows_it_still_there(client, make_
     anchor = _start(client, cid, _ROWS[1:])
     trace(client, cid, anchor)
     assert _step(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
+    # A record from years before that does not lead to its 99.00 reaches the step, though no day of it is near.
+    early = statement(A, ("2024-01-02 09:00:00", E, "进", "5.00")).decode().splitlines()
+    batch = imported(client, cid, f"{early[0]},余额\n{early[1]},5.00\n".encode(), "early.csv")["result"]["batch_id"]
+    assert _step(client, cid, anchor)["rule"] == "window_empty" and graph(client, cid)["trace_pending"]
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    assert _step(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("memo,kept", [("冲正", False), ("退款", True)])
+def test_an_inflow_that_says_it_is_a_reversal_is_not_shown_as_still_there(client, make_case, first, memo, kept):
+    """Its flag may be that of the payment it takes back, and as the first record nothing before it tells."""
+    cid = make_case("SYN begins with a reversal")
+    raw = _book(*_ROWS[1 if first else 0:]).decode().splitlines()
+    raw = [line.replace("转账", memo) if line.endswith(",199.00") else line for line in raw]
+    imported(client, cid, ("\n".join(raw) + "\n").encode(), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    [anchor] = [row["id"] for row in db.q_raw("select id::varchar id from effective_flows where case_id=? and amount=100", [cid])]
+    trace(client, cid, anchor)
+    assert (_step(client, cid, anchor).get("rule") == "retained_until") is kept
 
 
 NEAR = "2026-05-19 10:30:00"
