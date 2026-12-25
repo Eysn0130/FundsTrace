@@ -4,7 +4,7 @@
 
 Synthetic material only, in a temporary data folder. A local stub stands in for the models (OpenAI-compatible
 /v1/embeddings and /v1/chat/completions on 127.0.0.1); nothing leaves the machine. Through the knowledge routes:
-open a case library, preview and index two documents, write a note, then check that the engine retrieves by
+open a case library, preview and index text and Office documents, write a note, then check that the engine retrieves by
 meaning through the embedding model (the Harness's search_knowledge tool), and export both ways (Markdown
 vault and offline reader). Prints one JSON line and exits non-zero on the first failure.
 """
@@ -85,6 +85,44 @@ DOCUMENTS = {
     # Indexed without a single chat request, like every other kind (the engine has a table task for .csv).
     "流水摘录.csv": "日期,摘要,金额\n2024-01-05,货款,120.50\n2024-01-06,退款,-20.00\n",
 }
+
+
+def _office():
+    """One Word, Excel and PowerPoint file with an amount in each part that is not the main text."""
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    import app  # noqa: F401  (sets how openpyxl reads before it is imported)
+    from docx import Document
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+
+    word, book, slides = BytesIO(), BytesIO(), BytesIO()
+    paper = Document()
+    run = paper.add_paragraph("设备验收单").runs[0]
+    paper.sections[0].header.paragraphs[0].text = "页眉列示 9,871.01 元"
+    paper.add_comment(run, "批注列示 9,872.02 元", author="合成")
+    paper.save(word)
+    workbook = Workbook()
+    workbook.active.append(["设备", 9873.5])
+    workbook.active["B1"].number_format = '"¥"#,##0.00'
+    workbook.active["A1"].comment = Comment("附注列示 9,874.04 元", "合成")
+    workbook.save(book)
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    with ZipFile(slides, "w") as z:
+        def links(path, kind, target):
+            z.writestr(path, '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                             f'<Relationship Id="r1" Type="{rel}/{kind}" Target="{target}"/></Relationships>')
+        links("_rels/.rels", "officeDocument", "ppt/presentation.xml")
+        links("ppt/_rels/presentation.xml.rels", "slide", "slides/slide1.xml")
+        z.writestr("ppt/presentation.xml", f'<p:presentation xmlns:p="u:p" xmlns:r="{rel}"><p:sldIdLst><p:sldId id="256" r:id="r1"/>'
+                                           '</p:sldIdLst></p:presentation>')
+        z.writestr("ppt/slides/slide1.xml", '<p:sld xmlns:p="u:p" xmlns:a="u:a"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r>'
+                                            '<a:t>汇报列示 9,875.05 元</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+    return {"设备验收.docx": word.getvalue(), "设备清单.xlsx": book.getvalue(), "设备汇报.pptx": slides.getvalue()}
+
+
+OFFICE_AMOUNTS = {"设备验收.docx": ["9,871.01", "9,872.02"], "设备清单.xlsx": ["¥9,873.50", "9,874.04"], "设备汇报.pptx": ["9,875.05"]}
 
 
 def _open_window(client, prefix, assets):
@@ -175,19 +213,24 @@ def main():
     try:
         window = _open_window(client, prefix, paths.web_assets())
         bound = call("bind", {"window": window, "generation": 0, "request": 1, "case": "7", "scope": "case"})
-        files = [("documents", (name, text.encode(), "text/plain")) for name, text in DOCUMENTS.items()]
+        sources = {**{name: text.encode() for name, text in DOCUMENTS.items()}, **_office()}
+        files = [("documents", (name, data, "application/octet-stream")) for name, data in sources.items()]
         plan = client.post(prefix + "/plan", data={"case": "7", "session": bound["session"], "seq": "0"},
                            files=files)
         if plan.status_code != 200:
             raise SystemExit("plan: " + plan.text[:300])
         ticket = plan.json()["ticket"]
         call("upload", {"case": "7", "session": bound["session"], "seq": 0, "ticket": ticket,
-                        "selected": list(range(len(DOCUMENTS))), "index_only": True, "model": "9b"})
+                        "selected": list(range(len(sources))), "index_only": True, "model": "9b"})
         status = settle(bound, 0)
         seq = status["manifest"]["seq"]
         documents = status["manifest"]["view"]["documents"]
-        if [d["name"] for d in documents] != list(DOCUMENTS) or not all(d["chunks"] for d in documents):
+        if [d["name"] for d in documents] != list(sources) or not all(d["chunks"] for d in documents):
             raise SystemExit("indexed documents differ")
+        for doc in documents:
+            indexed = "".join(chunk["content"] for chunk in doc["chunks"])
+            if missing := [amount for amount in OFFICE_AMOUNTS.get(doc["name"], []) if amount not in indexed]:
+                raise SystemExit(f"{doc['name']}: not indexed: {missing}")
         report["indexed"] = len(documents)
         report["indexing_embeddings"] = models.embedded()
         call("note", {"case": "7", "session": bound["session"], "seq": seq, "title": "核对要点",

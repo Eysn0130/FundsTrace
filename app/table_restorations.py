@@ -29,6 +29,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import groupby
 
 from . import ledger_sequences as sequences
 from . import table_amount_sign as signs
@@ -57,8 +58,8 @@ def copies(facts):
     """{(path, row): the first row printed alike} of the rows of a table that prints a run of them again.
 
     One posting printed twice reads the same in every cell of the original ("cells") and stands in a run of rows
-    printed again in the same order, over more than one moment. Two rows alike within one moment are no copies: a
-    payment that failed, came back and was tried again on one date reads so too."""
+    printed again in the same order, over more than one moment. Two rows alike within one moment are no copies by that:
+    a payment that failed, came back and was tried again on one date reads so too. Their balances tell (_printed_apart)."""
     tables = defaultdict(list)
     for fact in facts:
         if fact.get("cells"):
@@ -85,7 +86,79 @@ def copies(facts):
         for index in sorted(firsts):
             first = rows[firsts[index]]["row"]
             found[path, rows[index]["row"]] = found.get((path, first), first)
+    return _printed_apart(tables, found)
+
+
+def _printed_apart(tables, found):
+    """``found`` and the rows a ledger prints again without a run of them, however far apart: each cell the same, its
+    balance too.
+
+    The page of one ledger is read moment by moment. A row that stands in two places with another moment between is
+    printed twice. Within one moment a payment, its return and the payment again read so too: there it is a copy only
+    where the balances from the moment before to the one after close without it and not with it, or cannot close with
+    it at all; where they close either way, in a ledger a third of which is printed again."""
+    for path, facts in tables.items():
+        if not any(fact.get("balance") is not None for fact in facts):
+            continue
+        ledgers = defaultdict(list)
+        for fact in facts:
+            if fact.get("time"):
+                ledgers[table_ledger(fact)].append(fact)
+        for ledger in ledgers.values():
+            alike = Counter(fact["cells"] for fact in ledger if fact.get("balance") is not None)
+            if len(alike) == alike.total():
+                continue
+            days = {fact["time"][:10] for fact in ledger if fact.get("midnight")}
+            groups = [list(rows) for _, rows in groupby(
+                ledger, key=lambda fact: fact["time"][:10] if fact["time"][:10] in days else fact["time"])]
+            firsts, waiting = {}, []
+            for at, rows in enumerate(groups):
+                once, again, seen = [], [], set()
+                for fact in rows:
+                    (again if alike[fact["cells"]] > 1 and fact["cells"] in seen else once).append(fact)
+                    seen.add(fact["cells"])
+                if again:
+                    closed = _closes_once(rows, once, groups[at - 1] if at else [], groups[at + 1] if at + 1 < len(groups) else [])
+                    if closed is None:
+                        waiting.append((rows, again))
+                    if not closed:
+                        once, again = rows, []
+                _name(path, once, again, firsts, found)
+            # Where the balances close either way the ledger tells: whether it prints much of itself again.
+            if waiting and sum((path, fact["row"]) in found for fact in ledger) * 3 > len(ledger):
+                for rows, again in waiting:
+                    apart = {fact["row"] for fact in again}
+                    _name(path, [fact for fact in rows if fact["row"] not in apart], again, firsts, found)
     return found
+
+
+def _name(path, once, again, firsts, found):
+    """Name the first print of every row of one moment: the nth alike in it is the nth alike of the first moment that
+    prints it (``firsts``)."""
+    nth, apart = Counter(), {fact["row"] for fact in again}
+    for fact in (*once, *again):
+        if fact.get("balance") is None:
+            continue
+        cells = fact["cells"]
+        key = cells, 0 if fact["row"] in apart else nth[cells]
+        nth[cells] += 1
+        first = firsts.setdefault(key, found.get((path, fact["row"]), fact["row"]))
+        if first != fact["row"]:
+            found[path, fact["row"]] = found.get((path, first), first)
+
+
+def _closes_once(rows, once, before, after):
+    """Whether the rows of a moment are printed again within it: True, False, or None where the balances close either
+    way. ``once``: without the copies."""
+    def closes(rows, down):
+        rows = rows if down else rows[::-1]
+        return all(None not in (one.get("balance"), two.get("balance"), two.get("amount"))
+                   and abs(Decimal(two["balance"]) - Decimal(one["balance"])) == abs(Decimal(two["amount"]))
+                   for one, two in zip(rows, rows[1:]))
+    if any(closes([*before[-1:], *once, *after[:1]], down) for down in (True, False)):
+        # Where the rows close as printed too, the balances here do not tell.
+        return True if not any(closes([*before[-1:], *rows, *after[:1]], down) for down in (True, False)) else None
+    return not any(closes(rows, down) for down in (True, False)) and any(closes(once, down) for down in (True, False))
 
 
 def spread(values, folded):

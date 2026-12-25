@@ -103,8 +103,8 @@ def _oracle(layout, combo):
         return "question", None  # 进 with a minus that adds money: nothing but one balance says so.
     if sign == "-" and not held and flag == "out":
         # A ledger whose only 出 is negative and whose 进 is positive: the minus is notation. One balance
-        # that reads it as received may be a row left out, and waits.
-        return ("question", None) if chain == "in" else ("out", "chain" if chain else "sign")
+        # that reads it as received decides, and asks: a row may be left out (ruling of 2026-12-25).
+        return ("in", "asked") if chain == "in" else ("out", "chain" if chain else "sign")
     if held:
         return (chain, "chain") if chain else ("out", "sign")  # No original and no flag: the sign counts it.
     # A conflict or an unwritten positive (each region holds a contradicted
@@ -164,6 +164,8 @@ def test_every_combination_has_one_outcome_by_the_d4_order_in_any_order_and_carr
                 assert result[2] in table_contracts.DIRECTION_BASES - {"undetermined"}, (combo, result)
                 if rule == "chain":
                     assert result[2] in {"same_entry_book_balances", "source_running_balance"}, (combo, result)
+                if rule == "asked":
+                    assert result[2:] == ("source_running_balance", True), (combo, result)
                 if rule == "denied":
                     assert result[2:] in {("same_entry_book_balances", True), ("source_running_balance", True)}, (combo, result)
         seen.append({own: sorted(map(str, items)) for own, items in outcomes.items()})

@@ -154,8 +154,7 @@ def test_a_traditional_or_sign_column_stating_cny_or_blank_books_cny(client, mak
     assert funds(client, cid) == CNY_1234
 
 
-@pytest.mark.parametrize("heading,value", [("幣種", "美元"), ("貨幣名稱", "USD"), ("外币符号", "$"), ("币符", "£"),
-                                           ("交易幣別", "新臺幣")])
+@pytest.mark.parametrize("heading,value", [("外币符号", "$"), ("币符", "£"), ("交易幣別", "新臺幣")])
 def test_a_traditional_or_sign_column_stating_another_currency_stays_pending(client, make_case, heading, value):
     cid = make_case(f"Synthetic foreign in {heading}")
     source = register(client, cid, ("plain.csv", _encode([[*HEAD, heading], [*FIRST, value]], ".csv")))
@@ -163,6 +162,16 @@ def test_a_traditional_or_sign_column_stating_another_currency_stays_pending(cli
     assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
     assert row["details"]["reason"] == "原表第 5 列像币种栏，现有依据无法核实，金额待核。"
     assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("heading,value", [("幣種", "美元"), ("貨幣名稱", "USD")])
+def test_a_traditional_column_naming_a_currency_books_that_currency(client, make_case, heading, value):
+    cid = make_case(f"Synthetic foreign in {heading}")
+    source = register(client, cid, ("plain.csv", _encode([[*HEAD, heading], [*FIRST, value]], ".csv")))
+    [row] = _movements(source)
+    assert (row["disposition"], row["reason_code"]) == ("imported", "transaction_valid")
+    items = client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["items"]
+    assert [item["currency"] for item in items] == ["USD"]
 
 
 def test_a_blank_bound_cell_yields_to_a_traditional_column_of_its_row(client, make_case):
@@ -337,12 +346,12 @@ def test_a_bound_currency_cell_written_in_traditional_cny_books_cny(client, make
     assert funds(client, cid) == CNY_1234
 
 
-def test_a_bound_currency_cell_written_as_hkd_in_traditional_is_never_yuan(client, make_case):
+def test_a_bound_currency_cell_written_as_hkd_in_traditional_is_hkd(client, make_case):
     cid = make_case("Synthetic bound traditional HKD")
     source = register(client, cid, ("plain.csv", _encode([[*HEAD, "币种"], [*FIRST, "港幣"]], ".csv")))
     [row] = _movements(source)
-    assert row["reason_code"] == "transaction_valid" and "港幣" in row["details"]["currency_basis"]
-    assert funds(client, cid)[0] == 1 and funds(client, cid) != CNY_1234
+    assert row["reason_code"] == "transaction_valid"
+    assert funds(client, cid) == (1, [{"currency": "HKD", "amount": CNY_1234[1][0]["amount"]}])
 
 
 @pytest.mark.parametrize("heading", ["外币符号", "外币名称", "外币代码", "币符"])

@@ -27,7 +27,8 @@ def _read(rows):
 
 
 def _ways(rows):
-    return [_read(rows)[n][1] for n in range(1, len(rows) + 1)]
+    read = _read(rows)
+    return [read[n][1] for n in range(1, len(rows) + 1)]
 
 
 SPENT = [_row(day, C, f"{day}.00", "出", text="消费") for day in (1, 2, 3)]
@@ -463,11 +464,11 @@ def test_a_block_of_two_amount_columns_printed_again_reads_as_its_first_print():
     assert once == [("out", False)] * 3 + [("in", True), ("in", False)] and _split_columns(rows * 2) == once * 2
 
 
-def test_a_row_its_twin_turns_asks():
-    """The balance admits one of the two received: the other counts alike, and says so."""
+def test_a_row_printed_twice_with_one_balance_reads_as_its_first():
+    """The balance admits one of the two received: the other is the same row printed again."""
     rows = [("91.00", "进", "791.00", 1), ("29.00", "出", "762.00", 2), ("-29.00", "出", "791.00", 3),
             ("-29.00", "出", "791.00", 3), ("14.00", "出", "777.00", 4), ("7.00", "出", "770.00", 5)]
-    assert _split_columns(rows)[2:4] == [("in", False), ("in", True)]
+    assert _split_columns(rows)[2:4] == [("in", False)] * 2
 
 
 def test_a_block_printed_again_whose_first_print_a_reversal_takes_back_is_read():
@@ -555,3 +556,159 @@ def test_a_row_after_a_part_and_the_whole_follows_the_row_printed_before_it():
     plan = table_import.parse(_csv(headers, [*rows[1:3], *rows]), suffix=".csv", _amount_sign=True, _structure_reading=True)
     at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
     assert ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if at[row["_source_row"]] == 5] == ["out"]
+
+
+def _long_ledger(rows=500):
+    """[(row, way)]: payments 出, receipts 进, returns 出 with a minus; every 40th posting two alike of one second."""
+    import random
+    from datetime import datetime, timedelta
+    chance, when, balance, ledger = random.Random(7), datetime(2030, 1, 1, 9), 900000, []
+
+    def post(amount, flag, moved, party):
+        nonlocal balance
+        balance += amount if moved == "in" else -amount
+        ledger.append(([str(when), A, party, f"{'-' if flag == '出' and moved == 'in' else ''}{amount}.00", flag,
+                        f"{balance}.00", "CNY", "", "转账"], moved))
+    while len(ledger) < rows:
+        when += timedelta(minutes=chance.randint(1, 300))
+        party, kind = chance.choice([B, C]), chance.random()
+        if len(ledger) % 40 > 37:
+            amount = chance.randint(10, 99) * 5
+            post(amount, "出", "in", party)
+            post(amount, "出", "in", party)
+        else:
+            post(chance.randint(1, 900), "进" if .05 < kind < .3 else "出", "in" if kind < .3 else "out", party)
+    return ledger
+
+
+def _seconds(ledger, turn):
+    from itertools import groupby
+    return [row for _, rows in groupby(ledger, key=lambda row: row[0][0]) for row in turn(list(rows))]
+
+
+@pytest.mark.parametrize("why", ["another account between", "the latest first", "each row twice", "each second twice",
+                                 "a second turned", "some left out"])
+def test_rows_printed_again_at_no_steady_distance_read_as_one_print(why):
+    """However far a row stands from its copy, the balances join it once, and both prints move one way."""
+    import random
+    ledger, chance = _long_ledger(1200 if why == "another account between" else 500), random.Random(3)
+    again = {"another account between": lambda: [
+                 *ledger, *(each for row in ledger for each in (row, *([([row[0][0], C, B, "1.00", "出", "", "CNY", "", ""], None)]
+                                                                      if chance.random() < .4 else [])))],
+             "the latest first": lambda: [*ledger[::-1], *ledger],
+             "each row twice": lambda: [row for row in ledger for _ in range(2)],
+             "each second twice": lambda: _seconds(ledger, lambda rows: rows * 2),
+             "a second turned": lambda: [*ledger, *_seconds(ledger, lambda rows: rows[::-1])],
+             "some left out": lambda: [*ledger, *(row for row in ledger if chance.random() < .8)]}[why]()
+    read = _read([row for row, _ in again])
+    assert [n for n, (row, way) in enumerate(again, 1) if way and read[n][1] != way] == []
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_two_alike_of_one_second_printed_against_their_order_both_came_in(newest):
+    ledger = _seconds(_long_ledger(400), lambda rows: rows[::-1])
+    ledger = ledger[::-1] if newest else ledger
+    assert _ways([row for row, _ in ledger]) == [way for _, way in ledger]
+
+
+@pytest.mark.parametrize("flag", ["出", None])
+def test_a_payment_its_return_and_the_payment_again_are_no_copies(flag):
+    """The first and the last read alike in every cell, the balance too: without one of them the next does not follow."""
+    rows = [_row(1, B, "50.00", "进", "150.00"), _row(2, B, "30.00", "出", "120.00"), _row(3, B, "20.00", "出", "100.00"),
+            _row(3, B, "-20.00", "出", "120.00"), _row(3, B, "20.00", "出", "100.00"), _row(4, B, "7.00", "出", "93.00")]
+    paid_twice = [*rows[:3], _row(3, B, "20.00", "出", "80.00"), _row(3, B, "20.00", "出", "100.00"), rows[5]]
+    if flag:
+        assert _ways(rows) == ["in", "out", "out", "in", "out", "out"]
+    else:
+        from app import table_import
+        cut = [[*row[:4], *row[5:]] for row in paid_twice]
+        plan = table_import.parse(_csv([*HEADERS[:4], *HEADERS[5:]], cut), suffix=".csv", _amount_sign=True, _structure_reading=True)
+        assert ["in" if row["payee_account"] == A else "out" for row in plan["rows"]] == ["out", "out", "out", "in", "out"]
+
+
+@pytest.mark.parametrize("clock", [False, True])
+def test_a_payment_tried_again_is_no_copy_where_the_balances_close_either_way(clock):
+    """Half of it came back the next day: without the second payment the balances would close too, with that half paid."""
+    rows = [_row(18, C, "5.00", "出", "99500.00"), _row(19, B, "200.00", "出", "99300.00"), _row(19, B, "-200.00", "出", "99500.00"),
+            _row(19, B, "200.00", "出", "99300.00"), _row(20, B, "-100.00", "出", "99400.00"), _row(21, C, "7.00", "出", "99393.00")]
+    rows = rows if clock else [[row[0][:10], *row[1:]] for row in rows]
+    assert _ways(rows) == ["out", "out", "in", "out", "in", "out"]
+
+
+@pytest.mark.parametrize("why", ["once", "each row twice", "twice over"])
+def test_a_row_printed_again_is_no_second_proof_of_what_a_sign_means(why):
+    """A bill that names itself nowhere: one repayment alone shows its minus as paid. Printed twice it still is one, and
+    the table asks what its signs mean."""
+    from app import table_import
+    rows, balance = [], 800
+    for day in range(1, 21):
+        amount = 300 if day == 10 else -(23 + day * 7)
+        balance -= amount
+        rows.append([f"2030-01-{day:02d} 10:00:00", A, B, f"{-amount}.00", "还款" if day == 10 else "消费", f"{balance}.00"])
+    table = {"once": rows, "each row twice": [row for row in rows for _ in range(2)], "twice over": rows * 2}[why]
+    plan = table_import.parse(_csv(["交易时间", "卡号", "商户名称", "交易金额", "摘要", "余额"], table), suffix=".csv",
+                              _amount_sign=True, _structure_reading=True)
+    assert any("amount_sign_question" in record["details"] for record in plan["records"])
+
+
+def _signed_ways(headers, table):
+    """[(the row, the way it counts or None)]"""
+    from app import table_import
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    flows = {row["_source_row"]: "in" if row["payee_account"] == "0000CARD1" else "out" for row in plan["rows"]}
+    return [flows.get(record["record_no"]) for record in plan["records"] if record["disposition"] != "auxiliary"]
+
+
+def test_a_table_with_a_row_of_no_account_reads_alike_printed_twice():
+    """The latest first and each row twice: only the second print stands beside the row before it."""
+    rows, balance = [], 3000
+    for at in range(12):
+        moved = (1 if at % 3 == 2 else -1) * (20 + 7 * at)
+        balance += moved
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "" if at == 5 else "0000CARD1", B, f"{moved}.00", "转账", f"{balance}.00"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "摘要", "余额"]
+    once = _signed_ways(headers, rows[::-1])
+    assert sum(map(bool, once)) == 11
+    assert _signed_ways(headers, [row for row in rows[::-1] for _ in range(2)]) == [way for way in once for _ in range(2)]
+
+
+def test_a_row_printed_again_under_a_header_of_its_own_moves_as_its_first():
+    """No row beside the copies names what the balance is; the first print has told."""
+    rows, balance = [], 3000
+    for at in range(12):
+        balance += 20 + 7 * at
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "0000CARD1", B, f"{20 + 7 * at}.00", "消费" if at in (4, 6, 7) else "转账",
+                     f"{balance}.00"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额"]
+    ways = _signed_ways(headers, [*rows, headers, rows[2], rows[3]])
+    assert ways[1:12] == ["out"] * 11 and ways[-2:] == ["out", "out"]
+
+
+def test_a_row_printed_again_that_nothing_beside_it_tells_counts_as_its_first():
+    """The first print has its balances about it; the three rows under the second header have none."""
+    rows, balance = [], 3000
+    kinds = ["转账", "冲正", "消费", "消费", "转账", "转账", "转账", "还款", "还款", "冲正", "消费", "转账"]
+    for at, (kind, moved) in enumerate(zip(kinds, [98, -84, 26, 84, 43, 94, 99, -97, -68, -52, 5, 22])):
+        balance += moved
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "0000CARD1", f"SYN-S{at % 3}", f"{moved}.00", kind, f"{balance}.00"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额"]
+    ways = _signed_ways(headers, [*rows, headers, rows[3], rows[8], rows[10]])
+    assert [ways[3], ways[8], ways[10]] == ["out", "in", "out"] and ways[-3:] == ["out", "in", "out"]
+
+
+@pytest.mark.parametrize("balance_written", [True, False])
+@pytest.mark.parametrize("state", ["处理中", "已冲正", "待核"])
+@pytest.mark.parametrize("kinds", [("消费", "还款"), ("转账", "转账")])
+def test_a_row_that_does_not_count_does_not_count_printed_again(kinds, state, balance_written):
+    rows, balance = [], 3000
+    amounts = [98, -84, 26, 84, 43, 94, 99, -97, -68, -52, 5, 22, 41, -33, 17, 61, -12, 38, 5, 72, -33, 19]
+    for at, moved in enumerate(amounts):
+        waits = at in (18, 20)
+        balance += 0 if waits else moved
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "0000CARD1", f"SYN-S{at % 3}", f"{moved}.00", kinds[moved < 0],
+                     f"{balance}.00" if balance_written or not waits else "", state if waits else "成功"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额", "交易状态"]
+    once = _signed_ways(headers, rows)
+    assert once[18] is None and once[20] is None
+    ways = _signed_ways(headers, [*rows, headers, rows[3], rows[18], rows[19], rows[20]])
+    assert ways[-4:] == [once[3], None, once[19], None]
