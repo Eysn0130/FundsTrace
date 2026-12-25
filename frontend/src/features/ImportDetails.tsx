@@ -96,6 +96,7 @@ const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表
   header_alias: '已识别', rule_verified: '已识别', model_verified: '已识别', model_agreed: '已识别',
   reading_header_alias: '按常见表头写法识别', paired_split_heading: '收入、支出两列表头成对识别',
   party_word_and_values: '列名写明对方，整列为多个对方账号',
+  either_way_heading_over_flags: '列名并列收入与支出，整列写的是收付标志',
   matched_query_account_name: '查询账号与本方账号逐行一致',
   query_condition_owner: '查询条件只有一个值，作为本方', own_account_above_header: '本方账号取自表头上方',
   own_account_in_name: '本方账号取自文件名或工作表名' };
