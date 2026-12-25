@@ -180,10 +180,9 @@ def _meets(rule, row, other, dated=frozenset()):
 
 
 def _serial(value):
-    """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one. A cell without a
-    digit is a word that stands on every row, never a number."""
+    """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
-    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text) or not any(map(str.isdigit, text)):
+    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text):
         return None
     return text
 
@@ -198,6 +197,13 @@ def _evident_serial(value):
     """_serial, unless a short all-digit one (a per-row counter): no evidence about a pair."""
     serial = _serial(value)
     return None if serial is None or serial.isdigit() and len(serial) < 6 else serial
+
+
+def _printed_number(value):
+    """What the questions of v51 call a bank number: _evident_serial with a digit in it. A word there stands on
+    every row of its bank."""
+    serial = _evident_serial(value)
+    return serial if serial and any(map(str.isdigit, serial)) else None
 
 
 class _Serials:
@@ -3783,21 +3789,22 @@ def _ambiguous_parts(parts, rows, dated):
 
 
 def _note_unnamed(case_id, groups):
-    """State in a waiting group's facts that records of it write no counterparty account, and, where none does, whether
-    they share a bank number: the user must not read a number into a pair that has none."""
+    """State in a waiting group's facts that records of it write no counterparty account, and, where none does, what
+    bank numbers they write: none, one and the same, different ones, or only some of them any."""
     members = sorted({flow_id for group in groups for flow_id in group["members"]})
     if not members:
         return
-    blank = {row["id"]: _evident_serial(row["trade_no"]) for row in db.q_raw("""select id,trade_no from flows
+    blank = {row["id"]: _printed_number(row["trade_no"]) for row in db.q_raw("""select id,trade_no from flows
         where case_id=? and id in (select unnest(?::bigint[]))
           and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''""",
         [case_id, members])}
     for group in groups:
         found = [blank[flow_id] for flow_id in group["members"] if flow_id in blank]
         if found:
-            whole = len(found) == len(group["members"])
-            group["facts"]["unnamed"] = ("some" if not whole else
-                                         "same_number" if None not in found and len(set(found)) == 1 else "no_number")
+            written = set(found)
+            group["facts"]["unnamed"] = ("some" if len(found) < len(group["members"]) else "no_number" if written == {None} else
+                                         "one_number" if None in written else
+                                         "same_number" if len(written) == 1 else "different_numbers")
 
 
 def _note_serials(case_id, groups, serials):
@@ -3869,8 +3876,13 @@ def _meetings(case_id, classes, settled):
                     and coalesce(case when self_account=payer_account then raw_payee_account else raw_payer_account end,'')='' bare
             from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
               and self_account<>'' and self_account in (payer_account,payee_account)
+              -- Midnight without a zone may be a day alone (_precision cannot tell two rows of no counterparty), and all
+              -- of a day's would stand at one clock.
+              and (trade_time_utc is not null or cast(trade_time as time)<>time '00:00:00')
+              -- A payment judged one with another of its ledger is read once.
+              and id not in (select unnest(?::bigint[]))
         ), posted as materialized (
-            -- As _evident_serial reads it, which has the last word: no digit, or a short count, is no number.
+            -- As _printed_number reads it, which has the last word: no digit, or a short count, is no number.
             select * exclude(written),case when regexp_matches(written,'[0-9]') and not regexp_full_match(written,'[0-9]{{1,5}}')
                     then written else '' end number,
                 count(*) over (partition by own,paying,written)=1 once
@@ -3881,11 +3893,11 @@ def _meetings(case_id, classes, settled):
             select unnest([clock//{window}-1,clock//{window},clock//{window}+1]) slot,*
             from posted where not paying and (bare or once and number<>'')
         ) select distinct p.id payer,r.id payee,p.own payer_book,r.own payee_book,p.number,r.number other_number,
-            p.bare and r.bare bare,p.peer payer_writes,r.peer payee_writes,p.own_name payer_name,r.own_name payee_name
+            p.bare and r.bare bare,p.once and r.once once,p.peer payer_writes,r.peer payee_writes,p.own_name payer_name,r.own_name payee_name
         from paid p join received r on r.slot=p.slot and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc
         where r.own<>p.own and abs(r.clock-p.clock)<={window}
-          and (p.number<>'' and p.number=r.number and (p.bare and r.bare or p.once and r.once) or p.bare and r.bare)""",
-        [*params, case_id])
+          and (p.bare and r.bare or p.once and r.once and p.number<>'' and p.number=r.number)""",
+        [*params, case_id, [flow_id for flow_id, kept in classes.kept.items() if flow_id != kept]])
     if not found:
         return []
     ids = sorted({row[end] for row in found for end in ("payer", "payee")})
@@ -3897,14 +3909,15 @@ def _meetings(case_id, classes, settled):
     pairs = {}
     for row in found:
         ends = classes.rep(row["payer"]), classes.rep(row["payee"])
-        if {row["payer"], row["payee"]} & fixed or settled.intersection(ends) or ends[0] == ends[1]:
+        if fixed.intersection((row["payer"], row["payee"], *ends)) or settled.intersection(ends) or ends[0] == ends[1]:
             continue
-        numbers = _evident_serial(row["number"]), _evident_serial(row["other_number"])
-        same = numbers[0] is not None and numbers[0] == numbers[1]
+        numbers = _printed_number(row["number"]), _printed_number(row["other_number"])
+        equal = numbers[0] is not None and numbers[0] == numbers[1]
+        same = equal and row["once"]
         # A name it writes must be the other holder's, unless one number says more.
         named = [writes == name for writes, name in ((row["payer_writes"], row["payee_name"]), (row["payee_writes"], row["payer_name"]))
                  if writes]
-        if same or row["bare"] and all(named) and (None in numbers or len(named) == 2):
+        if same or row["bare"] and all(named) and (equal or None in numbers or len(named) == 2):
             pairs[ends] = pairs.get(ends, False) or same
     return [(*ends, same) for ends, same in sorted(pairs.items())]
 
@@ -3918,6 +3931,9 @@ def _with_meetings(case_id, classes, settled, apart, groups):
         return groups
     apart = classes.expand(apart)
     place = {flow_id: index for index, group in enumerate(groups) for flow_id in group["members"]}
+    # A group may hold another record of the payment than the one kept (_Classes.distinct).
+    waits = {classes.rep(flow_id): flow_id for flow_id in place}
+    met = [(waits.get(payer, payer), waits.get(payee, payee), number) for payer, payee, number in met]
     asked = {flow_id for flow_id, index in place.items() if groups[index]["verdict"] != "separate"}
     told = [(payer, payee) for payer, payee, _ in met if frozenset((payer, payee)) in apart]
     links = [(payer, payee) for payer, payee, number in met if frozenset((payer, payee)) not in apart
@@ -3954,6 +3970,10 @@ def _with_meetings(case_id, classes, settled, apart, groups):
         sides[joined.find(row["id"])][0 if row["self_account"] == row["payer_account"] else 1].append(row)
     more = [_waiting_group(payers, payees, dated, judged, references, orders, keys, len(payers) + len(payees) > 2)
             for payers, payees in sides.values() if payers and payees]
+    for group in more:
+        if len(group["members"]) > 2:
+            # What made them several is the number or the moment they share, not an account of unclear reading.
+            group["facts"]["met"] = True
     return [group for index, group in enumerate(groups) if index not in touched] + more
 
 
@@ -5335,7 +5355,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 raise changed
             if not stated:
                 raise ServiceError(409, "mirror_pair_scope_required",
-                                   f"{'没写对方账号的记录可能对应几条' if facts.get('unnamed') else '号码可能对应多个本方账户'}，没有可按同一批合并的配对；{pair_hint}"
+                                   f"{'这些记录可能对应几条' if facts.get('unnamed') or facts.get('met') else '号码可能对应多个本方账户'}，没有可按同一批合并的配对；{pair_hint}"
                                    if facts.get("ambiguous_accounts") else
                                    f"两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立，或{pair_hint}"
                                    if facts.get("reference_conflict") else
