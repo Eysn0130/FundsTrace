@@ -277,6 +277,7 @@ from .cases import ServiceError
 #  63  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn.
+#      A copy also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies).
 REREAD_GENERATION = 63
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
@@ -1562,7 +1563,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
         for batch in batches:
             imports._withdraw_batch(case_id, batch)
         return False
-    from .. import account_keys, event_resolution, evidence_resolution
+    from .. import account_keys, counterparty_copies, event_resolution, evidence_resolution
 
     # Each replacement needs a current identity projection for its own
     # receipt. Only the final event projection is observed on an untouched
@@ -1579,6 +1580,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
         # the first replacement. There is no receipt or event projection
         # for the transient withdrawal. Each replacement still resolves
         # identities before issuing its own receipt, in this transaction.
+        counterparty_copies.refresh(case_id)
         account_keys.refresh(case_id)
     else:
         evidence_resolution.rebuild(case_id)
