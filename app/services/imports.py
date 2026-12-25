@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import stat
 import threading
+import time
 import tempfile
 import uuid
 import zipfile
@@ -28,7 +29,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
@@ -2088,10 +2089,10 @@ async def _admit_preview(waiting, admitted):
     cancelled, leaves the queue without running. admitted[0] turns true in the
     same step that takes the slot; the caller releases it in its own finally,
     also when this function fails afterwards. Previews only wait behind one
-    another or a redo: while an upgrade re-read holds the slot, one is refused
-    at once (``_redo_preview``).
+    another or a redo: an upgrade re-read that holds the slot is asked to give it
+    up, and one is refused when it does not (``_redo_preview``).
     """
-    ticket = object()
+    ticket, asked_at = object(), None
     with _preview_queue_lock:
         _preview_queue.append(ticket)
     disconnected = asyncio.Event()
@@ -2107,7 +2108,11 @@ async def _admit_preview(waiting, admitted):
         while True:
             with _preview_queue_lock:
                 if (refusal := _redo_busy[0]) is not None:
-                    raise ServiceError(409, "preview_busy", refusal)
+                    # The re-read gives the slot up when it can; asked again until it does.
+                    asked_at = asked_at or time.monotonic()
+                    if _redo_gives_way[0] is None or time.monotonic() - asked_at > GIVE_WAY_LIMIT:
+                        raise ServiceError(409, "preview_busy", refusal)
+                    _redo_gives_way[0].set()
                 if _preview_queue[0] is ticket and _preview_lock.acquire(blocking=False):
                     admitted[0] = True
                     _preview_queue.pop(0)
@@ -4059,7 +4064,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # Let its owner roll back and record the reason before issuing more SQL.
         if (getattr(db._transaction_state, "depth", 0)
                 and (getattr(db._transaction_state, "rollback_only", False)
-                     or isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)))):
+                     or isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException, db.duckdb.InterruptException,
+                                           foreground.GaveWay)))):
             raise
         code = ("import_memory_limit" if isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)) else
                 "import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
@@ -5817,25 +5823,30 @@ _redo_previewing = threading.Event()
 
 # While an upgrade re-read holds the preview slot: the message a preview is refused with.
 _redo_busy = [None]
+# The event that asks this re-read to give the slot up, unless it reads its case to the end;
+# and how long a preview waits for that before it is refused.
+_redo_gives_way = [None]
+GIVE_WAY_LIMIT = 15.0
 
 
 @contextlib.contextmanager
-def _redo_preview(busy=None):
+def _redo_preview(busy=None, gives_way=None):
     """The single preview slot, held by a redo of an interrupted import (F45) or an upgrade re-read.
 
     A preview waits its turn behind a redo (F43, ``REDO_WAIT_MESSAGE``). An
     upgrade re-read passes ``busy``: while it holds the slot, a preview
-    arriving or waiting is refused at once with that message (409
-    preview_busy), never queued behind it (P5).
+    arriving or waiting is refused with that message (409 preview_busy), never
+    queued behind it (P5): at once, or after ``GIVE_WAY_LIMIT`` when the event
+    ``gives_way``, set by the preview, did not end the re-read's own reading.
     """
     with _preview_lock:
-        _redo_busy[0] = busy
+        _redo_busy[0], _redo_gives_way[0] = busy, gives_way
         _redo_previewing.set()
         try:
             yield
         finally:
             _redo_previewing.clear()
-            _redo_busy[0] = None
+            _redo_busy[0] = _redo_gives_way[0] = None
 
 
 @contextlib.contextmanager
