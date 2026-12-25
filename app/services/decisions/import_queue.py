@@ -1792,7 +1792,8 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     # A column left out only because it is no marker has nothing open once the marker is remembered.
     skipped = [(position, key, reason) for position, key, reason in skipped
                if not (reason == SHAPE_VETO and "direction" in remembered.get(key[:2], ())
-                       and not _open_uses(texts[key[:2]].get(int(key[2][1:]), ""), policy))]
+                       and not (table_import.party_account_heading(heading := texts[key[:2]].get(int(key[2][1:]), ""))
+                                or _open_uses(heading, policy)))]
     # Never hold the plan mutex while waiting for a case writer. Polls
     # can already own read admission when they copy the published plan.
     with db._lock, _plans_lock:

@@ -90,8 +90,8 @@ def reads(field, text):
     if field == "counter_account":
         return bool(table_import._party_number(text))
     if field == "trade_no":
-        # A decimal, a date or a clock is no number of a posting; letters or words may be.
-        return not (re.fullmatch(r"[+-]?[\d,]*\.\d+", text)
+        # Words alone, a decimal, a date or a clock are no number of a posting.
+        return bool(re.search(r"[0-9A-Za-z]", text)) and not (re.fullmatch(r"[+-]?[\d,]*\.\d+", text)
                     or re.search(r"[-/:.年时]", text) and (_timed(text) or table_financial.clock(text)))
     if field == "channel" and re.fullmatch(r"\d{1,4}", text):
         return True  # a bank's own code of a channel
@@ -145,7 +145,7 @@ class Column:
 
     def speaks_for(self, field):
         """Whether nearly every written cell reads as `field`, whatever the heading says."""
-        return self.unread[field] + self.untold[field] < self.written and self.allows(field)
+        return (self.unread[field] + self.untold[field]) * _FITTING <= self.written and self.allows(field)
 
     def allows(self, field, *, whole=True):
         """Whether the values leave `field` open. Rows seen only in part refute a use no cell fits, nothing less."""
@@ -163,7 +163,11 @@ class Column:
         return not whole or field in _FREE_TEXT or bad < 2 or bad * _FITTING <= self.written
 
     def stated(self, field):
-        """`Unread` of an offered use, or None where no written cell is known to be anything else."""
+        """`Unread` of an offered use, or None where no written cell is known to be anything else.
+
+        Free text may hold a number or a date: such a cell is no sign against it."""
+        if field in _FREE_TEXT:
+            return None
         if not (bad := self.unread[field]) or field == "direction" and bad == self.written:
             return None
         return Unread(bad, self.written, tuple(self.examples[field]))
@@ -216,6 +220,7 @@ def survey(session, wanted, live=lambda: True):
                         if count % 4096 == 0 and not live():
                             return {}
                         while place < len(regions) and row > ends[place]:
+                            found[member, regions[place][0]] = regions[place][2]  # read whole, whatever follows it
                             place += 1
                         if place == len(regions):
                             break
