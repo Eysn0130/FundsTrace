@@ -197,6 +197,16 @@ def test_the_background_check_asks_about_the_pair_and_folds_nothing_unproved(cli
     assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
 
 
+def test_a_pair_that_writes_nothing_to_compare_asks_no_model(client, make_case, local, monkeypatch):
+    monkeypatch.setattr(pair_group, "MODEL_PATH", True)
+    cid = _case(client, make_case, [BEFORE, _blank(PAID, _9=""), AFTER], [_blank(GOT, _9=""), SPENT])
+    assert _groups(cid) == [_flows(cid)]
+    runtime = local()
+    review(client, cid, _flows(cid)[0])
+    assert _settled(client, cid, "pair")["reason"] == "pair_nothing_written" and not runtime.seen
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
+
+
 def test_a_payment_judged_one_of_two_copies_keeps_its_money_on_the_line_that_names_both(client, make_case):
     from test_same_side_mirror_b2 import PAYEE, PAYER
     from test_same_side_pending import _decide

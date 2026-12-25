@@ -8961,6 +8961,13 @@ function confirmedContextPair(previous, card, position) {
   }
 }
 
+// Why a check ended without a result. A review that read the originals to the end and could not tell is finished,
+// whatever class its reason has: it must not read as if it were still to come.
+function contextCheckWhy(row) {
+  return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号' }[row?.reason]
+    || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
+}
+
 // Follow just the question shown in this view. A queue ending is not a
 // verification: read the result at its original business endpoint once.
 function watchContextCheck(selection, check, detail = null) {
@@ -8970,8 +8977,7 @@ function watchContextCheck(selection, check, detail = null) {
   const route = !detail && check.domain === 'trace';
   const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
-  const label = (subject, state, reason, result) => {
-    const why = { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[reason];
+  const label = (subject, state, why, result) => {
     return state === 'pending' ? subject + '核对中…'
       : state === 'verified' && result?.domain === 'trace' && result.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
@@ -8980,19 +8986,19 @@ function watchContextCheck(selection, check, detail = null) {
       : state === 'unavailable' ? subject + '暂无法核证。'
       : subject + '待核' + (why ? ' · ' + why : '');
   };
-  const show = (state, reason, result) => {
+  const show = (state, why, result) => {
     output.dataset.state = state;
-    output.textContent = label(subject, state, reason, result);
+    output.textContent = label(subject, state, why, result);
   };
   // One live status and one polling budget for the two independent questions.
   const showBoth = (pair, trace, status, stopped) => {
     const describe = (name, item) => {
       const matches = row => row.domain === item.domain && row.position === item.position;
-      const reason = status?.ended?.find(matches)?.reason_class;
-      if (item.state !== 'pending') return label(name, item.state, reason, item);
+      const why = contextCheckWhy(status?.ended?.find(matches));
+      if (item.state !== 'pending') return label(name, item.state, why, item);
       // A queue ending can explain a refusal. Only the card can verify a result.
       if (status?.pending && !status.pending.some(matches)) {
-        if (reason) return label(name, 'unresolved', reason);
+        if (why) return label(name, 'unresolved', why);
         if (stopped !== 'unavailable') return name + '结果待回查。';
       }
       if (stopped === 'unavailable') return name + '结果暂时无法读取。';
@@ -9076,7 +9082,7 @@ function watchContextCheck(selection, check, detail = null) {
           return;
         }
         if (record.model_check?.state === 'pending') return unfinished();
-        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', ended?.reason_class, record.model_check);
+        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', contextCheckWhy(ended), record.model_check);
       } else {
         const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`,
           { signal, headers: { 'X-FundsTrace-Review': token } });
@@ -9119,7 +9125,7 @@ function watchContextCheck(selection, check, detail = null) {
           return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
         }
         if (next.state === 'pending') return unfinished();
-        show(next.state, ended?.reason_class, next);
+        show(next.state, contextCheckWhy(ended), next);
       }
     } catch (error) {
       if (!current()) return;
