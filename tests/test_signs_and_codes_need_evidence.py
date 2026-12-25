@@ -73,7 +73,8 @@ def test_one_odd_row_never_takes_the_direction_from_the_table():
 
 def test_an_account_heading_keeps_its_signs_unless_the_classes_deny_them():
     kept = [("in", "100.00", "CNY", None), ("out", "30.00", "CNY", None)]
-    assert read(PLAIN, plain(("转账", "100.00"), ("转账", "-30.00"))) == kept
+    # 转账 goes either way: nothing shows what the minus means, and the table asks once.
+    assert read(PLAIN, plain(("转账", "100.00"), ("转账", "-30.00"))) == [(*kept[0][:3], "direction"), kept[1]]
     assert read(PLAIN, plain(("转入", "100.00"), ("消费", "-30.00"))) == kept
     # A shop's sales or a card's purchases: nothing on the table says which.
     assert read(PLAIN, plain(("消费", "100.00"), ("退货", "-30.00"))) == [("missing_direction", "direction"), ("negative_amount", "direction")]
@@ -139,7 +140,7 @@ def test_refunds_alone_that_lower_the_balance_are_paid_and_the_first_waits():
 def test_a_cards_number_beside_the_account_changes_nothing():
     head = [*PLAIN[:2], "本方卡号", *PLAIN[2:]]
     rows = [[row[0], row[1], "", *row[2:]] for row in plain(*(("转账", f"{'-' * (day % 2)}{day}.00") for day in range(1, 13)))]
-    expected = [("out" if day % 2 else "in", f"{day}.00", "CNY", None) for day in range(1, 13)]
+    expected = [("out" if day % 2 else "in", f"{day}.00", "CNY", None if day > 1 else "direction") for day in range(1, 13)]
     assert read(head, rows) == expected
     rows[3][2] = CARD
     assert read(head, rows) == expected
@@ -153,7 +154,7 @@ def test_a_cards_number_beside_the_account_changes_nothing():
 @pytest.mark.parametrize("place,kind", [(51, "退款"), (50, "消费")])
 def test_one_class_never_withholds_a_table_of_an_account(place, kind):
     rows = [("转账", f"{'-' * (n % 2)}{n + 1}.00") for n in range(200)]
-    expected = [("out" if n % 2 else "in", f"{n + 1}.00", "CNY", None) for n in range(200)]
+    expected = [("out" if n % 2 else "in", f"{n + 1}.00", "CNY", None if n else "direction") for n in range(200)]
     def table(rows):
         return [[f"2024-01-{1 + n // 24:02d} {n % 24:02d}:00:00", "SYN-OWN", "SYN-PEER", *cells] for n, cells in enumerate(rows)]
     assert read(PLAIN, table(rows)) == expected
@@ -313,7 +314,7 @@ def test_a_reversal_without_its_original_counts_and_withholds_no_other_row(amoun
 def test_a_reversal_whose_sign_alone_gives_its_direction_counts_by_it(amount, way):
     head = [*PLAIN[:3], "交易金额", "是否冲正"]
     assert read(head, plain(("-5.00", "否"), (amount, "是"), ("9.00", "否"))) == [
-        ("out", "5.00", "CNY", None), (way, "7.00", "CNY", None), ("in", "9.00", "CNY", None)]
+        ("out", "5.00", "CNY", "direction"), (way, "7.00", "CNY", None), ("in", "9.00", "CNY", None)]
 
 
 def test_a_card_that_owes_is_no_deposit_where_one_row_names_no_card():
@@ -561,10 +562,12 @@ def test_two_balances_around_a_blank_one_raise_a_question_and_turn_nothing(place
     rows[1][place] = ""
     found = read([*PLAIN, "余额"], rows)
     assert [row[-1] for row in found if row[0] in {"in", "out"}].count("direction") == 1
-    # A deposit that runs up the page within one day adds in no known order: it counts as it did.
+    # A deposit that runs up the page within one day adds in no known order: it counts as it did, and as nothing
+    # shows what a plus means the table asks once.
     held = [["2024-01-05", "SYN-OWN", "SYN-PEER", "转账", amount, balance]
             for amount, balance in (("100.00", "5170.00"), ("-30.00", ""), ("100.00", "5100.00"))]
-    assert [(row[0], row[-1]) for row in read([*PLAIN, "余额"], held)] == [("in", None), ("out", None), ("in", None)]
+    assert [(row[0], row[-1]) for row in read([*PLAIN, "余额"], held)] == [
+        ("in", "direction"), ("out", None), ("in", None)]
 
 
 def test_sparse_balances_of_money_owed_never_turn_the_classes_of_a_card():
@@ -720,3 +723,67 @@ def test_each_account_of_a_table_has_a_first_row_of_its_own():
             rows.append([f"2024-01-{len(rows) + 1:02d} 10:00:00", own, "SYN-PEER", "", f"{written / 100:.2f}", f"{held[own] / 100:.2f}"])
     found = read([*PLAIN, "余额"], rows)
     assert [place for place, row in enumerate(found) if row[-1]] == [0, 7]
+
+
+def printed(head, rows, newest):
+    """The reading of rows given oldest first, printed either way round."""
+    found = read(head, rows[::-1] if newest else rows)
+    return found[::-1] if newest else found
+
+
+def asking(found):
+    return [place for place, row in enumerate(found) if row[-1] == "direction"]
+
+
+NEWEST = pytest.mark.parametrize("newest", (False, True))
+APART = [("30.00", "500.00"), ("45.00", "99.00"), ("8000.00", "13000.00"), ("-19.90", "700.00")]
+
+
+@NEWEST
+@pytest.mark.parametrize("balances", (True, False))
+def test_a_table_nothing_explains_asks_once_on_its_earliest_row(balances, newest):
+    for owns in (["SYN-A", "SYN-B", "SYN-C", "SYN-D"], ["SYN-OWN"] * 4):
+        rows = [[f"2024-01-{day:02d} 10:00:00", own, "SYN-PEER", "", amount, balance if balances else ""]
+                for day, (own, (amount, balance)) in enumerate(zip(owns, APART), 1)]
+        assert asking(printed([*PLAIN, "余额"], rows, newest)) == [0]
+        assert asking(printed(PLAIN, [row[:5] for row in rows], newest)) == [0]
+        # What a person wrote beside a payment explains nothing.
+        assert asking(printed([*PLAIN, "摘要"], [[*row[:5], "消费"] for row in rows], newest)) == [0]
+
+
+@NEWEST
+@pytest.mark.parametrize("place,cell", ((0, ""), (1, ""), (5, "USDX")))
+def test_the_question_of_a_table_stands_on_a_row_that_enters_the_ledger(place, cell, newest):
+    """The first row names no time, no account or no currency."""
+    rows = [[f"2024-01-{day:02d} 10:00:00", "SYN-OWN", "SYN-PEER", "", amount, "CNY"] for day, (amount, _) in enumerate(APART, 1)]
+    rows[0][place] = cell
+    found = printed([*PLAIN, "币种"], rows, newest)
+    assert found[0][0] not in {"in", "out"} and [place for place in asking(found) if found[place][0] in {"in", "out"}] == [1]
+
+
+@NEWEST
+def test_rows_without_a_balance_ask_once_on_the_earliest_of_their_account(newest):
+    held, rows = 1_000_000, []
+    for place, (_, moved, written) in enumerate((*MIXED, ("消费", -810, 810))):
+        held += moved
+        # A date alone: the page tells which of the first day's two rows came first.
+        rows.append([f"2024-01-{max(place, 1):02d}", "SYN-OWN", "SYN-PEER", "", f"{written / 100:.2f}", "" if place < 2 else f"{held / 100:.2f}"])
+    found = printed([*PLAIN, "余额"], rows, newest)
+    assert found[0][1:] == ("8000.00", "CNY", "direction") and found[1][-1] is None
+
+
+@NEWEST
+def test_a_class_on_the_first_blank_row_does_not_answer_for_the_next(newest):
+    held, rows = 1_000_000, []
+    for day, (kind, moved, written) in enumerate(
+            (("工资", 800000, 800000), ("", -3000, 3000), ("", 5000, 5000), ("", 700, 700), ("", -1990, -1990), ("", 60, 60)), 1):
+        held += moved
+        rows.append([f"2024-01-{day:02d} 10:00:00", "SYN-OWN", "SYN-PEER", kind, f"{written / 100:.2f}", "" if day < 3 else f"{held / 100:.2f}"])
+    found = printed([*PLAIN, "余额"], rows, newest)
+    assert found[0] == ("in", "8000.00", "CNY", None) and found[1][-1] == "direction"
+
+
+def test_classes_that_agree_or_a_flag_leave_nothing_to_ask():
+    assert asking(read(PLAIN, plain(("消费", "-30.00"), ("转账", "100.00"), ("转账", "-5.00")))) == []
+    assert asking(read([*PLAIN[:3], "收付标志", "交易金额"], plain(("出", "30.00"), ("进", "100.00"), ("出", "5.00")))) == []
+    assert asking(read([*PLAIN[:3], "收入金额", "支出金额"], plain(("", "30.00"), ("100.00", ""), ("", "5.00")))) == []

@@ -8942,6 +8942,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),
         "balance": format(balance, ".2f") if balance is not None else None, "before": before is not None,
         "reason": issues[0] if issues else None,
+        # Whether the row enters the ledger once its direction is known: a question put elsewhere is lost.
+        "countable": doubt is None and not set(issues) - _SIGN_QUESTION_ISSUES,
     }
     if sign is not None and (negative or sign["basis"] in {table_amount_sign.SIGN_BASIS, table_amount_sign.RUNNING_BASIS}):
         # The original signed cell stays on the record beside the absolute amount.
