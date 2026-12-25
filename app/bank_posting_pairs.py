@@ -396,7 +396,7 @@ def _inputs(case_id, *, role_pairs_only=False):
     rows.sort(key=lambda row: (row["source_id"], row["member_path"], row["source_row"]))
     if not references:
         return [], {}, unlocated
-    books, candidates, book_entries = defaultdict(source_ledger.Book), [], {}
+    books, candidates, book_entries = defaultdict(list), [], {}
     book_member = None
     for row in rows:
         member = row["source_id"], row["member_path"]
@@ -677,6 +677,7 @@ def balance_correspondences(case_id, pairs):
         return set()
     candidates, books, unlocated = _inputs(case_id)
     effective, current = _projection_inputs(case_id, candidates, books)
+    books = {scope: source_ledger.Book(rows) for scope, rows in books.items()}
     lookup = defaultdict(list)
     independent = set()
     for row in candidates:
@@ -811,6 +812,8 @@ def _pair_projection(candidates, books, unlocated, effective, current_rows, excl
             unscoped.add(row["reference"])
         row["effective"] = str(row["flow_id"]) in effective
     events, memberships = [], {}
+    # What the proofs ask of each whole ledger is kept only for them.
+    books = {scope: source_ledger.Book(rows) for scope, rows in books.items()}
     ordered = sorted(candidates, key=lambda row: row["reference"])
     ordered.sort(key=lambda row: row["bank"])
     for (bank, reference), group in groupby(ordered, key=lambda row: (row["bank"], row["reference"])):
@@ -949,7 +952,7 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
     sides = []
     for row in pair:
         evidence = row["evidence"]
-        book = books[source_ledger._scope(row)]
+        book = source_ledger.Book.of(books[source_ledger._scope(row)])
         change = source_ledger._balance_change(row, book,
             unlocated=(row["source_id"], row["member_path"]) in unlocated)
         # A booked row read by its sign keeps its negative original: the

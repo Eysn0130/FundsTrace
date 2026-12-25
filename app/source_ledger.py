@@ -1018,6 +1018,10 @@ def preceding_postings(clocks):
 class Book(list):
     """The rows of one ledger (_scope). What every row's balance change asks of them is read once, after the last append."""
 
+    @classmethod
+    def of(cls, rows):
+        return rows if isinstance(rows, cls) else cls(rows)
+
     @staticmethod
     def clock(row):
         source = row["evidence"]["row"]
@@ -1075,7 +1079,7 @@ def _balance_change(target, group, *, unlocated=False):
             delta = money_decimal(row["balance"]) - money_decimal(e["balance_before"])
         return {**result, "status": "observed", "difference": format(delta, ".2f"),
                 "before": e["balance_before"], "basis": "same_entry_source_balances"}
-    book = group if isinstance(group, Book) else Book(group)
+    book = Book.of(group)
     if unlocated or not row["trade_time"]:
         return {**result, "reason": "unlocated_source_record"}
     if book.obstacle:
