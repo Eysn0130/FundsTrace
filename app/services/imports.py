@@ -2107,12 +2107,13 @@ async def _admit_preview(waiting, admitted):
     try:
         while True:
             with _preview_queue_lock:
-                if (refusal := _redo_busy[0]) is not None:
+                refusal, gives_way = _redo_holder[0]
+                if refusal is not None:
                     # The re-read gives the slot up when it can; asked again until it does.
                     asked_at = asked_at or time.monotonic()
-                    if _redo_gives_way[0] is None or time.monotonic() - asked_at > GIVE_WAY_LIMIT:
+                    if gives_way is None or time.monotonic() - asked_at > GIVE_WAY_LIMIT:
                         raise ServiceError(409, "preview_busy", refusal)
-                    _redo_gives_way[0].set()
+                    gives_way.set()
                 if _preview_queue[0] is ticket and _preview_lock.acquire(blocking=False):
                     admitted[0] = True
                     _preview_queue.pop(0)
@@ -4732,7 +4733,7 @@ def progress(case_id, import_id):
                 percent = entry["rows"].percent if own else None
                 summarizing = own and entry["rows"].summarizing
                 waiting = (entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
-                           and _redo_busy[0] is None)
+                           and _redo_holder[0][0] is None)
             if error.code != "import_not_found" or rows is None:
                 raise
             # Queued behind a startup redo of an interrupted import, the preview says so.
@@ -5821,11 +5822,11 @@ _REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
 _redo_previewing = threading.Event()
 
 
-# While an upgrade re-read holds the preview slot: the message a preview is refused with.
-_redo_busy = [None]
-# The event that asks this re-read to give the slot up, unless it reads its case to the end;
-# and how long a preview waits for that before it is refused.
-_redo_gives_way = [None]
+# While an upgrade re-read holds the preview slot: the message a preview is refused with, and the
+# event that asks the re-read to give the slot up (None: it reads its case to the end). One value,
+# replaced whole: a preview reads it without the slot.
+_redo_holder = [(None, None)]
+# How long a preview waits for the slot to be given up before it is refused.
 GIVE_WAY_LIMIT = 15.0
 
 
@@ -5840,13 +5841,13 @@ def _redo_preview(busy=None, gives_way=None):
     ``gives_way``, set by the preview, did not end the re-read's own reading.
     """
     with _preview_lock:
-        _redo_busy[0], _redo_gives_way[0] = busy, gives_way
+        _redo_holder[0] = busy, gives_way
         _redo_previewing.set()
         try:
             yield
         finally:
             _redo_previewing.clear()
-            _redo_busy[0] = _redo_gives_way[0] = None
+            _redo_holder[0] = None, None
 
 
 @contextlib.contextmanager
@@ -5856,7 +5857,7 @@ def _naming_redo_preview():
         yield
     except ServiceError as error:
         if error.code == "preview_busy" and _redo_previewing.is_set():
-            raise ServiceError(409, "preview_busy", _redo_busy[0] or _REDO_BUSY) from None
+            raise ServiceError(409, "preview_busy", _redo_holder[0][0] or _REDO_BUSY) from None
         raise
 
 

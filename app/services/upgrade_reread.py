@@ -1579,7 +1579,8 @@ def _reread_case(case_id, gives_way):
         _discard(prepared, staging)
         with db.transaction():
             # As it was before this attempt; the worker reads it again (``_drain``), or the next start does.
-            if not restoring:
+            # What the user waited for may have been its deletion.
+            if not restoring and db.q_raw("select 1 from cases where id=?", [case_id]):
                 _set(case_id, staging_dir=None, state="pending", attempts=previous.get("attempts") or 0, progress_done=0)
         return "gave_way"
     except Exception as error:
@@ -1796,6 +1797,8 @@ def _drain():
     while True:
         with _worker_lock:
             seen -= _requeued
+            for case_id in _requeued:
+                gave_way.pop(case_id, None)  # asked for by the user: at once
             _requeued.clear()
         due = sorted((case_id for case_id in _due() if case_id not in seen), key=lambda item: item in gave_way)
         if not due:

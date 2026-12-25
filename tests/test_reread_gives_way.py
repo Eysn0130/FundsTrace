@@ -205,3 +205,43 @@ def test_how_long_the_next_case_waits_after_each_request(monkeypatch, method, pa
     assert (left <= 0 if kind == "read" else 0 < left <= 5 if kind == "write" else 5 < left <= 50)
     assert bool(foreground.imported_at) == (kind == "import")
     foreground.reset()
+
+
+def test_a_write_asked_to_give_way_never_passes_its_end():
+    gives_way = upgrade_reread._GivesWay(threading.Event())
+    statements = type("Connection", (), {"interrupt": lambda self: None})()
+    with pytest.raises(foreground.GaveWay):
+        with gives_way.writing(statements):
+            gives_way.asked.set()  # and no later statement was there to fail
+    with upgrade_reread._GivesWay(None).writing(statements):
+        pass
+
+
+def test_a_case_deleted_as_it_gave_way_leaves_no_state(client, database, old_case, make_case, monkeypatch):
+    from app import case_packages
+    make_case("Synthetic kept")  # the last case cannot be deleted
+    upgrade(monkeypatch)
+    monkeypatch.setattr(foreground, "kept_waiting", lambda _seconds: True)
+    slow, discard = upgrade_reread._follow, upgrade_reread._discard
+    monkeypatch.setattr(upgrade_reread, "_follow", lambda case_id: (time.sleep(0.3), slow(case_id)))
+    monkeypatch.setattr(upgrade_reread, "_discard",
+                        lambda *args: (discard(*args), case_packages.delete_package_case(old_case)))
+    assert upgrade_reread.reread_case(old_case) == "gave_way"
+    assert database.q_raw("select 1 from case_rereads where case_id=?", [old_case]) == []
+
+
+def test_a_case_the_user_asks_for_again_does_not_wait_out_its_pause(database, make_case, monkeypatch):
+    case, calls, waits = make_case("Synthetic A"), [], []
+    monkeypatch.setattr(upgrade_reread, "_due", lambda: [case] if len(calls) < 2 else [])
+    monkeypatch.setattr(upgrade_reread, "_yield_to_user", lambda times=0, since=0.0: waits.append(times) or True)
+
+    def reread(case_id, **how):
+        calls.append(case_id)
+        if len(calls) == 1:
+            upgrade_reread._requeued.add(case_id)  # as "apply" does
+            return "gave_way"
+        return "current"
+
+    monkeypatch.setattr(upgrade_reread, "reread_case", reread)
+    assert upgrade_reread._drain() == {"reread": 1, "skipped": 0}
+    assert waits == [0, 0]
