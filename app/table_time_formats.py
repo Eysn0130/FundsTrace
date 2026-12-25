@@ -129,9 +129,26 @@ _DASHED_STAMP = re.compile(r"(\d{4}-\d{1,2}-\d{1,2})[- T](\d{1,2})[.:](\d{2})[.:
 DOT_AFTER_DAY = re.compile(r"^(\d{8}|\d{4}-\d{1,2}-\d{1,2})\.0*$")
 # 2024-01-05 09时05分03秒, 20240105 9点05分: the clock in words behind a day in figures.
 _WORDED_CLOCK = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]+|\d{8}[ T]*|\d{4}年\d{1,2}月\d{1,2}日\s*)(\d{1,2})[时時点點](\d{1,2})分(?:(\d{1,2})秒?)?")
-# 2024-1-112:05: a day and an hour of three figures run together, the 1st at twelve or the 11th at two.
-RUN_TOGETHER = re.compile(r"\d{4}[-/.]\d{1,2}[-/.]\d{3}:")
+# 2024-1-112:05: a day and an hour of three figures run together; 2024-1-11.05.03: a day and a dotted clock.
+_RUN_TOGETHER = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d)(\d)(?:(\d):.*|\.\d{1,2}(?:\.\d{1,2})?(?![\d.]))", re.S)
 _LONG_FRACTION = re.compile(r"(.*\d:\d{2}\.\d{6})\d{1,3}", re.S)
+
+
+def day_is_open(raw):
+    """Whether a day and the clock right behind it part in two ways: 2024-1-112:05 is the 1st at twelve or the 11th at two.
+
+    2024-01-059:05 and 2024-1-176:08 part in one way only.
+    """
+    match = _RUN_TOGETHER.match(raw.strip())
+    if match is None:
+        return False
+    year, month, first, second, third = match.groups()
+    try:
+        dt.date(int(year), int(month), int(first + second))
+        dt.date(int(year), int(month), int(first))
+    except ValueError:
+        return False
+    return int(second + (third or "")) < 24
 
 
 def day_month_parts(raw):

@@ -7788,7 +7788,7 @@ def _historical_time(value, *, compact_dated_clock=False):
     if table_structure_reading.exported_codes():
         # 2024年1月1日12:05:03 is the 1st at noon, never the 11th; 2024-1-112:05 says neither and is not read.
         raw = re.sub(r"日(?=\d)", " ", raw)
-        if table_time_formats.RUN_TOGETHER.match(raw):
+        if ":" in raw and table_time_formats.day_is_open(raw):
             return None
     raw = raw.replace("年", "-").replace("月", "-").replace("日", "")
     # Year-first dates have an unambiguous day/month convention. No inference.
@@ -9723,6 +9723,12 @@ def _hundredth_clocks(candidates, rows, header_no):
         for field in ("trade_time", "time_part") if field in candidates}}
 
 
+def _writes_a_day(tail):
+    """Whether what stands behind a day is another day (2024-01-05 20240106), so the cell names no one day."""
+    other = _time(tail.strip(" T."))
+    return other is not None and 1900 <= other.year <= 2100
+
+
 def _certain_times(row, candidates):
     """The times without what a certain day makes needless (F91): a clock nobody can read, never guessed at,
     and a time to the minute that another cell writes to the second."""
@@ -9733,7 +9739,8 @@ def _certain_times(row, candidates):
     for field in fields:
         for item in candidates.get(field, ()):
             text = _text(_value(row, item)) if not item.get("time_format") else ""
-            if (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None:
+            if (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None and not (
+                    table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
     written = [(_norm(item.get("source_name", "")) in _CLOCK_HEADERS, _time(value).date()) for item in kept["trade_time"]

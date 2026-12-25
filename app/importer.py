@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 import pandas as pd
 
-from . import db
+from . import db, table_time_formats
 
 # 解析缓存：同批次流水的时间/金额格式高度一致，命中后单行解析只尝试一种格式
 _fmt_cache = {"time": None}
@@ -547,7 +547,7 @@ def parse_time(v):
     # 2024年1月1日12:05:03 is the 1st at noon, never the 11th at two; 2024-1-112:05 says neither.
     s = re.sub(r"日(?=\d)", " ", s)
     s = s.replace("年", "-").replace("月", "-").replace("日", "").replace("/", "-").strip()
-    if re.match(r"\d{4}[-.]\d{1,2}[-.]\d{3}:", s):
+    if ":" in s and table_time_formats.day_is_open(s):
         return None
     m = re.match(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})", s)
     if m:
