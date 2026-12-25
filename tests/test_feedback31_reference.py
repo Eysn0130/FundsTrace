@@ -77,13 +77,22 @@ def test_historical_profiles_keep_closed31_reference_conflict():
         assert not plan["rows"] and plan["records"][0]["reason_code"] == "conflicting_field"
 
 
-@pytest.mark.parametrize("column,value", [("amount", "19.99"), ("收支方向", "入"), ("transaction time", "2026-01-02 10:00:00"), ("transaction id", "SYN-OTHER")])
+@pytest.mark.parametrize("column,value", [("amount", "19.99"), ("收支方向", "入"), ("transaction time", "2026-01-02 10:00:00")])
 def test_reference_contract_does_not_suppress_same_role_or_financial_conflicts(client, make_case, column, value):
     cid = make_case("Synthetic reference conflict control")
     raw = payload([row(**{"交易流水号": "SYN-SAME", "凭证号": "SYN-SAME", column: value})], COLUMNS + (column,))
     view, receipt = accepted(client, cid, [("rows.csv", raw)], scope_bank=None)
     assert view["stats"]["ok"] == receipt["ok"] == 0
     assert receipt["table_summary"]["unresolved"] == 1
+
+
+def test_a_second_transaction_number_keeps_no_payment_out(client, make_case):
+    """Two numbers of one payment change none of its money, and the first column names it (F84, 2026-12-24)."""
+    cid = make_case("Synthetic second number")
+    raw = payload([row(**{"交易流水号": "SYN-SAME", "凭证号": "SYN-SAME", "transaction id": "SYN-OTHER"})], COLUMNS + ("transaction id",))
+    _, receipt = accepted(client, cid, [("rows.csv", raw)], scope_bank=None)
+    assert receipt["ok"] == 1
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-SAME"
 
 
 @pytest.mark.parametrize("bound", [True, False])
@@ -189,12 +198,21 @@ def test_incomplete_unknown_or_duplicate31_headers_do_not_inherit_reference_cont
 # a sign conflict, still not admitted.
 @pytest.mark.parametrize("changes,disposition", [({"交易金额": "0"}, "non_monetary"),
     ({"交易金额": "-12.34", "收付标志": "进"}, "unresolved"), ({"交易金额": "12.345"}, "unresolved"),
-    ({"收付标志": "unknown"}, "unresolved"), ({"交易是否成功": "unknown"}, "unresolved"),
+    ({"收付标志": "unknown"}, "unresolved"),
     ({"交易币种": "unknown"}, "unresolved"), ({"交易时间": "unknown"}, "unresolved")])
 def test_reference_roles_never_relax_financial_admission(client, make_case, changes, disposition):
     cid = make_case("Synthetic reference financial controls")
     _, receipt = accepted(client, cid, [("rows.csv", payload([row(**changes)]))], scope_bank=None)
     assert receipt["ok"] == 0 and receipt["table_summary"][disposition] == 1
+
+
+def test_a_status_that_cannot_be_read_counts_and_is_asked_about(client, make_case):
+    """User ruling of 2026-12-24: only a failure on record withholds the row."""
+    cid = make_case("Synthetic unread status")
+    _, receipt = accepted(client, cid, [("rows.csv", payload([row(**{"交易是否成功": "unknown"})]))], scope_bank=None)
+    assert receipt["ok"] == 1
+    record = client.get(f"/api/v1/cases/{cid}/imports/{receipt['source_id']}/records").json()["items"][0]
+    assert record["details"]["amount_sign_question"]
 
 
 @pytest.mark.parametrize("gap", ["request", "institution", "auxiliary_conflict"])

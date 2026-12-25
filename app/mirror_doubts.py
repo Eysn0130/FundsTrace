@@ -1,4 +1,4 @@
-"""What the case's other rows of one amount say against a payment and a receipt being one transfer (v36).
+"""What the case's other rows of one amount say against a payment and a receipt being one transfer (v39).
 
 Two books that name each other can each lack the other half of a different transfer, and then the two rows left
 look like one. The rows around them tell: a third book writes a movement with one of the two that its own book does

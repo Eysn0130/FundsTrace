@@ -39,9 +39,11 @@ def list_load(database, cid):
         where r.case_id=? and s.parser_version in ({','.join('?' for _ in profiles)})
         and (r.disposition in ('auxiliary','imported','duplicate') or l.flow_id is not null)
         order by r.source_id,r.record_no"""
-    cursor = database.con().execute(query, [cid, *profiles])
+    # The background take-up shares this connection: read whole under its lock.
+    with database._lock:
+        cursor = iter([database.con().execute(query, [cid, *profiles]).fetchall()])
     result, seen, namespaces = [], set(), {}
-    while batch := cursor.fetchmany(4096):
+    while batch := next(cursor, None):
         for digest, position, details, flow_id, path in batch:
             metadata = json.loads(details)
             value = metadata.get(e.DETAIL_FIELD)
@@ -140,8 +142,10 @@ def trial_replay_source(version):
 @pytest.mark.parametrize(("version", "main", "neutral", "reason", "financial"), [
     # F6 (2026-12-04): the numeric code 02 without a balance chain waits in
     # the decision channel (missing_direction) instead of being invalid.
+    # v100 states its amounts in 分 and no unit for its balances: with one row nothing proves one, so the
+    # balance stays open and its cell is kept (ruling of 2026-12-24).
     (99, ("table.csv", 2), ("table.csv", 5), "missing_direction", ("SYN-99-PEER", "SYN-99-SELF", None)),
-    (100, ("worksheets/0001", 3), ("worksheets/0002", 2), "missing_time", ("000SYN-100-PEER", "000SYN-100-SELF", "90.00")),
+    (100, ("worksheets/0001", 3), ("worksheets/0002", 2), "missing_time", ("000SYN-100-PEER", "000SYN-100-SELF", None)),
     (101, ("table.csv", 2), ("table.csv", 5), "conflicting_field", ("SYN-101-SELF", "000012300", None)),
 ], ids=["v99", "v100", "v101"])
 def test_trial_profiles_replay_bound_neutral_observations_without_promoting_pending_rows(
@@ -165,6 +169,7 @@ def test_trial_profiles_replay_bound_neutral_observations_without_promoting_pend
     records = {(row["member_path"], row["source_row"]): row
                for row in client.get(journal).raise_for_status().json()["items"]}
     assert records[main]["disposition"] == "imported"
+    assert (version == 100) == ("余额留空，原格保留可查" in records[main]["details"].get("balance_reading", ""))
     held = records[(main[0], main[1] + 1)]
     assert (held["disposition"], held["reason_code"], held["flow_id"]) == ("unresolved", reason, None)
     assert e.DETAIL_FIELD not in held["details"]

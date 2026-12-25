@@ -13,13 +13,13 @@ from test_unknown_direction_source import unknown
 
 
 def raw_observations():
-    rows = [unknown(value, **{"交易流水号": f"SYN-RAW-{index}", "收付标志": "\t",
+    rows = [unknown(value, **{"交易流水号": f"SYN-RAW-{index}", "收付标志": "*\t" if index == 1 else "\t",
         "交易账号": f"SYN-RAW-OWN-{index}", "交易卡号": f"SYN-RAW-CARD-{index}",
         "交易对手账卡号": "SYN-COUNTER-Y" if index == 2 else "SYN-COUNTER-X",
         "对手户名": "SYN counter", "对手开户银行": "SYN counter bank"})
         for index, value in enumerate(("12.34", "0.02", "3.21"))]
-    # An unmapped code. F6 (2026-12-04) reads "-" as a written outflow, so
-    # this zero row carries "*" instead.
+    # "*" is an unmapped code: F6 (2026-12-04) reads "-" as a written outflow.
+    # A zero moves no money whatever its way: it is no source observation of a payment (reading v11).
     rows.append(unknown("0.00", **{"交易流水号": "SYN-RAW-ZERO", "交易账号": "SYN-RAW-OWN-0", "交易卡号": "SYN-RAW-CARD-0", "收付标志": "*\t"}))
     return rows
 
@@ -34,14 +34,17 @@ def test_unknown_direction_keeps_known_counterparty_and_unmapped_code_as_source_
     receipt = client.get(receipt_url).json()
     assert receipt['withdrawn'] is False
     page = client.get(base + "/flows").json()
-    assert page["total"] == 4
-    assert {row["amount"] for row in page["items"]} == {"12.34", "0.02", "3.21", "0.00"}
+    assert page["total"] == 3
+    zero = [row for row in client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
+            if row["reason_code"] == "zero_amount"]
+    assert [(row["disposition"], row["details"]["financial_effect"]) for row in zero] == [("non_monetary", "no_movement")]
+    assert {row["amount"] for row in page["items"]} == {"12.34", "0.02", "3.21"}
     for row in page["items"]:
         assert row["payer_account"] == row["payee_account"] == ""
         info = row["source_ledger"]
         assert info["direction"] == "unknown"
-        assert info["source_direction"] == ("*\t" if row["trade_no"] == "SYN-RAW-ZERO" else "\t")
-        assert info.get("counter_account", "") == ("" if row["trade_no"] == "SYN-RAW-ZERO" else "SYN-COUNTER-Y" if row["trade_no"] == "SYN-RAW-2" else "SYN-COUNTER-X")
+        assert info["source_direction"] == ("*\t" if row["trade_no"] == "SYN-RAW-1" else "\t")
+        assert info.get("counter_account", "") == ("SYN-COUNTER-Y" if row["trade_no"] == "SYN-RAW-2" else "SYN-COUNTER-X")
     response = client.get(base + "/flows", params={"account": "SYN-COUNTER-X"})
     assert response.status_code == 200, response.text
     by_counter = response.json()
@@ -62,15 +65,15 @@ def test_unknown_direction_keeps_known_counterparty_and_unmapped_code_as_source_
     for sheet in ('追踪流水', '原始账簿观察'):
         values = list(book[sheet].values)
         records = [dict(zip(values[0], row)) for row in values[1:]]
-        assert len(records) == 4
-        assert {row['来源对方账号'] for row in records} == {None, 'SYN-COUNTER-X', 'SYN-COUNTER-Y'}
+        assert len(records) == 3
+        assert {row['来源对方账号'] for row in records} == {'SYN-COUNTER-X', 'SYN-COUNTER-Y'}
         assert {row['来源标注方向'] for row in records} == {'\t', '*\t'}
-        assert {row['来源对方开户行'] for row in records} == {None, 'SYN counter bank'}
+        assert {row['来源对方开户行'] for row in records} == {'SYN counter bank'}
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     packed = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("raw-observations.fundcase", packed.content)})
     assert restored.status_code == 200, restored.text
-    assert client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["total"] == 4
+    assert client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["total"] == 3
     assert client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": cid}).status_code == 200
     assert client.get(base + "/flows").json()["total"] == 0
     assert client.get(receipt_url).json() == {**receipt, 'withdrawn': True}

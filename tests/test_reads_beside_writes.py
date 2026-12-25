@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from app import analysis_snapshot
+from app import account_identity, analysis_snapshot
 from app.services import accounts, cases, upgrade_reread
 from test_case_database import ROWS, _import
 
@@ -18,9 +18,13 @@ def uncached(patch):
 
 
 def recorded(headroom, reasons):
-    def borrow(reason):
-        reasons.append(reason)
-        return headroom(reason)
+    """The loans made, by reason; one refused because a page is reading is none."""
+    @contextmanager
+    def borrow(reason, **options):
+        with headroom(reason, **options) as target:
+            if target is not None:
+                reasons.append(reason)
+            yield target
     return borrow
 
 
@@ -191,6 +195,7 @@ def test_withdrawing_from_a_large_case_waits_for_a_reader_to_borrow_its_memory(c
     monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large)
     [batch] = [row["id"] for row in database.q_raw("select id from batches where case_id=?", [cid])]
     reading, read, borrowed = threading.Event(), threading.Event(), []
+    assert account_identity.wait_idle(60)
     monkeypatch.setattr(database, "_headroom", recorded(database._headroom, borrowed))
 
     def page():
@@ -212,5 +217,6 @@ def test_withdrawing_from_a_large_case_waits_for_a_reader_to_borrow_its_memory(c
         reader.join(60)
         withdrawal.join(60)
     assert answer[0].status_code == 200, answer[0].text
-    assert borrowed == (["import"] if large else [])
+    # The ledgers read again after it, in the background, borrow for themselves.
+    assert [reason for reason in borrowed if reason != "ledger_identity"] == (["import"] if large else [])
     assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid])[0]["n"] == 0

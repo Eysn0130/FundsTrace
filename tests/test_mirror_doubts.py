@@ -1,4 +1,4 @@
-"""What the case's other rows say against a payment and a receipt of one amount being one transfer (v36).
+"""What the case's other rows say against a payment and a receipt of one amount being one transfer (v39).
 
 A pays B 43 at 10:00:00 and B books 43 from A five seconds later. Each case adds rows that show the two may be of
 different transfers, and the pair waits; the last ones add business that shows nothing of the kind, and it folds.

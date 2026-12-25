@@ -353,3 +353,113 @@ def open_rows(read, amount, low, high):
     """Of these `readings`, those that could be a posting of `amount` dated in [low, high], as (own numbers, all it
     writes)."""
     return [(reading.own, reading.line) for reading in read if _possible(reading, amount, low, high)]
+
+
+# What a heading says of its figures: days, a balance, money moved, or nothing of money.
+_DAYS = re.compile("日期|时间|时点|日$")
+_LEFT = re.compile("(?:账户|可用|当前|当日|账面|期末)?余额")
+_MONEY = re.compile("额|借方|贷方|收入|支出|费|价|本金|利息")
+# A heading ends in what it is: 登录账号, but not 手机充值 or a holder called 合成设备有限公司.
+_NO_MONEY = re.compile("(?:号|码|端口|次数|笔数|页数|年龄|电话|手机|联系方式|邮编|状态|标志|类型|版本|结果|地址|住址|姓名|户名|名称"
+                       "|网点|柜员|设备|(?<![A-Za-z])IP)$")
+# The label beside a count, or a number, in a line that is no row of a table.
+_COUNT_LABEL = re.compile("(?:总|查询|共)?(?:笔数|页数|条数|次数|序号|页码)")
+# One of a line of labels, each with its value on the right.
+_PAIR_LABEL = re.compile("(?:电话|手机号|邮编|邮政编码|联系方式|编号|账号|卡号|号码|客户号|文书号|单号)$")
+# What opens a line of a note, and the bank's telephone in one.
+_NOTE_NUMBERS = re.compile(r"(?:^|[\n;])\s*\(?\d{1,2}(?:[、)]|\.(?!\d))"
+                           r"|(?:电话|致电|热线|客服|拨打)[:为是号码\s]{0,4}\d[\d-]{4,12}(?![\d-]|[.,]\d|\s*[元万])")
+# Days a list of accounts writes beside a balance: no payment was made on them.
+_ACCOUNT_DAYS = re.compile("开户|销户|开立|最后|末次|最近|有效|到期|启用|出生|登记|变更|查询|反馈|截至|截止")
+# Figures that are no money whatever the heading: an address of the network, a count of pages or records, a long number.
+_NEVER_MONEY = re.compile(rf"(?<![\d.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?![\d.])|{_COUNTED.pattern}|(?<![\d.,])\d{{12,}}(?![\d.,])")
+_ANY_DAY = re.compile(rf"{_CLOCK.pattern}|{_LOOSE_DATE.pattern}|\d{{1,2}}[./]\d{{1,2}}[./]\d{{4}}"
+                      r"|(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d|(?<!\d)1[5-8]\d{11}(?!\d)")
+_COMPACT_DAY = re.compile(r"(?:19|20)\d{6}(?:\d{6})?")
+_TABLES = OrderedDict()
+
+
+def may_list_postings(case_id, source_id, member_path):
+    """Whether a table the import could not read may list postings: it writes a day or a clock somewhere and
+    somewhere a figure that may be money. Only what is known for none is left out, so a note, or a list of
+    accounts, people or log-ins, does not. True where its original cannot be read. The first call reads the
+    original: make it outside db._lock."""
+    found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix,
+            (select max(source_row) from import_records r where r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path) as last_row
+        from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
+        where m.case_id=? and m.source_id=? and m.member_path=?""", [case_id, source_id, member_path])
+    if len(found) != 1 or not found[0]["suffix"] or found[0]["size_bytes"] > MAX_BYTES or not 0 < (found[0]["last_row"] or 0) <= MAX_ROWS:
+        return True
+    [member] = found
+    key = case_id, source_id, member_path, member["member_sha256"]
+    if key not in _TABLES:
+        answer = _lists_postings(case_id, source_id, member)
+        if answer is None:
+            return True
+        _TABLES[key] = answer
+        while len(_TABLES) > MAX_MEMBERS:
+            _TABLES.popitem(last=False)
+    return _TABLES[key]
+
+
+def _lists_postings(case_id, source_id, member):
+    """``may_list_postings`` of the original, or None when it cannot be read as registered."""
+    document, _ = trace_review._original_layout(case_id, {**member, "source_id": source_id})
+    headings, dated, money, left, other_days = {}, False, False, False, False
+    try:
+        stream, _ = imports.get_source_file(case_id, source_id)
+        with stream, closing(import_originals.iter_region_rows(
+                stream, member["suffix"], member, document, member["parser_version"], 1, member["last_row"])) as physical:
+            for _number, cells in physical:
+                written = {column: (kind, _plain(text)) for column, (kind, text) in cells.items() if _plain(text)}
+                if len(written) > 1 and not any(kind in ("number", "date", "formula", "error") or re.search(r"\d", text) or _CAPITALS.search(text)
+                                                for kind, text in written.values()):
+                    # A heading of two lines, or a row without a figure: a column is known by all it has been called.
+                    for column, (_kind, text) in written.items():
+                        headings.setdefault(column, set()).add(text)
+                    continue
+                label, order = "", sorted(written)
+                paired = len(order) % 2 == 0 and not any(re.search(r"\d", written[column][1]) for column in order[::2])
+                for column, (kind, text) in sorted(written.items()):
+                    called = headings.get(column, set())
+                    if _MONEY.search(label) or _COUNT_LABEL.fullmatch(label) or paired and not any(map(_MONEY.search, called)) and (_PAIR_LABEL.search(label) or _DAYS.search(label)):
+                        called = {label}
+                    label = "" if re.search(r"\d", text) else text.rstrip(":")
+                    day, figure = _reads(kind, _NOTE_NUMBERS.sub(" ", text) if len(written) == 1 else text, called)
+                    dated |= day
+                    other_days |= day and (kind == "date" or bool(re.search(r"\d", text))) and not (called and all(_ACCOUNT_DAYS.search(name) or _NO_MONEY.search(name) for name in called))
+                    if figure and called and all(_LEFT.search(name) and not _MONEY.search(_LEFT.sub("", name)) for name in called):
+                        left = True
+                    else:
+                        money |= figure
+                if dated and (money or left and other_days):
+                    return True
+    except ServiceError as error:
+        if error.status in (404, 409):
+            return None
+        raise
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
+            zipfile.BadZipFile, import_originals.ET.ParseError):
+        return None
+    return False
+
+
+def _reads(kind, text, called):
+    """(whether a cell under these headings may write a day or a clock, whether it may write money)."""
+    moves = any(_MONEY.search(name) for name in called)
+    if kind == "date":
+        return True, False
+    if kind in ("formula", "error"):
+        return False, True
+    if called and all(_DAYS.search(name) for name in called) and not moves and re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return True, False
+    day = bool(_WHOLE_DATE.search(text) or _ANY_DAY.search(text))
+    if called and not moves and all(_NO_MONEY.search(name) for name in called):
+        return day, False
+    # 20000000 may be a day or an amount.
+    rest = text if _COMPACT_DAY.match(text) else _WHOLE_DATE.sub(" ", text)
+    rest = re.sub(r"\d{1,4}\s*[-/年月]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,4})?日?|" + _CLOCK.pattern, " ", rest)
+    if not moves:
+        rest = _NEVER_MONEY.sub(" ", rest)
+    return day, bool(re.search(r"\d", rest) or _CAPITALS.search(rest))

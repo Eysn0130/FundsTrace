@@ -245,24 +245,39 @@ def declared_references(case_id, flow_ids):
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False, _settle=2):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
+    ``ledgers_read``: the caller is ``account_identity``, deriving the case
+    again under the identities it has just read.
     """
-    from . import account_identity, account_keys, mirror_pairs, same_side_pairs
+    from . import account_identity, account_keys, case_reversals, mirror_pairs, same_side_pairs
+    # A reversal and its original in two files are read again on the rows the case now holds.
+    cleared = case_reversals.clear(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
-    # Which keys are one ledger: stored only and read by nothing yet, so it is read after this
-    # transaction and cannot fail it.
-    account_identity.read_later(case_id)
-    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
+    # Which keys are one ledger is read from the whole case after this transaction, which it cannot
+    # fail: until then no identity stands and everything below counts each record as written. An
+    # answer about a pair changes no record, and the identities stand through it.
+    if not ledgers_read and pair_decision is None:
+        account_identity.read_later(case_id)
+    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full or cleared,
                              pair_decision=pair_decision)
+    aliases = mirror_pairs.card_aliases(case_id)
     # Same-side folds read event membership and come before the two-ledger
     # rule, which pairs one record of each same-side payment.
     same_side_pairs.rebuild(case_id)
+    # One posting printed in two exports is one before a reversal looks for it; what it takes back then leaves both books.
+    if case_reversals.rebuild(case_id):
+        result = _rebuild_events(case_id, force_full=True, pair_decision=pair_decision)
+        same_side_pairs.rebuild(case_id)
     mirror_pairs.rebuild(case_id)
+    # A card an answer makes an account's is read as that account by the pairs above: where the rows of this
+    # very change gave or took such a card, they are found again.
+    if _settle and mirror_pairs.card_aliases(case_id) != aliases and case_reversals.concerned(case_id):
+        return rebuild(case_id, force_full=True, pair_decision=pair_decision, ledgers_read=ledgers_read, _settle=_settle - 1)
     return result
 
 

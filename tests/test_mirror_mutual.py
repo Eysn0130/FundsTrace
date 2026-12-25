@@ -1,4 +1,4 @@
-"""Two books that write each other: their only payment and receipt of an amount are one transfer (``mutual``, v36).
+"""Two books that write each other: their only payment and receipt of an amount are one transfer (``mutual``, v39).
 
 A pays 43 to B on 15 March. Every case states what was booked, and how many of the 43 are counted. Only the books in
 ``whole`` write balances, so no older rule can fold the pair.
