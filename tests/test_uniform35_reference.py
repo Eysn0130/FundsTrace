@@ -231,7 +231,10 @@ def test_other_workbooks_do_not_select_reference_policy(client, make_case, monke
     book.close()
     view = preview(client, make_case("Synthetic unsupported reference scope"), output.getvalue(), "synthetic.xlsx")
     assert view["reference_policy"] is view["reference_policy_basis"] is None
-    assert view["stats"]["accepted"] == 0 and view["table_summary"]["unresolved"] > 0
+    # No reference policy is chosen, and the rows count as at the ordinary entry (ruling of 2026-12-24).
+    counted = 2 if change in ("repeated_region", "second_sheet") else 1
+    assert view["stats"]["accepted"] == counted and view["table_summary"]["unresolved"] == 0
+    assert view["table_summary"]["currency_totals"] == {"CNY": f"{counted * 12.34:.2f}"}
     if change == "duplicate_role":
         session = f"/api/v1/cases/{view['case_id']}/imports/{view['import_id']}"
         manual = client.post(session + "/preview", json={

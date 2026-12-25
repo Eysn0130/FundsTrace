@@ -221,15 +221,15 @@ def test_path_window_and_revision_apply_to_network_without_hiding_unknown_compet
     assert target(separate)[1]["max"] == "10.00"
     assert before["analysis_revision"] != separate["analysis_revision"]
     extra = posting("SYN-B", "SYN-Y", "SYN-B", "SYN-UNKNOWN", 1, "1.00", "1.00", currency="unknown")
-    # Admission retains this financial row as unresolved. It blocks the model
-    # rather than disappearing from its CNY capacity because it is untracked.
+    # The row counts in the currency its cell writes, which nobody can read (ruling of 2026-12-24). It blocks
+    # the model rather than disappearing from its CNY capacity because it is untracked.
     accepted(client, cid, [("unknown-book.csv", csv_rows([extra]))], scope_bank=None)
     after = paths(client, cid)
     assert before["analysis_revision"] != after["analysis_revision"]
     result = allocation(after)
     assert result["status"] == "unknown"
     assert result["source_candidates"][0]["targets"] == []
-    assert result["source_candidates"][0]["reasons"] == ["unresolved_source_records"]
+    assert result["source_candidates"][0]["reasons"] == ["currency_evidence_unknown"]
 
 
 def test_one_relationship_has_no_internal_principal_model(client, make_case):

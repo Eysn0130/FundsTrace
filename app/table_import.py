@@ -1045,7 +1045,9 @@ def _closed_spaces(text):
     """A note text without the blanks and zero-width characters written inside a label, a currency name or its code, the
     other common words for the yen and the dollar written as the usual ones."""
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
-    text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text).replace("美圆", "美元")
+    text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text)
+    # 张美圆 is a holder; 美圆, 美圆户 and 对公美圆 are the dollar.
+    text = re.sub("(?<!(?<![\u4e00-\u9fff])[\u4e00-\u9fff])美圆|美圆(?=[\u4e00-\u9fff])", "美元", text)
     text = _OTHER_CURRENCY_WORDS.sub(lambda found: _OTHER_CURRENCY_NAMES[found[0]], text)
     if not re.search(r"\s", text):
         return text
@@ -17238,6 +17240,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  running=of_kind or counted and _total_candidate(
                                      row, candidates, table_structure_reading.running_total_cell),
                                  booked=_booked_money(result) if counted and result is not None else None)
+                # A row counted in a currency nobody can read may be in the total's: with it or without it the total
+                # agrees, and one that agrees with neither is held as beside a row not counted.
+                unread = (counted and result is not None and table_structure_reading.open_currencies()
+                          and (result.get("currency") or "CNY") not in _ISO_CURRENCIES and not closing)
+                if unread and summable:
+                    _add_to_sums(page_sums, row, candidates, "CNY", index, True, running=True, booked=_booked_money(result))
+                if unread and index not in page_sums.details:
+                    page_sums.details.append(index)
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)

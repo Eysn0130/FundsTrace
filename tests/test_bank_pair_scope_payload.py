@@ -838,6 +838,8 @@ def test_cross_index_retains_only_observed_opposing_owners(database, monkeypatch
         calls.append((row, amount))
         return original_key(row, amount)
 
+    # A case where no code stands for a currency reads the ledger itself (test_exported_codes covers the others).
+    monkeypatch.setattr(bank_single_postings.source_ledger, "settled_flows_sql", lambda case_id, every=False: "flows")
     monkeypatch.setattr(database, "q_raw", query)
     monkeypatch.setattr(bank_single_postings, "_key", observed_key)
     old = legacy_cross_index(17, books, current, set(wanted))
