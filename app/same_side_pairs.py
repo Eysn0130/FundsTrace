@@ -402,7 +402,7 @@ def _halves(case_id):
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other
               from flows where case_id=? and coalesce(self_account,'')<>'' and amount<>0
                 and coalesce(payer_account,'')<>coalesce(payee_account,'') and self_account in (payer_account,payee_account)
-                and id in (select id from {db.case_source_flows(case_id)} where case_id=?))
+                and id in (select id from {_standing_flows(case_id)} where case_id=?))
             select a.id told_id,a.trade_no told_no,a.balance,b.id numbered_id,b.trade_no numbered_no
             from active a join active b on a.own=b.own and a.moment=b.moment and a.utc=b.utc and a.amount=b.amount
               and a.currency=b.currency and a.paid=b.paid
@@ -496,7 +496,7 @@ def _dated(case_id):
               from flows f left join told t on t.id=f.id
               where f.case_id=? and f.trade_time_utc is null and f.trade_time is not null and f.amount<>0
                 and coalesce(f.self_account,'')<>'' and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
-                and f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+                and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), filed as materialized (
               select distinct l.*,m.sha256 as file from legs l join flow_sources fs on fs.case_id=? and fs.flow_id=l.id
               join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
@@ -587,7 +587,9 @@ def _moved_in_both(case_id, groups, asked):
     """Of ``groups`` (one posting's flows ``{own: flow}`` under two numbers), the places of those that are two postings
     by their balances: before it, or after it, the books of two of the numbers each hold a row of their own that it
     follows on from, straight or through others of the groups. One book listed in part under each number goes on from
-    the one to the other. ``asked``: rows that may be one posting with a row of another number, so no number's own."""
+    the one to the other, and what comes in and goes out again between two of the groups leaves one book too: a number's
+    own rows say nothing where the group also follows on from another group of that number. ``asked``: rows that may be
+    one posting with a row of another number, so no number's own."""
     place = {flow_id: index for index, group in enumerate(groups) for flow_id in group.values()}
     place.update((flow_id, -1 - turn) for turn, flow_id in enumerate(sorted(asked - place.keys())))
     books = defaultdict(lambda: defaultdict(list))
@@ -600,7 +602,7 @@ def _moved_in_both(case_id, groups, asked):
               from flows where case_id=? and self_account in (select unnest(?::varchar[]))
                 and trade_time is not null and amount<>0 and self_account in (payer_account,payee_account)
                 and coalesce(payer_account,'')<>coalesce(payee_account,'')
-                and id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), near as (
               select distinct own,currency,utc,turn+unnest([-1,0,1]) turn from legs where id in (select unnest(?::bigint[]))
             )
@@ -610,7 +612,7 @@ def _moved_in_both(case_id, groups, asked):
     for row in beside:
         if row["balance"] is not None:
             books[row["own"], row["currency"], row["utc"]][row["turn"]].append((row["id"], row["balance"] - row["moved"], row["balance"]))
-    needed = defaultdict(set)
+    chains, straight = [], defaultdict(set)
     for (own, *_), moments in books.items():
         after, before = defaultdict(set), defaultdict(set)
         for turn in moments:
@@ -620,14 +622,22 @@ def _moved_in_both(case_id, groups, asked):
                         after[one].add(other)
                         before[other].add(one)
         for way, near in enumerate((after, before)):
-            waiting = [flow_id for flow_id in near if flow_id not in place]
-            seen = set(waiting)
-            while waiting:
-                for other in near.get(waiting.pop(), set()) - seen:
+            chains.append((own, way, near))
+            for flow_id, others in near.items():
+                if place.get(flow_id, -1) >= 0:
+                    for other in others:
+                        straight[place.get(other), way].update(groups[place[flow_id]])
+    needed = defaultdict(set)
+    for own, way, near in chains:
+        waiting = [(flow_id, False) for flow_id in near if flow_id not in place]
+        seen = set()
+        while waiting:
+            flow_id, through = waiting.pop()
+            for other in near.get(flow_id, ()):
+                if other in place and other not in seen and (through or own not in straight[place[other], way]):
                     seen.add(other)
-                    if other in place:
-                        needed[place[other], way].add(own)
-                        waiting.append(other)
+                    needed[place[other], way].add(own)
+                    waiting.append((other, True))
     return {index for (index, _), owns in needed.items() if len(owns) > 1}
 
 
@@ -652,7 +662,7 @@ def _two_numbers(case_id):
               from flows f left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
               where f.case_id=? and coalesce(f.self_account,'')<>'' and f.amount<>0 and f.trade_time is not null
                 and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
-                and f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+                and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), alike as materialized (
               select * from legs window slot as (partition by moment,utc,amount,currency,paid)
               qualify min(book) over slot<>max(book) over slot
@@ -805,7 +815,7 @@ def _two_ended(case_id):
                      f.payer_name,f.payee_name,f.summary,f.amount,f.currency,f.balance,coalesce(trim(f.trade_no),'') number,f.trade_time,f.trade_time_utc
               from flows f where f.case_id=? and f.trade_time is not null and f.amount<>0
                 and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'')
-                and f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+                and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
             )
             select l.*,dense_rank() over (order by amount,currency,trade_time::date) moment,
                    trade_time_utc is null and trade_time=date_trunc('day',trade_time) undated from legs l

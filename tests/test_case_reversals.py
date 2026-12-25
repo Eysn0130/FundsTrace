@@ -71,6 +71,21 @@ def test_two_exports_of_one_ledger_hold_one_pair(client, make_case, order):
     assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
 
 
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("order", ["ab", "ba"])
+@pytest.mark.parametrize("twice", ["payment", "reversal", "both"])
+def test_a_row_listed_under_a_second_number_leaves_with_the_pair(client, make_case, twice, order, turned):
+    """One table repeats a row under another number of the same holder: one posting, so a pair takes both prints back,
+    and neither print answers a reversal of its own."""
+    def listed(row, wanted):
+        again = [_row("01-10 " + row[0][11:], *row[5:8], B, row[9], row[10], own="0000SYND")] if twice in (wanted, "both") else []
+        return [*again, row] if turned else [row, *again]
+    cid = make_case("两个号码 冲正")
+    files = {"a": [*BEFORE, *listed(PAID, "payment")], "b": [*listed(BACK, "reversal"), *AFTER]}
+    _load(client, cid, **{name: files[name] for name in order})
+    assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
+
+
 @pytest.mark.parametrize("part", ([*BEFORE, PAID], [BACK, *AFTER]))
 def test_a_file_that_repeats_one_half_of_a_pair_adds_nothing(client, make_case, part):
     cid = make_case("只重复一半")

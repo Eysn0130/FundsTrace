@@ -131,14 +131,18 @@ def test_two_holders_of_rows_all_alike_stay_two(client, make_case):
 
 
 def test_two_books_that_each_have_guests_of_their_own_stay_two(client, make_case):
-    """What came in and went out again between two common rows breaks neither book's balances."""
+    """What came in and went out again between two common rows breaks neither book's balances: two accounts still, and
+    each row alike in all five facts is one posting however many there are (ruling of 2026-12-24, 18:17)."""
     rows = _busy(100)
     def guests(book, at, amount, mark):
         stamp, balance = book[at][0], book[at][4]
         return [*book[:at + 1], (stamp + timedelta(minutes=1), COUNTERS[0], "贷", Decimal(amount), balance + amount, mark + "1"),
                 (stamp + timedelta(minutes=2), COUNTERS[1], "借", Decimal(amount), balance, mark + "2"), *book[at + 1:]]
     mine, theirs = guests(rows, 30, 700, "SYN-G"), guests(rows, 60, 900, "SYN-H")
-    _apart(client, make_case(), [(ACCOUNT, _rows(mine)), (THIRD, _rows(theirs))], mine + theirs)
+    case = make_case()
+    register(client, case, _table("listed.csv", [(ACCOUNT, _rows(mine)), (THIRD, _rows(theirs))]))
+    canvas = _check(client, case, 104, 204, _total(mine + [row for row in theirs if row not in rows]))
+    assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and "same" not in _verdicts(case).values() and not undecided_count(case)
 
 
 def test_wages_alike_row_for_row_are_one_card_of_one_holder(client, make_case):
