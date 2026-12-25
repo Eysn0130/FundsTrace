@@ -960,19 +960,21 @@ def _own_offset(tree):
     return found
 
 
-def next_page(result, rows):
+def next_page(result, rows, key="唯一键"):
     """One line on how to ask for the rows `result` did not list, by the statement's own offset; "" when it
     listed them all. A page is cut by characters as well as by `rows`, so the next one starts after the rows
-    really listed, not after a full page."""
+    really listed, not after a full page. `key` names what to order by (at most 12 characters)."""
     if not 0 < result.listed < result.total:
         return ""
     start = (f"OFFSET {result.offset + result.listed}" if result.offset is not None
              else f"OFFSET 在原来的数上加 {result.listed}")
-    return f"\n下一页：同一条 SQL 先按唯一键排序，末尾写 LIMIT {rows} {start}（原有的 LIMIT、OFFSET 换掉）。每页可能因篇幅列不满。"
+    return (f"\n下一页：同一条 SQL 先按{key}排序，末尾写 LIMIT {rows} {start}（原有的 LIMIT、OFFSET 换掉）。"
+            "每页可能因篇幅列不满。")
 
 
 # The longest `next_page` line: the room a caller keeps for it.
-NEXT_PAGE_ROOM = len(next_page(Result("", 2 * COUNT_LIMIT, COUNT_LIMIT, False, (), "", True, offset=None), 50))
+NEXT_PAGE_ROOM = len(next_page(Result("", 2 * COUNT_LIMIT, COUNT_LIMIT, False, (), "", True, offset=None), 50,
+                               "x" * 12))
 
 
 def _totals_only(tree):

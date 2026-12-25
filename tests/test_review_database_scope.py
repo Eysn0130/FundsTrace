@@ -84,6 +84,26 @@ def test_no_finding_leaves_after_revocation_or_snapshot_replacement(cases, monke
         tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
 
 
+def test_a_passing_database_failure_leaves_the_grant_so_a_retry_reads(cases, monkeypatch):
+    first, _ = cases
+    scope = _scope(first)
+    tools = review.for_question(scope, lambda: True)
+    query, failed = case_database.query, []
+
+    def once(*a, **kw):
+        if not failed:
+            failed.append(1)
+            raise case_database.QueryError("io", "临时空间读写失败")
+        return query(*a, **kw)
+
+    monkeypatch.setattr(case_database, "query", once)
+    with pytest.raises(evidence.Unavailable, match="io"):
+        tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+    # Only a question that is no longer the one asked is closed for good: the gate's retry reads on this grant.
+    again = tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+    assert failed == [1] and again.numbers["rows"] >= 1 and not again.numbers.get("refused")
+
+
 @pytest.mark.parametrize("original", [True, False])
 def test_only_an_original_read_can_authorize_a_supported_claim(client, make_case, local, original):
     cid, anchor, target = _trace(client, make_case)

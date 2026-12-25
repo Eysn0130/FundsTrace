@@ -944,7 +944,7 @@ class RegionRows:
                 # A refused or failed statement is answered: its one line lets the model write another.
                 text, cut = render(str(error), QUERY_CHARS)
                 return Finding(text, {"refused": 1}, (), cut)
-            text = result.text + case_database.next_page(result, QUERY_ROWS)
+            text = result.text + case_database.next_page(result, QUERY_ROWS, " src_row ")
             return Finding(text, {"rows": result.total, "listed": result.listed, "more": int(result.more)}, (),
                            result.truncated)
 

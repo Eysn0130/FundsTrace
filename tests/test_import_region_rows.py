@@ -65,7 +65,8 @@ def test_a_long_result_lists_fifty_rows_and_says_how_to_ask_for_the_next_page():
     try:
         page = _ask(rows, f"select src_row from {evidence_import.ROWS_TABLE} order by src_row")
         assert page.numbers == {"rows": 120, "listed": 50, "more": 0} and page.truncated
-        assert page.text.endswith("下一页：同一条 SQL 按 src_row 排序，末尾加 LIMIT 50 OFFSET 50。")
+        assert page.text.endswith("下一页：同一条 SQL 先按 src_row 排序，末尾写 LIMIT 50 OFFSET 50"
+                                  "（原有的 LIMIT、OFFSET 换掉）。每页可能因篇幅列不满。")
         assert len(page.text) <= evidence_import.QUERY_CHARS
         following = _ask(rows, f"select src_row from {evidence_import.ROWS_TABLE} order by src_row limit 50 offset 50")
         assert following.text.splitlines()[1] == "52"

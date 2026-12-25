@@ -39,9 +39,40 @@ def test_rows_past_the_row_limit_are_counted_not_listed(cases):
     assert len(finding.text) <= review.CHAR_LIMIT
     named = {line[1:line.index("]")] for line in finding.text.splitlines()[1:-2]}
     assert {f"{s}:{r}" for s, r in finding.cited} == named and len(finding.cited) == len(named)
-    # The result itself says how to ask for the rows it did not list.
-    assert finding.text.endswith(f"共 81 行，已列 {finding.numbers['listed']} 行。\n下一页：同一条 SQL 按唯一键排序，"
-                                 f"末尾加 LIMIT 50 OFFSET {finding.numbers['listed']}。")
+    # The result itself says how to ask for the rows it did not list: these rows are wide, so the characters
+    # cut the page well short of fifty, and the next page starts after the rows really listed.
+    listed = finding.numbers["listed"]
+    assert 0 < listed < review.ROW_LIMIT
+    assert finding.text.endswith(f"共 81 行，已列 {listed} 行。\n下一页：同一条 SQL 先按唯一键排序，末尾写 LIMIT 50 "
+                                 f"OFFSET {listed}（原有的 LIMIT、OFFSET 换掉）。每页可能因篇幅列不满。")
+    # The second page, asked as told, is another statement (never the same call again) and names the offset
+    # after its own rows, not the first page's again.
+    second = review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": f"{sql} limit 50 offset {listed}"})
+    more = second.numbers["listed"]
+    assert 0 < more < second.numbers["rows"] == 50 and second.text != finding.text
+    assert f"末尾写 LIMIT 50 OFFSET {listed + more}（" in second.text
+
+
+@pytest.mark.parametrize("sql, offset", [
+    ("select 1 a order by a", 0), ("select 1 a order by a limit 5", 0), ("select 1 a order by a offset 7", 7),
+    ("select 1 a order by a limit 50 offset 12", 12),
+    # The outer statement's own, never a nested one's.
+    ("select * from (select 1 a limit 3 offset 2) limit 50 offset 100", 100),
+    ("select * from (select 1 a limit 3 offset 2)", 0),
+    # Not a plain whole number: the line then says to add to the statement's own.
+    ("select 1 a order by a limit 5 offset 1 + 1", None),
+])
+def test_the_next_page_starts_at_the_statements_own_offset_plus_the_rows_listed(sql, offset):
+    import duckdb
+
+    tree = duckdb.connect().execute("select json_serialize_sql(?)", [sql]).fetchone()[0]
+    assert case_database._own_offset(tree) == offset
+    result = case_database.Result("", 81, 12, False, (), "", True, offset=offset)
+    line = case_database.next_page(result, 50)
+    assert ("OFFSET 在原来的数上加 12（" if offset is None else f"LIMIT 50 OFFSET {offset + 12}（") in line
+    assert len(line) <= case_database.NEXT_PAGE_ROOM
+    # Everything listed: nothing to say.
+    assert case_database.next_page(case_database.Result("", 12, 12, False, (), "", True, offset=offset), 50) == ""
 
 
 @pytest.mark.parametrize("sql", [
