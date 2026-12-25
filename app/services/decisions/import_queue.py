@@ -787,7 +787,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 schemas["column_samples"] = tools["column_samples"].target_schema
             # The same columns the tools above may read, as one read-only table: the review can count and filter
             # the region's rows itself. Under the same grant, and gone with the investigation.
-            rows = evidence_import.RegionRows(asked.review_columns)
+            rows = evidence_import.RegionRows(asked.review_columns, withheld=_private_identity)
             tools[evidence_import.QUERY_TOOL] = rows.tool(read_region)
             schemas[evidence_import.QUERY_TOOL] = tools[evidence_import.QUERY_TOOL].target_schema
             try:
@@ -800,7 +800,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                            asked.options, tools, schemas, target, active,
                                            require_confidence=reviews_calibrated, supplement=context + procedure,
                                            witness=lambda finding: evidence_import.shows_column(
-                                               finding, target, target_column))
+                                               finding, target, target_column),
+                                           abstain=(import_columns.ABSTAIN,))
             except procedures.ProcedureMismatch:
                 return unavailable("procedure_mismatch")
             except wire.InvalidTools:

@@ -9,8 +9,8 @@ import json
 import math
 import re
 import secrets
-from time import monotonic, sleep
-from threading import Lock, Thread, Timer
+from time import monotonic
+from threading import Event, Lock, Thread, Timer
 
 from . import desktop_model_trial as models, official_review_wire as wire, review_isolation_win as isolation
 from .cases import ServiceError
@@ -50,6 +50,11 @@ def _digest(value):
 _FAILURE_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}")
 
 
+def _units(text):
+    """One text as the pinned host's model client counts it: 3.5 characters a token, of UTF-16 code units."""
+    return -(-len(text.encode("utf-16-le")) // 7)
+
+
 def _string_keys(value, depth=0):
     """Whether every mapping inside `value` has string keys only, within a fixed depth."""
     if depth > 16:
@@ -77,11 +82,13 @@ _TEMPLATE_ALLOWANCE = 512
 _RESULT_CHARACTERS = 1500
 _CALL_TOKENS = 64
 _TOKENS_PER_CHARACTER = .5
+# Units of the host's own character count (`estimate`) a result must leave free: room for the gate's own lines
+# (a correction, a repeat, an unavailable tool), each of which must still fit after it.
+_LINE_UNITS = 96
 # A tool's own failure that may pass by itself: tried again after these pauses (seconds) before it counts. An
-# attempt that itself took longer than `_RETRY_WITHIN` is not tried again: a case too large to read into memory
-# fails the same way after the same minute.
-_TEMPORARY = frozenset({"busy", "memory", "io", "snapshot_closed", "source_unreadable", "source_unavailable",
-                        "knowledge_unavailable"})
+# original that does not parse, or a case too large for the memory it may take, fails the same way again and
+# is not among them; nor is an attempt tried again that itself took longer than `_RETRY_WITHIN`.
+_TEMPORARY = frozenset({"busy", "io", "snapshot_closed", "source_unavailable", "knowledge_unavailable"})
 _RETRY_PAUSES = (.5, 2.0)
 _RETRY_WITHIN = 10.0
 # A failure that ends the review whatever the tool: the question itself is no longer the one that was asked.
@@ -121,9 +128,14 @@ class _ReviewExchange:
         self.delivered = {}
         self.tool_repeated = 0
         self.window_full = False
-        # The conversation as the model server last counted it: tokens and the characters they stand for.
+        # The conversation as the model server last counted it: tokens and the characters they stand for; and
+        # as the host's client counts it, with the most that count may reach.
         self.window_tokens = None
         self.window_characters = None
+        self.host_units = None
+        self.host_limit = None
+        # Set when the review is closed: a pause before a retry ends at once.
+        self._ended = Event()
         # Unless the calling domain grants otherwise, the total number of reads and
         # tool calls is the number of registered pages and lent tools plus one.
         if tool_budget is None:
@@ -260,6 +272,7 @@ class _ReviewExchange:
                     self.original_delivered = True
 
     def close(self):
+        self._ended.set()
         with self._socket_guard:
             self.closed = True
             self.prefix_scope = None
@@ -517,12 +530,17 @@ class _ReviewExchange:
             return True
         if self.window_tokens is None:
             return False  # Nothing was counted: a review outside the decision queues keeps its own limits.
-        limits = [getattr(tool, "limit", None) or _RESULT_CHARACTERS for tool in self.tools if tool is not self.submit]
+        limits = [getattr(tool, "limit", None) or _RESULT_CHARACTERS for tool in self.tools
+                  if tool is not self.submit and tool.name not in self.unavailable]
         if not limits:
             return False
         rate = max(self.window_tokens / max(self.window_characters, 1), _TOKENS_PER_CHARACTER)
         needed = math.ceil(min(limits) * rate) + _CALL_TOKENS + wire.FINAL_ANSWER_TOKENS
-        return wire.CONTEXT - _TEMPLATE_ALLOWANCE - self.window_tokens < needed
+        if wire.CONTEXT - _TEMPLATE_ALLOWANCE - self.window_tokens < needed:
+            return True
+        # The host's own count of characters can bind first on text that costs few tokens.
+        return (self.host_units is not None
+                and self.host_units + _units("x" * (min(limits) + 4 * _CALL_TOKENS)) + _LINE_UNITS > self.host_limit)
 
     def _spent(self):
         """Only page reads and evidence runs spend the budget. Submissions have their own limit."""
@@ -712,9 +730,10 @@ class _ReviewExchange:
                     return self._unavailable_call(tool, code, round(monotonic() - started, 3))
                 self.tool_failure = code
                 self._refuse("tool_failed", "Review tool failed")
-            # The question must still be the one asked, before the pause and after it.
+            # The question must still be the one asked, before the pause and after it. A closed review ends
+            # the pause at once.
             self._check_active()
-            sleep(pause)
+            self._ended.wait(pause)
             self._check_active()
         seconds = round(monotonic() - started, 3)
         if type(outcome) not in (tuple, list) or len(outcome) != 2:
@@ -764,7 +783,7 @@ class _ReviewExchange:
         nothing: a result that does not fit is answered by `_withheld_result`."""
         self._check_active()
         self.witness = text
-        counted = self.estimate(probe=True)
+        counted = self.estimate(probe=True, margin=_LINE_UNITS)
         fitted = counted is not False and self.measure(
             counted, reserve=wire.FINAL_ANSWER_TOKENS - models._PREDICT, probe=True)
         self._check_active()
@@ -846,9 +865,9 @@ class _ReviewExchange:
                              "seconds": 0.0, "sequence": len(self.rounds) + 1}
         return text
 
-    def estimate(self, *, probe=False):
+    def estimate(self, *, probe=False, margin=0):
         """Check the host's character budget locally and return the text the tokenizer must count. With
-        `probe`, a text past the budget returns False and refuses nothing.
+        `probe`, a text past the budget less `margin` returns False and refuses nothing.
 
         A host that declares a context window gives two limits. Its model client
         estimates the conversation from character counts (the prompt, the tool
@@ -873,11 +892,13 @@ class _ReviewExchange:
             name = self.tool or wire.MCP_TOOL
             offered = [models._json([item["function"] for item in
                                      wire.offered_tools(wire.CHAT, self.pages, self.tools, name=name)])]
-        estimate = sum(-(-len(text.encode("utf-16-le")) // 7) for text in (*texts, *offered))
-        if estimate > window - models._PREDICT - _CLIENT_RESERVE:
+        estimate = sum(map(_units, (*texts, *offered)))
+        limit = window - models._PREDICT - _CLIENT_RESERVE
+        if estimate + margin > limit:
             if probe:
                 return False
             self._refuse(stage, "Review text exceeds the conversation allowance of its host")
+        self.host_units, self.host_limit = estimate, limit
         # The template allowance covers one witness tool; lent tools' definitions are counted themselves.
         counted = texts + offered if self.tools else texts
         return "\n".join(counted)

@@ -84,7 +84,8 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
                                schemas, scope, active, require_confidence=True,
                                verdict=inquiry.spec if inquiry is not None else None,
                                supplement=evidence_dossier.divergence(
-                                   rows, {tag: answer.choice for tag, answer in decision.first.items()}))
+                                   rows, {tag: answer.choice for tag, answer in decision.first.items()}),
+                               abstain=(_ABSTAIN,))
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
     # already checked the call sequence and executed/forwarded totals.
     cited = False
@@ -109,11 +110,11 @@ def _delivered(calls, reads):
                 summary.get(mark) is True for mark in ("refused", "repeated", "unavailable")):
             continue
         run = next(runs, None)
-        if run is None:
+        if run is None or run[0] != call["tool"]:
             return None
         if summary.get("withheld") is True:
             continue
-        if (call["tool"], call.get("result_sha256")) != run[:2]:
+        if call.get("result_sha256") != run[1]:
             return None
         delivered.append(run)
     return delivered if next(runs, None) is None else None

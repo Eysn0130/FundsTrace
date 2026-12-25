@@ -35,7 +35,7 @@ pairs_known 已认定的同笔：flow_no 并入 kept_flow_no，另有 kind、bas
 pending_members 待核组成员：flow_no、kind、group_key、side。
 accounts 本方账户：account、name、cards、records。
 source_records 每个登记位置一行：source_id、record_no、flow_no、disposition、reason_code。
-查询结果至多 50 行。没列完时按唯一键排序，再加 LIMIT 50 OFFSET 已列行数，取下一页。全部的列和说明在 case_db_schema，可以不查。"""
+查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。全部的列和说明在 case_db_schema，可以不查。"""
 
 _NO_ARGUMENTS = {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
 _QUERY = {"type": "object", "additionalProperties": False, "required": ["sql"],
@@ -81,7 +81,8 @@ def _query(binding, target):
 def _query_result(snap, target, *, bound=False, canvas=False):
     try:
         result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
-                                     char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT - _NEXT_PAGE_ROOM,
+                                     char_limit=(case_database.CHAR_LIMIT if canvas
+                                                 else CHAR_LIMIT - case_database.NEXT_PAGE_ROOM),
                                      leads_only=bound, guard_totals=bool(canvas))
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
@@ -93,9 +94,9 @@ def _query_result(snap, target, *, bound=False, canvas=False):
         text, cut = evidence.render(str(error), CHAR_LIMIT)
         return evidence.Finding(text, {"refused": 1}, (), cut)
     numbers = {"rows": result.total, "listed": result.listed, "more": int(result.more)}
-    if not canvas and 0 < result.listed < result.total:
+    if not canvas:
         # Said with the result itself: the note in the full schema is no longer read first.
-        result.text += _NEXT_PAGE.format(listed=result.listed)
+        result.text += case_database.next_page(result, ROW_LIMIT)
     if canvas:
         canvas.queried(snap, result.columns, result.rows)
         # No row, or the one row a count and a total give over none.
@@ -104,10 +105,6 @@ def _query_result(snap, target, *, bound=False, canvas=False):
         case_database.record(snap.case_id, digest_text=result.digest, tables=result.tables, rows=result.listed, outcome="ok")
     return evidence.Finding(result.text, numbers, result.cited, result.truncated)
 
-
-# How a review asks for the rows a result did not list, and the room kept for saying so.
-_NEXT_PAGE = "\n下一页：同一条 SQL 按唯一键排序，末尾加 LIMIT 50 OFFSET {listed}。"
-_NEXT_PAGE_ROOM = len(_NEXT_PAGE.format(listed=100_000))
 
 TOOLS = {
     SCHEMA_TOOL: evidence.Tool(SCHEMA_LIMIT, _schema, "列出本案数据库的表和列（登记值，不是原格文字）。",
@@ -308,8 +305,10 @@ def _bound(scope, active, permitted, *, canvas):
                         canvas.opened(place.source)
             if canvas:
                 canvas.facts.unfinished.discard(asked)
-        except evidence.Unavailable:
-            revoked = True
+        except evidence.Unavailable as error:
+            # Only a question that is no longer the one asked is closed for good. A failure that may pass (the
+            # snapshot closed under the read, the temporary space) leaves the grant, so the gate's retry can read.
+            revoked = revoked or (error.args[0] if error.args else None) in ("stale", "binding_invalid")
             raise
         except canvas_flows.Refused as error:
             result = evidence.Finding(str(error), {"refused": 1}, (), False)

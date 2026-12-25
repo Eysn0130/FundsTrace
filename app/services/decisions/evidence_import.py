@@ -898,7 +898,6 @@ _ROWS_MEMORY = 512 * 1024 ** 2
 _ROWS_BATCH = 8192
 _QUERY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["sql"],
                  "properties": {"sql": {"type": "string", "minLength": 1, "maxLength": 2000}}}
-_NEXT_ROWS = "\n下一页：同一条 SQL 按 src_row 排序，末尾加 LIMIT 50 OFFSET {listed}。"
 
 
 class RegionRows:
@@ -912,17 +911,22 @@ class RegionRows:
     on the column tools. `close` ends it with the investigation.
     """
 
-    def __init__(self, columns):
+    def __init__(self, columns, *, withheld=lambda heading: False):
         self.columns = tuple(sorted({int(column) for column in columns}))
+        # A heading the caller never lends, read again from the region itself when the table is built (the
+        # column tools check the same at each read): a column that is the holder's identity stays out even if
+        # the grant named its number.
+        self._withheld = withheld
         self._lock = threading.Lock()
         self._built = None  # (the region it was built from, its snapshot)
+        self._closed = False
 
     def brief(self):
         """What the task says of the table, so that the first query need not ask for it."""
         listed = "、".join(f"c{column}" for column in self.columns)
         return (f"本表区的流水行可用 {QUERY_TOOL} 查：表 {ROWS_TABLE}，每行流水一行，src_row 是原件物理行号，"
-                f"{listed} 是同号列的原格文字（都是文字，比较数值先 try_cast）。只读 SELECT，至多返回 {QUERY_ROWS} 行，"
-                "结果只供定位，结论仍须用列工具回查整列。\n")
+                f"{listed} 是同号列读入的文字（都是文字，比较数值先 try_cast）。只读 SELECT，至多返回 {QUERY_ROWS} 行，"
+                "没列完时结果末尾写明下一页。结果只供定位，结论仍须用列工具回查整列。\n")
 
     def tool(self, read_region):
         def run(binding, target):
@@ -933,16 +937,14 @@ class RegionRows:
             try:
                 result = case_database.query(
                     snap, target["sql"], row_limit=QUERY_ROWS, leads_only=True, tables=(ROWS_TABLE,),
-                    char_limit=QUERY_CHARS - len(_NEXT_ROWS.format(listed=case_database.COUNT_LIMIT)))
+                    char_limit=QUERY_CHARS - case_database.NEXT_PAGE_ROOM)
             except case_database.QueryError as error:
                 if error.code in ("snapshot_closed", "io"):
                     raise Unavailable(error.code) from None
                 # A refused or failed statement is answered: its one line lets the model write another.
                 text, cut = render(str(error), QUERY_CHARS)
                 return Finding(text, {"refused": 1}, (), cut)
-            text = result.text
-            if 0 < result.listed < result.total:
-                text += _NEXT_ROWS.format(listed=result.listed)
+            text = result.text + case_database.next_page(result, QUERY_ROWS)
             return Finding(text, {"rows": result.total, "listed": result.listed, "more": int(result.more)}, (),
                            result.truncated)
 
@@ -957,10 +959,14 @@ class RegionRows:
         from .. import case_database
 
         with self._lock:
+            if self._closed:
+                # A read that began before the investigation ended builds nothing nobody would close.
+                raise Unavailable("stale")
             if self._built is not None and self._built[0] is region:
                 return self._built[1]
             self._close()
-            columns = [column for column in self.columns if column in region.cells]
+            columns = [column for column in self.columns
+                       if column in region.cells and not self._withheld(region.headings.get(column) or "")]
             connection = duckdb_engine.connect()
             try:
                 case_database._bound(connection, min(case_database._memory_budget(), _ROWS_MEMORY))
@@ -994,4 +1000,5 @@ class RegionRows:
 
     def close(self):
         with self._lock:
+            self._closed = True
             self._close()

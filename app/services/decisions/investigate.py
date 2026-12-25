@@ -468,11 +468,13 @@ def _handoff(provider, decision, options, pair):
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
-          verdict=None, supplement="", witness=None):
+          verdict=None, supplement="", witness=None, abstain=()):
     """Let the official host choose reads or answer directly, under one grant.
 
     The gateway checks every call, original result and following model turn.
     A proposal here can never substitute for the domain's independent proof.
+    `abstain` names the options that say the originals cannot tell: such an answer given while a locating tool
+    could not be read leaves the question unfinished, to be asked again.
     """
     from .. import desktop_model_trial as native
 
@@ -630,6 +632,11 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
                               and call.get("target") == call["summary"].get("target")
                               and (_json(call["summary"]), call.get("result_chars")) in witnesses
                               for call in receipt["tool_calls"]))
+    # A "cannot tell" given while a tool that only locates could not be read (the library unread, a case database
+    # that stayed busy) is not the originals' silence: the question is unfinished and is asked again. An answer
+    # the domain then proves on the originals needs no locating tool and stands.
+    unread = library_unread or int(receipt.get("tool_unavailable") or 0) > 0
+    silent = (*abstain, *(verdict.abstain if verdict is not None else ()))
     if verdict is not None:
         # Only the final, tool-free turn may answer in text. Read it by the same rules as a hand-in.
         handed = receipt.get("terminal_tool") is True
@@ -641,6 +648,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
                 or receipt.get("comment_chars") != len(accepted.get("comment") or "")):
             return incomplete("investigation_unserved", "receipt_mismatch")
         reply = accepted
+        if unread and reply["answer"] in silent:
+            return incomplete("investigation_tool_failed", "locating_tool_unread")
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
         confidence = normalized_confidence(reply["confidence"]) if require_confidence else None
@@ -650,6 +659,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
             or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
         return matched
+    if unread and reply["answer"] in silent:
+        return incomplete("investigation_tool_failed", "locating_tool_unread")
     return matched._replace(answer=reply["answer"], reason=None, confidence=confidence)
 
 

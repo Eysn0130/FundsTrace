@@ -285,6 +285,21 @@ def test_unauthorized_library_is_told_of_and_the_review_goes_on_without_it(clien
     assert row["reason"] != "investigation_tool_failed" and json.loads(row["counts_json"])["review_library_unread"] == 1
 
 
+def test_an_unread_library_never_settles_a_cannot_tell(client, make_case, runtime, published):
+    """The library could not be read and the review, after its own column reads, says the originals cannot
+    tell: unfinished and asked again, never settled as if nothing were to be found."""
+    case = make_case()
+    published(case).close()
+    runtime(Answers({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .6)}, {"choice": "NONE"}))
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 15)
+    [row] = [row for row in db.q_raw("select outcome, reason, counts_json from model_attempts where case_id=?", [case])
+             if json.loads(row["counts_json"]).get("review_asked")]
+    counts = json.loads(row["counts_json"])
+    assert (row["outcome"], row["reason"]) == ("failed", "investigation_tool_failed")
+    assert counts["review_library_unread"] == 1 and counts["review_stage_locating_tool_unread"] == 1
+
+
 @pytest.mark.parametrize("change", ["edition", "case_back", "task"])
 def test_revocation_inside_read_prevents_delivery(make_case, published, monkeypatch, change):
     from app.services.decisions import evidence_pair, gates, queue

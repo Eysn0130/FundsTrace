@@ -816,6 +816,9 @@ class Result:
     # The listed rows themselves, for the program's own check of an answer.
     columns: tuple = ()
     rows: tuple = ()
+    # The statement's own OFFSET (0 without one), or None where it is not a plain whole number: where the next
+    # page starts is this plus the rows listed.
+    offset: "int | None" = 0
 
 
 def digest(sql):
@@ -940,7 +943,36 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
     return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,
                   len(kept) == 1 and all(value in (None, 0) for value in kept[0]) and _totals_only(checked.tree),
-                  tuple(columns), tuple(kept[:listed]))
+                  tuple(columns), tuple(kept[:listed]), _own_offset(checked.tree))
+
+
+def _own_offset(tree):
+    """The outermost OFFSET a statement wrote: 0 without one, None where it is not a plain whole number."""
+    found = 0
+    for modifier in json.loads(tree)["statements"][0]["node"].get("modifiers") or ():
+        if modifier.get("type") != "LIMIT_MODIFIER" or modifier.get("offset") is None:
+            continue
+        literal = modifier["offset"].get("literal") or {}
+        text = literal.get("text") if literal.get("kind") == "INTEGER" else None
+        if not isinstance(text, str) or not text.isdecimal():
+            return None
+        found = int(text)
+    return found
+
+
+def next_page(result, rows):
+    """One line on how to ask for the rows `result` did not list, by the statement's own offset; "" when it
+    listed them all. A page is cut by characters as well as by `rows`, so the next one starts after the rows
+    really listed, not after a full page."""
+    if not 0 < result.listed < result.total:
+        return ""
+    start = (f"OFFSET {result.offset + result.listed}" if result.offset is not None
+             else f"OFFSET 在原来的数上加 {result.listed}")
+    return f"\n下一页：同一条 SQL 先按唯一键排序，末尾写 LIMIT {rows} {start}（原有的 LIMIT、OFFSET 换掉）。每页可能因篇幅列不满。"
+
+
+# The longest `next_page` line: the room a caller keeps for it.
+NEXT_PAGE_ROOM = len(next_page(Result("", 2 * COUNT_LIMIT, COUNT_LIMIT, False, (), "", True, offset=None), 50))
 
 
 def _totals_only(tree):
