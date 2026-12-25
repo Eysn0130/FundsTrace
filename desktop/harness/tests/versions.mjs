@@ -168,8 +168,8 @@ book=openpyxl.Workbook()
 sheet=book.active
 saved=sys.argv[2]=='saved'
 name='合成测试有限责任公司' if saved else None
-for row in [['户名','金额','说明','窄列'],[name,12345.67,None,1234567.89],[name,-9876.5,None,1],[name,True,None,2]]: sheet.append(row)
-for cell in ('B2','B3','D2'): sheet[cell].number_format='#,##0.00'
+for row in [['户名','金额','说明','窄列'],[name,12345.67,None,1234567.89],[name,-9876.5,None,2345678.9],[name,True,None,3456789]]: sheet.append(row)
+for cell in ('B2','B3','D2','D3','D4'): sheet[cell].number_format='#,##0.00'
 sheet.column_dimensions['D'].width=6
 if saved: sheet['C4']='改后'
 for row in sheet.iter_rows():
@@ -210,12 +210,19 @@ book.save(sys.argv[1])
   await until(async()=>/#{3,}/.test(await spoken()));
   // Read the copy as it leaves for the clipboard; the system clipboard is not used.
   const frame=await (await accounts.elementHandle()).ownerFrame();
-  await frame.evaluate(()=>document.addEventListener('copy',event=>{
-    window.ftCopied=document.activeElement.innerText;event.preventDefault();
-  },{once:true}));
-  await page.keyboard.press('ControlOrMeta+c');
-  await until(()=>frame.evaluate(()=>window.ftCopied!==undefined));
-  assert.equal((await frame.evaluate(()=>window.ftCopied)).trim(),'1,234,567.89');
+  const copied=async()=>{
+    await frame.evaluate(()=>{
+      delete window.ftCopied;
+      document.addEventListener('copy',event=>{window.ftCopied=document.activeElement.innerText;event.preventDefault();},{once:true});
+    });
+    await page.keyboard.press('ControlOrMeta+c');
+    await until(()=>frame.evaluate(()=>window.ftCopied!==undefined));
+    return (await frame.evaluate(()=>window.ftCopied)).trim().split(/\s+/);
+  };
+  assert.deepEqual(await copied(),['1,234,567.89']);
+  // Two separate cells; the selection menu opens above, clear of the second one.
+  await page.keyboard.down('ControlOrMeta');await cell(3,3);await page.keyboard.up('ControlOrMeta');
+  assert.deepEqual(await copied(),['1,234,567.89','3,456,789.00']);
   console.log('Saved amounts stay whole and aligned beside long names; a number wider than its column shows ### and copies in full.');
   // The address-box Enter must commit A1 before moving, without inserting
   // a newline into B1. Reopen the new file outside the rendering engine.

@@ -7,6 +7,7 @@ const load = () => import('../../docs/prototypes/agent-workbench/sheet-display.j
 // Every character is 8 px wide at any font, a little wider than Excel's own 7 px digit.
 const measure = text => text.length * 8;
 const number = (v, m = String(v), more = {}) => ({v, m, ct: {fa: '#,##0.00', t: 'n'}, fs: 11, ...more});
+const drawn = ({v}) => v.m.replace(/[\u{e0000}-\u{e007f}]/gu, '');
 const at = (r, c, v) => ({r, c, v});
 const sheet = (celldata, config = {}) => ({name: '合成', celldata, config, defaultColWidth: 73});
 
@@ -25,9 +26,19 @@ test('a number that does not fit shows only ###, and its full text stays availab
   const {settleSheets, fullText} = await load();
   const cells = [at(0, 0, number(-1234567.89, '-1,234,567.89')), at(1, 0, number(45292, '2024-01-01')), at(2, 0, number(5.5, '5.50'))];
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(({v}) => v.m), ['####', '####', '5.50']);
-  assert.deepEqual(cells.map(({v}) => fullText(v)), ['-1,234,567.89', '2024-01-01', '5.50']);
+  assert.deepEqual(cells.map(drawn), ['####', '####', '5.50']);
+  assert.deepEqual(cells.map(({v}) => fullText(v.m)), ['-1,234,567.89', '2024-01-01', '5.50']);
   assert.equal(cells[0].v.v, '-1234567.89');
+});
+
+test('the carried text survives any characters, and other text stays as it is', async () => {
+  const {settleSheets, fullText} = await load();
+  const cells = ['¥1,234,567.89', '2041年1月2日 100%', '(1,234.56)'].map((m, r) => at(r, 0, number(1, m)));
+  cells.push(at(3, 0, number(12345.6)));
+  settleSheets([sheet(cells, {columnlen: {0: 3}})], measure);
+  assert.deepEqual(cells.map(drawn), ['#', '#', '#', '#']);
+  assert.deepEqual(cells.map(({v}) => fullText(v.m)), ['¥1,234,567.89', '2041年1月2日 100%', '(1,234.56)', '12345.6']);
+  for (const text of ['', '####', '合成', undefined]) assert.equal(fullText(text), text);
 });
 
 test('a number that fits its column in Excel widens the column instead', async () => {
@@ -43,11 +54,11 @@ test('General shortens decimals but keeps at least two, rounds the decimal text 
   const general = v => ({v, m: String(v), ct: {fa: 'General', t: 'n'}, fs: 11});
   const cells = [at(0, 0, general(0.123456789)), at(1, 0, general(123456.789)), at(2, 0, general(12345.5))];
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(({v}) => v.m), ['0.12', '####', '####']);
+  assert.deepEqual(cells.map(drawn), ['0.12', '####', '####']);
   const shown = values => {
     const list = values.map((v, r) => at(r, 0, general(v)));
     settleSheets([sheet(list, {columnlen: {0: 48}})], text => text.length * 9);
-    return list.map(({v}) => v.m);
+    return list.map(drawn);
   };
   assert.deepEqual(shown([1.0051234, 8.5751234, 0.9961234, -0.0012345, 0.0000123456, 1.23456789e-7]), ['1.01', '8.58', '1.00', '####', '####', '####']);
 });
@@ -58,7 +69,7 @@ test('merged cells use the visible width of the merge; hidden columns are left a
   const wide = at(0, 0, merged()), half = at(0, 0, merged()), hidden = at(1, 1, number(1234567.89, '1,234,567.89'));
   settleSheets([sheet([wide]), sheet([half, hidden], {colhidden: {1: 0}, columnlen: {0: 60}})], measure);
   assert.equal(wide.v.m, '1,234,567.89');
-  assert.match(half.v.m, /^#+$/);
+  assert.match(drawn(half), /^#+$/);
   assert.equal(hidden.v.m, '1,234,567.89');
 });
 
@@ -66,16 +77,7 @@ test('an angle the view draws level is checked like any other number; upright te
   const {settleSheets} = await load();
   const cells = [-45, 45].map((rt, r) => at(r, 0, number(1234567.89, '1,234,567.89', {rt})));
   settleSheets([sheet(cells, {columnlen: {0: 43}})], measure);
-  assert.deepEqual(cells.map(({v}) => v.m), ['####', '1,234,567.89']);
-});
-
-test('a copied table gets the full text back, beside merged cells too', async () => {
-  const {restoreCopied} = await load();
-  const cell = (r, c, m, ftFull, mc) => at(r, c, {m, ftFull, mc});
-  const source = sheet([cell(1, 1, '####', '1,234.56', {r: 1, c: 1, rs: 1, cs: 2}), at(1, 2, {mc: {r: 1, c: 1}}), cell(1, 3, '0.33', '0.3333333'), cell(2, 3, '####')]);
-  const rows = [['####', '0.33'], ['', '', '####']].map(texts => ({cells: texts.map(textContent => ({textContent}))}));
-  restoreCopied(rows, source, 1, 1);
-  assert.deepEqual(rows.map(row => row.cells.map(td => td.textContent)), [['1,234.56', '0.3333333'], ['', '', '####']]);
+  assert.deepEqual(cells.map(drawn), ['####', '1,234,567.89']);
 });
 
 function zip(files) {
