@@ -633,3 +633,19 @@ def test_a_payment_tried_again_is_no_copy_where_the_balances_close_either_way(cl
             _row(19, B, "200.00", "出", "99300.00"), _row(20, B, "-100.00", "出", "99400.00"), _row(21, C, "7.00", "出", "99393.00")]
     rows = rows if clock else [[row[0][:10], *row[1:]] for row in rows]
     assert _ways(rows) == ["out", "out", "in", "out", "in", "out"]
+
+
+@pytest.mark.parametrize("why", ["once", "each row twice", "twice over"])
+def test_a_row_printed_again_is_no_second_proof_of_what_a_sign_means(why):
+    """A bill that names itself nowhere: one repayment alone shows its minus as paid. Printed twice it still is one, and
+    the table asks what its signs mean."""
+    from app import table_import
+    rows, balance = [], 800
+    for day in range(1, 21):
+        amount = 300 if day == 10 else -(23 + day * 7)
+        balance -= amount
+        rows.append([f"2030-01-{day:02d} 10:00:00", A, B, f"{-amount}.00", "还款" if day == 10 else "消费", f"{balance}.00"])
+    table = {"once": rows, "each row twice": [row for row in rows for _ in range(2)], "twice over": rows * 2}[why]
+    plan = table_import.parse(_csv(["交易时间", "卡号", "商户名称", "交易金额", "摘要", "余额"], table), suffix=".csv",
+                              _amount_sign=True, _structure_reading=True)
+    assert any("amount_sign_question" in record["details"] for record in plan["records"])

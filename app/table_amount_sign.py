@@ -3747,6 +3747,11 @@ def decide(facts, unlocated, failed=()):
         if _plain_flag(fact) and not fact.get("reversal") and not fact["refund"] and (way := chain_direction(fact, proven)[0]):
             borne[_ledger(fact)] += 1 if way == fact["flag"] else -1
     shown = {}
+
+    def printed_once(rows):
+        """The rows without those printed again beside their first: a copy proves nothing more of what a sign means."""
+        there = {(fact["path"], fact["row"]) for fact in rows}
+        return [fact for fact in rows if (fact["path"], folded.get((fact["path"], fact["row"]))) not in there]
     timed = {(fact["path"], fact["row"]): moved.get(fact["row"]) for ledger, moved, *_ in books for fact in ledger}
     for region, members in regions.items():
         card = _card_region(members)
@@ -3772,9 +3777,10 @@ def decide(facts, unlocated, failed=()):
         if card:
             plain = [fact for fact in members if fact["row"] in chain and fact["sign"] in {"+", "-"} and not (
                 fact["flag"] or fact["column"] or fact.get("declared") or (fact["path"], fact["row"]) in paired)]
-            told, turned, borne_out = _card_balances(plain, chain)
-            proved, meant = _card_plus(plain, told)
-            shown_plus = _plus_shown(plain, told)
+            fresh = printed_once(plain)
+            told, turned, borne_out = _card_balances(fresh, chain)
+            proved, meant = _card_plus(fresh, told)
+            shown_plus = _plus_shown(fresh, told)
             owes = borne_out or proved == "out" and shown_plus["out"] >= 2 and _agreed(shown_plus) == "out"
             settled = _card_settled(members)
             for fact in members:
@@ -3811,14 +3817,17 @@ def decide(facts, unlocated, failed=()):
                  and (fact["path"], fact["row"]) not in flagged and not codes.get(fact.get("code"))}
         # Books whose balance is a debt speak for their own signs, and one that may be for none.
         others = [fact for row, fact in alone.items() if row not in owed and row not in unsure]
-        both = any(fact["sign"] == "-" for fact in alone.values())
-        meant = {**_plus_means(others, placed), **_plus_means([fact for row, fact in alone.items() if row in owed], chain, True)}
+        both, fresh = any(fact["sign"] == "-" for fact in alone.values()), printed_once(others)
+        meant = {**_plus_means(fresh, placed),
+                 **_plus_means(printed_once([fact for row, fact in alone.items() if row in owed]), chain, True)}
+        meant |= {row: meant[folded[fact["path"], row]] for row, fact in alone.items()
+                  if row not in meant and folded.get((fact["path"], row)) in meant}
         balanced = any(fact.get("balance") is not None for fact in members)
         # Signs turned by the balances alone are asked about once.
         turned_row = next((fact["row"] for fact in others if meant[fact["row"]] == "out" and fact["own"] and fact.get("countable")), None) if (
             both and balanced and not any(fact.get("kind_way") for fact in others)) else None
-        signs = _plus_shown(others, placed)
-        card_kinds = _agreed(_kinds_say([fact for fact in others if fact.get("by_card")]))
+        signs = _plus_shown(fresh, placed)
+        card_kinds = _agreed(_kinds_say([fact for fact in fresh if fact.get("by_card")]))
         # A minus that three balances show as paid stands on every row, as a written flag does. A row whose
         # balance denies it is asked about by itself, and leaves the others as they are.
         firm = _agreed(signs) == "in" and signs["in"] >= 3
@@ -3828,15 +3837,15 @@ def decide(facts, unlocated, failed=()):
         # classes that agree, a minus among them (two beside balances that prove too little), and two balances
         # around a row without one that no class denies. A column that writes every amount with a minus tells
         # nothing by it, as a flag that never changes does not (2026-12-25).
-        paid_out, classes = [fact for fact in others if fact["sign"] == "-"], _kinds_say(others)
-        mixed_signs = len(paid_out) < len(others)
+        paid_out, classes = [fact for fact in fresh if fact["sign"] == "-"], _kinds_say(fresh)
+        mixed_signs = len(paid_out) < len(fresh)
         gaps = _shown_apart(members, alone) if both and not signs else None
         vouched = mixed_signs and not signs["out"] and (
             _plus_shown(paid_out, placed)["in"] >= 2 or gaps == "in" and not classes["out"]
             or _agreed(classes) == "in" and _kinds_say(paid_out)["in"] > balanced)
         shown[region] = signs, vouched, placed, owed, mixed_signs and not balanced
 
-        placed_apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(others) else set()
+        placed_apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(fresh) else set()
         table_way = {meant[fact["row"]] for fact in others} if both else set()
         unread.update((region[0], row) for row in unsure)
         debts.update((region[0], row) for row in (*owed, *(
