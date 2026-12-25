@@ -221,7 +221,7 @@ DESCRIPTIONS = {
     "pairs_known": ("已认定的同笔或重复关系，每条被并入的流水一行；待定的不在其中", {
         "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
         "kind": "两侧账本同笔、两侧账本同组、同侧重复，或清算说明同笔",
-        "basis": "规则码（120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_group 双方互写按笔数、same_side_number 同侧号码相连等）"
+        "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_group 双方互写按笔数、same_side_number 同侧号码相连等）"
                  "或决定编号、清算事件编号",
         "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）",
         "group_key": "两侧账本同组的组号，其他为空。同组是几笔付款对几笔收款、笔数相等：只知道共几笔，不知道哪笔对哪笔，"

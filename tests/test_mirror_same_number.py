@@ -47,10 +47,10 @@ def _case(client, make_case, ours, theirs, *others):
     ([BEFORE, PAID, _row(A, B, -1, "2041-03-16 08:00:00", "9.00", "948.00", "SYN-Z008")],
      [GOT, _row(B, A, 1, "2041-03-16 08:00:00", "9.00", "52.00", "SYN-Z008")]),
     # One number for the interest both books are paid at one time, or for a transfer whose fee one book adds to it.
-    ([BEFORE, PAID, _row(A, OTHER, 1, "2041-03-16 08:00:00", "0.20", "957.20", "SYN-Z008")],
-     [GOT, _row(B, OTHER, 1, "2041-03-16 08:00:00", "0.10", "43.10", "SYN-Z008")]),
-    ([BEFORE, PAID, _row(A, B, -1, "2041-03-16 08:00:00", "10.00", "947.00", "SYN-Z008")],
-     [GOT, _row(B, A, 1, "2041-03-16 08:00:00", "9.00", "52.00", "SYN-Z008")]),
+    ([BEFORE, PAID, _row(A, OTHER, 1, "2041-03-16 08:00:05", "0.20", "957.20", "SYN-Z008")],
+     [GOT, _row(B, OTHER, 1, "2041-03-16 08:00:05", "0.10", "43.10", "SYN-Z008")]),
+    ([BEFORE, PAID, _row(A, B, -1, "2041-03-16 08:00:05", "10.00", "947.00", "SYN-Z008")],
+     [GOT, _row(B, A, 1, "2041-03-16 08:00:05", "9.00", "52.00", "SYN-Z008")]),
     # All A held, into an empty account.
     ([_row(A, OTHER, 1, "2041-03-14 09:00:00", "43.00", "43.00", "SYN-Z001"), _row(A, B, -1, balance="0.00")], [GOT, SPENT]),
 ])
@@ -59,7 +59,21 @@ def test_one_number_folds_the_pair_whatever_the_balances_leave_open(client, make
     [pair] = db.q_raw("""select m.rule from mirror_pairs m join effective_flows f on f.id=m.flow_id join effective_flows k
         on k.id=m.kept_id where m.case_id=? and m.flow_id<>m.kept_id and f.amount=43 and f.trade_no=? and k.trade_no=f.trade_no""",
                       [cid, NUMBER])
-    assert pair["rule"] == "120s"
+    assert pair["rule"] == "serial"
+
+
+OWED = _row(B, OTHER, -1, "2041-03-14 10:00:00", "50.00", "80.00", "SYN-Z002")
+
+
+@pytest.mark.parametrize("card", [False, True], ids=["account", "card"])
+@pytest.mark.parametrize("ours", [[PAID], [PAID, AFTER], [BEFORE, PAID], [BEFORE, PAID, AFTER]], ids=["only", "first", "last", "middle"])
+@pytest.mark.parametrize("place", ["only", "first", "last", "middle"])
+def test_the_pair_folds_wherever_it_stands_in_either_book(client, make_case, card, ours, place):
+    got = _row(B, A, 1, balance="37.00") if card else _row(B, A, 1, balance="93.00")
+    before = OWED if card else _row(B, OTHER, 1, "2041-03-14 10:00:00", "50.00", "50.00", "SYN-Z002")
+    after = _row(B, OTHER, -1, "2041-03-16 11:00:00", "3.00", "40.00" if card else "90.00", "SYN-Z009")
+    theirs = [*([before] if place in {"last", "middle"} else []), got, *([after] if place in {"first", "middle"} else [])]
+    assert _rules(_case(client, make_case, ours, theirs)) == ["serial"]
 
 
 @pytest.mark.parametrize("ours,theirs,others", [
@@ -77,10 +91,22 @@ def test_one_number_folds_the_pair_whatever_the_balances_leave_open(client, make
      [_row(B, A, 1, balance="43.00", number="20410315100000"), SPENT], []),
     *(([BEFORE, _row(A, B, -1, "2041-03-15 10:15:23", balance="957.00", number=number), AFTER],
        [_row(B, A, 1, "2041-03-15 10:15:23", balance="43.00", number=number), SPENT], [])
-      for number in ("101523", "0315101523", "410315101523")),
+      for number in ("101523", "15101523", "0315101523", "410315101523")),
     # A's book gives each batch one number: this one's payment and receipt may be two of it.
     ([BEFORE, *(_row(A, B, -1, f"2041-03-14 {hour}:00:00", f"{hour}.00", number="SYN-Z003") for hour in (11, 12)),
       _row(A, B, -1), AFTER], [_row(B, A, 1), SPENT], []),
+    # A number that is the time, where the cell leaves out its seconds.
+    ([BEFORE, _row(A, B, -1, "2041-03-15 10:15", balance="957.00", number="20410315101523"), AFTER],
+     [_row(B, A, 1, "2041-03-15 10:15", balance="43.00", number="20410315101523"), SPENT], []),
+    # The same batches, on what B pays A.
+    ([BEFORE, *(_row(A, B, 1, f"2041-03-14 {hour}:00:00", f"{hour}.00", number="SYN-Z003") for hour in (11, 12)),
+      _row(A, B, -1), AFTER], [_row(B, A, 1), SPENT], []),
+    # Another number in both books, on rows of one day, or one minute, that write no more.
+    *(([BEFORE, PAID, _row(A, OTHER, -1, clock, "7.00", number="SYN-Z008")],
+       [GOT, _row(B, OTHER, -1, clock, "3.00", number="SYN-Z008")], []) for clock in ("2041-03-16", "2041-03-16 08:00")),
+    # To the minute in one book, and in the other a second receipt within it.
+    ([BEFORE, _row(A, B, -1, AT[:-3], balance="957.00"), AFTER],
+     [_row(B, A, 1, balance="43.00"), _row(B, A, 1, "2041-03-15 10:00:40", balance="86.00", number="SYN-Z007"), SPENT], []),
     # Sent back, and written under the payee: the balance is the one the payment left from.
     ([BEFORE, PAID, AFTER], [_row(B, A, 1, balance="1000.00"), SPENT], []),
     # To the minute, one book ends where the other begins.
@@ -99,14 +125,14 @@ def test_only_the_pair_the_user_told_apart_stays_two(client, make_case):
     cid = _case(client, make_case, [BEFORE, PAID, AFTER], [GOT, SPENT])
     payer, payee = (row["id"] for row in db.q_raw(
         "select id from flows where case_id=? and amount=43 order by self_account", [cid]))
-    assert [pair[2] for pair in mirror_pairs.proved(cid)] == ["120s"]
+    assert [pair[2] for pair in mirror_pairs.proved(cid)] == ["serial"]
     assert mirror_pairs.proved(cid, apart=frozenset({frozenset((payer, payee))})) == []
     other = db.q_raw("select id from flows where case_id=? and trade_no='SYN-Z009'", [cid])[0]["id"]
-    assert [pair[2] for pair in mirror_pairs.proved(cid, apart=frozenset({frozenset((payer, other))}))] == ["120s"]
+    assert [pair[2] for pair in mirror_pairs.proved(cid, apart=frozenset({frozenset((payer, other))}))] == ["serial"]
 
 
 def test_a_third_record_of_the_number_undoes_the_fold(client, make_case):
     cid = _case(client, make_case, [BEFORE, PAID, AFTER], [GOT, SPENT])
-    assert _rules(cid) == ["120s"]
+    assert _rules(cid) == ["serial"]
     register(client, cid, book("late.csv", [_row(C, OTHER, -1, "2041-03-25 09:00:00", "8.00", "10.00")], head=HEAD))
     assert _rules(cid) == []

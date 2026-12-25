@@ -26,9 +26,9 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
     found = [(left[0], right[0]) for left, right in sides.values() if len(left) == len(right) == 1
              and _alike(left[0], right[0]) and frozenset((left[0]["id"], right[0]["id"])) not in told
              and not mirror_pairs._numbers_contradict(references, left[0]["id"], right[0]["id"])]
-    beside = Counter((_relation(row), mirror_pairs._clock(row)) for row in rows)
-    found = [pair for pair in found if dated.minute.isdisjoint(row["id"] for row in pair)
-             or beside[_relation(pair[0]), mirror_pairs._clock(pair[0])] == 2]
+    minute = lambda row: (_relation(row), mirror_pairs._clock(row).replace(second=0, microsecond=0))
+    beside = Counter(map(minute, rows))
+    found = [pair for pair in found if dated.minute.isdisjoint(row["id"] for row in pair) or beside[minute(pair[0])] == 2]
     if not found:
         return []
     alone, counting = _written_once(case_id, found, classes), _own_counts(case_id, found, classes)
@@ -46,9 +46,12 @@ def _number(row, dated):
     if number is None or row["id"] in dated or account_keys.unusable_identifier(number) or account_keys.partial_number(number):
         return None
     digits = "".join(character for character in number if character.isdigit())
-    # From the year, its last two digits, the month or the hour on.
-    return None if len(digits) >= 4 and any(clock.strftime("%Y%m%d%H%M%S%f").startswith(digits, at) for at in (0, 2, 4, 8)
-                                            for clock in (row["trade_time"], row["trade_time_utc"]) if clock) else number
+    # From the year, its last two digits, the month, the day or the hour on; with the seconds a cell to the minute leaves out.
+    written = [clock.strftime("%Y%m%d%H%M%S%f")[at:] for clock in (row["trade_time"], row["trade_time_utc"]) if clock
+               for at in (0, 2, 4, 6, 8)]
+    told = len(digits) >= 4 and any(text.startswith(digits) for text in written) or row["id"] in dated.minute and any(
+        digits[:-2] == text[:-8] for text in written)
+    return None if told else number
 
 
 def _names_other(row):
@@ -83,8 +86,8 @@ def _written_once(case_id, found, classes):
 
 def _own_counts(case_id, found, classes):
     """The (payer's book, payee's book) whose numbers say nothing of one transfer. Both write some number on records of
-    neither one amount, out and in, nor one time: each numbers its own rows. Or one of them writes a number on several
-    payments between the two: it numbers batches."""
+    neither one amount, out and in, nor one time to the second: each numbers its own rows. Or one of them writes a number on
+    several payments between the two, one way: it numbers batches. A clock at :00 may be all a coarser cell tells."""
     books = {(payer["self_account"], payee["self_account"]) for payer, payee in found}
     accounts = sorted({account for book in books for account in book})
     written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(set)
@@ -101,13 +104,14 @@ def _own_counts(case_id, found, classes):
         if mirror_pairs._plain_serial({"trade_no": row["number"]}) is None:
             continue
         written[row["number"]][row["own"]].add((row["amount"], row["currency"], row["paying"], row["clock"]))
-        if (row["payer_account"], row["payee_account"]) in books:
+        if {(row["payer_account"], row["payee_account"]), (row["payee_account"], row["payer_account"])} & books:
             batches[row["own"], row["payer_account"], row["payee_account"], row["number"]].add(classes.rep(row["id"]))
-    counting = {(payer, payee) for (_, payer, payee, _), records in batches.items() if len(records) > 1}
+    counting = {ends for (_, payer, payee, _), records in batches.items() if len(records) > 1
+                for ends in ((payer, payee), (payee, payer))}
     for by_book in written.values():
         for ours, theirs in books & {(ours, theirs) for ours in by_book for theirs in by_book}:
             moves = {(amount, currency, paying) for amount, currency, paying, _ in by_book[theirs]}
-            clocks = {clock for *_, clock in by_book[theirs]}
+            clocks = {clock for *_, clock in by_book[theirs] if clock and clock.second}
             if not any((amount, currency, not paying) in moves or clock in clocks
                        for amount, currency, paying, clock in by_book[ours]):
                 counting.add((ours, theirs))

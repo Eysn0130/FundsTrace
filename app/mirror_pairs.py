@@ -151,10 +151,10 @@ def _span(row, dated):
 
 def _meets(rule, row, other, dated=frozenset()):
     """Whether two records of one key may stand in one window of the rule: within TOLERANCE of each other
-    for the 120-second rule (a date-only record anywhere in its day, the day before or after a window
+    for the 120-second and the one-number rule (a date-only record anywhere in its day, the day before or after a window
     across midnight included: second external review of 2026-12-10, items 7 and 8), on one day for the
     same-day rule, within RULE_DAYS days for the three-day rule."""
-    if rule == "120s":
+    if rule in {"120s", "serial"}:
         if row["basis"] != other["basis"]:
             return False
         (low, high), (other_low, other_high) = _span(row, dated), _span(other, dated)
@@ -2079,7 +2079,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     by_key = defaultdict(list)
     for row in rows:
         by_key[key(row)].append(row)
-    result = [("120s", *((row["cls"], _clock(row)) for row in pair)) for pair in numbered]
+    result = [("serial", *((row["cls"], _clock(row)) for row in pair)) for pair in numbered]
     found, unclosed = [], []
     vouched = set()   # payers whose pair a card proof or a verified bank posting witnesses
     weak_numbers, isolated = {}, []
@@ -5043,7 +5043,8 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
-RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则"}
+RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则",
+              "serial": "同流水号规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -5094,6 +5095,8 @@ def rule_pairs(case_id, flow_ids):
         basis = RULE_NAMES[row["rule"]]
         if row["rule"] == "mutual":
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
+        elif row["rule"] == "serial":
+            basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码"
         elif same_reference:
             basis += "，参考号相同"
         elif same_serial and row["rule"] != "three_day":
