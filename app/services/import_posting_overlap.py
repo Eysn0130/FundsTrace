@@ -2836,7 +2836,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         text = _cell_literal(original[2][1][index]) if index < len(original[2][1]) else None
         return None if text is None else (text.strip(), index + 1)
 
-    pages, separate_books = {}, {}
+    pages, card_lines, separate_books = {}, {}, {}
 
     def reads_on(lines):
         """Whether the balance of every line follows from a line of its own moment or of the moment before it."""
@@ -2865,23 +2865,29 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         account = file_of(collision_records[pos].member), row.get("self_account") or "", row.get("currency") or ""
         pair = account, frozenset(cards)
         if pair not in separate_books:
-            books = {}
-            for card, entries in pages.get(account, {}).items():
-                books[card] = lines = set()
-                for entry in entries:
-                    side = _own_side(entry)
-                    amount = Decimal(entry["amount"])
-                    lines.add((importer._tkey(entry.get("trade_time_utc") or entry["trade_time"]),
-                               None if side is None else amount if side else -amount,
-                               None if entry.get("balance") is None else Decimal(entry["balance"])))
-            whole = set().union(*books.values())
-            separate_books[pair] = (all(books.get(card) for card in cards)
-                                    and not any(None in line for line in whole)
-                                    and all(reads_on(books[card]) for card in cards) and not reads_on(whole)
-                                    # A row of the file that is not booked may be the one the balances miss.
-                                    and not any(record["disposition"] == "unresolved" and file_of(record["member_path"]) == account[0]
-                                                for record in plan["records"]))
+            if account not in card_lines:
+                card_lines[account] = lines = defaultdict(set)
+                for card, entries in pages.get(account, {}).items():
+                    for entry in entries:
+                        side = _own_side(entry)
+                        amount = Decimal(entry["amount"])
+                        lines[card].add((importer._tkey(entry.get("trade_time_utc") or entry["trade_time"]),
+                                         None if side is None else amount if side else -amount,
+                                         None if entry.get("balance") is None else Decimal(entry["balance"])))
+                whole = set().union(*lines.values())
+                # A row of the file that is not booked may be the one the balances miss.
+                lines[None] = not any(None in line for line in whole) and not reads_on(whole) and not any(
+                    record["disposition"] == "unresolved" and file_of(record["member_path"]) == account[0] for record in plan["records"])
+            one, other = (card_lines[account].get(card, set()) for card in cards)
+            # Two books that leave two balances alike at the same moments are one, whatever a page lacks.
+            separate_books[pair] = bool(card_lines[account][None] and one and other
+                                        and len({balance for _, _, balance in one & other}) < 2
+                                        and reads_on(one) and reads_on(other) and not reads_on(one | other))
         return separate_books[pair]
+
+    def told_whole(row):
+        """Whether a row states a transaction number, zeros alone being none, and the balance after it."""
+        return bool((stated_trade_no(row) or "").strip("0")) and untelling.states_balance(row)
 
     def booked_apart(pos, peer_pos):
         """Why two rows of one file on two cards of one account (or on one card and none) are not one posting on their
@@ -2895,7 +2901,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             return "name"
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
-        return None if all(stated_trade_no(found) and untelling.states_balance(found) for found in (row, peer)) else "partial"
+        return None if told_whole(row) and told_whole(peer) else "partial"
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart)
@@ -2907,9 +2913,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
     relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints)
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
+    parted = {}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, booked_apart, parted)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
@@ -2920,7 +2927,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             plan.setdefault("_card_existing_postings", {})[pos] = flow
         else:
             held.add(pos)
-    without(prints.keys() | booked.keys())
+    # Told to be no print of a row that states a posting another file states too, a row of two cards counts on its own,
+    # unless a registered flow of its very facts is left for it.
+    singled, met = {}, set(plan.get("_card_existing_postings", {}).values())
+    for pos, peer in parted.items():
+        if pos not in prints and pos not in booked and not any(
+                entry[0] not in met and import_reprints.same_facts(by_position[pos], entry[1])
+                for entry in history.get(_key(by_position[pos]), ())):
+            singled[pos] = peer
+    without(prints.keys() | booked.keys() | singled.keys())
 
     terminal_repeats = set()
     isolated = former_isolated = None
@@ -2959,7 +2974,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         later = max(pos, peer_pos)
         cells = "、".join(f"R{collision_records[number].number}C{card[1]}" for number, card in
                          sorted(((pos, cards[0]), (peer_pos, cards[1]))))
-        if numbered and untelling.states_balance(by_position[pos]) and untelling.states_balance(by_position[peer_pos]):
+        if numbered and told_whole(by_position[pos]) and told_whole(by_position[peer_pos]):
             if own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
                 card_notes[pos] = f"独立卡栏{cells}不同，两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"
                 return "distinct", ({}, {}), []
@@ -3001,6 +3016,18 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         first = collision_records[min(pos, peer_pos)]
         card_questions[max(pos, peer_pos)][f"{members[first.member]}:{first.number}:{SAME_FILE}"] = None
         card_asked.update((pos, peer_pos))
+
+    def stand_alone(pos, peer_pos):
+        """Count a row on its own beside a row of another card (``booked_apart``), and ask where nothing tells them apart."""
+        why = booked_apart(pos, peer_pos)
+        if why == "books":
+            card_notes[pos] = "同一账户的两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"
+        elif why == "partial":
+            ask_of_cards(pos, peer_pos)
+        held.discard(pos)
+        if not container and not evidence:
+            plan.setdefault("_card_posting_keys", {})[pos] = (
+                DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v15-card", by_position[pos]["_record_key"]]).encode()).hexdigest(), None, pos)
 
     def settled(relation, pos, peer_pos):
         """A within-file relation with its balance question answered: None (one posting) or the fallback.
@@ -4174,12 +4201,22 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
     # What the originals leave open the number and the balance of the posting tell: the row is that posting again.
+    for pos, peer in singled.items():
+        stand_alone(pos, peer)
     waiting = {pos for pos in held if history.get(_key(by_position[pos]))}
     for pos, (fid, reason) in import_reprints.registered(
             case, waiting, by_position, incoming, history, numbers_of, registered_numbers, plan, in_stable_order).items():
-        # Booked under another number than either writes, the flow keeps its facts.
+        peer = next((peer for peer, flow in plan.get("_card_existing_postings", {}).items()
+                     if flow == fid and peer in collision_records and booked_apart(pos, peer)), None)
+        if peer is not None:
+            hold_reasons.pop(pos, None)
+            plan.get("_card_conflict_notes", {}).pop(pos, None)
+            plan.get(_REFERENCE_HOLDS, {}).pop(pos, None)
+            stand_alone(pos, peer)
+            continue
+        # The flow keeps the facts it was booked under.
         facts = next(entry[1] for entry in history[_key(by_position[pos])] if entry[0] == fid)
-        if facts.get(_OWN_NUMBER) and not import_reprints.adopt(plan, by_position, pos, facts, reason):
+        if (facts.get(_OWN_NUMBER) or not import_reprints.same_facts(by_position[pos], facts)) and not import_reprints.adopt(plan, by_position, pos, facts, reason):
             continue
         hold_reasons.pop(pos, None)
         plan.get("_card_conflict_notes", {}).pop(pos, None)
@@ -4193,8 +4230,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     # moves, or the file states that flow under another number already, nothing proves it: it counts and is asked.
     booked_here = {(file_of(plan["records"][pos - 1]["member_path"]), fid): pos
                    for pos, fid in plan.get("_card_existing_postings", {}).items()}
+    # A number too short to prove anything by itself leaves the balance to tell.
     settled_here = [pos for pos in sorted(held & untold.keys()) if pos not in hold_reasons
-                    and pos not in plan.get("_card_conflict_notes", {}) and pos not in plan.get(_REFERENCE_HOLDS, {})]
+                    and plan.get("_card_conflict_notes", {}).get(pos, SHORT_REFERENCE_NOTE) == SHORT_REFERENCE_NOTE and pos not in plan.get(_REFERENCE_HOLDS, {})]
     open_here = import_reprints.balance_tells_nothing(case, by_position, settled_here, excluded) if settled_here else set()
     for pos in settled_here:
         fid, prior, named = untold[pos]
@@ -4202,10 +4240,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         first = booked_here.get(spot)
         if pos in open_here or first is not None and written_here[first] != written_here[pos]:
             held.discard(pos)
+            plan.get("_card_conflict_notes", {}).pop(pos, None)
             number_questions[pos][named] = None
         elif import_reprints.adopt(plan, by_position, pos, prior, SHARED_NUMBER_NOTE):
             booked_here.setdefault(spot, pos)
             held.discard(pos)
+            plan.get("_card_conflict_notes", {}).pop(pos, None)
             plan.setdefault("_card_existing_postings", {})[pos] = fid
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
     # same original read another way is that row and stays out, and so do one whose registered row cannot be read and

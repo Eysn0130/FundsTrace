@@ -1080,7 +1080,7 @@ def between_sheets(plan, groups, by_position, numbers, taken, apart):
     number or the balance after the posting tells; without them only so many seconds alike show a sheet listed again.
     """
     order = {entry["member_path"]: turn for turn, entry in enumerate(plan["members"])}
-    found, alike = _between(plan, groups, taken, by_position, numbers, order, sheets=True), defaultdict(list)
+    found, alike = _between(plan, groups, taken, by_position, numbers, order, apart, {}, sheets=True), defaultdict(list)
     note = lambda reason: _NOTES[reason].replace("已登记来源", "同一工作簿的另一张表").replace("的另一份导出", "")
     member = lambda pos: plan["records"][pos - 1]["member_path"]
     for pos, (peer, reason) in found.items():
@@ -1100,7 +1100,7 @@ def _known(row):
     return [said for said in (("number", number or None), ("balance", balance)) if said[1] is not None]
 
 
-def _between(plan, groups, settled, by_position, numbers, order, sheets=False):
+def _between(plan, groups, settled, by_position, numbers, order, apart, parted, sheets=False):
     """``{position: (position, reason)}``: rows of one file of the upload that print a posting of an earlier one.
 
     ``sheets``: the files are sheets of one workbook, whose rows of the very same facts nothing has matched."""
@@ -1139,7 +1139,7 @@ def _between(plan, groups, settled, by_position, numbers, order, sheets=False):
             pairs = posting_prints.paired(dict(sorted(edges.items(), key=lambda item: min(
                 (_SURE[reasons[item[0], peer]] for peer in item[1]), default=9))))
             # What the file prints twice, number and all, is the one posting its first row was told to be.
-            again = _said_again(plan, {pos: by_position[pos] for pos in mine}, pairs, numbers, lambda path: "")
+            again = _said_again(plan, {pos: by_position[pos] for pos in mine}, pairs, numbers, lambda path: "", apart, parted)
             for pos in mine:
                 if (told := pos if pos in pairs else again.get(pos, (None,))[0]) is not None:
                     found[pos] = pairs[told], reasons[told, pairs[told]]
@@ -1148,9 +1148,10 @@ def _between(plan, groups, settled, by_position, numbers, order, sheets=False):
     return found
 
 
-def _said_again(plan, rows, booked, numbers, file_of):
+def _said_again(plan, rows, booked, numbers, file_of, apart, parted):
     """``{position: (position, note)}``: further rows of a file with the very facts and every number of a row told to
-    be a registered posting. Booked under the facts of that posting, it takes them with it."""
+    be a registered posting. Booked under the facts of that posting, it takes them with it. ``parted`` takes those that
+    ``apart`` tells are not one posting on their own, and the row each stands beside."""
     def said(pos):
         record = plan["records"][pos - 1]
         return file_of(record["member_path"]), _facts(rows[pos]), overlap._number_reading(overlap.stated_trade_no(rows[pos]))
@@ -1166,27 +1167,30 @@ def _said_again(plan, rows, booked, numbers, file_of):
         read = numbers(pos) if pos not in booked and said(pos) in kept else None
         peer = next((peer for peer, other in kept.get(said(pos), ()) if overlap.vector_relation(read, other) == "same"),
                     None) if read is not None else None
-        if peer is not None:
+        if peer is not None and apart(pos, peer):
+            parted[pos] = peer
+        elif peer is not None:
             found[pos] = peer, (f"与同表第{plan['records'][peer - 1]['source_row']}行同账户、同一时刻、同金额、同方向，"
                                 "本笔编号相同，是同一笔，只计一次。")
     return found
 
 
-def across(case, plan, incoming, by_position, found, groups, numbers, originals, file_of, session, snapshot, excluded):
-    """``(booked, prints)``: ``{position: (flow, facts, note)}`` and ``{position: (position, note)}``."""
+def across(case, plan, incoming, by_position, found, groups, numbers, originals, file_of, session, snapshot, excluded, apart, parted):
+    """``(booked, prints)``: ``{position: (flow, facts, note)}`` and ``{position: (position, note)}``. ``parted``: see
+    ``_said_again``."""
     rows = {row["_source_row"]: row for group in incoming.values() for row in group}
     booked = {pos: (flow, facts, "" if same_facts(rows[pos], facts) else _NOTES["cells"]) for pos, (flow, facts) in _by_cells(
         case, plan, rows, session, snapshot, excluded).items()}
     booked.update(_by_facts(case, plan, {pos: flows for pos, flows in found.items() if pos in rows},
                             booked, by_position, incoming, numbers, file_of, originals, snapshot, excluded))
-    again = _said_again(plan, rows, booked, numbers, file_of)
+    again = _said_again(plan, rows, booked, numbers, file_of, apart, parted)
     order = {}
     for place, entry in enumerate(plan["members"]):
         order.setdefault(file_of(entry["member_path"]), place)
     groups = [{path: [pos for pos in positions if pos in rows and pos not in again] for path, positions in files.items()}
               for files in groups]
     prints = {pos: (peer, _NOTES[reason].replace("已登记来源", "本次上传的另一份文件")) for pos, (peer, reason) in _between(
-        plan, groups, booked, by_position, numbers, order).items()}
+        plan, groups, booked, by_position, numbers, order, apart, parted).items()}
     return booked, {**prints, **again}
 
 
