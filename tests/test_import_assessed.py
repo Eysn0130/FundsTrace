@@ -507,7 +507,8 @@ def test_a_heading_the_program_cannot_read_is_open_to_an_answer_alone(heading):
 @pytest.mark.parametrize("heading", [
     "", "-", "***", "D1", "T_COL", "某日", "RQ", "SJ", "钟点", "日期", "TIME_1", "时间列", "DATETIME", "日期栏2", "时间(HH:MM:SS)",
     "日期栏(yyyy-mm-dd)", "日期信息", "时间数据", "具体时间", "当日", "日子", "时间戳记", "DATE_X", "A_DATE", "DATE_STR", "DATES", "COL_F",
-    "字段F", "列G", "F5", "UNNAMED_5", "時間", "日期欄"])
+    "字段F", "列G", "F5", "UNNAMED_5", "時間", "日期欄", "DATESTR", "日期格式", "北京时间",
+    "时间(HH:MM:SS.SSS)"])
 def test_a_heading_of_day_words_alone_stays_with_the_user(heading):
     result = time_of(heading, clocked)
     assert not result.supported and result.reason in (assessed.DAY_UNWITNESSED, assessed.SHAPE)
@@ -515,7 +516,8 @@ def test_a_heading_of_day_words_alone_stays_with_the_user(heading):
 
 @pytest.mark.parametrize("heading", [
     "上次交易时间", "上笔交易日期", "前次交易日", "原交易日期", "对方交易时间", "PREV_TXN_DATE", "ORIG_TRAN_DATE", "退款时间", "撤销时间",
-    "冲正日期", "扫描时间", "核销日期", "挂失日期", "結算日期", "對賬日期", "創建時間", "處理時間"])
+    "冲正日期", "扫描时间", "核销日期", "挂失日期", "結算日期", "對賬日期", "創建時間", "處理時間",
+    "導入時間", "簽收日期", "預約日期", "凍結日期", "上个交易日", "前一交易日", "次日", "PRE_TRAN_DT", "NEXTDATE", "原业务日期"])
 def test_a_heading_of_another_event_is_open_to_no_answer(heading):
     assert (time_of(heading, clocked).status, time_of(heading, clocked).reason) == ("refuted", assessed.SHAPE)
 
@@ -526,14 +528,18 @@ def test_a_long_heading_is_told_at_once():
 
 
 def test_a_stretch_the_balance_orders_is_enough_to_refuse_a_time_that_runs_back():
-    def table(turned, heading="TRNSFR_TS"):
+    def table(turned, heading="TRNSFR_TS", unread=None):
         times = [clocked(i) for i in turned]
         lines = [[times[i], "SYN-A", "贷", "10.00", f"{100 + i * 10 + (500 if i > 7 else 0)}.00", "货款"] for i in range(12)]
+        if unread is not None:
+            lines[unread][2] = "待定"
         return assessed.verify(region(lines, [heading, *HEAD[1:]], asked={1}), "trade_time", 1, PROFILE)
 
     # A posting is missing after the eighth: the balances on either side of the gap still tell their order.
     assert table(range(12)).path == ANSWER_ONLY
     assert table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11]).reason == assessed.TIME_AGAINST_ORDER
+    # So does a row whose mark nobody reads.
+    assert table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11], unread=10).reason == assessed.TIME_AGAINST_ORDER
     # Under a heading that names the posting one entry booked late settles nothing.
     late = table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11], "款项发生时间")
     assert (late.status, late.reason) == ("insufficient", assessed.TIME_AGAINST_ORDER)

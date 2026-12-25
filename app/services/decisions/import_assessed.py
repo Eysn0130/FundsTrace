@@ -89,11 +89,11 @@ _OTHER_SUBJECT = re.compile(
 # A day of the row's own handling by somebody's system, beside those `table_import._OTHER_ITEM` lists.
 _OTHER_EVENT = re.compile(
     r"提交|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
-    r"|上次|上笔|上一|前次|前笔|下次|下笔|原交易|原日|对方|对手|退款|退汇|撤销|冲正|扫描|核销|挂失"
+    r"|上次|上笔|上一|上个|上日|前次|前笔|前一|下次|下笔|下一|下个|(?<![本此每])次日|原交易|原业务|原日|对方|对手|退款|退汇|撤销|冲正|扫描|核销|挂失"
     r"|处理|归档|确认|登记|授权|放款|[结计付]息|承兑|出票|生效|失效|通知|送达|调取|调证|跑批|批量|兑付|冻结|解冻|起始|截止|预约|计划"
     r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|val(?:ue)?_?d(?:a?t|ay)|val_|matur|due_?d"
     r"|effect|expir|recei?v|rcv|process|proc_|etl|load|sync|sys_?(?:time|date|dt)|archiv|confirm|notif|regist|batch|creat|updat|modif"
-    r"|prev|prior|next_|orig|refund|revers|cancel|scan", re.I)
+    r"|prev|pre_|pretran|prior|next|orig|refund|revers|cancel|scan", re.I)
 # A heading made of nothing but the posting itself and a word for its day or clock.
 _NAMES_POSTING = re.compile(
     r"(?:本笔|该笔|每笔|实际|流水|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
@@ -101,8 +101,8 @@ _NAMES_POSTING = re.compile(
     re.I)
 # A heading made of nothing but words for a day, a clock or a place in the table (时间栏, 日期一, DT, RQ) names no event.
 _NEUTRAL_TIME = re.compile(
-    r"(?:datetime|timestamp|riqi|shijian|dates?|times?|days?|dtm|dt|tm|ts|column|col|field|fld|value|val|string|str|unnamed"
-    r"|rq|sj|yyyy|yy|mm|dd|hh|mi|ss|\d+|(?<![a-z])[a-z](?![a-z])|字段|信息|数据|具体"
+    r"(?:datestr|timestr|datetime|timestamp|riqi|shijian|dates?|times?|days?|dtm|dt|tm|ts|column|col|field|fld|value|val|string|str|unnamed"
+    r"|rq|sj|yyyy|yy|mm|dd|hh|mi|sss|ss|\d+|(?<![a-z])[a-z](?![a-z])|字段|信息|数据|具体|格式|类型|内容|北京|utc"
     r"|[年月日天期时间分秒刻点钟戳某第栏列项值当记子一二三四五六七八九十])++")
 _BARE_CLOCK = re.compile(r"时点|时刻|时间补充|时分秒|时分")
 # A date written inside a posting's number, and how many rows on how many days make it a witness.
@@ -120,7 +120,8 @@ _OWN_NUMBER = re.compile(r"(?:本笔|银行|业务)?交易(?:流水)?(?:号|单�
                          r"(?:trans?|txn|trx|transaction|trade)_?(?:serial_?|seq_?)?(?:no|id|number|num|seq)", re.I)
 
 
-_TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆", "栏创处转进还审录冲销挂笔")
+_TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆導請傳載製簽歸檔確認預約凍結發單授權調個業",
+                             "栏创处转进还审录冲销挂笔导请传载制签归档确认预约冻结发单授权调个业")
 
 
 def _plain(heading):
@@ -532,7 +533,11 @@ def _against_order(region, column):
             row = {n: cells[index] for n, cells in region.cells.items()}
             movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
             if movement is None:
-                return False
+                # Nothing follows across a row nobody can read: it parts the stretch it stands in, no other.
+                entries.append(balance_chain.Entry(None, ()))
+                places.append(index)
+                carried = Decimal(0)
+                continue
             carried += movement
             if (written := import_queue._chain_money(row.get(roles["balance"]))) is not None:
                 entries.append(balance_chain.Entry(written, (carried,)))
