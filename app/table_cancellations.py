@@ -518,8 +518,10 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
                 continue
             mark = {**mark, "suspect": (None, "原交易未定")}
         held[key] = mark
-    marks = {**fallback["base"].get("marks", {}), **held}
-    spent |= {key for key, mark in marks.items() if mark["role"] is None and mark["suspect"][0] in taken}
+    # A mark without a suspect names no other row: it asks about a minus counted as paid, and a pair answers that.
+    marks = {key: mark for key, mark in {**fallback["base"].get("marks", {}), **held}.items()
+             if mark.get("suspect") or key[1] not in taken}
+    spent |= {key for key, mark in marks.items() if mark.get("suspect") and mark["role"] is None and mark["suspect"][0] in taken}
     # A minus without a word for it does not take back what a reversal did (2026-12-24): nothing tells how it moved.
     extra.update({key: ("question", "negative_amount") for key in spent})
     marks = {key: mark for key, mark in marks.items() if key not in spent}

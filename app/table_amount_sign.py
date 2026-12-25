@@ -1466,7 +1466,9 @@ def _of_waiting(facts, failed, ledgers, paired, spent=frozenset(), known=None):
                     and (not later(taken, fact) if place in tried else fact["time"][:10] >= taken["time"][:10]
                          or fact["number"] == number and not placeholder_number(number))
                     and opposite(fact, back) and not (fact.get("sub") and back.get("sub") and fact["sub"] != back["sub"])
-                    and _may_be_one(fact, back)):
+                    and _may_be_one(fact, back)
+                    # Where the balances about it show the money come back, a row that moved none is not what it takes back.
+                    and not (place in tried and ledgers.came(back, tried, (taken,)))):
                 unsure.add(key)
                 break
         if taken["number"] != number and any(
@@ -2821,8 +2823,8 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
             # The balances about it say that it was received, though they do not prove it: it was not paid.
             ways = (ledgers.closes(fact) if fact["flag"] == "out" and not proved[key] and not fact.get("reversal")
                     and fact["time"] is not None and verdict != "unshown" and not ahead else set())
-            received = (fact["flag"] == "out" and not proved[key] and not fact.get("reversal") and fact["time"] is not None
-                        and (moved.get(fact["row"]) == {"in"} or ways == {"in"}))
+            came_in = (fact["flag"] == "out" and not proved[key] and not fact.get("reversal") and fact["time"] is not None
+                       and (moved.get(fact["row"]) == {"in"} or ways == {"in"}))
             # The balances say that some of the open rows about it came back, not which.
             unclear = ways == {"in", "out"}
             peers = plain + proofs[fact["flag"], True] if fact["held"] else plain
@@ -2864,7 +2866,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
                     minuses.add(key)
             else:
                 direction = None
-            if ((received or unclear) and direction == ("out", "explicit_direction")
+            if ((came_in or unclear) and direction == ("out", "explicit_direction")
                     or (unclear or ways == {"out"}) and direction == ("in", PEER_BASIS)):
                 direction = None  # The balances about a row come before what its like were.
             if (direction is None and key not in taken and fact["flag"] == "out" and stated_out and not proved[key] and key not in contrary
@@ -3292,7 +3294,10 @@ def decide(facts, unlocated, failed=()):
         paired = _told_pairs(unwatched, ledgers, {*settled, *apart}, doubts)
         fresh = _of_waiting(facts, idle, ledgers, paired, spent) if paired else set()
     paired |= voided
-    undone = {**never, **_undone(facts, refused, {**paired, **never, **held_never}, lambda fact: not watched(fact), owing)} if refused and PAIRS else never
+    left, undone = of_told(_undone(facts, idle, {**paired, **never, **held_never}, lambda fact: (
+        not watched(fact) and (fact["path"], fact["row"]) not in apart), owing) if idle and PAIRS else {})
+    paired |= left
+    undone |= never
     if undone:
         paired.update(undone)
         back = [fact for fact in refused if (fact["path"], fact["row"]) in undone]
