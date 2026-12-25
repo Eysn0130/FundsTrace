@@ -91,7 +91,9 @@ def test_one_payment_is_taken_back_once():
 def test_a_minus_beside_money_out_is_paid_where_nothing_like_it_stands_before(why, rows):
     read = _read(rows)
     n = next(n for n, row in enumerate(rows, 1) if row[2:4] in (["%s" % row[2], "-20.00"], ["%s" % row[2], "-19.00"]))
-    assert read[n][1] == "out" and "possible_reversal_pair" not in read[n][2], why
+    # It names no row it takes back. Where the ledger writes its payments without a minus, it is asked about (2026-12-24).
+    assert read[n][1] == "out" and not read[n][2].get("possible_reversal_pair"), why
+    assert ("possible_reversal_reason" in read[n][2]) is (why != "a table that writes payments with a minus"), why
 
 
 @pytest.mark.parametrize("after,way", [("60.00", "out"), ("100.00", "in")])
@@ -255,7 +257,7 @@ def test_a_bank_feedback_minus_does_not_take_back_what_a_reversal_did(client, ma
                 ("-10.00", "", "SYN-P2", "")])]
     for carrier, case_id, view in _strict_carriers(client, make_case, f"Taken {written}", rows):
         records = _records(client, case_id, view)
-        assert "possible_reversal_pair" not in records[5]["details"] or records[5]["disposition"] == "cancelled", carrier
+        assert not records[5]["details"].get("possible_reversal_pair") or records[5]["disposition"] == "cancelled", carrier
         assert ("SYN-COUNTER", "SYN-OWN", "10.00") not in _raw_flows(client, case_id), carrier
 
 
@@ -306,3 +308,13 @@ def test_a_bank_feedback_row_that_names_no_reversal_is_not_refused_as_one(client
         assert records[5]["reason_code"] == "negative_amount", carrier
         assert _question(records[5])["reason"] == "金额符号与收付标志矛盾", carrier
         assert not any("cancellation" in record["details"].get("validation_issues", "") for record in records.values()), carrier
+
+
+def test_a_bank_feedback_minus_counted_by_its_flag_is_asked_about(client, make_case):
+    """Nothing it could take back stands before it: it counts as paid, with a dot that names no other row."""
+    rows = [transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-P1"}),
+            transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "-7.00", "交易余额": "", "交易流水号": "SYN-P2"})]
+    for carrier, case_id, view in _strict_carriers(client, make_case, "Minus asked", rows):
+        assert ("SYN-OWN", "SYN-COUNTER", "7.00") in _raw_flows(client, case_id), carrier
+        details = _records(client, case_id, view)[4]["details"]
+        assert details["possible_reversal_reason"].endswith("可能是退回的款项") and "reversal_role" not in details, carrier

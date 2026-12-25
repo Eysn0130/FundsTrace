@@ -1502,8 +1502,16 @@ def reversal_counts(case_id):
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_STILL_SUSPECT}""",
         [case_id])[0]
-    return {"taken_back": found["taken"], "possible_reversal": found["n"] - found["taken"] + db.q_raw(
-        "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]}
+    suspected = found["n"] - found["taken"] + db.q_raw(
+        "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]
+    # Counted by 出 and a minus alone: no reversal, but maybe money back.
+    from .table_amount_sign import MINUS_REASON
+    returned = db.q_raw(f"""
+        select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"')
+          and json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}')=? and {active_support_sql('p')} and {_STILL_SUSPECT}""",
+        [case_id, MINUS_REASON])[0]["n"] if suspected else 0
+    return {"taken_back": found["taken"], "possible_reversal": suspected - returned, "possible_return": returned}
 
 
 _QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号",
@@ -1546,6 +1554,8 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
         notes.append(f"本案 {reversals['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，已按证明的方向计入或待判定")
     if reversals["taken_back"]:
         notes.append(f"本案 {reversals['taken_back']} 条负数记录没有余额可核，已按退回计入")
+    if reversals["possible_return"]:
+        notes.append(f"本案 {reversals['possible_return']} 条“出”加负号的记录可能是退回的款项，没有余额可证，已照标志计为付出")
     if neither:
         notes.append(f"本案 {len(neither)} 条本人账户内划转收付方向未能认定，未计入收支，单列待判定")
     return "；".join(notes)
@@ -1624,7 +1634,7 @@ def reversal_suspect_note(case_id, flow_id):
         return f"原第 {rows[0]['source_row']} 行：{reason}。原表没有写冲正，请核对。"
     # An unmatched reversal has no partner row: only this row is stated.
     rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
-    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
+    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按原表写明或余额证明的方向计入（定不了的待判定）。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

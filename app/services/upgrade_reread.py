@@ -224,10 +224,17 @@ from .cases import ServiceError
 #      tables and held to its pages like the same file alone; it was only kept.
 #  53  pdf-v2: where a PDF's balances break and close again, the stretches on
 #      either side count; the whole original waited before.
-#  54  table-structure-reading-v14 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
+#  54  a liability book whose title names it a credit card's bill says so on its records
+#      (source_book_named_by); no direction, amount or count changes in the reading.
+#  55  amount-sign-reading-v15: a 冲正 whose original the table says failed counts nowhere, tied to it by a number or a
+#      balance, and counts and is marked where neither tells; it takes back no payment where a row that failed, or
+#      whose status leaves it open, may be its original, nor where its number or the one its text names is another
+#      row's. A table that writes payer and payee pairs its 冲正 as well. 出 beside a minus counted as paid is marked
+#      where the ledger writes as many payments without one or paid the same amount.
+#  56  table-structure-reading-v14 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
 #      counts, its currency open as written; another currency column or the money heading of the row names it.
 #      A card written whole beside a masked account names the party, own or other.
-#  55  unit-statement-reading-v4: the currency the lines above and below the
+#  57  unit-statement-reading-v4: the currency the lines above and below the
 #      transactions state is read however its label is spaced (币　种：美元) or
 #      written beside the own number (账号：6222… USD). A blank currency cell is
 #      that currency, one that names another is held; a currency named without
@@ -252,13 +259,13 @@ from .cases import ServiceError
 #      nothing else in the row names the item; a ledger whose time or amount is headed in
 #      words no rule knows is shown with that column open instead of not at all, and counts
 #      nothing until it is decided; an original the reading before could read is read alike.
-REREAD_GENERATION = 55
+REREAD_GENERATION = 57
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {55: "d4836850886474ca07ab72e787d474b9"}
+READINGS_PINNED = {57: "4a10cf6d0428b748fa2d29b3e8f116fb"}
 
 
 def readings_digest():

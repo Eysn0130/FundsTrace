@@ -464,7 +464,7 @@ def _facts(rows, headers=HEADERS):
     taken = []
     decide = table_amount_sign.decide
     try:
-        table_amount_sign.decide = lambda facts, unlocated: taken.extend(facts)
+        table_amount_sign.decide = lambda facts, unlocated, failed=(): taken.extend(facts)
         table_import.parse(_csv(headers, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
     finally:
         table_amount_sign.decide = decide
