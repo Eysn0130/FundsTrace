@@ -63,9 +63,9 @@ def test_rows_past_the_row_limit_are_counted_not_listed(cases):
     ("select 1 a order by a limit 5 offset 1 + 1", None),
 ])
 def test_the_next_page_starts_at_the_statements_own_offset_plus_the_rows_listed(sql, offset):
-    import duckdb
+    from app import duckdb_engine
 
-    tree = duckdb.connect().execute("select json_serialize_sql(?)", [sql]).fetchone()[0]
+    tree = duckdb_engine.connect().execute("select json_serialize_sql(?)", [sql]).fetchone()[0]
     assert case_database._own_offset(tree) == offset
     result = case_database.Result("", 81, 12, False, (), "", True, offset=offset)
     line = case_database.next_page(result, 50)
