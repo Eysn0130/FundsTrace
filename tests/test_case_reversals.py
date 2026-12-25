@@ -142,8 +142,9 @@ def test_a_source_read_before_the_rows_told_their_heading_goes_by_the_one_it_reg
     _import(client, cid, *_pack("zip", {"a": [*BEFORE, PAID], "b": [[*BACK[:9], "冲账", "N4"], *AFTER]}, heads))
     assert len(_money_flows(client, cid)) == 5
     db.x("update import_records set details_json=replace(details_json,'source_balance_aside','source_x') where case_id=?", [int(cid)])
-    db.x("update import_sources set readings_json=replace(readings_json,'sign-reading-v17','sign-reading-v15') where case_id=?", [int(cid)])
-    from app import event_resolution
+    from app import event_resolution, table_amount_sign
+    db.x("update import_sources set readings_json=replace(readings_json,?,'amount-sign-reading-v15') where case_id=?",
+         [f"amount-sign-reading-v{table_amount_sign.VERSION}", int(cid)])
     with db.transaction():
         event_resolution.rebuild(int(cid), force_full=True)
     assert len(_money_flows(client, cid)) == 5
