@@ -12,6 +12,14 @@ from test_decisions_import_queue import asked_column, models, staged  # noqa: F4
 from test_folder_evidence import complete
 from test_import_column_decision import repreview
 
+
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Three postings stand for a ledger here; test_import_assessed holds how many an amount really needs.
+    monkeypatch.setattr(import_assessed, "_MOVE_STEPS", 2)
+    monkeypatch.setattr(import_assessed, "_MOVE_SIZES", 2)
+
+
 HEAD = ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额", "余额", "摘要", "交易渠道", "交易流水号", "币种"]
 ROWS = [["2026-01-01 10:01:00", "SYN-A", "SYN-B", "支出", "10.00", "90.00", "货款", "柜面", "N001", "CNY"],
         ["2026-01-01 10:02:00", "SYN-A", "SYN-C", "收入", "30.00", "120.00", "退款", "网银", "N002", "CNY"],

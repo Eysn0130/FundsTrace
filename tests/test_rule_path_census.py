@@ -25,8 +25,8 @@ def _book(path, clock="时刻", currency="资金币别", extra=""):
     for n in range(24):
         cents, out = rng.randint(100, 9000), n % 3 == 0
         balance += -cents if out else cents
-        rows.append(f"2026-01-{n + 1:02d},{8 + n % 9:02d}:{n + 10}:05,6222000011112222333,合成甲,62{rng.randint(10**16, 10**17 - 1)},"
-                    f"合成乙,{'出' if out else '进'},{cents / 100:.2f},{balance / 100:.2f},人民币,A202601{n + 1:02d}{n % 3}{extra and ',往来款'}")
+        rows.append(f"2026-01-{n // 2 + 1:02d},{8 + n % 2:02d}:{n + 10}:05,6222000011112222333,合成甲,62{rng.randint(10**16, 10**17 - 1)},"
+                    f"合成乙,{'出' if out else '进'},{cents / 100:.2f},{balance / 100:.2f},人民币,A202601{n // 2 + 1:02d}{n % 3}{extra and ',往来款'}")
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     return path
 

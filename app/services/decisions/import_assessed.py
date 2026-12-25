@@ -27,7 +27,7 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v5"
+VERSION = "import-assessed-v6"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
@@ -36,7 +36,7 @@ RULE_VERSION = f"{VERSION}:import-verified-v1"
 WHOLE, CHAIN = "whole_column", "chain_closed"
 # The amount is by how much the balance moves at every step, whichever way: no direction is read or concluded.
 MOVES = "balance_moves"
-_MOVE_STEPS, _MOVE_SIZES = 5, 3
+_MOVE_STEPS, _MOVE_SIZES = 12, 3
 # Times nothing else in their rows bears out, under a heading that itself names the posting (发生日, 交易时间). Under any
 # other heading they are refused: the day of a clearing, an approval or a file reads the same as that of the posting,
 # and a table may state no time of its postings at all.
@@ -48,11 +48,12 @@ SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
 CHAIN_MISSING = "assessed_chain_missing"
 CHAIN_BROKEN = "assessed_chain_broken"
+NOT_ITS_OWN = "assessed_sum_not_its_own"
 OTHER_DAY = "assessed_rows_state_another_day"
 DAY_UNWITNESSED = "assessed_day_unwitnessed"
 FACTS_CHANGED = "assessed_facts_changed"
 registry.register_reasons({UNREADABLE}, kind="unfinished")
-registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, OTHER_DAY, DAY_UNWITNESSED, FACTS_CHANGED},
+registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, NOT_ITS_OWN, OTHER_DAY, DAY_UNWITNESSED, FACTS_CHANGED},
                           kind="improvable")
 _FACTS = ("column_fits", "chain_closes", "rival_none", "rival_decided", "rival_identity", "rival_empty",
           "rival_other_use", "rival_misfit", "rival_chain_broken", "rival_steps_missed",
@@ -321,7 +322,7 @@ def _money_at(region, column):
 def _moves(region, roles, column, profile):
     """The balance steps (`_Steps`) whose size `column` states, every one of them, or None.
 
-    Five steps of three different sizes: what else a row writes beside its balance does not do that. Every direction
+    A dozen steps of three different sizes: what else a row writes beside its balance does not do that. Every direction
     that can be read, and every minus sign, must agree with its step."""
     from . import import_queue
 
@@ -343,6 +344,43 @@ def _moves(region, roles, column, profile):
         if step and (side is not None and (side == "in") != (step > 0) or side is None and money[index] < 0 < step):
             return None
     return steps
+
+
+_NUMBERING = re.compile(r"[号序码]|行次|笔数|次数|柜员|机构|网点|(?<![a-z])(?:no|id|seq|code|teller|branch|org)(?![a-z])", re.I)
+
+
+def _may_be_a_sum(region, column, profile):
+    """Whether a column nobody has read may hold sums: mostly figures, not all zero, and neither whole numbers under
+    a heading that names a number or a code, nor under one that names another use."""
+    from . import import_queue
+
+    heading, written = region.headings.get(column, ""), _written(region.cells[column])
+    figures = [figure for text in written if not re.fullmatch(r"\d{8,}", table_import._enum(text))
+               and (figure := import_queue._chain_money(text)) is not None]
+    if len(figures) * 2 < len(written) or not any(figures):
+        return False
+    if any(figure % 1 for figure in figures):
+        return True
+    uses = import_queue._open_uses(heading, profile)
+    return not (import_queue._private_identity(heading) or _NUMBERING.search(_plain(heading)) or uses and not _MONEY.intersection(uses))
+
+
+def _its_own(region, roles, column, profile):
+    """Whether each sum belongs to the posting of its row, which the balance steps alone never show.
+
+    The principal's share of a payment, the net change of a day and the difference between two balances of unstated
+    sub-accounts state every step too. So the decided direction is read in every row (`_moves` and the balance
+    equation hold it against the step), one account has two postings on a day, and no other column may hold sums."""
+    from . import import_queue
+
+    flags = region.cells[roles["direction"]] if "direction" in roles else (None,)
+    if any(not flag or import_queue._chain_flag(flag) is None for flag in flags):
+        return False
+    keys = [n for n, role in sorted(region.decided.items()) if role in ("self_account", "self_card", "currency")]
+    days = Counter((*(region.cells[n][index] for n in keys), table_import._time(text).date())
+                   for index, text in enumerate(region.cells[roles["trade_time"]]))
+    return max(days.values()) > 1 and not any(
+        _may_be_a_sum(region, n, profile) for n in region.cells if n != column and n not in region.decided)
 
 
 def _misses(region, column, steps):
@@ -513,18 +551,17 @@ def verify(region, field, column, profile):
     if field in CHAINED:
         roles = {**_roles(region), field: column}
         steps, closes = _chain(region, roles)
-        if closes is None and field == "amount":
+        if closes is not False and field == "amount":
             moves = _moves(region, roles, column, profile)
-        if not closes and moves is None:
+        if moves is None and (not closes or field == "amount"):
             return refused("refuted" if closes is False else "insufficient",
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
-        if moves is None:
+        if closes:
             facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
-            path = CHAIN
-        else:
+        if moves is not None:
             facts.append(_fact("balance_moves", region, column, {"steps": len(moves.taken)},
                                [column, roles["balance"], [[index, str(step)] for index, step in sorted(moves.taken.items())]]))
-            path = MOVES
+        path = CHAIN if closes else MOVES
     if field == "trade_time":
         against, number = _days_in_numbers(region, column, profile)
         if against:
@@ -546,6 +583,8 @@ def verify(region, field, column, profile):
     exclusions = tuple(claims.Exclusion(f"column:{n}", fact) for n, fact in rivals)
     if any(fact is None for _n, fact in rivals):
         return refused("insufficient", RIVAL, facts=tuple(facts), exclusions=exclusions, scope_digest=scope)
+    if field == "amount" and not _its_own(region, roles, column, profile):
+        return refused("insufficient", NOT_ITS_OWN, facts=tuple(facts), exclusions=exclusions, scope_digest=scope)
     if field in ("amount", "trade_time") and field not in import_queue._open_uses(region.headings.get(column, ""), profile):
         # Its heading says nothing of this use (F93): a path of its own, which only an answer can enter by.
         path = f"unfamiliar_{path}"
