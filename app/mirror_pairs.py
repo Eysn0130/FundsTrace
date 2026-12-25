@@ -2725,6 +2725,9 @@ def _pending_candidates(case_id, used, classes=None):
                 union select c.id from carded c join loose l on l.id=c.id join named n on n.own_name=l.counter_name
                     where n.account<>c.account and l.counter not in (select account from own)
                 union select c.id from carded c join digits d on d.id=c.id where d.account<>c.account
+                -- Or a record that names nobody may be its other half, or it may be that of a third ledger's (``unnamed``).
+                union select c.id from carded c join unnamed u on u.partner=c.id where u.own<>c.account
+                union select c.id from carded c join unnamed u on u.id=c.id where u.account<>c.account
             ), carded_names as materialized (
                 -- Few rows, found by themselves: met with every ledger row in one join, whatever its order, a case of
                 -- a hundred thousand records took more than the budget.
@@ -2738,6 +2741,7 @@ def _pending_candidates(case_id, used, classes=None):
                              else o.payee_account=l.payee_account and o.payer_account=d.account end
                 where l.id in (select id from ambiguous)
                 union select partner,id from unnamed where partner in (select id from ambiguous)
+                union select id,partner from unnamed where id in (select id from carded) and id in (select id from ambiguous)
                 union select id,peer_id from carded where id in (select id from ambiguous)
                 union select l.id,o.id from base o join carded_names l
                     on case when o.paying then o.payer_account else o.payee_account end=l.account and o.amount=l.amount and o.currency=l.currency

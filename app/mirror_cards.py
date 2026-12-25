@@ -546,14 +546,30 @@ class _Step:
         # A run of one amount at regular intervals may stand one off throughout, as in any rule of two minutes.
         against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation,
                                          {row["id"] for pair in read for row in pair}, self.dated, self.classes)
-        found = self._less_lone([pair for pair in found if pair[0]["id"] not in against])
+        found = self._yielding(self._less_lone([pair for pair in found if pair[0]["id"] not in against]))
         taken = {row["id"] for pair in found for row in pair}
         waiting = [(payer, payee) for payer, payee, kind in self.edges
                    if kind in ("card", "weak") and taken.isdisjoint((payer["id"], payee["id"]))]
         waiting += self._late(taken | self.asked(waiting))
-        done = taken | self.asked(waiting)
+        # Two rows that wait though neither names the other's book wait with what else may be theirs.
+        done = taken | self.asked([pair for pair in waiting if not self._one_card(*pair)])
         return found, waiting + [(payer, payee) for payer, payee, kind in self.edges
                                  if kind == "loose" and done.isdisjoint((payer["id"], payee["id"]))]
+
+    def _yielding(self, found):
+        """The pairs, without those of one card (_one_card) one of whose rows may be another open row's as well: neither
+        row names the other's book, and that one names the very card. One let go may leave another so."""
+        beside = defaultdict(set)
+        for payer, payee, kind in self.edges:
+            if kind == "loose" and frozenset((payer["id"], payee["id"])) not in self.apart:
+                beside[payer["id"]].add(payee["id"])
+                beside[payee["id"]].add(payer["id"])
+        while True:
+            taken = {row["id"] for pair in found for row in pair}
+            kept = [pair for pair in found if not (self._one_card(*pair) and any(beside[row["id"]] - taken for row in pair))]
+            if len(kept) == len(found):
+                return found
+            found = self._less_lone(kept)
 
     def asked(self, waiting):
         """The records of the pairs that wait and are not told apart: what one told apart may still be is asked anew."""

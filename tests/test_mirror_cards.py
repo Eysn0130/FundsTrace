@@ -2,6 +2,8 @@
 
 A pays B. A's book writes B's card, and B's book prints the account, with or without that card. Every number is synthetic.
 """
+import json
+
 import pytest
 
 from app import analysis_snapshot, db, mirror_cards, mirror_pairs
@@ -469,3 +471,41 @@ def test_a_bank_feedback_table_says_its_own_card_too(client, make_case, columns,
     assert _state(client, cid) == after
     _, restored = export_import(client, cid)
     assert _state(client, restored) == after
+
+
+# Review of 5cf20628: a third record that may be of either account of the card.
+
+def _named_book(own, card, name, clock, flag, peer):
+    """A plain table that says whose book it is, with business of its own long before."""
+    rows = [("2041-02-10 09:00:00", SHOP, "进", "1.00"), (f"2041-03-15 {clock}", peer, flag, "300.00")]
+    return f"{own}.csv", "\n".join([
+        "交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,交易流水号",
+        *(f"{at},{own},{card},{name},{to},,{way},{amount},CNY,N{own[-3:]}{number}" for number, (at, to, way, amount) in enumerate(rows)), ""]).encode()
+
+
+def _waiting(cid):
+    """The books of each group that waits, and how many pairs it proposes."""
+    groups = db.q_raw("""select g.facts_json,list(distinct f.self_account order by f.self_account) books from mirror_groups g
+        join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key join flows f on f.id=m.flow_id
+        where g.case_id=? and g.verdict is null group by all""", [cid])
+    return [(row["books"], json.loads(row["facts_json"])["pair_count"]) for row in groups]
+
+
+@pytest.mark.parametrize("balances", [True, False])
+def test_two_accounts_of_a_card_wait_with_a_third_book_that_names_the_card(client, make_case, balances):
+    """A pays and B receives under their own card; D has a receipt from that card, as A's may be."""
+    cid = _case(client, make_case, _own_card(A, "出", balances=balances), _own_card(B, "进", balances=balances), REGISTERED)
+    register(client, cid, _named_book(D, "", "合成戊", "10:00:10", "进", CB))
+    assert (_state(client, cid), _waiting(cid)) == (([], 3, 1), [([A, B, D], 0)])
+    ids = [row["id"] for own in (A, D) for row in db.q_raw(
+        "select id from flows where case_id=? and amount=300 and self_account=?", [cid, own])]
+    [group] = db.q_raw("select distinct group_key from mirror_group_members where case_id=?", [cid])
+    mirror_pairs.decide(cid, group["group_key"], ids, "separate", analysis_snapshot.revision(cid), scope="pair")
+    assert _state(client, cid)[1:] == (3, 1)
+
+
+def test_a_payment_to_nobody_named_waits_beside_one_that_names_the_receipts_book(client, make_case):
+    """The table gives the card to B and another, A's own rows print it: D's receipt from the card may be of B or of A."""
+    cid = _case(client, make_case, _book(A, CB, ("10:00:00", "出", "", "300.00")), _book(B, "", ("10:00:05", "出", D, "300.00")),
+                _book(D, "", ("10:00:10", "进", CB, "300.00")), _holders((B, CB, "合成乙"), (SHOP, CB, "合成乙")))
+    assert (_state(client, cid), _waiting(cid)) == (([], 3, 1), [([A, B, D], 0)])
