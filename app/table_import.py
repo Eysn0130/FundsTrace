@@ -16176,6 +16176,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
         for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "付" in str(cell)) and table_amount_sign.turns_report_codes(
         list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
+    # A time column whose heading has no word for one opens its table only where no other table can be: the codes and the
+    # currency notes of one file or archive are read together, so opening it could change how another table is read.
+    alone = (not archive_member and table_structure_reading.days_under_any_heading()
+             and sum(any(_cell_present(cell) for row in sheet["rows"] for cell in row or ()) for sheet in sheets) == 1)
     for sheet in sheets:
         raw_rows = sheet["rows"]
         sign_off = sign_receipt = False
@@ -16250,12 +16254,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             header_no = stated_headers[0] - 1
         elif header_no is None and structure and not sections:
             header_no = _open_header(raw_rows, profile)
-            if header_no is None and selected is not True and table_structure_reading.days_under_any_heading():
-                # Only in a file no other table of which is read: how that one is read depends on the file's other tables.
+            if header_no is None and alone:
                 found = _open_header(raw_rows, profile, wordless=True)
-                if (found is not None and not _payer_role_columns(raw_rows[found])
-                        and not any(_locate_header(other["rows"], profile)[0] is not None
-                                    for other in sheets[sheets.index(sheet) + 1:])):
+                if found is not None and not _payer_role_columns(raw_rows[found]):
                     header_no = found
             opened = header_no is not None
         if structure and header_no is not None:
