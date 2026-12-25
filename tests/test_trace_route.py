@@ -1252,7 +1252,7 @@ def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
         raw = _split_book().replace("收入金额", "本方入账数额").replace("CNY", "USD")
     if problem == "duplicate":
         raw = "".join(f"{line},{line.split(',')[-1]}\n" for line in raw.splitlines())
-    elif problem == "currency":
+    elif problem == "blank currency":
         raw = raw.replace("3002,CNY,", "3002,,")
     view = preview(client, cid, raw.encode())
     column = {"balance": 7, "expense_amt": 6, "income_amt": 5}[field]
@@ -1291,11 +1291,14 @@ def test_confirmed_money_column_used_by_route(client, make_case, local, field):
 
 @pytest.mark.parametrize("problem", ["duplicate", "currency", "scope", "scale", "identity", "original"])
 def test_confirmed_money_cannot_replace_the_original_or_a_unique_role(client, make_case, local, problem):
-    cid, anchor, _, job, runtime = _confirmed_book(client, make_case, local, problem=problem)
+    cid, anchor, out, job, runtime = _confirmed_book(client, make_case, local, problem=problem)
     source = job["result"]["source_id"]
     if problem == "original":
         path = db.DATA_DIR / "uploads" / (source + ".csv")
         path.write_bytes(path.read_bytes().replace(b"3002,CNY,5000", b"3002,CNY,5001"))
+    elif problem == "currency":  # The original writes CNY.
+        db.x("update flows set currency='USD' where case_id=? and id=?", [cid, int(out[0])])
+        _reopen()
     elif problem in {"scope", "scale", "identity"}:
         [session] = db.q_raw("select result_json from import_sessions where import_id=?", [source])
         receipt = json.loads(session["result_json"])
@@ -1311,6 +1314,15 @@ def test_confirmed_money_cannot_replace_the_original_or_a_unique_role(client, ma
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert "route_result" not in step and "conditional_range" not in step
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
+
+
+def test_a_blank_currency_beside_a_confirmed_balance_is_rmb(client, make_case, local):
+    """The user's rule of 2026-12-25: a cell that writes no currency counts as RMB."""
+    cid, anchor, out, _, runtime = _confirmed_book(client, make_case, local, problem="blank currency")
+    assert trace(client, cid, anchor)["picked_ids"] == out
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert (step["route_result"], step["proof"]["currency"], step["proof"]["lower"]) == ("destination", "CNY", "50.03")
     assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
