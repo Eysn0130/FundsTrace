@@ -41,7 +41,7 @@ const share = text => { const han = [...text].filter(c => c > '\x7f'); return ha
 // UTF-8 in which one or two characters were cut short, and which is not better read as GBK.
 function shortened(bytes, gbk) {
   const text = loose.decode(bytes), bad = text.split('\ufffd').length - 1, good = [...text].filter(c => c >= '\u4e00' && c <= '\u9fff');
-  if (!bad || bad > 2 || good.length < bad || !good.every(everyday)) return null;
+  if (!bad || bad > 2 || good.length < bad || good.length < 2 * bad + 2 && good.filter(everyday).length * 3 < good.length * 2) return null;
   const other = attempt(chinese, bytes);
   return other === null || share(other) < 0.5 || good.length >= 2 * bad + 2 && !(gbk && share(other) > 0.9) ? text : null;
 }
@@ -205,8 +205,8 @@ function capital(text) {
 }
 const WORDED = /[零〇壹贰叁肆伍陆柒捌玖一二两三四五六七八九拾十佰百仟千万亿]{1,30}[元圆](?:[零壹贰叁肆伍陆柒捌玖一二三四五六七八九]角)?零?(?:[壹贰叁肆伍陆柒捌玖一二三四五六七八九]分)?/g;
 const COIN = '(?:人民币|USD|US\\$|RMB|CNY|HKD|EUR|JPY|GBP|[¥$€£])';
-const SUM = '(?:金额|合计|总计|共计|小计|总额|余额|实付|实收|应付|应收|单价|价款|货款|税额|押金|定金|本金|利息|借款|付款|支付|收款|转账|付了|收到)';
-const COUNT = /^\s*(?:笔|张|页|行|条|个|人|次|份|年|月|日|号|天|项|户|家|种|列|字)/;
+const SUM = '(?:金额|合计|总计|共计|小计|总额|余额|实付|实收|应付|应收|单价|价款|货款|税额|押金|定金|总价|价格|费用|本金|利息|借款|付款|支付|收款|转账|付了|收到|共)';
+const COUNT = /^\s*(?:笔|张|页|行|条|个|人|次|份|年|月|日|号|天|项|户|家|种|列|字|件|期|封|套|台|处|组|批|小时|分钟)/;
 const apart = text => text.replace(/(USD|RMB|CNY|HKD|EUR|JPY|GBP)(?=\d)/gi, '$1 ');
 const NUMBER = /(?<![A-Za-z\d.])(\d[\d,]*(?:\.\d+)?)(?:\s*([千万亿])(?!分))?(\s*(?:元|圆|块|美元|港币|港元|欧元|日元|英镑))?(?!\s*%)/g;
 const GROUPS = /(?<=\d{3})[ -](?=\d{3})/g;
@@ -237,7 +237,7 @@ const ORG = '(?:' + KINDS.join('|') + ')';
 const SURNAME = '[王李张刘陈杨黄赵吴周徐孙马朱胡郭林何罗高郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔汤康常施]';
 // Not a name: that nothing is written there, or another word for a side.
 const NOBODY = /^(?:未|无|没|不|看不|待(?!.{1,2}$)|空白|暂|是否|谁|哪|见[上下原附]|缺|以下|上述|如下|分别|该|此|其他|同|本人|对方|个人|签名|签字|手写|模糊|文字损坏|信息|内容|字段|一栏|金额|日期|时间|摘要|编号|备注|账号|卡号|方式|用途|地址|电话|合计|总计|小计|损坏|原件|原文|另外|其中|以上)/;
-const WORDS = /^(?:任何|张数|余额|付款|付清|付出|江苏.?|石油.?|程序.?|陆续.?|方式.?|方便.?|方法.?|方案.?|高额.?|高于.?|万元.?|白天.?|白名单|常见.?|常用.?|施工.?|何时.?|何人.?|史上.?|许多.?|钱款.?|余下.?|严格.?|石家庄|万一.?|高达.?|周边.?|周[一二三四五六日]|江西.?)$/;
+const WORDS = /^(?:任何|张数|余额|付款|付清|付出|江苏.?|石油.?|程序.?|陆续.?|方式.?|方便.?|方法.?|方案.?|高额.?|高于.?|万元.?|白天.?|白名单|高频.?|严禁.?|常见.?|常用.?|施工.?|何时.?|何人.?|史上.?|许多.?|钱款.?|余下.?|严格.?|石家庄|万一.?|高达.?|周边.?|周[一二三四五六日]|江西.?)$/;
 const AFTER = /^(?:的|付|收|支|转|向|于|在|共|以|已|通过|先生|女士|即|等|汇|交|签|开|经|和|与|及|领)/;
 const VERB = '(?:支付|付款|付给|付了|转账|转给|转了|收到|收取|收款|收了|签字|签名|交给|交来|汇款|汇给|领取|领走|领了|取走|经手|经办)';
 const EDGE = '(?=["”」\']?(?:$|[^\\u4e00-\\u9fff]|的|是|于\\d|在\\d|' + VERB + '|开具))';
@@ -248,7 +248,7 @@ const NONE = new Set(('的 由 向 给 与 和 及 为 是 在 从 到 对 于 �
   '一家 这家 那家 该家 某家 哪家 两家 三家 多家 几家 各家 一个 一份 这个 那个 某个 哪个 这份 我们 他们 你们 对方 双方 本案 其他 其它 另外 相关 有关 所有 任何 全部 部分 不同 同一 当地 附近 通过 使用 提供 联系 显示 写 写明 载明 注明 盖有 来自 收到 付给 转给 支付 付款 收款 开户 开具 收据 发票 合同 文件 原件 单位 名称 人 方 户 行 查看 核实 涉及 包括 以及 位于 属于 作为 可能 应该 需要 已经 分别 向该 由该 发卡 开票 销售 购买').split(' '));
 const segments = new Intl.Segmenter('zh', {granularity:'word'});
 // The name within a phrase that ends in 公司, 银行 and the like, or '' where the phrase names none.
-function company(phrase) {
+function company(phrase, labelled) {
   const tail = phrase.match(new RegExp(ORG + '$'))[0], front = phrase.slice(0, -tail.length).split(/[()]/).at(-1);
   const parts = [...segments.segment(front)].map(p => p.segment);
   let at = parts.length;
@@ -256,15 +256,18 @@ function company(phrase) {
   const core = parts.slice(at).join(''), bare = core.replace(new RegExp(TRADE, 'g'), '');
   if (/^[家个份张所间]$/.test(core)) return '';
   if (/^中国(?:人民)?$/.test(core) && /行$/.test(tail)) return core + tail;
-  if (!bare || new RegExp(`^${REGION}$`).test(bare) && /公司|集团/.test(tail)) return '';
+  if (!bare) return '';
+  // 北京公司 may be any company there; 北京科技有限公司, or what stands beside 付款方, is a name.
+  if (new RegExp(`^${REGION}$`).test(bare) && /公司|集团/.test(tail) && !labelled && !(core !== bare && tail.includes('有限'))) return '';
   return core + tail;
 }
 const all = (text, source) => text.matchAll(new RegExp(source, 'g'));
 
 function namesIn(answer) {
-  const found = new Set(), add = name => {
+  // Each name, and whether it stands beside a label.
+  const found = new Map(), add = name => {
     name = name.replace(/^[的是为]+/, '');
-    if (name.length >= 2 && (new RegExp(ORG + '$').test(name) || !NOBODY.test(name))) found.add(name);
+    if (name.length >= 2 && (new RegExp(ORG + '$').test(name) || !NOBODY.test(name))) found.set(name, true);
   };
   answer = answer.replace(new RegExp(`(${SURNAME}) (?=[\\u4e00-\\u9fff](?:[^\\u4e00-\\u9fff]|$))`, 'gm'), '$1')
     .replace(new RegExp(`(${LABEL})(?:为|是|有)?\\s*:\\s*\\n+\\s*(?:[-•]|\\d+\\.)?\\s*`, 'g'), '$1: ')
@@ -286,7 +289,7 @@ function namesIn(answer) {
     for (const [, name] of all(row, `(?:${LABEL})\\s*["“「]?(${SURNAME}[\\u4e00-\\u9fff]{1,2}?)${EDGE}`)) if (!WORDS.test(name)) add(name);
     for (const [, name] of all(row, `(?:付给|转给|交给|汇给|来自|收到|由|向)了?\\s*["“「]?(${SURNAME}[\\u4e00-\\u9fff]{1,2}?)${EDGE}`)) if (!WORDS.test(name)) add(name);
     for (const [, name] of all(row, `(?<![\\u4e00-\\u9fff])(${SURNAME}[\\u4e00-\\u9fff]{1,2}?)["”」]?(?=向|于\\d|在\\d|${VERB})`)) if (!WORDS.test(name)) add(name);
-    for (const [name] of all(row, `[\\u4e00-\\u9fff()]{1,30}?${ORG}`)) if (company(name)) found.add(name);
+    for (const [name] of all(row, `[\\u4e00-\\u9fff()]{1,30}?${ORG}`)) if (company(name) && !found.has(name)) found.set(name, false);
   }
   return found;
 }
@@ -300,23 +303,25 @@ function stands(name, text) {
   return false;
 }
 // `read` tells whether these words stand in what was read; `like` the same for a pattern.
-function named(name, read, like) {
+function named(name, labelled, read, like) {
   const tail = name.match(new RegExp(ORG + '$'))?.[0];
   if (!tail) {
     if (read(name)) return true;
     for (let i = name.length - 1; i >= 2; i--) if (AFTER.test(name.slice(i)) && read(name.slice(0, i))) return true;
     return false;
   }
-  const kind = KINDS.find(k => new RegExp(`^(?:${k})$`).test(tail)), only = company(name);
+  const kind = KINDS.find(k => new RegExp(`^(?:${k})$`).test(tail)), only = company(name, labelled);
   if (!only || read(only)) return true;
   // The name may start anywhere in the phrase: 收据显示北京测试公司. Another region before it is another company.
   for (let i = 0; i < name.length - tail.length - 1; i++) {
     const one = name.slice(i), core = one.slice(0, -tail.length), before = name.slice(0, i);
     if (core.replace(new RegExp(REGION + '|' + TRADE, 'g'), '').length < 2) {
-      if (new RegExp(`^${REGION}$`).test(core) && read(one)) return true;
+      if (new RegExp(`^${REGION}${TRADE}*$`).test(core) && read(one)) return true;
       continue;
     }
     if (new RegExp(`(?:${REGION}|[省市县区新老大小东西南北])$`).test(before) && !(before.endsWith('中国') && /行$/.test(tail))) continue;
+    // 大华测试公司 is not 北京测试公司, though both end alike.
+    if (before && !new RegExp('^' + REGION).test(one) && !NONE.has([...segments.segment(before)].at(-1).segment) && like(REGION + one.replace(/[()]/g, '\\$&'))) continue;
     if (read(one) || like(core.replace(/[()]/g, '\\$&') + `[\\u4e00-\\u9fff()]{0,8}?(?:${kind})`)) return true;
   }
   return false;
@@ -334,12 +339,19 @@ const wantsMore = (mine, later) => {
   if (!lost.length) return chars(later) < Math.max(6, chars(mine.replaceAll(plain(DAMAGED), '')));
   return lost.filter(n => has.has(n)).length * 2 < lost.length;
 };
-// The figures the Agent itself put into a command or a file; a limit, a size or a resolution is none.
-const LIMIT = /(?:\[[\w\s:]*|-{1,2}[A-Za-z][\w-]*[ =]|\b(?:dpi|width|height|size|limit|timeout|max\w*|length|indent|count|rows?|cols?|n|read|range|head|tail|sleep|seek|substring|islice)\s*[=(,:]\s*)$/i;
-function ownFigures(text) {
+// The figures the Agent itself put into a command or a file. A bare whole number is one only where the
+// line speaks of money, and not where it is a limit, a size or a comparison.
+const LIMIT = /(?:\[[\w\s:+]*|-{1,2}(?:[A-Za-z][\w-]*[ =])?|[<>]=?\s*|[+*]\s*|\)\s*,\s*|\b(?:dpi|width|height|size|limit|timeout|max\w*|length|indent|count|rows?|cols?|n|read|range|head|tail|sleep|seek|substring|islice)\s*[=(,:]\s*(?:\d+\s*,\s*)?)$/i;
+const MONEY = new RegExp(`${SUM}|${COIN}|元`), VALUE = /(?:amount|amt|money|total|sum|price|fee|pay\w*|jine)["']?\s*[=:]\s*["']?$/i;
+function ownFigures(text, everything) {
   const found = new Set();
-  for (const {0:whole, 1:digits, 2:unit, 3:yuan, index} of apart(text).matchAll(NUMBER))
-    if (unit || yuan || /\.\d/.test(whole) || !LIMIT.test(apart(text).slice(Math.max(0, index - 40), index))) found.add(number(digits, unit)).add(number(digits));
+  for (const row of apart(text).split(/\n|;/)) {
+    const money = MONEY.test(row);
+    for (const {0:whole, 1:digits, 2:unit, 3:yuan, index} of row.matchAll(NUMBER)) {
+      const before = row.slice(Math.max(0, index - 40), index);
+      if (everything || unit || yuan || /[.,]\d/.test(whole) || VALUE.test(before) || money && !LIMIT.test(before)) found.add(number(digits, unit)).add(number(digits));
+    }
+  }
   for (const [t] of text.matchAll(WORDED)) found.add(capital(t));
   return found;
 }
@@ -348,7 +360,7 @@ function datesIn(text) {
   const found = new Map();
   text = text.replace(/[〇零一二三四五六七八九]{4}年[一二三四五六七八九十]{1,2}月[一二三四五六七八九十]{1,3}日/g, t => t.replace(/[^年月日]+/g, d =>
     d.length === 4 ? [...d].map(c => HANS[c]).join('') : d.replace(/^十/, '1十').replace(/[一二三四五六七八九]/g, c => HANS[c]).replace(/十$/, '0').replace('十', '')));
-  for (const m of text.matchAll(/(?<!\d)((?:19|20)\d\d)(?:\s*年\s*|[-./])(\d{1,2})(?:\s*月\s*|[-./])(\d{1,2})(?!\d)日?|(?<!\d)((?:19|20)\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/g))
+  for (const m of text.matchAll(/(?<!\d)((?:19|20)\d\d)(?:\s*年\s*|[-./])(\d{1,2})(?:\s*月\s*|[-./])(\d{1,2})(?!\d)日?|(?<!\d)((?:19|20)\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?)?(?!\d)/g))
     found.set([m[1] ?? m[4], m[2] ?? m[5], m[3] ?? m[6]].map(Number).join('-'), m[0]);
   return found;
 }
@@ -369,8 +381,9 @@ export function unconfirmed(messages, said) {
         calls.set(block.id, block);
         let given = block.arguments ?? '';
         try { given = Object.values(JSON.parse(given)).filter(v => typeof v === 'string').join('\n').replace(/\\n/g, '\n'); } catch { /* As it was sent. */ }
-        given = plain(given);
-        mine.push({tight:tight(given), figures:ownFigures(given), dates:datesIn(given)});
+        // The name of a file that is read is not a statement about it.
+        given = plain(given).replace(FILE, ' ');
+        mine.push({tight:tight(given), figures:ownFigures(given, /write|edit|str_replace/i.test(block.name) && !CODE.test(block.arguments ?? '')), dates:datesIn(given)});
       }
     } else if (message.role === 'tool') {
       const {name = '', arguments:given = ''} = calls.get(message.toolCallId) ?? {}, text = words(message);
@@ -387,16 +400,19 @@ export function unconfirmed(messages, said) {
   // unless it was read before, or the person had named it.
   const theirs = numbersIn(asked), theirText = tight(asked), theirDates = datesIn(asked);
   const fresh = (r, own, given) => r.person || given || !mine.slice(0, r.at).some(own);
-  const read = one => results.some(r => stands(one, r.tight) && fresh(r, m => m.tight.includes(one), theirText.includes(one)));
+  const absent = (r, one) => theirText.includes(one) && !r.person && !r.text.split('\n').some(l => tight(l).includes(one) && !/false|not found|未找到|没有找到|不存在/i.test(l));
+  const read = one => results.some(r => stands(one, r.tight) && !absent(r, one) && fresh(r, m => m.tight.includes(one), theirText.includes(one)));
   const like = pattern => results.some(r => { const m = r.tight.match(new RegExp(pattern)); return m && fresh(r, own => own.tight.includes(m[0]), theirText.includes(m[0])); });
   const amount = (value, raw) => results.some(r => (r.numbers.amounts.has(value) || raw && (r.numbers.shown.has(raw) || r.numbers.shown.has(value))) &&
     fresh(r, m => m.figures.has(value), theirs.shown.has(value) || theirs.amounts.has(value)));
-  const answer = apart(plain(said.replace(/\d+\s?[*xX•]{2,}[\s*]*\d*/g, ' ')).replaceAll(plain(DAMAGED), ' ').replace(FILE, ' ').replace(/(?:不是|并非|不叫)\s*["“「]?[^\s,.，。;；]{2,12}/g, ' '));
+  const answer = apart(plain(said.replace(/\d\s?[*xX•]{3,}\s?\d+/g, ' ').replace(/(?<!\d)\*\*|\*\*(?!\d)/g, '').replace(/\d+[*xX•]{2,}\d+/g, ' ')).replaceAll(plain(DAMAGED), ' ').replace(FILE, ' ').replace(/(?:不是|并非|不叫)\s*["“「]?[^\s,.，。;；]{2,12}/g, ' '));
   const missing = new Set(), ids = results.flatMap(r => [...r.numbers.shown].filter(n => n.length > 8));
   // A date is held to the file only where the file has dates that can be read.
   const dates = datesIn(answer);
-  if (results.some(r => !r.person && r.dates.size)) for (const [day, shown] of dates)
-    if (!results.some(r => r.dates.has(day) && fresh(r, m => m.dates.has(day), theirDates.has(day)))) missing.add(shown);
+  const now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join('-');
+  const unsure = results.some(r => /(?<![\d.-])\d{1,2}([/.-])\d{1,2}\1(?:\d{4}|\d\d)(?![\d.])/.test(r.text));
+  if (!unsure && results.some(r => !r.person && r.dates.size)) for (const [day, shown] of dates)
+    if (day !== today && !results.some(r => (r.dates.has(day) || partly(day, r.tight)) && fresh(r, m => m.dates.has(day), theirDates.has(day)))) missing.add(shown);
   let undated = answer.replace(GROUPS, '');
   for (const shown of dates.values()) undated = undated.replaceAll(shown, ' ');
   let columns = [];
@@ -404,13 +420,13 @@ export function unconfirmed(messages, said) {
     // In a table the heading, or the first cell of the row, says that a figure is an amount.
     const cells = row.includes('|') ? row.split('|') : [], sum = new RegExp(SUM);
     if (!cells.length) columns = [];
-    else if (!columns.length) columns = cells.map(c => sum.test(c) && !/\d/.test(c));
-    const inRow = cells.some(c => sum.test(c) && !/\d/.test(c) && !/[数量]/.test(c)) && !columns.some(Boolean);
+    else if (!columns.length) columns = cells.map(c => sum.test(c) && !/\d|笔数|次数|数量|日期|时间/.test(c));
+    const inRow = cells.some(c => sum.test(c) && !/\d/.test(c) && !/笔数|次数|数量|日期|时间/.test(c)) && !columns.some(Boolean);
     for (const match of row.matchAll(NUMBER)) {
       const [whole, digits, unit, yuan] = match, value = number(digits, unit), raw = digits.replace(/,/g, ''), before = row.slice(0, match.index);
       const after = row.slice(match.index + whole.length), last4 = /尾号\D{0,4}$/.test(before);
       const counted = COUNT.test(after), column = cells.length > 0 && (columns[before.split('|').length - 1] || inRow);
-      const called = !counted && (new RegExp(COIN + '\\s*$', 'i').test(before) || new RegExp(SUM + '(?:\\([^)]{0,10}\\)|大写|小写)?[\\s:|是为约共了]*$').test(before) || column);
+      const called = !counted && (new RegExp(COIN + '\\s*$', 'i').test(before) || new RegExp(SUM + '(?:\\([^)]{0,10}\\)|大写|小写)?[\\s:=|是为约共了]*$').test(before) || column);
       // Page numbers, counts, versions, ports and status codes are no matter of what the file says.
       if (last4) { if (!ids.some(n => n.endsWith(raw)) && !amount(value, raw)) missing.add(whole.trim()); continue; }
       if (!unit && !yuan && !called && (/[A-Za-z]\s*$/.test(before) || !/^\d{1,3}(?:,\d{3})+/.test(digits) && !/^\d+\.\d\d$/.test(digits) && !/^\d{6,}$/.test(digits))) continue;
@@ -423,9 +439,15 @@ export function unconfirmed(messages, said) {
     }
   }
   for (const [t] of answer.matchAll(WORDED)) if (t.length > 2 && !amount(capital(t))) missing.add(t);
-  for (const name of namesIn(answer)) if (!named(name, read, like)) missing.add(new RegExp(ORG + '$').test(name) ? company(name) : name);
+  for (const [name, labelled] of namesIn(answer)) if (!named(name, labelled, read, like)) missing.add(new RegExp(ORG + '$').test(name) ? company(name, labelled) : name);
   return {missing:[...missing], damaged:damaged.length > 0};
 }
+// A day that is written without its year or month: 2026年3月1日至31日, or 3月5日 under a heading with the year.
+const partly = (day, text) => {
+  const [y, m, d] = day.split('-');
+  return new RegExp(`(?<!\\d)(?:${y}|${y.slice(2)}年)`).test(text) && new RegExp(`(?<!\\d)0?${m}(?:月|[-./])0?${d}(?!\\d)`).test(text) ||
+    new RegExp(`(?<!\\d)${y}[年./-]0?${m}[月./-]\\d{1,2}日?起?(?:至|到|~|-|—|、|和)+0?${d}(?!\\d|月|[./-]\\d)`).test(text);
+};
 // Whether the answer itself says that something could not be read, and not that all is well.
 const admits = said => [...said.matchAll(/损坏|乱码|无法读|没能读|读不出|看不清|无法辨认/g)].some(one => !/[没未无不][^，。；\n]{0,6}$/.test(said.slice(0, one.index)));
 export function note(messages, said) {
