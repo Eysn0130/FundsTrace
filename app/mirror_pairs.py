@@ -88,7 +88,9 @@ from .table_import import _ISO_CURRENCIES
 # v43: so do same-day pairs.
 # v44: a payment and a receipt of one time that name each other under a number of their own fold on that number, whatever
 # their balances leave open (mirror_same_number).
-POLICY = "ledger-mirror-pairs-v44"
+# v45: a record that names no other account waits with the one of the other ledger that names it, never counted apart in
+# silence.
+POLICY = "ledger-mirror-pairs-v45"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2560,7 +2562,12 @@ def _pending_candidates(case_id, used, classes=None):
     A masked or scientific-notation number whose visible digits fit several
     own accounts (F15/F12) is ambiguous: the record and every opposite record
     on those accounts come back with ``ambiguous_partners`` (the ambiguous
-    records each opposite record may answer), for one group with no pairing."""
+    records each opposite record may answer), for one group with no pairing.
+
+    A record that names no other account at all (v45) meets an opposite record that names its account, of its amount
+    and currency within TOLERANCE of it, in the ledger of that record: one such ledger, and it waits under that key;
+    several, and it is ambiguous. A name it states for the other party must be that ledger's own, unless the two
+    records write one serial. No rule folds it. ``unnamed_partners`` lists the records it met."""
     # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
@@ -2571,7 +2578,9 @@ def _pending_candidates(case_id, used, classes=None):
         reversals, paired = classes.reversals
         chosen = db.q_raw(f"""with ef as materialized (
                 select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
-                    raw_payer_account,raw_payee_account,payer_name,payee_name
+                    raw_payer_account,raw_payee_account,payer_name,payee_name,
+                    trim(coalesce(trade_no,'')) number,coalesce(trade_time_utc,trade_time) clock,
+                    trade_time_utc is not null utc
                 from {source} where case_id=?
             ), base as materialized (
                 select e.* from ef e
@@ -2583,6 +2592,14 @@ def _pending_candidates(case_id, used, classes=None):
                   -- Two records sharing one scoped reference whose stated facts
                   -- differ (a second apart, say) are no confirmed event and no
                   -- rule pair, but the user may still judge them.
+                  and not exists (select 1 from event_members m where m.case_id=? and m.flow_id=e.id
+                                  and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
+            ), blank as materialized (
+                select e.*,e.self_account=e.payer_account paying,trim(coalesce(e.payer_name,'')) payer,trim(coalesce(e.payee_name,'')) payee
+                from ef e where e.amount>0 and e.currency in {_CURRENCIES_SQL} and e.trade_time is not null
+                  and coalesce(e.self_account,'')<>''
+                  and (e.self_account=e.payer_account and coalesce(e.payee_account,'')=''
+                       or e.self_account=e.payee_account and coalesce(e.payer_account,'')='')
                   and not exists (select 1 from event_members m where m.case_id=? and m.flow_id=e.id
                                   and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
             ), own as (
@@ -2625,21 +2642,40 @@ def _pending_candidates(case_id, used, classes=None):
                       and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
                                else o.payee_account=l.payee_account and o.payer_account=n.account end)
                 group by l.id,l.paying having count(distinct n.account)=1
+            ), unnamed as materialized (
+                select b.id,b.paying,o.id partner,o.self_account account from blank b join base o
+                    on o.amount=b.amount and o.currency=b.currency and o.utc=b.utc and o.self_account<>b.self_account
+                    and case when b.paying then o.self_account=o.payee_account and o.payer_account=b.self_account
+                             else o.self_account=o.payer_account and o.payee_account=b.self_account end
+                    and abs(epoch_us(o.clock)-epoch_us(b.clock))<=? and
+                    (case when b.paying then b.payee else b.payer end='' or b.number<>'' and b.number=o.number
+                     or exists(select 1 from named n where n.account=o.self_account
+                               and n.own_name=case when b.paying then b.payee else b.payer end))
+            ), met as (
+                select id,paying,min(account) account,count(distinct account) accounts,list(partner order by partner) partners
+                from unnamed group by id,paying
             ), keyed as (
                 select b.id,b.payer_account,b.payee_account,b.self_account,b.amount,b.currency,
                     case when not k.paying then k.link_account end link_payer,
                     case when k.paying then k.link_account end link_payee
                 from base b left join linked k on k.id=b.id
+                union all select b.id,b.payer_account,b.payee_account,b.self_account,b.amount,b.currency,
+                    case when not m.paying and m.accounts=1 then m.account end,case when m.paying and m.accounts=1 then m.account end
+                from blank b join met m on m.id=b.id
+            ), several as (
+                select u.id partial_id,u.partner id from unnamed u join met m on m.id=u.id and m.accounts>1
+                union all select partial_id,id from opposite
             ), keys as (
                 select coalesce(link_payer,payer_account) key_payer,coalesce(link_payee,payee_account) key_payee,amount,currency
                 from keyed group by all having count(distinct self_account)>1
             ) select b.id,b.link_payer,b.link_payee,
-                (select list(o.partial_id order by o.partial_id) from opposite o where o.id=b.id) ambiguous_partners,
-                b.id in (select partial_id from opposite) ambiguous
+                (select list(o.partial_id order by o.partial_id) from several o where o.id=b.id) ambiguous_partners,
+                b.id in (select partial_id from several) ambiguous,
+                (select m.partners from met m where m.id=b.id) unnamed_partners
             from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
-              or b.id in (select partial_id from opposite) or b.id in (select id from opposite)""",
-            [*params, case_id, case_id, case_id, case_id])
+              or b.id in (select partial_id from several) or b.id in (select id from several)""",
+            [*params, case_id, case_id, case_id, case_id, case_id, TOLERANCE // timedelta(microseconds=1)])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
@@ -2653,7 +2689,8 @@ def _pending_candidates(case_id, used, classes=None):
     for row in rows:
         more = found[row["id"]]
         row.update(link_payer=more["link_payer"], link_payee=more["link_payee"],
-                   ambiguous_partners=more["ambiguous_partners"], ambiguous=more["ambiguous"])
+                   ambiguous_partners=more["ambiguous_partners"], ambiguous=more["ambiguous"],
+                   unnamed_partners=more["unnamed_partners"])
     # Both records of a proven reversal pair are no candidates; any other marked record waits for
     # judgment and never folds by rule (_reversals).
     for row in rows:
@@ -3428,6 +3465,10 @@ def _adjacent_contradiction(left_rows, right_rows, dated, numbers):
                for payer in payers for run, low, high in ranges(payer) for position in range(low, high))
 
 
+def _unnamed(row):
+    return not (row["payer_account"] and row["payee_account"])
+
+
 def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None, keys=None, unpaired=False):
     """One judgment group (payer rows, payee rows) with its maximum matching.
 
@@ -3492,7 +3533,9 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
         gap = int(abs((_clock(left) - _clock(right)).total_seconds())) if timed else None
         days = abs((left["trade_time"].date() - right["trade_time"].date()).days)
         candidates = [row for row in (left, right) if row["id"] not in dated]
-        kept = candidates[0] if len(candidates) == 1 else min(left, right, key=order)
+        # A record that names no other account draws no line: the one that does keeps the money.
+        named = [row for row in (left, right) if not _unnamed(row)]
+        kept = (named if len(named) == 1 else candidates if len(candidates) == 1 else [min(left, right, key=order)])[0]
         folded = right if kept is left else left
         matched.append((kept["id"], folded["id"], gap, days))
     oversize = len(members) > GROUP_LIMIT
@@ -3597,6 +3640,9 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
     every = _mark_reused(classes.pending_rows, classes.reused_numbers)
     rows = [row for row in every if row["cls"] not in used]
+    # One that names no account waits only while a record it met does.
+    waiting = {row["id"] for row in rows}
+    rows = [row for row in rows if not row["unnamed_partners"] or not waiting.isdisjoint(row["unnamed_partners"])]
     apart = classes.expand(apart)
     if not rows:
         return set() if names_only else ([], [])
@@ -3856,7 +3902,7 @@ def _present(case_id, flow_ids):
     make a record read as a transfer between an account and itself, and the
     fact must still be kept and carried by packages. ``shaped`` marks a record
     now in the two-ledger shape (two different endpoints, its own ledger one
-    of them, a positive amount in an ISO currency, a source time): only then
+    of them, the other perhaps not named (v45), a positive amount in an ISO currency, a source time): only then
     can a fact about it apply (see _applies). ``confirmed`` marks a record a
     scoped reference now confirms as an event: reference proof counts it, so
     no fact about it is applied meanwhile. Any other membership (a reference
@@ -3870,8 +3916,8 @@ def _present(case_id, flow_ids):
             f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
             case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
             coalesce(f.amount>0 and f.currency in {_CURRENCIES_SQL}
-                and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
-                and f.payer_account<>f.payee_account
+                and coalesce(f.self_account,'')<>''
+                and (coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='' or f.payer_account<>f.payee_account)
                 and f.self_account in (f.payer_account,f.payee_account)
                 and f.trade_time is not null, false) shaped,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
@@ -4201,6 +4247,12 @@ def _standing_facts(case_id):
     return facts, rows
 
 
+def _one_relation(left, right):
+    """Whether two records name one payer and one payee; one of them may leave the other ledger's account out (v45)."""
+    ends = [(left[field], right[field]) for field in ("payer_account", "payee_account")]
+    return all(one == other or not (one and other) for one, other in ends) and not (_unnamed(left) and _unnamed(right))
+
+
 def _applies(pair, fact, rows, decisions, classes=None):
     """The two records through which a standing fact applies now, else None.
 
@@ -4236,7 +4288,7 @@ def _applies(pair, fact, rows, decisions, classes=None):
             left, right = members
             if left["amount"] != right["amount"] or left["currency"] != right["currency"]:
                 continue
-            if (left["payer_account"], left["payee_account"]) != (right["payer_account"], right["payee_account"]):
+            if not _one_relation(left, right):
                 written = left["raw_payer_account"], left["raw_payee_account"]
                 if (classes is None or written != (right["raw_payer_account"], right["raw_payee_account"])
                         or written not in classes.books):
@@ -4270,7 +4322,8 @@ def _card_links(case_id, pairs):
     for payer_id, payee_id in pairs:
         payer, payee = raw.get(payer_id), raw.get(payee_id)
         if (payer is None or payee is None or payer["typed"] or payee["typed"]
-                or payer["self_account"] != payer["payer_account"] or payee["self_account"] != payee["payee_account"]):
+                or payer["self_account"] != payer["payer_account"] or payee["self_account"] != payee["payee_account"]
+                or _unnamed(payer) or _unnamed(payee)):
             continue
         if payer["payer_account"] == payee["payer_account"] and payer["payee_account"] != payee["payee_account"]:
             candidates[(payer_id, payee_id)] = (payer["payee_account"], payee["self_account"])
@@ -4454,7 +4507,7 @@ def rebuild(case_id):
         locked.append({**group, "verdict": "same"})
         held.update(pair)
         # Ordered as _group orders them: the timed record, else the earlier.
-        order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
+        order = {row["id"]: (_unnamed(row), row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
     withheld = set()
@@ -5096,7 +5149,7 @@ def rule_pairs(case_id, flow_ids):
         if row["rule"] == "mutual":
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
         elif row["rule"] == "serial":
-            basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码"
+            basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码，据此"
         elif same_reference:
             basis += "，参考号相同"
         elif same_serial and row["rule"] != "three_day":
