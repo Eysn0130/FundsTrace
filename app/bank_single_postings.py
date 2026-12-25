@@ -8,7 +8,7 @@ import json
 from . import db, source_ledger
 from .money import money_decimal
 
-POLICY = "independent-native31-single-posting-v3"
+POLICY = "independent-native31-single-posting-v4"
 PROOF_FIELD = "current_bank_single_posting_proof"
 PENDING_FIELD = "current_bank_single_posting_pending"
 
@@ -208,7 +208,7 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
         if row["effective"] and (fid in excluded_ids or membership.get("status") == "confirmed"
                                   or membership.get("pending_group")):
             blocked.add(row["reference"])
-    wanted = {}
+    wanted, asked = {}, set()
     for row in candidates:
         if row["reference"] in reused or row["reference"] in blocked or not _eligible_single(row):
             continue
@@ -217,8 +217,12 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
         if key is not None:
             owner = 1 if _identifier(e["row"]["self_account"]) == key[0] else 2
             wanted[key] = wanted.get(key, 0) | owner
+            asked.add(int(row["flow_id"]))
+    # The other book may be named by a card, or this one by its card there: asked of the accounts the case reads them as.
+    from . import mirror_cards
+    opposed = mirror_cards.opposed(case_id, asked)
     cross = _cross_index(case_id, books, current_rows, wanted)
-    del wanted, blocked
+    del wanted, blocked, asked
     prepared = _prepare(books, unlocated)
     conflicts = set()
     with db.raw_rows("""select flow_id from resolved_endpoints
@@ -251,7 +255,7 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
                     continue
                 basis, stamp = _clock(source)
                 competing = bool(cross.get(key, 0) & (2 if _identifier(source["self_account"]) == key[0] else 1))
-                if competing:
+                if competing or not opposed.isdisjoint(map(int, flow_ids)):
                     reason = "single_posting_cross_book_candidate"
                     break
                 candidate_id = str(row["flow_id"])

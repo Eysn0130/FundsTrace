@@ -104,9 +104,10 @@ def _books(case_id):
 # memory a transaction keeps after the drop.
 _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nullif(endpoint_account,'')) number
         from resolved_endpoints where case_id=? and role in ('payer','payee')),
-    moves as materialized (select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own),
+    moves as materialized (select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own,coalesce(j.ledger,m.other) as other),
             {_KEY.format("coalesce(e.number,m.raw)")} number from (
-        select f.id,f.self_account own,f.self_account=f.payer_account paying,f.amount,f.currency,
+        select f.id,f.self_account own,case when f.self_account=f.payer_account then f.payee_account else f.payer_account end other,
+            f.self_account=f.payer_account paying,f.amount,f.currency,
             coalesce(f.trade_time_utc,f.trade_time) clock,
             case when f.self_account=f.payer_account then 'payee' else 'payer' end as role,
             case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end raw
@@ -114,7 +115,30 @@ _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nul
             and f.trade_time is not null and coalesce(f.self_account,'')<>''
             and f.self_account in (f.payer_account,f.payee_account) and f.payer_account is distinct from f.payee_account) m
         left join typed e on e.flow_id=m.id and e.role=m.role
-        left join standing_ledger_identities i on i.case_id=? and i.member=m.own)"""
+        left join standing_ledger_identities i on i.case_id=? and i.member=m.own
+        left join standing_ledger_identities j on j.case_id=? and j.member=m.other)"""
+
+
+def opposed(case_id, ids):
+    """The records among ``ids`` whose other end's own book may hold the same transfer: an opposite row of the amount
+    in the book of the account the case reads that end as, or of any account a source ties its card to, that names this
+    book back likewise. As near as such a row would wait beside it. It says only that the record is not known to stand
+    alone, never that the two are one."""
+    if not ids:
+        return set()
+    pairs = _Links(case_id).pairs()
+    return {row["id"] for row in db.q_raw(f"""with {_MOVES},
+            tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+            named as materialized (
+                select id,own,paying,amount,currency,clock,other account,interval {mirror_pairs.PENDING_DAYS.days + 1} day reach
+                    from moves where coalesce(other,'')<>''
+                union all select m.id,m.own,m.paying,m.amount,m.currency,m.clock,t.account,interval 1 day
+                    from moves m join tied t on t.card=m.number where t.account is distinct from m.other)
+        select distinct a.id from named a join named b on b.own=a.account and b.account=a.own and b.amount=a.amount
+            and b.currency=a.currency and b.paying<>a.paying and a.own<>b.own
+            and b.clock between a.clock-least(a.reach,b.reach) and a.clock+least(a.reach,b.reach)
+        where a.id in (select unnest(?::bigint[]))""",
+        [*[case_id] * 4, [card for card, _ in pairs], [account for _, account in pairs], sorted(ids)])}
 
 
 def _rows(case_id, links, settled):
@@ -134,7 +158,7 @@ def _rows(case_id, links, settled):
         select distinct m.id,m.number from moves m join ends s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
             and m.clock between s.clock-interval {_NEAR.days} day and s.clock+interval {_NEAR.days} day
         where not exists (select 1 from own_transfers o where o.case_id=? and o.flow_id=m.id)""",
-        [case_id, case_id, case_id, *map(list, zip(*tied)), sorted(settled), sorted(settled), case_id])}
+        [*[case_id] * 4, *map(list, zip(*tied)), sorted(settled), sorted(settled), case_id])}
     if not numbers:
         return []
     from . import scoped_flows
