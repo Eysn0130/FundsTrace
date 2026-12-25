@@ -404,6 +404,10 @@ def listed_over_limit(source, profile):
         with rar_archive.open_archive(source) as archive:
             entries = archive.infolist()
             sizes = [info.file_size for info in entries if not info.is_dir()]
+            names = [info.filename for info in entries]
+            nested = tuple(f"{name}/" for name in names if name.lower().endswith((".zip", ".rar", ".7z")))
+            if nested and any(name.startswith(nested) for name in names):
+                return False  # A path beside a nested archive may repeat one inside it.
             return len(sizes) > 1 and (len(entries) > member_limit or sum(sizes) > expanded_limit)
     except (zipfile.BadZipFile, RuntimeError, OSError, ValueError):
         return False

@@ -457,6 +457,8 @@ ARCHIVES = {
     "broken picture": raw_zip([TABLES[0], ("p.jpg", bytes(range(256)) * 80), *TABLES[1:]], edit=broken_stream(1)),
     "path met again in a later batch": raw_zip([("in.zip", zipped([("x.csv", csv_bytes("Q"))])), *TABLES,
                                                 ("in.zip/x.csv", csv_bytes("Z"))]),
+    "path met again where the size ends": raw_zip([("in.zip", zipped([("x.csv", csv_bytes("Q"))])), ("__MACOSX/a", b"0" * 200),
+                                                   ("in.zip/x.csv", csv_bytes("Z", ("1.00",) * 9)), *TABLES]),
     "table and workbook, path met again": raw_zip([("in.zip", zipped([("x.csv", csv_bytes("Q"))])), ("a.xlsx", xlsx_bytes()),
                                                    *TABLES[:3], ("in.zip/x.csv", csv_bytes("Z")), *TABLES[3:]]),
 }
