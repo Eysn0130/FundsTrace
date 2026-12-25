@@ -483,3 +483,13 @@ def test_two_payments_and_a_return_alike_in_every_cell_keep_what_their_balances_
             _row(3, B, "20.00", "出", "80.00"), _row(3, B, "-20.00", "出", "100.00"), _row(4, B, "7.00", "出", "93.00"),
             _row(5, B, "5.00", "出", "88.00")]
     assert _asked(rows, 3, 4, 5) == [("out", False), ("out", False), ("in", True)]
+
+
+def test_a_part_printed_again_turns_no_row_of_the_whole():
+    """Printed twice, the rows at the foot of a page would outnumber the payments without a minus and join balances
+    that never followed each other."""
+    rows = [_row(3, B, "13.00", "出", "312.00", "S6"), _row(3, B, "-63.00", "出", "325.00", "S5"),
+            _row(2, B, "-63.00", "出", "262.00", "S3"), _row(1, B, "63.00", "出", "325.00", "S2"),
+            _row(1, "", "88.00", "进", "388.00", "S1")]
+    assert _ways(rows) == ["out", "in", "out", "out", "in"]
+    assert _ways([*rows, *rows[1:]]) == ["out", "in", "out", "out", "in", "in", "out", "out", "in"]

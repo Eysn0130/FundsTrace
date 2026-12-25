@@ -2771,6 +2771,23 @@ def flagged_books(facts):
             for ledger, moved, verdict, against, same in books]
 
 
+def _printed_once(facts, folded):
+    """flagged_books of the first prints, each copy (``folded``) read as its first: a row printed again proves no more."""
+    if not folded:
+        return flagged_books(facts)
+    again = defaultdict(list)
+    for fact in facts:
+        if (first := folded.get((fact["path"], fact["row"]))) is not None:
+            again[fact["path"], first].append(fact)
+    books = []
+    for ledger, moved, verdict, against in flagged_books([fact for fact in facts if (fact["path"], fact["row"]) not in folded]):
+        copies = [(fact["row"], copy) for fact in ledger for copy in again.get((fact["path"], fact["row"]), ())]
+        books.append(([*ledger, *(copy for _, copy in copies)],
+                      moved | {copy["row"]: moved[first] for first, copy in copies if first in moved}, verdict,
+                      against | {copy["row"] for first, copy in copies if first in against}))
+    return books
+
+
 def cells_digest(row):
     """A digest of every cell of a row: the same for the same row printed again."""
     return hashlib.blake2b("\x1f".join(map(str, row)).encode(), digest_size=12).digest()
@@ -2917,6 +2934,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
         asked = _asked([fact for fact in ledger if _plain_flag(fact)], against,
                        any(moved.get(fact["row"]) == {fact["flag"]} for fact in ledger if _plain_flag(fact)))
         agreed = Counter(chain_direction(fact, proven)[0] == fact["flag"] for fact in ledger if _plain_flag(fact)
+                         and (fact["path"], fact["row"]) not in folded
                          and not fact.get("reversal") and not fact["refund"] and chain_direction(fact, proven)[0])
         constant, turned = verdict in CONSTANT, 0
         # One flag on every row and too little to say why a balance moves the other way: as written, and asked about
@@ -2935,7 +2953,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
             key = fact["path"], fact["row"]
             if not fact["flag"] or key in paired:
                 continue
-            signs[fact["flag"], fact["sign"]] += not fact["held"]
+            signs[fact["flag"], fact["sign"]] += not fact["held"] and key not in folded
             allowed = moved.get(fact["row"], set())
             chain, basis = chain_direction(fact, proven)
             if _plain_flag(fact) or fact["basis"] == BOOK_BASIS:
@@ -3563,7 +3581,7 @@ def decide(facts, unlocated, failed=()):
         facts = [fact for fact in facts if (fact["path"], fact["row"]) not in left_out]
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
-    books, as_written = flagged_books(facts), facts
+    books, as_written = _printed_once(facts, table_restorations.copies(facts)), facts
     turned = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict == "reversed"
               for fact in ledger if _plain_flag(fact)}
     if turned:
@@ -3652,7 +3670,7 @@ def decide(facts, unlocated, failed=()):
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)
     # The shared balance chain (F16), broken at the reversal class (F69).
-    proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
+    proven = table_restorations.spread(_chain_movements(once, unlocated, chain_breaks(once, paired)), folded)
     codes = _code_meanings(facts, unlocated, proven)
     regions = defaultdict(list)
     for fact in facts:
