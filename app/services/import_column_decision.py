@@ -40,6 +40,8 @@ from .decisions import import_agreement
 
 KEY = "_column_decision_v1"
 VERSION = 1
+# What the user said the values of a direction column mean (`RepreviewRequest.direction_values`).
+FLAGS = "_direction_values_v1"
 DECIDED_BY = "two_plus_one"
 # Offered again from the user's own earlier confirmation under the same heading row.
 REMEMBERED = "remembered_confirmation"
@@ -71,7 +73,39 @@ def region_readings(request):
     """The parse input of the frozen readings (`table_import.region_readings`), or None."""
     from .decisions import import_readings
 
-    return import_readings.parse_input(frozen_readings(request))
+    found = import_readings.parse_input(frozen_readings(request)) or {}
+    if stated := request.get(FLAGS):
+        found["flag_values"] = {_flag_place(item): item["values"] for item in stated}
+    return found or None
+
+
+def _flag_place(item):
+    return item["member_path"], item["header_row"], item["column"]
+
+
+def state_flags(request, stated):
+    """Keep what the user says the values of direction columns mean, in place of what was said before."""
+    if len({_flag_place(item) for item in stated}) != len(stated):
+        raise ServiceError(422, "direction_values_invalid", "同一方向列只能提交一组收支含义")
+    request.pop(FLAGS, None)
+    if stated:
+        request[FLAGS] = stated
+
+
+def settle_flags(request, plan, given):
+    """After the parse: every value the user gave a direction was read by it (``given``: in this very preview).
+    One kept from an earlier preview whose column is no longer the direction, or which a rule now reads, is dropped."""
+    read = {(document["member_path"], item["header_row"], item["column"]):
+            {value["value"]: value["direction"] for value in item["values"] if value["direction"]}
+            for document in (plan or {}).get("documents", ()) for item in document.get(table_import.OPEN_FLAGS, ())}
+    kept = []
+    for item in request.get(FLAGS, ()):
+        met = read.get(_flag_place(item), {})
+        if given and met != item["values"]:
+            raise ServiceError(422, "direction_values_invalid", "所选收支含义与本次原件的方向列不符，请重新预览")
+        if met:
+            kept.append({**item, "values": met})
+    state_flags(request, kept)
 
 
 def needs_proof(request):

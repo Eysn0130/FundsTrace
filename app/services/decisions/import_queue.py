@@ -486,7 +486,7 @@ def plan(case_id, import_id, preview, *, layout=None):
                                    fixed=fixed.get((member, header), {}))
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
-                 "sample_rows": sample, "readings": readings}
+                 "sample_rows": sample, "first": len(sample), "readings": readings}
         headings = {column.column: column.heading or "" for column in columns}
         columns = [item for item in columns if item.column not in private]
         summary = preview["table_summary"]
@@ -549,6 +549,8 @@ def plan(case_id, import_id, preview, *, layout=None):
             if read is not None and column.blank:
                 # An empty column tells nothing of its use.
                 skipped.append((position, key, SHAPE_UNTOLD))
+            elif not choices and uses == ("trade_no",) and read is not None and column.counts_rows:
+                continue  # a row counter, kept as its own column: nothing is left open there
             elif not choices:
                 skipped.append((position, key, SHAPE_VETO if named else COLUMN_ROLE_CONFLICT))
             elif all_status_held and set(choices) <= {"summary", "channel"}:
@@ -568,7 +570,8 @@ def _spread(session, entry, profile, columns, scope, read, possible, given):
     from .. import import_ready_evidence, imports
 
     header, first = scope["header_row"], scope["sample_rows"]
-    wanted = {n: rows for n, (_named, uses) in possible.items() if "direction" in uses and (
+    wanted = {n: rows for n, (named, uses) in possible.items() if "direction" in uses and read[n].allows("direction") and (
+        "direction" in named or read[n].speaks_for("direction")) and (
         rows := import_columns.flag_rows(first, read[n].places)) != list(first)}
     if not wanted:
         return {}
@@ -588,14 +591,21 @@ def _spread(session, entry, profile, columns, scope, read, possible, given):
     return found
 
 
-def _question(target_column, columns, fields, header, sample, *, region_fields=None, unread=None):
+def _first_only(columns, scope):
+    """The packet of a question that asks for no flag any more: its first rows alone, as it always was."""
+    first = scope["first"]
+    return ([item._replace(values=item.values[:first]) for item in columns],
+            {**scope, "sample_rows": scope["sample_rows"][:first]})
+
+
+def _question(target_column, columns, fields, header, sample, *, region_fields=None, unread=None, first=3):
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
     columns = [item for item in columns if not _private_identity(item.heading, (item.decided,))]
     if not any(item.column == target_column for item in columns):
         return RULE_ONLY
     return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample,
-                                          version=import_columns.COLUMN_VERSION, region_fields=region_fields,
+                                          version=import_columns.COLUMN_VERSION, region_fields=region_fields, first=first,
                                           unread={field: unread[field] for field in fields if field in (unread or {})})
 
 
@@ -669,7 +679,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     narrowed = scope["fields"] != scope["region_fields"]
     review_measured = REVIEW_MEASURED and not narrowed
     asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
-                      region_fields=scope["region_fields"] if narrowed else None, unread=scope.get("unread"))
+                      region_fields=scope["region_fields"] if narrowed else None, unread=scope.get("unread"),
+                      first=scope["first"])
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
@@ -813,7 +824,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                      for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
             # The tools go by the first rows: every later one can be read, shown in the question or not.
-            first_rows = import_columns.first_rows(scope["sample_rows"])
+            first_rows = scope["sample_rows"][:scope["first"]]
             if target["region_last_row"] > max(first_rows, default=target["header_row"]):
                 tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, first_rows,
                                                     asked=target_column)
@@ -830,7 +841,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)
                 omitted = sorted(asked.review_columns - asked.shown_columns)
-                context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
+                context = (f"首包最多展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
                            f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n"
                            + rows.brief())
                 result = investigate.agent(provider, decision, asked.text, asked.question,
@@ -1664,7 +1675,9 @@ def settle_readings(case_id, import_id, preview):
         size = size and size * 2
         for key in taken:
             del found[key]
-        preview["automatic"] = automatic_after_readings(case_id, before, preview)
+        # An upload that waits for the user's word on its direction values goes on waiting.
+        preview["automatic"] = automatic_after_readings(case_id, before, preview) and (
+            before.get("automatic") is True or not imports._words_wait(preview))
     return preview
 
 
@@ -1842,6 +1855,8 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
             continue
         if known:
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
+        if "direction" not in fields:
+            columns, scope = _first_only(columns, scope)
         entry = regions.get(region) if ends.get(region) == scope["region_last_row"] else None
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
                            {**scope, "fields": fields}, headings, queue, entry)

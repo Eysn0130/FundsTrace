@@ -116,8 +116,9 @@ class Column:
         self.written = self._long = 0
         self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
-        # A flag's first few values: the first two rows of each, with the posting rows on both sides.
+        # A flag's first few values: the first two rows of each, every one followed by the postings beside it.
         self._places, self._before, self._open = {}, None, None
+        self._numbers = table_import.RowNumbers() if "trade_no" in fields else None
         self._known = {}  # what a repeated text says, for this column's lifetime only
 
     def add(self, row, text, kind="text"):
@@ -127,17 +128,21 @@ class Column:
         if self._open is not None:
             self._open.append(row)
             self._open = None
+        # A minus sign is a flag as well as a dash for nothing: its places are shown, and it still counts for nothing.
+        if "direction" in self.examples and (text == "-" or text and not _NOTHING.fullmatch(text)) and (
+                len(text) <= import_columns.FLAG_CHARS
+                and (len(self._places) < import_columns.FLAG_VALUES or text in self._places)):
+            if len(places := self._places.setdefault(text, [])) < 2:
+                self._open = [row] if before is None else [row, before]
+                places.append(self._open)
         if kind != "formula" and (not text or _NOTHING.fullmatch(text)):
             return
         self.written += 1
         self._long += kind != "formula" and _long(text)
+        if self._numbers is not None:
+            self._numbers.add(text)
         if len(self.values) < 3:
             self.values.add(table_import._enum(text))
-        if "direction" in self.examples and len(text) <= import_columns.FLAG_CHARS and (
-                len(self._places) < import_columns.FLAG_VALUES or text in self._places):
-            if len(places := self._places.setdefault(text, [])) < 2:
-                self._open = [row] if before is None else [before, row]
-                places.append(self._open)
         said = self._known.get((kind, text))
         if said is None:
             said = {field: None if _untold(field, kind, text) else reads(field, text) for field in self.examples}
@@ -153,13 +158,18 @@ class Column:
 
     @property
     def places(self):
-        """For each of the first different values of a column that may be a flag, in the order met: the rows
-        around its first two places."""
+        """For each of the first different values of a column that may be a flag, in the order met: its first two
+        rows, each followed by the postings before and after it."""
         return list(self._places.values())
 
     @property
     def blank(self):
         return not self.written
+
+    @property
+    def counts_rows(self):
+        """Whether its numbers could only count rows (1, 2, 3): they are no posting's own, and no question."""
+        return self._numbers is not None and self._numbers.counts()
 
     def speaks_for(self, field):
         """Whether nearly every written cell reads as `field`, whatever the heading says."""
@@ -174,6 +184,8 @@ class Column:
             return False  # long digits throughout: every later check of the column refuses them as sums
         if whole and field == "trade_no" and not untold and self.written > 2 and len(self.values) == 1:
             return False  # one number throughout is no posting's own
+        if whole and field == "trade_no" and self.counts_rows:
+            return False
         if field == "direction" and len(self.values) == 2 and all(map(_FLAG_CODE.fullmatch, self.values)):
             return True  # two codes no rule knows may still be the two directions
         if bad == self.written:
@@ -245,8 +257,9 @@ def survey(session, wanted, live=lambda: True):
                         header, _last, read = regions[place]
                         if row in rows and row > header:
                             for column, counted in read.items():
-                                if column in cells:
-                                    counted.add(row, cells[column][1], cells[column][0])
+                                # A cell the original does not have is a posting all the same.
+                                kind, text = cells.get(column, ("text", None))
+                                counted.add(row, text, kind)
                 except errors:
                     continue
                 found.update({(member, header): read for header, _last, read in regions})

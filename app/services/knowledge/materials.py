@@ -13,6 +13,8 @@ import unicodedata
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+from app import originals
+
 from .engine import verify
 
 PLAIN = {".md", ".txt", ".csv"}
@@ -414,6 +416,7 @@ def save_original(folder, sha, data):
     if not target.exists():
         with target.open("xb") as f:
             f.write(data)
+        originals.keep(target)
     verify(target, sha)
 
 

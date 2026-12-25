@@ -98,7 +98,8 @@ def key(session, profile, overrides):
         "import_id", "case_id", "surface", "filename", "suffix", "sha256", "size_bytes",
         "mode", "mapping_json", "columns_json")) + (profile, overrides,
             request.get("reference_policy"),
-            json.dumps(request.get("_column_decision_v1"), sort_keys=True))
+            json.dumps(request.get("_column_decision_v1"), sort_keys=True),
+            json.dumps(request.get("_direction_values_v1"), sort_keys=True))
 
 
 def discard(import_id=None):

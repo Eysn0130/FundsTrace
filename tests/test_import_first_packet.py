@@ -226,7 +226,7 @@ def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(
     for _, text in seen:
         state = json.loads(text)["state"]
         assert "SYN-" not in state and "对端名称" not in state
-        assert 'R2C3="" R3C3="J" R4C3="J"' in state and "R5C3" not in state
+        assert 'R2C3="" R3C3="J" R4C3="J"' in state and 'R5C3="D"' in state
 
 
 @pytest.mark.parametrize("extra", [False, True])

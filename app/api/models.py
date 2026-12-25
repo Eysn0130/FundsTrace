@@ -952,6 +952,15 @@ class ColumnDecisionChoice(ContractModel):
     rejected_by_user: bool = Field(default=False, strict=True)
 
 
+class DirectionValues(ContractModel):
+    """What the user says the values of one direction column mean: only values the preview lists as open
+    (`documents[].direction_values`)."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: PhysicalPosition
+    values: dict[Annotated[str, Field(min_length=1, max_length=32)], Literal["in", "out"]] = Field(min_length=1, max_length=24)
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -964,6 +973,8 @@ class RepreviewRequest(ContractModel):
     # Repreview only: a commit uses what the preview froze. One batch, one
     # preview revision: any choice that does not hold refuses the whole batch.
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
+    # Repreview only: every value the user has given a direction, so that leaving one out withdraws it.
+    direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
