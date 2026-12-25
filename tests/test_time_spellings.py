@@ -147,7 +147,8 @@ def test_a_workbook_number_clock_beside_a_date_column_reads_as_hmmss(client):
 
 
 @pytest.mark.parametrize("cell", ["2024-01-05 09:05:03.1234567891", "2024-01-05 25:05:03.1234567", "2024-01-05 9.5.3",
-                                  "2024-01-05 25.05.03", "20240105 256080", "2024年01月05日 25时05分03秒"])
+                                  "2024-01-05 25.05.03", "20240105 256080", "2024年01月05日 25时05分03秒",
+                                  "2024年1月5日25:05:03", "2024-01-05 25时05分"])
 def test_a_day_that_reads_counts_where_its_clock_does_not(client, cell):
     """Ruling of 2026-12-24: the row counts on its day, and its clock is not guessed at."""
     cid = _case(client, f"Synthetic unreadable clock {cell}")
@@ -162,12 +163,29 @@ def test_a_day_that_reads_counts_where_its_clock_does_not(client, cell):
 
 
 @pytest.mark.parametrize("cell", ["09.05.03", "90503", "2024-01-05 09:05:03+08", "05/01/24", "2024-13-05 09:05:03", "20241305 09:05:03",
-                                  "2024年13月05日 09时05分03秒"])
+                                  "2024年13月05日 09时05分03秒", "2024-1-112时05分", "2024/1/125时05分", "2024-10-112时05分",
+                                  "2024-1-112:05:03", "2024/1/112:05", "2024-01-05 10:002024.01.06", "2024-01-05 12:1234567890123"])
 def test_a_time_with_another_or_no_meaning_stays_pending(client, cell):
     cid = _case(client, f"Synthetic unreadable time {cell}")
     view = _preview(client, cid, f"交易流水号,交易时间,付款账号,收款账号,交易金额\nSYN-1,{cell},SYN-A,SYN-B,1.00\n")
     assert view["stats"]["accepted"] == 0
     assert view["stats"]["reason_counts"] == {"invalid_time": 1}, view["stats"]
+
+
+@pytest.mark.parametrize("cell, wall", [
+    ("2024年1月1日12:05:03", "2024-01-01 12:05:03"), ("2024年1月11日2:05:03", "2024-01-11 02:05:03"),
+    ("2024-01-05 09时05分03秒", "2024-01-05 09:05:03"), ("20240105 9时05分", "2024-01-05 09:05:00"),
+    ("2024年1月5日9点05分", "2024-01-05 09:05:00")])
+def test_a_clock_right_behind_the_day_never_lends_it_a_figure(client, cell, wall):
+    """2024年1月1日12:05:03 was read as the 11th at 02:05:03, without a word."""
+    from app import importer
+    cid = _case(client, f"Synthetic joined clock {cell}")
+    view = _preview(client, cid, f"交易流水号,交易时间,付款账号,收款账号,交易金额\nSYN-1,{cell},SYN-A,SYN-B,1.00\n")
+    assert view["stats"]["reason_counts"] == {"transaction_valid": 1}, view["stats"]
+    assert _commit(client, cid, view)["stage"] == "done"
+    assert _flows(client, cid)["SYN-1"]["trade_time"] == wall
+    if ":" in cell:
+        assert str(importer.parse_time(cell)) == wall
 
 
 def test_a_five_digit_clock_without_a_date_column_stays_pending(client):

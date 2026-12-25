@@ -127,6 +127,10 @@ _DOTTED_CLOCK = re.compile(r"(.*\d)([ T])(\d{1,2})\.(\d{2})\.(\d{2})", re.S)
 _DASHED_STAMP = re.compile(r"(\d{4}-\d{1,2}-\d{1,2})[- T](\d{1,2})[.:](\d{2})[.:](\d{2})(\.\d{1,9})?")
 # 20240105. and 20240105.0, a day a program wrote as a number.
 DOT_AFTER_DAY = re.compile(r"^(\d{8}|\d{4}-\d{1,2}-\d{1,2})\.0*$")
+# 2024-01-05 09时05分03秒, 20240105 9点05分: the clock in words behind a day in figures.
+_WORDED_CLOCK = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]+|\d{8}[ T]*|\d{4}年\d{1,2}月\d{1,2}日\s*)(\d{1,2})[时時点點](\d{1,2})分(?:(\d{1,2})秒?)?")
+# 2024-1-112:05: a day and an hour of three figures run together, the 1st at twelve or the 11th at two.
+RUN_TOGETHER = re.compile(r"\d{4}[-/.]\d{1,2}[-/.]\d{3}:")
 _LONG_FRACTION = re.compile(r"(.*\d:\d{2}\.\d{6})\d{1,3}", re.S)
 
 
@@ -141,9 +145,14 @@ def plain_time(raw, *, day_month=None, dashed=False, dotted=False):
 
     ``day_month`` is the order the cell's whole column proves ('dmy' or
     'mdy'); without it a d/m/yyyy date is not read. ``dashed`` reads
-    2020-01-02-03.04.05.123456 too, ``dotted`` the day 20240105. as well.
+    2020-01-02-03.04.05.123456 too, ``dotted`` the day 20240105. and the
+    clock of 2024-01-05 09时05分03秒 as well.
     """
     text = raw.strip()
+    if dotted and (match := _WORDED_CLOCK.fullmatch(text)):
+        text = f"{match[1].strip(' T')} {int(match[2]):02d}:{int(match[3]):02d}" + (f":{int(match[4]):02d}" if match[4] else "")
+        if len(day := text.split(" ")[0]) == 8 and day.isdigit():
+            text = f"{day[:4]}-{day[4:6]}-{day[6:]}{text[8:]}"
     if match := _CJK_STAMP.fullmatch(text):
         year, month, day, hour, minute, second = match.groups()
         text = f"{year}-{int(month):02d}-{int(day):02d}"
