@@ -64,7 +64,8 @@ def test_physical_gaps_and_blanks_survive_filtering_before_both_requests(client,
     case = make_case()
     view = preview(client, case, _workbook([headers, rows[0], [], *rows[1:]]), "SYN-gaps.xlsx")
     assert import_queue.settle(client.app, 10)
-    assert {asked_column(text) for _, text in seen} == {"C3", "C8", "C9"}
+    # Neither 00017 nor 尾格 can be a direction, the only use still open.
+    assert {asked_column(text) for _, text in seen} == {"C3"}
     assert len({port for port, _ in seen}) == 2
     for _, text in seen:
         state = json.loads(text)["state"]
@@ -368,7 +369,8 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
     assert procedures.block("trace-counterparty") not in provider.inquiry
     tool = provider.tools["column_cell"]
     assert tool.input_schema["properties"]["row"] == {"type": "integer", "minimum": 6, "maximum": 6}
-    assert "000X" not in provider.blind and "000X" not in repr(provider.turns[0])
+    # The one cell of the whole column that is no direction is stated with its place, to every model alike.
+    assert '第3列有值4格，其中1格读不成direction，如 R6C3=" 000X "' in provider.blind
     assert "SYN-" not in repr(provider.turns)
     [reply] = [m for m in provider.turns[1]["messages"] if m["role"] == "tool"]
     assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'

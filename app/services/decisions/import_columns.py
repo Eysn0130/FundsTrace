@@ -6,6 +6,7 @@ Its threshold has no automatic admission authority for the new question.
 """
 from hashlib import sha256
 import json
+import re
 from typing import NamedTuple
 
 from ..desktop_model_trial import first_answers
@@ -21,10 +22,10 @@ EXPANDED_COLUMN_VERSION = "import-column-use-v4"
 PROGRESS_COLUMN_VERSION = "import-column-use-v5"
 IDENTITY_COLUMN_VERSION = "import-column-use-v6"
 QUALIFIED_COLUMN_VERSION = "import-column-use-v7"
-COLUMN_VERSION = "import-column-use-v13"
+COLUMN_VERSION = "import-column-use-v14"
 TIED = "reserved_tie"
 # Same column packet, different question when some regional choices are ruled out.
-SCOPED_QUESTION_VERSION = "import-column-roles-v11"
+SCOPED_QUESTION_VERSION = "import-column-roles-v12"
 # Historical question digests remain checkable without granting a current measurement.
 _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               EXPANDED_COLUMN_VERSION: "import-column-roles-v2",
@@ -35,7 +36,8 @@ _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               "import-column-use-v9": "import-column-roles-v7",
               "import-column-use-v10": "import-column-roles-v8",
               "import-column-use-v11": "import-column-roles-v9",
-              "import-column-use-v12": "import-column-roles-v10"}
+              "import-column-use-v12": "import-column-roles-v10",
+              "import-column-use-v13": "import-column-roles-v11"}
 PRIOR_COLUMN_VERSIONS = frozenset(_OLD_ROLES)
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
@@ -132,14 +134,26 @@ def column_line(item, role, header_row, sample_rows):
     return f"{role} R{header_row}C{number}表头={heading} 样值 {values}"
 
 
-def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None):
+def unread_line(column, field, unread):
+    """Where the whole target column cannot be read as an offered use, with the first such cells as written."""
+    line = f"整列核对：第{column}列有值{unread.written}格，其中{unread.cells}格读不成{field}"
+    # A long number may be somebody's account: its place is stated, not its digits.
+    return line + "，如 " + " ".join(
+        f"R{row}C{column}" + ("" if len(value) > _VALUE_CHARS or re.search(r"\d{8,}", value)
+                              else f"={json.dumps(value, ensure_ascii=False)}") for row, value in unread.examples)
+
+
+def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None,
+                    unread=None):
     """Ask what one physical column means. Keep each original string intact.
 
     A wide table can omit other columns for context budget, never the target.
     The row numbers are physical positions supplied by the original reader.
+    `unread` {field: import_options.Unread} states the cells of the whole
+    target column that cannot be read as an offered use.
     """
     targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS
-    if version in _OLD_ROLES:
+    if version in _OLD_ROLES and version != "import-column-use-v13":
         targets = {**targets, "amount": _EARLIER_AMOUNT}
     by_column = {item.column: item for item in columns}
     if (len(by_column) != len(columns) or column not in by_column or type(column) is not int
@@ -164,7 +178,9 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     if progress:
         intro += ("规则已按原表头定位标为已定的列。并列候选仍待核，不能改派。"
                   "待判原列尚无唯一用途，只核它与剩余选项的对应。样值不能证明整列。")
-    remaining = MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
+    notes = [unread_line(column, field, unread[field]) for field in options if field in (unread or {})]
+    remaining = (MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
+                 - sum(len(note) + 1 for note in notes))
     lines = {}
     for number in sorted(by_column, key=lambda n: (abs(n - column), n)):
         item = by_column[number]
@@ -182,7 +198,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
             continue
         lines[number] = line
         remaining -= len(line) + 1
-    text = "\n".join([intro, *(lines[n] for n in sorted(lines))])
+    text = "\n".join([intro, *(lines[n] for n in sorted(lines)), *notes])
     shown = frozenset(lines)
     review = frozenset(n for n, item in by_column.items() if item.decided is None)
     opened = shown & review

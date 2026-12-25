@@ -256,7 +256,8 @@ def rename_headings(census, client, path, data, columns, region):
             found[f"{kind}_asked"] += 1
             found[f"{kind}_proved"] += field in proved
             asked = import_queue._question(column, others, scope["fields"], scope["header_row"], scope["sample_rows"],
-                                           region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None)
+                                           region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None,
+                                           unread=scope.get("unread"))
             if not isinstance(asked, str):
                 name = f"{hashlib.sha256(changed).hexdigest()[:12]}:{position.split(':', 1)[1]}"
                 census.unfamiliar.append(_packet(name, asked))
@@ -322,7 +323,8 @@ def look(census, client, number, path, rename=False):
              lambda heading, fields: [use for use in open_uses(heading) if use in ("summary", "channel") and use in fields],
              lambda column, columns, scope: import_queue._question(
                  column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
-                 region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None),
+                 region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None,
+                 unread=scope.get("unread")),
              hashlib.sha256(data).hexdigest()[:12])
 
 
