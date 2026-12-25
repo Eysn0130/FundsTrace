@@ -201,12 +201,14 @@ def test_a_third_record_of_the_number_undoes_the_fold(client, make_case):
     assert _rules(cid) == []
 
 
-@pytest.mark.parametrize("number,told", [
-    ("2041/3/15 9:07:03", True), ("2041-3-15 9:07:03", True), ("20410315010703", True), ("SYN 20410315090703", True),
-    ("090703", True), ("SYN-1-23", False), ("20410315110703", False), ("010703", False),
+@pytest.mark.parametrize("number,morning,evening", [
+    # The time at seven past nine in the morning; at nine in the evening, a clock of twelve hours writes the same.
+    ("2041/3/15 9:07:03", True, True), ("2041-3-15 9:07:03", True, True), ("SYN 20410315090703", True, True), ("090703", True, True),
+    # As Greenwich reads it.
+    ("20410315010703", True, True), ("20410315130703", False, True),
+    ("SYN-1-23", False, False), ("20410315110703", False, False), ("010703", False, False),
 ])
-def test_a_serial_that_is_the_time_is_known_through_its_separators(number, told):
-    row = {"id": 1, "trade_no": number, "trade_time": datetime(2041, 3, 15, 9, 7, 3), "trade_time_utc": None}
-    assert mirror_same_number._only_time(row, mirror_pairs._Dated()) is told
-    row["trade_time"] = datetime(2041, 3, 15, 21, 7, 3)
-    assert mirror_same_number._only_time(row, mirror_pairs._Dated()) is (number == "090703")
+def test_a_serial_that_is_the_time_is_known_through_its_separators(number, morning, evening):
+    for hour, told in ((9, morning), (21, evening)):
+        row = {"id": 1, "trade_no": number, "trade_time": datetime(2041, 3, 15, hour, 7, 3), "trade_time_utc": None}
+        assert mirror_same_number._only_time(row, mirror_pairs._Dated()) is told

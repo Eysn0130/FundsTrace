@@ -80,43 +80,49 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
 
 def _strange(case_id, groups, references, dated, classes):
     """The first payer record ID of each group in which a record names its other end as certainly somebody else than
-    the holder of that account, and no number that names one posting is written by both records. The holder is whom the account's own book
-    names; where it never says, whom every other record of the case names, those of these two books too."""
+    the holder of that account, and no number that names one transfer is written by both records.
+
+    The holder is whom the account's own book names; where it never says, whom the other books do; and where they do
+    not either, whom the other records of the book in question do: what one book repeats does not vouch for it."""
     pairs = [pair for group in groups for pair in group]
     accounts = sorted({row["self_account"] for pair in pairs for row in pair})
-    ids = sorted(row["id"] for pair in pairs for row in pair)
+    ids = sorted({flow_id for pair in pairs for row in pair for flow_id in classes.of(row["id"])})
     if not accounts:
         return set()
     named = defaultdict(lambda: defaultdict(set))
     for row in db.q_raw(f"""with f as materialized (
                 select id,self_account,payer_account,payee_account,trim(payer_name) payer_name,trim(payee_name) payee_name
                 from {db.case_flows(case_id)} where case_id=?)
-            select distinct payer_account account,self_account=payer_account own,payer_name as written from f
+            select distinct payer_account account,self_account book,payer_name as written from f
                 where payer_account in (select unnest(?::varchar[])) and payer_name<>''
                   and (self_account=payer_account or id not in (select unnest(?::bigint[])))
-            union select distinct payee_account,self_account=payee_account,payee_name from f
+            union select distinct payee_account,self_account,payee_name from f
                 where payee_account in (select unnest(?::varchar[])) and payee_name<>''
                   and (self_account=payee_account or id not in (select unnest(?::bigint[])))""",
                         [case_id, accounts, ids, accounts, ids]):
-        named[row["account"]][row["own"]].add(row["written"])
+        named[row["account"]][row["book"]].add(row["written"])
 
-    def another(name, account):
-        known = named[account][True] or named[account][False]
+    def another(name, account, book):
+        said = named[account]
+        known = said.get(account) or {
+            other for by, names in said.items() if by != book for other in names} or said.get(book, ())
         # What stands in brackets is a note, a bank's name there too, and never the holder.
         name, known = account_identity.holder(name)[0], {account_identity.holder(one)[0] for one in known} - {""}
         return bool(name and known) and account_identity.strangers({name}, known) and all(
             _written_apart(name, other) for other in known)
 
+    alone = mirror_same_number._written_once(
+        case_id, [pair for pair in pairs if mirror_pairs._plain_serial(pair[0]) is not None], classes)
+
     def told(payment, receipt):
         number = mirror_pairs._plain_serial(payment)
         ours, theirs = (references.get(row["id"]) or {} for row in (payment, receipt))
         return (number is not None and number == mirror_pairs._plain_serial(receipt)
-                and not any(row["id"] in classes.reused_numbers or mirror_same_number._only_time(row, dated)
-                            for row in (payment, receipt))
+                and payment["id"] in alone and not any(mirror_same_number._only_time(row, dated) for row in (payment, receipt))
                 or any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items()))
     return {group[0][0]["id"] for group in groups if any(
-        not told(payment, receipt) and (another(payment["payee_name"], receipt["self_account"])
-                                        or another(receipt["payer_name"], payment["self_account"]))
+        not told(payment, receipt) and (another(payment["payee_name"], receipt["self_account"], payment["self_account"])
+                                        or another(receipt["payer_name"], payment["self_account"], receipt["self_account"]))
         for payment, receipt in group)}
 
 

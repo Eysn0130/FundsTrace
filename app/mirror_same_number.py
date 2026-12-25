@@ -72,7 +72,7 @@ def _only_time(row, dated):
 
 # The date in its three orders or by the day of the year, with the year in four digits or two, or none, and the time alone.
 _WRITTEN = ("%Y%m%d%H%M", "%y%m%d%H%M", "%m%d%H%M", "%d%H%M", "%H%M", "%d%m%Y%H%M", "%m%d%Y%H%M", "%d%m%y%H%M", "%m%d%y%H%M",
-            "%d%m%H%M", "%Y%j%H%M", "%I%M")
+            "%d%m%H%M", "%Y%j%H%M", "%I%M", "%Y%m%d%I%M", "%y%m%d%I%M", "%m%d%I%M", "%d%m%Y%I%M", "%m%d%Y%I%M")
 
 
 def _tells(digits, clock, minute):

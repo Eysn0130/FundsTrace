@@ -462,10 +462,11 @@ def test_other_records_say_who_holds_an_account_whose_own_book_never_does(client
     assert _rules(cid) == []
 
 
-@pytest.mark.parametrize("serial", ["20410315100000", "20410315", "SYN-USED-1"])
-def test_a_number_that_names_no_one_posting_does_not_outweigh_the_name(client, make_case, serial):
+@pytest.mark.parametrize("serial,more", [
+    ("20410315100000", None), ("20410315", None), ("SYN-USED-1", -9), ("SYN-USED-1", 9)])
+def test_a_number_that_names_no_one_posting_does_not_outweigh_the_name(client, make_case, serial, more):
     paid = ("10:00:00", B, -43, {"name": "张三丰", "serial": serial})
-    ours = [paid, ("2041-03-12 10:00:00", OTHER, -9, {"serial": serial})] if serial == "SYN-USED-1" else [paid]
+    ours = [paid, *([("2041-03-12 10:00:00", OTHER, more, {"serial": serial})] if more else [])]
     assert _rules(_case(client, make_case, ours, [("10:00:05", A, 43, {"serial": serial})])) == []
 
 
@@ -476,3 +477,12 @@ def test_a_number_that_names_no_one_posting_does_not_outweigh_the_name(client, m
 ])
 def test_how_far_two_names_are_written_apart(name, other, apart):
     assert mirror_mutual._written_apart(name, other) is mirror_mutual._written_apart(other, name) is apart
+
+
+def test_a_book_that_repeats_a_strange_name_does_not_vouch_for_it(client, make_case, monkeypatch):
+    monkeypatch.setitem(NAMES, B, "")
+    strange = {"name": "张三丰"}
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange), ("2041-03-12 10:00:00", B, -8, strange)], [R])
+    assert "mutual" in _rules(cid)  # nobody says otherwise
+    register(client, cid, book("c.csv", _ledger(C, [("2041-03-10 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    assert _rules(cid) == []
