@@ -3788,16 +3788,21 @@ def _ambiguous_parts(parts, rows, dated):
     return [part for part in merged.values() if part[0] and part[1]], {mate["id"] for mate, _ in links}
 
 
-def _note_unnamed(case_id, groups):
+def _note_unnamed(case_id, groups, classes):
     """State in a waiting group's facts that records of it write no counterparty account, and, where none does, what
     bank numbers they write: none, one and the same, different ones, or only some of them any."""
     members = sorted({flow_id for group in groups for flow_id in group["members"]})
     if not members:
         return
-    blank = {row["id"]: _printed_number(row["trade_no"]) for row in db.q_raw("""select id,trade_no from flows
-        where case_id=? and id in (select unnest(?::bigint[]))
-          and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''""",
-        [case_id, members])}
+    # Another print of the same payment may be the one that writes its number.
+    prints = {flow_id: classes.of(flow_id) for flow_id in members}
+    rows = {row["id"]: row for row in db.q_raw("""select id,trade_no,
+            coalesce(case when self_account=payer_account then payee_account else payer_account end,'')='' bare
+        from flows where case_id=? and id in (select unnest(?::bigint[]))""",
+        [case_id, sorted({other for found in prints.values() for other in found})])}
+    blank = {flow_id: next((number for other in found if other in rows
+                            and (number := _printed_number(rows[other]["trade_no"]))), None)
+             for flow_id, found in prints.items() if flow_id in rows and rows[flow_id]["bare"]}
     for group in groups:
         found = [blank[flow_id] for flow_id in group["members"] if flow_id in blank]
         if found:
@@ -3867,25 +3872,27 @@ def _meetings(case_id, classes, settled):
     other's holder: every bank has numbers of its own. All of this says that they may be one transfer, never that they are."""
     source, params = mirror_relations.comparison_source(classes.books, case_id)
     window = TOLERANCE // timedelta(microseconds=1)
-    found = db.q_raw(f"""with read as materialized (
-            select id,self_account own,trim(self_name) own_name,self_account=payer_account paying,amount,currency,
+    copies = {flow_id: kept for flow_id, kept in classes.kept.items() if flow_id != kept}
+    found = db.q_raw(f"""with copies as (
+            select unnest(?::bigint[]) copy,unnest(?::bigint[]) kept
+        ), read as materialized (
+            -- Every print of a payment judged one is read (one may write the number, another the balance), and counted once.
+            select id,coalesce(copies.kept,id) posting,self_account own,trim(self_name) own_name,self_account=payer_account paying,amount,currency,
                 upper(trim(nfc_normalize(coalesce(trade_no,'')))) written,trade_time_utc is not null utc,
                 epoch_us(coalesce(trade_time_utc,trade_time)) clock,
                 trim(coalesce(case when self_account=payer_account then payee_name else payer_name end,'')) peer,
                 coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''
                     and coalesce(case when self_account=payer_account then raw_payee_account else raw_payer_account end,'')='' bare
-            from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
+            from {source} left join copies on copies.copy=id where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
               and self_account<>'' and self_account in (payer_account,payee_account)
               -- Midnight without a zone may be a day alone (_precision cannot tell two rows of no counterparty), and all
               -- of a day's would stand at one clock.
               and (trade_time_utc is not null or cast(trade_time as time)<>time '00:00:00')
-              -- A payment judged one with another of its ledger is read once.
-              and id not in (select unnest(?::bigint[]))
         ), posted as materialized (
             -- As _printed_number reads it, which has the last word: no digit, or a short count, is no number.
-            select * exclude(written),case when regexp_matches(written,'[0-9]') and not regexp_full_match(written,'[0-9]{{1,5}}')
+            select * exclude(written,bare),bool_and(bare) over (partition by posting) bare,case when regexp_matches(written,'[0-9]') and not regexp_full_match(written,'[0-9]{{1,5}}')
                     then written else '' end number,
-                count(*) over (partition by own,paying,written)=1 once
+                count(distinct posting) over (partition by own,paying,written)=1 once
             from read
         ), paid as (select *,clock//{window} slot from posted where paying and (bare or once and number<>'')
         ), received as (
@@ -3897,7 +3904,7 @@ def _meetings(case_id, classes, settled):
         from paid p join received r on r.slot=p.slot and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc
         where r.own<>p.own and abs(r.clock-p.clock)<={window}
           and (p.bare and r.bare or p.once and r.once and p.number<>'' and p.number=r.number)""",
-        [*params, case_id, [flow_id for flow_id, kept in classes.kept.items() if flow_id != kept]])
+        [list(copies), list(copies.values()), *params, case_id])
     if not found:
         return []
     ids = sorted({row[end] for row in found for end in ("payer", "payee")})
@@ -3905,11 +3912,11 @@ def _meetings(case_id, classes, settled):
         and flow_id in (select unnest(?::bigint[]))
         and (status='confirmed' or status='conflict' and reason<>'conflicting_event_facts')""", [case_id, ids])}
     dated = _precision(case_id, _candidate_rows(case_id, source, params, ids))
-    fixed |= dated | classes.reversals[0] | classes.reversals[1]
+    fixed = {classes.rep(flow_id) for flow_id in fixed | dated | classes.reversals[0] | classes.reversals[1]}
     pairs = {}
     for row in found:
         ends = classes.rep(row["payer"]), classes.rep(row["payee"])
-        if fixed.intersection((row["payer"], row["payee"], *ends)) or settled.intersection(ends) or ends[0] == ends[1]:
+        if fixed.intersection(ends) or settled.intersection(ends) or ends[0] == ends[1]:
             continue
         numbers = _printed_number(row["number"]), _printed_number(row["other_number"])
         equal = numbers[0] is not None and numbers[0] == numbers[1]
@@ -3931,10 +3938,10 @@ def _with_meetings(case_id, classes, settled, apart, groups):
         return groups
     apart = classes.expand(apart)
     place = {flow_id: index for index, group in enumerate(groups) for flow_id in group["members"]}
-    # A group may hold another record of the payment than the one kept (_Classes.distinct).
-    waits = {classes.rep(flow_id): flow_id for flow_id in place}
-    met = [(waits.get(payer, payer), waits.get(payee, payee), number) for payer, payee, number in met]
     asked = {flow_id for flow_id, index in place.items() if groups[index]["verdict"] != "separate"}
+    # A group may hold another record of the payment than the one kept (_Classes.distinct).
+    waits = {classes.rep(flow_id): flow_id for flow_id in sorted(place, key=lambda flow_id: (flow_id in asked, flow_id))}
+    met = [(waits.get(payer, payer), waits.get(payee, payee), number) for payer, payee, number in met]
     told = [(payer, payee) for payer, payee, _ in met if frozenset((payer, payee)) in apart]
     links = [(payer, payee) for payer, payee, number in met if frozenset((payer, payee)) not in apart
              and (number or not asked.intersection((payer, payee)))]
@@ -3970,8 +3977,9 @@ def _with_meetings(case_id, classes, settled, apart, groups):
         sides[joined.find(row["id"])][0 if row["self_account"] == row["payer_account"] else 1].append(row)
     more = [_waiting_group(payers, payees, dated, judged, references, orders, keys, len(payers) + len(payees) > 2)
             for payers, payees in sides.values() if payers and payees]
+    unclear = {flow_id for group in waiting if group["facts"].get("ambiguous_accounts") for flow_id in group["members"]}
     for group in more:
-        if len(group["members"]) > 2:
+        if len(group["members"]) > 2 and unclear.isdisjoint(group["members"]):
             # What made them several is the number or the moment they share, not an account of unclear reading.
             group["facts"]["met"] = True
     return [group for index, group in enumerate(groups) if index not in touched] + more
@@ -4975,7 +4983,7 @@ def rebuild(case_id):
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held | classes.retired
     groups = _with_meetings(case_id, classes, settled, frozenset(apart), groups)
     _note_serials(case_id, groups, serials)
-    _note_unnamed(case_id, groups)
+    _note_unnamed(case_id, groups, classes)
     for group in groups:
         if balance_conflicts.intersection(group["members"]):
             group["facts"]["reciprocal_balance_gaps"] = True

@@ -237,6 +237,28 @@ def test_two_copies_judged_one_ask_once_about_the_receipt_that_names_nobody(clie
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["count"]["upper"] == 1
 
 
+@pytest.mark.parametrize("numbered", [2, 3])
+@pytest.mark.parametrize("named", [True, False])
+def test_the_number_of_a_payment_may_stand_on_either_of_its_prints(client, make_case, numbered, named):
+    """Two prints of one payment, judged one; only one of them writes the bank's number. Both books name a clearing
+    account, or nobody."""
+    from test_same_side_mirror_b2 import PAYEE, PAYER
+    from test_same_side_pending import _decide
+    peer = b",SYN-Z-0009," if named else b",,"
+    head, *rows = PAYER[1].decode().splitlines()
+    rows = [f"{row},{'SYN-XFER-77' if number == numbered else ''}" for number, row in enumerate(rows, 2)]
+    payer = "\n".join([head + ",交易流水号", *rows, ""]).encode().replace(b",SYN-B-0002,", peer)
+    head, row = PAYEE[1].decode().splitlines()
+    payee = f"{head},交易流水号\n{row},SYN-XFER-77\n".encode().replace(b",SYN-A-0001,", peer)
+    cid = make_case("Synthetic number on one print")
+    register(client, cid, (PAYER[0], payer))
+    register(client, cid, (PAYEE[0], payee))
+    assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    [group] = db.q_raw("""select count(*) members,json_extract_string(any_value(g.facts_json),'$.unnamed') unnamed
+        from mirror_group_members m join mirror_groups g using(case_id,group_key) where case_id=? group by group_key""", [cid])
+    assert (group["members"], group["unnamed"]) == (2, None if named else "same_number")
+
+
 @pytest.mark.parametrize("written", ["不详", "-", ""])
 def test_a_placeholder_never_becomes_a_card_of_the_account(client, make_case, written):
     cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], _3=written), SPENT])
