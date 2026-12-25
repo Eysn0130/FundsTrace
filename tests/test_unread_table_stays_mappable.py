@@ -153,5 +153,21 @@ def test_a_posting_day_is_the_day_of_a_clock_only_where_the_user_names_both():
 
 def test_a_time_written_whole_is_kept_beside_the_chosen_day():
     """The chosen day never replaces the day a transaction time writes itself."""
-    booked, _held = _day_and_clock([("2026-01-02", "2026-01-01 23:50:00")] * 2)
-    assert "2026-01-02 23:50:00" not in booked
+    assert _day_and_clock([("2026-01-02", "2026-01-01 23:50:00")] * 2) == ([], ["unresolved"] * 2)
+
+
+@pytest.mark.parametrize("own", ["2026-01-01", ""])
+def test_a_table_with_a_transaction_day_of_its_own_borrows_none(own):
+    """A row that names another day than the posting keeps its own; one that names none stays held."""
+    chosen, plain = (_day_and_clock([(f"{own},2026-01-02", "10:02:00")] * 2, chosen=choice, head="交易日期,记账日期,交易时间")
+                     for choice in (DAY_AND_CLOCK, None))
+    assert chosen == plain == ((["2026-01-01 10:02:00"] * 2, ["accepted"] * 2) if own else ([], ["unresolved"] * 2))
+
+
+def test_the_mapping_a_preview_stores_reads_as_the_one_submitted():
+    """The only time column is stored with the mapping although the user named the clock alone."""
+    alone = {field: column for field, column in DAY_AND_CLOCK.items() if field != "trade_time"} | {"time_part": "办理时刻"}
+    head, cells = "记账日期,办理时刻", [("2026-01-02", "10:02:00")] * 2
+    submitted = _day_and_clock(cells, chosen=alone, head=head)
+    assert submitted == _day_and_clock(cells, chosen={**alone, "trade_time": "记账日期"}, head=head)
+    assert submitted == (["2026-01-02 10:02:00"] * 2, ["accepted"] * 2)

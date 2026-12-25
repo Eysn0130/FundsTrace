@@ -9945,21 +9945,34 @@ def _undecided_day_month(row_candidates):
     """The 1-based column whose day/month order its dates do not prove, if this row reads one."""
     return next((item["index"] + 1 for field in ("trade_time", "time_part") for item in row_candidates.get(field, ())
                  if item.get("day_month") == "undecided"), None)
+
+
 _NOT_THE_TRANSACTION = frozenset(("posting", "receipt", "settlement"))
 
 
 def _day_of_chosen_clock(candidates, labels, chosen, recognized):
-    """Mark the posting day the user named as the time beside a clock column the user named too: it is that clock's day.
+    """Mark the posting day beside a clock column the user named as that clock's day, where the user named the day too
+    or the table has no other time column (the stored mapping then names it, and must read as the submitted one did).
 
-    Without that choice a posting day is never borrowed where the table heads a transaction time (ruling P1)."""
-    if (not table_structure_reading.active() or not table_structure_reading.days_under_any_heading()
-            or not {"trade_time", "time_part"} <= chosen.keys() or chosen["trade_time"] == chosen["time_part"]):
+    Without that choice a posting day is never borrowed where the table heads a transaction time (ruling P1), and with
+    it never where another column may write the transaction's day."""
+    if not table_structure_reading.active() or not table_structure_reading.days_under_any_heading() or "time_part" not in chosen:
         return
-    days = [item for item in candidates.get("trade_time", ()) if labels[item["index"]] == chosen["trade_time"]]
+    times = candidates.get("trade_time", ())
     clocks = [item for item in candidates.get("time_part", ()) if labels[item["index"]] == chosen["time_part"]
               and item["index"] != recognized.get("time_part", (None,))[0] and item.get("time_role") not in _NOT_THE_TRANSACTION]
-    if len(days) == len(clocks) == 1 and days[0].get("time_role") in _NOT_THE_TRANSACTION:
-        days[0]["day_of_clock"] = clocks[0]
+    if len(clocks) != 1:
+        return
+    days = [item for item in times if item["index"] != clocks[0]["index"]]
+    named = [item for item in days if labels[item["index"]] == chosen["trade_time"]] if "trade_time" in chosen else times
+    if len(named) == 1 and named[0] in days and all(item.get("time_role") in _NOT_THE_TRANSACTION for item in days):
+        named[0]["day_of_clock"] = clocks[0]
+
+
+def _names_its_day(row, item):
+    """Whether the posting day ``item`` is the day of a clock this row writes, by the user's choice of columns."""
+    clock = item.get("day_of_clock")
+    return clock is not None and table_financial.clock(_text(_value(row, clock))) is not None
 
 
 def _posting_days(row, candidates):
@@ -10445,10 +10458,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 for item in candidates.get(field, []):
                     value = _text(_value(row, item))
                     role = item.get("time_role")
-                    named = item.get("day_of_clock")
-                    if named and not explicit_transaction and table_financial.clock(_text(_value(row, named))) is not None:
-                        pass
-                    elif role in _NOT_THE_TRANSACTION or tier_transaction and role != "transaction":
+                    if (role in _NOT_THE_TRANSACTION or tier_transaction and role != "transaction") and (
+                            explicit_transaction or not _names_its_day(row, item)):
                         posting |= bool(value)
                         continue
                     if explicit_transaction and item.get("time_role") == "unspecified" and not item.get("time_corroborates"):
@@ -17146,7 +17157,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         {"cells": len(row), "columns": len(headers), "shift": 1}, sort_keys=True, separators=(",", ":"))
                 if structure and result is not None and (posted := next((
                         item for item in candidates.get("trade_time", ())
-                        if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
+                        if (item.get("posting_date_only") or _names_its_day(row, item)) and _time(_value(row, item)) is not None), None)):
                     # Ruling P1: the record names the column that gave its day (L11).
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
                 if structure and result is not None and any(
