@@ -353,11 +353,28 @@ def test_rows_printed_again_are_no_second_proof_that_a_minus_was_received():
     assert once == ["out", "in", "out", "out"] and again == [*once, *once]
 
 
-def test_a_minus_in_the_paid_column_beside_money_out_counts_and_asks():
+def test_one_row_proved_received_and_printed_again_explains_no_other_minus():
+    rows = [_row(1, B, "64.00", "出", "936.00"), _row(2, B, "58.00", "出", "878.00"), _row(3, B, "-58.00", "出", "936.00"),
+            _row(4, B, "30.00", "出", "906.00"), _row(5, C, "-9.00", "出"), _row(6, C, "5.00", "进", "1500.00")]
+    once, again = _ways(rows), _ways([*rows, *rows])
+    assert once == ["out", "out", "in", "out", "out", "in"] and again == [*once, *once]
+
+
+@pytest.mark.parametrize("why,rows,ways,asked", [
+    ("nothing tells", [("出", "", "10.00", ""), ("出", "", "20.00", ""), ("出", "", "-7.00", ""), ("进", "5.00", "", "")],
+     ["out", "out", "out", "in"], [2]),
+    ("the balances about it close only as received",
+     [("出", "", "20.00", "970.00"), ("出", "", "-7.00", ""), ("出", "", "5.00", "972.00")], ["out", "in", "out"], [1]),
+    ("two rows like it were received", [
+        ("出", "", "10.00", "990.00"), ("出", "", "-10.00", "1000.00"), ("出", "", "20.00", "980.00"),
+        ("出", "", "-20.00", "1000.00"), ("出", "", "9.00", "991.00"), ("出", "", "-7.00", ""), ("进", "5.00", "", "1500.00")],
+     ["out", "in", "out", "in", "out", "in", "in"], [5]),
+])
+def test_a_minus_in_the_paid_column_beside_money_out_counts_and_asks(why, rows, ways, asked):
     from app import table_import
-    rows = [[f"2030-06-{day:02d} 09:00:00", A, B, flag, came, paid, "CNY"] for day, (flag, came, paid) in enumerate(
-        (("出", "", "10.00"), ("出", "", "20.00"), ("出", "", "-7.00"), ("进", "5.00", "")), 1)]
-    raw = _csv(["交易时间", "本方账号", "对方账号", "收付标志", "收入金额", "支出金额", "交易币种"], rows)
+    raw = _csv(["交易时间", "本方账号", "对方账号", "收付标志", "收入金额", "支出金额", "余额", "交易币种"],
+               [[f"2030-06-{day:02d} 09:00:00", A, B, *cells, "CNY"] for day, cells in enumerate(rows, 1)])
     plan = table_import.parse(raw, suffix=".csv", _amount_sign=True, _structure_reading=True)
-    assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ["out", "out", "out", "in"]
-    assert [n for n, record in enumerate(plan["records"]) if "amount_sign_question" in record["details"]] == [2 + len(plan["records"]) - 4]
+    assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ways, why
+    records = plan["records"][-len(rows):]
+    assert [n for n, record in enumerate(records) if "amount_sign_question" in record["details"]] == asked, why

@@ -861,3 +861,42 @@ def test_one_purchase_whose_debt_fell_follows_its_balance_and_asks():
         rows.append([f"2024-01-{day:02d} 10:00:00", CARD, SHOP, amount, words, f"{debt / 100:.2f}"])
     found = titled([*TITLED, "余额"], rows)
     assert found[11] == ("in", True) and [way for way, _ in found] == ["out"] * 5 + ["in"] + ["out"] * 5 + ["in"] + ["out"] * 2
+
+
+def owing(rows, start, step, *more):
+    """The rows of a bill, [(amount, action, way)], with a balance that moves by ``step`` for money spent."""
+    held, table = start, []
+    for day, (amount, action, way) in enumerate(rows, 1):
+        held += step * abs(float(amount)) * (1 if way == "out" else -1)
+        table.append([f"2024-01-{day:02d} 10:00:00", CARD, SHOP, amount, action, *([action] if more else []), f"{held:.2f}"])
+    return table
+
+
+@pytest.mark.parametrize("start,step", ((-1000, -1), (9000, -1)))
+@pytest.mark.parametrize("classed", (True, False))
+@pytest.mark.parametrize("sign", (1, -1))
+def test_a_bill_whose_balances_deny_every_purchase_writes_the_credit_left(start, step, classed, sign):
+    rows = [(f"{sign * amount}.00", action, way) for amount, action, way in (
+        (100, "消费", "out"), (50, "消费", "out"), (-30, "还款", "in"), (20, "消费", "out"), (40, "消费", "out"))]
+    head = [*TITLED, *(["交易类型"] if classed else []), "余额"]
+    found = titled(head, owing(rows, start, step, *([1] if classed else [])))
+    assert found == [("out", True), ("out", False), ("in", False), ("out", False), ("out", False)]
+
+
+def test_a_class_against_the_proved_sign_of_a_bill_counts_and_asks():
+    rows = [[f"2024-01-{day:02d} 10:00:00", CARD, SHOP, amount, "", "消费"] for day, amount in enumerate(
+        [f"{n}.00" for n in range(10, 21)] + ["-30.00"], 1)]
+    assert titled([*TITLED, "交易类型"], rows) == [("out", False)] * 11 + [("out", True)]
+    # Too few classes, and they disagree on the signs: one question.
+    rows = [[f"2024-01-0{day} 10:00:00", CARD, SHOP, amount, "", kind] for day, (amount, kind) in enumerate(
+        (("-74.00", "取现"), ("94.00", "消费"), ("52.00", "手续费")), 1)]
+    assert titled([*TITLED, "交易类型"], rows) == [("out", True), ("out", False), ("out", False)]
+
+
+@pytest.mark.parametrize("written,ways", (
+    ((("-25.00", "还款"), ("-22.00", "其他"), ("-31.00", "还款")), ["in"] * 3),
+    ((*((f"{n}.00", "消费") for n in range(10, 19)), ("-30.00", "消费"), ("-66.00", "其他")), ["out"] * 10 + ["in"]),
+))
+def test_a_row_without_a_word_still_counts_by_the_signs_of_its_bill(written, ways):
+    found = titled(TITLED, [[f"2024-01-{day:02d} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(written, 1)])
+    assert [way for way, _ in found] == ways and [asked for _, asked in found] == [True] + [False] * (len(ways) - 1)
