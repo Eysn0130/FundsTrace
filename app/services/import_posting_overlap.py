@@ -588,8 +588,8 @@ def _states_another(row, prior, *, numbers=True):
 
 # A counted row whose number does not tell it from a registered one (_UntellingNumbers), neither balance saying
 # more: the two are a pending pair of the same side (``same_side_pairs``), for the user to say. The detail names
-# the registered rows it may repeat, each "member digest:physical row".
-NUMBER_QUESTION_LIMIT = 12
+# the registered rows it may repeat, each "member digest:physical row:digest of its number".
+NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
@@ -3709,7 +3709,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if not told and untelling.no_balance(item, prior, (src, old_member)):
                     # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
                     told = True
-                    number_questions[pos][f"{sha}:{old_number}"] = None
+                    number_questions[pos][
+                        f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"] = None
                 if told and _distinct(item,original,prior,other) or (
                         (sha, old_number) != (members.get(member), number)
                         and _states_another(item, prior, numbers=told)):

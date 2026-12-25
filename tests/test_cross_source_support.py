@@ -493,6 +493,20 @@ def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(cli
     assert frozenset(("PAY-1", "PAY-2")) not in pairs and frozenset(("PAY-1", "PAY-9")) in pairs
 
 
+def test_a_withdrawn_row_is_found_again_by_its_number_only(client, make_case):
+    """PAY-9 withdrawn: PAY-2 was asked about beside PAY-9 and PAY-1, and its own file states PAY-1 apart."""
+    from app import same_side_pairs
+    cid = make_case("Synthetic withdrawn third")
+    register(client, cid, csv_carrier(fees_of("PAY-1", "50.00", "10002")))
+    ninth = register(client, cid, workbook_carrier(fees_of("PAY-9", "59.00", "10004")))
+    register(client, cid, csv_carrier([*fees_of("PAY-1", "50.00", "10002"), *fees_of("PAY-2", "60.00", "10003")]))
+    assert withdraw(client, cid, ninth) == 200
+    numbers = {int(row["id"]): row["trade_no"] for row in client.get(
+        f"/api/v1/cases/{cid}/flows?granularity=observations&page_size=100").json()["items"]}
+    pairs = [{numbers[flow] for flow in pair} for group in same_side_pairs._groups(int(cid))[0] for pair in group["links"]]
+    assert {"PAY-1", "PAY-2"} not in pairs
+
+
 def fees_of(number, amount, counter, balance=""):
     return [posting(number, "2032-06-07 09:00:00", amount, "支", counter=counter, 交易余额=balance),
             posting(number, "2032-06-07 09:00:00", "0.50", "支", counter="10009", 交易余额=balance)]

@@ -12537,6 +12537,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             sign_off, sign_receipt = of_the_sheet(table_amount_sign.perspective_note), of_the_sheet(table_status.receipt_material)
         layout = None
         kept_notes = note_rows.setdefault(sheet["path"], {})
+        titles = []
         sheet_transactions = note_transactions.setdefault(sheet["path"], set())
         forced = (withhold_sheets or {}).get(sheet["path"])
         yen_forced = (withhold_yen or {}).get(sheet["path"])
@@ -13668,10 +13669,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     at > section for at in sheet_transactions)) if layout is not None and layout[0] == section else None
                 if told == "line":
                     kept_notes[index] = list(row)
+                elif told == "words" and _cell_present(row[0]):
+                    titles.append(index)
                 elif (told is None or _labels_currency(kept_notes.get(index - 1), row)) and (
                         index - 1 in kept_notes or _note_row(stated) is not None):
                     kept_notes[index] = list(stated)
             member_count += 1
+        for index in titles:
+            # Right above the next header, over a blank line too, it is that part's heading line (人民币 above, 美元账户 below).
+            following = next((at for at in range(index + 1, len(raw_rows) + 1) if any(map(_cell_present, raw_rows[at - 1] or ()))), None)
+            if following in document["header_rows"]:
+                kept_notes[index] = list(raw_rows[index - 1])
         if len(document["header_rows"]) > 1:
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
                 if pending.get("reason_code") == "query_name_unverified":

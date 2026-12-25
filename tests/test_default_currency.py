@@ -758,6 +758,21 @@ def test_a_currency_line_in_a_first_column_of_names(line, at, booked):
     assert len(plan["rows"]) == booked
 
 
+@pytest.mark.parametrize("first", ["户名", "账户名称", "开户行", "交易时间"])
+@pytest.mark.parametrize("words", ["美元账户", "（美元）"])
+@pytest.mark.parametrize("blank", [0, 1, 2], ids=["no blank line", "blank below", "blank around"])
+def test_a_currency_line_above_the_next_header_is_that_parts_heading(first, words, blank):
+    head = [first, *(name for name in ("交易时间", "本方账号", "对方账号", "收付标志", "交易金额") if name != first)]
+    def paid(day):
+        cells = {"交易时间": f"2026-01-0{day} 10:00:00", "本方账号": "SYN-OWN-0001", "对方账号": "SYN-OTHER-0003", "收付标志": "出", "交易金额": "1.03"}
+        return [cells.get(name, "合成支行") for name in head]
+    empty = [""] * len(head)
+    rows = [head, paid(1), paid(2), *[empty] * (blank == 2), [words, *empty[1:]], *[empty] * (blank > 0), head, paid(3), paid(4)]
+    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
+                              _structure_reading=True)
+    assert plan["rows"] == []
+
+
 def test_a_bank_cell_below_a_yuan_subtotal_changes_no_other_row():
     rows = [["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "对方开户行"],
             ["2026-01-01 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0003", "出", "1.03", "合成支行"],
