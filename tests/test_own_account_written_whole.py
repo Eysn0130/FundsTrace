@@ -308,7 +308,7 @@ def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):
     ("{}（外币一本通）", True), ("{}(多币种)", True), ("{}(本外币一本通)", True), ("{}-USD-1", True), ("{}USD户名：张三", True),
     ("{}/USD开户行:合成行", True), ("{}美元账号名称：张三", True), ("{} 人民币一般户", False),
     ("美元一般户 {}", True), ("美元基本户（{}）", True), ("{}（对公美元一般户）", True), ("{} 某某公司美元一般户", True), ("{} 外汇资本金账户", True),
-    ("{} 美金一般户", True), ("{}（工行美元卡）", True), ("{} 双币卡", True), ("{}（对公美元结算）", True), ("{}（现汇户）", True), ("{}（外汇活期）", True), ("{}（日币户）", True), ("{}（美圆户）", True), ("{} 罗美金", False), ("{} 当日币种:人民币", False), ("{} 张美圆", False), ("{}港币", True), ("USD {}", True), ("USD{}", True), ("usd-{}", True), ("{}/CNY", False), ("{} 张福林", False), ("{} 不办理美元业务", False),
+    ("{} 美金一般户", True), ("{}（工行美元卡）", True), ("{} 双币卡", True), ("{}（对公美元结算）", True), ("{}（现汇户）", True), ("{}（外汇活期）", True), ("{}（日币户）", True), ("{}（美圆户）", True), ("{} 罗美金", False), ("{} 当日币种:人民币", False), ("{} 张美圆", False), ("{} 美圆", True), ("{} 对公美圆", True), ("{}港币", True), ("USD {}", True), ("USD{}", True), ("usd-{}", True), ("{}/CNY", False), ("{} 张福林", False), ("{} 不办理美元业务", False),
     ("{} 人民币户", False), ("{} 户名：美元张", False),
 ])
 def test_a_foreign_currency_written_beside_the_number(beside, foreign):

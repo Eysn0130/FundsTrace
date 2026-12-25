@@ -75,11 +75,20 @@ def test_a_layout_beside_the_exact35_signature_counts_the_payment_once(client, m
 
 # D4 (2026-12-04): a negative with 出 agrees and is booked; one against 进 is
 # a sign conflict, still not admitted.
-@pytest.mark.parametrize("changes", [{"交易金额": "-12.34", "借贷标志": "进"}, {"交易金额": "12.345"}, {"币种": "unknown"},
+@pytest.mark.parametrize("changes", [{"交易金额": "-12.34", "借贷标志": "进"}, {"交易金额": "12.345"},
     {"借贷标志": "unknown"}, {"交易时间": "unknown"}])
 def test_35_reference_roles_do_not_relax_core_values(client, make_case, changes):
     _, result = accepted(client, make_case("Synthetic workbook admission controls"), [("rows.xlsx", workbook([row(**changes)], stale=True))], scope_bank=None)
     assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 1
+
+
+def test_35_currency_nobody_can_read_counts_as_written(client, make_case):
+    """Ruling of 2026-12-24: the row counts in the currency its cell writes, never as yuan."""
+    cid = make_case("Synthetic workbook unread currency")
+    _, result = accepted(client, cid, [("rows.xlsx", workbook([row(**{"币种": "unknown"})], stale=True))], scope_bank=None)
+    assert result["ok"] == 1 and counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
+    assert result["table_summary"]["currency_totals"] == {"UNKNOWN": "12.34"}
+    assert asked(client, cid, result) == ["currency"]
 
 
 def test_35_status_nobody_can_read_counts_and_is_asked_about(client, make_case):
@@ -231,7 +240,10 @@ def test_other_workbooks_do_not_select_reference_policy(client, make_case, monke
     book.close()
     view = preview(client, make_case("Synthetic unsupported reference scope"), output.getvalue(), "synthetic.xlsx")
     assert view["reference_policy"] is view["reference_policy_basis"] is None
-    assert view["stats"]["accepted"] == 0 and view["table_summary"]["unresolved"] > 0
+    # No reference policy is chosen, and the rows count as at the ordinary entry (ruling of 2026-12-24).
+    counted = 2 if change in ("repeated_region", "second_sheet") else 1
+    assert view["stats"]["accepted"] == counted and view["table_summary"]["unresolved"] == 0
+    assert view["table_summary"]["currency_totals"] == {"CNY": f"{counted * 12.34:.2f}"}
     if change == "duplicate_role":
         session = f"/api/v1/cases/{view['case_id']}/imports/{view['import_id']}"
         manual = client.post(session + "/preview", json={

@@ -118,10 +118,19 @@ def test_unknown_padding_and_an_unread_status_keep_no_payment_out(client, make_c
     assert asked(client, cid, receipt) == (["status"] if "交易是否成功" in changes else [])
 
 
-@pytest.mark.parametrize("changes", [{"交易金额": "12.345"}, {"币种": "unknown"}, {"借贷标志": "unknown"}])
+@pytest.mark.parametrize("changes", [{"交易金额": "12.345"}, {"借贷标志": "unknown"}])
 def test_invalid_financial_values_are_not_admitted(client, make_case, changes):
     _, receipt = accepted(client, make_case("Synthetic uniform financial controls"), [("rows.csv", payload([row(**changes)], COLUMNS))], scope_bank=None)
     assert receipt["ok"] == 0 and receipt["table_summary"]["unresolved"] == 1
+
+
+def test_a_currency_nobody_can_read_counts_as_written_and_is_asked_about(client, make_case):
+    """Ruling of 2026-12-24: the row counts in no known currency, never in yuan."""
+    cid = make_case("Synthetic uniform open currency")
+    _, receipt = accepted(client, cid, [("rows.csv", payload([row(**{"币种": "unknown"})], COLUMNS))], scope_bank=None)
+    assert receipt["ok"] == 1 and receipt["table_summary"]["unresolved"] == 0
+    assert receipt["table_summary"]["currency_totals"] == {"UNKNOWN": "12.34"}
+    assert asked(client, cid, receipt) == ["currency"]
 
 
 def test_query_only_owner_takes_its_identity_from_the_query_columns(client, make_case):

@@ -6,7 +6,7 @@ import {
   Tag, SlidersHorizontal, Info, BookOpenText
 } from '@phosphor-icons/react'
 import {
-  PanePropsCollapseIcon, ScanOcrIcon, SourceTraceIcon, VersionHistoryIcon
+  PanePropsCollapseIcon, ReviewPendingIcon, ScanOcrIcon, SourceTraceIcon, VersionHistoryIcon
 } from './icons.jsx'
 import {Type, Empty, IconButton, fullDate, sourceType, DocIcon, plain, readable} from './atoms.jsx'
 import {Neighbors} from './graph.jsx'
@@ -34,6 +34,8 @@ function FileDetails({book,doc,select,byFile,history}){
         {doc.parts?.length>1&&<><dt><Stack size={14} aria-hidden/>分段提炼</dt><dd>{doc.parts.length} 段</dd></>}
         {Object.keys(doc.scans||{}).length>0&&<><dt><ScanOcrIcon size={14} aria-hidden/>本机识别</dt>
           <dd className="warn">{Object.keys(doc.scans).length} 页待核图</dd></>}
+        {doc.unread?.length>0&&<><dt><ReviewPendingIcon size={14} aria-hidden/>未读出</dt>
+          <dd className="warn">{doc.unread.map(text=><div key={text}>{text}</div>)}</dd></>}
       </dl>
     </section>
     <section className="properties">

@@ -16,19 +16,15 @@ from ... import paths as app_paths
 def reason(error, suffix):
     cause = str(error)
     if isinstance(error, UnicodeDecodeError):
-        return "请将文本另存为 UTF-8。"
+        return "请将文本另存为 UTF-8 或 GB18030。"
     if "Oversized" in cause or "trial context" in cause or "Too many" in cause:
         return "超出可安全处理的范围，请按章节拆开或减少表格大小。"
-    if "Formula" in cause:
-        return "含公式。请另存仅包含已核实显示值的副本。"
-    if "round" in cause or "precision" in cause:
-        return "显示格式会隐藏精度，请将需要保留的值另存为文本。"
     if "OCR" in cause:
         return "本机未识别出文字，请检查图像清晰度和 Windows 识别语言。"
     if "page count" in cause:
         return f"PDF 超过 {materials.MAX_PAGES} 页或没有可读页面。"
     if suffix == ".xlsx":
-        return "请检查表格格式。复杂数值格式、公式和含宏的文件需要另存为文本值。"
+        return "无法读取，请检查文件是否损坏、加密或含宏。"
     if suffix in materials.IMAGES:
         return "请使用清晰的单张 JPEG 或 PNG，图片不超过 2500 万像素。"
     return "无法读取，请检查格式、加密或损坏情况。"
@@ -41,15 +37,15 @@ def parse_batch(inputs):
         name = item["name"]
         suffix = Path(name).suffix.lower()
         raw = base64.b64decode(item["data"], validate=True)
-        scans = {}
+        scans, unread = {}, []
         try:
-            parts, blocks = materials.carriers(name, raw, scans=scans)
+            parts, blocks = materials.carriers(name, raw, scans=scans, unread=unread)
         except Exception as error:
             results.append({"error": reason(error, suffix)})
             continue
         results.append({"sections":len(blocks), "characters":sum(len(b["text"]) for b in blocks),
                         "first":blocks[0]["where"], "last":blocks[-1]["where"],
-                        "parts":len(parts), "scans":scans})
+                        "parts":len(parts), "scans":scans, "unread":unread})
     return results
 
 
@@ -92,7 +88,7 @@ def inspect(root, version, docs, uploads, *, run=run_isolated):
         try:
             materials.validate(name, data)
         except ValueError as error:
-            row["error"] = ("文本必须为 UTF-8，包含 1 至 60,000 个字符。" if Path(name).suffix.lower() in materials.PLAIN
+            row["error"] = ("文本必须为 UTF-8 或 GB18030，包含 1 至 60,000 个字符。" if Path(name).suffix.lower() in materials.PLAIN
                             else "请核对扩展名、文件名和大小，单份不超过 12 MiB。")
             continue
         candidates.append({"index":i, "name":name, "data":base64.b64encode(data).decode(), "sha256":digest})

@@ -158,6 +158,11 @@ def test_same_account_reported_debit_is_separate_from_funds_attribution(
     [anchor] = client.get(job + "/records", params={
         "member_path": member, "source_row": 2,
     }).raise_for_status().json()["items"]
+    if account == "000000":
+        # Zeros name nobody (F85), so the row waits for its own account, as at the ordinary entry.
+        assert (anchor["disposition"], anchor["reason_code"], anchor["flow_id"]) == ("unresolved", "missing_identity", None)
+        assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+        return
     anchor_id = anchor["flow_id"]
     card = client.get("/api/context/" + anchor_id, params={
         "case_id": case, "x": 1, "side": "payee", "review": True,
