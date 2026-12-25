@@ -1,4 +1,5 @@
 import {versionViews} from './preview-versions.js';
+import {fullText,settleSheets,textMeasure,withoutGeneralAlignment} from './sheet-display.js';
 // References belong to the displayed document occurrence. The parent owns the
 // conversation draft and assigns its numbers; this surface owns only anchors.
 const FILE = '[data-textpreview-state=text][data-textpreview-url^="dsh-resource://file/session/"]';
@@ -93,15 +94,22 @@ function sheetExcerpt(sheets,{sheet,address}) {
     if (r+1<top || r+1>bottom || c+1<first || c+1>last ||
         config?.rowhidden?.[r]===0 || config?.colhidden?.[c]===0) continue;
     if (v?.mc && (v.mc.r!==r || v.mc.c!==c)) continue;
-    if (typeof v?.m!=='string') return null;
-    if (!v.m) continue;
+    const shown=fullText(v);
+    if (typeof shown!=='string') return null;
+    if (!shown) continue;
     let name='';
     for (let n=c+1;n;n=Math.floor((n-1)/26)) name=String.fromCharCode(65+(n-1)%26)+name;
-    const line=name+(r+1)+' = '+v.m;
+    const line=name+(r+1)+' = '+shown;
     if ((length+=line.length+1)>LIMIT+1) return {tooLarge:true};
     lines.push(line);
   }
   return {text:lines.join('\n') || '所选范围无显示值'};
+}
+// The view speaks what it draws. A cell drawn shortened or as ### is quoted by its full display text.
+function cellExcerpt(sheets,{sheet,address}) {
+  const selected=sheets?.filter(s=>s.name===sheet), [,letters,row]=/^([A-Z]+)(\d+)$/.exec(address);
+  const c=[...letters].reduce((n,ch)=>n*26+ch.charCodeAt(0)-64,0)-1;
+  return selected?.length===1 ? fullText(selected[0].celldata?.find(item=>item.c===c && item.r===row-1)?.v) : undefined;
 }
 
 function sheetAnchor(body, target) {
@@ -286,6 +294,7 @@ export function mountPreviewAnnotations(ctx, React) {
   // Other workers and the system clipboard are not involved.
   const displayedSheets=new WeakMap();
   const WorkerClass=window.Worker;
+  let textWidth;
   if (window.frameElement.classList.contains('op-frame') && !window.frameElement.classList.contains('op-tools')) {
     const observe=new Proxy(WorkerClass,{construct(target,args,newTarget){
       const worker=Reflect.construct(target,args,newTarget);
@@ -304,6 +313,7 @@ export function mountPreviewAnnotations(ctx, React) {
             const extra=rows*cols-s.row*s.column;
             if(extra<=spare){s.row=rows;s.column=cols;spare-=extra;}
           }
+          settleSheets(sheets,textWidth ||= textMeasure());
         },{capture:true,once:true,signal});
         const copy=message?.bytes;
         if (copy instanceof Uint8Array && copy.byteLength<=8*1024*1024) {
@@ -322,7 +332,11 @@ export function mountPreviewAnnotations(ctx, React) {
             },{once:true,signal});
           }
         }
-        return post.call(this,message,...rest);
+        if (message?.format!=='xlsx' || !(copy instanceof Uint8Array)) return post.call(this,message,...rest);
+        withoutGeneralAlignment(copy).catch(()=>copy).then(bytes=>{
+          if (bytes===copy || bytes.length>message.limits.maxBytes) post.call(worker,message,...rest);
+          else post.call(worker,{...message,bytes},[bytes.buffer]);
+        });
       };
       return worker;
     }});
@@ -642,6 +656,11 @@ export function mountPreviewAnnotations(ctx, React) {
       if (!excerpt) { unavailable();return; }
       if (excerpt.tooLarge) { unavailable('选区内容超过 4000 字，请缩小选区。');return; }
       source.excerpt=excerpt.text;
+    } else if (loc.type==='sheet') {
+      const display=displayedSheets.get(selected.root.querySelector('[data-ft-byte-body]'));
+      const full=display?.bytes===bytes ? cellExcerpt(display.sheets,loc) : undefined;
+      if (full) source.excerpt=full;
+      else if (/^#+$/.test(source.excerpt)) { unavailable();return; }
     }
     let image=selected.image;
     if (bytes && loc.type==='region') {
