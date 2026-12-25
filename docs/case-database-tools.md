@@ -21,6 +21,17 @@
 - 同一次提问从首轮起即可申请推理票，后续各轮复用本题已算过的前文。提问之间、会话之间和案件之间不复用。
 - 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。[生命周期用例](../desktop/harness/tests/canvas-lifecycle.mjs)以锁定版会话命令、真实压缩与内存接收端核对切换、拒绝和回收，不调用外部模型或上传日志。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
 
+## 本案文件的保护
+
+- [保护插件](../desktop/harness/workbench/file-guard.mjs)只管案件工作文件夹里“本案文件”能列出的文件。导入原件和应用数据目录不在它的范围内。
+- 纯文本工具（`write`、`edit`、`str_replace_editor`、`apply_patch`）写 Office、PDF、图片、压缩包或内容为二进制的文件时，调用在执行前被拒绝，新建和覆盖都一样。
+- 其他可能写文件的工具运行前，[副本模块](../desktop/harness/workbench/file-copies.mjs)把每个现有文件复制到案件目录下的 `file-copies/`。副本留不成就不执行。不认识的新工具按会写文件处理。
+- 工具运行后逐个比对。格式已不是文件名所示、打不开，或丢了原有的批注、页眉、图片、工作表等内容的，立即恢复原文件。用户的话里要求删除内容时，后一项不恢复。Office 文件另用随包引擎试开。
+- 正常改动保留新文件，并列出文字或单元格的改动。改动前的一份留在同一文件夹，名为“原名（修改前-摘要）”，可在“本案文件”打开或改名恢复。Agent 自己上一次写的版本不再留。删除的文件同样留一份，改名和移动不留。
+- 命令转入后台后，后续每次调用前再核对一次。Host 中途退出的，下次启动时核对。做了什么由程序写在答复末尾。
+- 脚本运行中的内容程序看不到，只能在运行后恢复。文件夹超过 2,000 个文件或 6 层时，列表以外的文件不受保护。
+- 升级 DSH 时核对工具名单、四个事件和写文件工具的参数名，运行 `node --test desktop/tests/agent-file-guard.test.cjs`，再用 `FT_HARNESS_STAGE` 和 `FT_HARNESS_NODE` 运行 `node desktop/harness/tests/file-guard.mjs`。
+
 ## 查表和计数
 
 先调用 `case_db_schema({})` 获取本次表名、行数、字段含义和类型。画布上接着追问时，表结构已在同一会话里，可直接查询，后台复审每题仍须先查。画布的汇总另附所选流水按币种和方向的合计，由程序算好，模型不自行相加。按对方分组时注明出、入各是谁付谁收。以下五张表都只有当前案件的数据。
