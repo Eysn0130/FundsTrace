@@ -1,5 +1,4 @@
 """One missing or damaged original withholds its own document and pages only, until the same file is supplied again."""
-from contextlib import nullcontext
 import json
 import re
 
@@ -196,9 +195,34 @@ def test_an_amount_never_moves_to_another_link(desk):
     assert prepare(f"见 {two}") == f"见 {last}"
     assert prepare(f"尾期 {two}，首期 {one}，又 {two}") == f"尾期 {last}，首期 {first}，又 {last}"
     assert prepare(f"新 {plain}") == "新 [[Topic|关联页]]"
-    for number in ("0", "3", "99"):  # no such label of its own
-        with pytest.raises(ValueError, match="无法核对") if number != "3" else nullcontext():
-            assert prepare(one.replace("文字 1", "文字 " + number)) == "[[Topic|关联页]]"
+    # In another note it still is that link, or none.
+    assert notes.prepare(root, library.state(root), dict(title="另存", aliases=[], content=one))["content"] == first
+    with pytest.raises(ValueError, match="无法核对"):
+        prepare(one.replace("原显示文字 ", "原显示文字 0"))
+    # A draft kept until the original is back is not saved with the reader's notice in it.
+    assert supply(client, now, now["view"]["documents"][1]["id"], SECOND[1]).status_code == 200
+    with pytest.raises(ValueError):
+        prepare(shown)
+    with pytest.raises(ValueError, match="无法核对"):
+        prepare("见 [[Topic|" + one.partition("|")[2])
+
+
+def test_a_label_in_a_table_is_hidden_and_a_bracketed_title_stays_whole(desk):
+    client, window, intact, _ = desk
+    root = paths.case_root("7")
+    path = root / library.state(root)["head"] / "view.json"
+    view = engine.read(path)
+    next(p for p in view["pages"] if p["id"] == "other")["title"] = "关联[附件]页"
+    text = "| 期 | 款 |\n| --- | --- |\n| 首 | [[Topic\\|人民币 500.00 元]] |\n\n[[Topic]]"
+    view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", text))
+    view["note_ids"] = ["n1"]
+    view["graph"]["nodes"].append({"slug": "synthesis/ft-1"})
+    engine.write(path, view)
+    damage_original(path_of(intact, 1), "missing")
+    shown = row(bind(client, window, request=3).json(), "n1")["content"]
+    assert "500" not in shown and "附件" not in shown and "\\|待补原件" in shown
+    saved = notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=shown + "。"))
+    assert saved["content"].endswith("[[Topic|关联［附件］页]]。") and "人民币 500.00 元]] |" in saved["content"]
 
 
 def test_adding_the_lost_file_again_points_to_its_document(desk):

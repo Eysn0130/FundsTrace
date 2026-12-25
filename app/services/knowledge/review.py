@@ -29,16 +29,19 @@ _SOURCE_PREFIX = re.compile(r"(?:来源于?|出处|出自|来自|源自|摘自|�
 _SOURCE_SUFFIX = re.compile(r"[\s》*]*(?:中|内)?(?:记载|载明|显示|证明|指出|可知|[：:])")
 _SOURCE_COLUMN = re.compile(r"来源|出处|原文|依据|凭证|引用|证据")
 _OLD_LABEL = re.compile(r"待核条目 [0-9a-f]{10}")  # titles of held pages before they quoted their original
-_HIDDEN_LABEL = re.compile(r"（原显示文字 (\d+)）")
+LOST = "待补原件："  # begins the title of a page whose original is lost
 _SUMMARY_LABEL = re.compile(r"(.+) · 摘要(?: \d+)?")
 
 
-def hidden_label(title, label):
-    """Which link of the stored page a label of the reader stands for (counted from 1), None for a plain title."""
-    if not label.startswith(title):
-        return None
-    match = _HIDDEN_LABEL.fullmatch(label[len(title):])
-    return int(match[1]) if match else None
+def parts(match):
+    """(target, bar, label) of a link. In a table the bar is written \\|."""
+    target, bar, label = match[1].replace("\\|", "|").partition("|")
+    return target, ("\\|" if "\\|" in match[1] else bar), label.strip()
+
+
+def hidden_mark(target, label):
+    """What stands for a label that cannot be shown: made of the label itself, so it can only ever mean this one."""
+    return "（原显示文字 " + hashlib.sha256(f"{target}\0{label}".encode()).hexdigest()[:10] + "）"
 
 
 def table_link_columns(text):
@@ -413,7 +416,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             continue
         if p["slug"] in withheld:
             # Its title and address came from the original that is gone, like its text.
-            title = base = "待补原件：" + re.sub(r"[\[\]|]", " ", withheld[p["slug"]][0])
+            title = base = LOST + re.sub(r"[\[\]|]", " ", withheld[p["slug"]][0])
             count = 1
             while title in taken:
                 count += 1
@@ -466,36 +469,25 @@ def project(view, folder, *, allow_helper=True, workspace=False):
 
     held = {neutral[slug]: next(p["title"] for p in view["pages"] if p["slug"] == slug) for slug in withheld}
 
-    def numbered(replace):
-        """`replace` for one text. A label of its own on a link to a withheld page cannot be shown, and may be an amount.
-        The reader's words for it carry the number of the link, so that an edit gives back this very label (notes.prepare)."""
-        count = 0
-
-        def one(match):
-            nonlocal count
-            count += 1
-            dest, title = labels.get(match[1].split("|")[0], (None, None))
-            alias = match[1].replace("\\|", "|").partition("|")[2].strip()
-            result = replace(match)
-            if dest in held and alias and alias != held[dest] and result == f"[[{dest}|{title}]]":
-                return f"[[{dest}|{title}（原显示文字 {count}）]]"
-            return result
-        return one
-
     def link(match):
-        key = match[1].split("|")[0]
+        key, bar, alias = parts(match)
         if key not in labels:
             return match[0]
-        return "[[%s|%s]]" % labels[key]
+        dest, title = labels[key]
+        return f"[[{dest}{bar or '|'}{title}{marked(dest, alias)}]]"
+
+    def marked(dest, alias):
+        """A label of its own on a link to a withheld page may be an amount. It is not shown, but an edit gives it back."""
+        return hidden_mark(dest, alias) if dest in held and alias and alias != held[dest] else ""
 
     def manual_link(match):
-        key, _, alias = match[1].partition("|")
+        key, bar, alias = parts(match)
         if key not in labels:
             return match[0]
         dest, safe_title = labels[key]
         if not alias or alias in labels or _OLD_LABEL.fullmatch(alias) or ungrounded_claim(alias, ""):
-            alias = safe_title
-        return "[[" + dest + "|" + alias + "]]"
+            alias = safe_title + marked(dest, alias)
+        return "[[" + dest + (bar or "|") + alias + "]]"
 
     def replace_keys(row):
         result = dict(row)
@@ -567,7 +559,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             return
         content = edit["content"]
         if targets.keys() & neutral.keys():
-            content = rewrite(content, numbered(manual_link), allow_helper=allow_helper)
+            content = rewrite(content, manual_link, allow_helper=allow_helper)
         outgoing[page["slug"]] = [neutral.get(key, key) for key in targets]
         page.update(content=content, summary="", edited=True)
 
@@ -586,7 +578,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if workspace and p["id"] in edits and (not sources or p["page_type"] in ("index", "overview")):
             raise ValueError("无法在笔记或导航页上应用修订。")
         if p.get("id") in notes:
-            pages.append({**p, "manual": True, "content": rewrite(p["content"], numbered(manual_link), allow_helper=allow_helper)})
+            pages.append({**p, "manual": True, "content": rewrite(p["content"], manual_link, allow_helper=allow_helper)})
             continue
         if not sources or p["page_type"] in ("index", "overview"):
             # WeKnora's index can repeat summaries from other pages. Navigation
@@ -626,7 +618,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             p.update(content=excerpt, draft=p["content"], summary="", risk=reason,
                      riskText=unsure or risk_text(reason, plain, origin), pending=not resolved, excerpt=True, reviewed=resolved)
         else:
-            p["content"] = rewrite(p["content"], numbered(link), allow_helper=allow_helper)
+            p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
             if p.get("summary") and (page_risk(p["summary"], origin, proof) or name_risk(p["summary"], p)):
                 p["summary"] = ""
             if workspace:

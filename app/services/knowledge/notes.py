@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from . import library
 from . import review
-from .wiki_links import links, rewrite, without_broken
+from .wiki_links import ANY_LINK, rewrite
 from .engine import read, write
 from .materials import lost
 
@@ -134,20 +134,21 @@ def prepare(root, before, data):
         canonical[review.folded_slug(p["slug"])].add(p["id"])
 
     targets = {}
-    withheld = {p["id"]: p["title"] for p in visible if p.get("risk") == "source"}
-    was = None
+    withheld = {p["id"]: p for p in visible if p.get("risk") == "source"}
 
-    def hidden(dest, number):
-        """The label that link `number` of the stored text has, which the reader could only number."""
-        nonlocal was
-        if was is None:
-            edit = (view.get("page_edits", {}).get(key) or {}).get("content") if wiki and not wiki.get("revision_held") else None
-            text = edit or by_id[key]["content"] if key else ""
-            was = links(text if edit or not wiki else without_broken(text))
-        slug, _, label = was[number - 1][1].replace("\\|", "|").partition("|") if 0 < number <= len(was) else ("", "", "")
-        if slug != by_id[dest]["slug"] or not label.strip():
-            raise ValueError("双链的原显示文字无法核对，请重新打开页面，或自己写明这条双链的显示文字。")
-        return label
+    def reader_label(dest, label):
+        """The words behind the notice that the reader shows on a link to a page whose original is lost."""
+        page = withheld.get(dest)
+        if page and label in ("", page["title"]):
+            # The target's own title, shown as the notice until the original is back.
+            return re.sub(r"[\[\]|]", lambda m: "［］｜"["[]|".index(m[0])], by_id[dest]["title"])
+        for text in [*(p.get("content") or "" for p in view["pages"]),
+                     *(edit["content"] or "" for edit in view.get("page_edits", {}).values())] if page else ():
+            for match in ANY_LINK.finditer(text):
+                words = review.parts(match)[2]
+                if words and label.endswith(review.hidden_mark(page["slug"], words)):
+                    return words
+        raise ValueError("双链的原显示文字无法核对。请重新打开页面，或自己写明这条双链的显示文字。")
 
     def resolve(match):
         name, _, label = match[1].replace("\\|", "|").partition("|")
@@ -161,11 +162,8 @@ def prepare(root, before, data):
         if dest == key:
             raise ValueError("请移除页面对自身的引用。")
         page = by_id[dest]
-        number = review.hidden_label(withheld[dest], label.strip()) if dest in withheld else None
-        if number is not None:
-            label = hidden(dest, number)
-        elif dest in withheld and label.strip() in ("", withheld[dest]):
-            label = page["title"]  # shown as the reader's notice until the original is back
+        if label.strip().startswith(review.LOST) or dest in withheld and not label.strip():
+            label = reader_label(dest, label.strip())
         elif wiki and (dest not in withheld and slugs.get(page["slug"]) != dest or "|" in label):
             raise ValueError("请检查双链目标和显示文字。")
         if len(canonical[review.folded_slug(page["slug"])]) != 1:
