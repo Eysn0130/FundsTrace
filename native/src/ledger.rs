@@ -71,8 +71,9 @@ fn preceding(clocks: &Bound<'_, PyList>) -> PyResult<Vec<i64>> {
 
 /// `source_ledger.preceding_postings`.
 #[pyfunction]
-fn preceding_postings(clocks: &Bound<'_, PyList>) -> PyResult<Vec<i64>> {
-    guarded(|| preceding(clocks))
+fn preceding_postings<'py>(clocks: &Bound<'py, PyList>) -> PyResult<Bound<'py, PyList>> {
+    // The list is built inside the guard: PyO3 panics when Python has no memory for it.
+    guarded(|| PyList::new(clocks.py(), preceding(clocks)?))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

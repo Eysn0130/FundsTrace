@@ -115,21 +115,40 @@ def test_balance_change_equals_rereading_the_ledger(either, seed):
     ["0001-01-01 00:00:00", "9999-12-31 23:59:59.999999"],
     ["2023-02-29 00:00:00"], ["1900-02-29 00:00:00"], ["2024-13-01 00:00:00"], ["2024-01-01 24:00:00"], ["2024-01-01 00:00:60"],
     ["0000-01-01 00:00:00"], ["2024-04-31 00:00:00"], ["２０２４-01-01 00:00:00"], [""], ["2024-01-01 00:00:00", None]])
-def test_every_spelling_gives_the_python_answer(monkeypatch, clocks):
+def test_every_spelling_gives_the_defined_answer(either, clocks, monkeypatch):
     def answer(module):
         monkeypatch.setattr(source_ledger, "_native", module)
         try:
             return source_ledger.preceding_postings(clocks)
         except (TypeError, ValueError) as error:
             return type(error), str(error)
+    chosen = source_ledger._native
     expected = answer(None)
-    assert answer(rust) == expected
+    assert answer(chosen) == expected
     if isinstance(expected, list):
         stamps = [datetime.fromisoformat(clock) for clock in clocks]
         for stamp, found in zip(stamps, expected):
             latest = max((other for other in stamps if other < stamp), default=None)
             assert found == (source_ledger.ORDER_UNKNOWN if stamps.count(stamp) > 1 or stamps.count(latest) > 1
                              else source_ledger.NONE_BEFORE if latest is None else stamps.index(latest))
+
+
+@pytest.mark.skipif(rust is None, reason="run scripts/build_native.py first")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_refused_memory_is_declined():
+    """One refused allocation while the answer is handed to Python leaves the input to Python, whatever PyO3 does."""
+    memory = pytest.importorskip("_testcapi")
+    clocks = [str(datetime(2024, 1, 1) + timedelta(seconds=number)) for number in range(2000)]
+    refused = 0
+    for start in range(0, 1500, 50):
+        memory.set_nomemory(start, start + 1)
+        try:
+            rust.preceding_postings(clocks)
+        except (rust.Declined, MemoryError):
+            refused += 1
+        finally:
+            memory.remove_mem_hooks()
+    assert refused
 
 
 def test_a_ledger_of_100_000_rows_is_read_once(either, monkeypatch):

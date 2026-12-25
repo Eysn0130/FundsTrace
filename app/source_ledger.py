@@ -1048,7 +1048,10 @@ class Book(list):
 
     @cached_property
     def _positions(self):
-        return {row["source_row"]: position for position, row in reversed(list(enumerate(self)))}
+        positions = {}
+        for position, row in enumerate(self):
+            positions.setdefault(row["source_row"], position)
+        return positions
 
     def at(self, source_row):
         """The first row held for this physical row."""
