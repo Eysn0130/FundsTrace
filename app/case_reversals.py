@@ -22,7 +22,7 @@ payment that went through, as in one file (``table_amount_sign._never_moved``), 
 """
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
@@ -258,27 +258,39 @@ def _file(row):
 def _name_currencies(books):
     """Move a pair kept out whose currency nobody can read, or a row of one, to the currency the other original names.
 
-    ``open_currency_twins_sql`` does so for the rows that are flows, on the same terms: one moment, amount, balance and
-    way, a transaction number or a clock, and one currency alone among those who name it."""
+    ``open_currency_twins_sql`` does so for the rows that are flows. Here a row is another original's print on the terms
+    ``_pairs`` matches it on, or on one moment, balance and way where the wording or the other party differs, and one
+    currency alone stands among those who name it. Where nothing proves the likeness, the pair moves all the same,
+    so that it is asked about as it is between two files of one currency: a row goes only if nothing beside it is of
+    its amount."""
     unread = [key for key in books if key[1] not in KNOWN_CURRENCIES]
     if not unread:
         return
     told = defaultdict(list)
     for (own, currency), facts in books.items():
         for fact in facts:
-            if fact["balance"] is not None:
-                told[own, fact["time"], fact["amount"], fact["balance"]].append((currency, fact))
+            if currency in KNOWN_CURRENCIES:
+                told[own, fact["time"][:10], fact["amount"]].append((currency, fact))
 
-    def named(own, fact):
-        return {currency for currency, other in told.get((own, fact["time"], fact["amount"], fact["balance"]), ())
-                if currency in KNOWN_CURRENCIES and (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]
+    def one(fact, other):
+        if _alike(fact, other) and _same_posting(fact, other):
+            return fact["time"] == other["time"] or fact["midnight"] or other["midnight"]
+        return (fact["time"] == other["time"] and fact["balance"] is not None and fact["balance"] == other["balance"]
                 and sign._read(fact, {}) == sign._read(other, {}) and (
                     fact["number"] == other["number"] and (fact["number"] or not fact["midnight"])
-                    or bool(fact["number"]) != bool(other["number"]) and not fact["midnight"])}
+                    or bool(fact["number"]) != bool(other["number"]) and not fact["midnight"]))
+
+    def named(own, fact, sole):
+        met = [(currency, other) for currency, other in told.get((own, fact["time"][:10], fact["amount"]), ())
+               if (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]]
+        return ({currency for currency, other in met if one(fact, other)}
+                or {currency for currency, other in met if (fact["kept"] or sole) and not fact["midnight"]
+                    and fact["time"] == other["time"] and _alike(fact, other)})
 
     for own, currency in unread:
         facts = books.pop((own, currency))
-        said = {fact["record"]: named(own, fact) for fact in facts}
+        amounts = Counter(fact["amount"] for fact in facts)
+        said = {fact["record"]: named(own, fact, amounts[fact["amount"]] == 1) for fact in facts}
         for fact in facts:
             # The two rows of a pair stand in one currency, whichever of them the other original prints.
             found = said[fact["record"]] | (said.get(fact["partner"], set()) if fact["kept"] else set())
@@ -420,9 +432,11 @@ def _in_order(facts):
 
 
 def _alike(first, second):
-    """Whether two rows of two files may be one posting: nothing both write differs. A reversal is told by its
-    wording: its way may be read apart where one table's signs or balances say less than the other's."""
-    return ((first["reversal"] or sign._read(first, {}) == sign._read(second, {})) and first["reversal"] == second["reversal"] and sign._one_party(first, second)
+    """Whether two rows of two files may be one posting: nothing both write differs, but the other party where the moment,
+    way, number and balance are one (``_printed_whole``). A reversal is told by its wording: its way may be read apart where
+    one table's signs or balances say less than the other's."""
+    return ((first["reversal"] or sign._read(first, {}) == sign._read(second, {})) and first["reversal"] == second["reversal"]
+            and (sign._one_party(first, second) or _printed_whole(first, second) and sign._read(first, {}) == sign._read(second, {}))
             and all(not first[key] or not second[key] or first[key] == second[key] for key in ("number", "balance", "sub")))
 
 
@@ -435,7 +449,8 @@ def _unworded(reversal, original, fact):
 
 
 def _printed_whole(reversal, fact):
-    """Whether two rows write one moment, number and balance after it: without the wording no less says that they are one."""
+    """Whether two rows write one moment, number and balance after it: no less says that they are one where the wording
+    is missing or the other party is written differently."""
     return bool(reversal["time"] == fact["time"] and reversal["number"] and reversal["number"] == fact["number"]
                 and not sign.placeholder_number(reversal["number"])
                 and None not in (reversal["balance"], fact["balance"]) and reversal["balance"] == fact["balance"])
