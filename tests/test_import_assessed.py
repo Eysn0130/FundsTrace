@@ -504,17 +504,45 @@ def test_a_heading_the_program_cannot_read_is_open_to_an_answer_alone(heading):
     assert time_of(heading, clocked, ("FUND_AT", clocked)).reason == assessed.RIVAL
 
 
-@pytest.mark.parametrize("heading", ["D1", "T_COL", "某日", "RQ", "SJ", "钟点", "日期", "TIME_1", "时间列", "DATETIME", "日期栏2"])
+@pytest.mark.parametrize("heading", [
+    "", "-", "***", "D1", "T_COL", "某日", "RQ", "SJ", "钟点", "日期", "TIME_1", "时间列", "DATETIME", "日期栏2", "时间(HH:MM:SS)",
+    "日期栏(yyyy-mm-dd)", "日期信息", "时间数据", "具体时间", "当日", "日子", "时间戳记", "DATE_X", "A_DATE", "DATE_STR", "DATES", "COL_F",
+    "字段F", "列G", "F5", "UNNAMED_5", "時間", "日期欄"])
 def test_a_heading_of_day_words_alone_stays_with_the_user(heading):
-    assert assessed._NEUTRAL_TIME.fullmatch(heading.replace("_", ""))
+    result = time_of(heading, clocked)
+    assert not result.supported and result.reason in (assessed.DAY_UNWITNESSED, assessed.SHAPE)
 
 
-@pytest.mark.parametrize("heading", ["JYSJ", "TX_DT", "PMT_AT", "用卡那天", "DONGZHANGRQ", "款子划走之时", "DEAL_DATE"])
-def test_a_heading_with_a_word_of_its_own_is_not_neutral(heading):
-    assert not assessed._NEUTRAL_TIME.fullmatch(heading.replace("_", ""))
+@pytest.mark.parametrize("heading", [
+    "上次交易时间", "上笔交易日期", "前次交易日", "原交易日期", "对方交易时间", "PREV_TXN_DATE", "ORIG_TRAN_DATE", "退款时间", "撤销时间",
+    "冲正日期", "扫描时间", "核销日期", "挂失日期", "結算日期", "對賬日期", "創建時間", "處理時間"])
+def test_a_heading_of_another_event_is_open_to_no_answer(heading):
+    assert (time_of(heading, clocked).status, time_of(heading, clocked).reason) == ("refuted", assessed.SHAPE)
 
 
-def ledger(flags, sizes=None):
+def test_a_long_heading_is_told_at_once():
+    # Nothing in the pattern may be read in two ways: this one would take hours.
+    assert not assessed._names_no_event("时分秒" * 4000 + "单")
+
+
+def test_a_stretch_the_balance_orders_is_enough_to_refuse_a_time_that_runs_back():
+    def table(turned, heading="TRNSFR_TS"):
+        times = [clocked(i) for i in turned]
+        lines = [[times[i], "SYN-A", "贷", "10.00", f"{100 + i * 10 + (500 if i > 7 else 0)}.00", "货款"] for i in range(12)]
+        return assessed.verify(region(lines, [heading, *HEAD[1:]], asked={1}), "trade_time", 1, PROFILE)
+
+    # A posting is missing after the eighth: the balances on either side of the gap still tell their order.
+    assert table(range(12)).path == ANSWER_ONLY
+    assert table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11]).reason == assessed.TIME_AGAINST_ORDER
+    # Under a heading that names the posting one entry booked late settles nothing.
+    late = table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11], "款项发生时间")
+    assert (late.status, late.reason) == ("insufficient", assessed.TIME_AGAINST_ORDER)
+    # A day without a clock is no midnight.
+    mixed = time_of("TRNSFR_TS", lambda i: day(i // 2) if i % 2 else f"{day(i // 2)} 10:00:00")
+    assert mixed.path == ANSWER_ONLY
+
+
+def flagged(flags, sizes=None):
     """A closing ledger whose flag column alone is open; 甲 takes from the balance, 乙 adds to it."""
     balance, lines = 1000, []
     for i, flag in enumerate(flags):
@@ -524,17 +552,22 @@ def ledger(flags, sizes=None):
     return region(lines, asked={3})
 
 
-@pytest.mark.parametrize("flags, supported", [("甲乙" * 5 + "甲", True), ("甲乙" * 5, False), ("乙" * 14, False)])
-def test_a_direction_needs_ten_closing_steps_and_both_ways(monkeypatch, flags, supported):
+@pytest.mark.parametrize("flags, sizes, supported", [
+    ("甲乙" * 5 + "甲", None, True), ("甲乙" * 5, None, False), ("乙" * 14, None, False),
+    # No step reaches the one row that goes the other way; rows of nothing tell nothing of their mark.
+    ("甲" + "乙" * 11, None, False), ("乙" * 11 + "甲", None, False), ("甲乙" * 6, [10, 20] + [0] * 10, False)])
+def test_a_direction_needs_ten_steps_that_move_the_balance_both_ways(monkeypatch, flags, sizes, supported):
     monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
-    result = assessed.verify(ledger(flags), "direction", 3, PROFILE)
+    result = assessed.verify(flagged(flags, sizes), "direction", 3, PROFILE)
     assert result.supported if supported else result.reason in (assessed.CHAIN_MISSING, assessed.CHAIN_BROKEN)
 
 
 def test_a_direction_whose_reverse_closes_as_well_is_not_told():
-    # Nothing moved: any flag fits.
-    result = assessed.verify(ledger("甲乙" * 6, [0] * 12), "direction", 3, PROFILE)
-    assert not result.supported
+    # One account only pays and one only receives, always the same sum: printed the other way round the opposite marks close.
+    lines = [["2026-01-01", account, mark, "10.00", f"{500 + step * i * 10}.00", "货款"]
+             for account, mark, step in (("SYN-A", "借", -1), ("SYN-B", "贷", 1)) for i in range(8)]
+    result = assessed.verify(region(lines, asked={3}), "direction", 3, PROFILE)
+    assert (result.status, result.reason) == ("insufficient", assessed.CHAIN_MISSING)
 
 
 def test_a_second_date_gives_way_only_where_its_heading_names_another_day_or_its_rows_state_one():

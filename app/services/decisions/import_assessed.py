@@ -4,8 +4,9 @@ A model only names a column's use. The program then reads the entire region
 back, asks whether every written cell can carry that use, lists every other
 physical column as a competitor and removes each with a fact it recomputes.
 Money, balance and direction columns must also close every balance step that
-can be computed, at least one, without the rule's minimum of steps. An amount
-needs more (`_moves`, `_its_own`): other columns state every step as well.
+can be computed, at least one, without the rule's minimum of steps. A direction
+needs ten that move the balance, both ways (`_tells_direction`), an amount more
+(`_moves`, `_its_own`): other columns state every step as well.
 
 Unlike the balance-chain rule this proves nothing beyond doubt, so a supported
 result is only a candidate: nothing is adopted without a calibration entry of
@@ -88,9 +89,11 @@ _OTHER_SUBJECT = re.compile(
 # A day of the row's own handling by somebody's system, beside those `table_import._OTHER_ITEM` lists.
 _OTHER_EVENT = re.compile(
     r"提交|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
+    r"|上次|上笔|上一|前次|前笔|下次|下笔|原交易|原日|对方|对手|退款|退汇|撤销|冲正|扫描|核销|挂失"
     r"|处理|归档|确认|登记|授权|放款|[结计付]息|承兑|出票|生效|失效|通知|送达|调取|调证|跑批|批量|兑付|冻结|解冻|起始|截止|预约|计划"
     r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|val(?:ue)?_?d(?:a?t|ay)|val_|matur|due_?d"
-    r"|effect|expir|recei?v|rcv|process|proc_|etl|load|sync|sys_?(?:time|date|dt)|archiv|confirm|notif|regist|batch|creat|updat|modif", re.I)
+    r"|effect|expir|recei?v|rcv|process|proc_|etl|load|sync|sys_?(?:time|date|dt)|archiv|confirm|notif|regist|batch|creat|updat|modif"
+    r"|prev|prior|next_|orig|refund|revers|cancel|scan", re.I)
 # A heading made of nothing but the posting itself and a word for its day or clock.
 _NAMES_POSTING = re.compile(
     r"(?:本笔|该笔|每笔|实际|流水|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
@@ -98,8 +101,9 @@ _NAMES_POSTING = re.compile(
     re.I)
 # A heading made of nothing but words for a day, a clock or a place in the table (时间栏, 日期一, DT, RQ) names no event.
 _NEUTRAL_TIME = re.compile(
-    r"(?:年月日|日期|时间|时刻|时点|钟点|时分秒|时分|[年月日时分秒戳某第栏列项值]|字段|[一二三四五六七八九十0-9]"
-    r"|datetime|timestamp|date|time|day|dtm|dt|tm|ts|column|col|field|fld|val|riqi|shijian|rq|sj|[a-e](?![a-z])|[dt])+", re.I)
+    r"(?:datetime|timestamp|riqi|shijian|dates?|times?|days?|dtm|dt|tm|ts|column|col|field|fld|value|val|string|str|unnamed"
+    r"|rq|sj|yyyy|yy|mm|dd|hh|mi|ss|\d+|(?<![a-z])[a-z](?![a-z])|字段|信息|数据|具体"
+    r"|[年月日天期时间分秒刻点钟戳某第栏列项值当记子一二三四五六七八九十])++")
 _BARE_CLOCK = re.compile(r"时点|时刻|时间补充|时分秒|时分")
 # A date written inside a posting's number, and how many rows on how many days make it a witness.
 _DAY_INSIDE = re.compile(r"(?=(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])))")
@@ -116,8 +120,16 @@ _OWN_NUMBER = re.compile(r"(?:本笔|银行|业务)?交易(?:流水)?(?:号|单�
                          r"(?:trans?|txn|trx|transaction|trade)_?(?:serial_?|seq_?)?(?:no|id|number|num|seq)", re.I)
 
 
+_TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆", "栏创处转进还审录冲销挂笔")
+
+
 def _plain(heading):
-    return unicodedata.normalize("NFKC", heading or "")
+    return table_import._simplified(unicodedata.normalize("NFKC", heading or "")).translate(_TRADITIONAL)
+
+
+def _names_no_event(heading):
+    """Whether a heading, blank ones included, says nothing but day, clock or column."""
+    return all(_NEUTRAL_TIME.fullmatch(word) for word in re.split(r"[\W_]+", _plain(heading).lower()) if word)
 
 
 def names_other(field, heading, profile):
@@ -130,7 +142,7 @@ def names_other(field, heading, profile):
         return False
     if item == "trade_time" and _names_posting(heading, profile):
         return False  # 发生日 is no 生日
-    name = table_import._norm(heading).replace("发生日", "")  # no 生日 in it
+    name = table_import._norm(_plain(heading)).replace("发生日", "")  # no 生日 in it
     return bool(table_import._OTHER_ITEM[item].search(name) or item == "trade_time" and _OTHER_EVENT.search(_plain(heading)))
 
 
@@ -215,6 +227,29 @@ def _roles(region):
     return {role: n for n, role in region.decided.items() if given.count(role) == 1}
 
 
+def _combination(region, roles):
+    """The columns that state every movement and the balance after it under `roles`, or None where they do not."""
+    balance = roles.get("balance")
+    amount, income, expense = (roles.get(name) for name in ("amount", "income_amt", "expense_amt"))
+    if balance is None or (amount is None) == (income is None or expense is None):
+        return None
+    if amount is not None and "direction" not in roles and not any(
+            str(text).strip().startswith("-") for text in _written(region.cells[amount])):
+        # An unsigned amount without a direction column names no movement.
+        return None
+    return import_balance_proof.Combination(
+        amount, *((income, expense) if amount is None else (None, None)), balance,
+        roles.get("direction") if amount is not None else None)
+
+
+def _ledgers(region, roles):
+    """The row indexes of each own account and currency, as printed."""
+    keys, ledgers = [region.cells[roles[name]] for name in ("self_account", "currency") if name in roles], {}
+    for index in range(len(region.rows)):
+        ledgers.setdefault(tuple(cells[index] for cells in keys), []).append(index)
+    return list(ledgers.values())
+
+
 def _chain(region, roles):
     """(steps, closes) of the balance equation under `roles` {field: column}.
 
@@ -225,25 +260,12 @@ def _chain(region, roles):
     None never excludes a competitor."""
     from . import import_queue
 
-    balance = roles.get("balance")
-    amount, income, expense = (roles.get(name) for name in ("amount", "income_amt", "expense_amt"))
-    if balance is None or (amount is None) == (income is None or expense is None):
+    if (combination := _combination(region, roles)) is None:
         return 0, None
-    if amount is not None and "direction" not in roles and not any(
-            str(text).strip().startswith("-") for text in _written(region.cells[amount])):
-        # An unsigned amount without a direction column names no movement.
-        return 0, None
-    combination = import_balance_proof.Combination(
-        amount, *((income, expense) if amount is None else (None, None)), balance,
-        roles.get("direction") if amount is not None else None)
-    keys = [roles[name] for name in ("self_account", "currency") if name in roles]
-    groups = {}
-    for index in range(len(region.rows)):
-        row = {column: texts[index] for column, texts in region.cells.items()}
-        groups.setdefault(tuple(row.get(key) for key in keys), []).append(row)
-    clock = roles.get("trade_time")
+    balance, clock = combination.balance, roles.get("trade_time")
     steps, orders, unread = 0, set(), False
-    for rows in groups.values():
+    for indexes in _ledgers(region, roles):
+        rows = [{column: texts[index] for column, texts in region.cells.items()} for index in indexes]
         entries, carried = [], Decimal(0)
         for row in rows:
             movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
@@ -496,18 +518,56 @@ def _other_days(region, column, other):
 
 
 def _against_order(region, column):
-    """Whether the times of a column run against the order of the postings, where the balance tells that order."""
+    """Whether the times of a column run back somewhere against the order the balance tells there: in every stretch of
+    three postings or more that closes one way, whatever is missing elsewhere. A day without a clock is a whole day."""
+    from . import import_queue
+
     roles = {name: n for name, n in _roles(region).items() if name != "trade_time"}
-    return _chain(region, roles)[1] is True and _chain(region, {**roles, "trade_time": column})[1] is not True
+    if (combination := _combination(region, roles)) is None:
+        return False
+    texts = region.cells[column]
+    for indexes in _ledgers(region, roles):
+        entries, places, carried = [], [], Decimal(0)
+        for index in indexes:
+            row = {n: cells[index] for n, cells in region.cells.items()}
+            movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
+            if movement is None:
+                return False
+            carried += movement
+            if (written := import_queue._chain_money(row.get(roles["balance"]))) is not None:
+                entries.append(balance_chain.Entry(written, (carried,)))
+                places.append(index)
+                carried = Decimal(0)
+        read, stretches = balance_chain.analyse(entries), {}
+        for index, number, rank in zip(places, read.segment, read.rank):
+            if number is not None:
+                stretches.setdefault(number, []).append((rank, index))
+        for stretch in stretches.values():
+            stated = [(time, table_import._date_only(texts[index])) for _rank, index in sorted(stretch)
+                      if (time := table_import._time(texts[index])) is not None]
+            if len(stretch) >= 3 and any(two.date() < one.date() or two < one and not (whole or day)
+                                         for (one, whole), (two, day) in zip(stated, stated[1:])):
+                return True
+    return False
 
 
-def _tells_direction(region, roles, column, steps):
-    """Whether the closing balance steps bear a direction column out: enough of them, both ways, and not under its reverse."""
+def _tells_direction(region, roles, column):
+    """Whether the closing balance steps bear a direction column out: enough of them, both ways, and not under its
+    reverse. A row without a movement, or with no balance beside it, tells nothing of its mark. Which way the ledger
+    runs is left aside: enough rows must be told either way."""
     from . import import_queue
 
     sides = [import_queue._chain_flag(text) if text else None for text in region.cells[column]]
+    money = [[import_queue._chain_money(text) for text in region.cells[roles[name]]] for name in ("amount", "balance")]
+    ledgers = _ledgers(region, roles)
+    for beside in (-1, 1):
+        told = [sides[index] for indexes in ledgers for place, index in enumerate(indexes)
+                if 0 <= place + beside < len(indexes) and money[0][index]
+                and None not in (money[1][index], money[1][indexes[place + beside]])]
+        if len(told) < _DIRECTION_STEPS or not {"in", "out"} <= set(told):
+            return False
     turned = tuple({"in": "付", "out": "收"}.get(side, text) for side, text in zip(sides, region.cells[column]))
-    return steps >= _DIRECTION_STEPS and {"in", "out"} <= set(sides) and _chain(region._replace(cells={**region.cells, column: turned}), roles)[1] is False
+    return _chain(region._replace(cells={**region.cells, column: turned}), roles)[1] is False
 
 
 def _mostly_times(cells):
@@ -610,7 +670,7 @@ def verify(region, field, column, profile):
         if moves is None and (not closes or field == "amount"):
             return refused("refuted" if closes is False else "insufficient",
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
-        if field == "direction" and not _tells_direction(region, roles, column, steps):
+        if field == "direction" and not _tells_direction(region, roles, column):
             return refused("insufficient", CHAIN_MISSING, facts=tuple(facts))
         if closes:
             facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
@@ -622,13 +682,14 @@ def verify(region, field, column, profile):
         against, number = _days_in_numbers(region, column, profile)
         if against:
             return refused("refuted", OTHER_DAY, facts=tuple(facts))
-        if _against_order(region, column):
-            return refused("refuted", TIME_AGAINST_ORDER, facts=tuple(facts))
         # Under a heading that does not name the posting nothing in the table tells whose time it is: a run that evening
         # keeps the order of the postings, and their numbers may carry the day of the run. One that names nothing (时间栏)
         # stays with the user; what another one says (经办日, TRNSFR_TS) only an answer can tell.
         names = _names_posting(region.headings.get(column, ""), profile)
-        if not names and _NEUTRAL_TIME.fullmatch(re.sub(r"[\W_]+", "", _plain(region.headings.get(column, "")))):
+        if _against_order(region, column):
+            # One posting booked late is enough: under a heading that names the posting that settles nothing.
+            return refused("insufficient" if names else "refuted", TIME_AGAINST_ORDER, facts=tuple(facts))
+        if not names and _names_no_event(region.headings.get(column, "")):
             return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
         path = ONLY_DATE if names else ANSWERED
         if names and number is not None:
