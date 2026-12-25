@@ -45,7 +45,7 @@ function known(upTo, files, source) {
       // A name that goes on to the left is another file's, unless what stands there is only how the sentence runs.
       if (!left && source && FROM.test(text.slice(0, at)) && !OWN.test(text.slice(Math.max(0, at - 2)))) return true;
       // 已制作报告.docx, 流水.xlsx制作报告.docx, but 工作报告.docx and 视频制作报告.docx.
-      if (!left && /(?:已经?制|[a-z]制|存)作$/.test(text.slice(0, at))) return true;
+      if (!left && /(?:已经?制|\.(?:docx?|xlsx?|pptx?|pdf)制|存)作$/.test(text.slice(0, at))) return true;
       return !left && !/[\p{L}\p{N}_-]/u.test((text[at - 1] ?? '').replace(/[为到了成是在件名叫即把将存出建入好和与及或档格告表稿份]/, ''));
     });
   });
