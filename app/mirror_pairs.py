@@ -3801,7 +3801,7 @@ def named_three_day_pair(case_id, ids):
 
 def _with_unnamed(rows, classes):
     """The rows, each that names no other account (v49) joined to the records it met that still wait: under the key of
-    their ledger when it is one, ambiguous when several, and left out when none does. No rule folds it."""
+    their ledger when it is one, ambiguous when several, and left out when none does and no card says whose it may be. No rule folds it."""
     if not any(row["unnamed_partners"] for row in rows):
         return rows
     rows = [dict(row) for row in rows]
@@ -3814,6 +3814,9 @@ def _with_unnamed(rows, classes):
             met = {account: payment for flow_id, account in row["unnamed_partners"]
                    if (payment := classes.rep(int(flow_id))) in waiting}
             if not met:
+                # What it may be by its card (mirror_cards) it still may be.
+                if row["carded"]:
+                    kept.append(row)
                 continue
             if len(met) == 1:
                 row["link_payee" if row["self_account"] == row["payer_account"] else "link_payer"] = next(iter(met))

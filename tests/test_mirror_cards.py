@@ -509,3 +509,28 @@ def test_a_payment_to_nobody_named_waits_beside_one_that_names_the_receipts_book
     cid = _case(client, make_case, _book(A, CB, ("10:00:00", "出", "", "300.00")), _book(B, "", ("10:00:05", "出", D, "300.00")),
                 _book(D, "", ("10:00:10", "进", CB, "300.00")), _holders((B, CB, "合成乙"), (SHOP, CB, "合成乙")))
     assert (_state(client, cid), _waiting(cid)) == (([], 3, 1), [([A, B, D], 0)])
+
+
+# Review of c5f6dc2c: the third record leaves with another payment.
+
+E = "7000000000000404"
+
+
+def test_two_accounts_of_a_card_still_wait_when_the_third_record_is_anothers(client, make_case):
+    """E's payment names D's account, whose receipt names the card E's rows print too: those two are one transfer."""
+    cid = _case(client, make_case, _own_card(A, "出", balances=False), _own_card(B, "进", balances=False, name="合成己"),
+                _book(E, CB, ("10:00:08", "出", D, "300.00")))
+    register(client, cid, _named_book(D, "", "合成戊", "10:00:10", "进", CB))
+    rules, count, waiting = _state(client, cid)
+    assert (len(rules), count, waiting, [books for books, _ in _waiting(cid)]) == (1, 3, 1, [[A, B]])
+
+
+def test_two_accounts_of_a_card_still_wait_when_the_user_gives_the_third_record_to_another(client, make_case):
+    cid = _case(client, make_case, _own_card(A, "出", balances=False), _own_card(B, "进", balances=False, name="合成己"),
+                _own_card(E, "出", balances=False), REGISTERED)
+    register(client, cid, _named_book(D, "", "合成戊", "10:00:10", "进", CB))
+    assert _waiting(cid) == [([A, B, D, E], 0)]
+    ids = [row["id"] for own in (E, D) for row in db.q_raw("select id from flows where case_id=? and amount=300 and self_account=?", [cid, own])]
+    [group] = db.q_raw("select distinct group_key from mirror_group_members where case_id=?", [cid])
+    mirror_pairs.decide(cid, group["group_key"], ids, "same", analysis_snapshot.revision(cid), scope="pair")
+    assert (_state(client, cid), [books for books, _ in _waiting(cid)]) == ((["decided_same"], 3, 1), [[A, B]])
