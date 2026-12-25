@@ -100,15 +100,15 @@ def test_one_code_throughout_the_column_names_no_time_and_no_currency(field, hea
 SIZES = ["10.00", "30.00", "5.50", "7.25", "7.25", "12.00", "3.00"]
 
 
-def moving(*, flags="甲乙甲甲乙甲乙", sizes=SIZES, extra=(), upwards=False, asked=(4,)):
+def moving(*, flags="甲乙甲甲乙甲乙", marks=None, head=HEAD, sizes=SIZES, extra=(), upwards=False, asked=(4,)):
     """A ledger whose direction codes nobody has read; `flags` 甲 takes from the balance, 乙 adds to it."""
     balance, rows = 100, []
     for i, (flag, size) in enumerate(zip(flags, SIZES)):
         balance += float(size) * (-1 if flag == "甲" else 1)
-        rows.append((f"2026-01-0{i + 1} 10:00:00", "SYN-A", flag, sizes[i], f"{balance:.2f}", f"事由{i}"))
+        rows.append((f"2026-01-0{i + 1} 10:00:00", "SYN-A", (marks or flags)[i], sizes[i], f"{balance:.2f}", f"事由{i}"))
     if upwards:
         rows.reverse()
-    held = region(rows, asked={*asked, *range(7, 7 + len(extra))}, extra=extra)
+    held = region(rows, head, asked={*asked, *range(7, 7 + len(extra))}, extra=extra)
     result = assessed.verify(held, "amount", 4, PROFILE)
     assert result == claims.checked(result)
     return result
@@ -144,14 +144,101 @@ def test_another_sum_stays_open_only_where_it_states_the_steps_too():
     assert moving(extra=[("另计数", ["1.00", "2.00", "3.00", "4.00", "5.00", "6.00", "8.00"])]).supported
 
 
-@pytest.mark.parametrize("heading, supported", [("冻结数额", True), ("授信额度", True), ("可用额度", True),
-                                                ("原币金额", False), ("折人民币", False), ("交易额度", False)])
+@pytest.mark.parametrize("heading, supported", [("冻结数额", True), ("授信金额", True), ("可用金额", True),
+                                                ("原币金额", False), ("折人民币", False), ("清算金额", False),
+                                                ("CREDIT_AMT", False), ("CreditAmount", False), ("透支金额", False)])
 def test_a_standing_sum_does_not_make_the_currency_doubtful(heading, supported):
     rows = [(f"2026-01-0{i + 1}", "SYN-A", "甲", size, f"{1000 - sum(map(float, SIZES[:i + 1])):.2f}", "") for i, size in enumerate(SIZES)]
     held = region(rows, asked={4}, extra=[("币种", ["CNY"] * 7), (heading, ["500.00"] * 7)])
     held.decided[7] = "currency"
     result = assessed.verify(held, "amount", 4, PROFILE)
     assert result.supported if supported else result.reason == assessed.SHAPE
+    # The balance rule adopts by itself and keeps every such sum as a doubt.
+    assert not assessed.one_sum(held, {4}, standing=True)
+
+
+BALANCES = [90.00, 120.00, 114.50, 107.25, 114.50, 102.50, 105.50]  # of moving(), in the order of the postings
+
+
+def ledger(columns, *, upwards=False, accounts=("SYN-A",) * 7, balances=BALANCES, own=True, clock=True):
+    """The postings of moving() with `columns` {heading: values in the printed order}; the first is asked about."""
+    printed = [(f"2026-01-0{i + 1} 10:00:00", accounts[i], "甲", balances[i]) for i in range(7)]
+    if upwards:
+        printed.reverse()
+    head = ("交易时间", "本方账号", "标识", "账面余额", *columns)
+    rows = [[time, account, flag, f"{left:.2f}", *(values[i] for values in columns.values())]
+            for i, (time, account, flag, left) in enumerate(printed)]
+    decided = {1: "trade_time", 2: "self_account", 3: "direction", 4: "balance"}
+    decided = {n: role for n, role in decided.items() if (own or n != 2) and (clock or n != 1)}
+    numbers = tuple(range(2, 9))
+    held = Region("table.csv", 1, dict(enumerate(head, 1)), numbers, {n: tuple(row[n - 1] for row in rows) for n in range(1, len(head) + 1)},
+                  decided=decided, accepted_rows=frozenset(numbers))
+    return assessed.verify(held, "amount", 5, PROFILE)
+
+
+def test_a_difference_from_the_line_above_is_no_amount_in_a_statement_printed_newest_first():
+    above = ["0.00", "3.00", "12.00", "7.25", "7.25", "5.50", "30.00"]
+    assert not ledger({"差额": above}, upwards=True).supported
+    assert not ledger({"差额": above, "计价数": SIZES[::-1]}, upwards=True).supported
+    # The very order of printing is not enough: without the times nobody knows which way the statement runs.
+    assert not ledger({"差额": above}, upwards=True, clock=False).supported
+    assert ledger({"差额": SIZES[::-1]}, upwards=True).supported  # it is the values that refuse, not the heading
+    # Beside the true amount it states the steps of the wrong reading, so the choice stays open.
+    assert ledger({"计价数": SIZES[::-1], "差额": above}, upwards=True).reason == assessed.RIVAL
+
+
+def test_a_difference_across_two_accounts_is_no_amount_where_the_account_is_not_settled():
+    balances = [90.00, 500.00, 85.00, 470.00, 78.00, 458.00, 66.00]
+    across = ["7.00", *(f"{abs(b - a):.2f}" for a, b in zip(balances, balances[1:]))]
+    accounts = ("SYN-A", "SYN-B") * 3 + ("SYN-A",)
+    assert not ledger({"差额": across}, accounts=accounts, balances=balances, own=False).supported
+    assert not ledger({"差额": across}, accounts=accounts, balances=balances).supported
+    true = ["10.00", "30.00", "5.00", "30.00", "7.00", "12.00", "12.00"]
+    assert ledger({"计价数": true, "差额": across}, accounts=accounts, balances=balances).supported
+
+
+@pytest.mark.parametrize("first", ["0.00", "90.00"])
+def test_a_row_no_step_reaches_must_not_look_like_a_computed_difference(first):
+    assert ledger({"计价数": SIZES}).supported
+    assert not ledger({"计价数": [first, *SIZES[1:]]}).supported
+
+
+@pytest.mark.parametrize("blank", ["", "0.00"])
+def test_an_income_column_empty_where_money_went_out_stays_a_competitor(blank):
+    income = [SIZES[0], *(size if later > before else blank for size, before, later in zip(SIZES[1:], BALANCES, BALANCES[1:]))]
+    for heading in ("收入金额", "计价数"):
+        assert ledger({"差额": SIZES, heading: income}).reason == assessed.RIVAL, heading
+
+
+def test_a_fee_a_running_total_or_a_second_balance_beside_the_amount_is_never_taken():
+    total = [f"{sum(map(float, SIZES[:i + 1])):.2f}" for i in range(7)]
+    fees = ["0.50", "1.00", "0.20", "0.30", "0.30", "0.60", "0.10"]
+    left = [f"{balance - 5:.2f}" for balance in BALANCES]
+    for values in (total, fees, left):
+        assert not ledger({"计价数": values}).supported
+        assert ledger({"计价数": SIZES, "另计数": values}).supported
+    assert ledger({"计价数": SIZES, "另计数": SIZES}).reason == assessed.RIVAL
+    for heading in ("手续费", "可用余额", "累计金额"):
+        assert not ledger({heading: SIZES}).supported, heading
+
+
+def test_a_readable_direction_that_contradicts_its_step_refuses_the_amount():
+    # 冲 is not read; the others are, and two of them run against the balance.
+    assert not moving(flags="甲乙甲甲乙甲乙", marks="借贷借借贷冲借").supported
+    assert moving(flags="甲乙甲甲乙甲乙", marks="借贷借借贷冲贷").supported
+
+
+def test_an_owed_balance_and_another_unit_prove_no_amount():
+    for heading in ("贷款余额", "欠款余额"):
+        assert not moving(head=(*HEAD[:4], heading, HEAD[5])).supported, heading
+    assert not moving(head=(*HEAD[:3], "计价数（万元）", *HEAD[4:])).supported
+
+
+def test_two_reading_orders_a_blank_balance_and_half_of_the_steps():
+    assert moving(extra=[("另计数", [*SIZES[:4], "1.00", "1.00", "1.00"])]).reason == assessed.RIVAL
+    mixed = region([(f"2026-01-0{day} 10:00:00", "SYN-A", "甲", SIZES[day - 1], f"{BALANCES[day - 1]:.2f}", "")
+                    for day in (1, 2, 3, 7, 6, 5, 4)], asked={4})
+    assert not assessed.verify(mixed, "amount", 4, PROFILE).supported
 
 
 def test_a_currency_named_for_another_sum_is_refused():

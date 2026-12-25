@@ -55,7 +55,8 @@ registry.register_reasons({UNREADABLE}, kind="unfinished")
 registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, OTHER_DAY, DAY_UNWITNESSED, FACTS_CHANGED},
                           kind="improvable")
 _FACTS = ("column_fits", "chain_closes", "rival_none", "rival_decided", "rival_identity", "rival_empty",
-          "rival_other_use", "rival_misfit", "rival_chain_broken", "days_in_numbers", "balance_moves")
+          "rival_other_use", "rival_misfit", "rival_chain_broken", "rival_steps_missed",
+          "days_in_numbers", "balance_moves")
 claims.register_kinds(_FACTS)
 
 _MONEY = frozenset({"amount", "income_amt", "expense_amt", "balance"})
@@ -164,15 +165,16 @@ def _carries(field, column, region, profile):
                                                                          "direction", "currency"))
 
 
-# What the account may owe, may spend or has blocked: no other sum of the posting, whatever the currency column says.
-_STANDING_SUM = re.compile(r"(?:授信|信用|透支|可用|剩余)(?:总)?(?:额度?|数额|金额)|限额|(?:冻结|圈存|止付)(?:数额|金额|额)"
-                           r"|(?:credit|overdraft|available)_?(?:limit|line|amount|amt)|(?:frozen|hold|held)_?(?:amount|amt)", re.I)
+# What the account may owe, may spend or has blocked: no other sum of the posting. 贷方金额 (CREDIT_AMT), 透支 and 圈存 are.
+_STANDING_SUM = re.compile(r"(?:授信|可用|剩余)(?:总)?(?:数额|金额)|(?:冻结|止付)(?:数额|金额)|available(?:amount|amt)|(?:frozen|hold|held)(?:amount|amt)")
 
 
-def one_sum(region, posted):
+def one_sum(region, posted, *, standing=False):
     """Whether the `posted` columns are the only sums the region writes: beside another one (原币金额, 折人民币) a
-    currency column may mean either."""
-    return not any(n not in posted and table_import.other_sum(heading) and not _STANDING_SUM.fullmatch(_plain(heading).strip())
+    currency column may mean either. `standing`: whether 冻结金额 and its like count as another sum too, which the
+    balance rule keeps since it adopts without a calibration."""
+    return not any(n not in posted and table_import.other_sum(heading)
+                   and (standing or not _STANDING_SUM.fullmatch(table_import._norm(heading)))
                    and _written(region.cells.get(n, ()))
                    for n, heading in region.headings.items())
 
@@ -257,43 +259,104 @@ def _chain(region, roles):
     return steps, True if steps and len(orders) == 1 and not unread else None
 
 
-def _steps(region, roles):
-    """({row: by how much the balance moved to reach it}, the same reading the rows upwards), or None where a row
-    states no balance. The rows of one account and currency form a sequence of their own."""
+# A balance that is owed moves by the principal, not by what was paid.
+_DEBT = re.compile(r"贷款|借款|欠|负债|本金|融资|loan|debt|principal|owed|outstanding", re.I)
+_ACCOUNT_WORD = re.compile(r"账[号户]|卡号|子户|account|acct|card", re.I)
+_PARTY_WORD = re.compile(r"对[方手]|往来|收款|付款|汇款|转[入出]|counter|oppo|other|payee|payer|benef", re.I)
+_UNIT = re.compile(r"(?:百万|十万|[亿万千百])元?(?=$|[\W_])|(?<=[\W_额])[分角](?=[\W_]|$)")
+
+
+class _Steps(NamedTuple):
+    """The balance steps in the order the postings were made, {row: signed step}, and the same rows read the other way."""
+    taken: Mapping
+    other: Mapping
+
+
+def _steps(region, roles, column):
+    """The balance steps of a region, or None where the order of the postings or the account of a row is not settled.
+
+    A column of the differences between neighbouring balances states every step of the wrong reading, or of accounts
+    read as one: only the decided times tell the reading, and only a decided account column the sequences."""
     from . import import_queue
 
-    if "balance" not in roles:
+    balance, clock = roles.get("balance"), roles.get("trade_time")
+    if balance is None or clock is None or not {"self_account", "self_card"} & roles.keys():
         return None
-    balances = [import_queue._chain_money(text) for text in region.cells[roles["balance"]]]
-    if None in balances:
+    if _DEBT.search(table_import._norm(region.headings.get(balance, ""))):
+        return None
+    for n, cells in region.cells.items():
+        if n not in region.decided and n != column and len({text.strip() for text in _written(cells)}) > 1:
+            name = table_import._norm(region.headings.get(n, ""))
+            if (_ACCOUNT_WORD.search(name) and not _PARTY_WORD.search(name)
+                    or "currency" in import_queue._open_uses(region.headings.get(n, ""), table_import.VOUCHER_REFERENCE_PROFILE)
+                    or _carries("currency", n, region, table_import.VOUCHER_REFERENCE_PROFILE)):
+                return None  # it may part the rows into accounts or currencies
+    balances = [import_queue._chain_money(text) for text in region.cells[balance]]
+    times = [table_import._time(text) if text else None for text in region.cells[clock]]
+    if None in balances or None in times:
         return None
     keys = [n for n, role in sorted(region.decided.items()) if role in ("self_account", "self_card", "currency")]
-    down, up, last = {}, {}, {}
-    for index, balance in enumerate(balances):
+    down, up, last, ahead, back = {}, {}, {}, False, False
+    for index, balance_now in enumerate(balances):
         key = tuple(region.cells[n][index] for n in keys)
         if key in last:
             before = last[key]
-            down[index] = up[before] = abs(balance - balances[before])
+            down[index], up[before] = balance_now - balances[before], balances[before] - balance_now
+            ahead, back = ahead or times[index] > times[before], back or times[index] < times[before]
         last[key] = index
-    return down, up
+    if ahead == back or len(down) * 2 < len(balances):
+        return None  # no order, both orders, or mostly rows no step reaches
+    return _Steps(down, up) if ahead else _Steps(up, down)
 
 
-def _moved(region, column, steps):
-    """The rows of `steps` whose balance moves by exactly what `column` writes there."""
+def _money_at(region, column):
     from . import import_queue
-    money = [import_queue._chain_money(text) for text in region.cells[column]]
-    return {index: abs(money[index]) for index, size in steps.items() if money[index] is not None and abs(money[index]) == size}
+    return [import_queue._chain_money(text) for text in region.cells[column]]
 
 
 def _moves(region, roles, column):
-    """The balance steps that `column` states the size of, every one of them in one reading order, or None.
+    """The balance steps (`_Steps`) whose size `column` states, every one of them, or None.
 
-    Five steps of three different sizes: what else a row writes beside its balance does not do that."""
-    for steps in _steps(region, roles) or ():
-        moved = _moved(region, column, steps)
-        if len(steps) >= _MOVE_STEPS and len(moved) == len(steps) and len({size for size in moved.values() if size}) >= _MOVE_SIZES:
-            return steps
-    return None
+    Five steps of three different sizes: what else a row writes beside its balance does not do that. Every direction
+    that can be read, and every minus sign, must agree with its step."""
+    from . import import_queue
+
+    steps = _steps(region, roles, column)
+    if steps is None or len(steps.taken) < _MOVE_STEPS:
+        return None
+    units = [_UNIT.findall(_plain(region.headings.get(n, ""))) for n in (column, roles["balance"])]
+    money, balances = _money_at(region, column), _money_at(region, roles["balance"])
+    sizes = {abs(money[index]) for index, step in steps.taken.items() if step and money[index] is not None and abs(money[index]) == abs(step)}
+    if (units[0] != units[1] or len(sizes) < _MOVE_SIZES
+            or any(money[index] is None or abs(money[index]) != abs(step) for index, step in steps.taken.items())
+            # What no step reaches is borne out by nothing: there a difference column writes a zero or the balance itself.
+            or any(index not in steps.taken and (not size or abs(size) == abs(balances[index])) for index, size in enumerate(money))):
+        return None
+    flags = region.cells[roles["direction"]] if "direction" in roles else (None,) * len(money)
+    for index, step in steps.taken.items():
+        side = import_queue._chain_flag(flags[index]) if flags[index] else None
+        if step and (side is not None and (side == "in") != (step > 0) or side is None and money[index] < 0 < step):
+            return None
+    return steps
+
+
+def _misses(region, column, steps):
+    """(steps stated, steps written) where a rival states fewer than half of the steps it writes a sum at, in either
+    reading, else None. A blank or a zero says nothing where others are written: 收入 is empty where money went out."""
+    money, found = _money_at(region, column), []
+    for reading in steps:
+        written = [(abs(money[index]), abs(step)) for index, step in reading.items() if money[index]]
+        stated = sum(size == step for size, step in written)
+        if not written:
+            # Zeros throughout are no sum of these postings; a sum written at none of the steps is not told.
+            zeros = sum(size is not None and bool(reading.get(index)) for index, size in enumerate(money))
+            if any(money) or not zeros:
+                return None
+            written = [None] * zeros
+        elif stated * 2 >= len(written):
+            return None
+        found.append((stated, len(written)))
+    return max(found)
 
 
 def _numbers_postings(region, column, profile):
@@ -366,8 +429,9 @@ def competition(region, field, column, profile, *, moves=None):
     the asked one. A column is removed only by what the rules already decided,
     by its content, by a heading naming another subject, or by a balance chain
     it breaks. An unfamiliar heading over fitting content stays open. `moves`:
-    the balance steps the asked amount states; a column that states fewer than
-    half of them is not what moved the balance."""
+    the balance steps the asked amount states (`_moves`); a column is out only
+    where it misses them in both readings, and never one whose heading may name
+    the posted sum, an income or an expense."""
     from . import import_proofs, import_queue
 
     roles = _roles(region)
@@ -389,6 +453,8 @@ def competition(region, field, column, profile, *, moves=None):
             kind = "rival_misfit"
         elif names_other(field, heading, profile):
             kind = "rival_other_use"
+        elif moves is not None and set(import_queue._column_roles(heading, profile)) & set(_POSTED):
+            kind = None
         elif (uses := import_queue._column_roles(heading, profile)) and field not in uses:
             kind = "rival_other_use"
         elif field in _TEXT and (import_queue._OTHER_NOTE.fullmatch(name) or _OTHER_SUBJECT.fullmatch(name)
@@ -399,13 +465,13 @@ def competition(region, field, column, profile, *, moves=None):
             # One heading names the posting; the other does not, and its rows state other days.
             kind = "rival_other_use"
         elif field in CHAINED:
-            steps, closes = _chain(region, {**roles, field: n})
             if moves is not None:
-                stated = len(_moved(region, n, moves))
-                if stated * 2 < len(moves):
-                    kind, numbers = "rival_chain_broken", {**numbers, "steps": stated}
-            elif closes is False:
-                kind, numbers = "rival_chain_broken", {**numbers, "steps": steps}
+                if missed := _misses(region, n, moves):
+                    kind, numbers = "rival_steps_missed", {**numbers, "stated": missed[0], "compared": missed[1]}
+            else:
+                steps, closes = _chain(region, {**roles, field: n})
+                if closes is False:
+                    kind, numbers = "rival_chain_broken", {**numbers, "steps": steps}
         found.append((n, _fact(kind, region, n, numbers, read) if kind else None))
     return found
 
@@ -451,7 +517,8 @@ def verify(region, field, column, profile):
             facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
             path = CHAIN
         else:
-            facts.append(_fact("balance_moves", region, column, {"steps": len(moves)}, [column, roles["balance"], sorted(moves)]))
+            facts.append(_fact("balance_moves", region, column, {"steps": len(moves.taken)},
+                               [column, roles["balance"], [[index, str(step)] for index, step in sorted(moves.taken.items())]]))
             path = MOVES
     if field == "trade_time":
         against, number = _days_in_numbers(region, column, profile)
