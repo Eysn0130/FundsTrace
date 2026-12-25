@@ -988,7 +988,7 @@ def legacy_single_projection(case_id, candidates, books, unlocated, effective, c
                 e = row["evidence"]
                 if not (row["authority"] and e and row["effective"] and e["kind"] == "financial"
                         and row["disposition"] in {"imported", "duplicate"} and row["trade_no_basis"] == "source_transaction_id"
-                        and e["row"]["trade_no"] == reference and e["source_currency"] in {"CNY", "USD", "EUR"}
+                        and e["row"]["trade_no"] == reference and source_ledger.currency_of(e) in {"CNY", "USD", "EUR"}
                         and row["bank"] and _identifier(e["row"]["self_account"])):
                     continue
                 source = e["row"]
@@ -1046,7 +1046,7 @@ def legacy_single_projection(case_id, candidates, books, unlocated, effective, c
                 proof = {"policy": POLICY, "source_id": row["source_id"], "member_path": row["member_path"],
                     "member_sha256": row["member_sha256"], "source_rows": [row["source_row"]],
                     "source_primary_reference": reference, "own_account": source["self_account"], "own_card": e["own_card"],
-                    "currency": e["source_currency"], "amount": e["signed_amount"],
+                    "currency": source_ledger.currency_of(e), "amount": e["signed_amount"],
                     "source_time": source["trade_time"], "source_time_utc": source["trade_time_utc"],
                     "balance_change": {"before": before, "after": source["balance"], "difference": format(delta, ".2f"),
                         "previous_source_row": prior["source_row"], "basis": "unique_preceding_source_time"},
@@ -1606,6 +1606,7 @@ def test_member_scratch_retires_without_losing_casewide_books_or_proofs(client, 
     assert proof_inputs((actual[2], {}, set())) == proof_inputs((old_projection[2], {}, set()))
 
 
+# An unknown source currency is a blank cell here: it counts as CNY, so the opposite rows wait for judgment.
 @pytest.mark.parametrize("unknown_currency", [False, True], ids=["known-currency", "independent-unknown-currency"])
 def test_inputs_share_validated_immutable_strings_without_changing_any_values(client, database, make_case, monkeypatch, unknown_currency):
     cid = make_case("SYN immutable proof scalar sharing")
