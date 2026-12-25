@@ -511,7 +511,7 @@ def _has_opposite_candidate(rows):
 # write transaction. Both use the very same flows row for money and time.
 _TYPED_FLOWS = """(select f.case_id,f.id,coalesce(p.entity_id,f.payer_account) payer_account,
         coalesce(q.entity_id,f.payee_account) payee_account,coalesce(s.entity_id,f.self_account) self_account,
-        f.currency,f.amount,f.trade_time,f.trade_time_utc from flows f
+        f.currency,f.amount,f.trade_time,f.trade_time_utc from flows f  
     left join resolved_endpoints p on p.case_id=f.case_id and p.flow_id=f.id and p.role='payer'
     left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
     left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self')"""
@@ -566,7 +566,7 @@ def _effective_pages(case_id, ids):
             yield "effective_flows"
         else:
             with db.transaction():
-                yield _TYPED_FLOWS
+                yield _TYPED_FLOWS.replace("from flows f  ", f"from {source_ledger.settled_flows_sql(case_id, every=True)} f")
         return
     # Only the caller's write transaction may create a temporary projection.
     # Each reading has its own lifetime: a later identity pass in the very same
@@ -599,10 +599,11 @@ def _projection_inputs(case_id, candidates, books):
     currencies = {value: value for value in ("CNY", "USD", "EUR")}
     current_rows = {}
     with db.read_lock():
+        stored = source_ledger.settled_flows_sql(case_id, every=True)
         for start in range(0, len(book_ids), 4096):
             page = book_ids[start:start + 4096]
-            with db.raw_rows("""select id,trade_no,payer_account,payee_account,
-                self_account,currency,amount,balance,trade_time,trade_time_utc from flows
+            with db.raw_rows(f"""select id,trade_no,payer_account,payee_account,
+                self_account,currency,amount,balance,trade_time,trade_time_utc from {stored}
                 where case_id=? and id in (select unnest(?::bigint[]))
                   and id between ?::bigint and ?::bigint""", [case_id, page, page[0], page[-1]]) as raw:
                 for row in raw:
@@ -624,7 +625,7 @@ def _projection_inputs(case_id, candidates, books):
     with db.read_lock(), _effective_pages(case_id, ids) as relation:
         checked, changes = 0, {}
         for start in range(0, len(ids), 4096):
-            if relation == _TYPED_FLOWS and start >= checked:
+            if relation.startswith("(") and start >= checked:
                 checked, changes = _page_corrections(case_id, ids, start)
             page = ids[start:start + 4096]
             source_relation = "effective_flows" if changes is None else relation

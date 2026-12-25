@@ -22,6 +22,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
+from .source_ledger import settled_flows_sql
 from .table_cancellation_links import active_support_sql
 
 
@@ -128,9 +129,9 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
         "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
     # What counts, and the rows whose way is still asked: nothing another rule has cancelled. An import keeps the
     # build side of a join as declared (same_side_pairs._rows): the narrow side stands right, wide rows stream.
-    flows = {row["id"]: row for row in db.q_raw("""select id,trade_time,trade_time_utc,amount,balance,currency,trade_no,summary,
+    flows = {row["id"]: row for row in db.q_raw(f"""select id,trade_time,trade_time_utc,amount,balance,currency,trade_no,summary,
                 self_account own,payer_account,payee_account,payer_name,payee_name
-            from flows where case_id=? and self_account in (select unnest(?::varchar[])) and trade_time is not null and amount<>0""",
+            from {settled_flows_sql(case_id)} where case_id=? and self_account in (select unnest(?::varchar[])) and trade_time is not null and amount<>0""",
             [case_id, raws])}
     counted = {row["id"] for row in db.q_raw(
         f"select id from {db.case_source_flows(case_id)} where self_account in (select unnest(?::varchar[]))", [raws])}

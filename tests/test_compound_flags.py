@@ -100,7 +100,9 @@ def test_a_flag_whose_currency_is_not_read_never_counts_as_yuan(flag, open_as, b
 
 @pytest.mark.parametrize("flag,currency,counted", [
     ("借-韩元", "CNY", []), ("借-韩元", "USD", []), ("借-外汇", "人民币", []), ("借-外汇", "USD", ["USD"]), ("借-韩元", "01", ["01"]),
-    ("借-美元", "01", ["USD"])])
+    ("借-美元", "01", ["USD"]), ("借-美元", "人民币", []), ("借-韩元", "KRW", ["KRW"]), ("借-日币", "JPY", ["JPY"]), ("借-加币", "CAD", ["CAD"]),
+    ("借-港纸", "HKD", ["HKD"]), ("840借", "USD", ["USD"]), ("借-日币现汇", "日元", ["JPY"]), ("借-日币", "USD", []),
+    ("借-坚戈", "USD", ["USD"])])  # No other name is known for 坚戈: the column's currency stands (ruling of 2026-12-25).
 def test_an_unread_flag_currency_beside_the_currency_column(flag, currency, counted):
     plan = table_import.parse(_csv(HEADERS, [_row(1, "10.00", flag, currency=currency)]), suffix=".csv", _amount_sign=True, _structure_reading=True)
     assert [row["currency"] for row in plan["rows"]] == counted

@@ -550,12 +550,19 @@ def open_currency_twins_sql(case=None):
         select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
 
 
-def settled_flows_sql(case_id):
-    """The records of a case for a reader of ``flows`` itself: each posting once, in the currency an original names."""
+def settled_flows_sql(case_id, *, every=False):
+    """The records of a case for a reader of ``flows`` itself: each posting once, in the currency an original names.
+
+    ``every``: with the prints that are not counted, as they are written. Whoever compares, groups or shows the
+    currency of a stored row reads this: the row kept of two prints may be the one whose own cell nobody can read."""
     from .principal_ledger import KNOWN_CURRENCIES
     if not db.q_raw("""select 1 from flows where case_id=? and trim(coalesce(currency,''))<>''
             and upper(trim(currency)) not in (select unnest(?::varchar[])) limit 1""", [case_id, list(KNOWN_CURRENCIES)]):
         return "flows"
+    if every:
+        return f"""(select f.* replace(coalesce(twin.currency,f.currency) as currency) from flows f
+            left join ({open_currency_twins_sql(int(case_id))}) twin on twin.case_id=f.case_id and twin.flow_id=f.id
+              and twin.flow_id=twin.kept_id where f.case_id={int(case_id)})"""
     return f"""(select f.* replace(coalesce(twin.currency,f.currency) as currency) from flows f
         left join ({open_currency_twins_sql(int(case_id))}) twin on twin.case_id=f.case_id and twin.flow_id=f.id
         where f.case_id={int(case_id)} and (twin.flow_id is null or twin.flow_id=twin.kept_id))"""

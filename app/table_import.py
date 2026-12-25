@@ -6337,8 +6337,23 @@ def _writes_foreign(text):
 
 
 # What stands for the currency of a row whose flag names none among flags that name a foreign one: it is open.
-_FLAG_WITHOUT_CURRENCY = "收付标志未写明币种"
-_ANY_FOREIGN = re.compile("外汇|外币|其[他它]币种")
+_FLAG_WITHOUT_CURRENCY = "币种待定"
+# Other names of a currency a flag may write beside a currency column that names it: enough to tell whether the two
+# speak of one currency, never to read a currency by. One not listed (外汇, 其他币种 among them) denies no foreign column.
+_FLAG_SPEAKS_OF = {
+    "韩元": "KRW", "韩圆": "KRW", "韩圜": "KRW", "韩币": "KRW", "410": "KRW", "日币": "JPY", "日圆": "JPY", "YEN": "JPY", "392": "JPY",
+    "加币": "CAD", "加拿大元": "CAD", "124": "CAD", "港纸": "HKD", "港圆": "HKD", "港币元": "HKD", "344": "HKD", "美钞": "USD", "美汇": "USD",
+    "美圆": "USD", "US$": "USD", "840": "USD", "欧": "EUR", "978": "EUR", "英磅": "GBP", "826": "GBP", "澳币": "AUD", "澳大利亚元": "AUD",
+    "036": "AUD", "瑞郎": "CHF", "瑞士法郎": "CHF", "756": "CHF", "新币": "SGD", "新加坡元": "SGD", "坡币": "SGD", "702": "SGD",
+    "新西兰元": "NZD", "纽币": "NZD", "纽元": "NZD", "554": "NZD", "泰铢": "THB", "泰币": "THB", "764": "THB", "葡币": "MOP", "澳门元": "MOP",
+    "澳门币": "MOP", "446": "MOP", "新台币": "TWD", "台币": "TWD", "NTD": "TWD", "901": "TWD", "卢布": "RUB", "俄罗斯卢布": "RUB", "643": "RUB",
+    "林吉特": "MYR", "令吉": "MYR", "458": "MYR", "卢比": "INR", "印度卢比": "INR", "356": "INR", "越南盾": "VND", "704": "VND",
+    "印尼盾": "IDR", "360": "IDR", "菲律宾比索": "PHP", "608": "PHP", "迪拉姆": "AED", "784": "AED", "CNH": "CNY", "离岸": "CNY"}
+
+
+def _speaks_of(text):
+    text = unicodedata.normalize("NFKC", text).strip().upper()
+    return _FLAG_SPEAKS_OF.get(text) or _FLAG_SPEAKS_OF.get(re.sub("(?:现汇|现钞|[钞汇户])$", "", text))
 
 
 def _flag_currency_candidates(row, candidates, headers, cache, foreign):
@@ -6366,9 +6381,10 @@ def _flag_currency_candidates(row, candidates, headers, cache, foreign):
             return {**candidates, "currency": [{**item, "named_currency": min(named)} for item in candidates["currency"]]}
     unbound = [_text(row[column - 1]) for column, _ in _unbound_currency_cells(row, headers, candidates, cache, deselected=True)]
     beside = [text for text in unbound if text and not _no_entry(text)]
-    # A foreign currency nobody can read, beside one that is named: 外汇 is any but yuan, 韩元 is another.
+    # A foreign currency nobody can read, beside one that is named: 外汇 is any but yuan, and 韩元 is KRW, not USD.
     others = {_source_currency(text) for text in beside} | {text for _, text in found if text not in unread} | bound
-    if others & _ISO_CURRENCIES and unread and "CNY" not in others and all(map(_ANY_FOREIGN.fullmatch, unread)):
+    if others & _ISO_CURRENCIES and unread and "CNY" not in others and all(
+            (said := _speaks_of(text)) is None or said in others for text in unread):
         found, unread = [(item, text) for item, text in found if text not in unread], set()
         if not found and not beside:
             return candidates
@@ -8784,8 +8800,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
         # Nothing on the row says that money moved, or which way.
         return None, "non_transaction", table_status.LIMIT_CHANGE, _typed_hold(row, candidates, amount_sign)
-    if amount_sign is not None and issues == ["invalid_currency"] and amount and len(set(currencies)) < 2:
-        # Everything but the currency is written: 2+1 is asked which it is.
+    if amount_sign is not None and issues == ["invalid_currency"] and amount and (
+            len(set(currencies)) < 2 or any(item.get("index") is None for item in currency_candidates)):
+        # Everything but the currency is written, or the flag writes another one than the currency column: 2+1 is asked.
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
         notes["reason"] = CURRENCY_REASON + "。" + table_amount_sign.CURRENCY_NOTE

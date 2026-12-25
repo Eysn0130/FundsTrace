@@ -334,6 +334,7 @@ def test_what_is_on_the_canvas_stays_when_another_original_names_its_currency(cl
     assert [row["currency"] for row in scoped] == ["CNY", "CNY"]
     context = client.get(f"/api/context/{ids[0]}", params={"case_id": case_id})
     assert context.status_code == 200 and "CNY" in context.text, context.text
+    assert client.get("/api/export/tracked.xlsx", params={"case_id": case_id}).status_code == 200
     package = client.get(f"/api/cases/{case_id}/export")
     restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
@@ -352,3 +353,52 @@ def test_the_named_print_makes_the_ledger_readable(client, make_case):
     _print(case_id, client, "named.csv", ["人民币"] * 2)
     read = principal_ledger.read(case_id, OWN, "CNY", datetime(2030, 4, 1), datetime(2030, 4, 2))
     assert "currency_evidence_unknown" not in read["reasons"] and len(read["rows"]) == 2, read
+
+
+@pytest.mark.parametrize("order", [("01", "CNY", "next"), ("CNY", "01", "next"), ("01", "next", "CNY"), ("next", "01", "CNY")])
+def test_a_reversal_in_another_file_pairs_whichever_print_came_first(client, database, make_case, order):
+    """The payment is printed with 01 and with CNY, its reversal in the next month's CNY file: the pair counts nowhere."""
+    case_id = make_case("across files")
+    month = [["2030-04-30 09:00:00", OWN, PEER, "进", "100.00", "1100.00", "", "转账"],
+             ["2030-04-30 10:00:00", OWN, PEER, "出", "30.00", "1070.00", "", "转账"]]
+    later = [["2030-05-01 09:00:00", OWN, PEER, "进", "30.00", "1100.00", "", "冲正"],
+             ["2030-05-01 10:00:00", OWN, PEER, "出", "5.00", "1095.00", "", "转账"]]
+    for name in order:
+        rows, code = (later, "CNY") if name == "next" else (month, name)
+        _import(client, case_id, f"{name}.csv", _csv(HEAD, [[*row[:6], code, row[7]] for row in rows]))
+    assert _effective(database, case_id) == [("100.00", "CNY"), ("5.00", "CNY")]
+
+
+@pytest.mark.parametrize("order", [("01", "CNY", "other"), ("CNY", "01", "other"), ("other", "01", "CNY")])
+def test_a_possible_repeat_is_asked_whichever_print_came_first(client, database, make_case, order):
+    """A third original holds the same movement without number or balance: one possible repeat, in yuan like the kept print."""
+    case_id, groups = make_case("possible repeat"), "select count(*) n from same_side_groups where case_id=?"
+    head = [name for name in HEAD if name != "余额"]
+    full = ["2030-04-01 09:00:00", OWN, PEER, "出", "30.00", "970.00", "", "转账"]
+    for name in order:
+        if name == "other":
+            _import(client, case_id, "other.csv", _csv(head, [[*full[:5], "CNY", "转账"]]))
+        else:
+            _import(client, case_id, f"{name}.csv", _csv(HEAD, [[*full[:6], name, full[7]]]))
+    known = make_case("known currency")
+    for name in ("a", "other"):
+        _import(client, known, f"{name}.csv", _csv(head, [[*full[:5], "CNY", "转账"]]) if name == "other" else
+                _csv(HEAD, [[*full[:6], "CNY", full[7]]]))
+    assert database.q_raw(groups, [case_id]) == database.q_raw(groups, [known])
+    assert _effective(database, case_id) == _effective(database, known)
+
+
+def test_the_case_database_reads_the_currency_an_original_names(client, make_case):
+    from app.services import case_database
+    case_id = make_case("case database")
+    _print(case_id, client, "code.csv", ["01"] * 2)
+    _print(case_id, client, "named.csv", ["CNY"] * 2)
+    snap = case_database.build(case_id)
+    try:
+        assert snap.connection.execute("select currency,amount::varchar from ledger_rows order by amount").fetchall() == [
+            ("CNY", "1.00"), ("CNY", "2.00")]
+        tables = [name for name, in snap.connection.execute("select table_name from information_schema.columns where column_name='currency'").fetchall()]
+        for table in tables:
+            assert "01" not in {value for value, in snap.connection.execute(f'select currency from "{table}"').fetchall()}, table
+    finally:
+        snap.close()

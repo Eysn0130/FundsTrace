@@ -140,8 +140,9 @@ def _other_ledger_balances(case_id, rows):
 def _shared_wall_clock_source(case_id, account, currency):
     """(shared, read): a bare clock can order one ledger source, including all competing rows. Without one, the
     files may still write one clock, unless a heading of theirs speaks of a time zone, which nobody has read."""
-    books = db.q_raw("""with own_rows as (
-        select f.id from flows f
+    from ..source_ledger import settled_flows_sql
+    books = db.q_raw(f"""with own_rows as (
+        select f.id from {settled_flows_sql(case_id)} f
         left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
         where f.case_id=? and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
           and (f.self_account=? or e.entity_id=?)
