@@ -180,7 +180,8 @@ def test_a_number_shared_with_its_reversal_does_not_fold_the_repeated_posting(cl
     reversal and the debit again, in one second under one number, the two
     debits differing only in the branch label. Folding them leaves a debit
     and a credit, a net of zero, while the account ends 17.00 lower. The
-    number also names the reversal, so it cannot show the debits are one.
+    number also names the reversal, so it cannot show the debits are one:
+    all three count, and the two debits are asked about.
     """
     cid = make_case("SYN reversed and repeated posting")
     stamp = "2036-08-22 09:11:12"
@@ -314,8 +315,7 @@ def test_closed_source_status_rule_never_infers_success_without_ledger_facts(cli
         assert "按同一编号记为一笔" in duplicate["details"]["reason"]
 
 
-@pytest.mark.parametrize("notes", [
-    ("a",), ("a", "")])
+@pytest.mark.parametrize("notes", [("a",), ("a", ""), ("a", "b")])
 def test_two_prints_of_one_payment_beside_two_columns_of_notes_count_once(client, make_case, notes):
     """One own number and every mapped cell alike, only the branch differs: one payment, whatever columns hold notes."""
     from test_signed_amount_direction import _csv
