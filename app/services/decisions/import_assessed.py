@@ -285,10 +285,11 @@ def _steps(region, roles, column, profile):
     balance, clock = roles.get("balance"), roles.get("trade_time")
     if balance is None or clock is None or not {"self_account", "self_card"} & roles.keys():
         return None
-    if _DEBT.search(_plain(region.headings.get(balance, ""))) or _REPAID.search(_plain(region.headings.get(column, ""))):
+    if (_DEBT.search(table_import._norm(region.headings.get(balance, "")))
+            or _REPAID.search(table_import._norm(region.headings.get(column, "")))):
         return None
     for n, cells in region.cells.items():
-        if n not in region.decided and n != column and len({text.strip() for text in _written(cells)}) > 1:
+        if n not in region.decided and n != column and len({str(text or "").strip() for text in cells}) > 1:  # a blank is a value here
             name = table_import._norm(region.headings.get(n, ""))
             if (_ACCOUNT_WORD.search(name) and not _PARTY_WORD.search(name)
                     or "currency" in import_queue._open_uses(region.headings.get(n, ""), profile)

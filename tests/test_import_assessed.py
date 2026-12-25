@@ -199,9 +199,12 @@ def test_a_difference_across_two_accounts_is_no_amount_where_the_account_is_not_
     assert not ledger({"差额": across}, accounts=accounts, balances=balances).supported
     # One account number throughout, and what parts its ledger in two stands under a heading nobody has read.
     for heading in ("子账号", "子帐号", "子账序号", "储种", "钞汇标志", "分户"):
-        assert ledger({"差额": across}, balances=balances, beside=(heading, ("1", "2") * 3 + ("1",))).reason == assessed.CHAIN_MISSING, heading
+        for second in ("2", ""):  # the main account may stand there as a blank
+            parted = ledger({"差额": across}, balances=balances, beside=(heading, ("1", second) * 3 + ("1",)))
+            assert parted.reason == assessed.CHAIN_MISSING, (heading, second)
     assert ledger({"计价数": SIZES}, beside=("子账号", ("1",) * 7)).supported
-    assert ledger({"计价数": SIZES}, beside=("记账币别", ("CNY", "USD") * 3 + ("CNY",))).reason == assessed.CHAIN_MISSING
+    for home in ("CNY", ""):
+        assert ledger({"计价数": SIZES}, beside=("记账币别", (home, "USD") * 3 + (home,))).reason == assessed.CHAIN_MISSING
     true = ["10.00", "30.00", "5.00", "30.00", "7.00", "12.00", "12.00"]
     assert ledger({"计价数": true, "差额": across}, accounts=accounts, balances=balances).supported
 
@@ -238,8 +241,9 @@ def test_a_readable_direction_that_contradicts_its_step_refuses_the_amount():
 
 
 def test_an_owed_balance_and_another_unit_prove_no_amount():
-    for heading in ("贷款余额", "欠款余额", "应还余额"):
-        assert not moving(head=(*HEAD[:4], heading, HEAD[5])).supported, heading
+    for heading in ("贷款余额", "欠款余额", "应还余额", "贷 款 余 额"):
+        assert moving(head=(*HEAD[:4], heading, HEAD[5])).reason == assessed.CHAIN_MISSING, heading
+    assert not moving(head=(*HEAD[:3], "还本数额", *HEAD[4:])).supported
     assert not moving(head=(*HEAD[:3], "计价数（万元）", *HEAD[4:])).supported
 
 
@@ -248,7 +252,7 @@ def test_two_orders_of_time_and_half_of_the_steps():
     # Every size fits its step; only the days run forwards and back.
     mixed = region([(f"2026-01-0{day} 10:00:00", "SYN-A", "甲", size, f"{left:.2f}", "")
                     for day, size, left in zip((1, 2, 3, 7, 6, 5, 4), SIZES, BALANCES)], asked={4})
-    assert not assessed.verify(mixed, "amount", 4, PROFILE).supported
+    assert assessed.verify(mixed, "amount", 4, PROFILE).reason == assessed.CHAIN_MISSING
 
 
 def test_a_currency_named_for_another_sum_is_refused():
