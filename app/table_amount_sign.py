@@ -2646,10 +2646,10 @@ def _ask_unproved(members, outcomes_of, asked, shown):
 
     Evidence is the row's own balance or class, or what the table shows a sign to mean (``shown``: whether the
     balances read any row, whether a minus is vouched for as money paid, what the balances say of each row, the rows
-    of books that owe, and whether any balance is written; without one the classes alone read a card's bill).
+    of books that owe, and whether the classes alone read a card's bill: it writes both signs and no balance).
     Where the balances read other rows, each row they do not reach asks for itself, and of those that write no
     balance the earliest of an account for all. Where they read none, one question stands for the table."""
-    signs, vouched, placed, owed, balanced = shown
+    signs, vouched, placed, owed, classed = shown
     waiting = []
     for fact in members:
         key = fact["path"], fact["row"]
@@ -2662,7 +2662,7 @@ def _ask_unproved(members, outcomes_of, asked, shown):
             kind = _turned(kind)
         if (kind == way or placed.get(fact["row"], (None,))[0] == way
                 or vouched and way == ("in" if fact["sign"] == "+" else "out")
-                or outcome[2] == KIND_BASIS and not balanced and fact["row"] not in owed):
+                or outcome[2] == KIND_BASIS and classed and fact["row"] not in owed):
             continue
         waiting.append((fact, bool(asked.get(key) or outcome[4:] and outcome[4])))
     if not waiting:
@@ -3016,15 +3016,17 @@ def decide(facts, unlocated):
         firm = _agreed(signs) == "in" and signs["in"] >= 3
         denying = _agreed(signs) == "out" and signs["out"] >= 3
         # Two rows whose balances show a minus as paid, and none that shows otherwise, let the signs speak for the
-        # rows no balance reaches: a ledger's first, and the first after a break (2026-12-24). A column that writes
-        # every amount with a minus tells nothing by it, as a flag that never changes does not. So do the bank's own
-        # classes that agree, a minus among them (two beside balances that prove too little), and two balances around a row without one that no class denies.
+        # rows no balance reaches: a ledger's first, and the first after a break (2026-12-24). So do the bank's own
+        # classes that agree, a minus among them (two beside balances that prove too little), and two balances
+        # around a row without one that no class denies. A column that writes every amount with a minus tells
+        # nothing by it, as a flag that never changes does not (2026-12-25).
         minuses, classes = [fact for fact in others if fact["sign"] == "-"], _kinds_say(others)
+        mixed_signs = len(minuses) < len(others)
         gaps = _shown_apart(members, alone) if both and not signs else None
-        vouched = not signs["out"] and (
-            _plus_shown(minuses, placed)["in"] >= 2 and len(minuses) < len(others) or _agreed(classes) == "in" and _kinds_say(minuses)["in"] > balanced
-            or gaps == "in" and not classes["out"])
-        shown[region] = signs, vouched, placed, owed, balanced
+        vouched = mixed_signs and not signs["out"] and (
+            _plus_shown(minuses, placed)["in"] >= 2 or gaps == "in" and not classes["out"]
+            or _agreed(classes) == "in" and _kinds_say(minuses)["in"] > balanced)
+        shown[region] = signs, vouched, placed, owed, mixed_signs and not balanced
 
         apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(others) else set()
         table_way = {meant[fact["row"]] for fact in others} if both else set()

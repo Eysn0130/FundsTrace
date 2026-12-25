@@ -793,3 +793,17 @@ def test_classes_that_agree_or_a_flag_leave_nothing_to_ask():
 def test_a_column_that_writes_every_amount_with_a_minus_tells_no_first_row(newest):
     book = [("", way, -abs(way)) for way in (800000, -3000, -1250, -9900, -4500)]
     assert [row[-1] for row in first_rows(book, newest=newest)] == ["direction", None, None, None, None]
+
+
+@NEWEST
+def test_a_column_of_minuses_is_explained_by_no_gap_and_by_no_other_rows_class(newest):
+    rows = [["2024-01-01 10:00:00", "SYN-OWN", "SYN-PEER", "", "-8000.00", "18000.00"],
+            ["2024-01-02 10:00:00", "SYN-OWN", "SYN-PEER", "", "-30.00", ""],
+            ["2024-01-03 10:00:00", "SYN-OWN", "SYN-PEER", "", "-12.50", "17957.50"]]
+    assert asking(printed([*PLAIN, "余额"], rows, newest)) == [0]
+    for row in rows[1:]:
+        row[3] = "消费"
+    assert asking(printed([*PLAIN, "余额"], rows, newest)) == [0]
+    assert asking(printed(PLAIN, [row[:5] for row in rows], newest)) == [0]
+    card = bill(("", "-8000.00"), ("转入", "-30.00"), ("", "-12.50"))
+    assert asking(printed(BILL, card, newest)) == [0]
