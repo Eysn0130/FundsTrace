@@ -217,7 +217,7 @@ def test_a_move_inside_the_account_that_states_no_direction_proves_no_gap(direct
                 (A, C, 1, 1000), (A, C, 10, 990), (A if direction else None, None, 10, 1000), (A, C, 1, 999)])]
     index = {(A, "CNY"): ([row["trade_time"] for row in rows], rows)}, {}, set(), set(), lambda row: (row["trade_time"],) * 2
     spans = [(A, "CNY", rows[1]["trade_time"], rows[2]["trade_time"])]
-    assert balance_chain.broken_by_time(spans, index, lambda *_: False) == [broken]
+    assert balance_chain.broken_by_time(spans, index, lambda *_: False, owed=frozenset()) == [broken]
 
 
 @pytest.mark.parametrize("theirs,doubted", [([("2041-03-14 09:00:05", A, 43), R], False), ([R], True)])

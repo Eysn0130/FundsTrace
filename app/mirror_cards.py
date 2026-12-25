@@ -1,4 +1,4 @@
-"""Transfers whose one book names the other's card where the other book is of an account (``card``, v47).
+"""Transfers whose one book names the other's card where the other book is of an account (``card``, v49).
 
 A pays B, and A's book writes B's card. The two rows then stand on two relations, and either book counts the
 transfer. What ties the card to B's book is a row of that book that prints it, or the account table of the case.

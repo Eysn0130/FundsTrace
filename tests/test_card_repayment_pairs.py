@@ -63,7 +63,7 @@ def _events(rng):
     return savings, card
 
 
-def _table(own, events, *, owed=False, signed=False, title="", opening=0):
+def _table(own, events, *, owed=False, signed=False, title="", opening=0, stated=True):
     headers = ["交易时间", "本方账号", "对方账号", *([] if signed else ["收付标志"]), "交易金额", "币种", "摘要", "余额"]
     balance, rows = Decimal(opening), []
     for when, way, amount, peer, words in events:
@@ -71,13 +71,13 @@ def _table(own, events, *, owed=False, signed=False, title="", opening=0):
         # A signed card statement writes spending positive and money back negative.
         value = -amount if signed and way == "进" else amount
         rows.append([f"{when:%Y-%m-%d %H:%M:%S}", own, peer, *([] if signed else [way]), f"{value:.2f}", "CNY", words,
-                     f"{balance:.2f}"])
+                     f"{balance:.2f}" if stated else ""])
     return _csv([title] + [""] * (len(headers) - 1), [headers, *rows]) if title else _csv(headers, rows)
 
 
-def _counted(client, make_case, savings, *cards):
+def _counted(client, make_case, savings, *cards, stated=True):
     case_id = make_case(f"还款 {next(_NUMBER)}")
-    register(client, case_id, ("savings.csv", _table(SAVINGS, savings, opening=1000)))
+    register(client, case_id, ("savings.csv", _table(SAVINGS, savings, opening=1000, stated=stated)))
     for number, table in enumerate(cards):
         register(client, case_id, (f"card{number}.csv", table))
     stats = client.get("/api/stats", params={"case_id": case_id}).json()
@@ -165,10 +165,11 @@ def test_a_direction_the_balances_tell_does_not_prove_them_a_debt(client, make_c
 
 def test_ways_read_from_the_balances_beside_a_row_prove_no_debt(client, make_case):
     """Money held, no way written: each row's two balances say it. Read as a debt they turn a payment of the card to
-    the savings account into a receipt, which must not meet the real repayment of the same amount."""
+    the savings account into a receipt, which must not meet the real repayment of the same amount. The savings book,
+    whole, writes the money it got back too."""
     day = datetime(2026, 1, 10, 10)
     savings = [[day - timedelta(days=5), "进", Decimal(6000), OTHER, "工资"], [day, "出", Decimal(500), CARD, "转账"],
-               [day + timedelta(days=5), "出", Decimal(12), OTHER, "转账"]]
+               [day + timedelta(minutes=1), "进", Decimal(500), CARD, "转账"], [day + timedelta(days=5), "出", Decimal(12), OTHER, "转账"]]
     held, balance, rows = [(day - timedelta(days=2), -700, SHOP), (day - timedelta(days=1), -90, OTHER),
                            (day + timedelta(minutes=1), -500, SAVINGS), (day + timedelta(days=6), -33, SHOP)], -100, []
     for when, moved, peer in held:
@@ -178,7 +179,7 @@ def test_ways_read_from_the_balances_beside_a_row_prove_no_debt(client, make_cas
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", "交易前账面余额", "交易后账面余额"]
     case_id, count, total = _counted(client, make_case, savings, _csv(["信用卡账单（合成）"] + [""] * 7, [headers, *rows]))
     assert balance_chain.owed_ledgers(case_id) == frozenset()
-    assert (count, total) == (7, Decimal(6000 + 500 + 12 + 700 + 90 + 500 + 33))
+    assert (count, total) == (8, Decimal(6000 + 500 + 500 + 12 + 700 + 90 + 500 + 33))
 
 
 PAID_BACK, BILL = "个人活期账户明细（贷款还款账户）", "信用卡账单（合成）"
@@ -191,7 +192,8 @@ SHOP_SALES = [(-700, "转账"), (300, "POS消费"), (-90, "转账"), (410, "POS�
                                          (PAID_BACK, SHOP_SALES), ("存款账户交易明细（信用卡还款账户）", SHOP_SALES)])
 def test_a_deposit_whose_signs_read_like_a_cards_is_no_debt(client, make_case, title, moves):
     """Money held, a minus for money paid. A card's bill writes interest as plus and a repayment as minus, for the other
-    way: read so, the payment of 500 to the savings account would meet the 500 it sent a minute before."""
+    way: read so, the payment of 500 to the savings account would meet the 500 it sent a minute before. The
+    savings book, whole, writes both."""
     day, balance, rows = datetime(2026, 1, 3, 10), 5000, []
     for number, (moved, words) in enumerate(moves):
         balance += moved
@@ -199,7 +201,7 @@ def test_a_deposit_whose_signs_read_like_a_cards_is_no_debt(client, make_case, t
         when = datetime(2026, 1, 20, 10, 1) if met else day + timedelta(days=number if number < 6 else number + 20)
         rows.append([f"{when:%Y-%m-%d %H:%M:%S}", CARD, SAVINGS if met else OTHER, f"{moved}.00", "CNY", words, f"{balance}.00"])
     savings = [[day, "进", Decimal(6000), OTHER, "工资"], [datetime(2026, 1, 20, 10), "出", Decimal(500), CARD, "转账"],
-               [day + timedelta(days=40), "出", Decimal(12), OTHER, "转账"]]
+               [datetime(2026, 1, 20, 10, 1), "进", Decimal(500), CARD, "转账"], [day + timedelta(days=40), "出", Decimal(12), OTHER, "转账"]]
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "币种", "摘要", "余额"]
     case_id, count, _ = _counted(client, make_case, savings, _csv([title] + [""] * 6, [headers, *rows]))
     assert balance_chain.owed_ledgers(case_id) == frozenset()
@@ -208,7 +210,8 @@ def test_a_deposit_whose_signs_read_like_a_cards_is_no_debt(client, make_case, t
 
 @pytest.mark.parametrize("broken", ["a row is missing", "two writings", "no such name"])
 def test_a_book_that_does_not_prove_its_writing_vouches_for_nothing(client, make_case, broken):
-    """The debt reading needs the name and the whole ledger. Each repayment waits as before, counted in both books."""
+    """The debt reading needs the name and the whole ledger. Each repayment waits as before, counted in both books:
+    the savings book states no balance that could show by itself that it lacks no row (mirror_mutual)."""
     savings, card = _events(random.Random(7))
     title = "信用卡账单（合成）"
     if broken == "a row is missing":
@@ -224,7 +227,7 @@ def test_a_book_that_does_not_prove_its_writing_vouches_for_nothing(client, make
                   _table(CARD, card[half:], opening=-debt, title=title)]
     else:
         tables, kept = [_table(CARD, card, owed=True)], card
-    case_id, *counted = _counted(client, make_case, savings, *tables)
+    case_id, *counted = _counted(client, make_case, savings, *tables, stated=False)
     assert balance_chain.owed_ledgers(case_id) == frozenset()
     assert tuple(counted) == _expected(savings, kept, folded=False)
 
@@ -237,3 +240,50 @@ def test_two_repayments_of_one_second_stand_in_the_order_the_debt_states():
     assert mirror_pairs._chain([first, second], False) == [second, first]
     assert mirror_pairs._chain([first, second], True) == [first, second]
     assert mirror_pairs._chain([first, second], True, {(CARD, "CNY")}) == [second, first]
+
+
+def _lines(own, title, moves, *, owed=False, stated=True, lost=None):
+    """One book of (day, second, way, amount, peer, summary). ``lost``: the day whose row the file leaves out, which its
+    balances count."""
+    balance, rows = 0, []
+    for day, second, way, amount, peer, words in moves:
+        balance += amount if (way == "进") != owed else -amount
+        if day != lost:
+            rows.append([f"2026-01-{day:02d} 10:00:{second:02d}", own, peer, way, f"{amount}.00", "CNY", words,
+                         f"{balance}.00" if stated else ""])
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "摘要", "余额"]
+    return _csv([title] + [""] * 7, [headers, *rows]) if title else _csv(headers, rows)
+
+
+@pytest.mark.parametrize("owed", [True, False])
+@pytest.mark.parametrize("lost,rules", [(None, ["mutual"]), (16, [])])
+def test_a_cards_book_alone_shows_by_its_debt_that_it_lacks_no_row(client, make_case, owed, lost, rules):
+    """The savings book states no balance, so only the card's own balances may prove
+    that the two are one repayment. With a row missing beside the receipt they prove nothing."""
+    savings = [(1, 0, "进", 5000, OTHER, "工资"), (15, 0, "出", 300, CARD, "信用卡还款"), (28, 0, "出", 20, OTHER, "转账")]
+    card = [(2, 0, "出", 700, SHOP, "消费"), (12, 0, "出", 40, SHOP, "消费"), (15, 20, "进", 300, SAVINGS, REPAID),
+            (16, 0, "出", 90, SHOP, "消费"), (25, 0, "出", 60, SHOP, "消费")]
+    case_id = make_case(f"只有信用卡账写余额 {next(_NUMBER)}")
+    register(client, case_id, ("savings.csv", _lines(SAVINGS, "", savings, stated=False)))
+    register(client, case_id, ("card.csv", _lines(CARD, "信用卡账单（合成）", card, owed=owed, lost=lost)))
+    assert balance_chain.owed_ledgers(case_id) == ({(CARD, "CNY")} if owed and not lost else set())
+    assert sorted(row["rule"] for row in db.q_raw(
+        "select rule from mirror_pairs where case_id=? and flow_id<>kept_id", [case_id])) == rules
+
+
+@pytest.mark.parametrize("owed", [True, False])
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_debt_that_follows_its_amounts_lacks_no_row(owed, missing):
+    """300 spent, 300 repaid, 300 spent, 40 spent: read the other way round the balances never follow."""
+    moves, balance, rows = [-300, 300, -300, -40], 0, []
+    for number, amount in enumerate(moves):
+        balance += -amount if owed else amount
+        if number != 1 or not missing:
+            rows.append({"id": number, "self_account": CARD, "payer_account": CARD if amount < 0 else SAVINGS,
+                         "payee_account": SAVINGS if amount < 0 else CARD, "amount": Decimal(abs(amount)),
+                         "balance": Decimal(balance), "trade_time": datetime(2026, 1, 1 + number)})
+    index = ({(CARD, "CNY"): ([row["trade_time"] for row in rows], rows)}, {}, set(), set(),
+             lambda row: (row["trade_time"],) * 2)
+    span = [(CARD, "CNY", datetime(2026, 1, 1), datetime(2026, 1, 4))]
+    told = lambda debts: balance_chain.broken_by_time(span, index, lambda *_: False, owed=debts)
+    assert told({(CARD, "CNY")} if owed else frozenset()) == [missing]

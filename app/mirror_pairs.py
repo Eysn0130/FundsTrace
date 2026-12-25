@@ -85,6 +85,8 @@ from .table_import import _ISO_CURRENCIES
 # v39: two books that name each other fold their only payment and receipt when one of them is whole (mirror_mutual);
 # a 120-second pair waits where both books lack a row there (_broken), where other rows of the amount do not add up
 # (mirror_doubts), or where a lone payment and a lone receipt that far could be the two records' own (_swaps).
+# v40: a ledger a source names a credit card or other liability book closes by its debt, where the whole of it
+#      proves that its balances are the debt (balance_chain.owed_ledgers).
 # v41: payments and receipts two such books write that could be exchanged fold as one group (mutual_group,
 # mirror_fold_groups): how many transfers they are is known, not which receipt is whose.
 # v42: 120-second pairs at regular intervals, each of which may hold the receipt of the transfer before, wait unless
@@ -92,12 +94,10 @@ from .table_import import _ISO_CURRENCIES
 # v43: so do same-day pairs.
 # v44: a payment and a receipt of one time that name each other under a number of their own fold on that number, whatever
 # their balances leave open (mirror_same_number).
-# v46: the rules of v39 to v44 on top of those of v37 and v38.
-# v47: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
+# v48: the rules of v40 and those of v39 to v44 as one: a ledger proved to state its debt is whole, or lacks a row, by the debt.
+# v49: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
 # other's only one (mirror_cards).
-# v48: a ledger a source names a credit card or other liability book closes by its debt, where the whole of it
-#      proves that its balances are the debt (balance_chain.owed_ledgers).
-POLICY = "ledger-mirror-pairs-v48"
+POLICY = "ledger-mirror-pairs-v49"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2369,8 +2369,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     from . import mirror_doubts
     doubted = mirror_doubts.doubted(case_id, [[pair] for pair in asked], classes)
     broken = {payer["id"] for (payer, _), lacking in
-              zip(asked, _broken(case_id, asked, dated, classes.unposted, account_claims=classes.ledger_claims[1],
-                             owed=classes.owed)) if all(lacking)}
+              zip(asked, _broken(case_id, asked, dated, classes.unposted, owed=classes.owed,
+                                          account_claims=classes.ledger_claims[1])) if all(lacking)}
     for pair in asked:
         if pair[0]["id"] in doubted | broken:
             wait("counter_records" if pair[0]["id"] in doubted else "both_ledgers_broken", pair)
@@ -3126,8 +3126,8 @@ def _shifted(case_id, pairs, by_key, key, folded, dated, classes):
     asked = [[pairs[number]] for numbers in members.values()
              if len(numbers) > 1 and (numbers[-1] >= len(pairs) or _regular([pairs[number] for number in numbers], dated))
              for number in numbers if number < len(pairs)]
-    whole = {payer["id"] for ((payer, _),) in _one_whole(case_id, asked, dated, classes.unposted, beside=beside,
-                                                         account_claims=classes.ledger_claims[1], owed=classes.owed)}
+    whole = {payer["id"] for ((payer, _),) in _one_whole(case_id, asked, dated, classes.unposted, owed=classes.owed, beside=beside,
+                                                         account_claims=classes.ledger_claims[1])}
     return {payer["id"] for ((payer, _),) in asked} - whole
 
 
@@ -3154,10 +3154,11 @@ def _regular(pairs, dated):
     return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
-def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=None, owed=frozenset()):
+def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None):
     """The groups of pairs one of whose ledgers is proved by its balances to lack no row that would make any of them
     other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
     A record the balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
+    ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``.
 
     The one ledger is whole around every pair of a stretch, those not to be folded here (``beside``) among them: where the
     payer's book starts after the first of several transfers and the payee's ends before the last, each payment
@@ -3186,7 +3187,7 @@ def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=No
     return [group for group, stretch in zip(groups, firsts) if stretch in whole]
 
 
-def _broken(case_id, pairs, dated, unposted, *, account_claims=None, owed=frozenset()):
+def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None):
     """For each pair, whether each of its two ledgers lacks a row that could make the two records two transfers:
     [(payer's, payee's)]. Its balances prove it, or a row that was not entered there bears the amount, or none that
     can be read. One of another amount may be what its balances miss, and then they prove nothing. A row that writes
@@ -3214,7 +3215,7 @@ def _broken(case_id, pairs, dated, unposted, *, account_claims=None, owed=frozen
     def unread(number, low, high):
         return entered("read", number, low, high) > entered(windows[number][0]["amount"], number, low, high)
     found = balance_chain.broken_by_time([(row["self_account"], row["currency"], *span) for row, span in windows],
-                                         index, unread, owed)
+                                         index, unread, owed=owed)
     found = [lacking or bool(entered(row["amount"], number, *span) or entered(None, number, *span))
              for number, (lacking, (row, span)) in enumerate(zip(found, windows))]
     return list(zip(found[::2], found[1::2]))

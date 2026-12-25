@@ -926,7 +926,7 @@ def _written_ways(case_id, flow_ids):
 
 
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,
-                   owed=frozenset(), wide=False):
+                   wide=False, owed=frozenset()):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -940,11 +940,9 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
     ledgers, when the caller keeps it for several questions, and ``rebuilt`` a dict kept with it, for the
     ledger rebuilt last: whole, since a record that states only its day or minute may stand in a span it is
-    not written in, and once for all its spans. ``owed``: the ``owed_ledgers``, whose balances rise with a
-    payment out; every other ledger is read as money held. ``wide``: what another ledger exposes counts as far as
-    the two outer records, whose balances carry the chain across all that lies between them, and the clocks'
-    tolerance."""
-    from bisect import bisect_left, bisect_right
+    not written in, and once for all its spans. ``wide``: what another ledger exposes counts as far as the two
+    outer records, whose balances carry the chain across all that lies between them, and the clocks' tolerance.
+    ``owed``: the ``owed_ledgers``, whose balances rise with a payment out; every other ledger is read as money held."""
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     timelines, intervals, undated, withheld, reach = index
@@ -1031,7 +1029,7 @@ def _round(run):
     return len(run) > 1 and (any(len(_moves(row)) > 1 for row in run) or not sum(_moves(row)[0] for row in run))
 
 
-def broken_by_time(spans, index, unread, owed=frozenset()):
+def broken_by_time(spans, index, unread, *, owed):
     """For each (account, currency, start, end): whether the ledger's own balances prove that it lacks a row there,
     from the nearest record before ``start`` to the nearest after ``end`` as far as the ledger goes.
 
@@ -1040,7 +1038,7 @@ def broken_by_time(spans, index, unread, owed=frozenset()):
     side of what proves nothing: records of one undecided time that hold one with no balance or no direction, two
     alike, one a statement contradicts, or more than TIE_ORDERS; and a step that a row of another amount, which the import could
     not enter, may fill (``unread(number, low, high)``: whether span ``number`` has one between two times). ``index``:
-    the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances rise with a payment out."""
+    the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances a payment out raises."""
     timelines, intervals, undated, withheld, reach = index
     answers = []
     for number, (account, currency, start, end) in enumerate(spans):
@@ -1060,8 +1058,8 @@ def broken_by_time(spans, index, unread, owed=frozenset()):
             if plain:
                 stretches[-1].append(run)
             before = run[0]["trade_time"]
-        sign = -1 if key in owed else 1
-        steps = [[[(row["balance"] - sign * moved, row["balance"]) for row in run for moved in _moves(row)] for run in runs]
+        way = -1 if key in owed else 1
+        steps = [[[(row["balance"] - way * moved, row["balance"]) for row in run for moved in _moves(row)] for run in runs]
                  for runs in stretches if runs]
         answers.append(any({old for run in runs for old, _ in run} & {new for run in runs for _, new in run} for runs in steps)
                        and not all(map(_one_path, steps)))
