@@ -4,6 +4,10 @@ Every batch keeps the existing limits; the totals are the literal synthetic
 values written here.
 """
 import hashlib
+import io
+import json
+import warnings
+import zipfile
 from decimal import Decimal
 
 import pytest
@@ -367,3 +371,110 @@ def test_discarded_batches_are_queued_for_registered_deletion(client, database, 
     assert len(queued) == 2 and all(imports._path(row["import_id"], row["suffix"]).exists() for row in queued)
     imports.purge_deleted_case_uploads()
     assert not any(imports._path(row["import_id"], row["suffix"]).exists() for row in queued)
+
+
+def raw_zip(members, *, folders=0, edit=None):
+    """A ZIP of the members after as many empty folders; ``edit`` changes its bytes afterwards."""
+    stream = io.BytesIO()
+    with warnings.catch_warnings(), zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        warnings.simplefilter("ignore")
+        for number in range(folders):
+            archive.writestr(f"空{number}/", b"")
+        for name, content in members:
+            archive.writestr(name, content)
+    raw = bytearray(stream.getvalue())
+    if edit:
+        edit(raw)
+    return bytes(raw)
+
+
+def listed(raw, member):
+    """Where the listing describes the member."""
+    place = -1
+    for _ in range(member + 1):
+        place = raw.index(b"PK\x01\x02", place + 1)
+    return place
+
+
+def flag_encrypted(member):
+    def edit(raw):
+        raw[listed(raw, member) + 8] |= 1
+    return edit
+
+
+def damaged(member):
+    def edit(raw):
+        place = listed(raw, member) + 42
+        start = int.from_bytes(raw[place:place + 4], "little")
+        raw[start + 60] ^= 0xFF
+    return edit
+
+
+def false_size(member, size):
+    def edit(raw):
+        place = listed(raw, member) + 24
+        raw[place:place + 4] = size.to_bytes(4, "little")
+    return edit
+
+
+TABLES = [(f"m{n}.csv", csv_bytes(f"M{n}", (f"{n}.01", "2.00"))) for n in range(5)]
+DEEP = zipped([("two.zip", zipped([("three.zip", zipped([("x.csv", csv_bytes("C"))]))]))])
+ARCHIVES = {
+    "tables": raw_zip(TABLES),
+    "folders count": raw_zip(TABLES[:2], folders=3),
+    "folders and one table": raw_zip(TABLES[:1], folders=4),
+    "folders alone": raw_zip([], folders=5),
+    "nested": raw_zip([*TABLES[:2], ("in.zip", zipped(TABLES[2:4])), TABLES[4]]),
+    "nested over the limit": raw_zip([*TABLES[:3], ("in.zip", zipped(TABLES))]),
+    "nested too deep": raw_zip([TABLES[0], ("deep.zip", DEEP), *TABLES[1:]]),
+    "nested too deep at the end": raw_zip([*TABLES, ("deep.zip", DEEP)]),
+    "unreadable table": raw_zip([TABLES[0], ("b.xlsx", b"no workbook"), *TABLES[1:]]),
+    "nothing readable": raw_zip([(f"b{n}.csv", b"") for n in range(5)]),
+    "same path twice": raw_zip([*TABLES, TABLES[0]]),
+    "unsafe path": raw_zip([*TABLES, ("../x.csv", csv_bytes())]),
+    "encrypted at the end": raw_zip(TABLES, edit=flag_encrypted(4)),
+    "too deep and encrypted": raw_zip([("deep.zip", DEEP), *TABLES], edit=flag_encrypted(5)),
+    "damaged first": raw_zip(TABLES, edit=damaged(0)),
+    "damaged last": raw_zip(TABLES, edit=damaged(4)),
+    "listed too large": raw_zip(TABLES, edit=false_size(1, 200_000_000)),
+    "listed too large, few": raw_zip(TABLES[:3], edit=false_size(1, 200_000_000)),
+    "listed too small": raw_zip(TABLES, edit=false_size(1, 3)),
+    "listed beyond a member": raw_zip(TABLES, edit=false_size(1, 0xFFFFFFF0)),
+    "cut": raw_zip(TABLES)[:-30],
+}
+
+
+@pytest.mark.parametrize("limit", ["members", "bytes"])
+@pytest.mark.parametrize("name", ARCHIVES)
+def test_the_listing_only_chooses_the_way(client, database, make_case, monkeypatch, name, limit):
+    """Every archive ends as it does when it is first read up to the limit."""
+    if limit == "members":
+        for constant in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+            monkeypatch.setattr(table_archive, constant, 3)
+    else:
+        for constant in ("MAX_EXPANDED_BYTES", "EVIDENCE_MAX_EXPANDED_BYTES"):
+            monkeypatch.setattr(table_archive, constant, len(TABLES[0][1]) * 3)
+
+    def outcome(title):
+        cid = make_case(title)
+        response = upload(client, cid, "many.zip", ARCHIVES[name])
+        left = database.q_raw("select filename,stage,request_json from import_sessions where case_id=? order by filename", [cid])
+        if response.status_code != 200:
+            error = response.json()["error"]
+            return (response.status_code, error["code"], error["message"],
+                    response.headers.get("X-FundsTrace-Import-Failure-Kind"), len(left))
+        views = batches(response.json())
+        parts = [(view["filename"], view.get("batch"), view["stats"], view["preview"], view["mapping"], view["table_summary"]) for view in views]
+        return json.loads(json.dumps(parts)), [(row["filename"], row["stage"], json.loads(row["request_json"]).get("_batch")) for row in left]
+
+    chosen = outcome("SYN listing")
+    monkeypatch.setattr(table_archive, "listed_over_limit", lambda *_: False)
+    assert chosen == outcome("SYN reading")
+
+
+def test_an_archive_listed_over_the_limit_is_read_once(client, make_case, monkeypatch):
+    monkeypatch.setattr(table_archive, "MAX_MEMBERS", 3)
+    opened, read = [], table_archive.parse
+    monkeypatch.setattr(table_archive, "parse", lambda source, **options: opened.append(1) or read(source, **options))
+    views = batches(upload(client, make_case("SYN once"), "many.zip", ARCHIVES["tables"]).json())
+    assert len(views) == len(opened) == 2
