@@ -30,7 +30,9 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-VERSION = "shown-text-v1"
+# v2: an amount or time column of a dossier by its characters; a mail address's name held to two parts;
+# 进 and 进账 are ways.
+VERSION = "shown-text-v2"
 # A written cell that is not shown: the marker stands in its place, never beside any of its text.
 MARK = "〔有文字，未展示〕"
 # A cell of a column with a decided use that does not read as that use.
@@ -64,8 +66,8 @@ _NUMBERED = re.compile(r"^NO(?:[.:]\s?|\s)(?=\d)", re.I)
 CURRENCY_WORDS = frozenset("""人民币 人民币元 美元 港币 港元 欧元 日元 英镑 澳元 加元 新加坡元 澳门元 新台币 韩元 瑞士法郎
 泰铢 卢布 林吉特 现钞 现汇 钞 汇""".split())
 # The fixed words a ledger writes for the way money moved.
-WAY_WORDS = frozenset("""出 入 借 贷 收 支 收入 支出 转入 转出 来 去 存 取 借方 贷方 收款 付款 汇入 汇出 借记 贷记 支取
-存入 入账 出账""".split())
+WAY_WORDS = frozenset("""出 入 进 借 贷 收 支 收入 支出 转入 转出 来 去 存 取 借方 贷方 收款 付款 汇入 汇出 借记 贷记 支取
+存入 入账 出账 进账""".split())
 # The characters an amount, a unit or a time may be written with beside digits: a cell made of them alone, which
 # the rules' own reader of its column reads as that amount or time, says nothing else.
 TYPED_CHARS = frozenset("人民币元圆角分厘整正万萬千仟百佰亿億十拾负負壹贰貳叁參肆伍陆陸柒捌玖零〇一二三四五六七八九两兩"
@@ -84,7 +86,7 @@ def vocabulary():
     from hashlib import sha256
 
     parts = [sorted(_CODES), sorted(_ANSWER_WORDS), sorted(CURRENCY_WORDS), sorted(WAY_WORDS), sorted(TYPED_CHARS),
-             sorted(_TYPED_CORE), _MAIL.pattern, sorted(NUMBER_USES), _MACHINE.pattern, _INSTANT.pattern, _HEX.pattern, _TOKEN.pattern, _CODE.pattern,
+             sorted(_TYPED_CORE), _MAIL.pattern, sorted(NUMBER_USES), sorted(FIGURE_USES), _MACHINE.pattern, _INSTANT.pattern, _HEX.pattern, _TOKEN.pattern, _CODE.pattern,
              _NUMBERED.pattern, _SENTENCE.pattern, _STEERING.pattern, _PLAIN_CHARS, _SERIAL_DIGITS, MARK, UNREAD,
              OMITTED, PREFACE]
     return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -129,17 +131,22 @@ def _answers(text, options):
                                         for run in (*_LETTERS.findall(text), *_WORD.findall(text)))
 
 
-_MAIL = re.compile(r"[0-9A-Za-z._\-]{1,40}@[0-9A-Za-z\-]{1,24}(?:\.[A-Za-z]{2,10}){1,3}")
+_MAIL = re.compile(r"([0-9A-Za-z._\-]{1,40})@[0-9A-Za-z\-]{1,24}(?:\.[A-Za-z]{2,10}){1,3}")
+
+
+def _lettered(text):
+    """The parts between marks that hold a letter."""
+    return [part for part in re.split(r"[^0-9A-Za-z]+", text) if any(char.isalpha() for char in part)]
 
 
 def _few_words(text):
     """Whether the letters of one written number are a prefix or two, not a phrase joined by marks: at most
     two of its parts between marks hold letters (SYN-C-0003, wxid_ab12cd), and at most twelve letters where
-    it has no digit. A mail address is the one longer shape an account is written in."""
-    if _MAIL.fullmatch(text):
-        return True
-    lettered = [part for part in re.split(r"[^0-9A-Za-z]+", text) if any(char.isalpha() for char in part)]
-    if len(lettered) > 2:
+    it has no digit. A mail address is the one longer shape an account is written in: its name before the
+    sign is held to the same two parts."""
+    if mail := _MAIL.fullmatch(text):
+        return len(_lettered(mail[1])) <= 2
+    if len(_lettered(text)) > 2:
         return False
     return any(char.isdigit() for char in text) or sum(len(run) for run in _LETTERS.findall(text)) <= 12
 
@@ -193,6 +200,9 @@ def shown(text, *, words=(), reads=None, word_chars=0, options=()):
 # The registered uses (`evidence_dossier.USES`) whose cells are one written number each.
 NUMBER_USES = frozenset({"self_account", "self_card", "counter_account", "counter_card", "payer_account", "payer_card",
                          "payee_account", "payee_card", "trade_no", "voucher_reference", "posting_order"})
+# The registered uses whose cells are an amount or a time: shown also where they are written with the
+# characters of one (人民币100.00, 1.5万), which `plain` alone would hide.
+FIGURE_USES = frozenset({"amount", "income_amt", "expense_amt", "balance", "trade_time", "time_part"})
 
 
 def by_use(text, uses, *, evidence=(), options=()):
@@ -210,7 +220,7 @@ def by_use(text, uses, *, evidence=(), options=()):
         return text, 0
     if set(uses) & set(evidence):
         return kept(text, options)
-    if set(uses) & NUMBER_USES and token(text, options):
+    if set(uses) & NUMBER_USES and token(text, options) or set(uses) & FIGURE_USES and typed(text):
         return text, 0
     return shown(text, words=WAY_WORDS | CURRENCY_WORDS, options=options), 0
 
@@ -224,16 +234,17 @@ def loose(text, options=()):
     return text if _blank(text) or token(text, options) or plain(text, WAY_WORDS | CURRENCY_WORDS, options) else MARK
 
 
-# The uses whose text the question being rendered is about (`about`). Empty by default: a renderer that was
-# told nothing shows no text.
-_ABOUT = ContextVar("shown_text_about", default=frozenset())
+# The uses whose text the question being rendered is about, and that question's own option codes (`about`).
+# Empty by default: a renderer that was told nothing shows no text.
+_ABOUT = ContextVar("shown_text_about", default=(frozenset(), ()))
 
 
 @contextmanager
-def about(uses):
+def about(uses, options=()):
     """While one question's tool result is rendered: the registered uses whose text that question is about
-    (a memo two records are matched by, the other party's name). The renderers ask `evidence()`."""
-    previous = _ABOUT.set(frozenset(uses))
+    (a memo two records are matched by, the other party's name) and the question's own options, which no
+    shown cell may spell. The renderers ask `evidence()` and `options()`."""
+    previous = _ABOUT.set((frozenset(uses), tuple(options)))
     try:
         yield
     finally:
@@ -241,7 +252,11 @@ def about(uses):
 
 
 def evidence():
-    return _ABOUT.get()
+    return _ABOUT.get()[0]
+
+
+def options():
+    return _ABOUT.get()[1]
 
 
 def cell(text, *, words=(), reads=None, word_chars=0, options=()):

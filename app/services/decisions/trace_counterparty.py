@@ -316,7 +316,8 @@ def _role_cells(prepared, active):
         cells = [cell for cell in row.cells if cell[0] in granted]
         # The cell of the number asked about is the evidence; an own number or a flag is shown where it is
         # one; nothing else of the row's text is (`evidence_trace._listed`).
-        listed = evidence_trace._listed(cells, asked=row.candidate)
+        options = evidence_trace.COUNTERPARTY_OPTIONS
+        listed = evidence_trace._listed(cells, (*options, *options.values()), asked=row.candidate)
         text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": listed})
         if len(text) > evidence_trace.LIST:
             raise evidence.Unavailable("input_over_budget")

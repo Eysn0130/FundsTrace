@@ -248,8 +248,14 @@ def _cell(value, uses=()):
     name only where the question is about names (`shown_text.about`), any other text as its marker."""
     if value is None or value == "":
         return "缺格" if value is None else "空"
-    shown = shown_text.by_use(value, uses, evidence=shown_text.evidence())[0]
+    shown = shown_text.by_use(value, uses, evidence=shown_text.evidence(), options=shown_text.options())[0]
     return _show(value) if shown == value else shown
+
+
+def _told(value, uses):
+    """Whether `_cell` shows the cell's own text."""
+    return value not in (None, "") and shown_text.by_use(
+        value, uses, evidence=shown_text.evidence(), options=shown_text.options())[0] == value
 
 
 def mirrors(case_id, record, days=COUNTER_HORIZON):
@@ -324,12 +330,14 @@ def counterpart(case_id, own, name):
     text, cut = render(head + "".join(parts) + tail, LIST - len(note))
     text += note
     numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value, _u in cells),
+               "shown_cells": sum(_told(value, uses) for _c, _h, value, uses in cells),
                "mirror_rows": len(mirrors_found)}
     if ledger is not None:
         numbers["counter_ledger_rows"] = ledger
-    # The cells read are cited by column; a mirror row by its record.
-    cited = (tuple((*own.source, column) for column, _head, _value, _uses in cells) or (own.source,)) + tuple(
-        item.source for item in mirrors_found[:MAX_ITEMS] if item.source)
+    # The cells read are cited by column, a mirror row by its record. A cell shown as its marker was not
+    # read: with none shown, the record itself is cited, which no check takes for a reread of its cells.
+    cited = (tuple((*own.source, column) for column, _head, value, uses in cells if _told(value, uses))
+             or (own.source,)) + tuple(item.source for item in mirrors_found[:MAX_ITEMS] if item.source)
     return Finding(text, numbers, cited, cut)
 
 
@@ -428,11 +436,11 @@ def dossier(window, options):
     rows = [material["本笔入账"], *material["全部候选出账"]]
     if len(window.cited) != len(rows):
         raise ValueError("every row of the window cites its registered place")
-    records = {f"R{index}": {"原行": row["原行"], "place": place,
-                             "cells": _listed(row["列号、表头、原值"], tuple(options))}
+    codes = (*options, *options.values())
+    records = {f"R{index}": {"原行": row["原行"], "place": place, "cells": _listed(row["列号、表头、原值"], codes)}
                for index, (row, place) in enumerate(zip(rows, window.cited))}
     rivals = competition(window)
-    head = {"原文展示": _SHOWN_NOTE, "成员": shown_text.loose(material["成员"]), "表头行": material["表头行"],
+    head = {"原文展示": _SHOWN_NOTE, "成员": shown_text.loose(material["成员"], codes), "表头行": material["表头行"],
             "本笔入账": "R0", "全部候选出账": [f"R{index}" for index in range(1, len(rows))]}
     return evidence.dossier(DOSSIER, head, records, rivals, options)
 
@@ -556,10 +564,10 @@ def counterparty_dossier(row, options=COUNTERPARTY_OPTIONS):
     the cell of the number asked about and the number cut from it; the own account as written; the row's way, amount, currency and time.
     Citations name cells ("C" and the column), each resolving to (source_id, record_no, column)."""
     asked = _asked_text(row)
-    codes = tuple(options)
+    codes = (*options, *options.values())
     head = {"原文展示": (f"标出号码所在格（{_cell_code(row.candidate)}）的原文是本题的证据，照原样引用。" + shown_text.PREFACE
                      + f"其余文字格不展示，记作{shown_text.MARK}。"),
-            "成员": shown_text.loose(row.member), "表头行": row.header_row,
+            "成员": shown_text.loose(row.member, codes), "表头行": row.header_row,
             "标出号码所在格": _cell_code(row.candidate), "标出的号码": asked,
             "本方账号原写法": shown_text.loose(row.own_number, codes) if isinstance(row.own_number, str)
             else row.own_number, "方向": _WAYS[row.way], "金额": row.amount, "币种": row.currency,
@@ -805,9 +813,16 @@ def _counterparty_question(binding):
     return own, tuple(place)
 
 
+def _option_codes(binding):
+    """The codes a trace question's answer may name, as far as its binding tells them: R0 for the arrival, one
+    per candidate, and the two words for all of them and for a range. No shown cell may spell one."""
+    ids = binding.get("record_ids", ()) if isinstance(binding, Mapping) else ()
+    return ("ALL", "RANGE", *(f"R{number}" for number in range(len(ids) + 1 if isinstance(ids, list) else 1)))
+
+
 def _counterparty_run(name):
     def run(binding, target):
-        with shown_text.about(evidence_uses(binding)):
+        with shown_text.about(evidence_uses(binding), tuple(COUNTERPARTY_OPTIONS)):
             return read(binding, target)
 
     def read(binding, target):
@@ -961,7 +976,7 @@ _ON_QUESTION = {"counterpart_cells": counterpart_cells, "same_amount_rivals": sa
 
 def _run(name):
     def run(binding, target):
-        with shown_text.about(evidence_uses(binding)):
+        with shown_text.about(evidence_uses(binding), _option_codes(binding)):
             return read(binding, target)
 
     def read(binding, target):

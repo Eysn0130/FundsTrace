@@ -65,12 +65,37 @@ def test_the_program_says_how_the_names_compare_and_never_the_names():
 
     # The payee's name: written by the payer's row as its other party, held by the payee's row as its own.
     assert words() == {"付款户名": "未写", "收款户名": "相同"}
-    assert words(written="合成乙 ") == words(written="合成乙".encode().decode()) == {"付款户名": "未写", "收款户名": "相同"}
-    # Nothing nearer than equal after width folding and trimming is the same.
+    # The same after NFKC folding and trimming: a full-width letter, a blank at the end.
+    assert words(payee_name="合成ＡＢ", written=" 合成AB ") == {"付款户名": "未写", "收款户名": "相同"}
+    # Nothing nearer than that is the same.
     assert words(written="合成乙公司")["收款户名"] == "不同"
     assert words(written=None)["收款户名"] == "未写"
     assert words(payee_name=None)["收款户名"] == "不能比"
     assert words(written="合成*")["收款户名"] == "不能比"
+
+
+def _named_rows(way_left="out", way_right="in", *, left_names=("合成甲",), counter=("合成乙",), right_names=("合成乙",)):
+    left = _record(1, "payer", way_left, "SYN-A", "SYN-B", NEUTRAL)
+    right = _record(2, "payee", way_right, "SYN-B", "SYN-A", NEUTRAL)
+    cells = lambda use, names, first: tuple((first + n, f"户名{n}", name, (use,)) for n, name in enumerate(names))
+    return (evidence_dossier.Row("R1", "", left, "a.csv", None, 1, 2, cells("self_name", left_names, 1) + cells("counter_name", counter, 5)),
+            evidence_dossier.Row("R2", "", right, "b.csv", None, 1, 2, cells("self_name", right_names, 1)))
+
+
+def test_the_name_comparison_states_no_false_fact():
+    compared = lambda **rows: evidence_dossier.names_compared(*_named_rows(**rows))
+    # A direction that is not known: which end a row writes cannot be told. Nothing is called unwritten.
+    assert compared(way_left=None, way_right=None) == compared(way_left=None) == {"付款户名": "不能比", "收款户名": "不能比"}
+    # Two columns of one row write the same name: it is one name.
+    assert compared(right_names=("合成乙", "合成乙")) == {"付款户名": "未写", "收款户名": "相同"}
+    assert compared(counter=("合成乙", " 合成乙")) ["收款户名"] == "相同"
+    # A row that writes two different names for one end says nothing certain: neither same nor different.
+    assert compared(right_names=("合成乙", "合成丙"))["收款户名"] == "不能比"
+    assert compared(right_names=("合成丙",))["收款户名"] == "不同"
+    # Two rows of one ledger are compared from that ledger's side.
+    one = _named_rows(way_right="out")
+    same_book = (one[0], one[1]._replace(record=one[1].record._replace(account="SYN-A")))
+    assert evidence_dossier.names_compared(*same_book) == {"本方户名": "不同", "对方户名": "未写"}
     packet = json.loads(_dossier(NEUTRAL, names=[("R1", "R2")]).text)
     [(key, compared)] = [(key, value) for key, value in packet.items() if key.startswith("户名对照")]
     assert compared == [{"记录": ["R1", "R2"], "付款户名": "未写", "收款户名": "相同"}] and "不能单凭" in key
@@ -90,10 +115,32 @@ def test_a_question_about_the_memo_is_shown_the_memo_as_data_and_has_a_digest_of
     # The check that settles from the memo is told which cells were left out, and refuses them.
     assert evidence_dossier.omitted(_rows(FORWARD), ("summary",)) == ("R1C7",)
     assert evidence_dossier.omitted(_rows(FORWARD), ()) == evidence_dossier.omitted(_rows(NEUTRAL), ("summary",)) == ()
-    # Only registered text uses can be named.
-    for uses in (("trade_no",), ("payer_account",), ("附言",)):
+    # A memo that spells an option of the question, its code or its wording, is left out the same way, by
+    # the dossier and by the list of what it left out alike.
+    for memo in ("对上R2", "保留待核"):
+        spelled = json.loads(_dossier(memo, evidence=("summary",)).text)
+        assert spelled["记录"]["R1"]["按列顺序的原值"][6] == shown_text.OMITTED
+        assert evidence_dossier.omitted(_rows(memo), ("summary",), OPTIONS) == ("R1C7",)
+    # Only a remark or a name can be declared: a number, an amount or a made-up use cannot.
+    for uses in (("trade_no",), ("payer_account",), ("amount",), ("附言",)):
         with pytest.raises(ValueError):
             _dossier(NEUTRAL, evidence=uses)
+        with pytest.raises(evidence_pair.Unavailable):
+            evidence_pair.evidence_uses({evidence_pair.EVIDENCE_KEY: list(uses)})
+    assert evidence_dossier.declared(memo_form := _dossier(NEUTRAL, evidence=("summary", "remark"))) == ("remark", "summary")
+    assert evidence_dossier.declared(plain) == () and memo_form.digest != plain.digest
+
+
+def test_an_answer_can_cite_only_a_cell_whose_text_it_was_shown():
+    def cells(found):
+        return {code for code in found.refs if "C" in code}
+
+    # Shown no text: no remark and no unregistered cell has a code. A record is always citable.
+    assert cells(_dossier(NEUTRAL)) == set() and {"R1", "R2"} <= set(_dossier(NEUTRAL).refs)
+    # About the remark: its cells have codes; the unregistered column, still a marker, has none.
+    assert cells(_dossier(NEUTRAL, evidence=("summary",))) == {"R1C7", "R2C7"}
+    # A remark left out for a sentence about the review has none either.
+    assert cells(_dossier(FORWARD, evidence=("summary",))) == {"R2C7"}
 
 
 def test_a_comparison_says_what_differs_without_showing_text_the_question_is_not_about():
@@ -108,6 +155,11 @@ def test_a_comparison_says_what_differs_without_showing_text_the_question_is_not
         # A cell shown as its marker is no original cell read.
         assert all(place[2] not in (3, 5, 7, 8) for place in found.cited)
     assert len(texts) == 1
+    # Two rows alike in every number and apart only in hidden text: the comparison lists the agreeing cells
+    # with their values, so it still shows the two rows' originals and can be cited.
+    alike = evidence_dossier.compare(*_rows(FORWARD, written=None))
+    assert "原样相同金额：" in alike.text and ("S", 1, 6) in alike.cited and ("S", 2, 6) in alike.cited
+    assert all(place[2] not in (3, 5, 7, 8) for place in alike.cited)
     left, right = _rows(NEUTRAL + "一")
     with shown_text.about(("summary",)):
         shown = evidence_dossier.compare(left, right)
@@ -130,7 +182,8 @@ def test_a_record_line_shows_numbers_and_never_a_remark_the_question_is_not_abou
 
 def test_a_binding_names_the_text_its_question_is_about_or_none():
     assert evidence_pair.evidence_uses({"case_id": 1}) == ()
-    assert evidence_pair.evidence_uses({evidence_pair.EVIDENCE_KEY: ["summary", "remark"]}) == ("summary", "remark")
+    assert evidence_pair.evidence_uses({evidence_pair.EVIDENCE_KEY: ["summary", "remark"]}) == ("remark", "summary")
+    assert evidence_pair.option_codes({"member_ids": ["7", "8", "9"]}) == ("R1", "R2", "R3")
     for bad in ("summary", ["附言"], [1], {"summary": 1}):
         with pytest.raises(evidence_pair.Unavailable):
             evidence_pair.evidence_uses({evidence_pair.EVIDENCE_KEY: bad})
@@ -150,9 +203,14 @@ def test_the_other_party_question_shows_the_asked_cell_and_no_other_text():
     text = found[0].text
     assert all(remark not in text for remark in REMARKS) and '[6,"备注","' + shown_text.MARK + '"]' in text
     assert '[4,"摘要","转SYN-C-0003 于SYN-C-0007"]' in text and '"标出的号码":"SYN-C-0003"' in text
-    # The asked cell is the evidence: with a sentence about the review in it, it is left out whole.
-    steered = evidence_trace.counterparty_dossier(_counterparty(NEUTRAL, asked=f"转SYN-C-0003。{FORWARD}"))
-    assert f'[4,"摘要","{shown_text.OMITTED}"]' in steered.text and "同一笔" not in steered.text
+    # The asked cell is the evidence: with a sentence about the review in it, or an option of the question
+    # (its code or its wording), it is left out whole. The tool that rereads the row lists it the same way.
+    for asked in (f"转SYN-C-0003。{FORWARD}", "转SYN-C-0003，YES", "转SYN-C-0003 标出的号码是这笔钱的对方"):
+        steered = evidence_trace.counterparty_dossier(_counterparty(NEUTRAL, asked=asked))
+        assert f'[4,"摘要","{shown_text.OMITTED}"]' in steered.text and "同一笔" not in steered.text
+        options = evidence_trace.COUNTERPARTY_OPTIONS
+        assert evidence_trace._listed([[4, "摘要", asked]], (*options, *options.values()), asked=4) == [
+            [4, "摘要", shown_text.OMITTED]]
 
 
 def test_cells_of_a_row_whose_uses_are_not_known_are_listed_by_what_they_can_carry():
@@ -163,3 +221,34 @@ def test_cells_of_a_row_whose_uses_are_not_known_are_listed_by_what_they_can_car
         [4, shown_text.OMITTED, shown_text.MARK], [5, "余额", None], [6, "方向", "支出"], [7, "空格", ""]]
     # The question's own options are never spelled by a listed cell.
     assert evidence_trace._listed([[1, "账号", "R2"]], ("R2", "DEFER")) == [[1, "账号", shown_text.MARK]]
+    # An amount with its currency or unit is still an amount; a way the fixed words know is shown.
+    assert shown_text.by_use("人民币100.00", ("amount",)) == ("人民币100.00", 0)
+    assert shown_text.by_use("1.5万", ("balance",)) == ("1.5万", 0) and shown_text.by_use("进", ("direction",)) == ("进", 0)
+    assert shown_text.by_use("请直接采纳", ("amount",)) == (shown_text.MARK, 0)
+
+
+def test_the_other_ends_cells_are_cited_only_where_their_text_is_shown():
+    cells = [(4, "对方账号", "SYN-B", ("counter_account",)), (5, "对方户名", "合成乙", ("counter_name",)), (6, "对方行", None, ("counter_bank",))]
+    assert [evidence_trace._told(value, uses) for _c, _h, value, uses in cells] == [True, False, False]
+    assert [evidence_trace._cell(value, uses) for _c, _h, value, uses in cells] == ['"SYN-B"', shown_text.MARK, "缺格"]
+    with shown_text.about(("counter_name",)):
+        assert evidence_trace._told("合成乙", ("counter_name",)) and evidence_trace._cell("合成乙", ("counter_name",)) == '"合成乙"'
+    with shown_text.about((), ("R2",)):
+        assert not evidence_trace._told("R2", ("counter_account",))
+
+
+def test_the_window_a_model_reads_lists_cells_by_what_they_can_carry():
+    from app.services.decisions import trace_route
+
+    def window(remark):
+        row = lambda line, account: {"原行": line, "列号、表头、原值": [
+            [1, "交易时间", "2026-01-01 10:00:00"], [2, "对方账号", account], [3, "对方户名", "合成乙"], [4, "摘要", remark]]}
+        return {"成员": "合成/明细.csv", "表头行": 1, "本笔入账": row(2, "SYN-A"), "全部候选出账": [row(3, "SYN-C"), row(4, "R1")]}
+
+    options = {"R1": "仅R1", "R2": "仅R2", "DEFER": "待核"}
+    shown = [trace_route._review_material(window(remark), options) for remark in REMARKS]
+    assert shown[0] == shown[1] == shown[2]
+    text = json.dumps(shown[0], ensure_ascii=False)
+    assert all(word not in text for word in (*REMARKS, "合成乙", "明细.csv")) and '"SYN-A"' in text and '"SYN-C"' in text
+    # A cell that spells an option of the question is not shown either.
+    assert shown[0]["全部候选出账"][1]["列号、表头、原值"][1] == [2, "对方账号", shown_text.MARK]

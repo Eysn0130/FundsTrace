@@ -325,11 +325,18 @@ def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkey
 
 
 def test_the_question_version_names_every_part_it_depends_on_in_order():
-    from app.services.decisions import card_queue
+    from app.services.decisions import card_queue, shown_text
 
-    assert card_queue.question_version("mirror-pairs-v31") == "mirror-pairs-v31:card-v5"
+    # The rule that decides which cell text a model is shown is part of every card question.
+    shown = shown_text.VERSION
+    assert card_queue.question_version("mirror-pairs-v31") == f"mirror-pairs-v31:card-v5|{shown}"
     assert (card_queue.question_version("trace-v3", "trace-dossier-v1", "evidence-trace-v3", "verdict-v1")
-            == "trace-v3:card-v5|trace-dossier-v1|evidence-trace-v3|verdict-v1")
+            == f"trace-v3:card-v5|trace-dossier-v1|evidence-trace-v3|verdict-v1|{shown}")
+    # A question that declares text as its evidence is another question than one that is shown none.
+    assert card_queue.question_version("p", "a", evidence=["summary", "remark"]) == f"p:card-v5|a|{shown}|text=remark.summary"
+    assert calibration._QUESTION.fullmatch(card_queue.question_version("p", "a", evidence=("summary", "counter_name")))
+    with pytest.raises(ValueError):
+        card_queue.question_version("p", "a", evidence=("trade_no",))
     # Another tool set is another question.
     assert card_queue.question_version("p", "a", "b") != card_queue.question_version("p", "a", "c")
     for bad in ("", "a|b", 3):

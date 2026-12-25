@@ -93,26 +93,27 @@ def _show(value):
 
 
 def _number(value):
-    """An account, a card or a serial as a model is shown it: one written number, never words."""
-    return _show(value) if shown_text.token(value) else shown_text.MARK
+    """An account, a card or a serial as a model is shown it: one written number, never words and never one
+    of the question's own options (`shown_text.about`)."""
+    return _show(value) if shown_text.token(value, shown_text.options()) else shown_text.MARK
 
 
 def _words(value, use):
     """A registered text (a remark, a name) as a model is shown it: quoted as data where the question being
     answered is about that use (`shown_text.about`), else only where it cannot carry words."""
     if use in shown_text.evidence():
-        return shown_text.as_data(value, limit=_VALUE_CHARS).text
-    return _show(value) if shown_text.loose(value) == str(value) else shown_text.MARK
+        return shown_text.as_data(value, options=shown_text.options(), limit=_VALUE_CHARS).text
+    return _show(value) if shown_text.loose(value, shown_text.options()) == str(value) else shown_text.MARK
 
 
 def _heading(value):
     """A heading cell as it is quoted: the statement's own text, never a sentence about the review."""
-    return _show(shown_text.kept(value)[0])
+    return _show(shown_text.kept(value, shown_text.options())[0])
 
 
 def _place(value):
     """A file's or a sheet's name: shown only where it cannot carry words."""
-    return _show(value) if shown_text.loose(value) == str(value) else shown_text.MARK
+    return _show(value) if shown_text.loose(value, shown_text.options()) == str(value) else shown_text.MARK
 
 
 def _span(record):
@@ -793,18 +794,27 @@ EVIDENCE_KEY = "evidence_text"
 
 
 def evidence_uses(binding):
-    """The uses a binding names under `EVIDENCE_KEY`, checked: registered uses only."""
-    from .evidence_dossier import USES
+    """The uses a binding names under `EVIDENCE_KEY`, checked as a dossier checks them
+    (`evidence_dossier.text_uses`): registered text uses only."""
+    from .evidence_dossier import text_uses
 
     uses = binding.get(EVIDENCE_KEY, ()) if isinstance(binding, Mapping) else ()
-    if not isinstance(uses, (list, tuple)) or any(type(use) is not str or use not in USES for use in uses):
-        raise Unavailable("binding_invalid")
-    return tuple(uses)
+    try:
+        return text_uses(uses) if isinstance(uses, (list, tuple)) else text_uses(None)
+    except ValueError:
+        raise Unavailable("binding_invalid") from None
+
+
+def option_codes(binding):
+    """The codes a question's answer may name, as far as its binding tells them: one per record (R1…), which
+    no shown cell may spell. The abstention is an answer word already (`shown_text`)."""
+    members = binding.get("member_ids", ()) if isinstance(binding, Mapping) else ()
+    return tuple(_name(index) for index in range(len(members) if isinstance(members, (list, tuple)) else 0))
 
 
 def _run(name):
     def run(binding, target):
-        with shown_text.about(evidence_uses(binding)):
+        with shown_text.about(evidence_uses(binding), option_codes(binding)):
             return read(binding, target)
 
     def read(binding, target):

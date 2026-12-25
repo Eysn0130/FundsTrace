@@ -47,10 +47,19 @@ def test_the_pair_dossier_states_registered_uses_once_and_every_original_value(c
     assert packet["记录"]["R2"]["原行"] == 3 and "543" in packet["记录"]["R2"]["按列顺序的原值"]
     assert [item["代码"] for item in packet["竞争清单"]] == list(found.rivals) == [
         "row:R2", "row:R3", "two:separate", "outside:rows"]
-    # A record is cited whole, a free-text cell by its column; both open the original.
+    # A record is cited whole. A free-text cell is cited by its column only where the question is shown its
+    # text: asked without declaring the remark, the dossier lists a marker and offers no code for it.
     assert found.refs["R1"] == tuple(group.records[0].source)
-    [text] = [code for code in found.refs if code.startswith("R2C") and rows[1].cells[int(code[3:]) - 1][3] == ("summary",)][:1]
-    assert found.refs[text] == (*group.records[1].source, int(text[3:]))
+
+    def remark_codes(dossier):
+        return [code for code in dossier.refs
+                if code.startswith("R2C") and rows[1].cells[int(code[3:]) - 1][3] == ("summary",)]
+
+    assert remark_codes(found) == [] and "本次收款行" not in found.text and "本次付款行" not in found.text
+    memo = evidence_pair.dossier(cid, group, 0, NEW, evidence=("summary",))[0]
+    [text] = remark_codes(memo)
+    assert memo.refs[text] == (*group.records[1].source, int(text[3:])) and memo.digest != found.digest
+    assert "本次付款行交易流水号 SN-P008" in memo.text
 
 
 def test_a_same_side_record_is_a_rival_for_the_chosen_one(client, make_case):
