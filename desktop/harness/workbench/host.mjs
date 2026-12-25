@@ -1,3 +1,4 @@
+import {commandEnv} from './command-text.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
@@ -254,6 +255,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // After the file guard: the one put in last is asked first, before anything opens the file.
     if (role==='case' && guard) entries.push({id:'fundstrace-share-guard',name:path.join(adapterRoot,'workbench/share-guard.mjs')});
     if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
+    if (role==='case') entries.push({id:'fundstrace-command-text',name:path.join(adapterRoot,'workbench/command-text.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
@@ -300,7 +302,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // are never in it: the peer secret goes over stdin only.
     const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(FT_|FUNDS_TRACE|ELECTRON|NODE_OPTIONS$|DSH_)/.test(key)));
     const env={...inherited,HOME:homedir(),DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
-      PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1'};
+      PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1',...commandEnv};
     // Every case starts from the user's settings: the settings Host's profile (plugins, providers, permission…), the
     // credentials and .env saved beside it, and the user's agents. No settings, no start (never upstream's defaults).
     if (role!=='settings' && settingsProfile) {

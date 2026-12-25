@@ -35,6 +35,9 @@ for col,(v,fmt) in enumerate([(0.375,'0.0%'), (42,'000000'), (987654,'"仅显示
 sheet.cell(4,5,'不应引用的隐藏列')
 sheet.column_dimensions['E'].hidden=True
 sheet.cell(5,2,'不应引用的隐藏行')
+sheet.cell(4,6,-1234567.89).number_format='#,##0.00'
+sheet.column_dimensions['F'].width=6
+sheet.column_dimensions['C'].width=11
 sheet.row_dimensions[5].hidden=True
 book.save(dest/'grid.xlsx')
 data=bytearray(b'%PDF-1.4\\n')
@@ -146,7 +149,7 @@ await page.mouse.click(row4.x+10,r.y+77);
 await frame.getByRole('button',{name:'引用到对话'}).click();
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===6);
 const formatted=await page.evaluate(()=>window.agentPreviewDock.annotationTarget()?.draft.items().at(-1).source);
-assert.match(formatted.excerpt,/37\.5%/);assert.match(formatted.excerpt,/000042/);assert.match(formatted.excerpt,/仅显示标签/);assert.match(formatted.excerpt,/2024-01-01/);assert.doesNotMatch(formatted.excerpt,/987654|不应引用的隐藏列|不要引用/);
+assert.match(formatted.excerpt,/37\.5%/);assert.match(formatted.excerpt,/000042/);assert.match(formatted.excerpt,/仅显示标签/);assert.match(formatted.excerpt,/2024-01-01/);assert.match(formatted.excerpt,/F4 = -1,234,567\.89/);assert.doesNotMatch(formatted.excerpt,/987654|不应引用的隐藏列|不要引用/);
 for (const [index,expected] of ['37.5%','000042','仅显示标签','2024-01-01'].entries()) {
  await page.mouse.click(r.x+index*73+15,r.y+77);
  const shown=await excel.locator('#sr-selection').textContent();
@@ -204,6 +207,13 @@ await page.mouse.move(line.x+line.width-0.2,line.y+line.height/2,{steps:14});awa
 await frame.getByRole('button',{name:'引用到对话'}).click();
 await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===8);
 assert.match(await page.evaluate(()=>window.agentPreviewDock.annotationTarget().draft.items().at(-1).source.excerpt),/^Synthetic file text/);
+// A number wider than its column is drawn and spoken as ###; its quote carries the full display value.
+frame=await open('grid.xlsx');await excel.waitFor();await delay(450);
+const at=await plane.boundingBox();await page.mouse.click(at.x+4*74+20,at.y+77);
+assert.match(await excel.locator('#sr-selection').textContent(),/#{3,}/);
+await frame.getByRole('button',{name:'引用到对话'}).click({timeout:6000});
+await page.waitForFunction(()=>window.agentPreviewDock.annotationTarget()?.draft.items().length===9);
+assert.equal(await page.evaluate(()=>window.agentPreviewDock.annotationTarget().draft.items().at(-1).source.excerpt),'-1,234,567.89');
 const composer=chat.locator('[data-conversation-variant=main] [data-composer-input]').first();
 await composer.click();await composer.press('End');await composer.pressSequentially('FT-FILE-ANNOTATION');await composer.press('Enter');
 await chat.getByText('文件选区送达 11111111',{exact:true}).waitFor({timeout:30000});
