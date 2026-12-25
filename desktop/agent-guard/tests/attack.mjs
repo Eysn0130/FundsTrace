@@ -46,7 +46,14 @@ assert.equal(spawnSync('icacls', [at('outside')], { encoding: 'utf8' }).stdout, 
 fs.appendFileSync(original, ''); fs.writeFileSync(original + '.2', 'x'); fs.renameSync(original + '.2', original + '.3'); fs.unlinkSync(original + '.3');
 
 // Which groups a visit over the local share carries
-const marked = Object.fromEntries([...groups, 'S-1-5-2', 'S-1-5-6', 'S-1-5-3', 'S-1-5-14', 'S-1-5-64-36', 'S-1-18-1'].map(sid => { const file = at('outside', 'marked-' + sid); fs.writeFileSync(file, 'x'); const set = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', '*' + sid + ':(R)'], { encoding: 'utf8' }); if (sid === 'S-1-5-2') console.log('icacls', set.status, set.stdout, set.stderr, spawnSync('icacls', [file], { encoding: 'utf8' }).stdout); return [sid, file]; }));
+const me = spawnSync('whoami', { encoding: 'utf8' }).stdout.trim();
+const marked = Object.fromEntries([...groups, 'S-1-5-2', 'S-1-5-6', 'S-1-5-3', 'S-1-5-14', 'S-1-5-64-36', 'S-1-18-1', 'all but the network'].map(sid => {
+  const file = at('outside', 'marked-' + sid.replaceAll(' ', '-')); fs.writeFileSync(file, 'x');
+  const set = [[file, '/inheritance:r'], [file, '/grant:r', '*' + (sid.startsWith('S-') ? sid : 'S-1-5-11') + ':(R)'], ...(sid.startsWith('S-') ? [] : [[file, '/deny', '*S-1-5-2:(R)']]),
+    ...['*S-1-5-18', '*S-1-5-32-544', me].filter(who => who !== '*' + sid).map(who => [file, '/remove:g', who])].map(args => spawnSync('icacls', args, { encoding: 'utf8' }).status);
+  if (sid === 'S-1-5-2') console.log('icacls', set.join(), spawnSync('icacls', [file], { encoding: 'utf8' }).stdout);
+  return [sid, file];
+}));
 const report = at('outside', 'report.json');
 const inside = fileURLToPath(new URL('inside.mjs', import.meta.url));
 const done = run(['run', [...app, ...slot(0).off].join(','), '--', process.execPath, inside, JSON.stringify({ data: at('userData', 'data-v2'), original,
