@@ -335,9 +335,8 @@ def test_a_payment_to_ones_own_card_stays_inside_the_account(client, database, m
     assert CARD not in pages and (SHOP, A, 2, "1005.00") in lines and len(lines) <= 2
 
 
-@pytest.mark.parametrize("number", ["6222000000000018", "10086"])
+@pytest.mark.parametrize("number,folder", [("6222000000000018", False), ("6222000000000018", True), ("10086", False)])
 @pytest.mark.parametrize("banks", [("合成银行", ""), ("", "合成银行"), ("合成银行", "合成银行股份有限公司某支行")])
-@pytest.mark.parametrize("folder", [False, True])
 def test_the_own_bank_left_out_or_written_another_way_parts_no_account(client, make_case, number, banks, folder):
     from test_mirror_directory_carrier import _folder
 
@@ -383,6 +382,28 @@ def test_two_holders_keep_a_short_number_apart_however_it_is_imported(client, ma
         file = (f"{amount}.csv", ("交易时间,本方账号,本方户名,本方开户行,对方账号,对方户名,借贷标志,交易金额,交易币种\n"
                                   f"2026-01-05 10:00:00,10086,{name},{bank},{SHOP},丁,贷,{amount},CNY\n").encode())
         _folder(client, cid, file) if folder else register(client, cid, file)
+    track_all(client, cid)
+    assert sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": cid}).json()["edges"]) == ["100.00", "30.00"]
+
+
+@pytest.mark.parametrize("number", ["10086", "SYN-A-01", "6222000X0002", "622200YYYY0002"])
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("first", ["folder", "table"])
+def test_a_short_or_masked_number_keeps_a_node_in_each_source(client, make_case, number, listed, first):
+    """Such a number is no complete one: a folder's ledger and another file's stay two nodes, whatever stands beside
+    it (maintainer rule, 2026-12-25). Every record counts."""
+    from test_mirror_directory_carrier import _folder
+
+    cid = make_case(f"SYN incomplete {number} {listed} {first}")
+    files = [(f"{amount}.csv", ("交易时间,本方账号,本方户名,本方开户行,对方账号,对方户名,借贷标志,交易金额,交易币种\n"
+                                f"2026-01-0{day} 10:00:00,{number},甲,合成银行,{SHOP},丁,贷,{amount},CNY\n").encode())
+             for day, amount in ((5, "100.00"), (7, "30.00"))]
+    steps = [lambda: _folder(client, cid, files[0]), lambda: register(client, cid, files[1])]
+    for step in steps if first == "folder" else reversed(steps):
+        step()
+    if listed:
+        accepted(client, cid, [("accounts.csv", table("account", [
+            account(number=number, card="", bank="合成银行", **{"账户开户名称": "甲"})]))], scope_bank=None)
     track_all(client, cid)
     assert sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": cid}).json()["edges"]) == ["100.00", "30.00"]
 
