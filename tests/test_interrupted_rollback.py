@@ -32,14 +32,13 @@ class _Ended:
         return getattr(self.connection, name)
 
 
-@pytest.mark.parametrize("word,after", [("begin transaction", True), ("begin transaction", False), ("rollback", True), ("rollback", False)])
-@pytest.mark.parametrize("times", [1, 3])
+@pytest.mark.parametrize("word,after,times", [("begin transaction", True, 1), ("begin transaction", False, 1),
+                                              *(("rollback", after, times) for after in (True, False) for times in (1, 3))])
 def test_an_ended_begin_or_rollback_leaves_nothing_open(database, monkeypatch, word, after, times):
-    if word == "begin transaction":
-        times = 1
     with database._lock:
         monkeypatch.setattr(database, "_con", _Ended(database.con(), word, times, after=after))
-    with pytest.raises((duckdb.InterruptException, ValueError)):
+    # A failed body's own error stands, whatever ended its rollback.
+    with pytest.raises(ValueError if word == "rollback" else duckdb.InterruptException):
         with database.transaction():
             database.x("insert into cases(name) values ('ended')")
             raise ValueError("the body failed")
