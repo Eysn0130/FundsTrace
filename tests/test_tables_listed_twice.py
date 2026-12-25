@@ -62,7 +62,8 @@ def test_five_pairs_of_the_same_table_state_what_one_of_each_does(client, make_c
         results.append((counted(client, case), asked(client, case)))
     assert results[1:] == results[:1] * 2
     if writes in ("all", "no number", "days"):
-        assert results[0] == ((30, [("CNY", "375.00")]), 0)
+        # In one table and without a number, five accounts of one holder that move alike to the balance are asked about (18:17).
+        assert results[0] == ((30, [("CNY", "375.00")]), 6 if (kind, writes) == ("one sheet", "no number") else 0)
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["pairs first", "one of each first"])
@@ -72,8 +73,9 @@ def test_the_pairs_and_one_of_each_in_two_files_state_the_same(client, make_case
     case = make_case("SYN pairs and one")
     for name, body in files[::-1] if turned else files:
         single(client, case, name, body)
-    # Two rows of a day under two cards show too little to be one: both count, and are asked about once.
-    assert (counted(client, case), asked(client, case)) == ((40, [("CNY", "490.00")]), 10)
+    # Two rows of a day under two cards show too little to be one: both count, and are asked about once, together with
+    # the rows of the same day, amount and balance under the holder's other accounts: one group for each of the six days.
+    assert (counted(client, case), asked(client, case)) == ((40, [("CNY", "490.00")]), 6)
 
 
 def test_a_sheet_that_only_shares_a_row_with_another_is_no_copy_of_it(client, make_case):

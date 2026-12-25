@@ -548,3 +548,26 @@ def test_an_answer_stands_when_the_named_row_is_withdrawn_and_another_file_still
     assert third["rows"][2]["disposition"] == "duplicate"
     assert withdraw(client, cid, first) == 200
     assert same_side(client, cid) == [2]
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("balance", ["", "99.50"], ids=["no balance", "the same balance"])
+def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file_alike(client, make_case, monkeypatch, balance, order):
+    """Each file writes its number on a payment and its fee. The first lists the fee under both accounts of one holder,
+    one posting: beside a fee without a balance both count and are asked; one with that balance is held as it, and so is
+    the second print, whichever file came first."""
+    from app import same_side_pairs
+    for headings in (HEADERS, CSV_HEADERS):
+        monkeypatch.setitem(headings, headings.index("姓名(查询条件)"), "本方户名")
+    def book(number, amount, counter, left, fee, *owns):
+        rows = [posting(number, "2032-06-07 09:00:00", value, "支", counter=party, 交易余额=after, 本方卡号="", 本方账号=own, 本方户名="李四")
+                for own in owns for value, party, after in ((amount, counter, left), ("0.50", "10009", fee))]
+        return [row for row in rows if row["本方账号"] == owns[0] or row["交易金额"] == "0.50"]
+    files = [csv_carrier(book("PAY-1", "50.00", "10002", "100.00", "99.50", "000810", "000811")),
+             workbook_carrier(book("PAY-2", "60.00", "10003", "159.50" if balance else "", balance, "000810"))]
+    cid = make_case("Synthetic fee under two accounts")
+    for index in order:
+        register(client, cid, files[index])
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["flows"], stats["amount_totals"][0]["amount"]) == ((3, "110.50") if balance else (4, "111.00"))
+    assert same_side_pairs.undecided_count(int(cid)) == (0 if balance else 1)

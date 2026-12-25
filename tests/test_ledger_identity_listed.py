@@ -227,8 +227,39 @@ def test_a_crowd_of_rows_without_number_and_balance_counts_and_is_asked(client, 
     case = make_case()
     register(client, case, _table("full.csv", [(ACCOUNT, full)]))
     register(client, case, _table("bare.csv", [(ACCOUNT, _change(full, range(count), 交易流水号="", 余额=""))]))
-    _check(client, case, 2 * count, 2 * count, f"{2 * count}.00")
+    assert _counts(client, case) == (2 * count, f"{2 * count}.00")
     assert undecided_count(case) == 1
+
+
+def _counts(client, case):
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    return stats["flows"], stats["amount_totals"][0]["amount"]
+
+
+def _crowd(count, *, number=True, balance=True, party=None):
+    """Payments of one second and amount, with their numbers, their balances or both."""
+    rows = [(START, party(n) if party else "", "借", Decimal(1), Decimal(100000 - n), f"SYN-PAY{n:03d}") for n in range(count)]
+    cells = _change(_rows(rows), range(count), 对方户名="", **({} if number else {"交易流水号": ""}), **({} if balance else {"余额": ""}))
+    return [(ACCOUNT, cells)]
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0)])
+def test_a_crowd_two_files_state_half_of_each_is_one_where_a_third_states_both(client, make_case, order):
+    files = [_table("told.csv", _crowd(70, number=False)), _table("numbered.csv", _crowd(70, balance=False)), _table("both.csv", _crowd(70))]
+    case = make_case()
+    for index in order:
+        register(client, case, files[index])
+    assert _counts(client, case) == (70, "70.00")
+    assert not undecided_count(case)
+
+
+def test_a_crowd_of_payments_to_as_many_parties_is_asked_party_by_party(client, make_case):
+    party = lambda n: f"62220000000{n:05d}"
+    case = make_case()
+    register(client, case, _table("told.csv", _crowd(70, number=False, party=party)))
+    register(client, case, _table("numbered.csv", _crowd(70, balance=False, party=party)))
+    _check(client, case, 140, 140, "140.00")
+    assert undecided_count(case) == 70
 
 
 def test_three_numbers_that_list_a_row_count_it_once(client, make_case):

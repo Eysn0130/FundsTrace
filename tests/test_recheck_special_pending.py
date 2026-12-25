@@ -45,7 +45,7 @@ def _trial(client, case_id, blob, monkeypatch):
 def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
         client, database, make_case, monkeypatch, kind, special_first, variant):
     """On 27b3468: "same" gave (1, 0, 1) (the later row held, no dot), "possible" (2, 0, 0) (no dot).
-    Now both give (2, 1, 0) in either order: two payments, one pending pair, nothing held. The bank rows share
+    Now both give one payment in either order, nothing pending or held: the direct rows by rule. The bank rows share
     their transaction number and their balance: one payment, nothing pending."""
     if kind == "bank39":  # v181 is an earlier program's reading
         earlier_program(monkeypatch)
@@ -61,7 +61,11 @@ def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
     steps = [load_special, lambda: _import(client, case_id, *table)]
     for step in steps if special_first else steps[::-1]:
         step()
-    assert _outcome(database, case_id) == ((2, 1, 0) if kind == "direct" else (1, 0, 0))
+    assert _outcome(database, case_id) == ((2, 0, 0) if kind == "direct" else (1, 0, 0))
+    if kind == "direct":
+        # Both ends written in full on both, no own account: one payment by rule (ruling of 2026-12-24 on tables of payers).
+        assert database.q_raw("select count(*) n,count(distinct kept_id) kept from same_side_folds where case_id=?", [case_id]) == [
+            {"n": 2, "kept": 1}]
 
 
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
@@ -118,7 +122,7 @@ def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
     case_id = make_case(f"Synthetic special again {kind} {special_first} {carrier}")
     special, table = _by_original("direct" if kind == "direct" else "bank39", "same")
     files = [special, table] if special_first else [table, special]
-    outcome = (2, 1, 0) if kind == "direct" else (1, 0, 0)
+    outcome = (2, 0, 0) if kind == "direct" else (1, 0, 0)
     for name, blob in files:
         _import(client, case_id, name, blob)
     assert _outcome(database, case_id) == outcome
@@ -126,7 +130,8 @@ def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
     for name, blob in files:
         _again(client, case_id, carrier, name, blob)
         # An archive reads the bank workbook's own name otherwise than the file alone (F62): its row waits, no money added.
-        held += kind == "bank39" and carrier in ("zip", "directory") and name == special[0]
+        # So does the other file's where the workbook holds the payment both write; where the table holds it, neither.
+        held += kind == "bank39" and carrier in ("zip", "directory") and special_first
         assert _outcome(database, case_id) == (*outcome[:2], held), (carrier, name)
 
 

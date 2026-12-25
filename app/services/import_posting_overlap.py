@@ -2407,6 +2407,25 @@ def _count_one_of_each(incoming, history, held, copies, plan, untold):
         plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
 
 
+def _hold_listed_again(plan, rows, held, copies, untold):
+    """A row held as the registered posting it may be waits with the same row under another number of its holder:
+    one posting this table lists twice (``same_side_pairs._two_numbers``), whichever file came first."""
+    def fact(row):
+        own, balance = row.get("self_account"), row.get("balance")
+        if not own or not row.get("self_name") or balance is None or not Decimal(balance) or not stated_trade_no(row) or _own_side(row) is None:
+            return None
+        return (plan["records"][row["_source_row"] - 1]["member_path"], row["self_name"], row.get("trade_time_utc") or row["trade_time"],
+                _own_side(row), Decimal(row["amount"]), row.get("currency"), Decimal(balance), stated_trade_no(row))
+    waiting = {key: row.get("self_account") for row in rows
+               if row["_source_row"] in held and row["_source_row"] in untold and (key := fact(row))} if untold else {}
+    added = set()
+    for row in rows if waiting else ():
+        if row["_source_row"] not in held and row["_source_row"] not in copies and waiting.get(fact(row), row.get("self_account")) != row.get("self_account"):
+            added.add(row["_source_row"])
+    held |= added
+    return added
+
+
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
@@ -4065,6 +4084,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                          evidence=evidence, container=container, historical=historical, implicit=implicit,
                          alternatives=alternatives, file_of=file_of, order=in_stable_order)
     _count_one_of_each(incoming, history, held, all_copies, plan, untold)
+    decided |= _hold_listed_again(plan, rows, held, all_copies, untold)
     # A row its original lists again, wherever it lists it, is the row it repeats (v14).
     import_reprints.settle(plan, {pos: kept for pos, kept in relisted.items() if pos not in all_copies},
                            by_position, collision_records, held, hold_reasons)

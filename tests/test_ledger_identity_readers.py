@@ -260,11 +260,12 @@ def test_the_export_counts_as_the_canvas(client, make_case):
 def test_the_records_behind_a_mark_are_listed_in_pairs(client, make_case):
     """Read only: the records two nodes state alike, a pair a leg, and the held repeats of a ledger."""
     cid = make_case("readers repeats")
-    _two_exports(client, cid, _busy(30), serial=False)
+    # Without numbers, fewer balances than prove one account (ruling of 2026-12-24): two nodes.
+    _two_exports(client, cid, _busy(10), serial=False)
     _canvas(client, cid)
     listed = client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": ACCOUNT, "other": CARD,
-                                                              "limit": 10}).json()
-    assert listed["total"] == 30 and len(listed["pairs"]) == 10
+                                                              "limit": 4}).json()
+    assert listed["total"] == 10 and len(listed["pairs"]) == 4
     mine, theirs = listed["pairs"][0]
     rows = {row["id"]: row for row in db.q_raw("select id,self_account,amount,balance,trade_time from flows "
                                                "where id in (?,?)", [int(mine[0]), int(theirs[0])])}

@@ -395,14 +395,7 @@ def _halves(case_id):
     leaves blank tells it apart, and nothing proves it a copy. Not of two flows one file states, nor beside a verified voucher.
     """
     from .services import import_reprints
-    stated = import_posting_overlap.stated_trade_no
-    # In a crowded slot each row is compared with the first of every file: linked at all, it is asked.
-    beside = " union ".join(f"""select a.id told_id,a.trade_no told_no,a.balance,b.id numbered_id,b.trade_no numbered_no
-            from (select * from placed where balance is not null and {told}) a
-            join (select * from placed where balance is null and {numbered}) b using(own,moment,utc,amount,currency,paid)
-            where a.other='' or b.other='' or a.other=b.other"""
-        for told, numbered in (("not crowded", "not crowded"), ("crowded and turn=1", "crowded"), ("crowded", "crowded and turn=1")))
-    pairs = []
+    slots = defaultdict(lambda: ([], []))
     for row in db.q_raw(f"""
             with active as materialized (
               select id,trade_no,balance,currency,amount,self_account own,payer_account=self_account paid,
@@ -411,39 +404,68 @@ def _halves(case_id):
               from flows where case_id=? and coalesce(self_account,'')<>'' and amount<>0
                 and coalesce(payer_account,'')<>coalesce(payee_account,'') and self_account in (payer_account,payee_account)
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
-            ), slots as materialized (
-              select own,moment,utc,amount,currency,paid,count(balance)*(count(*)-count(balance))>{OPEN_PAIR_LIMIT} crowded
-              from active group by all having count(balance)>0 and count(*)>count(balance)
-            ), placed as materialized (
-              select a.*,s.crowded,row_number() over (partition by a.own,a.moment,a.utc,a.amount,a.currency,a.paid,a.balance is null,f.source_id
-                                                      order by a.id) turn
-              from active a join slots s using(own,moment,utc,amount,currency,paid)
-              join (select flow_id,min(source_id) source_id from flow_sources where case_id=? group by flow_id) f on f.flow_id=a.id
             )
-            {beside}""",
-                         [case_id, case_id, case_id]):
-        numbered = stated({"trade_no": row["numbered_no"]})
-        if not numbered or row["balance"] and not stated({"trade_no": row["told_no"]}):
-            pairs.append((row["told_id"], row["numbered_id"], row["balance"], row["numbered_no"]))
-    if not pairs:
+            select id,trade_no,balance,other,dense_rank() over (order by own,moment,utc,amount,currency,paid) slot from active
+            window same as (partition by own,moment,utc,amount,currency,paid)
+            qualify count(balance) over same>0 and count(balance) over same<count(*) over same""", [case_id, case_id]):
+        row["number"] = import_posting_overlap.stated_trade_no(row)
+        slots[row["slot"]][row["balance"] is None].append(row)
+    if not slots:
         return set(), set(), {}
-    flows = sorted({flow_id for pair in pairs for flow_id in pair[:2]})
-    rows = _rows(case_id, flows)
-    confirmed = _confirmed(case_id, flows)
-    more = import_reprints.also_stated(case_id, flows)
+    flows = sorted(row["id"] for halves in slots.values() for half in halves for row in half)
+    rows, confirmed, more = _rows(case_id, flows), _confirmed(case_id, flows), import_reprints.also_stated(case_id, flows)
     reading = import_posting_overlap._number_reading
+    files = {flow_id: {row["member_sha256"] for row in rows.get(flow_id, ())} for flow_id in flows}
+    fit = {flow_id for flow_id in flows if flow_id not in confirmed and rows.get(flow_id)
+           and all(row["kind"] and not row["verified"] for row in rows[flow_id])}
+    numbers = {flow_id: set(map(reading, more[flow_id].get("trade_no", ()))) for flow_id in flows if flow_id in more}
+    balances = {flow_id: set(map(Decimal, more[flow_id].get("balance", ()))) for flow_id in flows if flow_id in more}
+
+    def may_be_one(told, bare):
+        return ((not bare["number"] or told["balance"] and not told["number"])
+                and (not told["other"] or not bare["other"] or told["other"] == bare["other"])
+                and files[told["id"]].isdisjoint(files[bare["id"]])
+                and not any(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "distinct"
+                            for left in rows[told["id"]] for right in rows[bare["id"]]))
+
+    def proved(told, bare):
+        return bool(bare["number"] and reading(bare["number"]) in numbers.get(told["id"], ())
+                    or told["balance"] and told["balance"] in balances.get(bare["id"], ()))
+
     full, partial = set(), set()
-    for told, numbered, balance, number in pairs:
-        both = rows.get(told, []), rows.get(numbered, [])
-        if (told in confirmed or numbered in confirmed or not all(both)
-                or any(not row["kind"] or row["verified"] for found in both for row in found)
-                or {row["member_sha256"] for row in both[0]} & {row["member_sha256"] for row in both[1]}
-                or any(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "distinct"
-                       for left in both[0] for right in both[1])):
+    for halves in slots.values():
+        told, bare = ([row for row in half if row["id"] in fit] for half in halves)
+        if len(told) * len(bare) <= OPEN_PAIR_LIMIT:
+            for left in told:
+                for right in bare:
+                    if may_be_one(left, right):
+                        (full if proved(left, right) else partial).add((min(left["id"], right["id"]), max(left["id"], right["id"])))
             continue
-        proved = (stated({"trade_no": number}) and any(reading(text) == reading(number) for text in more.get(told, {}).get("trade_no", ()))
-                  or balance and any(Decimal(text) == balance for text in more.get(numbered, {}).get("balance", ())))
-        (full if proved else partial).add((min(told, numbered), max(told, numbered)))
+        # A crowd: the pairs a further file proves are looked up; every other row is asked beside one it may be.
+        by_number, by_balance = defaultdict(list), defaultdict(list)
+        for row in bare:
+            if row["number"]:
+                by_number[reading(row["number"])].append(row)
+        for row in told:
+            by_balance[row["balance"]].append(row)
+        met = [(left, right) for left in told for number in numbers.get(left["id"], ()) for right in by_number.get(number, ())]
+        met += [(left, right) for right in bare for balance in balances.get(right["id"], ()) for left in by_balance.get(balance, ())]
+        sure = {(min(left["id"], right["id"]), max(left["id"], right["id"])) for left, right in met
+                if proved(left, right) and may_be_one(left, right)}
+        full |= sure
+        gone = {flow_id for pair in sure for flow_id in pair}
+        halves = [sorted((row for row in half if row["id"] not in gone), key=lambda row: (_stable(rows[row["id"]]), row["id"]))
+                  for half in (told, bare)]
+        for side, half in enumerate(halves):
+            beside = defaultdict(list)
+            for row in halves[1 - side]:
+                beside[row["other"]].append(row)
+            for row in half:
+                near = (*beside.get(row["other"], ()), *beside.get("", ())) if row["other"] else halves[1 - side]
+                for other in near[:GROUP_LIMIT]:
+                    if may_be_one(*((row, other) if side == 0 else (other, row))):
+                        partial.add((min(row["id"], other["id"]), max(row["id"], other["id"])))
+                        break
     partners = defaultdict(set)
     for left, right in full:
         partners[left].add(right)
@@ -1538,6 +1560,10 @@ def _confirmed(case_id, flow_ids):
         [case_id, sorted(flow_ids)])} if flow_ids else set()
 
 
+def _trades(rows):
+    return {row["trade"] for row in rows}
+
+
 def _conflicts(rows, classes, left, right, apart):
     """``(reason, decision ids)`` why joining the classes of two flows would be wrong, or ``None``.
 
@@ -1574,6 +1600,13 @@ def _resolve(case_id, groups, rows):
         for left, right in sorted(group.get("rule", ())):
             classes.union(left, right)
             classes.placed |= {left, right}
+    for group in groups:
+        for pair, relation in group.get("links", {}).items():
+            if relation == "shared":
+                # The question stands for every row the rule reads as one with either end and that writes its number.
+                left, right = pair
+                classes.linked.update(frozenset((x, y)) for x in classes.members(left) if _trades(rows[x]) == _trades(rows[left])
+                                      for y in classes.members(right) if _trades(rows[y]) == _trades(rows[right]))
     facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
                    + [(seq, "group", flows, "separate", decision_id) for decision_id, seq, flows in cliques],
                    key=lambda item: item[0])
