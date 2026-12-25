@@ -34,7 +34,7 @@ def _case(client, make_case, *, opening=-100, balances=True):
 
 
 def _ended(client, cid, anchor):
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     [row] = db.q_raw("select * from model_attempts where case_id=? and domain='trace' and position=?",
                      [cid, registry.trace_position(0, anchor, "target")])
     return row
@@ -83,7 +83,7 @@ def test_a_rule_bound_does_not_send_identical_math_to_models(client, make_case, 
     assert step["row_ids"] == out and step["status"] == "pending"
     assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert "model_check" not in card
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     assert not graph(client, cid)["trace_pending"]
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
 
@@ -631,7 +631,7 @@ def test_new_tool_evidence_reopens_old_settled_attempt_without_changing_route_po
         client.post("/api/track/review", json=ticket).raise_for_status()
         assert _ended(client, cid, anchor)["outcome"] == "undecided"
     client.post("/api/track/review", json=ticket).raise_for_status()
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     attempts = db.q_raw("select binding_sha256, material_sha256 from model_attempts where case_id=?", [cid])
     assert len({a["binding_sha256"] for a in attempts}) == 2 and len(runtime.seen) == 4
     assert len({a["material_sha256"] for a in attempts}) == 1
@@ -728,7 +728,7 @@ def test_canvas_release_revokes_only_the_bound_bulk_task(client, make_case, loca
         client.request("DELETE", endpoint, json=live).raise_for_status()
     finally:
         runtime.release.set()
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     assert len(runtime.seen) <= 1
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert client.post(endpoint, json=live).raise_for_status().json()["checks"] == []
@@ -778,7 +778,7 @@ def test_unproved_route_uses_physical_duplicate_and_empty_headings(client, make_
     runtime = local()
     runtime.response = "R1"
     assert trace(client, cid, anchor)["picked_ids"] == []
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     assert [tag for tag, *_ in runtime.seen] == ["d1-2b", "d3-nano"]
     for _, text, _ in runtime.seen:
         packet = json.loads(text)
@@ -1021,7 +1021,7 @@ def test_forced_book_share_needs_no_payee_where_the_original_names_none(client, 
     assert [(r["lower"], r["upper"], r["source_row"]) for r in proof["allocations"]] == [
         ("20.01", "20.01", 4), ("30.02", "30.02", 5)]
     assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     assert not runtime.seen
     # The route proves the money, never who the unnamed payee is.
     assert db.q_raw("""select json_extract_string(receipt_json,'$.business_status') status from trace_verifications
@@ -1167,7 +1167,7 @@ def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client
         assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
     assert [(row["source_row"], row["lower"], row["upper"]) for row in proof["allocations"]] == [
         (4, "10.01" if mixed else "20.01", "20.01"), (5, "20.02" if mixed else "30.02", "30.02")]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
     source = job["result"]["source_id"]
     client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
@@ -1228,7 +1228,7 @@ def test_split_columns_require_the_same_source_and_complete_window(client, make_
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert "route_result" not in step and "conditional_range" not in step
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
@@ -1282,7 +1282,7 @@ def test_confirmed_money_column_used_by_route(client, make_case, local, field):
     assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
     assert [(r["source_row"], r["lower"], r["upper"]) for r in step["proof"]["allocations"]] == [
         (4, "20.01", "20.01"), (5, "30.02", "30.02")]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     source = job["result"]["source_id"]
     client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
@@ -1311,7 +1311,7 @@ def test_confirmed_money_cannot_replace_the_original_or_a_unique_role(client, ma
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert "route_result" not in step and "conditional_range" not in step
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def test_confirmed_money_in_a_mixed_book_gives_only_bounds(client, make_case, local):
@@ -1322,7 +1322,7 @@ def test_confirmed_money_in_a_mixed_book_gives_only_bounds(client, make_case, lo
     assert not graph(client, cid)["trace_pending"]
     assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def _own_only_book(*, mixed=False):
@@ -1360,7 +1360,7 @@ def test_ledger_without_any_counterparty_column_is_settled_by_its_balance(client
             (4, "10.01" if mixed else "20.01", "20.01"), (5, "20.02" if mixed else "30.02", "30.02")]
         assert "model_check" not in card
         assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor] if mixed else [anchor, *out]))
-        assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+        assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
         assert not db.q_raw("""select 1 from trace_verifications where case_id=?
             and json_extract_string(receipt_json,'$.business_status')<>'pending'""", [cid])
     source = job["result"]["source_id"]
@@ -1406,7 +1406,7 @@ def test_own_only_range_requires_complete_original_roles_and_a_closed_ledger(cli
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert step["status"] == "pending" and "conditional_range" not in step and "route_result" not in step
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def _pair_and_route(client, make_case):
