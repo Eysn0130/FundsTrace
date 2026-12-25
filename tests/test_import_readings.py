@@ -220,7 +220,7 @@ def _without_unit(rows):
 
 
 @pytest.mark.parametrize("seen", [True, False], ids=["withheld", "refused_by_the_parser"])
-@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "本次余额"}], ids=["unit", "balance_rule"])
+@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "当前余额"}], ids=["unit", "balance_rule"])
 def test_one_region_left_open_takes_nothing_from_another(client, make_case, monkeypatch, seen, good):
     if not seen:
         monkeypatch.setattr(import_readings, "_silent_beside", lambda *_args: False)
@@ -261,7 +261,7 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
     monkeypatch.setattr(imports, "repreview", repreview)
     case = make_case()
     view = preview(client, case, _zip(**{"甲/明细.csv": _csv(_rows(), **UNKNOWN),
-                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="本次余额")}), filename="合成.zip")
+                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="当前余额")}), filename="合成.zip")
     assert "unknown_unit" not in view["table_summary"]["reason_counts"]
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"]
