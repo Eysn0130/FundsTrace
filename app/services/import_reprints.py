@@ -895,9 +895,20 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
             place in stored and stored[place][1] is not None and overlap._shared_relation(own, stored[place][1]) == "distinct"
             for place in rows.get(flow, ()))
 
-    # The rows whose numbers let them be a flow of their very facts are matched by those.
-    found = {pos: flows for pos, flows in found.items()
-             if not any(same_facts(by_position[pos], prior) and not apart(pos, flow) for flow, prior in flows.items())}
+    # The rows whose numbers let them be a flow of their very facts are matched by those, one to each in a file; one
+    # beyond them may be a flow whose text alone differs, whichever file came first.
+    met = defaultdict(int)
+    for pos in sorted(found):
+        same = [flow for flow, prior in found[pos].items() if same_facts(by_position[pos], prior) and not apart(pos, flow)]
+        if same:
+            row, path = by_position[pos], file_of(plan["records"][pos - 1]["member_path"])
+            kind = path, overlap._key(row), _facts(row)
+            if kind not in met:
+                met[kind] = sum(other["_source_row"] not in found for other in incoming.get(kind[1], ())
+                                if _facts(other) == kind[2] and file_of(plan["records"][other["_source_row"] - 1]["member_path"]) == path)
+            met[kind] += 1
+            if met[kind] <= len(same):
+                del found[pos]
     if not found:
         return {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found})
@@ -942,6 +953,13 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 timed = clock is not None and flow not in minutes
                 if (timed or reason in ("posting", "number") or reason != "text" and mine["account"] == texts[flow]["account"]) and _told(reason, told, others):
                     reasons[pos, flow] = reason
+        # The amount moved back at that very time may have moved again: then another issued number tells a second posting.
+        apart_too = [(pos, flow) for (pos, flow), reason in reasons.items() if reason == "posting" and not _told(
+            "number", numbers(pos), [stored[place][1] if place in stored else None for place in rows[flow]])]
+        again = balance_tells_nothing(case, by_position, sorted({pos for pos, _ in apart_too}), excluded) if apart_too else ()
+        for pos, flow in apart_too:
+            if pos in again:
+                del reasons[pos, flow]
         for (pos, flow), kinds in _written_apart(case, plan, [
                 pair for pair, reason in reasons.items() if _partly(_written(by_position[pair[0]], still), texts[pair[1]], reason)],
                 rows, by_position, originals, snapshot).items():
@@ -1010,23 +1028,32 @@ def written_numbers(case, flows, excluded=()):
         [case, sorted(flows), sorted(excluded)]) if row["number"]}
 
 
-def registered(case, waiting, by_position, incoming, history, numbers, stored, plan, order):
+def registered(case, waiting, by_position, incoming, history, numbers, stored, plan, order, excluded=()):
     """``{position: (flow, note)}``: rows the originals leave open beside registered flows, and the flow each of them
     states again (``printed_again``). ``stored``: the numbers of a registered row; ``order``: flows in their stable order."""
     minutes = time_precision.whole_minutes(case, {
         entry[0]: entry[1]["trade_time"] for pos in waiting for entry in history[overlap._key(by_position[pos])]}) if waiting else ()
     still = still_accounts(by_position, {by_position[pos].get("self_account") for pos in waiting}) if waiting else ()
+
+    def told(pos, prints):
+        return _told("number", numbers(pos), [(stored(entry) or (None, None))[1] for entry in prints])
+
+    # As ``_by_facts`` reads it: another issued number tells a second posting where the amount moved back at that time.
+    doubted = [pos for pos in sorted(waiting) if not all(told(pos, [entry]) for entry in history[overlap._key(by_position[pos])])]
+    moved_back = balance_tells_nothing(case, by_position, doubted, excluded) if doubted else ()
     found = {}
     for pos in sorted(waiting):
         row, entries = by_position[pos], defaultdict(list)
         for entry in history[overlap._key(row)]:
             entries[entry[0]].append(entry)
         timed = second(row, plan["records"][pos - 1]["details"]) is not None
+        if pos in moved_back:
+            entries = {flow: prints for flow, prints in entries.items() if told(pos, prints)}
         same = printed_again(
             row, {flow: overlap.as_written(prints[0][1]) for flow, prints in entries.items()},
             [other for other in incoming.get(overlap._key(row), ()) if other["_source_row"] != pos], order,
             seconds=entries.keys() - set(minutes) if timed else (), still=still,
-            told=lambda flow: _told("number", numbers(pos), [(stored(entry) or (None, None))[1] for entry in entries[flow]]))
+            told=lambda flow: told(pos, entries[flow]))
         if same:
             found[pos] = same[0], _NOTES[same[1]]
     return found

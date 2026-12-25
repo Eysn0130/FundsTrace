@@ -2416,13 +2416,13 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
     return found, content, peers
 
 
-def _count_one_of_each(incoming, history, held, copies, plan, untold):
+def _count_one_of_each(incoming, history, held, copies, plan, untold, reread):
     """Of rows that may be one posting, one counts (ruling of 2026-12-24): where every row of one time, amount
     and pair of ends is held and no registered flow they could repeat is counted, the first is booked. ``untold``:
-    rows a registered flow holds that only a number standing for nothing tells apart (_UntellingNumbers)."""
+    rows a registered flow holds that only a number standing for nothing tells apart (_UntellingNumbers); ``reread``: rows registered already."""
     for key, group in incoming.items():
         positions = sorted(row["_source_row"] for row in group if row["_source_row"] not in copies)
-        if not positions or not held.issuperset(positions) or not untold.keys().isdisjoint(positions):
+        if not positions or not held.issuperset(positions) or not untold.keys().isdisjoint(positions) or not reread.isdisjoint(positions):
             continue
         first = next(row for row in group if row["_source_row"] == positions[0])
         if any(not _states_another(first, entry[1]) for entry in history.get(key, ())):
@@ -3069,7 +3069,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     or collision_records[item["_source_row"]].verified)
 
     # Rows held beside another of the same facts, registered or of this upload, for no reason of their own.
-    undecided, untold = set(), {}
+    undecided, untold, reread = set(), {}, set()
     for key in collisions:
         group = incoming[key]
         if not group:
@@ -4017,6 +4017,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                                 (src, old_member))
                 if not told:
                     untold[item["_source_row"]] = fid, prior, f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"
+                elif (sha, old_number) == (members.get(member), number):
+                    # The same physical row of the same bytes read otherwise is no payment beside itself.
+                    reread.add(item["_source_row"])
                 elif not special_pair:
                     undecided.add(item["_source_row"])
                 if special_pair:
@@ -4205,7 +4208,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         stand_alone(pos, peer)
     waiting = {pos for pos in held if history.get(_key(by_position[pos]))}
     for pos, (fid, reason) in import_reprints.registered(
-            case, waiting, by_position, incoming, history, numbers_of, registered_numbers, plan, in_stable_order).items():
+            case, waiting, by_position, incoming, history, numbers_of, registered_numbers, plan, in_stable_order, excluded).items():
         peer = next((peer for peer, flow in plan.get("_card_existing_postings", {}).items()
                      if flow == fid and peer in collision_records and booked_apart(pos, peer)), None)
         if peer is not None:
@@ -4295,7 +4298,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
                          evidence=evidence, container=container, historical=historical, implicit=implicit,
                          alternatives=alternatives, file_of=file_of, order=in_stable_order)
-    _count_one_of_each(incoming, history, held, all_copies, plan, untold)
+    _count_one_of_each(incoming, history, held, all_copies, plan, untold, reread)
     # A row its original lists again, wherever it lists it, is the row it repeats (v14).
     import_reprints.settle(plan, {pos: kept for pos, kept in relisted.items() if pos not in all_copies},
                            by_position, collision_records, held, hold_reasons)
