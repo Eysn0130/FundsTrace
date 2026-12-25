@@ -844,7 +844,7 @@ def _currency_ledgers(case, declarations, stated):
 
     def stem(number):
         found = account_keys.currency_ledger(number)
-        return found[1] if found else account_keys.full_number(number)
+        return found[1] if found else number
 
     for data in declarations:
         if data["role"] == "subaccount" and data["account"]:
@@ -854,40 +854,69 @@ def _currency_ledgers(case, declarations, stated):
             registered |= {key(number), key(card)} - {""}
             names[key(number or card)].add(data["name"])
             if number and card and key(number) != key(card):
-                cards[key(card)].add(stem(number))
+                cards[key(card)].add(key(number))
     if not registered and not parents:
         return lambda number: None, {}
     for card, accounts in stated.items():
-        cards.setdefault(key(card), set(map(stem, accounts)))
-    single = {card: next(iter(accounts)) for card, accounts in cards.items() if len(accounts) == 1}
+        cards.setdefault(key(card), set(map(key, accounts)))
 
+    @lru_cache(maxsize=65536)
+    def accounts_of(number, through=()):
+        """The accounts a card is stated for, through other cards of theirs; another number is its own."""
+        if number not in cards or number in through:
+            return frozenset((number,))
+        return frozenset().union(*(accounts_of(account, (*through, number)) for account in cards[number]))
+
+    @lru_cache(maxsize=65536)
     def group(number):
         """The account all of whose numbers are weighed together: the one before the code, or whose card it is."""
-        return single.get(stem(number), stem(number))
+        number, seen = key(number), set()
+        while number not in seen:
+            seen.add(number)
+            stems = {stem(account) for account in accounts_of(number)}
+            if len(stems) == 1:
+                [number] = stems
+        return number
 
-    ledgers, spoken, written = defaultdict(set), defaultdict(set), set()
+    def currency_accounts(card, currency=None):
+        return {account for account in accounts_of(card) if account != card and (found := account_keys.currency_ledger(account))
+                and currency in (None, account_keys.currency_code(found[0][-4:-1]))}
+
+    # The numbers whose ledger of a currency the case holds, and those its records name anywhere. A card stands for
+    # the one number of that currency it is registered with, unless that number keeps a ledger beside it.
+    ledgers, spoken, written, apart = defaultdict(set), defaultdict(set), set(), set()
     if case is not None:
-        for row in db.q_raw("""select self_account number,coalesce(currency,'') currency,list(distinct coalesce(self_name,'')) names
-                from flows where case_id=? and coalesce(self_account,'')<>'' group by all""", [case.case_id]):
+        own = [(key(row["number"]), account_keys.currency_code(row["currency"]), row["names"]) for row in db.q_raw(
+            """select self_account number,coalesce(currency,'') currency,list(distinct coalesce(self_name,'')) names
+                from flows where case_id=? and coalesce(self_account,'')<>'' group by all""", [case.case_id])]
+        printed = {number for number, _, _ in own}
+        for number, currency, stated_names in own:
+            names[number].update(stated_names)
+            told = currency_accounts(number, currency)
+            if len(told) == 1 and (len(accounts_of(number)) == 1 or printed.isdisjoint(told)):
+                [number] = told
+            ledgers[group(number), currency].add(number)
+        lettered = "regexp_matches(number,'[A-Za-z]{3}[^A-Za-z]{1,8}$')"
+        for row in db.q_raw(f"""select distinct number,currency from (
+                    select unnest([payer_account,payee_account,self_account]) number,coalesce(currency,'') currency from flows where case_id=?
+                    union all select unnest([own_card,own_account]),'' from flow_source_cards where case_id=?)
+                where {lettered} or number in (select unnest(?::varchar[]))""",
+                [case.case_id, case.case_id, sorted(card for card in cards if currency_accounts(card))]):
             number = key(row["number"])
-            names[number].update(row["names"])
-            ledgers[group(number), account_keys.currency_code(row["currency"])].add(number)
-        for row in db.q_raw("""select distinct number from (
-                    select unnest([payer_account,payee_account,self_account]) number from flows where case_id=?
-                    union all select unnest([own_card,own_account]) from flow_source_cards where case_id=?)
-                where regexp_matches(number,'[A-Za-z]{3}[^A-Za-z]{1,8}$')""", [case.case_id] * 2):
-            if account_keys.currency_ledger(row["number"]) is not None:
+            if account_keys.currency_ledger(number) is not None:
                 written.add(row["number"])
-                number = key(row["number"])
+                named = {number}
+            else:
+                named = currency_accounts(number, account_keys.currency_code(row["currency"]))
+            for number in named:
                 spoken[group(number), account_keys.currency_code(number[-4:-1])].add(number)
-    apart = set()
     for place, numbers in spoken.items():
         own = ledgers.get(place, set())
         if len(own | numbers) > 1:
             apart |= (numbers | own) - (own if len(own) == 1 else set())
     for numbers in ledgers.values():
         if len(numbers) > 1:
-            apart |= numbers
+            apart |= numbers.union(*map(currency_accounts, numbers))
     held = defaultdict(set)
     for number, stated_names in names.items():
         held[group(number)].update(stated_names)
