@@ -1603,7 +1603,7 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD,
                             # A counted row whose number does not tell it from a registered one.
                             "shared_number_question",
-                            "own_account_direction"})
+                            "own_account_direction", "own_card_beside"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -8628,10 +8628,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if (mode == "B" and amount == 0 and not direction and not raw_direction
                 and any(item.get("allow_unoriented") for item in candidates.get("direction", []))):
             issues.append("missing_direction")
+        own_card = identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", [])
         snapshot = ledger.capture(fields, amount=amount, balance=balance, currency=currency,
             source_currency=currencies[0] if currencies else "", stamp=times[0] if times else None,
             direction=explicit_direction, raw_direction=raw_direction,
-            card=identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", []),
+            card=own_card,
             issues=issues, signed=signed, mode=mode, reported_status=notes.get("reported_status"), before=before, zoned=zoned_fields,
             allow_unoriented=any(item.get("allow_unoriented") for item in candidates.get("direction", [])),
             allow_source_observation=any(item.get("allow_source_observation") for item in candidates.get("direction", [])),
@@ -8639,6 +8640,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                                      if _value(row, item) is not None), ""))
         if snapshot:
             notes[ledger.FIELD] = snapshot
+        elif stated := ledger.own_card(fields["self_account"], own_card):
+            notes[ledger.OWN_CARD_FIELD] = stated
     if (amount_sign is not None and mode == "A" and amount is not None and amount < 0
             and issues == ["negative_amount"]):
         # A two-ended row has no own side for its sign (D4): the decision
@@ -14000,6 +14003,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if prior_ledger := previous.get("details", {}).get("source_ledger_evidence"):
                             if result is not None or previous.get("disposition") == disposition:
                                 parsed_details["source_ledger_evidence"] = prior_ledger
+                                parsed_details.pop("own_card_beside", None)
                 own_side = parsed_details.pop("_resolved_own_side", "")
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)

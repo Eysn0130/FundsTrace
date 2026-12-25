@@ -224,13 +224,15 @@ from .cases import ServiceError
 #      tables and held to its pages like the same file alone; it was only kept.
 #  53  pdf-v2: where a PDF's balances break and close again, the stretches on
 #      either side count; the whole original waited before.
-REREAD_GENERATION = 53
+#  54  A row whose income and expense stand in two columns keeps the own card written beside
+#      its own account (source_ledger.OWN_CARD_FIELD), which its case then reads on that account.
+REREAD_GENERATION = 54
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {53: "1a04b7e2857310bf814f61978e6f8151"}
+READINGS_PINNED = {54: "1a04b7e2857310bf814f61978e6f8151"}
 
 
 def readings_digest():

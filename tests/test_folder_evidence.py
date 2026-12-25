@@ -382,13 +382,13 @@ def test_single_observed_bank_is_not_an_institution_proof(client, make_case):
     assert own["entity_id"] != next(item["entity_id"] for item in entities(client, cid)["entities"] if item["bank"] == "Synthetic bank")
 
 
-def test_equal_card_account_text_remains_card_and_auxiliary_delete_revokes_relation(client, database, make_case):
+def test_equal_card_account_text_is_one_number_and_auxiliary_delete_revokes_relation(client, database, make_case):
     cid = make_case("Synthetic equal typed strings")
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{"交易账号": ""})])),
                            ("acc.csv", table("account", [account(number="SYN-C1")]))])
     own_id = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["payer_account"]
-    own = next(item for item in entities(client, cid)["entities"] if item["entity_id"] == own_id)
-    assert own["kind"] == "card"
+    [own] = [item for item in entities(client, cid)["entities"] if item["account_number"] == "SYN-C1"]
+    assert (own["entity_id"], own["kind"]) == (own_id, "account")
     other = make_case("Synthetic removable auxiliary")
     accepted(client, other, [("tx.csv", table("transaction", [transaction(**{"交易账号": ""})]))])
     _, auxiliary = accepted(client, other, [("accounts.csv", table("account", [account()]))])
