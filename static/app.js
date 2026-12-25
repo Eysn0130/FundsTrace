@@ -7960,6 +7960,11 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
   }
 }
 
+// An answer somebody gave stands here, not a rule's fold: pressing it again takes it back.
+function mirrorAnswered(group) {
+  return !!group?.verdict && !group.facts?.dormant && !group.facts?.rule;
+}
+
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
@@ -7979,7 +7984,8 @@ function mirrorGroupMarkup(selection, visible) {
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
         <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
           : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定')
-          : (verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
+          : (activeVerdict === verdict && mirrorAnswered(group) ? '已认定，再点撤回 · '
+            : verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
@@ -8053,6 +8059,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
+  if (!pair && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
@@ -8064,7 +8071,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
       await loadGraph(); await refreshMirrorRows(context);
       return;
     }
-    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided.add(key);
+    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided[verdict === 'open' ? 'delete' : 'add'](key);
     // Counts change: refresh the graph, then reload this modal in place with
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);

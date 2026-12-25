@@ -22,6 +22,9 @@ registry.register_reasons({_MISSING}, kind="improvable")
 # which the check (pair_assessed) never accepts. No model is asked to guess it; the user decides.
 _SILENT = "pair_nothing_written"
 registry.register_reasons({_SILENT}, kind="undecidable")
+# The user took an answer about this pair back: it is theirs to decide.
+_REOPENED = "pair_reopened"
+registry.register_reasons({_REOPENED}, kind="undecidable")
 # Whether a model's answer may be adopted here. One payment and one receipt have a check of their own
 # (pair_assessed); larger groups only the rules' own closure, which a pending group fails. Shut until the
 # check has a calibrated unit: no question is asked meanwhile.
@@ -274,6 +277,8 @@ def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, requi
         group = mirror_pairs._group_pairs(case_id, key)
         if not group or set(group.rows) != set(map(int, members)):
             return
+        if len(members) == 2 and mirror_pairs.reopened(case_id, set(group.rows)):
+            return unavailable(_REOPENED)
         if facts.get("unnamed") == "no_number" and not db.q_raw("""select 1 from flows where case_id=?
                 and id in (select unnest(?::bigint[])) and trim(coalesce(
                     case when self_account=payer_account then payee_name else payer_name end,''))<>'' limit 1""",

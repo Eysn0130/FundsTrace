@@ -4231,6 +4231,9 @@ def pair_facts(case_id, decisions, rows):
     before verdicts were written pair by pair) names its pairs only while all
     its members are present to match again, and says nothing otherwise.
 
+    "open" takes back what was said about every payer-side and payee-side
+    member: nothing stands about these pairs, and no earlier answer returns.
+
     Facts are replayed in the order they were given. A later fact about a pair
     replaces the earlier one, and a new "same" pair replaces any "same" pair
     that shared one of its records. A replaced fact is gone for good: this is
@@ -4241,7 +4244,7 @@ def pair_facts(case_id, decisions, rows):
     for key, item in sorted(decisions.items(), key=lambda entry: entry[1]["seq"]):
         payers = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payer")
         payees = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payee")
-        if item["verdict"] == "separate":
+        if item["verdict"] in {"separate", "open"}:
             named = [(left, right) for left in payers for right in payees]
         elif len(payers) == 1 and len(payees) == 1:
             named = [(payers[0], payees[0])]
@@ -4261,8 +4264,19 @@ def pair_facts(case_id, decisions, rows):
                     locked[flow_id] = pair
             elif facts.get(pair, ("", ""))[0] == "same":
                 locked = {other: held for other, held in locked.items() if held != pair}
-            facts[pair] = (item["verdict"], key)
+            if item["verdict"] == "open":
+                facts.pop(pair, None)
+            else:
+                facts[pair] = (item["verdict"], key)
     return facts
+
+
+def reopened(case_id, named):
+    """Whether the user's last word on these two records took an answer back: the pair is the user's to decide, and no
+    model's answer is written on it."""
+    said = [item for item in _decisions(case_id, absent=True).values()
+            if item["actor"] == "user" and set(named) <= item["sides"].keys()]
+    return bool(said) and max(said, key=lambda item: item["seq"])["verdict"] == "open"
 
 
 def _present(case_id, flow_ids):
@@ -5276,6 +5290,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     stays within the request's member limit. A whole-group answer is refused
     (409, ``mirror_pair_scope_required``) for an oversized group, and "same"
     also when the suggested pairs do not pair every member.
+
+    "open" takes a standing answer back: the records are read as if it had never been given.
     """
     from datetime import datetime, timezone
     from uuid import uuid4
@@ -5286,8 +5302,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     # rewrites an HTTP 409 detail into a generic message.
     from .services import tracing
     from .services.cases import ServiceError
-    if verdict not in {"same", "separate"}:
-        raise HTTPException(422, "认定只能是同一笔或两笔")
+    if verdict not in {"same", "separate", "open"} or verdict == "open" and actor != "user":
+        raise HTTPException(422, "认定只能是同一笔、两笔或撤回")
     if scope not in {"group", "pair"}:
         raise HTTPException(422, "认定范围只能是整组或一对")
     named = {int(value) for value in member_ids}
@@ -5321,6 +5337,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             raise changed
         facts = json.loads(rows[0]["facts_json"])
         standing, _ = _standing_facts(case_id)
+        if verdict == "open" and not any(pair <= named for pair in standing):
+            raise ServiceError(409, "mirror_pair_not_judged", "这里没有可以撤回的认定")
         if scope == "pair":
             if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
                 raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
@@ -5349,7 +5367,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             # two records. It is accepted only when those pairs pair every
             # member: otherwise the suggestion, not the user, would choose
             # which record is the counterpart (open PR review 7).
-            stated = ([sorted(members)] if verdict == "separate" else
+            stated = ([sorted(members)] if verdict != "same" else
                       [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
             if any(flow_id not in members for pair in stated for flow_id in pair):
                 raise changed
@@ -5387,10 +5405,10 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         if actor == "model":
             if (not model_proof or scope != "pair" or verdict != "same"
                     or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
-                    or _user_paired(case_id, named)):
+                    or _user_paired(case_id, named) or reopened(case_id, named)):
                 raise changed
             basis["model_proof"] = model_proof
-        else:
+        elif verdict != "open":
             _pause_overturned(case_id, stated, verdict)
         basis = json.dumps(basis, ensure_ascii=False)
         now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []

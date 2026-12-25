@@ -1246,12 +1246,13 @@ class MirrorDecisionRequest(ContractModel):
     ``mirror_pair_scope_required``. Other refusals name their reason:
     ``analysis_revision_stale``, ``mirror_group_changed``, and for a pair
     ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
-    ``mirror_pair_already_judged``."""
+    ``mirror_pair_already_judged``. ``verdict`` "open" takes the standing
+    answer back; without one it is refused with ``mirror_pair_not_judged``."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
     # A hard bound only: whether a group can be answered as a whole (at most
     # 64 members) is checked against the stored group, after validation.
     member_ids: list[Identifier] = Field(min_length=2, max_length=4096)
-    verdict: Literal["same", "separate"]
+    verdict: Literal["same", "separate", "open"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
     scope: Literal["group", "pair"] = "group"
 
@@ -1296,7 +1297,7 @@ class MirrorPairPage(ContractModel):
 class MirrorDecisionResult(ContractModel):
     decision_id: str
     group_key: str
-    verdict: Literal["same", "separate"]
+    verdict: Literal["same", "separate", "open"]
     analysis_revision: str
 
 
