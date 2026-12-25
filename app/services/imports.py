@@ -3025,6 +3025,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
         request.pop(_ACCEPTED_REVISION, None)
         # What the user confirms next is the preview, its rows' answers included, no longer those answers alone.
         request.pop(import_column_decision.ANSWERING, None)
+        request.pop(import_column_decision.FIRST_READING, None)
         if revision is None:
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
@@ -4204,6 +4205,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
+                if request.get(import_column_decision.ANSWERING):
+                    from . import import_row_direction_answer
+                    import_row_direction_answer.forget_replaced(session["case_id"], request, import_id)
             if not is_pdf and not unasked:
                 mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
@@ -4232,7 +4236,6 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if request.get(import_column_decision.ANSWERING):
                 from . import import_row_direction_answer
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
-                import_row_direction_answer.forget_replaced(session["case_id"], request[REREAD_REPLACES_KEY], import_id)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
@@ -4882,7 +4885,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
-                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.ROWS, import_column_decision.ANSWERING):
+                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
                     if kept in stored:
                         request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
@@ -6287,8 +6290,8 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                                            for path, reading in confirmed.items()):
                 # The user confirmed more than this preview read.
                 raise ServiceError(409, PDF_INTERRUPTED, _errors[PDF_INTERRUPTED])
-            if import_column_decision.ANSWERING in frozen:
-                taken[import_column_decision.ANSWERING] = frozen[import_column_decision.ANSWERING]
+            taken.update({key: frozen[key] for key in (import_column_decision.ANSWERING, import_column_decision.FIRST_READING)
+                          if key in frozen})
             if replaced:
                 # A failed check rolls this temporary manifest back before
                 # deferred revocation runs. Match the original acceptance.

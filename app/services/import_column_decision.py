@@ -46,6 +46,8 @@ FLAGS = "_direction_values_v1"
 ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
 ANSWERING = "_row_directions_given_v1"
+# With it: the registration the first of these answers replaced.
+FIRST_READING = "_row_directions_first_v1"
 DECIDED_BY = "two_plus_one"
 # Offered again from the user's own earlier confirmation under the same heading row.
 REMEMBERED = "remembered_confirmation"

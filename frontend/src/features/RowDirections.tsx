@@ -57,7 +57,7 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
   }, [client, scopeSignal, page, reload]);
   // Answered rows move behind those that wait: what follows them is then this same page, read again.
   const answered = useRef(false);
-  const next = () => { if (answered.current) { answered.current = false; setReload(value => value + 1); } else setPage(page + 1); };
+  const next = () => { if (answered.current) setReload(value => value + 1); else setPage(page + 1); answered.current = false; };
   async function choose(row: RowDirectionPage['items'][number], direction: RowWay) {
     const controller = writing.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
     setBusy(`${row.source_id}:${row.record_no}`); setError('');
@@ -66,7 +66,7 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
       // The other rows of that file now belong to the import that replaced it; every row keeps its place in the list.
       setData(current => current && { ...current, items: current.items.map(item => item.source_id !== row.source_id ? item
         : { ...item, source_id: job.import_id, direction: item.record_no === row.record_no ? direction : item.direction }) });
-      answered.current = true;
+      if (row.direction === null) answered.current = true;
       onSettled();
     } catch (reason) {
       if (!controller.signal.aborted) { setError((reason as Error).message); setReload(value => value + 1); }
@@ -93,7 +93,7 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
       {!data && !error && <div role="status" className="empty-state"><span className="loading-mark" />正在读取来源记录…</div>}
       {data && !data.items.length && <div className="empty-state"><h3>没有收付待定的原行</h3></div>}
     </div>
-    {pages > 1 && <div className="source-pagination"><button className="ft-text-button" disabled={page <= 1 || !!busy} onClick={() => setPage(page - 1)}>上一页</button><span>{page} / {pages}</span>
+    {pages > 1 && <div className="source-pagination"><button className="ft-text-button" disabled={page <= 1 || !!busy} onClick={() => { answered.current = false; setPage(page - 1); }}>上一页</button><span>{page} / {pages}</span>
       <button className="ft-text-button" disabled={page >= pages || !!busy} onClick={next}>下一页</button></div>}
   </Modal>;
 }

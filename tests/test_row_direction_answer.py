@@ -12,12 +12,14 @@ from decimal import Decimal
 import openpyxl
 import pytest
 
-from app import source_ledger, table_import
+from app import mirror_pairs, source_ledger, table_import
 from app.services import imports, upgrade_reread
 from test_automatic_table_import import preview
 from test_cross_source_support import register
 from test_direction_values import reread, values
 from test_folder_evidence import complete
+from test_ledger_mirror_pairs import HEAD as LEDGER, listing
+from test_mirror_pending_groups import decide
 from test_upgrade_reread import upgrade_amounts
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种,交易流水号,摘要"
@@ -311,6 +313,8 @@ def test_answering_again_and_again_keeps_the_first_reading_and_the_last(client, 
     for way in ("in", "out", None, "in"):
         settle(client, database, case, way)
         assert kept() == {origin, source(database, case)}
+        with database.transaction() as connection:  # The next start has nothing to build again.
+            assert source_ledger._is_marked(source_ledger._index_marks(connection, case)[case], source_ledger._index_facts(connection, case)[case])
     package = client.get(f"/api/cases/{case}/export")
     restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
@@ -337,3 +341,43 @@ def test_a_package_whose_open_row_states_no_amount_is_refused(client, database, 
         # Read in place, such a row waits with its amount unknown.
         [listed] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
         assert (listed["amount"], listed["direction"]) == (None, None)
+
+
+def test_no_reading_goes_while_an_upgrade_that_may_need_it_can_be_undone(client, database, opened):
+    case = opened(table(line(2, "", "50.00")))
+    settle(client, database, case, "in")
+    before = source(database, case)
+    database.x("""insert into case_rereads(case_id,generation,declined_generation,state,snapshot_dir,progress_done,progress_total,updated_at_utc)
+        values (?,?,0,'current','held',0,0,now()) on conflict(case_id) do update set snapshot_dir='held'""", [case, upgrade_reread.REREAD_GENERATION])
+    settle(client, database, case, "out")
+    assert database.q_raw("select 1 from import_sources where source_id=?", [before]) and database.q_raw(
+        "select 1 from import_sessions where import_id=?", [before])
+
+
+@pytest.mark.parametrize("verdict", ["separate", "same"])
+def test_a_verdict_on_a_row_outlives_its_answer_being_taken_back(client, database, make_case, verdict):
+    case = int(make_case("SYN verdict " + verdict))
+    ours, theirs = "SYN-A-0001", "SYN-B-0002"
+    register(client, case, ("payer.csv", f"{LEDGER}\n2026-01-01 09:00:00,{ours},{theirs},借,1.00,\n2026-01-03,{ours},{theirs},,100.00,\n".encode()))
+
+    def give(way):
+        [row] = database.q_raw("""select o.source_id from import_source_operations o join import_sources s using(source_id)
+            where o.case_id=? and o.active and s.filename='payer.csv'""", [case])
+        started = client.post(f"/api/v1/cases/{case}/imports/{row['source_id']}/row-directions",
+                              json={"rows": [{"member_path": "table.csv", "source_row": 3, "direction": way}]})
+        assert started.status_code == 200, started.text
+        assert waited(database, started.json()["import_id"])["stage"] == "done"
+
+    def standing():
+        return [(item["verdict"], sorted(item["sides"].values())) for item in mirror_pairs._decisions(case).values()], mirror_pairs.undecided_count(case)
+
+    give("out")
+    register(client, case, ("payee.csv", f"{LEDGER}\n2026-01-01 09:30:00,{theirs},{ours},贷,2.00,\n2026-01-03 15:00:00,{theirs},{ours},贷,100.00,\n".encode()))
+    flows = [int(item["id"]) for item in listing(client, case)["items"]]
+    assert client.post("/api/track", json={"case_id": case, "flow_ids": flows}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": case}).json()["mirror_pending"]
+    assert decide(client, case, group, verdict).status_code == 200
+    given = standing()
+    give(None)
+    give("out")
+    assert standing() == given == ([(verdict, ["payee", "payer"])], 0)

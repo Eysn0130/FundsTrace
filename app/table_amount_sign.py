@@ -1200,11 +1200,12 @@ def open_facts(value):
     """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts."""
     try:
         item = json.loads(value)
-        numbers = [Decimal(item[key]) for key in ("amount", "balance") if item[key] is not None and type(item[key]) is str]
-    except (ArithmeticError, KeyError, TypeError, ValueError):
+    except (RecursionError, TypeError, ValueError):
         return None
-    if (set(item) != {"account", "currency", "amount", "balance"} or any(not (item[key] is None or isinstance(item[key], str)) for key in item)
-            or not all(number.is_finite() for number in numbers) or (item["amount"] or "0").startswith("-")):
+    if (not isinstance(item, dict) or set(item) != {"account", "currency", "amount", "balance"}
+            or any(not (fact is None or isinstance(fact, str)) for fact in item.values())
+            or not re.fullmatch(r"\d{1,30}(\.\d{1,10})?", item["amount"] or "0", re.ASCII)
+            or not re.fullmatch(r"-?\d{1,30}(\.\d{1,10})?", item["balance"] or "0", re.ASCII)):
         return None
     return item
 

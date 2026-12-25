@@ -455,6 +455,15 @@ def _refresh_stale(connection):
             refresh_index(connection, case)
 
 
+@contextmanager
+def index_unmoved(connection, case_id):
+    """Around the removal of sources no flow rests on: the index holds nothing of theirs, so its mark stays with it."""
+    marked = _is_marked(_index_marks(connection, case_id).get(case_id), _index_facts(connection, case_id).get(case_id, ("", "")))
+    yield
+    if marked:
+        _mark_index(connection, case_id)
+
+
 def refresh_index(connection, case_id=None, source_id=None):
     """Rebuild by default; a source scope only adds immutable source support."""
     # An added source keeps the mark only where the index was whole without it.

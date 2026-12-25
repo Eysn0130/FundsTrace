@@ -69,6 +69,9 @@ def answer(case_id, source_id, answers):
             request[import_column_decision.ROWS] = [
                 {"member_path": path, "source_row": row, "direction": way} for (path, row), way in sorted(kept.items())]
         now = imports._now()
+        # The first reading of the original: one that no answer replaced yet.
+        request[import_column_decision.FIRST_READING] = (request.get(import_column_decision.FIRST_READING, source_id)
+                                                         if request.get(import_column_decision.ANSWERING) else source_id)
         request.update({imports.REREAD_REPLACES_KEY: source_id, imports._CODE_IDENTITY_KEY: imports.code_identity(),
                         imports._COMMITTED_AT_KEY: now.isoformat(), import_column_decision.ANSWERING: [
                             [path, row, changed[path, row]] for path, row in sorted(changed)]})
@@ -108,19 +111,42 @@ def draw(case_id, source_id, request):
          [case_id, sorted(given), case_id, sorted(others), len(others)])
 
 
-# What a registration wrote of its own. Verdicts and labels follow the original to the new one; the rest is derived again.
+# What a registration wrote of its own. Labels follow the original to the new one; the rest is derived again.
 _REGISTRATION = ("import_records", "import_members", "flow_sources", "import_identity_cells", "source_number_cells",
                  "source_number_members", "source_number_unnamed", "evidence_sources", "import_source_operations", "import_sources")
 
 
-def forget_replaced(case_id, old_id, new_id):
-    """Inside the write that replaced ``old_id``: drop that registration where it only held an earlier answer, so that
-    answering again and again keeps the first reading of the original and the current one, not one journal per answer.
-    A case whose journals a package could not hold twice (``upgrade_reread.PACKAGE_SAFE_RECORDS``) keeps the current one."""
-    [old] = db.q_raw("select suffix,sha256,request_json from import_sessions where import_id=?", [old_id])
-    if not (json.loads(old["request_json"] or "{}").get(import_column_decision.ANSWERING)
-            or upgrade_reread.over_package_limit(case_id)):
+def forget_replaced(case_id, request, new_id):
+    """Inside the write that replaced a registration, once the user's work followed it: drop that registration where
+    it only held an earlier answer, so that answering again and again keeps the first reading of the original and the
+    current one, not one journal per answer. A case whose journals are more than a package holds
+    (``upgrade_reread.over_package_limit``) keeps the current one alone. While an upgrade can be undone, its snapshot
+    may name them all: they stay."""
+    if db.q_raw("select 1 from case_rereads where case_id=? and snapshot_dir is not null", [case_id]):
         return
+    replaced, first = request[imports.REREAD_REPLACES_KEY], request.get(import_column_decision.FIRST_READING)
+    gone = {replaced} if replaced != first else set()
+    if upgrade_reread.over_package_limit(case_id):
+        gone.add(first or replaced)
+    found = db.q_raw("""select s.import_id,s.suffix,s.sha256 from import_sessions s join import_source_operations o
+            on o.case_id=s.case_id and o.source_id=s.import_id and not o.active
+            where s.case_id=? and s.import_id in (select unnest(?::varchar[]))""", [case_id, sorted(gone)])
+    if found:
+        with source_ledger.index_unmoved(db.con(), case_id):
+            for old in found:
+                _forget(case_id, old, new_id)
+
+
+def _forget(case_id, old, new_id):
+    old_id = old["import_id"]
+    # A verdict about a row that has no flow now still names it here, and is found again by its place in the original
+    # (mirror_pairs._rebound): it names that place in the new registration instead.
+    db.x("""update mirror_decision_members d set source_id=n.source_id,source_row=n.record_no,parser_version=i.parser_version
+            from import_records o join import_records n on n.case_id=o.case_id and n.source_id=? and n.member_path=o.member_path
+              and n.source_row=o.source_row join import_sources i on i.case_id=n.case_id and i.source_id=n.source_id
+            where d.case_id=? and d.source_id=? and o.case_id=d.case_id and o.source_id=d.source_id and o.record_no=d.source_row
+              and not exists (select 1 from mirror_decision_members e where e.case_id=d.case_id and e.decision_id=d.decision_id
+                and e.flow_id=d.flow_id and e.source_id=n.source_id and e.source_row=n.record_no)""", [new_id, case_id, old_id])
     for table in _REGISTRATION:
         db.x(f"delete from {table} where case_id=? and source_id=?", [case_id, old_id])
     db.x("delete from import_column_decisions where import_id=?", [old_id])
