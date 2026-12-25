@@ -274,9 +274,10 @@ def test_the_number_of_a_payment_may_stand_on_either_of_its_prints(client, make_
     assert (group["members"], group["unnamed"]) == (2, None if named else "same_number")
 
 
-@pytest.mark.parametrize("numbers,asked", [(("SYN-1", "SYN-XFER-77"), "same_number"), (("", "SYN-1"), None)])
+@pytest.mark.parametrize("numbers,asked", [(("", "SYN-XFER-77"), "same_number"), (("SYN-XFER-77", ""), "same_number"),
+                                           (("", "SYN-1"), None), (("SYN-1", ""), None)])
 def test_what_either_print_writes_counts_for_the_payment(client, make_case, numbers, asked):
-    """Nobody is named. The receipt's number on one print ties the pair, whatever the other print writes; a different
+    """Nobody is named. The receipt's number on one print ties the pair, though the other print writes none; a different
     number on one print keeps it apart, though the other print writes none."""
     from test_same_side_mirror_b2 import PAYEE, PAYER
     from test_same_side_pending import _decide
