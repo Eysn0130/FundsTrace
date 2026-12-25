@@ -112,7 +112,7 @@ function reviewMetadata(item: ImportItem, node: ImportTreeNode, canReview: boole
   const other = counts && notIncluded.reduce((sum, key) => sum + (counts[key] ?? 0), 0);
   const summary = [
     pendingSummary, counts?.not_imported ? `${countText(counts.not_imported)} 个文件未导入` : '', imported ? `${countText(imported)} 条已导入` : '',
-    duplicate ? `${countText(duplicate)} 条重复` : '', other ? `${countText(other)} 条未计入` : '',
+    duplicate ? `${countText(duplicate)} 条重复${node.repeats ? `（与${node.repeats}相同）` : ''}` : '', other ? `${countText(other)} 条未计入` : '',
   ].filter(Boolean).join(' · ');
   const confirmed = legacy || counts && (node.dataRows === 0 || Object.keys(counts).length > 0);
   return { summary: summary || undefined, tone: pending ? 'warning' : undefined,

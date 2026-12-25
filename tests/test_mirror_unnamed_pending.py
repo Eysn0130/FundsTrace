@@ -1,4 +1,4 @@
-"""A record that names no other account waits with the opposite record that names its account (v47).
+"""A record that names no other account waits with the opposite record that names its account (v49).
 
 A pays B 43 at 10:00:00. One ledger writes the other's account; the other leaves the cell empty. Counted apart in
 silence, the transfer would be two with nothing to say so.

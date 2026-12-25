@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 
 import duckdb
 
-from . import duckdb_engine, write_resources
+from . import duckdb_engine, foreground, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -53,14 +53,43 @@ class _WritersLock:
 
     def __init__(self):
         self._inner = threading.RLock()
+        self._parting = threading.Lock()  # taken by the holder to let go, and to look at who holds it
+        self.owner = None  # the ident of the thread holding it, None while free
+        self._depth = 0
 
     def acquire(self, blocking=True, timeout=-1):
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
-        return self._inner.acquire(blocking, timeout)
+        elif _read_admission._is_owned() and not self._inner._is_owned():
+            _violation("writers_lock_after_read_admission")
+        return self._take(blocking, timeout)
+
+    def _take(self, blocking, timeout):
+        acquired = self._inner.acquire(blocking=False)
+        if not acquired and blocking:
+            with foreground.waiting():
+                acquired = self._inner.acquire(timeout=timeout)
+        if acquired:
+            if self.owner == threading.get_ident():
+                self._depth += 1
+            else:
+                self.owner, self._depth = threading.get_ident(), 1
+        return acquired
 
     def release(self):
+        # Changed only by the holder, before it lets go.
+        if self.owner == threading.get_ident():
+            self._depth -= 1
+            if not self._depth:
+                with self._parting:
+                    self.owner = None
         self._inner.release()
+
+    @contextmanager
+    def held_by(self, owner):
+        """Whether the thread ``owner`` holds the lock; it does not let go of it within the block."""
+        with self._parting:
+            yield self.owner == owner
 
     def __enter__(self):
         return self.acquire()
@@ -72,8 +101,28 @@ class _WritersLock:
         return self._inner._is_owned()
 
 
+class _LoansLock(_WritersLock):
+    """Held for one memory loan (``memory_headroom``): the budget is the instance's, so one borrower
+    at a time. Taken before the writers' lock, never after it or within a read snapshot: the order is
+    loans, writers, read admission, so a borrower that waits for another holds nothing a writer
+    needs, and a writer that does not borrow never waits for a loan."""
+
+    def acquire(self, blocking=True, timeout=-1):
+        # A try that does not wait cannot wait on itself: it is taken in any order (``memory_headroom``).
+        if blocking and not self._inner._is_owned():
+            if in_read_snapshot():
+                _violation("loans_lock_in_read_snapshot")
+            elif _lock._is_owned():
+                _violation("loans_lock_after_writers_lock")
+            elif _read_admission._is_owned():
+                _violation("loans_lock_after_read_admission")
+        return self._take(blocking, timeout)
+
+
 _lock = _WritersLock()
+_loans = _LoansLock()
 _con = None
+_closed = False  # set by close(): the process ends its database and no thread opens it again
 _transaction_state = threading.local()
 _read_state = threading.local()
 _read_ready = None
@@ -298,7 +347,7 @@ def set_memory_relief(factory):
 
 
 @contextmanager
-def memory_headroom(reason: str, *, relieve=False):
+def memory_headroom(reason: str, *, relieve=False, wait=True):
     """Raise DuckDB's buffer budget for one long write and put back the value it had before.
 
     An upgrade re-read keeps a whole case's new and withdrawn rows in one
@@ -313,6 +362,10 @@ def memory_headroom(reason: str, *, relieve=False):
     budget it cannot free) is recorded with ``reason`` and never changes the
     write's outcome: the budget is high for the time being, and the next
     re-read or revert, or a restart, puts back the one from before.
+    A read snapshot open elsewhere (which a reader may keep until this write
+    returns) is waited for no longer than ``wait`` seconds (True: until it
+    closes; False: not at all): then nothing is borrowed, and the context
+    yields None.
     """
     global _active_headroom, _headroom_text
     _require_writable()
@@ -336,14 +389,31 @@ def memory_headroom(reason: str, *, relieve=False):
                 from . import diagnostics
                 diagnostics.record("memory_relief_failed", error=error, code=reason)
     try:
-        with _lock:
-            if getattr(_transaction_state, "depth", 0):
-                raise RuntimeError("memory headroom is set outside a transaction")
+        # The loan, not the writers' lock, is held while it lasts: a writer that does not borrow
+        # commits meanwhile, and a reader that borrows (the ledgers of a case, read one statement
+        # at a time) keeps no writer waiting. Set and reset under the writers' lock.
+        if getattr(_transaction_state, "depth", 0):
+            raise RuntimeError("memory headroom is set outside a transaction")
+        # The startup's own rebuilds hold the writers' lock (``con`` opening the database): they borrow
+        # only where no other borrower holds the loan, rather than wait for it out of order.
+        if not _loans.acquire(blocking=not _lock._is_owned()):
+            yield None
+            return
+        lending = True
+        try:
             if _active_headroom is not None:
+                # This thread's own loan: the loans lock admits no other thread's.
                 yield _active_headroom[0]
                 return
-            with _headroom(reason) as target:
+            with _headroom(reason, wait=wait) as target:
+                if target is None:
+                    # Nothing lent (a reader's snapshot holds the admission): another borrower need not wait.
+                    _loans.release()
+                    lending = False
                 yield target
+        finally:
+            if lending:
+                _loans.release()
     finally:
         relief.close()
         if relieve:
@@ -354,30 +424,47 @@ def memory_headroom(reason: str, *, relieve=False):
 
 
 @contextmanager
-def _headroom(reason):
-    """memory_headroom's loan, under the lock; see there."""
+def _headroom(reason, *, wait=True):
+    """memory_headroom's loan, under the loans lock; see there."""
     global _active_headroom, _headroom_text, _headroom_thread
-    c = con()
-    with _read_admission:
-        text = _limit_text(c)
-        previous = _current_limit(c)
-        growth = _write_growth()
-        used = 0
-        if growth and previous >= 1024**3:
-            used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-        target = headroom_bytes(previous, used=used, growth=growth)
-        # Allow one worker per spare 512 MiB, bounded by both actual
-        # physical headroom and the unoccupied part of the DuckDB budget.
-        workers = max(1, min(growth, target - used) // (512 * 1024**2))
-        if target != previous:
-            c.execute(f"set memory_limit='{int(target)}B'")
-        elif _memory_text is not None and text == _headroom_text:
-            # A previous reset failed and current pressure permits no
-            # increase. Restore before this write uses the old high limit.
-            _set_memory_limit(c, previous)
-            _headroom_text = None
-        # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
-        _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
+    with _lock:
+        c = con()
+        admitted = _read_admission.acquire(timeout=-1 if wait is True else float(wait))
+        if admitted:
+            try:
+                text = _limit_text(c)
+                previous = _current_limit(c)
+                if _memory_text is not None and text == _headroom_text:
+                    # A previous reset failed: put back the budget from before first. While the
+                    # engine still refuses, nothing is raised further and nothing is reset after.
+                    try:
+                        _set_memory_limit(c, previous)
+                        _headroom_text = None
+                        text = _limit_text(c)
+                    except Exception as error:  # noqa: BLE001 - retried by the next loan
+                        from . import diagnostics
+                        diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+                if _headroom_text is not None and text == _headroom_text:
+                    target = previous = memory_bytes(text)
+                    workers = 1
+                else:
+                    growth = _write_growth()
+                    used = 0
+                    if growth and previous >= 1024**3:
+                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+                    target = headroom_bytes(previous, used=used, growth=growth)
+                    # Allow one worker per spare 512 MiB, bounded by both actual
+                    # physical headroom and the unoccupied part of the DuckDB budget.
+                    workers = max(1, min(growth, target - used) // (512 * 1024**2))
+                    if target != previous:
+                        c.execute(f"set memory_limit='{int(target)}B'")
+                # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
+                _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
+            finally:
+                _read_admission.release()
+    if not admitted:
+        yield None
+        return
     try:
         yield target
     finally:
@@ -385,7 +472,8 @@ def _headroom(reason):
         if target != previous:
             raised_text = None
             try:
-                with _read_admission:
+                with _lock, _read_admission:
+                    c = con()
                     raised_text = _limit_text(c)
                     _set_memory_limit(c, previous)
                     _headroom_text = None
@@ -427,7 +515,7 @@ def import_transaction(*, single_thread=False):
             return
         c = con()
         workers = 1 if single_thread else 4
-        if _active_headroom is not None and workers > 1:
+        if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
             workers = min(workers, _active_headroom[1])
             if workers > 1:
                 workers = min(workers, write_resources.idle_cpus())
@@ -448,6 +536,23 @@ def import_transaction(*, single_thread=False):
                 c.execute("set disabled_optimizers=?", [previous])
                 if threads > workers:
                     c.execute("set threads=?", [threads])
+
+
+def case_transaction(case_id):
+    """The transaction of an operation that may rebuild a whole case's projections (mirror_pairs.rebuild).
+
+    On four threads, and with the join order left to the planner, the joins behind
+    ``case_effective_flows`` build the case's rows several times over: a case of 1.5 million
+    records needs more than 2 GiB for one statement, and about 0.7 GiB as an import runs it.
+    A case too large for the budget in force therefore runs as an import does; any other keeps
+    the interactive policy. Entered inside the headroom the operation borrows (``case_headroom``).
+    """
+    if getattr(_transaction_state, "depth", 0) or in_read_snapshot():
+        return transaction()
+    from .services.upgrade_reread import serial_write
+    with _lock:
+        limit = _active_headroom[0] if _active_headroom is not None else _current_limit(con())
+    return import_transaction(single_thread=True) if serial_write(case_id, limit) else transaction()
 
 
 @contextmanager
@@ -555,11 +660,24 @@ def canvas_write(operation, size=0):
     nobody else can write then, a case or canvas cannot be deleted, and the two transactions share no row.
     Once what was saved beside the holder reaches ``CANVASES_BESIDE``, or memory is short, it waits as before.
     """
-    global _canvases_beside
     _require_writable()
     if getattr(_transaction_state, "depth", 0):
         with transaction() as connection:
             return operation(connection)
+    with foreground.waiting():
+        taken, result = _canvas_beside(operation, size)
+    if not taken:
+        return result
+    try:
+        with transaction() as connection:
+            return operation(connection)
+    finally:
+        _lock.release()
+
+
+def _canvas_beside(operation, size):
+    """(False, the result) once saved beside the holder of the writers' lock, or (True, None) holding that lock."""
+    global _canvases_beside
     beside = True
     while not _lock.acquire(timeout=0.1 if beside else -1):
         with _canvas_gate:
@@ -571,16 +689,12 @@ def canvas_write(operation, size=0):
                 result = operation(connection)
                 _canvases_beside -= size
                 connection.execute("commit")
-                return result
+                return False, result
             except (duckdb.OutOfMemoryException, duckdb.TransactionException):
                 beside = False  # Rolled back. A commit short of memory is a TransactionException.
             finally:
                 connection.close()  # An open transaction is rolled back.
-    try:
-        with transaction() as connection:
-            return operation(connection)
-    finally:
-        _lock.release()
+    return True, None
 
 
 SCHEMA = """
@@ -939,7 +1053,7 @@ create table if not exists account_partial_matches (
     primary key (case_id, flow_id, raw, account)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v1). Each member is read as the ledger key of its class and
+-- ledger-identity-v2). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -954,16 +1068,34 @@ create table if not exists ledger_identity_pairs (
 );
 -- Records that state one leg of one ledger more than once (two exports of
 -- the ledger, or exports writing the counterparty in two ways). leg names the
--- group by its first record. held is null where the group counts once, else
--- the reason the ledger does not show it to be one posting. Derived.
+-- group by the record that states it most fully. held is null where the group
+-- counts once, else the reason the ledger does not show it to be one posting
+-- (the canvas marks such a group as possibly counted twice). ledger is the
+-- ledger key. payer and payee, on a record counted with another, are the ends
+-- its leg's record states (or, where that one leaves the counterparty blank,
+-- the fullest that names it), by the keys before ledgers are joined. beside is
+-- the group of legs one export states alike more than once: each counts, and
+-- the canvas marks them as possibly one. Derived.
 create table if not exists ledger_leg_folds (
-    case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar,
-    primary key (case_id, flow_id)
+    case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar, ledger varchar,
+    payer varchar, payee varchar, primary key (case_id, flow_id)
 );
+alter table ledger_leg_folds add column if not exists ledger varchar;
+alter table ledger_leg_folds add column if not exists payer varchar;
+alter table ledger_leg_folds add column if not exists payee varchar;
+alter table ledger_leg_folds add column if not exists beside bigint;
 -- The identity policy each case was last read under (account_identity.ensure_all).
+-- A write that changes records naming a joined number removes its row with the
+-- write, and the identities stand for no reader until the case is read again
+-- (standing_ledger_identities, standing_ledger_leg_folds), and print is the digest
+-- of those records that tells (account_identity._print). A write that touches
+-- none leaves them standing with recheck 'pending' until the read, or the
+-- reason ('memory', 'failed') that read did not complete.
 create table if not exists ledger_identity_state (
     case_id integer primary key, policy varchar not null
 );
+alter table ledger_identity_state add column if not exists print varchar;
+alter table ledger_identity_state add column if not exists recheck varchar;
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
 -- packaged. Members count as recorded until a decision (P0-3).
 create table if not exists mirror_groups (
@@ -1038,6 +1170,13 @@ create table if not exists same_side_group_pairs (
     relation varchar not null, judged varchar,
     primary key (case_id, left_id, right_id)
 );
+-- Reversals whose original is in another file (case_reversals.py), derived on every import and withdrawal.
+create table if not exists case_reversals (
+    -- A row whose way is still asked may have no flow, so source_id and record_no name it.
+    case_id integer not null, source_id varchar not null, record_no bigint not null, flow_id bigint,
+    role varchar not null, paired boolean not null, partner_source varchar not null, partner_record bigint not null,
+    primary key (case_id, source_id, record_no)
+);
 create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
     primary key (case_id, flow_id)
@@ -1098,6 +1237,12 @@ create table if not exists resolved_endpoints (
 );
 create table if not exists resolution_projection_versions (
     case_id integer primary key, card_version varchar not null
+);
+-- Every number judged to be a card or a subaccount, once for the case (evidence_resolution): one row names
+-- its node, several are the accounts it may be of, itself included.
+create table if not exists card_accounts (
+    case_id integer not null, card varchar not null, account varchar not null,
+    primary key (case_id, card, account)
 );
 create table if not exists resolution_subject_aliases (
     case_id integer not null, raw_account varchar not null, account varchar not null,
@@ -1203,6 +1348,9 @@ alter table case_rereads add column if not exists forced boolean default false;
 -- the revert point), and the file mapping the case's flows back to those before this generation.
 alter table case_rereads add column if not exists restore_due boolean default false;
 alter table case_rereads add column if not exists mapping_file varchar;
+-- The revision the re-read's own write issued. write_revision moves on with what is derived from the case
+-- as that write left it (upgrade_reread.same_write). A revert may name either.
+alter table case_rereads add column if not exists issued_revision varchar;
 -- Revision folders no longer needed, deleted after the commit that released
 -- them and again at the next start: never found by scanning.
 create table if not exists reread_folder_gc (
@@ -1323,6 +1471,33 @@ def _interactive_gib(engine_bytes):
     return 2 if engine_bytes >= 6 * 1024**3 else 1
 
 
+def close(timeout=10):
+    """End the process's database: the background reading of ledger identities first, then the
+    connection under the writers' lock. A worker still running past ``timeout`` touches the database
+    no more (``account_identity.stop``).
+
+    Another write under way is waited for, never ended: an import whose statement is ended reports a
+    failure, and only one the process left without a report is redone at the next start. A host that
+    does not wait ends the process, which leaves it so."""
+    from . import account_identity
+    account_identity.stop(timeout)
+    global _con, _closed
+    with _lock:
+        _closed = True
+        if _con is not None:
+            _con.close()
+            _con = None
+
+
+def interrupt(owner):
+    """End the statement the thread ``owner`` runs on the shared connection, if it holds the writers'
+    lock (DuckDB raises it in that thread): never one of another writer (``_WritersLock.held_by``)."""
+    with _lock.held_by(owner) as held:
+        connection = _con
+        if held and connection is not None:
+            connection.interrupt()
+
+
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
@@ -1332,6 +1507,9 @@ def con():
         _violation("shared_connection_without_writers_lock", product_only=True)
     with _lock:
         if _con is None:
+            if _closed:
+                # A worker that outlived the wait in close() finds the database closed, not reopened.
+                raise RuntimeError("The database was closed")
             candidate = _connect(DB_PATH)
             try:
                 # Bound per-thread analytical buffers on interactive desktops.
@@ -1369,26 +1547,48 @@ def con():
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
                 source_ledger.install_source_views(candidate)
-                def source_effective_sql(case=None, rows="flows", *, cancellations=True):
+                def source_effective_sql(case=None, rows="flows", *, cancellations=True, paired=False):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
                     every lookup started from that case's rows (the same rows as filtering the whole);
                     ``rows``: the relation of the records wanted, when not all of them (scoped_flows).
 
                     Without ``cancellations``, those of a case holding no import record of the disposition
                     'cancelled'. Every cancelled flow below is derived from one (a02_roots, table_cancel_proofs
-                    and feedback_proofs all start there): such a case has none, and need not look."""
+                    and feedback_proofs all start there): such a case has none, and need not look.
+                    ``paired``: with the rows of a pair that stands in two files (case_reversals)."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    across = "" if paired else """anti join (select case_id,flow_id from case_reversals
+                      where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id"""
                     nonfinancial = f"""nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join {rows} f
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
                     select f.* from {rows} f
-                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id"""
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    {across}"""
                     chosen = f"where f.case_id={case}" if case is not None else ""
                     if not cancellations:
                         return f"with {nonfinancial} {chosen}"
-                    return f"""with recursive {table_cancellation_links.ctes(case=case)},
+                    # A proof cancels a link to the record it names by its key, or to an ordinary CSV with
+                    # the digest of its member. Of some records only the proofs their own links can meet are
+                    # read: a proof is a JSON document, and finding what it speaks of reads those of the case.
+                    linked, copies, met = "", None, ""
+                    if rows != "flows":
+                        copies, met = "linked_copies", "and c.record_key in (select record_key from linked_records)"
+                        linked = f"""linked_positions as materialized (
+                          select fs.case_id,fs.source_id,fs.source_row from flow_sources fs
+                          join {rows} f on f.case_id=fs.case_id and f.id=fs.flow_id
+                        ), linked_records as materialized (
+                          select distinct r.record_key from import_records r
+                          join linked_positions k on r.case_id=k.case_id and r.source_id=k.source_id and r.record_no=k.source_row
+                        ), linked_copies as materialized (
+                          select distinct m.sha256 from import_sources s
+                          join import_members m on m.case_id=s.case_id and m.source_id=s.source_id
+                          where (s.case_id,s.source_id) in (select case_id,source_id from linked_positions)
+                            and {table_cancellation_links.ordinary_sql()}
+                        ), """
+                    return f"""with recursive {linked}{table_cancellation_links.ctes(case=case, copies=copies)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
                       from import_records c
@@ -1397,7 +1597,7 @@ def con():
                         and cm.member_path=c.member_path
                       where p.row_kind='table_record' and p.parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)})
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
-                        and {table_cancellation_links.active_support_sql('p')} {scope('c')}
+                        and {table_cancellation_links.active_support_sql('p')} {scope('c')} {met}
                     ), table_cancel_positions as materialized (
                       select c.*,rm.source_id
                       from table_cancel_proofs c
@@ -1452,7 +1652,7 @@ def con():
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
-                        {scope('c')}
+                        {scope('c')} {met}
                     ), feedback_records as materialized (
                       select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
                       from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
@@ -1468,6 +1668,9 @@ def con():
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {chosen}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
+                # balances, though they leave the totals.
+                candidate.execute("create or replace view source_ledger_flows as " + source_effective_sql(paired=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, source_effective_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
@@ -1511,12 +1714,25 @@ def con():
                       and qa.card=coalesce(qp.account,qs.account,f.payee_account)
                     left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
                       and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                # The identities and repeated legs a reader may use: those of a case read under the
+                # current policy since its records last changed (account_identity).
+                from . import account_identity
+                for table in ("ledger_identities", "ledger_identity_pairs", "ledger_leg_folds"):
+                    candidate.execute(f"""create or replace view standing_{table} as
+                        select t.* from {table} t join ledger_identity_state s on s.case_id=t.case_id
+                        where s.policy='{account_identity.POLICY}'""")
+                # Keys that two exports prove one ledger are that ledger for every reader of
+                # effective_flows. A record of the ledger that names another of its numbers as the
+                # counterparty names no counterparty: the ledger did not pay itself. A record
+                # counted with another as one leg of the ledger has the ends that record states,
+                # so one posting has one pair of ends (the cells as written stay in raw_*).
+                # The bank a record writes is its own; only where it writes none does its account's entry give it.
                 effective_projection = f"""
-                    with aliases as materialized (select * from card_account_aliases)
+                    with aliases as materialized (select * from card_account_aliases), keyed as (
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
                       {account_keys_sql},
-                      coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
-                      coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
+                      coalesce(case when {counterparty.sql_given('f.payer_bank')} then f.payer_bank end,nullif(p.bank,''),f.payer_bank) payer_bank,
+                      coalesce(case when {counterparty.sql_given('f.payee_bank')} then f.payee_bank end,nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
                       c.self_card self_source_card,
                       coalesce(case when pe.card_state='confirmed' then nullif(pe.endpoint_card,'') end,
@@ -1540,21 +1756,49 @@ def con():
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
-                    {key_joins}"""
+                    {key_joins}), stated as (
+                    select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
+                      coalesce(lf.payee,k.payee_account) as payee_account),
+                      lf.payer is not null restated_
+                    from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
+                      and lf.held is null and lf.payer is not null), joined as (
+                    -- Whether the two ends are one ledger is settled once, and only where a ledger joins
+                    -- either end: written into each end's expression, the optimizer took seconds to plan a
+                    -- query of a case none of whose keys is joined (test_closed_side_adversarial).
+                    select k.*,coalesce(lp.ledger,k.payer_account) ledger_payer_,
+                      coalesce(lq.ledger,k.payee_account) ledger_payee_,coalesce(ls.ledger,k.self_account) ledger_self_,
+                      (lp.ledger is not null or lq.ledger is not null)
+                        and coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
+                        and k.payer_account<>k.payee_account one_ledger_,
+                      k.payee_account is not distinct from k.self_account payee_is_self_
+                    from stated k
+                    left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
+                    left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
+                    left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payee_is_self_,restated_) replace(
+                      -- A leg whose other print names another party is no move inside the account (own_transfers).
+                      case when restated_ and coalesce(ledger_payer_,'')<>'' and coalesce(ledger_payee_,'')<>''
+                        and ledger_payer_<>ledger_payee_ then null else _moved end as _moved,
+                      case when one_ledger_ and payee_is_self_ then '' else ledger_payer_ end as payer_account,
+                      case when one_ledger_ and not payee_is_self_ then '' else ledger_payee_ end as payee_account,
+                      ledger_self_ as self_account)
+                    from joined j"""
                 # A record between two numbers of one account is one posting of it (own_transfers).
                 from . import own_transfers
                 effective_projection = own_transfers.sql_projection(effective_projection)
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
-                candidate.execute(f"""create or replace view ledger_key_flows as
-                    with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account),
-                      {account_keys_sql},
-                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
-                    from source_effective_flows f
-                    {endpoint_joins}
-                    {key_joins}""")
+                # ledger_book_flows: the same of every row that stands in a ledger's balances.
+                for keyed, kept in (("ledger_key_flows", "source_effective_flows"), ("ledger_book_flows", "source_ledger_flows")):
+                    candidate.execute(f"""create or replace view {keyed} as
+                        with aliases as materialized (select * from card_account_aliases)
+                        select f.* exclude(payer_account,payee_account,self_account),
+                          {account_keys_sql},
+                          f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                        from {kept} f
+                        {endpoint_joins}
+                        {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.
@@ -1597,9 +1841,14 @@ def con():
                     ), declarations as (
                       select case_id,account from main_accounts union select case_id,account from account_ids
                       union select case_id,account from account_photos
-                    ) select case_id,raw_account,entity_id account from unique_aliases
+                    ), keyed as (
+                      select case_id,raw_account,entity_id account from unique_aliases
                       union select d.case_id,d.account,d.account from declarations d
-                        where not exists(select 1 from unique_aliases a where a.case_id=d.case_id and a.raw_account=d.account)""")
+                        where not exists(select 1 from unique_aliases a where a.case_id=d.case_id and a.raw_account=d.account)
+                    ) select k.case_id,k.raw_account,coalesce(l.ledger,k.account) account from keyed k
+                        left join standing_ledger_identities l on l.case_id=k.case_id and l.member=k.account
+                      union select l.case_id,l.member,l.ledger from standing_ledger_identities l
+                        where not exists(select 1 from keyed k where k.case_id=l.case_id and k.raw_account=l.member)""")
                 candidate.execute("""create or replace view effective_account_ids as
                     with projected as (
                       select i.*,coalesce(s.account,i.account) projected_account from account_ids i

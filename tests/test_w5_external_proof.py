@@ -148,7 +148,7 @@ def test_third_ledger_can_contest_one_end_without_being_a_mirror_candidate(clien
     ("10:00", "10:00:30", "10:03:00", "10:03:01", False),
 ])
 def test_entire_written_time_of_both_records_bounds_the_w5_window(client, make_case, paid, received, first, last, inside):
-    """Inside the envelope D's records contest the balances' proof. Outside it the proof stands, and since v36 the pair
+    """Inside the envelope D's records contest the balances' proof. Outside it the proof stands, and since v39 the pair
     waits because D writes transfers its two parties' books lack, minutes away (counter_records)."""
     from app import mirror_pairs
 

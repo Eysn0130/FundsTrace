@@ -1,4 +1,4 @@
-"""What the case's other rows say against a payment and a receipt of one amount being one transfer (v36).
+"""What the case's other rows say against a payment and a receipt of one amount being one transfer (v39).
 
 A pays B 43 at 10:00:00 and B books 43 from A five seconds later. Each case adds rows that show the two may be of
 different transfers, and the pair waits; the last ones add business that shows nothing of the kind, and it folds.
@@ -217,7 +217,7 @@ def test_a_move_inside_the_account_that_states_no_direction_proves_no_gap(direct
                 (A, C, 1, 1000), (A, C, 10, 990), (A if direction else None, None, 10, 1000), (A, C, 1, 999)])]
     index = {(A, "CNY"): ([row["trade_time"] for row in rows], rows)}, {}, set(), set(), lambda row: (row["trade_time"],) * 2
     spans = [(A, "CNY", rows[1]["trade_time"], rows[2]["trade_time"])]
-    assert balance_chain.broken_by_time(spans, index, lambda *_: False) == [broken]
+    assert balance_chain.broken_by_time(spans, index, lambda *_: False, owed=frozenset()) == [broken]
 
 
 @pytest.mark.parametrize("theirs,doubted", [([("2041-03-14 09:00:05", A, 43), R], False), ([R], True)])

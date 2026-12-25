@@ -382,13 +382,13 @@ def test_single_observed_bank_is_not_an_institution_proof(client, make_case):
     assert own["entity_id"] != next(item["entity_id"] for item in entities(client, cid)["entities"] if item["bank"] == "Synthetic bank")
 
 
-def test_equal_card_account_text_remains_card_and_auxiliary_delete_revokes_relation(client, database, make_case):
+def test_equal_card_account_text_is_one_number_and_auxiliary_delete_revokes_relation(client, database, make_case):
     cid = make_case("Synthetic equal typed strings")
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{"交易账号": ""})])),
                            ("acc.csv", table("account", [account(number="SYN-C1")]))])
     own_id = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["payer_account"]
-    own = next(item for item in entities(client, cid)["entities"] if item["entity_id"] == own_id)
-    assert own["kind"] == "card"
+    [own] = [item for item in entities(client, cid)["entities"] if item["account_number"] == "SYN-C1"]
+    assert (own["entity_id"], own["kind"]) == (own_id, "account")
     other = make_case("Synthetic removable auxiliary")
     accepted(client, other, [("tx.csv", table("transaction", [transaction(**{"交易账号": ""})]))])
     _, auxiliary = accepted(client, other, [("accounts.csv", table("account", [account()]))])
@@ -545,13 +545,13 @@ def test_updated_whole_folder_cannot_silently_duplicate_unscoped_original(client
     cid = make_case("Synthetic forward context update")
     tx = table("transaction", [transaction()])
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx)], scope_bank=None)
-    response = client.post(f"/api/v1/cases/{cid}/imports/directory/preview", files=[
-        ("files", ("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx)),
-        ("files", ("accounts.csv", table("account", [account()]))),
-        ("files", ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}]))),
-    ])
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "evidence_context_overlap"
+    _, result = accepted(client, cid, [
+        ("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx),
+        ("accounts.csv", table("account", [account()])),
+        ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}])),
+    ], scope_bank=None)
+    # The statement is the one already imported; the account list and the manifest are new.
+    assert (result["ok"], result["rows_dup"]) == (0, 1)
     assert database.q_raw("select count(*) n,sum(amount) amount from flows where case_id=?", [cid]) == [{"n": 1, "amount": Decimal("10.25")}]
 
 
@@ -666,9 +666,12 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
         }
         ledger_controls = [
             (10, "invalid_direction", "unknown", "unknown", None),
-            (11, "invalid_direction", "unknown", "no_movement", "0.00"),
-            (12, "cancellation_action_unproven", "in", "unknown", None),
+            (12, "negative_amount", "in", "unknown", None),    # it names no reversal, so it is refused as none
         ]
+        # Nothing moved, so a flag nobody can read leaves no question (2026-12-24).
+        zero = records[11]
+        assert (zero["disposition"], zero["reason_code"], zero["flow_id"]) == ("non_monetary", "zero_amount", None)
+        assert zero["details"]["financial_effect"] == "no_movement"
         for source_row, reason, direction, _, _ in ledger_controls:
             record = records[source_row]
             assert (record["disposition"], record["reason_code"]) == ("unresolved", reason)
@@ -1115,7 +1118,7 @@ def test_history_uses_the_linked_member_record_not_another_members_same_physical
 
     def recheck(row):
         evidence_resolution.reject_historical_overlap(case, {
-            "profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
+            "profile": evidence_resolution.TABLE_PROFILE,
             "members": [{"member_path": "SYN-new.csv", "sha256": row["sha256"]}],
             "records": [{"record_no": 1, "member_path": "SYN-new.csv", "source_row": row["source_row"]}],
             "rows": [{"_source_row": 1, "_occurrence_scope": "unscoped:SYN-change"}],
@@ -1146,13 +1149,16 @@ def test_occurrence_history_matches_only_active_member_and_honors_replacement(
     assert rows[0]["sha256"] != rows[1]["sha256"]
     source = rows[0]["source_id"]
     plan = {"profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
-            "members": [{"sha256": row["sha256"]} for row in rows]}
+            "members": [{"member_path": f"{i}.csv", "sha256": row["sha256"]} for i, row in enumerate(rows)],
+            "records": [{"record_no": i, "member_path": f"{i - 1}.csv", "source_row": row["source_row"]}
+                        for i, row in enumerate(rows, 1)]}
     changed = [{**row, "_source_row": i, "_occurrence_scope": row["scope"],
                 "_occurrence_key": evidence_resolution.occurrence_key(row["sha256"], row["source_row"])}
                for i, row in enumerate(rows, 1)]
+    plan["rows"] = changed
     changed[1]["amount"] += Decimal("0.01")
     held = set()
-    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts: held.update(conflicts))
+    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts, **_: held.update(conflicts))
     with database.import_transaction(single_thread=True):
         imports._bind_occurrence_history(cid, plan, changed, {}, [source])
         assert not held

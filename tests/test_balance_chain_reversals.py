@@ -95,15 +95,16 @@ def test_x2_a_reversed_original_is_never_settled_by_the_chain(client, make_case,
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
-def test_mid1_the_chain_breaks_at_a_reversal_on_every_carrier(client, make_case, carrier):
-    """SYN-AFTER (no direction, 100 → 95) is never settled across the pair.
+def test_mid1_the_chain_goes_on_from_the_balance_a_reversal_restored_on_every_carrier(client, make_case, carrier):
+    """SYN-AFTER writes no direction: the reversal put the balance back to 100, 100 - 5 = 95 and the
+    next row goes on from 95, so its own balances say out (generation 49) and nothing is asked.
     Every carrier pairs the reversal (S0, F65: a single CSV states the strict
-    pairing's pairs as D6 pairs): 1 + 2 = 3.00. The chain adds nothing."""
+    pairing's pairs as D6 pairs): 1 + 5 + 2 = 8.00."""
     rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "reversed_to": "100.00"},
                 {"交易金额": "5.00", "交易余额": "95.00", "收付标志": ""})
     records, totals = carried(client, make_case, rows, carrier)
-    assert (5, "unresolved", "missing_direction") in records
-    assert totals == [{"currency": "CNY", "amount": "3.00"}]
+    assert (5, "imported", "transaction_valid") in records
+    assert totals == [{"currency": "CNY", "amount": "8.00"}]
 
 
 def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monkeypatch):
@@ -252,9 +253,9 @@ def test_a_reversal_the_chain_proves_pairs_its_original_by_the_balance(client, m
 
 
 def test_a_standalone_32_column_table_with_a_refused_reversal_round_trips_a_package(client, make_case):
-    """High 3: a single CSV keeps the strict pairing's finding on a reversal
-    it refused (cancellation_*) and nothing gives a direction; its case
-    package exports and imports."""
+    """High 3: a single CSV whose reversal the strict pairing refused, with no flag and no balance. Its original is
+    not in the table: the minus counts it as paid, marked for 2+1 (2026-12-24); its case package exports and
+    imports."""
     from app import case_packages
     rows = [transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正",
                            "收付标志": "", "交易余额": "", "交易流水号": "SYN-ALONE"})]
@@ -263,8 +264,9 @@ def test_a_standalone_32_column_table_with_a_refused_reversal_round_trips_a_pack
     base = f"/api/v1/cases/{cid}/imports"
     view = client.post(base + "/preview", files={"file": ("synthetic.csv", payload)}).json()
     assert complete(client, cid, view)["stage"] == "done"
-    reasons = {row["reason_code"] for row in client.get(f"{base}/{view['import_id']}/records").json()["items"]}
-    assert any(reason.startswith("cancellation_") for reason in reasons), reasons
+    record, = client.get(f"{base}/{view['import_id']}/records").json()["items"]
+    assert record["reason_code"] == "transaction_valid" and "possible_reversal_pair" in record["details"]
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "10.00"}]
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert client.get(f"/api/v1/cases/{restored}/stats").json()["amount_totals"] == \
         client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]
@@ -325,15 +327,14 @@ def test_a_32_column_reversal_without_a_flag_pairs_by_the_balance(client, make_c
 @pytest.mark.parametrize("carrier", CARRIERS)
 @pytest.mark.parametrize("summary", ["冻结", "预授权"])
 def test_a_reversal_never_reads_its_movement_from_a_row_of_unknown_effect(client, make_case, carrier, summary):
-    """Medium 2: the row right before the reversal is a hold whose effect on
-    the money is unknown (unknown_status). It waits; the reversal of SYN-P
-    pairs with SYN-P by its number: 7 + 2 = 9.00."""
+    """Medium 2: the row right before the reversal is worded a hold. The balance fell by its 3.00, so it is a
+    payment (2026-12-24); the reversal of SYN-P pairs with SYN-P by its number: 7 + 3 + 2 = 12.00."""
     rows = _gap_rows(True)
     rows[2]["摘要说明"] = summary
     records, totals = carried(client, make_case, rows, carrier)
-    assert (4, "unresolved", "unknown_status") in records
+    assert (4, "imported", "transaction_valid") in records
     assert not any(row == 5 and disposition == "imported" for row, disposition, _ in records)
-    assert totals == [{"currency": "CNY", "amount": "9.00"}]
+    assert totals == [{"currency": "CNY", "amount": "12.00"}]
 
 
 # Review of 7d7da5a ------------------------------------------------------

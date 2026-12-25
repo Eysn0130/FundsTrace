@@ -109,8 +109,7 @@ if os.environ['LEGACY_SCHEMA']=='1':
     assert db.q('select scale from focus_nodes where case_id=0')[0]['scale']==1.6
     assert {'crop_cx','crop_cy','crop_r'} <= {r['name'] for r in db.q("pragma table_info('account_photos')")}
 print(json.dumps({'initial_stage':initial_stage,'resumed':job['resumed_after_restart'],'started':started,'final_stage':job['stage']}))
-db._con.close()
-db._con=None
+db.close()
 '''
 
 PREVIEW_CRASH = r'''
@@ -138,8 +137,7 @@ assert db.q('select count(*) n from import_sessions')[0]['n']==0
 assert not list((db.DATA_DIR/'uploads').glob('*')), 'Parser interruption left an unregistered original upload'
 for table in ('flows','batches','main_accounts','import_sources','flow_sources'):
     assert db.q(f'select count(*) n from {table}')[0]['n']==0,table
-db._con.close()
-db._con=None
+db.close()
 '''
 
 

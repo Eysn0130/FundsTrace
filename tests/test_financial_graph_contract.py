@@ -52,7 +52,8 @@ def test_imported_refund_signed_amount_and_gaps_keep_graph_money_exact(client, m
     assert reverse["funds"] == unresolved_funds(2, ("CNY", "3.78"))
     assert reverse["amount_totals"] == [{"currency": "CNY", "amount": '3.78'}]
     records = client.get(f"/api/v1/cases/{cid}/sources/{first['import_id']}/report").json()["items"]
-    assert [record["reason_code"] for record in records[3:]] == ["negative_amount", "missing_amount", "missing_time"]
+    # 进 with a negative amount and no balance contradicts itself, whatever its memo says: it stays open under that name.
+    assert [record["reason_code"] for record in records[3:]] == ["sign_direction_conflict", "missing_amount", "missing_time"]
     assert all(record["disposition"] == "unresolved" for record in records[3:])
     assert records[3]["flow_id"] == ledger[0]["id"]
     assert all(record["flow_id"] is None for record in records[4:])

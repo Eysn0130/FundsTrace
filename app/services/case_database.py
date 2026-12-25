@@ -39,14 +39,18 @@ TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_m
 # A case is taken over in parts, each one statement of the main database written straight to a file and put together
 # here: row by row through Python a large case takes minutes, and in one statement more memory than its budget.
 # Who stands on either side: `payer_key` and `payee_key` as the canvas draws them (counterparty.leaf_source), and
-# which of the two the ledger books. It books no counterparty for a move inside one account (`own_transfer`).
-_SIDES_SQL = """select id,payer_account payer_key,payee_account payee_key,self_account,self_account=payer pays,self_account=payee gets,
+# which of the two the ledger books. It books no counterparty for a move inside one account (`own_transfer`). A table
+# of payer and payee names no own account, and a blank there is not the blank of an end without a number. Where it
+# writes names alone the canvas draws nothing; here each end goes by its name, as a counterparty without a number does.
+_NAME_ONLY = {end: f"""case when coalesce(payer_account,'')='' and coalesce(payee_account,'')='' and own_transfer is null and {counterparty.sql_given(end + '_name', name=True)}
+    then {counterparty.sql_leaf_key("''", end + '_name')} else {end}_account end {end}_key""" for end in ("payer", "payee")}
+_SIDES_SQL = f"""select id,{_NAME_ONLY['payer']},{_NAME_ONLY['payee']},self_account,nullif(self_account,'')=payer pays,nullif(self_account,'')=payee gets,
     own_transfer,coalesce(payer,'')<>'' payer_booked,coalesce(payee,'')<>'' payee_booked from (""" + counterparty.leaf_source(
     """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name,own_transfer
     from effective_flows where case_id={case}""") + ")"
 _CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
 _WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
-    self_name own_name,payer_account,payer_name,payee_account,payee_name,summary,channel,trade_no,trade_time from flows where case_id={case}"""
+    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,summary,channel,trade_no,trade_time from flows where case_id={case}"""
 # Reuse the product's per-observation fact partition: only records in an event, a fold or a pending link come out of
 # it, every other one is a payment of its own.
 _FACTS_SQL = funds_projection.cte("select case_id,id,amount,currency,balance from flows where case_id={case}", unique=True, totals=True) + (
@@ -86,6 +90,8 @@ _LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,
     case when k.own_transfer is not null then case k.own_transfer when 'out' then '出' when 'in' then '入' end
         when k.pays then '出' when k.gets then '入' end way,
     w.own_account,w.own_name,b.self_source_card own_card,w.payer_account,w.payer_name,b.payer_bank,w.payee_account,w.payee_name,b.payee_bank,
+    case when b.payer_bank is distinct from w.payer_bank then '由账户资料补' end payer_bank_basis,
+    case when b.payee_bank is distinct from w.payee_bank then '由账户资料补' end payee_bank_basis,
     -- An end the ledger does not book (own_transfers, a placeholder) names no counterparty.
     case when k.pays then case when k.payee_booked then w.payee_account end
         when k.gets then case when k.payer_booked then w.payer_account end end peer_account,
@@ -145,6 +151,7 @@ _PAIRS_SQL = """with mirror_standing as (
       (select decision_id from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) decision_id,
       (select actor from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) actor
     from same_side_folds s where s.case_id=$1 and s.flow_id<>s.kept_id
+      and not exists(select 1 from case_reversals x where x.case_id=s.case_id and x.paired and x.flow_id in (s.flow_id,s.kept_id))
 ), mirror as (
     select mp.flow_id,mp.kept_id,mp.rule,(select group_key from mirror_fold_groups g
         where g.case_id=mp.case_id and g.flow_id=mp.flow_id) group_key,
@@ -174,8 +181,8 @@ _SCHEMA = {
         file varchar, sheet varchar, src_row bigint, "time" timestamp,
         amount decimal(18,2), balance decimal(18,2), currency varchar, way varchar,
         own_account varchar, own_name varchar, own_card varchar,
-        payer_account varchar, payer_name varchar, payer_bank varchar,
-        payee_account varchar, payee_name varchar, payee_bank varchar,
+        payer_account varchar, payer_name varchar, payer_bank varchar, payer_bank_basis varchar,
+        payee_account varchar, payee_name varchar, payee_bank varchar, payee_bank_basis varchar,
         peer_account varchar, peer_name varchar,
         summary varchar, channel varchar, trade_no varchar,
         utc_time timestamp, fact_key varchar, fact_amount decimal(18,2), fact_currency varchar,
@@ -199,8 +206,9 @@ DESCRIPTIONS = {
         "time": "登记本地时间，缺时退到 UTC，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
-        "payer_bank": "付款方开户行", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
-        "payee_bank": "收款方开户行", "peer_account": "对方账号，出取收款方、入取付款方", "peer_name": "对方户名，取法同上",
+        "payer_bank": "付款方开户行，原件所写，没写才由账户资料补", "payer_bank_basis": "原件没写付款方开户行时记“由账户资料补”，否则为空", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
+        "payee_bank": "收款方开户行，原件所写，没写才由账户资料补", "payee_bank_basis": "原件没写收款方开户行时记“由账户资料补”，否则为空",
+        "peer_account": "对方账号，出取收款方、入取付款方", "peer_name": "对方户名，取法同上",
         "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
         "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
         "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",
@@ -298,6 +306,7 @@ class Snapshot:
     reserved: frozenset
     rows: dict
     built_seconds: float
+    registry: str = ""  # The registered names it was built with (`_registry`).
     documents: dict = field(default_factory=dict)
     # Whether the clock columns of `source_records` are still to be read (`clocks`).
     unread: bool = False
@@ -527,7 +536,7 @@ def _clocks(connection, documents, flows=None, stop=lambda: False):
 
 
 def _load(connection, case_id):
-    """Fill the snapshot from one committed read of the case; returns the revision it belongs to and the registered layouts."""
+    """Fill the snapshot from one committed read of the case; returns the revision it belongs to, the registered names and the registered layouts."""
     from .. import analysis_snapshot
     for table in (*_SCHEMA.values(), *canvas_sums.TABLES.values()):
         connection.execute(table)
@@ -535,7 +544,7 @@ def _load(connection, case_id):
     folder.mkdir(parents=True)
     try:
         with analysis_snapshot.case_read_snapshot(case_id):
-            revision = analysis_snapshot.revision(case_id)
+            revision, registry = _now(case_id)
             parts = _take(folder, case_id)
             _copy(connection, "pending_members", _PENDING_SQL, [case_id])
             _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
@@ -584,7 +593,7 @@ def _load(connection, case_id):
     for table in ("main_marks", "chosen", "event_labels"):
         connection.execute(f"drop table {table}")
     canvas_sums.load(connection, _insert, registered)
-    return revision, documents
+    return revision, registry, documents
 
 
 def _bound(connection, memory):
@@ -622,7 +631,7 @@ def build(case_id, *, store="memory"):
         connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
-        revision, documents = _load(connection, case_id)
+        revision, registry, documents = _load(connection, case_id)
         if not (later := connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE):
             _clocks(connection, documents)
         if path is not None:
@@ -638,7 +647,18 @@ def build(case_id, *, store="memory"):
         if isinstance(error, duckdb.OutOfMemoryException):
             raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
-    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, documents, later)
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later)
+
+
+def _registry(case_id):
+    """What the case's accounts are registered as. A name changed there is no new revision of the case, but answers use it."""
+    rows = db.q_raw("select account,name,source from main_accounts where case_id=? order by all", [case_id])
+    return hashlib.sha256(repr([tuple(row.values()) for row in rows]).encode()).hexdigest()
+
+
+def _now(case_id):
+    from .. import analysis_snapshot
+    return analysis_snapshot.revision(case_id), _registry(case_id)
 
 
 _cache: dict = {}
@@ -646,31 +666,31 @@ _cache_lock = threading.Lock()
 
 
 def snapshot(case_id, *, store=None):
-    """The case's snapshot at its current revision: reused within a revision, rebuilt when it changes."""
+    """The case's snapshot at its current revision: reused within a revision, rebuilt when it or a registered name changes."""
     from .. import analysis_snapshot
     store = store or ("file" if _large(case_id) else "memory")
-    current = analysis_snapshot.revision(case_id)
+    current = _now(case_id)
     key = case_id, store
     with _cache_lock:
         found = _cache.get(key)
-        if found is not None and found.revision == current and not found.closed:
+        if found is not None and (found.revision, found.registry) == current and not found.closed:
             found.used = time.monotonic()
             return found
     fresh = build(case_id, store=store)
     try:
-        current = analysis_snapshot.revision(case_id)
+        current = _now(case_id)
     except BaseException:
         fresh.close()  # Of a case deleted meanwhile nothing is kept.
         raise
     with _cache_lock:
         # Another caller may have been done first, with this revision or, where the case changed meanwhile, a later one.
-        newer = next((item for one, item in _cache.items() if one[0] == case_id and item.revision == current and not item.closed
-                      and (one == key or fresh.revision != current)), None)
+        newer = next((item for one, item in _cache.items() if one[0] == case_id and (item.revision, item.registry) == current and not item.closed
+                      and (one == key or (fresh.revision, fresh.registry) != current)), None)
         if newer is not None:
             newer.used = time.monotonic()
         else:
             # An earlier revision goes however it was kept: the case may have been a large one then.
-            stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and _cache[one].revision != fresh.revision]
+            stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and (_cache[one].revision, _cache[one].registry) != (fresh.revision, fresh.registry)]
             _cache[key] = fresh
             expired = _expire_locked()
     if newer is not None:
@@ -839,6 +859,8 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             yield checked
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
+        except RecursionError:
+            raise QueryError("too_deep", check.TOO_DEEP) from None
         except duckdb.InterruptException:
             if snap.closing:
                 raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。") from None

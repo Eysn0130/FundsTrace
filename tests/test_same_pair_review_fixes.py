@@ -74,7 +74,7 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
     mirror_pairs.ensure()
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v47"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v49"
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
@@ -191,30 +191,25 @@ def test_spellings_split_at_different_places_stay_two_accounts(client, make_case
     assert _state(client, cid)[2] == [(ZHANG, "SYN-A1-23", 1), (ZHANG, "SYN-A12-3", 1)]
 
 
-@pytest.mark.parametrize("own,expected", [
-    # At the same places the two spellings share a node before the payment decision.
-    ("6222 0000 1111 22", (1, 1, 0)),
-    # 6222-0000-1111-2-2 against 6222-0000-1111-22: maybe one, a dot (on b57bdd9 merged, one payment).
-    ("6222-0000-1111-22", (2, 2, 1)),
-])
-def test_a_spelling_joins_only_a_spelling_split_at_the_same_places(client, make_case, own, expected):
-    paid = "6222-0000-1111-2-2" if own == "6222-0000-1111-22" else "6222-0000-1111-22"
+@pytest.mark.parametrize("own", ["6222 0000 1111 22", "6222-0000-1111-2-2"])
+def test_a_whole_number_is_one_account_wherever_it_is_split(client, make_case, own):
+    """Eight digits or more that agree are one account (maintainer rule, 2026-12-03); the payment is still asked about."""
     cid = _case(client, make_case,
-                ("zhang.csv", (SER_HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00,SYN-X1\n").encode()),
+                ("zhang.csv", (SER_HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,6222-0000-1111-22,李四,借,100.00,900.00,SYN-X1\n").encode()),
                 ("li.csv", (SER_HEAD + f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00,SYN-X1\n").encode()))
-    if own == "6222 0000 1111 22":
-        confirm_payment(client, cid, ZHANG, "62220000111122")
+    confirm_payment(client, cid, ZHANG, "62220000111122")
     count, _, edges, dots = _state(client, cid)
-    assert (count, len(edges), dots) == expected
+    assert (count, len(edges), dots) == (1, 1, 0)
 
 
-def test_spellings_under_conflicting_names_stay_apart_with_a_dot(client, make_case):
-    """6222 0000 3333 4444 written for 王五 and Li Si's own ledger 6222000033334444: maybe one, a dot."""
+def test_a_number_under_two_names_is_one_account_and_the_payment_a_dot(client, make_case):
+    """6222 0000 3333 4444 written for 王五 and Li Si's own ledger 6222000033334444: one account (maintainer
+    rule, 2026-12-03); the names leave the payment to be asked about."""
     li = "6222000033334444"
     cid = _case(client, make_case, _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,6222 0000 3333 4444,王五,借,100.00,900.00"),
                 _csv("li.csv", f"2026-01-02 10:00:30,{li},李四,{ZHANG},张三,贷,100.00,600.00"))
     count, _, edges, dots = _state(client, cid)
-    assert (count, edges, dots) == (2, [(ZHANG, "6222 0000 3333 4444", 1), (ZHANG, li, 1)], 1)
+    assert (count, edges, dots) == (2, [(ZHANG, li, 2)], 1)
 
 
 # Medium 5: an exact workbook number is a full number -----------------------
@@ -365,7 +360,7 @@ def test_two_readings_that_changed_a_former_session_are_named_together(client, d
     assert "表格结构读法" in job["error"] and long_number_reading.LABEL in job["error"], job
 
 
-# Ruling of 2026-12-04 on reversals: a reversal never folds with the other ledger by rule ----------
+# Ruling of 2026-12-04 on reversals: a reversal never folds with the other ledger by time alone ----------
 
 REV_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,交易类型,摘要\n"
 

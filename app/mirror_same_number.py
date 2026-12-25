@@ -27,7 +27,7 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
         if number is not None and open_to(row) and _names_other(row):
             sides[number][row["self_account"] != row["payer_account"]].append(row)
     found = [(left[0], right[0]) for left, right in sides.values() if len(left) == len(right) == 1
-             and _alike(left[0], right[0]) and frozenset((left[0]["id"], right[0]["id"])) not in told
+             and _alike(left[0], right[0], classes.owed) and frozenset((left[0]["id"], right[0]["id"])) not in told
              and not (_only_time(left[0], dated) or _only_time(right[0], dated))
              and not mirror_pairs._numbers_contradict(references, left[0]["id"], right[0]["id"])]
     minute = lambda row: (_relation(row), mirror_pairs._clock(row).replace(second=0, microsecond=0))
@@ -40,11 +40,12 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
     found = [pair for pair in found if pair[0]["id"] in alone and not _where_books_meet(*pair, dated, extents)
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     gaps = mirror_pairs._reciprocal_gaps(case_id, found, references, classes)
-    broken = mirror_pairs._broken(case_id, found, dated, classes.unposted, account_claims=classes.ledger_claims[1])
+    broken = mirror_pairs._broken(case_id, found, dated, classes.unposted, owed=classes.owed,
+                                  account_claims=classes.ledger_claims[1])
     # Two transfers leave a row out of each book. Where one is proved to lack a row, only the other proved whole tells
     # the two rows are one; and nothing does where a clock writes no seconds.
     asked = [[pair] for pair, lacking in zip(found, broken) if any(lacking) and dated.minute.isdisjoint(row["id"] for row in pair)]
-    whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(case_id, asked, dated, classes.unposted,
+    whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(case_id, asked, dated, classes.unposted, owed=classes.owed,
                                                                       account_claims=classes.ledger_claims[1])}
     return [pair for pair, lacking in zip(found, broken) if pair[0]["id"] not in gaps and not all(lacking)
             and (not any(lacking) or pair[0]["id"] in whole)]
@@ -110,13 +111,21 @@ def _relation(row):
     return tuple(row[field] for field in ("payer_account", "payee_account", "amount", "currency", "basis"))
 
 
-def _alike(payer, payee):
-    """One relation, amount, currency and written time. A receipt that comes to the balance its payment left from is
-    the payment sent back, written under the payee; where nothing was left, it may as well be all of it in an empty
-    account."""
+def _alike(payer, payee, owed):
+    """One relation, amount, currency and written time, and not the payment sent back."""
     return (_relation(payer) == _relation(payee) and mirror_pairs._clock(payer) == mirror_pairs._clock(payee)
-            and (not payer["balance"] or payee["balance"] is None
-                 or payee["balance"] != payer["balance"] + payer["amount"]))
+            and not sent_back(payer, payee, owed))
+
+
+def sent_back(payer, payee, owed):
+    """Whether the receipt comes to the balance its payment left from: the payment sent back, written under the payee.
+    Where nothing was left, it may as well be all of it in an empty account. A payment raises the balance of a book that
+    states its debt (``owed``: balance_chain.owed_ledgers)."""
+    if payer["balance"] is None or payee["balance"] is None:
+        return False
+    if (payer["self_account"], payer["currency"]) in owed:
+        return payee["balance"] == payer["balance"] - payer["amount"]
+    return bool(payer["balance"]) and payee["balance"] == payer["balance"] + payer["amount"]
 
 
 def _written_once(case_id, found, classes):

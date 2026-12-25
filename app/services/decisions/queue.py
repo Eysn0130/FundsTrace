@@ -517,9 +517,10 @@ class DecisionQueue:
             if self._current is not None and self._current.key[0] == case_id:
                 items.insert(0, self._current)
             pending = [(item.domain, item.position) for item in items]
-            if self._asking is not None and self._asking[0] == case_id:
-                pending.append(self._asking[1:])
             fed = self._feeding.get(case_id)
+            # Built for a list since put aside, it counts for nothing, and the new list has it again if it is still open.
+            if self._asking is not None and fed is not None and self._asking_for is fed:
+                pending.append(self._asking[1:])
             pending = list(dict.fromkeys([*pending, *(fed.positions if fed is not None and fed.positions else ())]))
             listing = fed is not None and fed.positions is None and bool({"pair", "trace"} & {*_feeds} - self._idle)
         waiting = None
@@ -905,7 +906,8 @@ class DecisionQueue:
         from .. import tracing
         try:
             with (decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id),
-                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(), db.transaction()):
+                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(),
+                  db.case_transaction(item.case_id)):
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
                 if not decision.wiki.valid_for(item.case_id):

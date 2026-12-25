@@ -1,4 +1,4 @@
-"""Transfers two ledgers both write, each naming the other, counted once where one ledger is whole (``mutual``, v36).
+"""Transfers two ledgers both write, each naming the other, counted once where one ledger is whole (``mutual``, v39).
 
 Two account books that each write the other's account, one amount paid out here and received there within
 TOLERANCE, are one transfer when nothing else in either book could be its counterpart: over REACH either side as
@@ -59,7 +59,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
                 continue
             seen.add(key)
             found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
-    claims = {"account_claims": classes.ledger_claims[1]}
+    claims = {"account_claims": classes.ledger_claims[1], "owed": classes.owed}
     doubted = mirror_doubts.doubted(case_id, found, classes)
     found = [group for group in found if group[0][0]["id"] not in doubted]
     pairs = [pair for group in found for pair in group]
@@ -69,8 +69,10 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     left = {payer["id"] for group in found for payer, _ in group}
     beside = [pair for number, pair in around.items() if number not in left]
     found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
-    # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer (v47).
-    strange = _strange(case_id, found, references, dated, classes)
+    # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer; where the
+    # receipt comes to what the payment left from, as money sent back does, both books whole alone (v49).
+    strange = _strange(case_id, found, references, dated, classes) | {
+        group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
     sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
         case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
     return [group for group in found if group[0][0]["id"] not in strange - sure]

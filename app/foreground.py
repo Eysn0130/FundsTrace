@@ -1,0 +1,106 @@
+"""Whether the user is at work, for background work that would hold the write lock.
+
+A background worker that takes the lock again as soon as it let it go keeps a
+waiting request out: the lock is not handed over in turn. The worker asks here
+first. A case it holds already is given up once a write of the user's
+waits for it (``kept_waiting``; services.upgrade_reread). Known in this process
+only, and nothing here takes the write lock.
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+import re
+import threading
+import time
+
+# A user's action is several requests, one after another; between them nobody waits.
+AFTER_WRITE = 2.0
+# Between the files of one import, and while its preview is on screen to be confirmed.
+AFTER_IMPORT = 30.0
+
+_WRITES = frozenset(("POST", "PUT", "PATCH", "DELETE"))
+_IMPORT_PATH = re.compile(r"/api/(v1/cases/[^/]+/(imports|reread/sources)|import)/")
+# The threads that write what the user committed or restores (services.imports, services.case_package_jobs).
+_WRITERS = re.compile(r"import-[0-9a-f]{8}|case-package-import")
+
+_guard = threading.Lock()
+_open = 0
+_quiet_from = 0.0  # the monotonic time from which the user's last write no longer holds background work back
+imported_at = 0.0  # when an import was last seen at work
+_written_at = 0.0  # when the user's last write was answered
+_writing = ContextVar("foreground_write", default=False)  # this code answers a write of the user's
+_waits = {}  # threads of the user's writes that wait for the write lock -> since when
+
+
+class GaveWay(Exception):
+    """Background work ended before its commit because the user waited for it: nothing of it is written."""
+
+
+class request:
+    """Around one request, until its response begins."""
+
+    def __init__(self, method, path):
+        self._writes = method in _WRITES
+        self._imports = self._writes and _IMPORT_PATH.match(path) is not None
+
+    def __enter__(self):
+        global _open
+        self._token = _writing.set(self._writes)
+        with _guard:
+            _open += 1
+
+    def __exit__(self, *exc):
+        global _open
+        with _guard:
+            _open -= 1
+            if self._writes:
+                _ended(self._imports)
+        _writing.reset(self._token)
+
+
+def _ended(imports):
+    global _quiet_from, _written_at, imported_at
+    _written_at = now = time.monotonic()
+    _quiet_from = max(_quiet_from, now + (AFTER_IMPORT if imports else AFTER_WRITE))
+    if imports:
+        imported_at = now
+
+
+def busy():
+    """A request is being answered, an import or a restore is being written, or one of them only just ended."""
+    writing = any(_WRITERS.fullmatch(thread.name) for thread in threading.enumerate())
+    with _guard:
+        if writing:
+            _ended(True)
+        return writing or _open > 0 or time.monotonic() < _quiet_from
+
+
+def idle_for():
+    """Seconds since the user's last write was answered."""
+    return time.monotonic() - _written_at
+
+
+@contextmanager
+def waiting():
+    """Around a wait for the write lock: known here while it is a write of the user's that waits."""
+    thread = threading.current_thread()
+    if thread in _waits or not (_writing.get() or _WRITERS.fullmatch(thread.name)):
+        yield
+        return
+    _waits[thread] = time.monotonic()
+    try:
+        yield
+    finally:
+        del _waits[thread]
+
+
+def kept_waiting(seconds):
+    """A write of the user's has waited this long for the write lock."""
+    now = time.monotonic()
+    return any(now - since >= seconds for since in list(_waits.values()))
+
+
+def reset():
+    """A new start (tests): no request or import of before is remembered."""
+    global _quiet_from, _written_at, imported_at
+    with _guard:
+        _quiet_from = _written_at = imported_at = 0.0

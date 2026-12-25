@@ -15,9 +15,10 @@ put back by an automatic step. Callers own the case transaction.
 """
 import contextlib
 import json
+import threading
 from datetime import datetime, time, timedelta
 
-from app import counterparty, db, ledger_navigation, principal_ledger, scoped_flows
+from app import counterparty, db, ledger_navigation, principal_ledger, scoped_flows, time_precision, transaction_time
 
 # An import decides at most this many new automatic steps under its write lock; a batch
 # with more owes them all, and the background refresh draws them in chunks (ruling on 88545dc).
@@ -557,7 +558,7 @@ def _owe(case_id, batch_id, import_id, accounts):
          [case_id, int(batch_id), import_id, json.dumps(sorted(named))])
 
 
-def _mains(case_id):
+def main_accounts(case_id):
     return {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
 
 
@@ -570,7 +571,7 @@ def mains_changed(case_id, accounts):
     accounts = sorted(set(filter(None, accounts)))
     if not accounts:
         return 0
-    marked = _mains(case_id) & set(accounts)
+    marked = main_accounts(case_id) & set(accounts)
     steps = [row for row in db.q(f"""select r.canvas_id,r.anchor_id,r.direction,r.origin,case when r.direction='target'
             then a.payee_account else a.payer_account end account from trace_requests r
         join {_anchors(case_id)} a on a.id=r.anchor_id where r.case_id=?""", [case_id])
@@ -587,10 +588,6 @@ def mains_changed(case_id, accounts):
     return withdrawn
 
 
-def main_accounts(case_id):
-    return {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
-
-
 def mains_marked(case_id, accounts):
     """An import marked these accounts main, which they were not: the automatic steps registered on them, or on an
     account that pays them, are decided again, since nothing of the batch need reach those (``between_mains`` leaves
@@ -598,11 +595,12 @@ def mains_marked(case_id, accounts):
     automatic steps it took off the canvas."""
     if not accounts:
         return 0
-    steps = db.q("""select r.canvas_id,r.anchor_id,r.direction,a.payee_account account from trace_requests r
-        join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
+    accounts = sorted(accounts)
+    steps = db.q(f"""select r.canvas_id,r.anchor_id,r.direction,a.payee_account account from trace_requests r
+        join {_anchors(case_id)} a on a.id=r.anchor_id
         where r.case_id=? and r.origin='auto' and (a.payee_account in (select unnest(?::varchar[])) or a.payee_account in
-            (select payer_account from effective_flows where case_id=? and payee_account in (select unnest(?::varchar[]))))""",
-                 [case_id, sorted(accounts), case_id, sorted(accounts)])
+            (select payer_account from {scoped_flows.of(case_id, accounts)} where payee_account in (select unnest(?::varchar[]))))""",
+                 [case_id, accounts, accounts])
     return rederive(case_id, {row["account"] for row in steps}, limit=BATCH_STEP_LIMIT,
                     only={(row["canvas_id"], row["anchor_id"], row["direction"]) for row in steps}) if steps else 0
 
@@ -970,7 +968,7 @@ def watch(case_id, *, waiting=False):
              [case_id, case_id, case_id, accounts, accounts, accounts])
     from .decisions import trace_route
     return {"accounts": accounts, "cards": _cards(case_id, accounts), "kept": _kept_ledgers(case_id, accounts),
-            "mains": _mains(case_id), "rivals": trace_route.rivalled(case_id), "open": _open_records(case_id)}
+            "mains": main_accounts(case_id), "rivals": trace_route.rivalled(case_id), "open": _open_records(case_id)}
 
 
 def unwatch():
@@ -1009,7 +1007,7 @@ def _differ(case_id, watched, *, but=None):
             where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)} | (
                 watched["kept"] ^ _kept_ledgers(case_id, accounts)) | (
                 # Main only now: no change was followed for the steps the user traced from it while it was none.
-                _mains(case_id) - watched["mains"])
+                main_accounts(case_id) - watched["mains"])
         moved = {row["account"] for row in db.q_raw(f"select distinct unnest([{ends}]) account from trace_moved where ends or sources")}
     finally:
         with contextlib.suppress(Exception):
@@ -1075,13 +1073,13 @@ def _follow_failed(case_id, error):
     refresh_later(case_id)
 
 
-def _catch_up(case_id, *, report=True):
+def _catch_up(case_id, *, report=True, end=None):
     """Decide again the steps the answers since can reach. False when there are none known, or more waits.
 
     ``report``: the automatic steps it took off are said by the next refresh the page asks for."""
     if case_id not in _reach:
         return False
-    with db.transaction(), _redrawing(case_id):
+    with _redrawing(case_id, end):
         reach = _reach.pop(case_id, None)
         if reach is None:
             return not needs_refresh(case_id)
@@ -1236,54 +1234,112 @@ def _exists(case_id):
 _refresh_locks = {}
 # The cases whose background refresh is asked for and not begun: one does for every change until it begins.
 _asked = set()
-_refresh_guard = __import__("threading").Lock()
+_refresh_guard = threading.Lock()
 
 
-def _redrawing(case_id):
+# Set when the program ends (``stop``), until a next start in this process: no refresh of it opens a further transaction.
+_ending = threading.Event()
+_idle = threading.Condition(_refresh_guard)
+_running = 0  # refreshes under way or waiting for another one of their case; guarded by _refresh_guard
+
+
+class _Ending(Exception):
+    """The program ends: the case keeps waiting, and the next start decides it again."""
+
+
+def begin():
+    """The program starts: refreshes may run until ``stop`` sets what this returns."""
+    global _ending
+    with _refresh_guard:
+        if _ending.is_set():
+            _ending = threading.Event()
+        return _ending
+
+
+def stop(timeout=None):
+    """Before the database closes: every refresh ends before its next transaction, its case left waiting.
+
+    Waits for them; True when none is left running. One that outlasts ``timeout`` opens nothing either."""
+    with _idle:
+        _ending.set()
+        return _idle.wait_for(lambda: not _running, timeout)
+
+
+@contextlib.contextmanager
+def _refreshing():
+    global _running
+    with _idle:
+        _running += 1
+    try:
+        yield
+    finally:
+        with _idle:
+            _running -= 1
+            _idle.notify_all()
+
+
+@contextlib.contextmanager
+def _redrawing(case_id, end=None):
+    """One transaction of a refresh, or none once ``end`` is set."""
     from . import upgrade_reread
-    return upgrade_reread.redrawing(case_id)
+    # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
+    with db._lock:
+        if end is not None and end.is_set():
+            raise _Ending
+        with db.transaction(), upgrade_reread.redrawing(case_id):
+            yield
 
 
 def _case_lock(case_id):
     with _refresh_guard:
-        return _refresh_locks.setdefault(int(case_id), __import__("threading").Lock())
+        return _refresh_locks.setdefault(int(case_id), threading.Lock())
 
 
 def refresh_later(case_id):
     """Start the refresh of the case in the background, now (after an import owed its drawing)."""
-    import threading
     from app import diagnostics
     with _refresh_guard:
         if case_id in _asked:
             return
         _asked.add(case_id)
+        end = _ending
 
     def run():
-        with _case_lock(case_id):
+        with _refreshing(), _case_lock(case_id):
             with _refresh_guard:
                 _asked.discard(case_id)
             try:
-                if needs_refresh(case_id) or case_id in _reach:  # Asked twice, the first pass did it.
-                    _refresh(case_id)
+                if not end.is_set() and (needs_refresh(case_id) or case_id in _reach):  # Asked twice, the first pass did it.
+                    _refresh(case_id, end)
             except Exception as error:
                 diagnostics.record("trace_refresh_failed", error=error, case_id=case_id)
     threading.Thread(target=run, name=f"trace-refresh-{case_id}", daemon=True).start()
 
 
-def refresh(case_id, wait=None):
+def refresh(case_id, wait=None, *, end=None):
     """One refresh of the case at a time: a caller waits for one under way, then finds the case current.
 
-    With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2)."""
-    lock = _case_lock(case_id)
-    if not lock.acquire(timeout=-1 if wait is None else wait):
-        return False
+    With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2).
+    ``end``: what stops it (``begin``), by default the present one."""
+    end, lock = end or _ending, _case_lock(case_id)
+    with _refreshing():
+        if not lock.acquire(timeout=-1 if wait is None else wait):
+            return False
+        try:
+            return _refresh(case_id, end)
+        finally:
+            lock.release()
+
+
+def _refresh(case_id, end):
+    """``_pass``, or False where the program ends before it is through."""
     try:
-        return _refresh(case_id)
-    finally:
-        lock.release()
+        return _pass(case_id, end)
+    except _Ending:
+        return False
 
 
-def _refresh(case_id):
+def _pass(case_id, end):
     """Complete owed drawing and decide every dot and traced step of the case again under this rule.
 
     Each chunk of REFRESH_CHUNK steps is its own transaction, so imports and
@@ -1293,23 +1349,23 @@ def _refresh(case_id):
     keeps waiting. Interrupted, the case keeps waiting too, and the next
     refresh does it all again: the result is that of one complete pass.
     Returns whether the case is current. Call it outside a transaction."""
-    if _catch_up(case_id):
+    if _catch_up(case_id, end=end):
         return True
     # Each transaction first sees that the case is still there: a deleted case stops the pass (Low 1).
-    with db.transaction(), _redrawing(case_id):
+    with _redrawing(case_id, end):
         if _exists(case_id) and not follows_ledger(case_id):
             # A write no one followed may also have made automatic steps possible.
             mains = [row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
             if len(mains) > 1:
                 _owe(case_id, ACCOUNTS_ONLY, None, mains)
     while True:
-        with db.transaction(), _redrawing(case_id):
+        with _redrawing(case_id, end):
             if not _exists(case_id):
                 return False
             if not _owed_drawing(case_id):
                 break
     for _ in range(REFRESH_ATTEMPTS):
-        with db.transaction(), _redrawing(case_id):
+        with _redrawing(case_id, end):
             if not _exists(case_id):
                 return False
             if not _decided_by_another(case_id):
@@ -1331,7 +1387,7 @@ def _refresh(case_id):
                [("step", steps[index:index + REFRESH_CHUNK]) for index in range(0, len(steps), REFRESH_CHUNK)]
         changed = False
         for kind, chunk in work:
-            with db.transaction(), _redrawing(case_id):
+            with _redrawing(case_id, end):
                 if not _exists(case_id):
                     return False
                 if _epoch(case_id) != epoch:
@@ -1344,7 +1400,7 @@ def _refresh(case_id):
                 epoch = _epoch(case_id)
         if changed:
             continue
-        with db.transaction(), _redrawing(case_id):
+        with _redrawing(case_id, end):
             if not _exists(case_id):
                 return False
             if _epoch(case_id) == epoch:
@@ -1394,15 +1450,222 @@ def retire_uncounted(case_id):
     return withdrawn
 
 
-def refresh_all():
+def refresh_all(end=None):
     """On start: every case whose tracing state waits is decided again, chunk by chunk (``refresh``)."""
     from app import diagnostics
-    waiting = [row for row in db.q("select id from cases order by id") if needs_refresh(row["id"])]
-    for row in waiting:
+    end = end or _ending
+    with _refreshing():
+        cases = [] if end.is_set() else db.q("select id from cases order by id")
+        waiting = [row for row in cases if not end.is_set() and needs_refresh(row["id"])]
+        for row in waiting:
+            try:
+                refresh(row["id"], end=end)
+            except Exception as error:
+                diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
+
+
+def _ledger_end(case_id, account, anchor, direction, others_kind=frozenset()):
+    """What the account's own ledger lets a step with no record past the anchor say. None: the case holds none.
+
+    ``state`` is ``seen``: it lists the anchor and, up to ``at`` (the written time of its last record in the
+    anchor's currency; its first, before a source), nothing of the other kind; ``mixed`` when anything is known
+    of another currency there. Every other state leaves the step undecided: another ledger records
+    such a payment of the account (``elsewhere``), a row that may be one waits unposted (``held``), or some of it
+    may be missing there (``cut``), as where its balances part.
+    A record stands past the anchor when the span its written time leaves it reaches there (``_opposing_spans``).
+
+    ``unread`` beside ``held``: nothing but these tables nobody could read as postings hold it. Whether they may
+    be postings their originals say (``unread_postings.may_list_postings``), read outside the lock; asked again
+    with those of another kind as ``others_kind``, they hold nothing."""
+    from . import export_limits
+    before, clock = direction == "source", transaction_time.sql_clock("f")
+    currency, zoned = anchor["currency"], anchor.get("trade_time_utc") is not None
+    own = "from ledger_key_flows f where f.case_id=? and f.self_account=?"
+    rows = db.q_raw(f"""select f.id,f.trade_time,f.trade_time_utc,f.trade_time_original {own}
+        and f.currency is not distinct from ? and {clock} is not null
+        order by {clock} {'asc' if before else 'desc'},f.id limit 1""", [case_id, account, currency])
+    if not rows:
+        return None
+    ids = [anchor["id"], case_id, anchor["id"], case_id, anchor["id"]]
+    # A copy folded into another ledger's record is still one this ledger lists.
+    listed = db.q_raw(f"select {clock} as stamp {own} and not ({ledger_navigation._NOT_THE_ANCHOR}) order by stamp limit 1",
+                      [case_id, account, *ids])
+    first, last = ledger_navigation._clock_span(
+        anchor, ledger_navigation._dated(case_id, [anchor]), ledger_navigation._minutes(case_id, [anchor]))
+
+    def past(low, high):
+        return low <= last if before else high >= first
+
+    def standing(records):
+        """Those that may stand past the anchor; one of no time may stand anywhere."""
+        spans = {key: span for key, *span in ledger_navigation._opposing_spans(
+            case_id, [row for row in records if row["stamp"] is not None], zoned)}
+        return [row for row in records if row["stamp"] is None or past(*spans[str(row["id"])])]
+
+    # Two days cover a whole day, any zone and the skew of two clocks: the exact reading follows.
+    near = f"({clock} is null or {clock} {'<=' if before else '>='} ?)"
+    edge = ledger_navigation._shift(last if before else first, timedelta(days=2 if before else -2))
+    record = f"f.id,f.currency,f.trade_time_utc,cast({clock} as varchar) as stamp"
+    others = standing(db.q_raw(f"""select {record} from effective_flows f where f.case_id=? and {'f.payee_account' if before else 'f.payer_account'}=?
+        and f.self_account is distinct from ? and f.payer_account is distinct from f.payee_account
+        and {near} and {ledger_navigation._NOT_THE_ANCHOR} and f.id not in (
+            select m.flow_id from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
+                join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id where m.case_id=? and w.self_account=?
+            union all select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
+                join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id
+                where m.case_id=? and w.self_account=? and m.status='confirmed' and o.status='confirmed')""",
+        [case_id, account, account, edge, *ids, case_id, account, case_id, account]))
+    if any((row["currency"] or currency) == currency for row in others):
+        return {"state": "elsewhere"}
+    rows_held, unread = _held_rows(case_id, account, zoned)
+    held = [written for written, span in rows_held if span is None or past(*span)]
+    # CNY may be what the import supplied for a blank cell.
+    if any(written in (None, currency, "CNY") for written in held):
+        return {"state": "held"}
+    if unread := unread - others_kind:
+        return {"state": "held", "unread": unread}
+    if (not listed or export_limits.ledger_open(case_id, account, "before" if before else "after", anchor["trade_time"])
+            or not _balances_meet(case_id, account, currency, listed[0]["stamp"], before)
+            or db.q_raw(f"select 1 {own} and f.currency is not distinct from ? and {clock} is null limit 1", [case_id, account, currency])):
+        return {"state": "cut"}
+    end = rows[0]
+    written = transaction_time.public(end)["trade_time"]
+    if end["trade_time_utc"] is None and time_precision.day_only(case_id, {end["id"]: transaction_time.clock(end)}):
+        written = written[:10]
+    beyond = [case_id, account, currency, last if before else first]
+    mixed = others or held or db.q_raw(
+        f"select 1 {own} and f.currency is distinct from ? and {clock} {'<=' if before else '>='} ? limit 1", beyond) or standing(
+        db.q_raw(f"select {record} {own} and f.currency is distinct from ? and {near}", [*beyond[:3], edge]))
+    return {"state": "seen", "at": written, **({"mixed": True} if mixed else {})}
+
+
+def _balances_meet(case_id, account, currency, at, before):
+    """Whether no two balances of the account's own ledger, from its record of the anchor to its last (its first),
+    differ by other than what it posted between them. Nobody knows the order of records at one time, but the last
+    of them left one of their balances, and not one that another of them started from. That much each time says
+    once all of its records, or all but one, state theirs. A ledger of what is owed runs the other way, as three
+    times or more show; one that writes 0 throughout states none."""
+    clock = transaction_time.sql_clock("f")
+    [row] = db.q_raw(f"""with book as materialized (
+            select {clock} as stamp, f.balance, {clock} {'<=' if before else '>='} ? as within,
+                   case when f.payer_account=f.payee_account then 0 when f.payee_account=f.self_account then f.amount else -f.amount end as moved
+            from ledger_key_flows f where f.case_id=? and f.self_account=? and f.currency is not distinct from ?
+              and {clock} is not null
+        ), times as (
+            select stamp, any_value(within) as within, count(*)-count(balance) as blank, sum(moved) filter (where balance is null) as unsaid,
+                sum(sum(moved)) over (order by stamp rows unbounded preceding) as total
+            from book group by stamp
+        ), ends as (
+            select b.stamp, w.way, b.balance, (b.stamp,b.balance) in (select (o.stamp,o.balance-o.moved*w.way) from book o where o.balance is not null) as passed
+            from book b, (values (1),(-1)) w(way) where b.balance is not null
+        ), bases as (
+            select distinct t.stamp, t.within, e.way, e.balance-t.total*e.way+case x.more when 1 then t.unsaid*e.way else 0 end as base
+            from (select *, bool_and(passed) over (partition by stamp,way) as round from ends) e
+            join times t on t.stamp=e.stamp join (values (0),(1)) x(more) on x.more=0 or t.blank=1
+            where t.blank=1 or t.blank=0 and (e.round or not e.passed)
+        )
+        select (select count(distinct stamp) from bases where within) as within, (select count(distinct stamp) from bases) as n,
+            (select max(n) from (select count(*) as n from bases where within and way=1 group by base)) as assets,
+            (select max(n) from (select count(*) as n from bases where way=-1 group by base)) as debts,
+            (select count(*) from book where balance<>0) as told""", [at, case_id, account, currency])
+    return not row["told"] or not row["within"] or row["assets"] == row["within"] or row["n"] > 2 and row["debts"] == row["n"]
+
+
+def _held_rows(case_id, account, zoned):
+    """([(written currency or None, the span of its time or None where untold)], unread tables) of the rows still
+    waiting that may move this account's money: those that write one of its numbers at any end, or no own number
+    at all. A table nobody could read as postings is given as its (source, member), where that source lists the
+    account; it may hold no postings."""
+    from .. import account_keys, table_import
+    from . import export_limits
+    found, tables, numbers, sources = [], set(), None, None
+    unread = {"unknown_table", "ambiguous_region_header"}
+    for row in db.q_raw("""with waiting as materialized (
+                select r.source_id,r.record_no,r.member_path,r.reason_code,r.details_json
+                from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+                where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false
+                  and r.reason_code not in (select unnest(?::varchar[]))),
+            cells as (
+                select source_id,record_no,list([side,value]) as ends from (
+                    select i.source_id,i.record_no,i.side,unnest([i.account_value,i.card_value,i.joined_value]) as value
+                    from import_identity_cells i join waiting w on w.source_id=i.source_id and w.record_no=i.record_no
+                    where i.case_id=?) where coalesce(value,'')<>'' group by all)
+            select r.source_id,r.member_path,r.reason_code,json_extract_string(r.details_json,'$.source_ledger_evidence') e,
+                json_extract_string(r.details_json,'$.balance_chain_row') facts,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
+                concat_ws(',',r.reason_code,json_extract_string(r.details_json,'$.validation_issues')) issues,c.ends
+            from waiting r left join cells c on c.source_id=r.source_id and c.record_no=r.record_no""",
+            [case_id, [reason for reason in export_limits._NOT_LEDGER if reason not in unread], case_id]):
         try:
-            refresh(row["id"])
-        except Exception as error:
-            diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
+            raw = json.loads(row["e"] or "{}").get("row") or {}
+            facts = json.loads(row["facts"] or "{}")
+            clocks = {(item.get("utc") or item.get("wall_clock"), bool(item.get("utc")))
+                      for item in json.loads(row["clocks"] or "{}").get("values", ()) if item["role"] in {"transaction", "unspecified"}}
+        except (ValueError, KeyError, AttributeError):
+            raw, facts, clocks = {}, {}, set()
+        ends = [(side, end) for side, end in [*(row["ends"] or ()), *((side, raw.get(side + "_account")) for side in ("self", "payer", "payee"))] if end]
+        if ends and numbers is None:
+            numbers = ledger_navigation.own_numbers(case_id, account)
+
+        def names(end):
+            """Whether a cell writes the account's number; None: it names no one in full."""
+            if (partial := account_keys.partial_number(end)) is not None:
+                return any(map(partial[2], numbers)) or None
+            return None if account_keys.unusable_identifier(end) else (account_keys.spelling_key(end) or end) in numbers
+
+        said = [(side, names(end)) for side, end in ends]
+        if not any(named for _side, named in said):
+            if any(named is False for side, named in said if side == "self") or {
+                    side for side, named in said if named is False} >= {"payer", "payee"}:
+                continue
+            if row["reason_code"] in unread:
+                if sources is None:
+                    sources = {held["source_id"] for held in db.q_raw("""select distinct s.source_id from flow_sources s
+                        join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and f.self_account=?""",
+                        [case_id, account])}
+                if row["source_id"] not in sources:
+                    continue
+        if row["reason_code"] == "unknown_table":
+            tables.add((row["source_id"], row["member_path"]))
+            continue
+        issues = set(row["issues"].split(","))
+        written = None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency")
+        stamp, offset = raw.get("trade_time_utc") or raw.get("trade_time"), bool(raw.get("trade_time_utc"))
+        if not raw and len(clocks) == 1 and not row["limited"]:
+            [(stamp, offset)] = clocks
+            stamp = table_import._time(stamp or "")
+        if not stamp or issues & ledger_navigation._UNCLOCKED:
+            found.append((written, None))
+            continue
+        low = high = transaction_time.parsed(stamp).replace(tzinfo=None)
+        # What its cell wrote is not kept apart: a bare midnight may be a date, a full minute one without its seconds.
+        if not offset and low.time() == time.min:
+            high = ledger_navigation._shift(low, timedelta(days=1, microseconds=-1))
+        elif not low.microsecond:
+            high = low + timedelta(seconds=0 if low.second else 59, microseconds=999_999)
+        ahead, behind, skew = ledger_navigation._AHEAD, ledger_navigation._BEHIND, ledger_navigation._SKEW
+        if offset != zoned:
+            low, high = ((ledger_navigation._shift(low, -ahead), ledger_navigation._shift(high, behind)) if zoned
+                         else (ledger_navigation._shift(low, -behind), ledger_navigation._shift(high, ahead)))
+        found.append((written, (ledger_navigation._shift(low, -skew), ledger_navigation._shift(high, skew))))
+    return found, tables
+
+
+def _said_end(case_id, account, anchor, direction):
+    """``_ledger_end`` from the account's own record of the payment, which the step was decided from, the tables
+    nobody could read as postings looked at in their originals where they decide."""
+    from .decisions import unread_postings
+    with ledger_navigation.one_reading():
+        anchor, _ = ledger_navigation.own_record(case_id, account, anchor)
+        end = _ledger_end(case_id, account, anchor, direction)
+    if end and (unread := end.pop("unread", None)) and not any(
+            unread_postings.may_list_postings(case_id, *table) for table in sorted(unread)):
+        with ledger_navigation.one_reading():
+            end = _ledger_end(case_id, account, anchor, direction, unread)
+            if end:
+                end.pop("unread", None)
+    return end
 
 
 def traced_steps(case_id, canvas_id, anchor_id):
@@ -1459,6 +1722,8 @@ def traced_steps(case_id, canvas_id, anchor_id):
             step.update(basis=decision["rule"], until=decision["until"])
         elif decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
+            if end := _said_end(case_id, account, rows[0], direction):
+                step["ledger_end"] = end
         if decision["status"] == "proven":
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
             step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
@@ -1829,8 +2094,15 @@ def _journal_changes(case_id, batch_id):
     invalidate a route even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
         return []
+    # A card the account register gives to an account, or no longer does, moves the records that name it.
+    accounts = _statement_accounts(case_id, batch_id) | {row["account"] for row in db.q_raw("""
+        select distinct unnest(json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),['$.account','$.card'])) account
+        from import_records r join import_source_operations o on r.case_id=o.case_id and r.source_id=o.source_id
+        where r.case_id=? and o.batch_id=? and r.disposition in ('auxiliary','removed')
+          and json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),'$.role')='account'""",
+        [case_id, batch_id]) if row["account"]}
     change = {"clock": None, "own": None, "zoned": False}
-    found = [{**change, "accounts": accounts}] if (accounts := _statement_accounts(case_id, batch_id)) else []
+    found = [{**change, "accounts": accounts}] if accounts else []
     if db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'
