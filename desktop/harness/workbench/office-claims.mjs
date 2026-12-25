@@ -9,6 +9,7 @@ const SOURCE = /(?:根据|按照?|依据|读取|读了|参照|对照|对比|基�
 const RUN_IN = /^(?:(?:我|现)?已经?|我|现)(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从)|^(?:根据|按照|依据|读取|读了|参照|基于|打开)/;
 // Before a name that comes ahead of the saving word: 用流水.xlsx生成了报告. 费用清单.xlsx and 对账单.xlsx are names of their own.
 const FROM = /(?:^|[^\p{L}\p{N}])(?:我|现)?(?:已经?)?(?:按照?|从|根据|依据|参照|参考|结合|读取|基于|打开|通过|使用|利用|用|由|以|针对|对)$/u;
+const OWN = /^[^\p{L}\p{N}]?对(?:账[单表]|比|照(?!片))/u;
 const FILE = /文件|文档|表格|报告|报表|PPT|演示稿|幻灯片|Excel|Word|PDF/i;
 const flat = text => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
@@ -42,7 +43,7 @@ function known(upTo, files, source) {
       let at = text.length, left = name.length;
       while (left && at) { const char = text[--at]; if (/\s/.test(char)) continue; if (char !== name[--left]) return false; }
       // A name that goes on to the left is another file's, unless what stands there is only how the sentence runs.
-      if (!left && source && FROM.test(text.slice(0, at)) && !/^对[账比照]/.test(text.slice(at - 1, at + 1))) return true;
+      if (!left && source && FROM.test(text.slice(0, at)) && !OWN.test(text.slice(Math.max(0, at - 2)))) return true;
       return !left && !/[\p{L}\p{N}_-]/u.test((text[at - 1] ?? '').replace(/[为到了成是在件名叫即把将存出建入好和与及或档格告表稿份]/, ''));
     });
   });
