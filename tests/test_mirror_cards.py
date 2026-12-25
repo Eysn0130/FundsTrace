@@ -534,3 +534,25 @@ def test_two_accounts_of_a_card_still_wait_when_the_user_gives_the_third_record_
     [group] = db.q_raw("select distinct group_key from mirror_group_members where case_id=?", [cid])
     mirror_pairs.decide(cid, group["group_key"], ids, "same", analysis_snapshot.revision(cid), scope="pair")
     assert (_state(client, cid), [books for books, _ in _waiting(cid)]) == ((["decided_same"], 3, 1), [[A, B]])
+
+
+def test_a_card_nobody_explains_waits_whichever_row_names_it_and_however_the_other_names_its_book(client, make_case):
+    """Either the payment or the receipt names the unknown card, the other names that row's book by its account or its card,
+    0 to 120 seconds later, or a second before."""
+    from app import account_keys
+    rows, wanted = [], {}
+    for at, (names, by_card, gap) in enumerate((names, by_card, gap) for names in ("出", "进") for by_card in (False, True)
+                                               for gap in (0, 1, 59, 60, 119, 120)):
+        one, two, card = f"70000001{at:04d}0001", f"70000001{at:04d}0002", f"62220001{at:04d}0001"
+        unknown = next(number for last in range(10) if account_keys.luhn(number := f"62220001{at:04d}777{last}"))
+        payer, payee = (one, two) if names == "出" else (two, one)
+        wanted[one] = f"{names} {'card' if by_card else 'account'} {gap}"
+        for own, flag, second in ((payer, "出", 0), (payee, "进", gap)):
+            naming = own == one
+            rows += [[f"2041-03-15 10:{second // 60:02d}:{second % 60:02d}", own, card if naming else "", unknown if naming else card if by_card else one,
+                      flag, f"{500 + at}.00", "CNY", f"SYN{own}"], ["2041-02-15 10:00:00", own, card if naming else "", SHOP, "进", "1.00", "CNY", f"SYF{own}"]]
+    cid = make_case("SYN unknown card both ways")
+    register(client, cid, ("流水.csv", "\n".join(["交易时间,本方账号,本方卡号,对方账号,收付标志,交易金额,币种,交易流水号", *map(",".join, rows), ""]).encode()), timeout=200)
+    waits = {row["own"] for row in db.q_raw("""select f.self_account own from mirror_groups g join mirror_group_members m
+        on m.case_id=g.case_id and m.group_key=g.group_key join flows f on f.id=m.flow_id where g.case_id=? and g.verdict is null""", [cid])}
+    assert [what for one, what in wanted.items() if one not in waits] == []

@@ -100,7 +100,9 @@ from .table_import import _ISO_CURRENCIES
 # A row counted in a currency nobody knows may be one a ledger lacks (_unposted_rows).
 # v50: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
 # other's only one (mirror_cards).
-POLICY = "ledger-mirror-pairs-v50"
+# v51: an unknown card is asked about whichever row names it; an answer a later ledger contradicts is asked again; no
+# written currency is CNY; a card only the account table ties to a holder is not read past another person's name.
+POLICY = "ledger-mirror-pairs-v51"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1929,6 +1931,7 @@ def _voucher_cells(record):
 def _card_basis(rows, cards, unresolved, occurrences):
     """Return a basis, None for no support, or False for an active contradiction."""
     from .services.trial_pair_comparison import _matching_reference
+    from .source_ledger import currency_of
     entries = {r["posting"]["direction"]: r["posting"] for r in rows}
     if set(entries) != {"in", "out"}:
         return None
@@ -1936,14 +1939,14 @@ def _card_basis(rows, cards, unresolved, occurrences):
         e = record["posting"]
         account, card = e["row"]["self_account"], e["own_card"]
         if (e["kind"] != "financial" or e["reported_status"] not in {"source_reported_success", "unknown"}
-                or not e["header_scope"] or not e["source_currency"] or card == account
+                or not e["header_scope"] or not currency_of(e) or card == account
                 or cards.get(record["flow_id"]) != card
                 or not all(re.fullmatch(r"[0-9]{1,128}", n or "") and not counterparty.is_placeholder(n)
                            for n in (account, card))):
             return None
     debit, credit = entries["out"], entries["in"]
     a, b = debit["row"], credit["row"]
-    if not (debit["source_currency"] == credit["source_currency"]
+    if not (currency_of(debit) == currency_of(credit)
             and a["trade_time"] and a["trade_time"] == b["trade_time"]
             and a["trade_time_utc"] == b["trade_time_utc"]
             and a["amount"] == b["amount"] and _plain_serial(a) and _plain_serial(b)
@@ -1960,7 +1963,7 @@ def _card_basis(rows, cards, unresolved, occurrences):
         if issues - {"conflicting_amount", "conflicting_time", "invalid_currency"}:
             return False
         if ("invalid_currency" not in issues and evidence.get("source_currency") in _ISO_CURRENCIES
-                and evidence["source_currency"] != debit["source_currency"]):
+                and evidence["source_currency"] != currency_of(debit)):
             continue
         other = evidence.get("row", {})
         if ("conflicting_amount" not in issues and other.get("amount")
@@ -4620,6 +4623,29 @@ def _same_answers(case_id, *, people_only=False):
     return same
 
 
+def _seen(case_id, same):
+    """The original rows, as [digest, row], that speak against these answers and that the user has before them."""
+    from . import mirror_cards
+    against = set().union(*mirror_cards.rivals(case_id, list(same)).values())
+    return sorted({(source[2], source[1]) for sources in _sources(case_id, against).values() for source in sources}) if against else []
+
+
+def _contradicted(case_id, same):
+    """The pairs (as sets) answered "same" that a record come since contradicts (mirror_cards.rivals): the user is asked
+    again. A record that was there when the answer was given, or given again, does not contradict it."""
+    from . import mirror_cards
+    against = mirror_cards.rivals(case_id, list(same))
+    if not against:
+        return set()
+    seen = {row["decision_id"]: {tuple(one) for one in json.loads(row["basis_json"]).get("seen", ())} for row in db.q_raw(
+        "select decision_id,basis_json from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))",
+        [case_id, sorted(set(same.values()))])}
+    sources = _sources(case_id, set().union(*against.values()))
+    return {pair for pair, decision_id in ((frozenset(pair), decision_id) for pair, decision_id in same.items())
+            if any(seen.get(decision_id, set()).isdisjoint((source[2], source[1]) for source in sources.get(flow_id, ()))
+                   for flow_id in against.get(pair, ()))}
+
+
 def judged_readings(case_id):
     """``{(record, number): (account, decision_id)}``: a "same" answer about a record written to a number no
     ledger owns (a card, a masked or scientific-notation number) and a receipt or payment on an own account
@@ -4743,11 +4769,14 @@ def rebuild(case_id):
         if account_identity.readings_changed(case_id):
             event_resolution.rebuild(case_id, force_full=True)
             return True
-    mirror_cards.answer(case_id, list(_same_answers(case_id)))
+    answers = _same_answers(case_id)
+    contradicted = _contradicted(case_id, answers)
+    mirror_cards.answer(case_id, [pair for pair in answers if frozenset(pair) not in contradicted])
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to
     # records the user already judged):
+    # A "same" that a later record contradicts (_contradicted) is asked again.
     # "same" locks the pair as one transfer and keeps both records out of the
     # rules and of other groups; "separate" keeps the two from pairing with
     # each other under any rule, while each may still pair with other records.
@@ -4756,10 +4785,13 @@ def rebuild(case_id):
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
     locked, judged, held, apart, same = [], [], set(), set(), []
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
-        members = _applies(pair, fact, rows, decisions, classes)
+        relation = fact[0]
+        if relation == "same" and pair in contradicted:
+            members = [rows[flow_id] for flow_id in sorted(pair)]
+        else:
+            members = _applies(pair, fact, rows, decisions, classes)
         if members is None:
             continue  # the fact waits (see _applies)
-        relation = fact[0]
         if relation == "separate":
             apart.add(pair)
             continue
@@ -4772,8 +4804,11 @@ def rebuild(case_id):
     for pair, payers, payees in same:
         dated = _precision(case_id, [*payers, *payees])
         group = _group(payers, payees, dated, keys=keys)
-        locked.append({**group, "verdict": "same"})
         held.update(pair)
+        if pair in contradicted:
+            locked.append({**group, "verdict": None, "facts": {**group["facts"], "answer_contradicted": True}})
+            continue
+        locked.append({**group, "verdict": "same"})
         # Ordered as _group orders them: the timed record, else the earlier.
         order = {row["id"]: (_unnamed(row), row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
@@ -5209,7 +5244,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         if verdict == "same":
             # A number the tables tie to another account, or to several, is a binding (F48): the
             # answer cannot make it this account's.
-            oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
+            oriented_all = oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
             # Where the tables tie the card to this account as well, the answer reads this one record (mirror_cards).
             tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw(
                 "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
@@ -5225,6 +5260,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
         seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
         basis = {"facts": facts, "score_same": rows[0]["score_same"]}
+        if verdict == "same":
+            basis["seen"] = _seen(case_id, oriented_all)
         if actor == "model":
             if (not model_proof or scope != "pair" or verdict != "same"
                     or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)

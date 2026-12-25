@@ -82,6 +82,14 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     return encoded
 
 
+def currency_of(evidence):
+    """The posting's currency: as its original writes it, else the CNY that a table without a currency column or a
+    blank cell counts in (the maintainer's rule). "" where the original writes one nobody could read."""
+    from . import table_import
+    kept = evidence["row"]["currency"] if evidence["kind"] == "financial" else ""
+    return evidence["source_currency"] or (kept if kept in table_import._ISO_CURRENCIES else "")
+
+
 def own_card(account, card):
     """The own card of a row that keeps no snapshot, such as one whose income and expense stand in two columns.
 
