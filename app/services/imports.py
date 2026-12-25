@@ -6217,7 +6217,8 @@ def original_again(old):
         # A link shares its mark with the original it was made of.
         originals.release(target)
         target.unlink(missing_ok=True)
-        originals.keep(source)
+        if not source.is_symlink():
+            originals.keep(source)
         _unstage_upload(new_id)
         raise
 

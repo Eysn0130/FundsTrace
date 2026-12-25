@@ -49,7 +49,7 @@ def stats_value(cid, *, observations, accounts, batches, bounds, coverage, resol
     # One currency holds every observation; several state their own literal counts.
     assert counts is not None or len(totals) < 2
     counts = [(totals[0]['currency'], observations)] if counts is None and totals else counts or []
-    return {"currency_counts": [{"currency": code, "count": count} for code, count in counts], "undecided_groups": [], "undecided_rows": [], "answered_rows": 0,
+    return {"currency_counts": [{"currency": code, "count": count} for code, count in counts], "undecided_groups": [],
             "tmin": span[0], "tmax": span[1], "time_basis": "unqualified",
             "source_ledger": {"count": 0, "paired_count": 0, "unknown_effect_count": 0, "zero_count": 0},
             "case_id": str(cid), "flows": observations, "accounts": accounts, "batches": batches,

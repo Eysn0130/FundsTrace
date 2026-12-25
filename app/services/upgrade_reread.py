@@ -1539,11 +1539,13 @@ def snapshot_sources(case_id):
     rows = db.q_raw("select snapshot_dir from case_rereads where case_id=? and snapshot_dir is not null", [case_id])
     if not rows:
         return set()
-    try:
-        return {row["source_id"] for row in db.q_raw(
-            f"select source_id from read_parquet({_quoted(Path(rows[0]['snapshot_dir']) / 'import_sources.parquet')})")}
-    except duckdb.Error:
-        return None
+    # A failed read ends the transaction it is made in, which here is the user's own write.
+    with db.con().cursor() as beside:
+        try:
+            return {source for source, in beside.execute(
+                f"select source_id from read_parquet({_quoted(Path(rows[0]['snapshot_dir']) / 'import_sources.parquet')})").fetchall()}
+        except duckdb.Error:
+            return None
 
 
 def over_package_limit(case_id):

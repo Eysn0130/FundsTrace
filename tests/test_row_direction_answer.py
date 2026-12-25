@@ -370,6 +370,20 @@ def test_what_an_upgrade_can_put_back_stays(client, database, opened, monkeypatc
     assert (source(database, case), state(client, database, case)[0]) == (origin, before[0])
 
 
+@pytest.mark.parametrize("content", [None, b"no parquet"])
+def test_an_answer_is_given_beside_a_snapshot_nobody_can_read(client, database, opened, tmp_path, content):
+    case = opened(table(line(2, "", "50.00")))
+    settle(client, database, case, "in")
+    before = source(database, case)
+    if content:
+        (tmp_path / "import_sources.parquet").write_bytes(content)
+    database.x("""insert into case_rereads(case_id,generation,declined_generation,state,snapshot_dir,progress_done,progress_total,updated_at_utc)
+        values (?,?,0,'current',?,0,0,now()) on conflict(case_id) do update set snapshot_dir=excluded.snapshot_dir""",
+               [case, upgrade_reread.REREAD_GENERATION, str(tmp_path)])
+    settle(client, database, case, "out")
+    assert database.q_raw("select 1 from import_sources where source_id=?", [before]), "what it names is unknown: all of it stays"
+
+
 def test_a_refused_answer_leaves_no_second_original_where_a_marked_file_cannot_be_deleted(client, database, opened, monkeypatch):
     case = opened(table(line(2, "", "50.00")))
     settle(client, database, case, "in")
