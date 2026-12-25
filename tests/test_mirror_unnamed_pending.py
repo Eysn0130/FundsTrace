@@ -7,6 +7,7 @@ import pytest
 
 from app import db, mirror_pairs
 from test_cross_source_support import register
+from test_folder_evidence import accepted, account, table
 from test_mirror_mutual import A, B, C, NAMES, OTHER, _rules
 from app.services.decisions import pair_group
 from test_mirror_pending_groups import decide
@@ -135,3 +136,81 @@ def test_only_ledgers_whose_record_still_waits_are_counted(client, make_case):
     assert _rules(cid) == ["serial"]
     [group] = db.q_raw("select facts_json from mirror_groups where case_id=?", [cid])
     assert '"pair_count": 1' in group["facts_json"] and "ambiguous_accounts" not in group["facts_json"]
+
+
+# ---- A card of one of a holder's accounts, and a record that names nobody ----
+
+ONE, TWO, THREE, SHOPPER, CARD, SHOP = ("6222000000000018", "6222000000000026", "6222000000000059", "6222000000000034",
+                                        "6230000000000101", "6222000000000042")
+T0, T1, T2 = "2026-03-10 10:00:00", "2026-03-10 10:00:30", "2026-03-10 10:00:40"
+NEXT, FAR = "2026-03-11 11:00:00", "2026-10-01 10:00:00"
+WHOSE = {ONE: "1", TWO: "2", THREE: "3", SHOPPER: "s", CARD: "card"}
+
+
+def _card_groups(client, make_case, books, turned=False):
+    """(case, the 43 of each waiting group by the ledgers that book them). The register gives CARD to ONE of 甲. Each
+    book: (account, card on its rows, holder, [(time, other, its name, way)]); ``turned`` turns every way round."""
+    cid = make_case("SYN card of several accounts")
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=ONE, card=CARD, **{"账户开户名称": "甲"})]))])
+    for own, card, holder, *rows in books:
+        lines = ["交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,币种",
+                 f"2026-03-01 09:00:00,{own},{card},{holder},{SHOP},丁,进,900.00,CNY"]
+        for at, other, name, way in rows:
+            way = {"进": "出", "出": "进"}[way] if turned else way
+            lines.append(f"{at},{own},{card},{holder},{other},{name},{way},43.00,CNY")
+        register(client, cid, (f"{WHOSE[own]}.csv", "\n".join([*lines, ""]).encode()))
+    assert _rules(cid) == []
+    whose = {row["id"]: WHOSE[row["self_account"]] for row in db.q_raw(
+        "select id,self_account from flows where case_id=? and amount=43", [cid])}
+    return cid, sorted(sorted(whose[flow_id] for flow_id in group) for group in _groups(cid))
+
+
+def _pays(at, name="丙"):
+    return at, SHOPPER if name else "", name, "出"
+
+
+def _paid(name):
+    return SHOPPER, "", "丙", (T1, CARD, name, "进")
+
+
+SHARED = (ONE, CARD, "甲")
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("books,groups", [
+    # The card stands on the rows of ONE and TWO. Read as ONE, the payment may be of either.
+    ([(*SHARED, _pays(T0, "")), (TWO, CARD, "甲"), _paid("甲")], [["1", "s"]]),
+    ([(*SHARED, _pays(T0, "")), (TWO, CARD, "甲", _pays(T2)), _paid("甲")], [["1", "2", "s"]]),
+    ([(*SHARED, _pays(T0, "")), (TWO, CARD, "甲", _pays(FAR)), _paid("甲")], [["1", "s"]]),
+    ([(*SHARED, _pays(NEXT)), (TWO, CARD, "甲", _pays(FAR)), _paid("甲")], [["1", "s"]]),
+    ([(*SHARED, _pays(NEXT)), (TWO, CARD, "甲", _pays(NEXT)), _paid("甲")], [["1", "2", "s"]]),
+    # ONE books nothing of it, two others may.
+    ([SHARED, (TWO, CARD, "甲", _pays(NEXT)), (THREE, CARD, "甲", _pays(FAR)), _paid("甲")], [["2", "s"]]),
+    ([SHARED, (TWO, CARD, "甲", _pays(NEXT)), (THREE, CARD, "甲", _pays(NEXT)), _paid("甲")], [["2", "3", "s"]]),
+    # Another name keeps the card a node of its own: it may be ONE's still, or an account of that name.
+    ([(ONE, "", "甲", _pays(T0, "")), (TWO, "", "乙", _pays(T2)), _paid("乙")], [["1", "2", "s"]]),
+    ([(ONE, "", "甲", _pays(T0, "")), (TWO, "", "乙", _pays(FAR)), _paid("乙")], [["1", "s"]]),
+    ([(ONE, "", "甲", _pays(T0, "")), (TWO, CARD, "乙", _pays(FAR)), _paid("乙")], [["1", "s"]]),
+    ([(ONE, "", "甲", _pays(NEXT)), (TWO, CARD, "乙", _pays(NEXT)), _paid("乙")], [["1", "2", "s"]]),
+    ([(ONE, "", "甲"), (TWO, "", "乙", _pays(NEXT)), (THREE, "", "乙", _pays(NEXT)), _paid("乙")], [["2", "3", "s"]]),
+    # The card heads a ledger of its own, which books nothing of it.
+    ([(ONE, "", "甲", _pays(T0, "")), (CARD, "", "乙"), _paid("乙")], [["1", "s"]]),
+    # The two ways of one ledger are two postings.
+    ([(ONE, "", "甲", _pays(T0, ""), (T1, CARD, "乙", "进"))], []),
+])
+def test_a_payment_to_a_card_waits_with_every_account_it_may_be_of(client, make_case, books, groups, turned):
+    cid, found = _card_groups(client, make_case, books, turned)
+    assert found == groups
+    assert len(track_all(client, cid)["mirror_pending"]) == len(groups)
+
+
+def test_a_card_kept_apart_waits_with_the_record_that_names_nobody(client, make_case):
+    """The answer to such a pair holds, though the card stays a node of its own."""
+    cid, found = _card_groups(client, make_case, [(ONE, "", "甲", _pays(T0, "")), _paid("乙")])
+    assert found == [["1", "s"]]
+    [group] = track_all(client, cid)["mirror_pending"]
+    flows = lambda: client.get(f"/api/v1/cases/{cid}/stats").json()["flows"]
+    assert flows() == 4
+    for answer, count in (("same", 3), ("separate", 4), ("same", 3)):
+        assert decide(client, cid, group, answer).status_code == 200
+        assert flows() == count and track_all(client, cid)["mirror_pending"] == []
