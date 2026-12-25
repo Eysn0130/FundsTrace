@@ -445,6 +445,30 @@ def test_a_payment_taken_back_in_a_file_whose_currency_nobody_can_read(client, m
     assert "300.00" not in [flow[2] for flow in _money_flows(client, cid)] and _dots(client, cid) == 0
 
 
+@pytest.mark.parametrize("kind", ["zip", "xlsx"])
+@pytest.mark.parametrize("case,counted", [
+    ("alike", 1), ("no number", 1), ("no balance", 1), ("taken back", 0), ("one file", 2), ("one file beside another", 2)])
+def test_a_payment_two_files_of_one_upload_print_counts_once_where_one_currency_is_unread(client, make_case, kind, case, counted):
+    """2026-12-25: each file of an upload is an original of its own, and two rows of one file are never one posting."""
+    open_ = _changed(PAID, 币种="SYN-UNREAD", **{"no number": {"交易流水号": ""}, "no balance": {"余额": ""}}.get(case, {}))
+    files = {"a": [*BEFORE, open_], "b": [PAID]}
+    if case == "taken back":
+        files["c"] = [BACK, *AFTER]
+    elif case.startswith("one file"):
+        files = {"a": [*BEFORE, open_, PAID], "b": AFTER if case == "one file" else [PAID, *AFTER]}
+    seen = []
+    for turn in (False, True):
+        ordered = dict(sorted(files.items(), reverse=turn))
+        apart, cid = make_case(f"分次上传 {turn}"), make_case(f"一次上传 {turn}")
+        _load(client, apart, **ordered)
+        name, raw = _pack(kind, ordered)
+        _import(client, cid, name, raw)
+        seen += [_counted(client, apart), _counted(client, cid)]
+        for found in seen[-2:]:
+            assert [flow[2] for flow in found[0]].count("300.00") == counted
+    assert seen[0] == seen[1] and seen[2] == seen[3]
+
+
 def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
     from app import analysis_snapshot, same_side_pairs
     from app.services import case_database

@@ -565,7 +565,8 @@ def open_currency_twins_sql(case=None):
     stands, and reads the currency named; the others are not counted.
 
     The same own account, moment, amount, balance and way, out of no common original, and a transaction number or a
-    clock to tell it by: two accounts of one number may open with the same sum on one day. One without a number is
+    clock to tell it by: two accounts of one number may open with the same sum on one day. A file of an archive and a
+    table of a workbook are originals of their own, as they are uploaded one by one. One without a number is
     one with a number where nothing else is alike, and one without a balance is one with a balance where the other
     party and the summary are as well, as between prints of one currency (import_posting_overlap). Several alike in
     one original are matched one to one with another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
@@ -579,21 +580,35 @@ def open_currency_twins_sql(case=None):
              "coalesce(f.payer_name,'') payer,coalesce(f.payee_name,'') payee,coalesce(f.summary,'') said")
     keys = "case_id,own,moment,zoned,amount,paid"
     spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
-    # The original of each comes by its own flow, never by source: every record of one would meet every record of it.
     placed = f"""select *,row_number() over (partition by {keys},balance,number,named,origin order by id) nth,
             count(*) over (partition by {keys},balance,named,origin)=1 alone,
             count(*) over (partition by {keys},named,origin)=1 single
-          from (select p.*,(select min(o.source_id) from flow_sources o where o.case_id=p.case_id and o.flow_id=p.id) origin"""
+          from (select p.*,o.origin from"""
+    printed = """(select case_id,flow_id,min((source_id,member_path)) origin from print_files group by all) o
+            on o.case_id=p.case_id and o.flow_id=p.id)"""
+    # Each file of an upload, each table of a workbook is an original of its own. The files come by the flows' own
+    # links, never by source: every record of one would meet every record of it. The records stream past the links.
     return f"""
-        with open_prints as materialized (
-          {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
+        with open_rows as materialized (
+          select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
             where upper(trim(coalesce(f.currency,''))) not in {known} and trim(coalesce(f.currency,''))<>'' and amount>0
               and coalesce(f.self_account,'')<>'' and trade_time is not null
-              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}) p)
+              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}
+        ), named_rows as materialized (
+          select p.* from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,f.currency named,{facts} from flows f {spelled}
+            where f.currency in {known} and exists (select 1 from open_rows) {chosen}) p
+            semi join open_rows w using({keys})
+        ), print_links as materialized (
+          select l.case_id,l.flow_id,l.source_id,l.source_row from flow_sources l
+          semi join (select case_id,id from open_rows union all select case_id,id from named_rows) p
+            on p.case_id=l.case_id and p.id=l.flow_id
+        ), print_files as materialized (
+          select l.case_id,l.flow_id,l.source_id,coalesce(r.member_path,'') member_path from import_records r
+          right join print_links l on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+        ), open_prints as materialized (
+          {placed} open_rows p left join {printed}
         ), named_prints as materialized (
-          {placed} from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,f.currency named,{facts} from flows f {spelled}
-            where f.currency in {known} and exists (select 1 from open_prints) {chosen}) p
-            semi join open_prints w using({keys}))
+          {placed} named_rows p left join {printed}
         ), print_pairs as materialized (
           select o.case_id,o.id flow_id,n.id named_id,n.named currency from open_prints o join named_prints n using({keys})
           where o.balance=n.balance and (o.number=n.number and o.nth=n.nth
@@ -602,11 +617,11 @@ def open_currency_twins_sql(case=None):
               and (o.number=n.number or o.number='' or n.number='') and (o.payer_account,o.payee_account,o.payer,o.payee,o.said)
                 is not distinct from (n.payer_account,n.payee_account,n.payer,n.payee,n.said)
         ), print_origins as materialized (
-          select p.case_id,p.flow_id,p.named_id,a.source_id from print_pairs p
-          join flow_sources a on a.case_id=p.case_id and a.flow_id=p.flow_id
+          select p.case_id,p.flow_id,p.named_id,a.source_id,a.member_path from print_pairs p
+          join print_files a on a.case_id=p.case_id and a.flow_id=p.flow_id
         ), one_original as materialized (
           select distinct p.case_id,p.flow_id,p.named_id from print_origins p
-          join flow_sources b on b.case_id=p.case_id and b.flow_id=p.named_id and b.source_id=p.source_id
+          join print_files b on b.case_id=p.case_id and b.flow_id=p.named_id and b.source_id=p.source_id and b.member_path=p.member_path
         ), one_posting as materialized (
           select case_id,flow_id,min(named_id) named_id,min(currency) currency from print_pairs p
           anti join one_original s using(case_id,flow_id,named_id)
