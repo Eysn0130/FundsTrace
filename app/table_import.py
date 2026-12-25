@@ -15641,7 +15641,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags = [], set(), set(), {}, {}, {}, {}
     asked_states = set()  # Members whose unexplained status codes were asked about.
-    asked_debts = set()  # (member, header row) whose balances beside words of a debt were asked about (DEBT_REASON).
+    open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
@@ -17104,13 +17104,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
-                    and (debt := (sheet["path"], *document["header_rows"][-1:])) not in asked_debts
-                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount"}):
-                details[table_amount_sign.QUESTION] = table_amount_sign.question(
-                    {"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
-                asked_debts.add(debt)
+                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount", "explicit_parties"}
+                    and len(open_debts[debt_table := (sheet["path"], *document["header_rows"][-1:])]) < 50):
+                debt = table_amount_sign.question({"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
             if ask_account and structure and reason == "missing_identity" and disposition == "unresolved" and table_amount_sign.QUESTION not in details:
                 # One question for the part whose account nobody can tell, put at its first row (F89).
                 details[table_amount_sign.QUESTION] = table_amount_sign.question(
@@ -17141,6 +17140,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         line=line, typed=evidence[1])
             plan["records"].append(record)
+            if debt is not None:
+                open_debts[debt_table].append((record, debt))
             if one_code in asked_codes and asked_codes[one_code] is None:
                 asked_codes[one_code] = record
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
@@ -17441,6 +17442,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "amount_sign_overrides": {
                 **amount_sign_overrides, "status": {key: value for key, value in amount_sign_overrides["status"].items()
                                                     if not isinstance(value, tuple)}}})
+    for asking in open_debts.values():
+        # Once a table, at a row no note withheld.
+        if found := next(((record, debt) for record, debt in asking if record["disposition"] == "accepted"), None):
+            details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
+            found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)

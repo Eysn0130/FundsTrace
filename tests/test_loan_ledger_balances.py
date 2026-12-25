@@ -76,3 +76,16 @@ def test_the_question_waits_for_a_counted_row_that_asks_nothing_else():
         plain, before = _parse("账户明细", *table)
         moved, asked = _parse("贷款账户明细", *table)
         assert moved == plain and sorted(asked) == sorted([*before, table_amount_sign.DEBT_REASON]) and before
+
+
+def test_a_row_a_closing_note_withholds_passes_the_question_on():
+    head, *rows = [line.rsplit(",", 1)[0] for line in _table(signs=("", "", "-", ""))]
+    moved, asked = _parse("贷款账户明细", head, *rows, "以上第3行交易失败,,,")
+    assert len(moved) == 3 and table_amount_sign.DEBT_REASON in asked
+    moved, asked = _parse("贷款账户明细", *_table(), "以上第4行交易失败,,,,")
+    assert moved == HELD[1:] and asked == [table_amount_sign.DEBT_REASON]
+
+
+def test_accounts_written_on_both_sides_ask_nothing():
+    head = "交易时间,付款方账号,收款方账号,交易金额"
+    assert _parse("贷款账户明细", head, f"2024-01-01 10:00:00,{OWN},{OTHER},50.00") == ([("50.00", "out")], [])
