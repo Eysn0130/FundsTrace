@@ -21,7 +21,8 @@ function harness() {
   const opened = [];
   const context = vm.createContext({
     edgeKey: m => m.source + '=>' + m.target, opened,
-    state: { graphView: {}, ctx: null }, graphTextSize: () => ({ width: 10 }), effectiveGraphLabelStyle: () => ({}),
+    state: { graphView: {}, ctx: null, caseId: 3 }, told: [], caseContext: () => ({ caseId: context.state.caseId }),
+    isCurrentCase: bound => bound.caseId === context.state.caseId, toast: words => { context.told.push(words); }, graphTextSize: () => ({ width: 10 }), effectiveGraphLabelStyle: () => ({}),
     openContext: async id => { opened.push(['context', id]); context.state.ctx = { flowId: id, data: { review: { token: 't' } } }; },
     openContextRecord: async id => { opened.push(['record', id]); },
   });
@@ -73,4 +74,22 @@ test('clicking the dot opens the row and its detail, never a direction choice', 
   const h = harness();
   await h.openDirectionQuestion('7');
   assert.deepEqual(JSON.parse(JSON.stringify(h.opened)), [['context', '7'], ['record', '7']]);
+});
+
+test('a place in an answer opens that record as the canvas does, and says so when it cannot', async () => {
+  const h = harness(), claimed = [];
+  const click = (href, extra = {}) => h.locateFlowRecord('3', { isTrusted: true, button: 0, ...extra,
+    preventDefault: () => claimed.push(href), stopImmediatePropagation() {},
+    target: { closest: () => href.startsWith('ftrow:') ? { getAttribute: () => href } : null } });
+  click('ftrow:41'); await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.opened)), [['context', '41'], ['record', '41']]);
+  assert.deepEqual(h.told, []);
+  // Another case, a click no person made, no such number, any other link: nothing opens, and only the last is left alone.
+  h.state.caseId = 4; click('ftrow:41'); h.state.caseId = 3;
+  click('ftrow:41', { isTrusted: false }); click('ftrow:0'); click('ftrow:4/1'); click('ftkb:x');
+  await new Promise(setImmediate);
+  assert.equal(h.opened.length, 2); assert.equal(claimed.length, 5);
+  h.openContext = async () => { throw Error('gone'); };
+  click('ftrow:42'); await new Promise(setImmediate);
+  assert.equal(h.told.length, 1);
 });

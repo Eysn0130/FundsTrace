@@ -27,6 +27,7 @@ function rememberCanvas(caseId, canvasId) {
   try { if (text) preferenceStorage.setItem('fund_last_canvas', text); else preferenceStorage.removeItem('fund_last_canvas'); }
   catch (_) { /* The canvas opens all the same. */ }
 }
+window.FundsRecordLocate = locateFlowRecord;
 window.FundsCanvasMemory = Object.freeze({ last: rememberedCanvas, remember: rememberCanvas });
 let linkedCanvas = false;
 let cancelGraphImageExport = null;
@@ -7509,6 +7510,20 @@ function traceDotEdgeHits(edges, pending) {
 async function openDirectionQuestion(id) {
   await openContext(id);
   if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
+}
+
+/* A place in an original named in an Agent answer (canvas_flows `ftrow:`). Called in the Agent frame's capture phase:
+ * the link is claimed before anything loads, and opens that record as the canvas itself does. */
+function locateFlowRecord(caseId, event) {
+  const link = event.target?.closest?.('a[href^="ftrow:"]');
+  if (!link) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  const [, id] = /^ftrow:([1-9]\d{0,18})$/.exec(link.getAttribute('href')) || [];
+  if (!id || !event.isTrusted || event.button !== 0 || String(state.caseId) !== caseId) return;
+  const context = caseContext();
+  openDirectionQuestion(id).then(() => String(state.ctx?.flowId) === id && !state.ctx.closed && !!state.ctx.data, () => false).then(opened => {
+    if (!opened && isCurrentCase(context, false)) toast('没能打开这笔原始记录，可能流水已撤回或画布还在载入，请稍后再点', 'warn');
+  });
 }
 
 function mergeDotHits(...maps) {

@@ -2,7 +2,7 @@
 // DSH caches this fold by definition and applies just the new events.
 import {randomUUID} from 'node:crypto';
 
-const retired = 'fundstrace-canvas-withdrawn';
+export const retired = 'fundstrace-canvas-withdrawn';
 // Keep the human transcript intact. DSH puts a prepared reference snapshot
 // immediately after its direct input, so retire it with that input only.
 export function retireInput(ctx, session, start) {

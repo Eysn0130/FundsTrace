@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_flows, canvas_library
+from . import canvas_flows, canvas_library, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -59,6 +59,8 @@ def _of_documents(facts):
 
 def again(facts, text, described=False):
     """What to tell the model when it should read on before the person is answered, else None."""
+    if facts.unread == case_database.BUSY:
+        return None
     text = _CITED.sub("", text).strip()
     if _of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
@@ -82,15 +84,23 @@ def _reminder(facts):
     return f"本案出现过的对方有：{'、'.join(facts.parties)}。" if facts.parties else ""
 
 
-def _whole(blocks):
+def _whole(blocks, facts):
     """Without the ones another carries whole, such as the same passages found by fewer words."""
-    return [one for one in blocks if not any(
-        one != other and (one in other or set(one.splitlines()) < set(other.splitlines())) for other in blocks)]
+    return [one for one in blocks if not any(_carries(other, one, facts) for other in blocks)]
+
+
+def _carries(other, one, facts):
+    # How many a list leaves out is no part of what it has: the first two of six are in the six. The largest two are not
+    # told by the same two somewhere in a list by time.
+    if one in facts.orders and facts.orders[one] != facts.orders.get(other):
+        return False
+    lines, more = ({line for line in block.splitlines() if not line.startswith("以上按")} for block in (one, other))
+    return one != other and (one in other or lines < more)
 
 
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
-    cited, text = {int(number) for number in _CITED.findall(text)}, _CITED.sub("", text).strip()
+    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
     if facts.used or facts.unfinished or facts.unread:
         return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
@@ -115,18 +125,22 @@ def _condition(block):
 def _results(facts, cited):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
-    every = _whole(list(dict.fromkeys(facts.blocks)))
+    every = _whole(list(dict.fromkeys(facts.blocks)), facts)
+    # What a longer one took in is told by it, and keeps its place.
+    told = lambda block: {one for one in every if one == block or _carries(one, block, facts)}  # noqa: E731
+    first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
+    cited = set().union(*map(told, cited))
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
-    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:]),
-            *(one for one in every if facts.first and facts.first in one)}
+    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
+            *first}
     shown = [one for one in every if one in kept]
     if listed := canvas_flows.listing(facts):
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
             one for one in shown if one in facts.documents]
     # The two people the question names, and the way it asks about, come before all else.
-    shown.sort(key=lambda one: not facts.first or facts.first not in one)
+    shown.sort(key=lambda one: one not in first)
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
     for one in shown:
         room -= len(one.encode())
@@ -153,7 +167,9 @@ def _results(facts, cited):
             "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
-    if facts.unread or facts.unfinished - {canvas_flows.PAIR}:
+    if facts.unread == case_database.BUSY:
+        said.append("后台正在核对流水，" + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。") + "请稍后再问一次。")
+    elif facts.unread or facts.unfinished - {canvas_flows.PAIR}:
         said.append(("另有一次查询涉及的流水太多，超出内存或时间上限，没有算出来，以上不含那次的结果。" if blocks else
                      "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。") + "可以按时间、对方或金额缩小范围再问。")
     if canvas_flows.PAIR in facts.unfinished:
@@ -162,6 +178,4 @@ def _results(facts, cited):
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    if facts.unshown:
-        said.append("最后一次查询只得到汇总数字，没有对应的流水，没有列出。")
     return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), *said])) or NOTHING
