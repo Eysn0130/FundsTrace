@@ -770,7 +770,8 @@ window.__ModuleLoader__.load({
         // browser for a failed frame; Chromium never raises that event by itself.
         window.FundsWebPageFailed = index => {
           const web = [...document.querySelectorAll('iframe[data-sidebar-browser-frame]')].find(el => el.contentWindow === window[index]);
-          if (!web) return;
+          // A frame that was just opened still has its own empty document; the report was about the one before it.
+          if (!web || web.contentDocument) return;
           web.style.visibility = 'hidden';
           web.dispatchEvent(new Event('error'));
         };

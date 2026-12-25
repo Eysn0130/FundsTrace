@@ -40,8 +40,10 @@ const proxy = createServer((req, res) => {
   if (url.pathname === '/report') { reports.push(JSON.parse(url.searchParams.get('d'))); res.end('ok'); return; }
   if (url.pathname === '/redir') { res.writeHead(302, { location: appOrigin + '/api/cases' }).end(); return; }
   if (url.pathname === '/no-embed') { res.writeHead(200, { 'content-type': 'text/html', ...(url.hostname === 'csp.example.com' ? { 'content-security-policy': "frame-ancestors 'none'" } : { 'x-frame-options': 'DENY' }) }).end('refused'); return; }
+  if (url.pathname === '/late') { setTimeout(() => req.socket.destroy(), 1500); return; }
   if (url.hostname === 'gone.example.com') { req.socket.destroy(); return; }
-  if (url.pathname === '/plain') { res.writeHead(200, { 'content-type': 'text/html' }).end('<p>plain page</p><iframe src="http://gone.example.com/"></iframe>'); return; }
+  if (url.pathname === '/cut') { res.writeHead(200, { 'content-type': 'text/html', 'content-length': 9000 }); res.write('<p>first part</p>' + ' '.repeat(3000)); setTimeout(() => req.socket.destroy(), 700); return; }
+  if (url.pathname === '/plain') { res.writeHead(200, { 'content-type': 'text/html' }).end('<p>plain page</p><a href="http://frame.example.com/no-embed">refusing site</a><iframe src="http://gone.example.com/"></iframe>'); return; }
   if (url.pathname === '/lib.js') { res.writeHead(200, { 'content-type': 'text/javascript' }).end('// ok'); return; }
   res.writeHead(200, { 'content-type': 'text/html' }).end(testPage());
 });
@@ -78,7 +80,8 @@ try {
   // 1. Upstream's flow: 本案文件 → 浏览器 → type an address → the page shows and runs in the file area.
   await page.evaluate(() => document.querySelector('#appRail .op-rail').click());
   await page.waitForSelector('#caseFilesMenu [role=treeitem]', { state: 'attached', timeout: 20000 });
-  assert.ok(await page.evaluate(() => { const row = [...document.querySelectorAll('#caseFilesMenu [role=treeitem]')].find(r => r.textContent.trim() === '浏览器'); row?.click(); return Boolean(row); }), 'no 浏览器 row');
+  const openBrowserTab = () => page.evaluate(() => { const row = [...document.querySelectorAll('#caseFilesMenu [role=treeitem]')].find(r => r.textContent.trim() === '浏览器'); row?.click(); return Boolean(row); });
+  assert.ok(await openBrowserTab(), 'no 浏览器 row');
   const preview = await until(() => page.frames().find(f => f.url().includes('ft-preview') && f.url().includes('browser')), 'the browser tab did not open in the file area', 120);
   const address = preview.locator('input[aria-label="输入 HTTP(S) 地址"]').first();
   await address.waitFor({ timeout: 45000 });
@@ -120,6 +123,34 @@ try {
     await delay(1000);
     assert.equal(await failed.count(), 0, 'a page that loaded shows a failure');
   }
+  // A link inside a page to a site that refuses says so too.
+  const web = preview.frameLocator('iframe[data-sidebar-browser-frame]');
+  await web.getByRole('link', { name: 'refusing site' }).click();
+  await failed.waitFor({ timeout: 20000 });
+  // A page that is already showing stays when its connection drops.
+  await address.fill('http://web.example.com/cut');
+  await address.press('Enter');
+  await web.getByText('first part').waitFor();
+  await delay(2000);
+  assert.ok(await web.getByText('first part').isVisible(), 'a dropped connection hid the page');
+  assert.equal(await failed.count(), 0);
+  // Two tabs: a failure belongs to its own tab.
+  const tabs = preview.locator('[data-dockkit-tab]');
+  await openBrowserTab();
+  await until(async () => await tabs.count() === 2, 'the second browser tab did not open', 40);
+  const shownAddress = preview.locator('input[aria-label="输入 HTTP(S) 地址"]:visible');
+  await until(async () => await shownAddress.count() === 1 && await shownAddress.inputValue() === '', 'the second browser tab is not shown', 40);
+  await shownAddress.fill('http://late.example.net/late');
+  await shownAddress.press('Enter');
+  await tabs.first().click();
+  await until(async () => (await shownAddress.inputValue()).endsWith('/cut'), 'the first browser tab is not shown', 40);
+  await shownAddress.fill('http://other.example.org/plain');
+  await shownAddress.press('Enter');
+  await delay(5000);
+  assert.ok(await preview.locator('iframe[data-sidebar-browser-frame]:visible').contentFrame().getByText('plain page').isVisible(), 'the good tab lost its page');
+  assert.equal(await failed.filter({ visible: true }).count(), 0, 'the good tab shows the other failure');
+  await tabs.nth(1).click();
+  await failed.filter({ visible: true }).waitFor({ timeout: 10000 });
   // 4. 全案分析 opened in its own window (modifier click) works while the page is loaded.
   await page.evaluate(() => document.getElementById('analysisLink').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, metaKey: true, ctrlKey: true, button: 0})));
   await until(() => app.context().pages().find(p => /\/analysis\?case_id=/.test(p.url())), '全案分析 did not open while a web page was loaded', 60);
