@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 
-from .. import analysis_snapshot, db, diagnostics, foreground
+from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
 
@@ -1215,7 +1215,73 @@ def _headings(case_id, preview, surface):
         return preview  # as for an upload: the preview stands as it was read
 
 
-def _prepare(case_id, old, replacing, budget):
+# How long a write of the user's waits for a case that is being written before the case gives way.
+GIVE_WAY_AFTER = 1.0
+# A case that gave way is taken again once the user has written nothing for this long, and longer
+# each time; after the last it is read to its end, so that it does not give way for ever.
+RETRY_AFTER = (30.0, 60.0, 120.0, 240.0, 480.0)
+# Nor does it wait for that quiet longer than this: then it runs at the next moment nobody writes.
+RETRY_LIMIT = 3600.0
+
+
+class _GivesWay(import_progress.Rows):
+    """What ends the re-read of a case before its commit once the user waits (``foreground.GaveWay``).
+
+    ``asked`` is set by a preview that waits for the slot, or, inside ``writing``, once a write waits
+    for the lock. A running statement is interrupted; reading an original stops at its next rows.
+    Whoever catches either of them on the way, ``check`` before the commit has the last word: a write
+    that was interrupted anywhere is rolled back whole.
+    """
+
+    def __init__(self, asked):
+        super().__init__()
+        self.asked = asked  # None: the case is read to its end
+
+    def check(self):
+        if self.asked is not None and self.asked.is_set():
+            raise foreground.GaveWay()
+
+    def at(self, position):
+        self.check()
+        super().at(position)
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "member_share" and "asked" in self.__dict__:
+            self.check()  # rows interpreted (import_progress.rows_interpreted)
+
+    @contextlib.contextmanager
+    def writing(self, connection):
+        """Around the statements of the write, inside its transaction and before its commit or rollback."""
+        if self.asked is None:
+            yield
+            return
+        over, guard = threading.Event(), threading.Lock()
+
+        def watch():
+            while not over.wait(0.05):
+                if self.asked.is_set() or foreground.kept_waiting(GIVE_WAY_AFTER):
+                    self.asked.set()
+                    with guard:  # never a statement of the rollback, or of whoever writes next
+                        if not over.is_set():
+                            connection.interrupt()
+
+        watcher = threading.Thread(target=watch, daemon=True, name="upgrade-reread-watch")
+        watcher.start()
+        try:
+            yield
+        except BaseException as error:
+            if self.asked.is_set():
+                raise foreground.GaveWay() from error
+            raise
+        finally:
+            with guard:
+                over.set()
+            watcher.join()
+        self.check()
+
+
+def _prepare(case_id, old, replacing, budget, gives_way):
     """A new session reading this original as a new upload would, committed but not yet written.
 
     Returns its id, its parsed plan (or None: parsed at the write, see
@@ -1234,13 +1300,13 @@ def _prepare(case_id, old, replacing, budget):
         raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
     surface = old["surface"]
     # Marked when inserted: a stop before its commit leaves no upload of the user's (F45).
-    with imports._source(old, snapshot=True) as stream, imports._redo_preview(REREAD_BUSY):
+    with imports._source(old, snapshot=True) as stream, imports._redo_preview(REREAD_BUSY, gives_way):
         # Read as a fresh upload into the case without the registration it replaces (from
         # the re-read's own list, never a scan); overlap with every other source counts.
         # Another source re-read in the same pass is met as registered now; the
         # write binds each new reading again after all earlier ones are withdrawn.
         held = set()
-        preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
+        preview = imports._upload_sync(gives_way or threading.Event(), case_id, stream, old["filename"], surface,
                                        redo_probe_of=old["import_id"], replacing=replacing, held_out=held)
         preview = _headings(case_id, preview, surface)
     new_id = preview["import_id"]
@@ -1465,22 +1531,26 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     return defer_events
 
 
-def reread_case(case_id):
-    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``."""
-    left = {}
-    while isinstance(outcome := _reread_pass(case_id, left), _Refused):
-        left[outcome.args[0]] = outcome.args[1]
-    return outcome
-
-
-def _reread_pass(case_id, left):
-    """One read and write of a case, as ``reread_case``, or the ``_Refused`` original it met.
-
-    ``left``: {source: reason} the write of an earlier pass refused; they are listed and the rest is read.
+def reread_case(case_id, *, to_the_end=False):
+    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``,
+    or, unless ``to_the_end``, ``gave_way`` when the user waited for it: the case is as it was, to be read again.
 
     A case this generation already read is read again only for originals that were unreadable
     then and are back (``_due``): that is the same upgrade. It keeps the case's state, its
     snapshot from before this generation and its revert, and a revert undoes both reads.
+    """
+    gives_way = _GivesWay(None if to_the_end else threading.Event())
+    left = {}
+    with import_progress.reporting(gives_way):
+        while isinstance(outcome := _reread_pass(case_id, gives_way, left), _Refused):
+            left[outcome.args[0]] = outcome.args[1]
+    return outcome
+
+
+def _reread_pass(case_id, gives_way, left):
+    """One read and write of a case, as ``reread_case``, or the ``_Refused`` original it met.
+
+    ``left``: {source: reason} the write of an earlier pass refused; they are listed and the rest is read.
     """
     from . import imports
     with db._lock:
@@ -1527,18 +1597,21 @@ def _reread_pass(case_id, left):
             copies = itself | {source for source in sharing.get(old["import_id"], ()) if source not in left}
             try:
                 try:
-                    prepared.append((old, *_prepare(case_id, old, itself, budget)))
+                    prepared.append((old, *_prepare(case_id, old, itself, budget, gives_way.asked)))
                 except ServiceError as error:
+                    gives_way.check()
                     if error.code not in _REFUSALS and error.code != "reread_needs_review" or copies == itself:
                         raise
                     # Registrations of one file, alone or in an archive, refuse or
                     # hold each other's former reading: they are replaced together.
-                    prepared.append((old, *_prepare(case_id, old, copies, budget)))
+                    prepared.append((old, *_prepare(case_id, old, copies, budget, gives_way.asked)))
                     together.add(old["import_id"])
             except ServiceError as error:
+                gives_way.check()  # its reading was cut short: that says nothing about the original
                 skipped.append(_review_item(old, error.code))
             with db.transaction():
                 _set(case_id, progress_done=done)
+            gives_way.check()
             time.sleep(0)  # yield to request threads between originals
         if not prepared:
             raise _Unchanged()
@@ -1554,7 +1627,7 @@ def _reread_pass(case_id, left):
         # Budget 5 KiB per record for parallel work, or serialize the write.
         from .. import case_reversals, event_resolution
         with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
-              db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
+              db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit))) as connection):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             now = _row(case_id) or {}
@@ -1566,60 +1639,61 @@ def _reread_pass(case_id, left):
                                       or (now.get("declined_generation") or 0) >= REREAD_GENERATION)):
                 raise _Moved()
             try:
-                _hold(case_id, dict(zip(old_ids, new_ids)))
-                if not appending:
-                    _snapshot(case_id, staging)
-                # A file also registered by a source that keeps its former reading: its rows would
-                # wait beside that source's, and go with it when it is withdrawn.
-                beside = _sharing_sources(case_id, _active_originals(case_id))
-                counted = _counted_rows(case_id, [source for source in old_ids if beside.get(source, set()) - set(old_ids)])
-                # An appended mapping lives in the previous snapshot directory.
-                # Complete event checks before writing into that retained tree.
-                defer_events = _withdraw_originals(
-                    case_id, [old["batch_id"] for old, *_ in prepared], serial=serial and not appending)
-                own_retained_flows(case_id)
-                held = []
-                for index, (old, new_id, parsed, expected) in enumerate(prepared):
-                    prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
-                    try:
-                        if defer_events:
-                            imports._run(new_id, parsed, defer_events=True)
-                        else:
-                            imports._run(new_id, parsed)
-                    except ServiceError as error:
-                        if error.code not in _REFUSALS:
-                            raise
-                        raise _Refused(old["import_id"], error.code) from None
-                    stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
-                    if stage["stage"] != "done" and stage["error_code"] in _REFUSALS:
-                        raise _Refused(old["import_id"], stage["error_code"])
-                    if stage["stage"] != "done":
-                        raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
-                    # By original row, not by number: a row held now that its preview accepted
-                    # needs the user, even when as many others were released (review L4).
-                    waiting = _held_at_write(case_id, new_id)
-                    if waiting & expected & counted.get(old["import_id"], set()):
-                        raise _Refused(old["import_id"], "reread_needs_review")
-                    if found := waiting - expected:
-                        if old["import_id"] in together:
-                            # A source it was to be replaced with stays as it was read.
+                with gives_way.writing(connection):
+                    _hold(case_id, dict(zip(old_ids, new_ids)))
+                    if not appending:
+                        _snapshot(case_id, staging)
+                    # A file also registered by a source that keeps its former reading: its rows would
+                    # wait beside that source's, and go with it when it is withdrawn.
+                    beside = _sharing_sources(case_id, _active_originals(case_id))
+                    counted = _counted_rows(case_id, [source for source in old_ids if beside.get(source, set()) - set(old_ids)])
+                    # An appended mapping lives in the previous snapshot directory.
+                    # Complete event checks before writing into that retained tree.
+                    defer_events = _withdraw_originals(
+                        case_id, [old["batch_id"] for old, *_ in prepared], serial=serial and not appending)
+                    own_retained_flows(case_id)
+                    held = []
+                    for index, (old, new_id, parsed, expected) in enumerate(prepared):
+                        prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
+                        try:
+                            if defer_events:
+                                imports._run(new_id, parsed, defer_events=True)
+                            else:
+                                imports._run(new_id, parsed)
+                        except ServiceError as error:
+                            if error.code not in _REFUSALS:
+                                raise
+                            raise _Refused(old["import_id"], error.code) from None
+                        stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
+                        if stage["stage"] != "done" and stage["error_code"] in _REFUSALS:
+                            raise _Refused(old["import_id"], stage["error_code"])
+                        if stage["stage"] != "done":
+                            raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
+                        # By original row, not by number: a row held now that its preview accepted
+                        # needs the user, even when as many others were released (review L4).
+                        waiting = _held_at_write(case_id, new_id)
+                        if waiting & expected & counted.get(old["import_id"], set()):
                             raise _Refused(old["import_id"], "reread_needs_review")
-                        held.append(_review_item(old, "reread_held_at_write", len(found)))
-                if held:
-                    raise _NeedsReview(held)
-                if defer_events and case_reversals.concerned(case_id):
-                    # What a reversal of another file takes back is part of what the re-read changed.
-                    event_resolution.rebuild(case_id, force_full=True)
-                _follow(case_id)
-                summary = _diff()
-                if not _changed(summary):
-                    raise _Unchanged(_labels(), _identity_cells_read(directory))
-                summary.pop("_read")
-                _carry_over(case_id)
-                mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
-                lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
-                    where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
-                      and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
+                        if found := waiting - expected:
+                            if old["import_id"] in together:
+                                # A source it was to be replaced with stays as it was read.
+                                raise _Refused(old["import_id"], "reread_needs_review")
+                            held.append(_review_item(old, "reread_held_at_write", len(found)))
+                    if held:
+                        raise _NeedsReview(held)
+                    if defer_events and case_reversals.concerned(case_id):
+                        # What a reversal of another file takes back is part of what the re-read changed.
+                        event_resolution.rebuild(case_id, force_full=True)
+                    _follow(case_id)
+                    summary = _diff()
+                    if not _changed(summary):
+                        raise _Unchanged(_labels(), _identity_cells_read(directory))
+                    summary.pop("_read")
+                    _carry_over(case_id)
+                    mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
+                    lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
+                        where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
+                          and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
             except BaseException as error:
                 _release(error)
                 raise
@@ -1627,7 +1701,8 @@ def _reread_pass(case_id, left):
             if defer_events:
                 # Still in the same write transaction. All changed sources,
                 # including corrected links, must participate before publish.
-                event_resolution.rebuild(case_id, force_full=True)
+                with gives_way.writing(connection):
+                    event_resolution.rebuild(case_id, force_full=True)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
             if appending:
@@ -1694,6 +1769,14 @@ def _reread_pass(case_id, left):
             else:
                 _set(case_id, staging_dir=None, state="waiting", attempts=0)
         return "waiting"
+    except (foreground.GaveWay, imports._PreviewCancelled):
+        _discard(prepared, staging)
+        with db.transaction():
+            # As it was before this attempt; the worker reads it again (``_drain``), or the next start does.
+            # What the user waited for may have been its deletion.
+            if not restoring and db.q_raw("select 1 from cases where id=?", [case_id]):
+                _set(case_id, staging_dir=None, state="pending", attempts=previous.get("attempts") or 0, progress_done=0)
+        return "gave_way"
     except Exception as error:
         diagnostics.record("import_failed", error=error, code="upgrade_reread_failed")
         _discard(prepared, staging)
@@ -1875,16 +1958,24 @@ def _mark_due():
 QUEUED_IMPORT_LIMIT = 300.0
 
 
-def _yield_to_user():
-    """Before a case is taken: wait while the user writes, waits for an answer or imports.
+def _yield_to_user(gave_way=0, since=0.0):
+    """Before a case is taken: wait while the user writes, waits for an answer or imports; False when a
+    case the user asks for meanwhile comes first.
+
+    One that gave way ``gave_way`` times, the last time at ``since``, also waits for a longer quiet.
 
     A case holds the write lock from withdrawing its old readings to its commit, and this worker
     would take the lock again before a request that waited for the last case got it.
     """
     from . import import_intake_queue
     while foreground.busy() or (time.monotonic() - foreground.imported_at < QUEUED_IMPORT_LIMIT
-                                and import_intake_queue.unread()):
+                                and import_intake_queue.unread()) or (
+            gave_way and foreground.idle_for() < RETRY_AFTER[min(gave_way, len(RETRY_AFTER)) - 1]
+            and time.monotonic() - since < RETRY_LIMIT):
+        if gave_way and _requeued:
+            return False
         time.sleep(0.1)
+    return True
 
 
 def _drain():
@@ -1896,12 +1987,14 @@ def _drain():
     """
     global _running
     counts = {"reread": 0, "skipped": 0}
-    seen = set()
+    seen, gave_way = set(), {}  # case -> how often it gave way, and when last
     while True:
         with _worker_lock:
             seen -= _requeued
+            for case_id in _requeued:
+                gave_way.pop(case_id, None)  # asked for by the user: at once
             _requeued.clear()
-        due = [case_id for case_id in _due() if case_id not in seen]
+        due = sorted((case_id for case_id in _due() if case_id not in seen), key=lambda item: item in gave_way)
         if not due:
             _settle_pending()
             with _worker_lock:
@@ -1911,11 +2004,17 @@ def _drain():
                     _running = None
                 return counts
         for case_id in due:
-            _yield_to_user()
+            times, since = gave_way.get(case_id, (0, 0.0))
+            if not _yield_to_user(times, since):
+                break
             seen.add(case_id)
             if not db.q_raw("select 1 from cases where id=?", [case_id]):
                 continue  # deleted meanwhile
-            outcome = reread_case(case_id)
+            outcome = reread_case(case_id, to_the_end=True) if times >= len(RETRY_AFTER) else reread_case(case_id)
+            if outcome == "gave_way":
+                gave_way[case_id] = times + 1, time.monotonic()
+                seen.discard(case_id)
+                break
             counts["reread" if outcome in ("current", "unchanged") else "skipped"] += 1
 
 

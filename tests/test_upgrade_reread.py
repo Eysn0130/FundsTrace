@@ -2056,6 +2056,8 @@ def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receip
             old.setattr(upgrade_reread, "REREAD_GENERATION", generation)
             old.setattr(imports, "SOURCE_CURRENCY_INTERPRETATION_VERSION", 6)
             old.setattr(table_import, "_account_currency_row", lambda *args: False)
+            # Generation 51: a currency in the flag column, here the one of the account block, is asked about too.
+            old.setattr(table_import, "_flags_name_foreign", lambda *args, **kwargs: False)
             gates = dict(imports._READING_GATES)
             if generation < 8:
                 old.setattr(unit_statement_reading, "version", lambda: 0)
