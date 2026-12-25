@@ -350,7 +350,7 @@ test('a file is called missing only when this answer says it was made, and it is
   const { claims } = await load('office-claims'), files = ['报告.docx', '对账表.xlsx'].map(name => ({ name })), missing = said => claims(said, files).missing.map(one => one.name).join();
   for (const said of ['已保存 报告.docx。', '已导出 报告.docx。', '已创建 报告.docx', '已写入 报告.docx。', '已生成 对账表.xlsx 和 报告.docx。', '已生成Word文档 报告.docx', '已生成 报告.docx（根据 招行.xlsx 和 建行.xlsx）。',
     '已在 报告.docx 中写入 招行.xlsx 的合计。', '附件 合同.pdf 由张三创建。', '合同.pdf 生成于 2024 年，已读完。', '银行出具的 证明.pdf 已保存在知识库中。',
-    '按照流水.xlsx生成了报告。', '按报告.docx生成了汇总。', '从报告.docx导出了汇总。', '用报告.docx生成了汇总。', '对报告.docx生成了汇总。', '已制作报告.docx并保存到本案文件夹。', '通过报告.docx生成了汇总。', '已根据流水.xlsx生成报告。', '已根据流水.xlsx和对账.xlsx生成报告。', '已把 流水.xlsx 转成 报告.docx 并保存。', '报告.docx 的内容已保存。']) assert.equal(missing(said), '', said);
+    '按照流水.xlsx生成了报告。', '按报告.docx生成了汇总。', '从报告.docx导出了汇总。', '用报告.docx生成了汇总。', '对报告.docx生成了汇总。', '已制作报告.docx并保存到本案文件夹。', '已用Word制作报告.docx并保存。', '已用流水.csv制作报告.docx并保存。', '通过报告.docx生成了汇总。', '已根据流水.xlsx生成报告。', '已根据流水.xlsx和对账.xlsx生成报告。', '已把 流水.xlsx 转成 报告.docx 并保存。', '报告.docx 的内容已保存。']) assert.equal(missing(said), '', said);
   for (const said of ['已生成 汇总.xlsx。', '已保存 报告.docx 和 汇总.xlsx。', '根据 招行.xlsx 已生成 汇总.xlsx。', '汇总.xlsx 已保存到本案文件夹。', '已生成名为“汇总.xlsx”的表格。', '已生成名为 汇总.xlsx 的 Excel 文件，存入本案文件夹。',
     '已把 流水.xlsx 转成 汇总.xlsx 并保存。', '已由程序生成 汇总.xlsx。']) assert.equal(missing(said), '汇总.xlsx', said);
   for (const name of ['数据报告.docx', '对比报告.docx', '工作报告.docx', '视频制作报告.docx', 'PPT制作报告.docx', '按月汇总.xlsx', '对比表.xlsx', '从业人员名单.xlsx']) assert.equal(missing(`已生成 ${name}。`), name);
