@@ -404,7 +404,7 @@ def _shared_numbers(case_id):
             select distinct fs.flow_id,json_extract_string(r.details_json,?) said from import_records r
             join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-            where r.case_id=? and r.disposition='imported' and contains(r.details_json,?)""",
+            where r.case_id=? and r.disposition in ('imported','duplicate') and contains(r.details_json,?)""",
                       [f"$.{import_posting_overlap.NUMBER_QUESTION}", case_id, f'"{import_posting_overlap.NUMBER_QUESTION}"'])
     asked = {(row["flow_id"], item[0], int(item[1]), item[2]) for row in marked for said in (row["said"] or "").split()
              for item in (said.split(":"),) if len(item) == 3 and item[1].isascii() and item[1].isdigit() and len(item[1]) < 10}

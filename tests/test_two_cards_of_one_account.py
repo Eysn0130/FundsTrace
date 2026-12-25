@@ -124,3 +124,76 @@ def test_the_payees_own_record_is_not_withheld_beside_the_payers(client, databas
         _put(client, case, [row], carrier)
     said = database.q_raw("select disposition,count(*) n from import_records where case_id=? and disposition<>'metadata' group by all", [case])
     assert {row["disposition"]: row["n"] for row in said} == {"imported": 2}
+
+
+PLAIN = "交易卡号,交易账号,交易时间,交易金额,交易余额,收付标志,交易对手账卡号,对手户名,摘要说明,交易币种,交易流水号".split(",")
+
+
+def _sheet(rows, extra=(), head=None):
+    names = head or [*PLAIN, *extra]
+    return [names, *([dict(zip(HEAD, row.split(","))).get(name, "") for name in names] for row in rows)]
+
+
+def _csv(client, case, rows, extra=(), **options):
+    data = "\n".join(",".join(line) for line in [*_sheet(rows, extra), []]).encode()
+    view = preview(client, case, data, "ledger.csv")
+    job = complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))
+    assert job["stage"] == "done", job
+    return view["import_id"], str(job["result"]["batch_id"])
+
+
+@pytest.mark.parametrize("extra", ["备注", "交易说明", "附言", "用途"])
+def test_a_second_text_column_withholds_neither_print(client, database, make_case, extra):
+    case = make_case("Synthetic second text")
+    _csv(client, case, [_row(card, *line) for card in CARDS for line in LEDGER], [extra])
+    assert _found(database, case) == (["100.00", "30.00", "5.00"], 0, 0)
+
+
+@carriers
+def test_a_table_of_zero_balances_states_none(client, database, make_case, carrier):
+    case = make_case("Synthetic zero balances")
+    _put(client, case, [_row(card, when, flag, amount, "0.00", number) for card in CARDS for when, flag, amount, _, number in LEDGER], carrier)
+    amounts, held, asked = _found(database, case)
+    assert (sorted(amounts), held, asked) == (["100.00", "100.00", "30.00", "30.00", "5.00", "5.00"], 0, 3)
+
+
+@carriers
+def test_a_posting_both_pages_print_counts_once_though_each_page_reads_on(client, database, make_case, carrier):
+    """Each page writes its card's own payments and both the interest: by their time the two are one ledger."""
+    case = make_case("Synthetic emptied account")
+    interest = ("2030-04-30 23:00:00", "进", "0.50", "0.50", "S9")
+    pages = [[("2030-04-01 09:00:01", "进", "1000.00", "1000.00", "S1"), ("2030-04-01 10:00:01", "出", "1000.00", "0.00", "S2"), interest],
+             [("2030-04-02 09:00:01", "进", "2000.00", "2000.00", "S3"), ("2030-04-02 10:00:01", "出", "2000.00", "0.00", "S4"), interest]]
+    _put(client, case, [_row(card, *line) for card, page in zip(CARDS, pages) for line in page], carrier)
+    assert _found(database, case) == (["1000.00", "1000.00", "2000.00", "2000.00", "0.50"], 0, 0)
+
+
+@pytest.mark.parametrize("known,expected", [("both", (3, 0, 0)), ("number", (6, 0, 3)), ("balance", (6, 0, 3))])
+def test_a_sheet_for_each_card_is_read_as_one_file(client, database, make_case, known, expected):
+    from openpyxl import Workbook
+    case = make_case("Synthetic sheets")
+    book = Workbook()
+    book.remove(book.active)
+    for title, card in zip(("甲", "乙"), CARDS):
+        sheet = book.create_sheet(title)
+        for line in _sheet([_row(card, when, flag, amount, balance if known != "number" else "", number if known != "balance" else "")
+                            for when, flag, amount, balance, number in LEDGER]):
+            sheet.append(line)
+    data = io.BytesIO()
+    book.save(data)
+    view = preview(client, case, data.getvalue(), "ledger.xlsx")
+    job = complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))
+    assert job["stage"] == "done", job
+    amounts, held, asked = _found(database, case)
+    assert (len(amounts), held, asked) == expected
+
+
+def test_the_question_outlives_the_source_that_asked_first(client, database, make_case):
+    case = make_case("Synthetic withdrawn")
+    rows = [_row(card, *line[:3], "", line[4]) for card in CARDS for line in LEDGER]
+    first = _csv(client, case, rows)
+    _csv(client, case, rows)
+    assert (len(_found(database, case)[0]), *_found(database, case)[1:]) == (6, 0, 3)
+    withdrawn = client.delete(f"/api/v1/cases/{case}/sources/{first[0]}/operation", params={"expected_batch_id": first[1]})
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert (len(_found(database, case)[0]), *_found(database, case)[1:]) == (6, 0, 3)
