@@ -2909,13 +2909,18 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        from . import case_reversals
-        if case_reversals.concerned(case_id):
+        from . import account_keys, case_reversals, counterparty_copies, evidence_resolution
+        if typed := counterparty_copies.typed(case_id):
+            # The end that typed evidence names was set aside for the party the copies name: read again.
+            evidence_resolution.rebuild(case_id)
+        if typed or case_reversals.concerned(case_id):
             # Which records are one payment decides which original a reversal of another file takes back.
             from . import event_resolution
-            event_resolution.rebuild(case_id)
+            event_resolution.rebuild(case_id, force_full=typed)
         else:
             rebuild(case_id)
+            if counterparty_copies.follow_folds(case_id):
+                account_keys.refresh(case_id)
             mirror_pairs.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)

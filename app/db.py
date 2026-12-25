@@ -1577,7 +1577,8 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty, counterparty_copies, scoped_flows
+                candidate.execute(counterparty_copies.SCHEMA)
                 source_ledger.install_source_views(candidate)
                 def source_effective_sql(case=None, rows="flows", *, cancellations=True, paired=False):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
@@ -1701,14 +1702,17 @@ def con():
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {chosen}"""
-                candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                # With the other party as the prints of the posting that stand name it (counterparty_copies).
+                def counted_sql(*args, **choices):
+                    return f"select * from {counterparty_copies.filled(f'({source_effective_sql(*args, **choices)})')}"
+                candidate.execute("create or replace view source_effective_flows as " + counted_sql())
                 # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
                 # balances, though they leave the totals.
-                candidate.execute("create or replace view source_ledger_flows as " + source_effective_sql(paired=True))
+                candidate.execute("create or replace view source_ledger_flows as " + counted_sql(paired=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
-                                  + scoped_flows.qualified(candidate, source_effective_sql("cid")))
+                                  + scoped_flows.qualified(candidate, counted_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
-                                  + scoped_flows.qualified(candidate, source_effective_sql("cid", cancellations=False)))
+                                  + scoped_flows.qualified(candidate, counted_sql("cid", cancellations=False)))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1863,6 +1867,7 @@ def con():
                 candidate.execute("create or replace macro case_visible_flows(cid,effective) as table " + scoped_flows.qualified(
                     candidate, source_ledger.with_counter_sql(case_projection.replace(text, f"from ({seen}) f"))))
                 source_ledger.install_visible_view(candidate, effective_projection)
+                candidate.execute(counterparty_copies.OTHER_NUMBERS)
                 scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
