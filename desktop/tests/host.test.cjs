@@ -524,6 +524,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     if (name === './host-policy.cjs') return policy;
     if (name === './appearance.cjs') return require('../appearance.cjs');
     if (name === './source-copies.cjs') return require('../source-copies.cjs');
+    if (name === './scratch.cjs') return require('../scratch.cjs');
     if (name === './models.cjs') return { ...require('../models.cjs'), modelService: options => {
       // Never touch the network or a real models directory from the Main harness.
       state.modelOptions = options;

@@ -18,6 +18,7 @@ const { createStartup, waitForWorkbench, agentStartup } = require('./startup.cjs
 const { createWindowShell, HEIGHT: TITLEBAR_HEIGHT } = require('./window-shell.cjs');
 const appearance = require('./appearance.cjs');
 const sourceCopies = require('./source-copies.cjs');
+const scratchFolder = require('./scratch.cjs');
 const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
@@ -638,7 +639,7 @@ else {
             const userData = await fs.realpath(app.getPath('userData')), folder = path.join(userData, 't');
             const { dataGuard } = await import(pathToFileURL(adapter).href);
             guard = dataGuard({ exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData, dataDir: await fs.realpath(dataDir),
-              scratch: folder, empty: require('./scratch.cjs').emptyScratch, speech: path.join(userData, 'agent-workbench-settings', 'speech-to-text') });
+              scratch: folder, empty: scratchFolder.emptyScratch, speech: path.join(userData, 'agent-workbench-settings', 'speech-to-text') });
             // Held up by something on the computer, it must not hold up the app.
             let late;
             await Promise.race([guard.openScratch(), new Promise((_, reject) => { late = setTimeout(() => reject(Error('The data guard does not answer')), 30000); })])
