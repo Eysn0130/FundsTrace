@@ -355,8 +355,14 @@ _SHARED_ROWS = 4
 
 
 def _sum_written(text, named):
-    """The number of a cell that may state a sum, as its digits are written, else None. A long whole number is an
+    """The number of a cell that may state a sum, without its sign, else None. A long whole number is an
     account, a serial or a date, except under a heading that names a sum (`named`)."""
+    from . import import_queue
+
+    if not named and re.fullmatch(r"\d{8,}", table_import._enum(text)):
+        return None
+    if (read := import_queue._chain_money(text)) is not None:
+        return format(abs(read), "f") if "." in text else str(abs(int(read)))  # it is padded to cents
     match = _ONE_NUMBER.fullmatch(unicodedata.normalize("NFKC", text).strip())
     if match is None:
         return None
@@ -365,7 +371,7 @@ def _sum_written(text, named):
         if not any(not part or table_import._source_currency(part) in table_import._ISO_CURRENCIES
                    for part in (word, word.lstrip(_SUM_UNITS), word.strip(_SUM_UNITS))):
             return None
-    return None if not (named or before or after) and re.fullmatch(r"\d{8,}", number) else number
+    return number
 
 
 def _may_be_a_sum(region, column, profile):
@@ -376,7 +382,8 @@ def _may_be_a_sum(region, column, profile):
 
     heading = region.headings.get(column, "")
     named = table_import.other_sum(heading)
-    written = [text for text in _written(region.cells[column]) if not import_options._NOTHING.fullmatch(text.strip())]
+    written = [text for text in _written(region.cells[column])
+               if not import_options._NOTHING.fullmatch(text.strip()) and not table_import._no_entry(text.strip())]
     figures = [number for text in written if (number := _sum_written(text, named)) is not None]
     if len(figures) * 2 < len(written) or not any(re.search("[1-9]", number) for number in figures):
         return False

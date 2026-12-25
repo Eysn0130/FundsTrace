@@ -162,14 +162,13 @@ def test_another_sum_stays_open_only_where_it_states_the_steps_too():
     ("利息", ["0.30"] * 7, False), ("可用金额", ["500.00"] * 7, False),
     ("利息", ["--", "无", "--", "12.50", "-", "3.20", "--"], False), ("另计数", ["0.333333333333"] * 7, False),
     *(("另计数", [text] * 7, False) for text in ("人民币1,250.00元", "人民币1250", "USD 1,250.00", "1,250.00美元", "$1,250",
-                                                "1.25万元", "3万", "(1,250.00)")),
+                                                "1.25万元", "3万", "(1,250.00)", "1 250.00", "1,250.00-", "-¥1,250.00", "−1,250.00")),
     ("ORG_AMT", ["5000"] * 7, False), ("机构实扣金额", ["5000"] * 7, False), ("还款金额(分)", ["12500000"] * 7, False),
     ("产品种类", ["P4"] * 7, True), ("终端", ["T009"] * 7, True), ("另计数", ["20260101"] * 7, True), ("地址", ["10.1.2.3"] * 7, True)])
 def test_an_amount_is_taken_only_where_no_other_open_column_may_hold_sums(heading, values, supported):
     # The principal's share moves an owed balance; the payment, or the interest, stands in the column beside it.
     result = moving(extra=[(heading, values)])
-    # A heading that may name the posted sum is an open rival already.
-    assert result.supported if supported else result.reason in (assessed.NOT_ITS_OWN, assessed.RIVAL)
+    assert result.supported if supported else result.reason == assessed.NOT_ITS_OWN
 
 
 def test_the_net_change_of_a_day_and_an_unread_direction_are_no_amount():
