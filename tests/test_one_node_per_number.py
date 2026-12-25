@@ -38,7 +38,7 @@ def _bank(client, cid, name, rows, number="", card="", serial=""):
 
 
 def _register(client, cid, *links):
-    accepted(client, cid, [("accounts.csv", table("account", [account(number=number, card=card) for number, card in links]))])
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=number, card=card, **{"账户开户名称": "甲"}) for number, card in links]))])
 
 
 FORMS = {"plain": _plain, "bank": _bank}
@@ -103,6 +103,34 @@ def test_the_payment_to_a_card_counts_once_in_any_table_and_order(client, databa
 
 
 @pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("holder,named,apart", [
+    ("甲", "乙", True), ("张三", "张三丰", True), ("合成贸易有限公司", "合成贸易", False), ("张三", "张*", False),
+    ("张三", "张三（活期）", False), ("张三", "待清算款项", False), ("张三", "合成银行某支行", False), ("张三", "理财产品", False)])
+def test_a_payment_to_a_registered_card_under_another_name_waits_with_a_dot(client, database, make_case, form, holder, named, apart):
+    """Only the register gives A the card, and B pays the card under ``named``. Another person's name keeps it apart:
+    the payment and A's receipt each count until someone answers, and never without a dot. A name cut short, masked or
+    annotated, or a subject of the bank's own books, names no other person: one payment."""
+    cid = make_case(f"SYN registered and named {form} {holder} {named}")
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=A, card=CARD, **{"账户开户名称": holder})]))])
+    FORMS[form](client, cid, "b.csv", [(*row[:5], named if row[4] == CARD else row[5]) for row in PAYER], B)
+    FORMS[form](client, cid, "a.csv", PAYEE, A)
+    track_all(client, cid)
+    graph, stats = (client.get(path, params={"case_id": cid}).json() for path in ("/api/graph", "/api/stats"))
+    assert (stats["flows"], stats["amount_totals"][0]["amount"], len(graph["mirror_pending"])) == (
+        (6, "2060.00", 1) if apart else (5, "1560.00", 0))
+    if not apart:
+        return
+    # The answer is about the card: with it the register's word holds, and taken back it does not.
+    [group] = graph["mirror_pending"]
+    for verdict, flows in (("same", 5), ("separate", 6), ("same", 5)):
+        answer = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+            "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": verdict,
+            "analysis_revision": client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]})
+        assert answer.status_code == 200, answer.text
+        assert client.get("/api/stats", params={"case_id": cid}).json()["flows"] == flows
+
+
+@pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("listed", ["first", "last"])
 def test_one_ledger_printed_under_the_card_and_the_account_counts_once(client, database, make_case, form, listed):
     """The bank prints one ledger twice, headed by the account and by its card: the same records, once."""
@@ -152,7 +180,7 @@ def test_two_names_are_two_counterparties_of_two_payments(client, database, make
 
 
 @pytest.mark.parametrize("last", [True, False])
-def test_the_print_that_names_the_payer_stands_for_an_asked_record(client, database, make_case, last):
+def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, database, make_case, last):
     cid = make_case(f"SYN asked and named {last}")
     _register(client, cid, (A, CARD))
     _plain(client, cid, "b.csv", PAYER, B)
@@ -163,35 +191,23 @@ def test_the_print_that_names_the_payer_stands_for_an_asked_record(client, datab
              lambda: _plain(client, cid, "card.csv", PAYEE, "", CARD, serial="7001")]
     for step in steps if last else reversed(steps):
         step()
-    for _ in range(3):
-        [row, *_] = database.q_raw("""select group_key,list(flow_id order by flow_id) ids from same_side_group_members m where case_id=?
-            and not exists(select 1 from same_side_group_pairs p where p.case_id=m.case_id and p.group_key=m.group_key and p.judged<>'')
-            group by group_key order by group_key""", [cid])
-        revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
-        answer = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
-            "group_key": row["group_key"], "member_ids": list(map(str, row["ids"])), "verdict": "same", "analysis_revision": revision})
-        assert answer.status_code == 200, answer.text
+    # One moment to the second, one balance after it: the print without the number is the numbered row's own.
+    assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
 
 
-def test_a_pending_pair_and_the_card_print_count_each_record_once(client, database, make_case):
-    """The account's file twice, once without the number, waits for an answer; the card's print adds nothing."""
-    cid = make_case("SYN pending and printed")
+def test_an_unnumbered_print_and_the_card_print_count_the_payment_once(client, database, make_case):
+    """The account's file twice, once without the number, is one payment by its moment and balance; the card's print adds nothing."""
+    cid = make_case("SYN unnumbered and printed")
     head = ["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种"]
     row = ["2026-01-06 10:00:02", A, B, "乙", "进", "500.00", "550.00", "CNY"]
     _register(client, cid, (A, CARD))
     register(client, cid, ("a.csv", _csv([*head, "交易流水号"], [[*row, "SYN7001"]])))
     register(client, cid, ("again.csv", _csv(head, [row])))
-    assert _facts(client, database, cid)[:2] == (2, "1000.00")
-    register(client, cid, ("card.csv", _csv([*head, "交易流水号"], [[row[0], CARD, *row[2:], "SYN7001"]])))
-    assert _facts(client, database, cid)[:2] == (2, "1000.00")
-    members = database.q_raw("select group_key,flow_id from same_side_group_members where case_id=?", [cid])
-    [key] = {member["group_key"] for member in members}
-    revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
-    answer = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
-        "group_key": key, "member_ids": [str(member["flow_id"]) for member in members], "verdict": "same", "analysis_revision": revision})
-    assert answer.status_code == 200, answer.text
     assert _facts(client, database, cid)[:2] == (1, "500.00")
+    register(client, cid, ("card.csv", _csv([*head, "交易流水号"], [[row[0], CARD, *row[2:], "SYN7001"]])))
+    assert _facts(client, database, cid)[:2] == (1, "500.00")
+    assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
 
 
 @pytest.mark.parametrize("separator", [" ", "-"])
@@ -311,14 +327,14 @@ def test_the_bank_beside_a_card_takes_none_from_its_account(client, database, ma
 
 
 def test_the_bank_of_an_own_ledger_printed_by_card_is_not_the_counterpartys_to_say(client, database, make_case):
-    """Texts that differ are not chosen between, whichever number the own ledger prints."""
+    """The own ledger states its bank, whichever number it prints; what another ledger writes beside it takes that away no more."""
     cid = make_case("SYN bank of a card's ledger")
     accepted(client, cid, [("accounts.csv", table("account", [{**account(number=A, card=CARD), "银行名称": ""}]))], scope_bank="")
     _bank(client, cid, "a.csv", PAYEE, "", CARD)
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
         "交易账号": B, "交易卡号": "", "交易时间": "2026-01-06 10:00:00", "收付标志": "出", "交易金额": "500.00", "交易余额": "5.00",
         "交易对手账卡号": A, "对手户名": "甲", "对手开户银行": "合成另一银行", "交易流水号": "SYN-1"})]))])
-    assert database.q_raw("select bank from resolution_entities where case_id=? and entity_id=?", [cid, A]) == [{"bank": ""}]
+    assert database.q_raw("select bank from resolution_entities where case_id=? and entity_id=?", [cid, A]) == [{"bank": "Synthetic bank"}]
 
 
 @pytest.mark.parametrize("form", FORMS)
@@ -335,9 +351,8 @@ def test_a_payment_to_ones_own_card_stays_inside_the_account(client, database, m
     assert CARD not in pages and (SHOP, A, 2, "1005.00") in lines and len(lines) <= 2
 
 
-@pytest.mark.parametrize("number", ["6222000000000018", "10086"])
+@pytest.mark.parametrize("number,folder", [("6222000000000018", False), ("6222000000000018", True), ("10086", False)])
 @pytest.mark.parametrize("banks", [("合成银行", ""), ("", "合成银行"), ("合成银行", "合成银行股份有限公司某支行")])
-@pytest.mark.parametrize("folder", [False, True])
 def test_the_own_bank_left_out_or_written_another_way_parts_no_account(client, make_case, number, banks, folder):
     from test_mirror_directory_carrier import _folder
 
@@ -354,10 +369,14 @@ def test_the_own_bank_left_out_or_written_another_way_parts_no_account(client, m
     else:
         for file in files:
             register(client, cid, file)
-    stats = client.get("/api/stats", params={"case_id": cid}).json()
-    assert (stats["flows"], stats["amount_totals"]) == (2, [{"currency": "CNY", "amount": "130.00"}])
     track_all(client, cid)
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
     graph = client.get("/api/graph", params={"case_id": cid}).json()
+    if number == "10086":  # no whole number: nothing makes it one account across files, and the pair asks with a dot
+        assert (stats["flows"], stats["amount_totals"]) == (3, [{"currency": "CNY", "amount": "230.00"}])
+        assert [(len(group["member_ids"]), group["facts"]["amount"]) for group in graph["mirror_pending"]] == [(2, "100.00")]
+        return
+    assert (stats["flows"], stats["amount_totals"]) == (2, [{"currency": "CNY", "amount": "130.00"}])
     assert sorted(node["account"] for node in graph["nodes"]) == sorted([number, B])
 
 
@@ -383,6 +402,28 @@ def test_two_holders_keep_a_short_number_apart_however_it_is_imported(client, ma
         file = (f"{amount}.csv", ("交易时间,本方账号,本方户名,本方开户行,对方账号,对方户名,借贷标志,交易金额,交易币种\n"
                                   f"2026-01-05 10:00:00,10086,{name},{bank},{SHOP},丁,贷,{amount},CNY\n").encode())
         _folder(client, cid, file) if folder else register(client, cid, file)
+    track_all(client, cid)
+    assert sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": cid}).json()["edges"]) == ["100.00", "30.00"]
+
+
+@pytest.mark.parametrize("number", ["10086", "SYN-A-01", "6222000X0002", "622200YYYY0002"])
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("first", ["folder", "table"])
+def test_a_short_or_masked_number_keeps_a_node_in_each_source(client, make_case, number, listed, first):
+    """Such a number is no complete one: a folder's ledger and another file's stay two nodes, whatever stands beside
+    it (maintainer rule, 2026-12-25). Every record counts."""
+    from test_mirror_directory_carrier import _folder
+
+    cid = make_case(f"SYN incomplete {number} {listed} {first}")
+    files = [(f"{amount}.csv", ("交易时间,本方账号,本方户名,本方开户行,对方账号,对方户名,借贷标志,交易金额,交易币种\n"
+                                f"2026-01-0{day} 10:00:00,{number},甲,合成银行,{SHOP},丁,贷,{amount},CNY\n").encode())
+             for day, amount in ((5, "100.00"), (7, "30.00"))]
+    steps = [lambda: _folder(client, cid, files[0]), lambda: register(client, cid, files[1])]
+    for step in steps if first == "folder" else reversed(steps):
+        step()
+    if listed:
+        accepted(client, cid, [("accounts.csv", table("account", [
+            account(number=number, card="", bank="合成银行", **{"账户开户名称": "甲"})]))], scope_bank=None)
     track_all(client, cid)
     assert sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": cid}).json()["edges"]) == ["100.00", "30.00"]
 

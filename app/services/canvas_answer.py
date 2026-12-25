@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_flows, canvas_library
+from . import canvas_flows, canvas_library, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -59,6 +59,8 @@ def _of_documents(facts):
 
 def again(facts, text, described=False):
     """What to tell the model when it should read on before the person is answered, else None."""
+    if facts.unread == case_database.BUSY:
+        return None
     text = _CITED.sub("", text).strip()
     if _of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
@@ -153,7 +155,9 @@ def _results(facts, cited):
             "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
     if _of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
-    if facts.unread or facts.unfinished - {canvas_flows.PAIR}:
+    if facts.unread == case_database.BUSY:
+        said.append("后台正在核对流水，" + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。") + "请稍后再问一次。")
+    elif facts.unread or facts.unfinished - {canvas_flows.PAIR}:
         said.append(("另有一次查询涉及的流水太多，超出内存或时间上限，没有算出来，以上不含那次的结果。" if blocks else
                      "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。") + "可以按时间、对方或金额缩小范围再问。")
     if canvas_flows.PAIR in facts.unfinished:

@@ -237,10 +237,9 @@ def test_an_unread_currency_reads_the_balances_as_a_known_one_does(client, make_
             rows.append([f"2030-04-{day:02d} 10:00:00", OWN, PEER, flag, f"{amount}.00", f"{balance}.00", code, "转账"])
         case_id = make_case(f"signed {code} {flag} {title}")
         _import(client, case_id, "a.csv", (f"{title}\n" if title else "").encode() + _csv(HEAD, rows))
-        return sorted((row["amount"], row["payer_account"], row["payee_account"]) for row in _flows(client, case_id)
-                      if not row["amount"].startswith("-"))  # 出 beside a minus waits in a plain ledger, whatever the currency
+        return sorted((row["amount"], row["payer_account"], row["payee_account"]) for row in _flows(client, case_id))
     known = read("USD")
-    assert len(known) == (5 if title or flag == "进" else 4) and read("XYZ") == known
+    assert len(known) == 5 and read("XYZ") == known
 
 
 def test_an_unread_currency_between_yuan_rows_proves_nothing_by_itself(client, make_case):
