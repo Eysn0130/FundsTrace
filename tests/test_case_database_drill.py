@@ -314,7 +314,9 @@ def test_unposted_workbook_rival_stays_searchable_and_confirmed_supports_keep_ph
 
     cid = make_case("Synthetic mixed carriers")
     rows = base_rows()
-    rows[0]["交易网点名称"] = "合成不同网点"
+    # Another branch beside one number, time, amount and balance is that payment again (ruling of 2026-12-24): what stays
+    # unposted is a row whose amount cannot be read.
+    rows[0]["交易金额"] = "金额不清"
     _, workbook = pair(client, cid, True, rows)
     assert workbook["rows"][2]["disposition"] == "unresolved"
     tools = _case_tools(client, cid)

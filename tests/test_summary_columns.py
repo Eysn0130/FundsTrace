@@ -194,8 +194,9 @@ def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_readin
     """The same two transactions, then again with an extra remark column: the
     outcome measured on the former reading (99d0198) is kept. Under 备注 the
     summary of the second file reads otherwise: with a transaction number its
-    rows are held beside the first's, without one nothing proves them one
-    payment, so they count and are asked (ruling of 2026-12-24). 备注1 is no
+    rows are held beside the first's; without one the two tables, alike in
+    all but the text, state one payment by rule (ruling of 2026-12-24: a
+    summary tells no two payments apart), counted once and not asked. 备注1 is no
     summary heading, so they are duplicates."""
     cid = _case(client, f"Synthetic remark dedup {with_trade_no} {extra}")
     head = ("交易流水号," if with_trade_no else "") + "交易时间,付款账号,收款账号,交易金额,摘要"
@@ -207,7 +208,8 @@ def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_readin
     assert (first["ok"], first["rows_dup"]) == (2, 0)
     if extra == "备注" and not with_trade_no:
         from app import same_side_pairs
-        assert (second["ok"], second["rows_dup"], same_side_pairs.undecided_count(cid)) == (2, 0, 2)
+        assert (second["ok"], second["rows_dup"], same_side_pairs.undecided_count(cid)) == (2, 0, 0)
+        assert client.get(f"/api/v1/cases/{cid}/stats").json()["flows"] == 2
     elif extra == "备注":
         assert (second["ok"], second["rows_dup"]) == (0, 0)
         assert second["table_summary"]["reason_counts"] == {"conflicting_field": 2}
@@ -215,8 +217,9 @@ def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_readin
         assert (second["ok"], second["rows_dup"]) == (0, 2)
         assert second["table_summary"]["reason_counts"] == {"transaction_valid": 2}
     flows = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 10}).json()
-    assert flows["total"] == 2
-    assert sorted(item["summary"] for item in flows["items"]) == ["合成摘要乙", "合成摘要甲"]
+    folded = extra == "备注" and not with_trade_no    # Both rows of each payment stay listed, one of them counts.
+    assert flows["total"] == (4 if folded else 2)
+    assert {item["summary"][:5] for item in flows["items"]} == {"合成摘要乙", "合成摘要甲"}
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "16.80"}]
 
 

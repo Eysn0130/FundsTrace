@@ -24,7 +24,8 @@ def _records(client, case_id, view):
 
 
 # H2: every sheet of one workbook is one file. A sheet alike cell by cell with another is that sheet again and counts
-# once (ruling of 2026-12-24); equal rows of sheets that differ prove nothing: each counts, and they are asked.
+# once (ruling of 2026-12-24); equal rows of sheets that differ prove nothing: each counts, and they are asked, as are
+# the two of one sheet, which write neither a number nor a balance (ruling of 2026-12-25).
 def _workbook(*sheets):
     book = openpyxl.Workbook()
     first = True
@@ -43,7 +44,7 @@ def _workbook(*sheets):
 
 
 @pytest.mark.parametrize("carrier", ["table", "directory"])
-@pytest.mark.parametrize("sheets,payments,asked", [((1, 1), 1, []), ((2, 1), 3, [2])], ids=["one-and-one", "two-and-one"])
+@pytest.mark.parametrize("sheets,payments,asked", [((1, 1), 1, []), ((2, 1), 3, [3])], ids=["one-and-one", "two-and-one"])
 def test_rows_on_the_sheets_of_one_workbook_are_rows_of_one_file(client, make_case, carrier, sheets, payments, asked):
     """A workbook in a ZIP is refused as a member type not adapted yet, so the archive carrier is the
     directory entry."""
@@ -313,12 +314,13 @@ def test_a_session_whose_former_holds_are_now_accepted_asks_for_a_new_preview(cl
     from app import db
     from app.services import import_posting_overlap
     case_id = make_case("Synthetic former holds")
-    # Rows apart by a teller code and no number: two payments now; the former reading held them.
+    # Rows apart by a teller code and no number: two payments now; the former reading counted one and held the other
+    # (none is counted for want of the other no more, ruling of 2026-12-24).
     blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
     with monkeypatch.context() as former:
         former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: ("unknown", []))
         view = _send(client, case_id, "SYN-F.csv", blob)
-    assert view["stats"]["accepted"] == 0
+    assert view["stats"]["accepted"] == 1
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
     del request[import_posting_overlap.POSTING_IDENTITY_KEY]

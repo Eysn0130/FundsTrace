@@ -61,8 +61,10 @@ def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
     steps = [load_special, lambda: _import(client, case_id, *table)]
     for step in steps if special_first else steps[::-1]:
         step()
-    assert _outcome(database, case_id) == ((2, 0, 0) if kind == "direct" else (1, 0, 0))
-    if kind == "direct":
+    # A number that only the table writes proves no one payment of two tables without an own account: both count, asked
+    # (ruling of 2026-12-25).
+    assert _outcome(database, case_id) == (((2, 0, 0) if variant == "same" else (2, 1, 0)) if kind == "direct" else (1, 0, 0))
+    if kind == "direct" and variant == "same":
         # Both ends written in full on both, no own account: one payment by rule (ruling of 2026-12-24 on tables of payers).
         assert database.q_raw("select count(*) n,count(distinct kept_id) kept from same_side_folds where case_id=?", [case_id]) == [
             {"n": 2, "kept": 1}]

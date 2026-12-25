@@ -272,19 +272,19 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
 
 @pytest.mark.parametrize("unit_open", [False, True])
 def test_rows_that_need_the_user_once_read_hold_the_upload(client, make_case, unit_open):
-    def table(note, unit_open=False, **size):
-        renamed = UNKNOWN if unit_open else {"余额": "余额(元)"}
-        head = [*[renamed.get(name, name) for name in HEAD], "交易流水号"]
+    """Ten rows under the numbers of ten booked before, with one more column of notes, in tables without an own
+    account: held for the user. (Another summary alone holds none any more, ruling of 2026-12-24.)"""
+    def table(unit_open=False, more=False, **size):
+        renamed = {**(UNKNOWN if unit_open else {"余额": "余额(元)"}), "本方账号": "付款账号", "对方账号": "收款账号"}
+        head = [*[renamed.get(name, name) for name in HEAD], "交易流水号", *(["备注"] if more else [])]
         rows = _rows(scale=100 if unit_open else 1)[:size.get("n")]
         return "\n".join(",".join(line) for line in [
-            head, *[[*row[:6], note, f"SYN{i:04}"] for i, row in enumerate(rows)]]).encode() + b"\n"
+            head, *[[*row, f"SYN{i:04}", *(["附注"] if more else [])] for i, row in enumerate(rows)]]).encode() + b"\n"
 
     case = make_case()
-    assert complete(client, case, preview(client, case, table("合成", n=10)), ready=True)["result"]["ok"] == 10
-    view = preview(client, case, table("另一种写法", unit_open), filename="再传.csv")
-    # The ten rows booked before are those payments again under another note: accepted, and no second time counted.
-    summary = view["table_summary"]
-    assert (summary["accepted"], summary["duplicate"], view["automatic"]) == (24, 10, False), summary
+    assert complete(client, case, preview(client, case, table(n=10)), ready=True)["result"]["ok"] == 10
+    view = preview(client, case, table(unit_open, more=True), filename="再传.csv")
+    assert view["table_summary"]["accepted"] == 14 and view["automatic"] is False
 
 
 def test_a_reading_named_twice_is_refused(client, make_case, monkeypatch):

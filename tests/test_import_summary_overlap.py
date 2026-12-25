@@ -468,6 +468,7 @@ def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_le
     with monkeypatch.context() as old:
         old.setattr(table_structure_reading, "summary_names", lambda: False)
         old.setattr(table_structure_reading, switch, lambda: False)
+        old.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)  # reads 摘要名称 since v15
         old.setattr(table_structure_reading, "POLICY", f"table-structure-reading-v{version}")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 53)
         old.setitem(imports._READING_GATES, "table_structure", (version, table_structure_reading.REPREVIEW))

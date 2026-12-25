@@ -146,7 +146,7 @@ def still_accounts(by_position, accounts):
     return {account for account, balances in seen.items() if len(balances) == 1 and (len(moved[account]) > 1 or balances == {0})}
 
 
-def _blocks(plan, groups, by_position, actual, records):
+def _blocks(groups, by_position, actual, records):
     """``{position: position}`` of the stretches a sheet lists again (``posting_prints.blocks``)."""
     sheets = defaultdict(set)
     for group in groups:
@@ -165,7 +165,7 @@ def _blocks(plan, groups, by_position, actual, records):
                 # Rows stated once lie between: no stretch reaches across them.
                 lines.append(posting_prints.Line(0, -pos, None, None, False, None, None))
             before, row, original = pos, by_position[pos], actual.get((member, records[pos].number))
-            clock = second(row, plan["records"][pos - 1]["details"])
+            clock = records[pos].clock
             lines.append(posting_prints.Line(pos, records[pos].number, original_cells(original), clock, clock is not None,
                                              same_ledger_repeat.decimal(row.get("balance")), same_ledger_repeat.movement(row)))
         found.update(posting_prints.blocks(lines))
@@ -173,15 +173,16 @@ def _blocks(plan, groups, by_position, actual, records):
 
 
 def _tables_of(plan, by_position):
-    """``{(member, header row): [position]}`` of the upload's tables and ``{member: [header row]}``."""
+    """``{(member, header row): [position]}`` of the upload's tables, ``{member: [header row]}`` and ``{position: row}``."""
     headed = {document["member_path"]: sorted(document.get("header_rows") or ()) for document in plan["documents"]}
-    tables = defaultdict(list)
+    tables, lines = defaultdict(list), {}
     for pos in sorted(by_position):
         entry = plan["records"][pos - 1]
+        lines[pos] = entry["source_row"]
         headers = headed.get(entry["member_path"], ())
         if index := bisect_left(headers, entry["source_row"]):
             tables[entry["member_path"], headers[index - 1]].append(pos)
-    return tables, headed
+    return tables, headed, lines
 
 
 def same_tables(plan, by_position, sheets_of):
@@ -193,9 +194,13 @@ def same_tables(plan, by_position, sheets_of):
     with its title, and has to list more than one kind of row. ``sheets_of(members)``: ``[(member, rows)]``, asked
     only for tables whose rows were read alike.
     """
-    tables, headed = _tables_of(plan, by_position)
-    row_of = lambda pos: plan["records"][pos - 1]["source_row"]
-    scope = lambda pos: by_position[pos].get("_occurrence_scope") or ""
+    tables, headed, lines_of = _tables_of(plan, by_position)
+    row_of = lines_of.__getitem__
+
+    def scope(pos):
+        # Where the user declared no bank, the scope names the file alone.
+        stated = by_position[pos].get("_occurrence_scope")
+        return stated if overlap._declared(stated) else ""
 
     def alike(groups):
         """The groups of tables, each a list of ``(header row, positions)``, whose rows were read the same."""
@@ -277,7 +282,7 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
     if not groups:
         return {}
     number = lambda pos: records[pos].number
-    links = _blocks(plan, groups, by_position, actual, records)
+    links = _blocks(groups, by_position, actual, records)
     notes = {pos: f"本行与同表第{number(kept)}行逐格相同，所在的整段在表内重复列出，与该行是同一笔，不新增资金。"
              for pos, kept in links.items()}
     alike, holders = {}, set()

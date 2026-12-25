@@ -184,11 +184,15 @@ def test_a_payment_two_kinds_of_table_brought_in_restores_as_it_was(client, data
         facts = {**FACTS, "本方户名": ("合成甲（对公）",) * 2} if at and "付款账号" in head else FACTS
         rows = [f"2026-01-01 10:0{side}:00," + ",".join(facts[name][side] for name in head) for side in (0, 1)]
         result = _imported(client, case, "file", "\n".join([",".join(("交易时间", *head)), *rows, ""]).encode("utf-8-sig"))
-        assert (result["ok"], result["rows_dup"]) == ((0, 2) if at else (2, 0))
+        # The account's own table after one of payers and payees books its own rows, and the two are folded: two payments
+        # in either order.
+        own_later = at and heads[::order] == (PARTIES, OWN_AND_COUNTER)
+        assert (result["ok"], result["rows_dup"]) == ((0, 2) if at and not own_later else (2, 0))
+        assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2
     before = _facts(client, case)
     restored = _restore(client, _package(client, case))
     assert restored.status_code == 200, restored.text
-    assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == 2
+    assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == (4 if own_later else 2)
 
 
 @pytest.mark.parametrize("how", ["file", "folder"])
@@ -452,8 +456,11 @@ def test_an_own_side_the_case_keeps_after_its_import_was_withdrawn_restores(clie
 
 @pytest.mark.parametrize("how", ["alone", "zip", "directory"])
 def test_a_row_that_conflicts_with_an_earlier_table_restores_waiting(client, database, make_case, how):
-    from test_overlap_reread_followups import four_row_versions, send
-    case, (first, differs, _) = make_case("SYN conflict " + how), four_row_versions()
+    from test_overlap_reread_followups import send
+    # One number beside another summary, in tables without an own account.
+    case, head = make_case("SYN conflict " + how), "交易流水号,交易时间,付款账号,收款账号,交易金额,摘要"
+    line = "SYN-1,2026-01-02 10:00:00,SYN-A,SYN-B,12.30,合成摘要"
+    first, differs = f"{head}\n{line}\n".encode(), f"{head},备注\n{line},合成附注\n".encode()
     send(client, case, how, [("b.csv", first)])
     send(client, case, how, [("d.csv", differs)])
     waiting = "select count(*) n from import_records where case_id=? and disposition='unresolved'"

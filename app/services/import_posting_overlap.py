@@ -1877,15 +1877,17 @@ class _CollisionRecord(NamedTuple):
     verified: bool
     event: bool
     profile: str | None
+    clock: object
 
 
-def _collision_records(plan, positions):
+def _collision_records(plan, positions, by_position):
     """Read only the immutable fields needed across comparisons, in journal order.
 
     Two rows of one key can be many pages apart. Keeping a staged record or
     its details would pin the complete payload, including all audit notes.
     """
     from app import event_resolution
+    from . import import_reprints
 
     records, paths = {}, {}
     wanted = defaultdict(set)
@@ -1900,7 +1902,8 @@ def _collision_records(plan, positions):
             # Only tagged leaves of a mixed archive are trial tables.
             profile = details.get(table.TRIAL_MEMBER_PROFILE_FIELD)
         records[pos] = _CollisionRecord(member, number, table.VERIFIED_REFERENCE_OCCURRENCE in details,
-                                        event_resolution.DETAIL_FIELD in details, profile)
+                                        event_resolution.DETAIL_FIELD in details, profile,
+                                        import_reprints.second(by_position[pos], details))
         wanted[member].add(number)
     return records, wanted
 
@@ -2641,7 +2644,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     positions = {item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group}
     positions |= similar.keys() | {pos for files in (*shared, *sheets) for found in files.values() for pos in found}
     positions |= {pos for found in restated for pos in found}
-    collision_records, wanted = _collision_records(plan, positions)
+    collision_records, wanted = _collision_records(plan, positions, by_position)
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,

@@ -937,6 +937,18 @@ def _files(rows, flow_ids):
     return {_workbook(row) or row["member_sha256"] for flow_id in flow_ids for row in rows[flow_id]}
 
 
+def _once_each(rows):
+    """``rows`` with each line of a file under one flow: a file uploaded again may support the other flow its line
+    agrees with, which makes the line no second payment. It stays with the flow that nothing else states."""
+    line = lambda row: (row["member_sha256"], row["source_row"])
+    alone = defaultdict(set)
+    for flow_id, stated in rows.items():
+        if len(lines := {line(row) for row in stated}) == 1:
+            alone[lines.pop()].add(flow_id)
+    return {flow_id: stated if len({line(row) for row in stated}) == 1 else
+            [row for row in stated if line(row) not in alone] or stated for flow_id, stated in rows.items()}
+
+
 def _two_ended(case_id):
     """``(full, partial, rows, repeats)``: a payment a table of payers and payees states, and the row of either
     one's own book.
@@ -1023,7 +1035,8 @@ def _two_ended(case_id):
     flows = sorted({flow["id"] for row, alike, near in met for flow in (row, *alike, *near)})
     if not flows:
         return set(), set(), {}, set()
-    rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
+    read, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
+    rows = _once_each(read)
     reading, blank = import_posting_overlap._number_reading, import_posting_overlap.is_placeholder
 
     def agrees(one, other):
@@ -1142,7 +1155,7 @@ def _two_ended(case_id):
                    row["id"] in torn or not proved(row, other) or not other["own"] and not again(row, other))))
                if other["id"] in usable and not stands(row) and (other["own"] or not stands(other)) and one(row, other, lambda *_: True)}
     full = {pair(facts[members[0]], facts[flow_id]) for members in joined.sets.values() for flow_id in members[1:]}
-    return full, partial, rows, {row["id"] for row, _, _ in met}
+    return full, partial, read, {row["id"] for row, _, _ in met}
 
 
 def _shared_numbers(case_id):
