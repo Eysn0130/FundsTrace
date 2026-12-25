@@ -3047,7 +3047,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     if reading and table_structure_reading.stated_totals_and_parties():
         _late_headings(headers, profile, found)
     if reading and region_rows is not None and table_structure_reading.plain_headings():
-        _late_fields(headers, profile, found, _serial_numbers(headers, profile, found, region_rows))
+        _late_fields(headers, profile, found, {base: field for header in headers
+                                               if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading:
@@ -3204,68 +3205,6 @@ class RowNumbers:
     def counts(self):
         return bool(self.numbers and self.others * 5 <= self.numbers + self.others and (
             self.low * 5 >= self.numbers * 4 or self.least < self.LOW and self.steps * 5 >= self.numbers * 4))
-
-
-class IssuedNumbers:
-    """Whether the numbers of a column show by themselves that somebody issued them to the postings: nearly all are long,
-    nearly all differ, and they do not run on one by one, unless long enough to carry a day. Whatever shows less may
-    count the rows of its export (1, No.1, 100001), and such a number makes two postings of one printed in two exports."""
-    LONG, DATED = 10 ** 6, 10 ** 12
-
-    def __init__(self):
-        self.written = self.long = self.steps = 0
-        self.seen, self.last = set(), None
-
-    def add(self, text):
-        if (text := _bare_number(text)) is None:
-            return
-        self.written += 1
-        number = int(re.sub(r"\D", "", text) or 0) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", text) else 0
-        if number < self.LONG or re.fullmatch(r"20\d\d-?\d\d-?\d\d", text):
-            return
-        self.long += 1
-        self.seen.add(text)
-        self.steps += number < self.DATED and self.last is not None and abs(number - self.last) == 1
-        self.last = number
-
-    def issued(self):
-        return bool(self.written and self.long * 5 >= self.written * 4 and len(self.seen) * 5 >= self.long * 4
-                    and self.steps * 2 < self.long)
-
-
-def _issued_numbers(index, headers, region_rows):
-    """Whether this column holds issued numbers in every table of the member that heads its columns so: each is read alike."""
-    rows, first = region_rows[:2]
-    names, tables = tuple(map(_text, headers)), []
-    for place, row in enumerate(rows):
-        if place == first or row and tuple(map(_text, row)) == names:
-            tables.append(IssuedNumbers())
-        elif row and tables and len(row) == len(headers):
-            written = [text for cell in row if (text := _text(cell))]
-            # Another table's heading row, or a line of words, holds no digit in any cell.
-            if any(re.search(r"\d", text) for text in written):
-                tables[-1].add(row[index])
-    tables = [table for table in tables if table.written]
-    return bool(tables) and all(table.issued() for table in tables)
-
-
-def _serial_numbers(headers, profile, found, region_rows):
-    """The headings that name a balance or a serial number by themselves, less each serial its numbers do not show to be issued."""
-    fields = {}
-    for index, header in enumerate(headers):
-        base = _header_parts(header, profile)[0]
-        field = _PLAIN_FIELDS.get(base)
-        if field is None or found.get(field):
-            continue
-        if field == "trade_no":
-            known = region_rows[3] if len(region_rows) > 3 and region_rows[3] is not None else {}
-            key = ("serial", index, tuple(map(_text, headers)))
-            if key not in known:
-                known[key] = _issued_numbers(index, headers, region_rows)
-            if not known[key]:
-                continue
-        fields[base] = field
-    return fields
 
 
 def _party_account(headers, profile, found, region_rows):

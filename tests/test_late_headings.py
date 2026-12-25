@@ -345,7 +345,7 @@ def test_a_sheet_or_a_file_named_after_the_account_names_the_own_side():
         assert {row["self_account"] for row in plan["rows"]} == {STATED} and len(plan["rows"]) == 4, (sheet, file)
 
 
-# Balances and serial numbers named by their own heading (table-structure-reading-v16)
+# Balances named by their own heading (table-structure-reading-v16)
 @pytest.mark.parametrize("name", ["本次余额", "结存余额", "账面余额", "账面余额(元)"])
 def test_a_heading_that_names_the_balance_is_read_without_a_question(name):
     known, plain = _read(_head(结余="余额")), _read(_head(结余=name))
@@ -353,27 +353,10 @@ def test_a_heading_that_names_the_balance_is_read_without_a_question(name):
     assert all(row["balance"] is not None for row in plain["rows"])
 
 
-@pytest.mark.parametrize("name", ["业务流水", "银行流水", "账务流水", "系统流水", "业务流水号"])
-def test_a_heading_that_names_the_serial_number_is_read_unless_it_counts_the_rows(name):
-    head, number = _head(name, 凭证号="柜员"), lambda i: (f"8{i * 37:06d}",)
-    assert [row["trade_no"] for row in _read(head, number)["rows"]] == [number(i)[0] for i in range(40)]
-    assert not any(row["trade_no"] for row in _read(head, number, version=15)["rows"])
-    # Dated numbers may follow one another; so do those of a bank that counts its postings, but these a table may give too.
-    assert [row["trade_no"] for row in _read(head, lambda i: (str(20260309000001 + i),))["rows"]] == [str(20260309000001 + i) for i in range(40)]
-    assert not any(row["trade_no"] for row in _read(head, lambda i: (str(80012345 + i),))["rows"])
-    for count in (lambda i: (str(i),), lambda i: (str(100 - i),), lambda i: (f"{i % 10 + 1:04d}",), lambda i: (f"{i + 1}.0",),
-                  lambda i: ("" if i == 7 else str(i + 1),), lambda i: ("-" if i == 7 else str(i + 1),), lambda i: (f"'{i + 1}",),
-                  lambda i: (str(i + 1 + (i > 5)),), lambda i: (str(i // 2 + 1),), lambda i: (str((2, 1, 1, 2, 3, 1)[i % 6]),),
-                  lambda i: (f"{99990 + i:,}",), lambda i: (f'="{i + 1}"',), lambda i: (f"No.{i + 1}",), lambda i: (f"第{i + 1}笔",),
-                  lambda i: (f"{i + 1}/40",), lambda i: (f"SYN{i + 1:08d}",), lambda i: (str(100001 + i),), lambda i: ("80012345",),
-                  lambda i: ("未登记" if i % 3 else f"8{i * 37:06d}",)):
-        assert not any(row["trade_no"] for row in _read(head, count)["rows"])
-
-
-def test_the_balance_now_and_an_ordinal_are_left_to_a_question():
+def test_the_balance_now_and_a_serial_number_that_may_count_rows_are_left_to_a_question():
     for name in ("当前余额", "当前账面余额"):
         assert not any(row["balance"] for row in _read(_head(结余=name))["rows"])
-    for name in ("流水序号", "交易流水序号"):
+    for name in ("流水序号", "交易流水序号", "业务流水", "系统流水", "核心流水", "业务流水号"):
         assert not any(row["trade_no"] for row in _read(_head(name, 凭证号="柜员"), lambda i: (f"8{i * 37:06d}",))["rows"])
 
 
@@ -386,9 +369,8 @@ def test_an_earlier_reading_still_reads_its_own_stamps():
 
 
 @pytest.mark.parametrize("name,number", [
-    ("流水序号", lambda n: str(n + 1)), ("业务流水", lambda n: "" if n == 3 else str(n + 1)),
-    ("业务流水", lambda n: f"{n + 1}.0"), ("业务流水", lambda n: str(n + 1 + (n > 3))),
-    ("业务流水", lambda n: f'"=""{n + 1}"""'), ("业务流水", lambda n: str(100001 + n))])
+    ("流水序号", lambda n: str(n + 1)), ("业务流水", lambda n: str(n + 1)), ("业务流水", lambda n: str(100001 + n)),
+    ("业务流水", lambda n: str(20260405000001 + n))])
 @pytest.mark.parametrize("headers", [1, 2])
 def test_two_exports_that_number_their_own_rows_count_their_common_postings_once(client, make_case, name, number, headers):
     from test_automatic_table_import import preview
@@ -403,11 +385,10 @@ def test_two_exports_that_number_their_own_rows_count_their_common_postings_once
     assert len(found["items"]) == 20
 
 
-def test_neither_competes_with_a_registered_heading_nor_with_its_own_kind():
-    beside = _read(_head("账面余额", "业务流水", 结余="余额"), lambda i: ("9.00", f"B{i:04d}"))
+def test_it_does_not_compete_with_a_registered_heading_nor_with_its_own_kind():
     known = _read(_head(结余="余额"))
+    beside = _read(_head("账面余额", 结余="余额"), lambda i: ("9.00",))
     assert [row["balance"] for row in beside["rows"]] == [row["balance"] for row in known["rows"]]
-    assert all(row["trade_no"].startswith("V") for row in beside["rows"])
     # Two of them, and nothing says which: neither is taken.
-    twins = _read(_head("业务流水", "系统流水", 凭证号="柜员"), lambda i: (f"B{i:04d}", f"A{i:04d}"))
-    assert len(twins["rows"]) == len(known["rows"]) and not any(row["trade_no"] for row in twins["rows"])
+    twins = _read(_head("账面余额", 结余="本次余额"), lambda i: ("9.00",))
+    assert len(twins["rows"]) == len(known["rows"]) and not any(row["balance"] for row in twins["rows"])

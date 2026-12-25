@@ -274,8 +274,8 @@ from .cases import ServiceError
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
 #  62  amount-sign-reading-v18: a row printed again is known by its cells and its balance, however far it stands from
 #      its first print, and balances close over it once. Two alike of one second printed against their order close too.
-#  65  table-structure-reading-v16: a balance or a serial number whose heading names it by itself (账面余额, 业务流水) is read
-#      where nothing else of the row names it; one that only counts the rows is no serial number. 63 and 64 are other lines'.
+#  65  table-structure-reading-v16: a balance whose heading names it by itself (账面余额) is read where nothing else
+#      of the row names one. 63 and 64 are other lines'.
 REREAD_GENERATION = 65
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

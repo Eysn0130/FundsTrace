@@ -264,7 +264,7 @@ def near_headings():
 
 
 def plain_headings():
-    """Balances and serial numbers named by the heading itself (importer.PLAIN_SYNONYMS)."""
+    """Balances named by the heading itself (importer.PLAIN_SYNONYMS)."""
     return _since(16)
 
 
