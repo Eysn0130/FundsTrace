@@ -55,6 +55,9 @@ STOOD = {
     "an equal payment gives way to one that still counts": ({1: [1], 2: [0]}, {1: [0]}, 0, 1, 0),
     "a payment that still counts reads differently": ({1: [0]}, {1: [-1]}, 0, 0, 1),
     "it does, and so does another": ({1: [0], 2: [1]}, {1: [-1], 2: [98]}, 0, 0, 2),
+    "a row leaves one that still counts, and its other reads differently": ({1: [0, 1]}, {1: [98]}, 0, 0, 1),
+    "both payments of a row read differently": ({1: [0, 1]}, {1: [-1, 98]}, 0, 0, 2),
+    "another takes over what the changed one said": ({1: [90, 0]}, {1: [-1, 8]}, 0, 0, 2),
     "a row leaves a payment that still counts for a new one": ({1: [0]}, {1: [8]}, 1, 0, 0),
 }
 
@@ -70,13 +73,13 @@ def test_the_reread_tells_each_payment_gained_or_lost_once(
         database.x("create temp table one_flow as select * from reread_bflows where counted order by flow_id limit 1")
         whole, = database.q_raw("select flow_id, amount from one_flow")
         for side, rows in (("bflows", before), ("aflows", after)):
-            stands = [(row, 1000 + flow if flow > 0 else whole["flow_id"], flow < 0 or flow >= 90)
+            stands = [(row, 1000 + flow if flow > 0 else whole["flow_id"], 'own' if flow < 0 else 'other' if flow >= 90 else None)
                       for row, flows in rows.items() for flow in flows]
             database.x(f"drop table reread_{side}")
             database.x(f"""create temp table reread_{side} as select o.* replace(t.r as source_row,t.f as flow_id,
                 case when t.f>=1090 then '7.00' else o.amount end as amount,
-                case when t.other then hash('other') else o.fact_digest end as fact_digest) from one_flow o,
-                (select unnest(?::bigint[]) r,unnest(?::bigint[]) f,unnest(?::boolean[]) other) t""", [list(column) for column in zip(*stands)])
+                case when t.other is not null then hash(t.other) else o.fact_digest end as fact_digest) from one_flow o,
+                (select unnest(?::bigint[]) r,unnest(?::bigint[]) f,unnest(?::varchar[]) other) t""", [list(column) for column in zip(*stands)])
         summary = upgrade_reread._diff()
         database.x("drop table one_flow")
         upgrade_reread._release()

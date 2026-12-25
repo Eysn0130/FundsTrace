@@ -871,12 +871,19 @@ def _diff():
         where case_id=(select case_id from reread_sources limit 1) and id in (select flow_id from reread_bflows where counted)""")
     # Leftovers their own rows tell alone (gained, lost, or one payment read as one other) are counted here. One that
     # also stands beside an equal flow or meets different ones is told below from its connected set, together with
-    # whatever else is left over at the same rows.
+    # whatever else is left over at the same rows. So is a row where a kept payment is not the only one left over:
+    # the kept one takes no part, and must not stand in for the partner of another.
     facing = (f"""reread_unmatched u left join reread_unmatched o on o.rank=u.rank and o.side<>u.side and """
               + " and ".join(f"o.{column} is not distinct from u.{column}" for column in _KEY))
     db.x(f"""create temp table reread_tangled as
         select side, flow_id from reread_unmatched
         where case side when 'b' then flow_id in (select bid from reread_edges) else flow_id in (select aid from reread_edges) end
+        union
+        select side, flow_id from reread_unmatched where flow_id in (select id from reread_kept)
+            and flow_id in (select bid from reread_edges union all select aid from reread_edges)
+        union
+        select side, flow_id from reread_unmatched where ({_K}) in (select ({_K}) from reread_unmatched group by {_K}
+            having bool_or(flow_id in (select id from reread_kept)) and max(rank) > 1)
         union
         select u.side, u.flow_id from {facing} group by all having count(distinct coalesce(o.flow_id, -1)) > 1""")
     size, grown = 0, db.q_raw("select count(*) n from reread_tangled")[0]["n"]
