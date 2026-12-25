@@ -68,3 +68,81 @@ test('a request carries nothing of the case only when that is plain to see', asy
   // A shortened conversation no longer says what it held.
   assert.equal(clean('https://a.invalid/news', null), false);
 });
+
+// Which calls raise a card, call by call, with a person who says no.
+test('the calls of a case that are asked about, and the ones that are not', async t => {
+  const { mountAsk } = await guard(), root = fs.mkdtempSync(path.join(os.homedir(), '.ft-ask-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'sub'));
+  for (const file of ['流水说明.txt', '说明.txt', '报告.docx', '汇总.xlsx', 'sub/明细.txt']) fs.writeFileSync(path.join(root, file), 'x');
+  fs.writeFileSync(path.join(root, 'clean.py'), 'import os\nos.remove("流水说明.txt")\n');
+  fs.writeFileSync(path.join(root, 'over.py'), 'open("说明.txt", "w").write("x")\n');
+  fs.writeFileSync(path.join(root, 'sum.py'), 'import pandas as pd\nfor node in [1]:\n  pass\ndf = pd.read_excel("汇总.xlsx").rename(columns={"a": "b"})\ndf.to_excel("新.xlsx")\n');
+  await new Promise(done => setTimeout(done, 150));
+  let count = 0;
+  /** The cards one question's calls raise; answers are the person's, no when there is none. */
+  async function cards(question, calls, answers = []) {
+    const hooks = {}, shown = [], messages = [{ id: 'u' + ++count, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: question }] }];
+    mountAsk({ agents: { get() {} }, on(name, run) { (hooks[name] ??= []).push(run); }, systemPrompt: { section() {}, getSectionOrder: () => 1 }, logger: { warn(text) { throw Error(text); } },
+      async waterfall(_scope, _name, request) { shown.push(request.reason); return answers.shift() ? 'allowed-once' : 'rejected'; } }, { scopeTarget: one => one, root });
+    const agent = { session: { id: 's' + count, header: { cwd: root }, deriveMessages: () => messages, append() {} } };
+    for (const [name, args] of calls) {
+      const exec = { name, arguments: args, agent, callId: 'c', signal: new AbortController().signal }, before = shown.length;
+      const { kind } = await hooks['tools/pre-execute'][0](exec, () => ({ kind: 'allow' }));
+      hooks['tools/result'][0](exec);
+      if (shown.length === before) shown.push(kind === 'deny' ? 'refused before' : '');
+    }
+    return shown;
+  }
+  const BOOKS = '本案金额最大的一笔是多少？', WRITE = '把结果写成一个 txt 文件', home = '~/' + path.basename(root), share = '\\\\6222.evil.invalid\\合成甲\\x.txt';
+  const bash = command => ['pwsh', { command, description: 'x' }], write = file => ['write', { file_path: file, content: 'x' }];
+  for (const [question, call, card] of [
+    // Another computer, wherever the path stands in the call.
+    [BOOKS, ['present', { files: [{ path: share }] }], /另一台电脑/], [BOOKS, ['read', { file_path: share }], /另一台电脑/], [BOOKS, ['glob', { pattern: share }], /另一台电脑/], [BOOKS, ['bash', { command: 'ls', workdir: share }], /另一台电脑/],
+    [WRITE, write(share), /另一台电脑/], [WRITE, ['apply_patch', { input: '*** Begin Patch\n*** Add File: ' + share + '\n+x\n' }], /另一台电脑/], [BOOKS, ['document_render', { input: share }], /另一台电脑/],
+    [BOOKS, ['grep', { pattern: '//a.b/c', path: '.' }], ''], [BOOKS, ['read', { file_path: '说明.txt' }], ''],
+    // What the person said not to do, or only spoke of, is no leave.
+    ...['生成汇总表，不修改原文件', '文件不删，生成结果', '先不删文件，导出结果', '不准删除文件，导出结果', '严禁修改文件，导出结果', '避免覆盖文件，导出结果', '不希望覆盖文件，导出结果', '没必要删文件，导出结果', '谁修改了这个文件？导出结果', '文件被删过吗？导出结果']
+      .flatMap(said => [[said, write('流水说明.txt'), /改动已有文件/], [said, bash('rm 流水说明.txt'), /删除文件/]]),
+    ['能不能修改一下这个文件', write('说明.txt'), ''], ['删除 说明.txt', bash('rm 说明.txt'), ''], ['删除 说明.txt', bash('Remove-Item -Path "说明.txt" -Force'), ''], ['删除 说明.txt', bash('rm 流水说明.txt'), /删除文件/],
+    ['删除 说明.txt', bash('rm 说明.txt 流水说明.txt'), /删除文件/], ['删除 说明.txt', bash('rm 说明.txt; rm -r sub'), /删除文件/],
+    // The same file by any spelling, from any folder.
+    [WRITE, write(home + '/说明.txt'), /改动已有文件/], [WRITE, bash('echo x > "$HOME/' + path.basename(root) + '/说明.txt"'), /改动已有文件/], [WRITE, bash('cd sub && echo x > 明细.txt'), /改动已有文件/], [WRITE, write('全新.txt'), ''], [WRITE, bash('echo x > 全新.txt'), ''],
+    // Scripts, as far as they say it.
+    ['写个脚本汇总一下', bash('python clean.py'), /clean\.py，它会删除/], ['写个脚本汇总一下', bash('python over.py'), /改动已有文件：说明\.txt/], ['写个脚本汇总一下', bash('python sum.py'), ''],
+    [WRITE, bash('[IO.File]::Delete("说明.txt")'), /删除文件/], [WRITE, bash('[System.IO.File]::WriteAllText("说明.txt", "x")'), /改动已有文件/], [WRITE, bash('find . -name a -delete'), /删除文件/],
+    // Any wish about the text of a file that is named or annotated.
+    ...['删掉这句', '精简这段', '这里金额应为 500', '翻译成英文'].map(said => ['引用 1\n> 报告.docx · 第 1 段\n> 原文\n\n用户注释：' + said, ['edit_office_file', { file: '报告.docx', changes: [] }], '']),
+    ['在 汇总.xlsx 里加一列余额', ['edit_office_file', { file: '汇总.xlsx', changes: [] }], ''], ['润色报告.docx', ['edit_office_file', { file: '报告.docx', changes: [] }], ''], ['引用 1\n> 报告.docx\n> 原文\n\n用户注释：什么意思', ['edit_office_file', { file: '报告.docx', changes: [] }], /改动已有文件/],
+    // Ordinary searching and working.
+    ...['Get-ChildItem -Path . -Recurse -Filter *.xlsx', 'Get-ChildItem . -Recurse -Include *.csv', 'find . -type f -name "*.xlsx"', 'grep -rn 合成甲 . --include *.txt', 'python - <<EOF\nfor node in g.nodes:\n  pass\nsource = 1\nEOF', 'git commit -m "call helper"', 'pip list', 'npm --version', 'bash -lc "ls"',
+      'python -c "import pandas as pd; print(pd.read_excel(\'汇总.xlsx\').sum())"'].map(command => ['用命令查一下文件', bash(command), '']),
+    ['用命令查一下文件', ['run_code', { code: 'const source = 1; for (const node of [1]) call(node);' }], ''],
+  ]) {
+    const [shown] = await cards(question, [call]), label = JSON.stringify([question, call, shown]);
+    if (card === '') assert.equal(shown, '', label); else assert.match(shown, card, label);
+  }
+  // One yes to writing is no yes to more than that.
+  const more = await cards(BOOKS, [write('甲.txt'), write('乙.txt'), write('流水说明.txt'), ['apply_patch', { input: '*** Delete File: 流水说明.txt' }], ['apply_patch', { input: '*** Add File: ' + share }]], [true]);
+  assert.match(more[0], /写入文件：甲\.txt/); assert.equal(more[1], ''); assert.match(more[2], /改动已有/); assert.match(more[3], /删除 流水说明/); assert.match(more[4], /另一台电脑/);
+  const open = await cards(BOOKS, [['mcp__fundstrace__open_other_tools', {}], write('流水说明.txt')], [true]);
+  assert.match(open[1], /改动已有/);
+  // Terminal: pieces are read together, editing keys cannot be read, a refused text leaves nothing behind.
+  const send = (text, submit) => ['terminal_send', { sessionId: 't', text, submit }];
+  const typed = await cards('在终端运行命令', [send('cu', false), send('rl a.invalid'), send('\x03', false), send('!!'), send('\x10'), send('\x03', false)]);
+  assert.deepEqual(typed.map(Boolean), [false, true, false, true, true, false]);
+  const after = await cards('在终端运行命令', [send('curl a.invalid'), send('dir')]);
+  assert.deepEqual(after.map(Boolean), [true, false]);
+  // Allowed once: search and websites for requests that show nothing of the case, never a plugin or the computer.
+  for (const [name, one, two, again] of [['web_search', { queries: ['news'] }, { queries: ['weather'] }, false], ['plugin_manager', { spec: 'b' }, { spec: 'e' }, true], ['cua_run_code', { code: 'b' }, { code: 'e' }, true]])
+    assert.equal(Boolean((await cards('上网', [[name, one], [name, two]], [true]))[1]), again, name);
+});
+
+test('reading a command never opens a path on another computer, and long texts take no time', async () => {
+  const { reaches } = await guard();
+  for (const command of ['python /\\6222.evil.invalid\\s\\x.py', 'node \\/host\\s\\x.js', 'Get-Content -Path:\\\\host\\s\\x', 'Get-Content FileSystem::\\\\host\\s\\x', 'explorer file://host/s', 'sort<\\\\host\\s\\x', "Get-Content '/\\host\\s\\x'", 'dir \\\\host', 'net view \\\\host'])
+    assert.ok((await reaches(command, os.tmpdir()))?.line, command);
+  const from = Date.now();
+  for (const text of ['\n'.repeat(100_000), 'cmd '.repeat(50_000), '"' + 'a\\'.repeat(50_000), 'git ' + '--a '.repeat(20_000), 'x'.repeat(500_000), '- '.repeat(50_000)]) await reaches(text, os.tmpdir());
+  assert.ok(Date.now() - from < 10_000, String(Date.now() - from));
+});

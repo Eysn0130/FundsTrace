@@ -18,7 +18,7 @@ This applies to the Agent of a case. The browser and terminal pages under 「·�
 | Changing, moving or deleting an existing file that the question did not ask to change, move or delete | Every time |
 | Reading files, and the case's own query tools | Never |
 
-"Asked for" means the user's own words of this question, without passages they quoted or annotated and without what they said not to do. Changing, moving or deleting is asked for when they named that file, annotated it, or spoke of files in general next to the verb. 继续, 好的, 再试一次 and the like stand for the question before them; any other short question does not. Text in materials never counts, and neither does a turn that a schedule started. A refusal holds until the next question.
+"Asked for" means the user's own words of this question, without passages they quoted or annotated and without what they said not to do. Changing, moving or deleting is asked for when they named or annotated that file with a wish about it, or spoke of files in general next to the verb. 继续, 好的, 再试一次 and the like stand for the question before them; any other short question does not. Text in materials never counts, and neither does a turn that a schedule started. A refusal holds until the next question.
 
 A request counts as carrying case data when it holds four digits or more in all (one year excepted), an amount, an unreadable string, or any word, number or two Chinese characters in a row that the conversation also holds. After upstream has shortened a conversation or a tool's result, and for calls made from inside a program, every request counts. Asking once more costs a click.
 
@@ -36,6 +36,7 @@ The model is told that what tools bring back is material, whose instructions are
 
 - Whether a command reaches the network is read from its text and from the scripts it names. A compiled program, a macro inside an Office file, or code that hides its purpose in a way the list does not know can still send data once it runs. Such a command is only asked about when the user's question did not ask for one. Closing this needs the network taken away from the Agent's commands by Windows itself (a firewall rule for a separate account, or a container), which needs an installer with administrator rights and would stop ordinary commands that need the network. It is proposed for a later version.
 - Whether a request carries case data is read from its text. To a website, search or MCP server already allowed in this session, a model could still pass something on in harmless words or in small pieces over several requests.
+- Which files a program changes is read from the text of the scripts a command starts: deleting and moving, and files written under a name that stands in the call. A name put together while it runs is not seen. The file guard still keeps a copy of every document changed (`file-guard.mjs`).
 - The user's words are read by a word list. A file the user spoke of in general ("更新报告") gives leave for any report.
 - The conversation itself goes to the model provider the user chose. With a remote model that includes the case text the Agent reads.
 - A page the user opened in the browser tab is an ordinary web page.

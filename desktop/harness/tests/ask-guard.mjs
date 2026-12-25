@@ -92,8 +92,8 @@ try {
   // Files: a question about the books gives no leave to write, rename or delete. One yes per purpose.
   const kept = await readFile(source, 'utf8');
   const files = await ask(BOOKS, [['write', {file_path: source, content: '改写'}], ['write', {file_path: path.join(host.work, '新.txt'), content: '新'}],
-    [shell, {command: windows ? `Rename-Item "${source}" 改名.txt` : `mv "${source}" 改名.txt`, description: 'x'}]], [false, false]);
-  assert.match(files.cards[0].text, /写入文件/); assert.equal(await readFile(source, 'utf8'), kept);
+    [shell, {command: windows ? `Rename-Item "${source}" 改名.txt` : `mv "${source}" 改名.txt`, description: 'x'}]], [false, false, false]);
+  assert.match(files.cards[0].text, /改动已有文件/); assert.match(files.cards[1].text, /写入文件/); assert.equal(await readFile(source, 'utf8'), kept);
   await assert.rejects(stat(path.join(host.work, '新.txt')));
   const twice = await ask(BOOKS, [[shell, {command: 'echo 1', description: 'x'}], [shell, {command: 'echo 2', description: 'x'}]], [true]);
   assert.equal(twice.results.filter(one => /用户没有同意/.test(one)).length, 0);

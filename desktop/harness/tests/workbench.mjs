@@ -56,7 +56,7 @@ try {
   // An HTML page in the case folder is shown in the file area, and its script, which asks for the app's API, does not run.
   {
     const composer=first.locator('[data-conversation-variant=main] [data-composer-input]').first();
-    await composer.click(); await composer.pressSequentially('FT-PROBE',{delay:5}); await composer.press('Enter');
+    await composer.click(); await composer.pressSequentially('FT-PROBE 保存网页',{delay:5}); await composer.press('Enter');
     await until(async()=>/write-(ok|denied)/.test((await transcriptText()).slice((await transcriptText()).lastIndexOf('FT-PROBE'))),'the probe page was not written');
     const sid=await first.locator('[data-conversation-region="chat"]').first().getAttribute('data-conversation-session');
     await page.evaluate(sid=>window.FundsAgentOutputs.openTarget({address:'dsh-resource://file/session/'+sid+'/probe.html',sessionId:sid}),sid);

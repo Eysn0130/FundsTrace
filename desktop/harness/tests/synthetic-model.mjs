@@ -99,7 +99,7 @@ export function apply(ctx) {
         return;
       }
       // "FT-PROBE" writes an HTML page into the case folder that tries to read the app's API when previewed.
-      const probe = lastUser.some(block => block.type === 'text' && block.text === 'FT-PROBE');
+      const probe = lastUser.some(block => block.type === 'text' && block.text.startsWith('FT-PROBE'));
       const writeAsk = probe ? 'FT-WRITE probe.html'
         : lastUser.findLast(block => block.type === 'text' && /^FT-WRITE \/\S+$/u.test(block.text))?.text;
       if (writeAsk) {
