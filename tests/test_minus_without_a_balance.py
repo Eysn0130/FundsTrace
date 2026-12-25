@@ -493,3 +493,19 @@ def test_a_part_printed_again_turns_no_row_of_the_whole():
             _row(1, "", "88.00", "进", "388.00", "S1")]
     assert _ways(rows) == ["out", "in", "out", "out", "in"]
     assert _ways([*rows, *rows[1:]]) == ["out", "in", "out", "out", "in", "in", "out", "out", "in"]
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_two_overlapping_exports_under_a_header_each_count_every_row(newest):
+    """The rows the second export shares with the first join its first new row to a balance."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种"]
+    first = [(1, "50.00", "1050.00", "in"), (2, "30.00", "1020.00", "out"), (3, "20.00", "1000.00", "out"),
+             (4, "40.00", "1040.00", "in"), (5, "7.00", "1033.00", "out")]
+    second = [*first[3:], (6, "9.00", "1024.00", "out"), (7, "60.00", "964.00", "out"), (8, "25.00", "989.00", "in")]
+    days = [*second[::-1], None, *first[::-1]] if newest else [*first, None, *second]
+    rows = [headers if day is None else [f"2030-06-{day[0]:02d} 09:00:00", A, B, day[1], day[2], "CNY"] for day in days]
+    plan = table_import.parse(_csv(headers, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    ways = {(days[at[row["_source_row"]]][0], "in" if row["payee_account"] == A else "out") for row in plan["rows"]}
+    assert ways == {(day, way) for day, _, _, way in {*first, *second} if day > 1}
