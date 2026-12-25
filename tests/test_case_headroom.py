@@ -1,4 +1,6 @@
 """Whole-case rebuilds outside an import borrow write headroom (P5, 2026-12-16), and a large case's run as an import's."""
+import threading
+
 import pytest
 
 from app import db, evidence_resolution, mirror_pairs
@@ -156,7 +158,8 @@ def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, 
 
     class Admission:
         def acquire(self, blocking=True, timeout=-1):
-            waited.append(timeout)
+            if threading.current_thread().name != "ledger-identity":  # its own loans, beside the withdrawal
+                waited.append(timeout)
             return False if busy else admission.acquire(blocking, timeout)
 
         def __getattr__(self, name):
@@ -171,7 +174,8 @@ def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, 
     policies.clear()
     monkeypatch.setattr(db, "_read_admission", Admission())
     assert withdraw(client, cid, sources[0]) == 200
-    assert waited == [imports.READER_WAIT_SECONDS if large else 0] and policies
+    # Asked for the loan and, once it is lent, for the settings; a reader that does not end is waited for once.
+    assert waited == [imports.READER_WAIT_SECONDS if large else 0] * (1 if busy else 2) and policies
     # The planner's order is left out of every import; one thread only of a large one.
     assert policies[0][1] == (set() if busy else LARGE_CASE[1])
     assert (policies[0][0] == "1") is (large and not busy)
