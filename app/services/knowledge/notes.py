@@ -7,12 +7,9 @@ from urllib.parse import quote
 
 from . import library
 from . import review
-from .wiki_links import links, rewrite
+from .wiki_links import links, rewrite, without_broken
 from .engine import read, write
 from .materials import lost
-
-
-_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
 
 
 def fields(data, draft=False):
@@ -38,43 +35,6 @@ def wiki_page(visible, data):
             or data["version"] != page["version"]):
         raise ValueError("此页面不可编辑或版本已更新。请重新打开页面。")
     return page
-
-
-def _paragraph(match):
-    """The whole paragraph, list or table around a link and where the link stands in it."""
-    text = match.string
-    start = max((end.end() for end in _BLANK_LINE.finditer(text, 0, match.start())), default=0)
-    end = _BLANK_LINE.search(text, match.end())
-    part = text[start:end.start() if end else len(text)]
-    return part.strip(), match.start() - start - (len(part) - len(part.lstrip()))
-
-
-def _kept_labels(shown, stored, held):
-    """{page id: [(paragraph, the words its link had)]} where the reader shows its own words for a page whose original
-    is lost. `held` gives that page for each link target the reader shows. Projection keeps links in number and order."""
-    kept = defaultdict(list)
-    pairs = links(shown), links(stored)
-    if len(pairs[0]) == len(pairs[1]):
-        for now, was in zip(*pairs):
-            slug, _, label = now[1].replace("\\|", "|").partition("|")
-            page = held.get(slug)
-            if page and label == page["title"]:
-                kept[page["id"]].append((_paragraph(now), was[1].replace("\\|", "|").partition("|")[2]))
-    return kept
-
-
-def _kept_words(match, kept, title):
-    """What a link shown with the reader's words said before. All such links look alike while the original is lost,
-    and one may have said an amount, so nothing but an untouched paragraph tells which was which."""
-    if not kept:
-        return "相关页"  # A link made now: nothing the lost original said can be checked.
-    here = {words for paragraph, words in kept if paragraph == _paragraph(match)}
-    if len(here) == 1:
-        return here.pop()
-    every = {words for _, words in kept}
-    if every <= {"", title}:
-        return title if title in every else ""
-    raise ValueError("这一段里的双链指向待补原件的条目，原来的显示文字现在无法核对。请保留这一段原样，自己写明这条双链的显示文字，或先补回原件再改。")
 
 
 def _wiki_edit(root, before, view, page, data, resolve, targets):
@@ -109,7 +69,7 @@ def _wiki_edit(root, before, view, page, data, resolve, targets):
     if target is not None:
         same_text = content == stored
     else:
-        # The words of a link can be the reader's own (_kept_words), so the stored text counts too, unless it is held.
+        # The words of a link can be the reader's own, so the stored text counts too, unless it is held.
         same_text = (content == page.get("body", page["content"])
                      or not page.get("revision_held") and content == (raw["content"] if stored is None else stored))
     if same_text:
@@ -174,13 +134,20 @@ def prepare(root, before, data):
         canonical[review.folded_slug(p["slug"])].add(p["id"])
 
     targets = {}
-    held = {p["slug"]: p for p in visible if p.get("risk") == "source"}
-    withheld = {p["id"]: p for p in held.values()}
-    kept = {}
-    if withheld and target is None and key:
-        shown = next(p for p in visible if p["id"] == key)
-        edit = (view.get("page_edits", {}).get(key) or {}).get("content") if wiki else None
-        kept = _kept_labels(shown.get("body", shown["content"]), edit or by_id[key]["content"], held)
+    withheld = {p["id"]: p["title"] for p in visible if p.get("risk") == "source"}
+    was = None
+
+    def hidden(dest, number):
+        """The label that link `number` of the stored text has, which the reader could only number."""
+        nonlocal was
+        if was is None:
+            edit = (view.get("page_edits", {}).get(key) or {}).get("content") if wiki and not wiki.get("revision_held") else None
+            text = edit or by_id[key]["content"] if key else ""
+            was = links(text if edit or not wiki else without_broken(text))
+        slug, _, label = was[number - 1][1].replace("\\|", "|").partition("|") if 0 < number <= len(was) else ("", "", "")
+        if slug != by_id[dest]["slug"] or not label.strip():
+            raise ValueError("双链的原显示文字无法核对，请重新打开页面，或自己写明这条双链的显示文字。")
+        return label
 
     def resolve(match):
         name, _, label = match[1].replace("\\|", "|").partition("|")
@@ -194,13 +161,11 @@ def prepare(root, before, data):
         if dest == key:
             raise ValueError("请移除页面对自身的引用。")
         page = by_id[dest]
-        if dest in withheld and label.strip() in ("", withheld[dest]["title"]):
-            # The reader's own words for it must not outlast the lost original.
-            words = _kept_words(match, kept.get(dest), page["title"])
-            if not words and not wiki:
-                targets[page["slug"]] = dest
-                return "[[" + page["slug"] + "]]"
-            label = words or page["slug"]
+        number = review.hidden_label(withheld[dest], label.strip()) if dest in withheld else None
+        if number is not None:
+            label = hidden(dest, number)
+        elif dest in withheld and label.strip() in ("", withheld[dest]):
+            label = page["title"]  # shown as the reader's notice until the original is back
         elif wiki and (dest not in withheld and slugs.get(page["slug"]) != dest or "|" in label):
             raise ValueError("请检查双链目标和显示文字。")
         if len(canonical[review.folded_slug(page["slug"])]) != 1:

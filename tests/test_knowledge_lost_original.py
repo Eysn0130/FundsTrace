@@ -1,5 +1,7 @@
 """One missing or damaged original withholds its own document and pages only, until the same file is supplied again."""
+from contextlib import nullcontext
 import json
+import re
 
 import pytest
 from knowledge_fixtures import SECOND, damage_original, page
@@ -163,7 +165,7 @@ def test_a_note_keeps_the_words_of_its_links(desk):
     def prepare(content):
         return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
 
-    assert prepare("说明。\n\n" + shown) == "说明。\n\n" + text
+    assert prepare("说明。" + shown) == "说明。" + text.replace("[[claim]]", f"[[claim|{row(intact, 'p-claim')['title']}]]")
     # A link made while the original is lost keeps no word of the reader's notice either.
     assert "待补原件" not in prepare(shown + f"[[{row(now, 'other')['title']}]]")
 
@@ -173,32 +175,30 @@ def test_an_amount_never_moves_to_another_link(desk):
     root = paths.case_root("7")
     path = root / library.state(root)["head"] / "view.json"
     view = engine.read(path)
-    first = "首期退款 1,000 元，\n见 [[Topic|人民币 500.00 元]]。尾期退款，另见 [[Topic|人民币 900.00 元]]。"
-    last = "- 甲 [[Topic|人民币 1.00 元]]\n- 甲 [[Topic|人民币 2.00 元]]"
-    view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", first + "\n\n" + last))
+    first, last = "[[Topic|人民币 500.00 元]]", "[[Topic|人民币 900.00 元]]"
+    text = f"# 首期\n见 {first}\n\n见 {last}，标题是 [[Topic|关联页]]。"
+    view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", text))
     view["note_ids"] = ["n1"]
     view["graph"]["nodes"].append({"slug": "synthesis/ft-1"})
     engine.write(path, view)
     damage_original(path_of(intact, 1), "missing")
     now = bind(client, window, request=3).json()
     shown = row(now, "n1")["content"]
-    one, two = shown.split("\n\n")
-    link = one[one.index("[["):one.index("]]") + 2]
-    assert "人民币" not in shown and shown.count(link) == 4
+    one, two, plain = re.findall(r"\[\[.+?\]\]", shown)
+    assert "人民币" not in shown and "关联页" not in shown and len({one, two, plain}) == 3
 
     def prepare(content):
         return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
 
-    assert prepare(two) == last
-    assert prepare(two + "\n\n" + one) == last + "\n\n" + first
-    assert prepare("补充。\n\n" + shown + "\n\n再补充。") == "补充。\n\n" + first + "\n\n" + last + "\n\n再补充。"
-    # In a paragraph that changed, which of them a link was cannot be told: nothing is guessed.
-    for content in (one.replace("首期", "尾期").replace("1,000", "2,000"), "首期退款，另见" + one.split("另见")[1],
-                    "首期退款 1,000 元，\n另见" + one.split("另见")[1], two.split("\n")[1], "合计 " + link, shown + "\n\n合计 " + link):
-        with pytest.raises(ValueError, match="先补回原件"):
-            prepare(content)
-    # The user can always say it anew.
-    assert prepare(two.split("\n")[1].replace(row(now, "other")["title"], "第二笔")) == "- 甲 [[Topic|第二笔]]"
+    assert prepare(shown + "补充") == text + "补充"
+    # However the text around them changes, each link is the one it was.
+    assert prepare(shown.replace("# 首期\n", "# 首期\n\n")) == text.replace("# 首期\n", "# 首期\n\n")
+    assert prepare(f"见 {two}") == f"见 {last}"
+    assert prepare(f"尾期 {two}，首期 {one}，又 {two}") == f"尾期 {last}，首期 {first}，又 {last}"
+    assert prepare(f"新 {plain}") == "新 [[Topic|关联页]]"
+    for number in ("0", "3", "99"):  # no such label of its own
+        with pytest.raises(ValueError, match="无法核对") if number != "3" else nullcontext():
+            assert prepare(one.replace("文字 1", "文字 " + number)) == "[[Topic|关联页]]"
 
 
 def test_adding_the_lost_file_again_points_to_its_document(desk):
