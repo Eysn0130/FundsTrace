@@ -454,7 +454,8 @@ def test_a_withdrawal_that_moves_the_card_moves_the_reading(client, database, ma
     if not stated_twice:
         assert kept == (5, "1050.01", "320.00", {SHOP: ("1000.01", "20.00")})
     from app import own_transfers
-    assert own_transfers._find(database.con(), case_id) is False
+    with database._lock:
+        assert own_transfers._find(database.con(), case_id) is False
 
 
 def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, make_case, monkeypatch, tmp_path):
@@ -1225,9 +1226,10 @@ def test_a_change_of_anything_the_finding_reads_is_seen(client, database, make_c
     own_transfers.refresh(database.con())
     before = database.q(marks)
     database.x(change)
-    own_transfers.refresh(database.con(), int(case_id))
-    assert database.q(marks) != before
-    assert not own_transfers._find(database.con(), int(case_id))
+    with database._lock:
+        own_transfers.refresh(database.con(), int(case_id))
+        assert database.q(marks) != before
+        assert not own_transfers._find(database.con(), int(case_id))
 
 
 def test_every_change_of_a_case_finds_its_own_moves_again_at_once(client, database, make_case, monkeypatch):
@@ -1241,7 +1243,9 @@ def test_every_change_of_a_case_finds_its_own_moves_again_at_once(client, databa
 
     def changed(case_id, expected):
         assert asked() and _found(database, case_id) == expected
-        assert not own_transfers._find(database.con(), int(case_id)) and _found(database, case_id) == expected
+        # The worker of the ledger identities derives the case again on the same connection: only its lock keeps the two apart.
+        with database._lock:
+            assert not own_transfers._find(database.con(), int(case_id)) and _found(database, case_id) == expected
         assert opened() == []
 
     def withdraw(which):
