@@ -1760,10 +1760,11 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     with db.transaction():
         analysis = analysis_snapshot.revision(int(case_id))
     # A column the user confirmed under the same heading row is offered again, asking no model.
-    items, remembered = {}, {}
+    items, remembered, texts = {}, {}, {}
     for position, key, columns, scope, headings in asks:
         member, header, code = key
         region = (member, header)
+        texts[region] = headings
         if region not in remembered:
             prefix = position.rsplit(":", 1)[0]
             remembered[region] = {
@@ -1788,6 +1789,10 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         entry = regions.get(region) if ends.get(region) == scope["region_last_row"] else None
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
                            {**scope, "fields": fields}, headings, queue, entry)
+    # A column left out only because it is no marker has nothing open once the marker is remembered.
+    skipped = [(position, key, reason) for position, key, reason in skipped
+               if not (reason == SHAPE_VETO and "direction" in remembered.get(key[:2], ())
+                       and not _open_uses(texts[key[:2]].get(int(key[2][1:]), ""), policy))]
     # Never hold the plan mutex while waiting for a case writer. Polls
     # can already own read admission when they copy the published plan.
     with db._lock, _plans_lock:
