@@ -57,7 +57,7 @@
       internal_event_missing_own_entry: '内部转账缺少范围内双方本方记录',
       unresolved_source_records: '案内有尚未界定账簿或时段的来源记录',
       currency_evidence_unknown: '相关记录币种未确定',
-      source_currency_unproved: '原件未明确提供币种，历史默认值仍待核',
+      source_currency_unproved: '原件写了币种但现有依据读不出，这些记录的币种仍待核',
       ambiguous_own_entry_direction: '相关本方记录的收支方向尚未明确'
     };
     for (const reason of value.reasons || []) {

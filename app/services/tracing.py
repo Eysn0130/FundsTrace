@@ -52,7 +52,8 @@ BATCH_STEP_LIMIT = 10
 # whose times touch it, no longer at midnight.
 # v26: a ledger whose flags all say the opposite of its balances is read from its own cells too.
 # v27: a ledger that begins with the inflow needs no record before it: the inflow's own balance says what it found.
-TRACE_POLICY = "trace-window-v27"
+# v28: a table without a currency column and a blank currency cell are in CNY, as the maintainer rules: no open currency.
+TRACE_POLICY = "trace-window-v28"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
