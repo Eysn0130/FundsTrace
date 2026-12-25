@@ -131,13 +131,27 @@ def test_a_card_of_both_currencies_is_the_account_where_no_two_ledgers_meet(clie
     assert _keys(database, cid) == {(CARDS[0], STEM, "CNY"), (USD, STEM, "USD")}
 
 
-@pytest.mark.parametrize("cards", [False, True])
+@pytest.mark.parametrize("links", [((STEM, CARDS[0]), (CNY, CARDS[0])), ((STEM, CARDS[0]), (CNY, CARDS[0]), (USD, CARDS[0]))])
+def test_a_card_registered_with_the_account_and_its_ledgers_is_the_accounts(client, database, make_case, links):
+    """B pays the card 500, which the account's own ledger books."""
+    cid = make_case(f"SYN card of account and ledgers {links}")
+    _carded(client, cid, *links)
+    _bank(client, cid, STEM, [("2026-01-05 11:00:00", "进", "1000.00", "1000.00", SHOP, "丁"), ("2026-01-06 10:00:02", "进", "500.00", "1500.00", PEER, "乙"),
+                              ("2026-01-07 11:00:00", "进", "5.00", "1505.00", SHOP, "丁")])
+    _bank(client, cid, PEER, [("2026-01-05 10:00:00", "进", "5000.00", "5000.00", SHOP, "丁"), ("2026-01-06 10:00:00", "出", "500.00", "4500.00", CARDS[0], "甲"),
+                              ("2026-01-07 10:00:00", "进", "5.00", "4505.00", SHOP, "丁")], name="b.csv")
+    flows, total, pages, _ = _facts(client, database, cid)
+    assert (flows, total, set(pages)) == (5, "6510.00", {STEM, PEER, SHOP})
+
+
+@pytest.mark.parametrize("cards", ["", "whole", "split"])
 def test_a_second_ledger_named_only_as_a_counterparty_is_not_the_first(client, database, make_case, cards):
     """B pays 500 to CNY1 and 500 to CNY0, or to their cards; only CNY0's ledger is in the case, and it books its own 500 once."""
     cid = make_case(f"SYN second ledger only named {cards}")
-    second, first = CARDS if cards else (STEM + "CNY1", CNY)
+    first, second = CARDS if cards else (CNY, STEM + "CNY1")
     if cards:
         _carded(client, cid, (STEM, ""), (CNY, first), (STEM + "CNY1", second))
+        second = f"{second[:4]} {second[4:8]} {second[8:12]} {second[12:]}" if cards == "split" else second
     else:
         _registers(client, cid)
     _bank(client, cid, PEER, [("2026-01-05 10:00:00", "进", "5000.00", "5000.00", SHOP, "丁"),

@@ -861,11 +861,14 @@ def _currency_ledgers(case, declarations, stated):
         cards.setdefault(key(card), set(map(key, accounts)))
 
     @lru_cache(maxsize=65536)
-    def accounts_of(number, through=()):
+    def accounts_of(number):
         """The accounts a card is stated for, through other cards of theirs; another number is its own."""
-        if number not in cards or number in through:
-            return frozenset((number,))
-        return frozenset().union(*(accounts_of(account, (*through, number)) for account in cards[number]))
+        seen, reach, found = set(), [number], set()
+        while reach:
+            if (one := reach.pop()) not in seen:
+                seen.add(one)
+                reach.extend(cards[one]) if one in cards else found.add(one)
+        return frozenset(found or (number,))
 
     @lru_cache(maxsize=65536)
     def group(number):
@@ -879,7 +882,9 @@ def _currency_ledgers(case, declarations, stated):
         return number
 
     def currency_accounts(card, currency=None):
+        # Registered with the account itself, too, the card tells of no ledger but the account's.
         return {account for account in accounts_of(card) if account != card and (found := account_keys.currency_ledger(account))
+                and found[1] not in accounts_of(card)
                 and currency in (None, account_keys.currency_code(found[0][-4:-1]))}
 
     # The numbers whose ledger of a currency the case holds, and those its records name anywhere. A card stands for
@@ -896,16 +901,19 @@ def _currency_ledgers(case, declarations, stated):
             if len(told) == 1 and (len(accounts_of(number)) == 1 or printed.isdisjoint(told)):
                 [number] = told
             ledgers[group(number), currency].add(number)
-        lettered = "regexp_matches(number,'[A-Za-z]{3}[^A-Za-z]{1,8}$')"
-        for row in db.q_raw(f"""select distinct number,currency from (
+        carded = {card for card in cards if currency_accounts(card)}
+        for row in db.q_raw("""select distinct number,currency from (
                     select unnest([payer_account,payee_account,self_account]) number,coalesce(currency,'') currency from flows where case_id=?
                     union all select unnest([own_card,own_account]),'' from flow_source_cards where case_id=?)
-                where {lettered} or number in (select unnest(?::varchar[]))""",
-                [case.case_id, case.case_id, sorted(card for card in cards if currency_accounts(card))]):
+                where regexp_matches(number,'[A-Za-z]{3}[^A-Za-z]{1,8}$') or number in (select unnest(?::varchar[]))
+                    or ? and not regexp_full_match(number,'[0-9A-Za-z]*')""",
+                [case.case_id, case.case_id, sorted(carded), bool(carded)]):
             number = key(row["number"])
             if account_keys.currency_ledger(number) is not None:
                 written.add(row["number"])
                 named = {number}
+            elif number not in carded:
+                continue
             else:
                 named = currency_accounts(number, account_keys.currency_code(row["currency"]))
             for number in named:
