@@ -452,6 +452,32 @@ def test_a_write_short_of_memory_asks_the_local_models_to_make_way(database, mon
     assert db._current_limit(db.con()) == GiB
 
 
+def test_on_a_small_computer_a_large_write_holds_the_models_even_with_memory_to_spare(database, monkeypatch):
+    """With the full loan at hand when it starts, a model starting meanwhile would still take the write's memory."""
+    from contextlib import contextmanager
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 12 * GiB)
+    held = []
+
+    @contextmanager
+    def hold():
+        held.append(True)
+        yield True
+        held.pop()
+
+    monkeypatch.setattr(db, "_memory_relief", None)
+    monkeypatch.setattr(db, "_relief_always", False)
+    db.set_memory_relief(hold, always=True)
+    with db.memory_headroom("test", relieve=True) as limit:
+        assert held == [True] and limit == 4 * GiB
+        with db.memory_headroom("test", relieve=True):
+            assert held == [True]  # the same write asks once
+    assert held == []
+    with db.memory_headroom("test"):
+        assert held == []  # an ordinary write never asks
+
+
 def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monkeypatch):
     db._set_memory_limit(db.con(), GiB)
     monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))

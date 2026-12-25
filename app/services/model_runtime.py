@@ -1206,6 +1206,11 @@ class ModelRuntime:
                 if self._lease is None:
                     self._arm_idle()
 
+    @property
+    def small_memory(self):
+        """Whether this computer cannot hold all the models at once: every large write takes their memory first."""
+        return self._split
+
     @contextmanager
     def hold_for_write(self):
         """Give the models' memory to a large database write. Yields whether it is held.

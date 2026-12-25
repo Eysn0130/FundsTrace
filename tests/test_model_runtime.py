@@ -664,6 +664,7 @@ SMALL = 16 * 1024 ** 3
 
 def test_with_little_memory_the_review_model_replaces_the_first_answer_models(lab):
     runtime = lab.runtime(total_memory=SMALL)
+    assert runtime.small_memory and not lab.runtime(total_memory=32 * 1024 ** 3).small_memory
     with runtime.lease(mr.FIRST) as provider:
         first = lab.pids(runtime)
         assert set(first) == set(mr.FIRST)
