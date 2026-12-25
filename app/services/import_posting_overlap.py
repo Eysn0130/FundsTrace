@@ -2635,7 +2635,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     # Rows of two files may print one posting under other facts, and so may one table read twice.
     shared = import_reprints.shared(plan, incoming, by_position, file_of) if container or evidence else []
     moved = set()
-    restated = import_reprints.restated(plan, incoming, by_position, file_of, moved)
+    restated = import_reprints.restated(plan, incoming, by_position, moved)
     sheets = import_reprints.sheets(plan, incoming, file_of)
     if not twice and not collisions and not similar and not shared and not restated and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
@@ -2829,8 +2829,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return _issued_numbers(named[0]) if named is not None and not any(
             character.isdigit() for text in _unnamed_texts(named[1]) for character in str(text)) else None
 
+    carded = {}
+
     def own_card(pos):
-        """The own card a row writes (empty where its cell is blank) and its column (from 1), or None."""
+        """The own card a row writes (empty where its cell is blank) and its column (from 1), or None. A row that names
+        no card is on the card of the row told to be the same posting."""
+        if pos in carded:
+            return carded[pos]
         record = collision_records.get(pos)
         original = actual.get((record.member, record.number)) if record is not None else None
         columns = roles[record.member, original[0]].get("self_card", ()) if original and original[2] else ()
@@ -2908,18 +2913,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return None if told_whole(row) and told_whole(peer) else "partial"
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
+    parted = {}
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart)
     prints.update(twice)
     prints.update(import_reprints.told_twice(
         plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart))
-    prints.update(import_reprints.between_sheets(plan, sheets, by_position, numbers_of, prints.keys() | barred, booked_apart))
+    prints.update(import_reprints.between_sheets(plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted))
+    for pos, (kept, _) in prints.items():
+        if (card := own_card(kept)) is not None and not card[0] and (named := own_card(pos)) is not None and named[0]:
+            carded[kept] = named
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
     relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints)
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
-    parted = {}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, booked_apart, parted)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
@@ -3980,7 +3988,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         historical[pos].add(fid)
                         continue
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
-                        and not _alternate(original, other)):
+                        and not _alternate(original, other)
+                        and not untelling.tell_nothing(key, read_only[key], item, original, as_written(prior), other,
+                                                       (src, old_member, old_number))):
                     continue
                 seen = as_written(prior)
                 told = not untelling.tell_nothing(key, read_only[key], item, original, seen, other, (src, old_member, old_number))
