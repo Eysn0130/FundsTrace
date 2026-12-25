@@ -234,6 +234,7 @@ from .cases import ServiceError
 #  56  table-structure-reading-v14 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
 #      counts, its currency open as written; another currency column or the money heading of the row names it.
 #      A card written whole beside a masked account names the party, own or other.
+#      摘要名称 and 文字摘要 are summary columns.
 #  57  unit-statement-reading-v4: the currency the lines above and below the
 #      transactions state is read however its label is spaced (币　种：美元) or
 #      written beside the own number (账号：6222… USD). A blank currency cell is

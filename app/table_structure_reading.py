@@ -142,7 +142,7 @@ PLAN_FLAG = "_table_structure_read"
 # column left blank in every row from what is stated above it (F88). Each statement of a
 # sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
 # v14 counts a row whose currency nobody can read, that currency open as written, and names
-# a party by the card written whole beside its masked account.
+# a party by the card written whole beside its masked account; 摘要名称 and 文字摘要 are summaries.
 # v15 reads a last record whose blank tail was cut, role headings beside split
 # amounts, the counterparty's two accounts and a time written twice (F86);
 # 原币金额 as the only amount, 2020-01-02-03.04.05.123456, the domestic currency
@@ -293,18 +293,40 @@ def own_identity_headings():
     return _since(6)
 
 
+def summary_names():
+    return _since(14)
+
+
 SUMMARY_DESCRIPTION = "摘要描述"
+# Summary columns of a bank's coded export, read from v14 on beside its 交易摘要: a 冲正 may stand in any one of them.
+SUMMARY_NAMES = frozenset(("摘要名称", "文字摘要"))
+# The version from which each heading is read: a file imported before it left the cell unread.
+_DESCRIBED_SINCE = {SUMMARY_DESCRIPTION: 5, **dict.fromkeys(SUMMARY_NAMES, 14)}
 
 
 def description_column(entry):
     """A mapped description, including the column suffix on duplicate labels."""
     return (entry.get("field") == "summary"
-            and plain(entry["column"]).removesuffix(f"[列{entry['column_index']}]") == SUMMARY_DESCRIPTION)
+            and _description(entry) in _DESCRIBED_SINCE)
+
+
+def _description(entry):
+    return plain(entry["column"]).removesuffix(f"[列{entry['column_index']}]")
 
 
 def description_regions(plan):
-    return {(entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
-            if description_column(entry)}
+    """{region: the version from which all its description columns are read}."""
+    found = {}
+    for entry in plan.get("mapping_evidence", ()):
+        if description_column(entry):
+            region = entry["member_path"], entry["header_row"]
+            found[region] = max(found.get(region, 0), _DESCRIBED_SINCE[_description(entry)])
+    return found
+
+
+def left_unread(policy, since):
+    """Whether a source recorded under ``policy`` (None: before this reading) was read before version ``since``."""
+    return policy is None or policy in POLICIES[:since - 1]
 
 
 REPREVIEW = "table_structure_repreview"

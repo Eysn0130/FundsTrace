@@ -747,13 +747,13 @@ def _v4_reader(old):
     old.setitem(imports._READING_GATES, "table_structure", (4, table_structure_reading.REPREVIEW))
 
 
-def test_isolated_trial_keeps_its_own_summary_and_direction_reading(client, make_case, monkeypatch):
+def test_isolated_trial_reads_the_summary_as_the_formal_entry_and_keeps_its_direction_proof(client, make_case, monkeypatch):
     from test_import_posting_role_trial import no_models
     no_models(client, monkeypatch)
     cid = make_case("SYN original direction")
     raw = lines([*HEAD, "摘要描述"], [*ROW, "转账"])
     view = preview(client, cid, raw)
-    assert "summary" not in view["mapping"]
+    assert view["mapping"]["summary"] == "摘要描述"
     body = {"revision": view["layout_review"]["revision"], "member_path": "table.csv",
             "header_row": 1, "source_row": 2, "field": "own_direction_amount"}
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}/layout-review/model-trial"

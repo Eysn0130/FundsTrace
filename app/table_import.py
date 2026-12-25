@@ -2846,6 +2846,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                 and table_structure_reading.summary_descriptions()
                 and table_structure_reading.plain(_text(header)) == base):
             fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
+        if (not fields and reading and base in table_structure_reading.SUMMARY_NAMES
+                and table_structure_reading.summary_names()):
+            fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
         if not fields and profile in ROLE_PROFILES and (field := identity_field(base)):
             fields = [field]
             basis = "role_qualified_header"

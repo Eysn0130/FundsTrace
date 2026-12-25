@@ -130,10 +130,10 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
     # What counts, and the rows whose way is still asked: nothing another rule has cancelled. An import keeps the
     # build side of a join as declared (same_side_pairs._rows): the narrow side stands right, wide rows stream.
     book = settled_flows_sql(case_id)
-    # Another original's print of a posting that is kept once: the kept one speaks for it, its record for nothing.
-    again = set() if book == "flows" else {(row["source_id"], row["source_row"]) for row in db.q_raw(
-        f"""select s.source_id,s.source_row from flow_sources s join ({open_currency_twins_sql(int(case_id))}) t
-            on t.case_id=s.case_id and t.flow_id=s.flow_id where s.case_id=? and t.flow_id<>t.kept_id""", [case_id])}
+    # Another original's print of a posting that is kept once: its records are the kept one's, and what they write
+    # (冲正 on one of the two alone) is written of it.
+    again = {} if book == "flows" else {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        f"select flow_id,kept_id from ({open_currency_twins_sql(int(case_id))}) where flow_id<>kept_id")}
     flows = {row["id"]: row for row in db.q_raw(f"""select id,trade_time,trade_time_utc,amount,balance,currency,trade_no,summary,
                 self_account own,payer_account,payee_account,payer_name,payee_name
             from {book} where case_id=? and self_account in (select unnest(?::varchar[])) and trade_time is not null and amount<>0""",
@@ -155,7 +155,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 contains(r.details_json,'\\"field\\":\\"status\\"') asked,
                 case when r.disposition='unresolved' then json_extract_string(r.details_json,'$.source_ledger_evidence') end evidence
             from import_records r join links s on s.source_id=r.source_id and s.source_row=r.record_no
-            where r.case_id=? and r.disposition<>'removed'""", [case_id, sorted(flows), case_id]):
+            where r.case_id=? and r.disposition<>'removed'""", [case_id, sorted({*flows, *(flow for flow, kept in again.items() if kept in flows)}), case_id]):
+        row["flow_id"] = again.get(row["flow_id"], row["flow_id"])
         links[row["flow_id"]].append(row)
     prints = {(row["source_id"], row["member_path"]): (row["sha256"], row["size_bytes"]) for row in db.q_raw(
         "select source_id,member_path,sha256,size_bytes from import_members where case_id=?", [case_id])}
@@ -195,6 +196,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
         fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                     sources={link["source_id"] for link in rows}, own=own,
+                    told={row["source_id"] for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
                     chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
                     reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                     reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
@@ -202,14 +204,14 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
         # Whether every print of it went through is asked: it may not be what a reversal takes back.
         fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
         books[own, fact["currency"]].append(fact)
-    for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met | again)):
+    for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
         if own in accounts and row["time"] and row["amount"]:
             books[own, row["currency"] or "CNY"].append(_fact(
                 **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
                                              "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
-                sources={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
+                sources={row["source_id"]}, told={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
     owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
@@ -309,16 +311,23 @@ def _pairs(facts):
         for mark, value in sign._roles(printed, paired).items():
             fact, other = printed[mark[1]], printed[paired[mark]]
             # Two rows of one file were answered where that file was read.
-            if not fact["sources"] & other["sources"]:
+            if not _answered(fact, other):
                 for row in fact["rows"]:
                     found[row] = (value["role"], True, *other["record"], _flows(fact) | _flows(other))
         for mark, row in doubts.items():
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
-            if mark not in paired and not fact["kept"] and not fact["sources"] & other["sources"]:
+            if mark not in paired and not fact["kept"] and not _answered(fact, other):
                 for row in fact["rows"]:
                     found[row] = ("reversal", False, *other["record"], _flows(fact) | _flows(other))
     return found
+
+
+def _answered(fact, other):
+    """Whether one file holds both rows and writes what either says of a reversal. A longer file that prints both and
+    leaves the word out has answered nothing."""
+    together, told = fact["sources"] & other["sources"], fact["told"] | other["told"]
+    return bool(together & told if told else together)
 
 
 def _flows(fact):

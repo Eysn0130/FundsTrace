@@ -1278,7 +1278,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     additions = store.mapping() if store is not None else {}
     sources = set()
     descriptions = structure.description_regions(plan)
-    excluded_regions = descriptions | {
+    excluded_regions = set(descriptions) | {
         (entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
         if entry.get("basis") == "manual_override"}
     headers = {d["member_path"]: d.get("header_rows", ()) for d in plan["documents"]} if excluded_regions else {}
