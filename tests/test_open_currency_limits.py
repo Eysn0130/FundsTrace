@@ -1,4 +1,7 @@
 """What names an open currency and what does not, how it is asked about, and that older readings stand as they were."""
+import io
+
+from openpyxl import Workbook
 import pytest
 
 from app import source_ledger, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
@@ -30,7 +33,10 @@ def _asked(plan):
 @pytest.mark.parametrize("cell,account,counted", [
     ("01", "人民币", "CNY"), ("XX", "美元", "USD"), ("韩元", "韩元", "韩元"), ("840", "美元", "USD"), ("港元户", "港币", "HKD"),
     ("840", "人民币", "840"), ("韩元", "人民币", "韩元"), ("日币", "人民币", "日币"), ("美钞", "人民币", "美钞"),
-    ("港元户", "人民币", "港元户"), ("韩元", "美元", "韩元"),
+    ("港元户", "人民币", "港元户"), ("韩元", "美元", "韩元"), ("0840", "美元", "USD"), ("0840", "人民币", "0840"),
+    *((cell, "人民币", cell) for cell in ("578", "挪威克朗", "外币", "外汇", "非人民币", "其他币种", "美元(现钞)", "美元-840", "HK$", "€", "$",
+                                          "USD/CNY", "韩元(KRW)", "US", "现汇")),
+    ("美元(现钞)", "美元", "USD"), ("USD/CNY", "美元", "USD/CNY"), ("A1", "人民币", "CNY"), ("未知", "人民币", "CNY"),
     ("人民币万元", "人民币", None), ("万元", "人民币", None), ("人民币万元", "美元", None)])
 def test_another_column_names_no_cell_that_speaks_of_another_currency_or_writes_a_scale(cell, account, counted):
     plan = _read(HEAD, _row(currency=cell, account=account))
@@ -39,7 +45,7 @@ def test_another_column_names_no_cell_that_speaks_of_another_currency_or_writes_
         assert counted is None or _asked(plan) == [2]
 
 
-@pytest.mark.parametrize("cell", ["840", "韩元", "美钞", "人民币万元"])
+@pytest.mark.parametrize("cell", ["840", "韩元", "美钞", "人民币万元", "578", "美元(现钞)", "外币", "€"])
 def test_a_flag_or_the_heading_of_the_amount_against_the_currency_cell_waits(cell):
     """As 币种 美元 beside 借-韩元 does; 01 speaks of nothing and is named by either."""
     head = HEAD[:6]
@@ -69,6 +75,8 @@ def test_older_readings_read_what_they_read(version):
     assert _booked(_read(booked, [*_row(currency="美元", amount="10.00")[:6], "72.00", "-"])) != [("10.00", "USD")]
     assert not _booked(_read(HEAD[:6], _row("借-人民币", "840")[:6], **old))
     assert not _booked(_read(HEAD[:6], _row("借-人民币", "01")[:6], **old))
+    opposed = _read(HEAD[:6], _row("借-美元", "人民币")[:6], **old)
+    assert not opposed["rows"] and not _asked(opposed) and _asked(_read(HEAD[:6], _row("借-美元", "人民币")[:6]))
     assert not _booked(_read([*HEAD[:5], "账户币种"], [*_row("借-非美元")[:5], "美元"], **old))
     assert not _booked(_read(HEAD[:6], _row("840借", "美元")[:6], **old))
     assert _booked(_read(HEAD[:6], _row("840借", "美元")[:6])) == [("50.00", "USD")]
@@ -98,3 +106,15 @@ def test_a_payment_s_own_remark_names_no_currency():
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "备注"]
     for words in ("美元账户", "币种：美元", "备注：美元账户"):
         assert _booked(_read(head, [*_row()[:5], words], [*_row(day=3)[:5], ""])) == [("50.00", "CNY")] * 2
+
+
+def test_each_sheet_that_names_a_foreign_currency_asks_once():
+    book = Workbook()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+    for number, sheet in enumerate((book.active, book.create_sheet("二"))):
+        for line in (["美元账户交易明细"], head, *([row[0], OWN[:-1] + str(number), *row[2:5]] for row in (_row(day=1), _row(day=3)))):
+            sheet.append(line)
+    raw = io.BytesIO()
+    book.save(raw)
+    plan = table_import.parse(raw.getvalue(), suffix=".xlsx", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == [""] * 4 and _asked(plan) == [3, 3]

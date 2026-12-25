@@ -372,9 +372,14 @@ def test_a_line_that_may_be_a_remark_or_a_heading_fills_no_cell(wrapped, lines):
 
 
 @pytest.mark.parametrize("text", ["以上金额均为美元", "以上交易币种：美元", "美元账户交易明细", "币种：美元", "交易币种：美元", "Currency: USD",
-                                  "美元账户", "美元活期存款", "All amounts are in USD", "USD Statement", "美元合计：150.00"])
+                                  "美元活期存款", "All amounts are in USD", "USD Statement", "美元合计：150.00"])
 def test_a_centred_closing_statement_is_no_wrapped_remark(text):
     assert _kept(_book(_line("账号：" + OWN), BLOCK_HEAD, *_page(1), ["", "", "", "", "", "", text])) == (set(), 2)
+
+
+def test_an_account_s_name_alone_in_the_remarks_is_the_remark_above_going_on():
+    """Nothing but 美元账户 in the column of the parties' words: a remark, which decides no currency (_currency_line)."""
+    assert _kept(_book(_line("账号：" + OWN), BLOCK_HEAD, *_page(1), ["", "", "", "", "", "", "美元账户"])) == ({"CNY"}, 0)
 
 
 def test_a_line_that_may_be_a_remark_does_not_turn_a_dollar_block_to_yuan():

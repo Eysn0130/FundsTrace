@@ -3,7 +3,8 @@ import json
 import re
 from types import SimpleNamespace
 
-from app import db, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations
+from app import (db, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations,
+                 table_structure_reading)
 from app.table_mapping import identity_field
 from . import assistance, import_direction_role_decision, import_posting_role_trial, import_ready_evidence, imports
 from .cases import ServiceError
@@ -58,6 +59,10 @@ def _prepared_direction(original, session, request, member, header, row, profile
             voucher_reference=request.get("reference_policy") is not None,
             transaction_status_policy=request.get(imports._TRANSACTION_STATUS_POLICY),
             _unit_statement=imports._unit_version(request), _amount_sign=table_amount_sign.session_read(request),
+            # The formal entry's own version of the reading: an earlier one maps other columns and proves nothing.
+            _structure_reading=table_structure_reading.session_reading(
+                imports._session_reading(request, table_structure_reading.RECEIPT_KEY)),
+            _source_name=session["filename"],
         )
     except table_import.TableImportError:
         return None

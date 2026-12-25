@@ -19,7 +19,7 @@ import zipfile
 
 import pytest
 
-from app import table_import
+from app import table_amount_sign, table_import
 from test_cross_source_support import funds, register
 from test_transaction_status_rules import _import
 
@@ -51,8 +51,9 @@ def test_an_unknown_currency_value_never_becomes_cny(client, make_case):
     cid = make_case("Synthetic currency column XYZ")
     source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{ROW},XYZ\n".encode()))
     [row] = source["rows"].values()
-    assert row["disposition"] != "imported" and row["reason_code"] == "invalid_currency"
-    assert funds(client, cid)[0] == 0
+    # It counts in the currency as written, open, and is asked about (ruling of 2026-12-24).
+    assert row["disposition"] == "imported" and table_amount_sign.QUESTION in row["details"]
+    assert funds(client, cid) == (1, [{"currency": "XYZ", "amount": "12.34"}])
 
 
 @pytest.mark.parametrize("heading", ["币种", "交易币种", "币种代码"])
