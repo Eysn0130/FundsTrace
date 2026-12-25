@@ -1039,8 +1039,8 @@ def broken_by_time(spans, index, unread, *, owed, beside=None):
     alike, one a statement contradicts, or more than TIE_ORDERS; and a step that a row of another amount, which the import could
     not enter, may fill (``unread(number, low, high)``: whether span ``number`` has one between two times). ``index``:
     the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances a payment out raises.
-    ``beside``: {account: its rows, with their balances, in a currency nobody knows}. Where those that stand in its
-    breaks and its own rows follow one another without one, it lacks nothing."""
+    ``beside``: {account: its rows, with their balances, in a currency nobody knows}. Where its own rows follow one
+    another without a break once those that stand in its breaks are added, and with all of them too, it lacks nothing."""
     timelines, intervals, undated, withheld, reach = index
     answers = []
     for number, (account, currency, start, end) in enumerate(spans):
@@ -1069,12 +1069,14 @@ def broken_by_time(spans, index, unread, *, owed, beside=None):
             taken = [step(run) for run in runs]
             if _one_path(taken):
                 return True
-            # Only a row that stands where the ledger's own balances do not meet: one balance may come back elsewhere.
+            # The rows that stand where the ledger's own balances do not meet must close it, as one balance may come back
+            # elsewhere; and so must all of them, as one that stands elsewhere may show another row to be missing.
             gaps = [(low[-1]["trade_time"], high[0]["trade_time"]) for (low, high), (left, right)
                     in zip(zip(runs, runs[1:]), zip(taken, taken[1:])) if not {new for _, new in left} & {old for old, _ in right}]
-            between = [row for row in (beside or {}).get(account, ()) if len(_moves(row)) == 1
-                       and any(low <= row["trade_time"] <= high for low, high in gaps)]
-            return bool(between) and _one_path([taken[0], step(between), *taken[1:]])
+            written = [row for row in (beside or {}).get(account, ()) if len(_moves(row)) == 1
+                       and runs[0][-1]["trade_time"] <= row["trade_time"] <= runs[-1][0]["trade_time"]]
+            between = [row for row in written if any(low <= row["trade_time"] <= high for low, high in gaps)]
+            return bool(between) and all(_one_path([taken[0], step(rows), *taken[1:]]) for rows in (between, written))
         stretches = [runs for runs in stretches if runs]
         ends = [[pair for run in runs for pair in step(run)] for runs in stretches]
         answers.append(any({old for old, _ in pairs} & {new for _, new in pairs} for pairs in ends)

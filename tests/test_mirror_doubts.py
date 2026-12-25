@@ -170,6 +170,19 @@ def test_a_row_of_no_known_currency_away_from_the_gap_does_not_close_it(client, 
     assert _rules(cid) == []
 
 
+@pytest.mark.parametrize("serial", [False, True])
+def test_a_row_of_no_known_currency_that_shows_a_gap_is_not_left_out(client, make_case, serial):
+    """Each book lacks a 43 that a 20 and a 23 beside it make up for; its 6 closes the gap it stands in."""
+    cid, more, unread = make_case("Synthetic gap shown by other rows"), SAME if serial else {}, {"currency": "未知币"}
+    ours = [("2041-03-14 09:00:00", C, 1), ("2041-03-14 10:00:00", C, -6, unread), ("2041-03-14 11:00:00", C, 1), ("09:30:00", C, 20, unread),
+            ("09:32:00", C, 23, unread), ("09:44:00", B, -43, LOST), ("09:50:00", C, 1), (*P, more)]
+    theirs = [("10:00:00", A, 43, more) if serial else R, ("10:10:00", C, 1), ("10:20:00", A, 43, LOST), ("10:30:00", C, -20, unread),
+              ("10:32:00", C, -23, unread), ("10:40:00", C, 1), ("2041-03-16 10:00:00", C, -6, unread), ("2041-03-16 11:00:00", C, 1)]
+    for own, moves in ((A, ours), (B, theirs)):
+        register(client, cid, book(f"{own}.csv", _ledger(own, moves, True), head=HEAD))
+    assert _rules(cid) == [] and mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
+
+
 def test_books_whole_but_for_a_currency_nobody_knows_fold_by_their_number(client, make_case):
     cid = make_case("Synthetic whole ledgers of one number")
     for own, moves in ((A, [*FEE, *NEAR, (*P, SAME)]), (B, [*AFTER, *NEAR, ("10:00:00", A, 43, SAME)])):
