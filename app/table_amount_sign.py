@@ -265,6 +265,8 @@ CARD_CONVENTION = "信用卡账簿：摘要动作词与金额符号一致（正�
 _ACTION_OUT = re.compile("|".join(ACTION_OUT))
 _ACTION_IN = re.compile("|".join(ACTION_IN))
 _GIVEN_BACK = re.compile("返还|退还|减免")  # 手续费返还, 年费减免: the bank gives back what the word charges.
+_CHARGES = frozenset(("手续费", "利息", "年费"))
+_INSTALMENT_CHARGE = re.compile("分期(?:付款)?(?=手续费|利息)")
 # A column marking reversals (D6) and the values that mark one.
 _MARKED = "(?:冲正|沖正|撤销|撤銷|冲销|沖銷|抹[账帐帳])"
 _MARK_HEADING = re.compile(f"(是否)?(已被?|被)?{_MARKED}(?:交易)?(标[志识记]|標[誌識記]|状态|狀態)?")
@@ -427,9 +429,15 @@ def action(text):
     if outs and ins:
         # A return or refund of a purchase (消费退款) moves money back in.
         return "in" if outs == {"消费"} and ins - {"还款"} else None
-    if outs and outs <= {"手续费", "利息", "年费"} and _GIVEN_BACK.search(text):
+    if outs and _GIVEN_BACK.search(text) and set(_ACTION_OUT.findall(_INSTALMENT_CHARGE.sub("", text))) <= _CHARGES:
         return "in"
     return "in" if ins else "out" if outs else None
+
+
+def charged(text):
+    """Whether the wording names an instalment or a charge, which a card's bill often writes the other way round: a
+    purchase taken off the bill to be paid by instalments, a fee given back."""
+    return bool(set(_ACTION_OUT.findall(text or "")) & {"分期", *_CHARGES})
 
 
 def spending(text):
@@ -3147,13 +3155,15 @@ def _card_balances(members, chain):
     """({row: (way, basis)}, whether they were turned, whether they are borne out): what the balances of a card's bill
     say of each row. Read as money owed they may deny the rows that say 消费 or 还款, two at least and twice as many
     as agree: then they are the credit left, or a debt written with a minus, and tell the opposite, as far as those
-    words are right. Where the signs of the bill bear out the debt, only one such row in ten may agree: 分期 with a
-    minus takes a purchase off the bill, and a fee may be given back. They are borne out where as many agree instead."""
-    told = Counter(chain[fact["row"]][0] == fact["action"] for fact in members
-                   if fact.get("action") and not fact.get("reversal") and chain[fact["row"]][0])
+    words are right. Where the signs of the bill bear out the debt, only one such row in ten may agree, or one in ten
+    of those that name no instalment and no charge (``charged``). They are borne out where as many agree, turned or not."""
+    worded = [fact for fact in members if fact.get("action") and not fact.get("reversal") and chain[fact["row"]][0]]
+    told = Counter(chain[fact["row"]][0] == fact["action"] for fact in worded)
+    firm = Counter(chain[fact["row"]][0] == fact["action"] for fact in worded if not fact.get("charged"))
     if told[False] >= 2 and told[False] >= 2 * told[True] and (
-            _agreed(_plus_shown(members, chain)) != "out" or told[True] * 10 < told.total()):
-        return {row: (_turned(way), CARD_BASIS) if way else (way, basis) for row, (way, basis) in chain.items()}, True, False
+            _agreed(_plus_shown(members, chain)) != "out" or told[True] * 10 < told.total()
+            or firm[False] >= 2 and firm[True] * 10 < firm.total()):
+        return {row: (_turned(way), CARD_BASIS) if way else (way, basis) for row, (way, basis) in chain.items()}, True, True
     return chain, False, told[True] >= 2 and told[True] >= 2 * told[False]
 
 

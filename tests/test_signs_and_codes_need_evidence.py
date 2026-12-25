@@ -945,3 +945,18 @@ def test_one_word_that_the_balances_deny_asks_about_the_bill():
     rows = [("-100.00", "超市", "8900.00"), ("-50.00", "加油站", "8850.00"), ("150.00", "还款", "9000.00"), ("-20.00", "餐饮", "8980.00")]
     found = titled([*TITLED, "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
     assert all(way for way, _ in found) and sum(asked for _, asked in found) == 1
+
+
+def test_an_instalment_does_not_hide_that_a_bill_writes_purchases_with_a_minus_beside_the_credit_left():
+    rows = [("-100.00", "消费", "8900.00"), ("-50.00", "消费", "8850.00"), ("-1200.00", "消费", "7650.00"), ("1200.00", "账单分期", "8850.00"),
+            ("-20.00", "消费", "8830.00"), ("500.00", "还款", "9330.00"), ("-30.00", "消费", "9300.00")]
+    found = titled([*TITLED, "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    assert [way for way, _ in found] == ["out", "out", "out", "in", "out", "in", "out"] and any(asked for _, asked in found)
+
+
+def test_an_instalment_charge_given_back_is_received():
+    rows = [("100.00", "超市"), ("50.00", "加油"), ("-20.00", "分期手续费减免"), ("-90.00", "还款"), ("30.00", "餐饮")]
+    found = titled(TITLED, [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    assert [way for way, _ in found] == ["out", "out", "in", "in", "out"] and sum(asked for _, asked in found) == 1
+    from app import table_amount_sign
+    assert table_amount_sign.action("分期付款第2/12期 手续费减免") == "out"
