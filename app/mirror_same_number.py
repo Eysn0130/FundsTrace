@@ -36,7 +36,8 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
     found = [pair for pair in found if pair[0]["id"] in alone and not _where_books_meet(*pair, dated, extents)
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     gaps = mirror_pairs._reciprocal_gaps(case_id, found, references, classes)
-    broken = mirror_pairs._broken(case_id, found, dated, classes.unposted, account_claims=classes.ledger_claims[1])
+    broken = mirror_pairs._broken(case_id, found, dated, classes.unposted, account_claims=classes.ledger_claims[1],
+                                  owed=classes.owed)
     return [pair for pair, lacking in zip(found, broken) if pair[0]["id"] not in gaps and not all(lacking)]
 
 

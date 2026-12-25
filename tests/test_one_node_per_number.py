@@ -387,6 +387,100 @@ def test_two_holders_keep_a_short_number_apart_however_it_is_imported(client, ma
     assert sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": cid}).json()["edges"]) == ["100.00", "30.00"]
 
 
+def _split(client, cid, name, rows, number, card, own=("本方账号", "本方卡号")):
+    """A table whose money stands in an income and an expense column."""
+    head = ["交易时间", *own, "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"]
+    register(client, cid, (name, _csv(head, [[r[0], number, card, r[4], r[5], *((r[2], "") if r[1] == "进" else ("", r[2])),
+                                              r[3], "CNY"] for r in rows])))
+
+
+@pytest.mark.parametrize("payer", FORMS)
+@pytest.mark.parametrize("first", ["payer", "payee"])
+def test_a_table_with_split_amounts_states_its_card_too(client, database, make_case, payer, first):
+    cid = make_case(f"SYN split amounts {payer} {first}")
+    steps = [lambda: FORMS[payer](client, cid, "b.csv", PAYER, B), lambda: _split(client, cid, "a.csv", PAYEE, A, CARD)]
+    for step in steps if first == "payer" else reversed(steps):
+        step()
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+
+
+def test_a_restored_case_still_knows_the_card_of_split_amounts(client, database, make_case):
+    cid = make_case("SYN split amounts restored")
+    _plain(client, cid, "b.csv", PAYER, B)
+    _split(client, cid, "a.csv", PAYEE, A, CARD)
+    package = client.get(f"/api/cases/{cid}/export").content
+    assert client.delete(f"/api/cases/{cid}").status_code == 200
+    assert client.post("/api/cases/import", files={"file": ("s.fundcase", package)}).status_code == 200
+    cid = database.q_raw("select max(id) id from cases")[0]["id"]
+    assert not database.q_raw("select 1 from import_identity_cells where case_id=?", [cid])
+    assert _facts(client, database, cid)[:2] == (5, "1560.00")
+
+
+def test_a_withdrawn_split_table_states_no_card(client, database, make_case):
+    from test_cross_source_support import withdraw
+
+    cid = make_case("SYN split amounts withdrawn")
+    _plain(client, cid, "b.csv", PAYER, B)
+    _plain(client, cid, "a.csv", PAYEE, A)
+    assert _facts(client, database, cid)[:2] == (6, "2060.00")
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"]
+    batch = register(client, cid, ("c.csv", _csv(head, [["2026-03-01 10:00:00", A, CARD, SHOP, "丁", "8.00", "", "8.00", "CNY"]])))
+    assert _facts(client, database, cid)[:2] == (6, "1568.00")
+    withdraw(client, cid, batch)
+    assert _facts(client, database, cid)[:2] == (6, "2060.00")
+
+
+@pytest.mark.parametrize("own", [("查询账号", "本方卡号"), ("本方账号", "查询卡号")])
+@pytest.mark.parametrize("split", [True, False])
+def test_a_card_of_a_query_column_is_nobodys(client, database, make_case, own, split):
+    """Only an own account and an own card of the first tier say whose card it is (identity_complement, B1)."""
+    cid = make_case(f"SYN query columns {own} {split}")
+    _plain(client, cid, "b.csv", PAYER, B)
+    _plain(client, cid, "m.csv", PAYEE, OTHER, CARD)
+    row = ("2026-03-01 10:00:00", "进", "9.00", "9.00", SHOP, "丁")
+    if split:
+        _split(client, cid, "q.csv", [row], A, CARD, own)
+    else:
+        register(client, cid, ("q.csv", _csv(["交易时间", *own, "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种"],
+                                             [[row[0], A, CARD, SHOP, "丁", "进", "9.00", "9.00", "CNY"]])))
+    assert _facts(client, database, cid)[:2] == (6, "1569.00")
+
+
+def test_split_amounts_state_the_card_beside_a_masked_counterparty_too(client, database, make_case):
+    """A masked counterparty has the tables read by another profile, without typed evidence anywhere in the case."""
+    cid = make_case("SYN split amounts, masked")
+    masked = "6222********9999"
+    _plain(client, cid, "b.csv", [*PAYER, ("2026-01-08 10:00:00", "出", "1.00", "504.00", masked, "戊")], B)
+    _split(client, cid, "a.csv", [*PAYEE, ("2026-01-08 11:00:00", "出", "1.00", "554.00", masked, "己")], A, CARD)
+    assert _facts(client, database, cid)[:2] == (7, "1562.00")
+
+
+@pytest.mark.parametrize("value", ['{"account":"6222000000000018","card":"--"}', '{"account":"6222000000000018"}', "6222000000000107",
+                                   '{"account":"6222000000000018","card":"6222000000000018"}', "[]", ""])
+def test_a_package_states_an_own_card_whole(value):
+    from app import source_ledger
+
+    source_ledger.validate_own_card(source_ledger.own_card(A, CARD))
+    with pytest.raises(ValueError):
+        source_ledger.validate_own_card(value)
+
+
+@pytest.mark.parametrize("blank", ["--", "无", "N/A", "长" * 400])
+def test_a_card_cell_that_names_none_leaves_the_case_its_package(client, database, make_case, blank):
+    cid = make_case("SYN card cell without a card")
+    _plain(client, cid, "b.csv", PAYER, B)
+    head = ["交易时间", "本方账号", "本方卡号", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"]
+    register(client, cid, ("a.csv", _csv(head, [[row[0], A, card, row[4], row[5], row[2], "", row[3], "CNY"]
+                                                for row, card in zip(PAYEE, (CARD, "", blank))])))
+    assert (facts := _facts(client, database, cid))[:2] == (5, "1560.00")
+    assert not database.q_raw("select 1 from flow_source_cards where case_id=? and own_card<>?", [cid, CARD])
+    package = client.get(f"/api/cases/{cid}/export").content
+    restored = client.post("/api/cases/import", files={"file": ("case.fundcase", package)})
+    assert restored.status_code == 200, restored.text
+    [latest] = database.q_raw("select max(id) id from cases")
+    assert latest["id"] != cid and _facts(client, database, latest["id"]) == facts
+
+
 @pytest.mark.parametrize("order", [1, -1])
 @pytest.mark.parametrize("plain", FORMS)
 @pytest.mark.parametrize("written", ["6222-0000-0000-001-8", "62-22000000000018", "62-22-000000-000018"])

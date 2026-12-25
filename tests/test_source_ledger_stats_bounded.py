@@ -428,6 +428,7 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
             (1, 1, 'SYN-both', '', ''), (1, 2, 'SYN-ledger', '', ''), (2, 3, 'SYN-other', '', '')""")
         conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
+        conn.execute("create table case_reversals(case_id integer, flow_id bigint, paired boolean)")
         source_ledger.install_visible_view(conn, """select f.*,c.self_card self_source_card from source_effective_flows f
             left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id""")
         rows = conn.execute("""select id, source_counter_account, length(payload) from effective_visible_flows

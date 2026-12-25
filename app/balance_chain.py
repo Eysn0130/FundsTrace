@@ -19,7 +19,8 @@ The chain reads deposit-type ledgers (a balance rises with a credit). A
 liability ledger (credit card, 贷记卡) runs the other way: a record the
 amount-sign reading marks ``source_book_kind=liability`` (F53) only breaks its
 stream at import and at analysis; that reading itself reads such a book's
-chain with the movement reversed.
+chain with the movement reversed, and so does the two-ledger rule where the
+whole ledger proves its balances are the debt (``owed_ledgers``).
 
 Stable API, version 2 (other rules call it; extend, do not change it):
 
@@ -120,7 +121,7 @@ amount (F13): offer both cent values and adopt ``movement[i]``.
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict, namedtuple
+from collections import Counter, OrderedDict, defaultdict, namedtuple
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -148,6 +149,9 @@ REVERSAL_ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair", "cancellation_role")
 # table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
 BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
+# table_amount_sign.BOOK_NAMED_FIELD: what names the book a card's bill, and not only mentions a card.
+BOOK_NAMED_FIELD = "source_book_named_by"
+SIGNED_AMOUNT_FIELD = "source_signed_amount"
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
 _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
@@ -835,8 +839,94 @@ def untimed_records(rows):
             yield details["row"]
 
 
+def owed_ledgers(case_id, *, account_claims=None, same_side=None):
+    """The (account, currency) ledgers whose balances are proved to be the debt.
+
+    A source names the book a credit card or other liability ledger (``source_book_kind``), and every record of the
+    ledger, from all its sources and in the order of the written times, joins the next when a payment out raises
+    the balance and a receipt lowers it. The name alone proves nothing: many such books write the balance as money
+    held, a debt being negative. Nor do the balances alone. Left out, and read as before, is a ledger
+
+    - that could be money held too, whole or with one record missing;
+    - with a gap, or with two records alike in time, amount, direction and balance;
+    - with a record without a time, balance or direction, or a balance a statement says is no book balance;
+    - where the records whose way is written, not told by those balances (``_written_ways``), do not show it alone."""
+    from . import db
+    named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
+            select s.flow_id from import_records r
+            join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+            join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            where r.case_id=? and op.active is distinct from false and contains(r.details_json,?)
+              and json_extract_string(r.details_json,?)=?)
+        select distinct self_account account,currency from {db.case_flows(case_id)}
+        where case_id=? and id in (select flow_id from marked)""",
+        [case_id, f'"{BOOK_KIND_FIELD}"', f"$.{BOOK_KIND_FIELD}", LIABILITY_BOOK, case_id]) if row["account"]}
+    if not named:
+        return frozenset()
+    timelines, _, undated, withheld, reach = _movement_index(
+        case_id, named, account_claims=account_claims, same_side=same_side)
+
+    def owed(key):
+        rows = timelines.get(key, ([], []))[1]
+        if key in undated or not 2 <= len(rows) <= REBUILT_ROWS or any(
+                row["balance"] is None or len(_moves(row)) > 1 or row["id"] in withheld for row in rows):
+            return False
+        posted = [ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows]
+        if len({(row.start, row.end, row.moves, row.balance) for row in posted}) < len(posted):
+            return False  # one record printed twice, or two: the balances cannot say
+
+        def loose(sign, rows=posted):
+            """How many of ``rows`` start, in whatever order, from a balance no record left: one, the first, if all join."""
+            started = Counter(row.balance - sign * row.moves[0] for row in rows)
+            return (started - Counter(row.balance for row in posted)).total()
+        # Money held that lacks one record has two. Where it may join so, even in an order the clocks rule out, the
+        # writing is not told: a few round amounts with one of them missing can join as a debt by chance.
+        if loose(1) <= 2 or loose(-1) > 1:
+            return False
+        # A way read from these balances agrees with whatever they were taken for, and so may a sign read as a card's
+        # writes it: the rows whose way is written must deny money held by themselves.
+        plain, worded = _written_ways(case_id, [row.key for row in posted])
+        if loose(1, [row for row in posted if row.key in plain | worded]) <= 2 or loose(
+                1, [row for row in posted if row.key in plain]) < 2:
+            return False
+        ledger = ledger_sequences.rebuild(posted, liability=True)
+        return len(ledger.stretches) == 1 and all(
+            proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
+
+    return frozenset(key for key in named if owed(key))
+
+
+# A card's bill writes spending as plus and a deposit as minus: these words with a plus are the first kind. A repayment
+# with a minus (还款) is written alike by an account that pays a loan; interest (利息) is received by one.
+_SPENT = re.compile("消费|取现|年费|手续费")
+
+
+def _written_ways(case_id, flow_ids):
+    """(plain, worded) of these records: those whose way a flag, a column of its own or a plus beside the word for
+    spending states, and those whose way a sign states beside another word than interest. A sign is read as a card's
+    bill writes it only in a book named as one (``source_book_named_by``). Every other way
+    (direction_basis) is left out: it is told by balances or by the reading of a whole table."""
+    from . import db
+    plain, worded, signed = set(), set(), f"$.{SIGNED_AMOUNT_FIELD}"
+    for row in db.q_raw("""select f.id,f.self_account=f.payer_account paid,concat_ws(' ',f.summary,f.channel) words,
+                json_extract_string(r.details_json,'$.direction_basis') basis,
+                coalesce(json_extract_string(r.details_json,?),'') signed,
+                json_extract_string(r.details_json,?) named
+            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [signed, f"$.{BOOK_NAMED_FIELD}", case_id, flow_ids]):
+        if row["basis"] in ("explicit_direction", "split_amount"):
+            if not row["signed"].startswith("-"):  # a negative beside a flag is read by the rest of its table
+                plain.add(row["id"])
+        elif row["basis"] == "source_card_action" and row["named"] and "利息" not in row["words"]:
+            spent = row["paid"] and _SPENT.search(row["words"])
+            (plain if spent else worded).add(row["id"])
+    told = read_from_balances(case_id, flow_ids)
+    return plain - told, worded - told
+
+
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,
-                   wide=False):
+                   owed=frozenset(), wide=False):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -850,8 +940,11 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
     ledgers, when the caller keeps it for several questions, and ``rebuilt`` a dict kept with it, for the
     ledger rebuilt last: whole, since a record that states only its day or minute may stand in a span it is
-    not written in, and once for all its spans. ``wide``: what another ledger exposes counts as far as the two
-    outer records, whose balances carry the chain across all that lies between them, and the clocks' tolerance."""
+    not written in, and once for all its spans. ``owed``: the ``owed_ledgers``, whose balances rise with a
+    payment out; every other ledger is read as money held. ``wide``: what another ledger exposes counts as far as
+    the two outer records, whose balances carry the chain across all that lies between them, and the clocks'
+    tolerance."""
+    from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     timelines, intervals, undated, withheld, reach = index
@@ -861,7 +954,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         return (*timelines.get(key, ([], [])), reach, intervals.get((key, "own"), ()))
 
     def closed(key, start, end):
-        ledger = rebuilt_ledger(case_id, key, index, rebuilt)
+        ledger = rebuilt_ledger(case_id, key, index, rebuilt, owed=key in owed)
         return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
 
     answers = [False] * len(spans)
@@ -887,7 +980,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
             low = min(start, _clamped(clocks[before], -TOLERANCE))
             high = max(end, _clamped(max(reach(row)[1] for row in ordered[last:beyond]), TOLERANCE))
         answers[number] = (not any(row["id"] in withheld for row in rows)
-                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
+                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end),
+                                               key in owed)
                            and not _missing_movements(key, low, high, rows, intervals, reserved))
     return answers
 
@@ -937,7 +1031,7 @@ def _round(run):
     return len(run) > 1 and (any(len(_moves(row)) > 1 for row in run) or not sum(_moves(row)[0] for row in run))
 
 
-def broken_by_time(spans, index, unread):
+def broken_by_time(spans, index, unread, owed=frozenset()):
     """For each (account, currency, start, end): whether the ledger's own balances prove that it lacks a row there,
     from the nearest record before ``start`` to the nearest after ``end`` as far as the ledger goes.
 
@@ -946,7 +1040,7 @@ def broken_by_time(spans, index, unread):
     side of what proves nothing: records of one undecided time that hold one with no balance or no direction, two
     alike, one a statement contradicts, or more than TIE_ORDERS; and a step that a row of another amount, which the import could
     not enter, may fill (``unread(number, low, high)``: whether span ``number`` has one between two times). ``index``:
-    the ``_movement_index`` of these ledgers."""
+    the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances rise with a payment out."""
     timelines, intervals, undated, withheld, reach = index
     answers = []
     for number, (account, currency, start, end) in enumerate(spans):
@@ -966,7 +1060,8 @@ def broken_by_time(spans, index, unread):
             if plain:
                 stretches[-1].append(run)
             before = run[0]["trade_time"]
-        steps = [[[(row["balance"] - moved, row["balance"]) for row in run for moved in _moves(row)] for run in runs]
+        sign = -1 if key in owed else 1
+        steps = [[[(row["balance"] - sign * moved, row["balance"]) for row in run for moved in _moves(row)] for run in runs]
                  for runs in stretches if runs]
         answers.append(any({old for run in runs for old, _ in run} & {new for run in runs for _, new in run} for runs in steps)
                        and not all(map(_one_path, steps)))
@@ -1007,18 +1102,19 @@ def _runs(rows, reach):
     return runs
 
 
-def rebuilt_ledger(case_id, key, index, rebuilt):
+def rebuilt_ledger(case_id, key, index, rebuilt, *, owed=False):
     """The ledger of ``key`` (account, currency) in its ``_movement_index`` as its balances rebuild it
-    (``ledger_sequences.Ledger``), or None past REBUILT_ROWS records. ``rebuilt`` keeps the last one asked for."""
-    name = case_id, *key
+    (``ledger_sequences.Ledger``), or None past REBUILT_ROWS records. ``rebuilt`` keeps the last one asked for.
+    ``owed``: its balances are a debt (``owed_ledgers``)."""
+    name = case_id, *key, owed
     if name not in rebuilt:
         timelines, reach = index[0], index[4]
         ordered = timelines[key][1] if key in timelines else []
         rebuilt.clear()
-        rebuilt[name] = ledger_sequences.rebuild(
+        rebuilt[name] = ledger_sequences.rebuild((
             ledger_sequences.Row(row["id"], *reach(row), _moves(row),
                                  None if row["balance"] is None else Decimal(row["balance"]))
-            for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+            for row in ordered), liability=owed) if len(ordered) <= REBUILT_ROWS else None
     return rebuilt[name]
 
 
@@ -1331,11 +1427,11 @@ def read_from_balances(case_id, flow_ids=None):
     return found | own_transfers.unstated(case_id, flow_ids)
 
 
-def _chains_by_time(rows, reach, limit, closed):
+def _chains_by_time(rows, reach, limit, closed, owed=False):
     """Whether some order the written times allow chains ``rows``, an interval with its neighbours. ``closed()``
     answers for the interval when more than ``limit`` of them share an undecided time. Never which record
     stood before which, nor that several which cancel out are not missing: a caller concluding that asks the
-    rows the imports kept waiting too."""
+    rows the imports kept waiting too. ``owed``: the balances are a debt, which a payment out raises."""
     if any(row["balance"] is None for row in rows):
         return False
     seen = set()
@@ -1367,7 +1463,8 @@ def _chains_by_time(rows, reach, limit, closed):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) not in _moves(row)):
+                                           and (Decimal(balance) - Decimal(row["balance"]) if owed else
+                                                    Decimal(row["balance"]) - Decimal(balance)) not in _moves(row)):
                         break
                     balance = row["balance"]
                 else:

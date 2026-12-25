@@ -162,6 +162,53 @@ def test_a_run_that_may_stand_one_off_waits(client, make_case):
     assert (rules, count) == ([], 6) and waiting
 
 
+# A card nothing in the case explains, and a receipt that names the payer's account.
+UNKNOWN = "6222000077770005"
+TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
+
+
+@pytest.mark.parametrize("payments,receipts,more,count,waiting", [
+    ([TO_UNKNOWN], [_book(B, "", GOT)], [], 2, 1),
+    ([TO_UNKNOWN], [_book(B, "", ("10:02:00", *GOT[1:]))], [], 2, 1),
+    # Either receipt may be the payment's; either payment the receipt's.
+    ([TO_UNKNOWN], [_book(B, "", GOT), _book(D, "", GOT)], [], 3, 1),
+    ([TO_UNKNOWN, ("10:00:30", *TO_UNKNOWN[1:])], [_book(B, "", GOT)], [], 3, 1),
+    # The account table gives the card to another account, whose book is not here.
+    ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((SHOP, UNKNOWN, "合成丁"))], 2, 0),
+    # The receipt names another payer; the amounts differ; both are payments; the receipt is too late.
+    ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "进", D, "300.00"))], [], 2, 0),
+    ([TO_UNKNOWN], [_book(B, "", (*GOT[:3], "300.01"))], [], 2, 0),
+    ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "出", A, "300.00"))], [], 2, 0),
+    ([TO_UNKNOWN], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 0),
+    # The number fails its check digit, or is no card's length.
+    ([("10:00:00", "出", UNKNOWN[:-1] + str((int(UNKNOWN[-1]) + 1) % 10), "300.00")], [_book(B, "", GOT)], [], 2, 0),
+    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", GOT)], [], 2, 0),
+    # Only the day is written.
+    ([("2041-03-15", *TO_UNKNOWN[1:])], [_book(B, "", ("2041-03-15", *GOT[1:]))], [], 2, 0),
+    # The payment names a person who is not the receipt's.
+    ([(*TO_UNKNOWN, {"对手户名": "合成戊己"})], [_book(B, "", GOT)], [_holders((B, "", "张三丰"))], 2, 0),
+], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "other-payer", "amount", "direction", "late", "check-digit",
+        "length", "dates", "two-names"])
+def test_a_payment_to_a_card_nobody_explains_waits_with_a_receipt_from_its_account(
+        client, make_case, payments, receipts, more, count, waiting):
+    cid = _case(client, make_case, _book(A, "", *payments), *receipts, *more)
+    assert _state(client, cid) == ([], count, waiting)
+
+
+@pytest.mark.parametrize("verdict,after", [("same", (["decided_same"], 1, 0)), ("separate", ([], 2, 0))])
+def test_the_user_answers_whose_the_unknown_card_is_for_that_payment_alone(client, make_case, verdict, after):
+    cid = _case(client, make_case, _book(A, "", TO_UNKNOWN, ("2041-03-25 10:00:00", "出", UNKNOWN, "70.00")), _book(B, "", GOT))
+    _answer(client, cid, verdict)
+    after = after[0], after[1] + 1, after[2]
+    assert _state(client, cid) == after
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert _state(client, cid) == after
+    [other] = db.q_raw("select payee_account from effective_flows where case_id=? and amount=70", [cid])
+    [own] = db.q_raw("select distinct self_account from effective_flows where case_id=? and raw_self_account=?", [cid, B])
+    assert other["payee_account"] != own["self_account"]
+
+
 # Review of 28090c2b.
 
 def test_a_payment_the_balances_show_missing_keeps_the_pair_waiting(client, make_case):

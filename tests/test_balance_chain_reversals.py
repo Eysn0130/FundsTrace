@@ -95,15 +95,16 @@ def test_x2_a_reversed_original_is_never_settled_by_the_chain(client, make_case,
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
-def test_mid1_the_chain_breaks_at_a_reversal_on_every_carrier(client, make_case, carrier):
-    """SYN-AFTER (no direction, 100 → 95) is never settled across the pair.
+def test_mid1_the_chain_goes_on_from_the_balance_a_reversal_restored_on_every_carrier(client, make_case, carrier):
+    """SYN-AFTER writes no direction: the reversal put the balance back to 100, 100 - 5 = 95 and the
+    next row goes on from 95, so its own balances say out (generation 49) and nothing is asked.
     Every carrier pairs the reversal (S0, F65: a single CSV states the strict
-    pairing's pairs as D6 pairs): 1 + 2 = 3.00. The chain adds nothing."""
+    pairing's pairs as D6 pairs): 1 + 5 + 2 = 8.00."""
     rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "reversed_to": "100.00"},
                 {"交易金额": "5.00", "交易余额": "95.00", "收付标志": ""})
     records, totals = carried(client, make_case, rows, carrier)
-    assert (5, "unresolved", "missing_direction") in records
-    assert totals == [{"currency": "CNY", "amount": "3.00"}]
+    assert (5, "imported", "transaction_valid") in records
+    assert totals == [{"currency": "CNY", "amount": "8.00"}]
 
 
 def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monkeypatch):

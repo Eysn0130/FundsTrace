@@ -511,6 +511,23 @@ def test_a_posting_no_book_of_the_card_answers_still_stands_alone(client, databa
     assert {"SYN-SINGLE-1", "SYN-THEIRS"} <= _confirmed(database, _shared_card(client, make_case, **opposite))
 
 
+@pytest.mark.parametrize("number,when,single", [("6222000077770005", "2039-04-05 09:00:31", False),
+                                                ("6222000077770006", "2039-04-05 09:00:31", True),
+                                                ("6222000077770005", "2039-04-05 09:09:00", True)],
+                         ids=["card", "check digit", "late"])
+def test_a_payment_to_a_card_nobody_explains_does_not_stand_alone_beside_its_receipt(
+        client, database, make_case, number, when, single):
+    cid = make_case("SYN card nothing explains")
+    ours = [dict(row, **{"交易对手账卡号": number}) for row in entries()[:2]]
+    first = dict(ours[0], **{"交易账号": THEIRS, "交易卡号": "", "收付标志": "进", "交易对手账卡号": "SYN-SINGLE-A",
+                             "交易时间": "2039-01-05 09:00:00", "交易余额": "500.00", "交易流水号": "SYN-PREV-T"})
+    receipt = dict(first, **{"交易时间": when, "交易金额": "12.34", "交易余额": "512.34", "交易流水号": "SYN-THEIRS"})
+    add_source(client, cid, encoded(ours), "ours.csv")
+    add_source(client, cid, encoded([first, receipt]), "theirs.csv")
+    assert _confirmed(database, cid) >= {"SYN-SINGLE-1", "SYN-THEIRS"} if single else not _confirmed(database, cid)
+    assert len(database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])) == (0 if single else 2)
+
+
 def test_a_receipt_from_a_number_nobody_has_still_competes(client, database, make_case):
     """The card's book has a receipt from an unknown number one second later and one from us two minutes later: were the
     first confirmed alone, the payment would fold with the second."""
