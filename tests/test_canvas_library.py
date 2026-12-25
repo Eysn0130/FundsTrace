@@ -221,7 +221,7 @@ def test_a_price_in_a_comment_or_hidden_text_leaves_the_comparison_open(ask, fil
     assert "**两数相等**" in _asked(ask)[0].answer("")
     document["locations"][1]["text"] = "合同价款另为人民币 60,000.00 元。"
     said = _asked(ask)[0].answer("")
-    assert "相等" not in said and "批注或隐藏的内容里另写有价款" in said
+    assert "相等" not in said and "批注或隐藏的内容里可能另有价款" in said
 
 
 def test_a_price_whose_figure_is_in_a_hidden_column_leaves_the_comparison_open(ask, filed):  # noqa: F811
@@ -231,4 +231,4 @@ def test_a_price_whose_figure_is_in_a_hidden_column_leaves_the_comparison_open(a
     at = row.index("人民币")
     library.snapshot("root", "edition")["documents"][0]["locations"] = [
         {"where": "表1 · 第 2 行（隐藏列 B）", "text": row, "veiled": [[at, len(row)]]}]
-    assert "批注或隐藏的内容里另写有价款" in _asked(ask)[0].answer("")
+    assert "批注或隐藏的内容里可能另有价款" in _asked(ask)[0].answer("")

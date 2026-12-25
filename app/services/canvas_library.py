@@ -77,7 +77,7 @@ def _agreed(number, documents):
            # The word can stand in a visible cell and the figure in the hidden one.
            or _PRICE.search(row["text"]) and any(_PRICE.search(hidden) or _FIGURE.search(hidden) for hidden in (
                row["text"][start:end] for start, end in row.get("veiled") or ())) for row in rows):
-        return left("批注或隐藏的内容里另写有价款")
+        return left("批注或隐藏的内容里可能另有价款")
     priced = [one for one in clauses if _PRICE.search(one) and _FIGURE.search(one)]
     found = set()
     for one in priced:
