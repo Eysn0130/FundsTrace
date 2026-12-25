@@ -49,7 +49,7 @@ from decimal import Decimal
 import datetime
 import hashlib
 import heapq
-from itertools import islice, product
+from itertools import combinations, islice, product
 import json
 import re
 
@@ -1298,7 +1298,7 @@ def _numbers_apart(case_id):
     stating = import_reprints.stating(case_id, sorted({row["id"] for pair in pairs for row in pair}))
     minutes = time_precision.whole_minutes(case_id, {row["id"]: row["trade_time"] for pair in pairs for row in pair})
 
-    full, partial = set(), set()
+    full, partial, open_pairs = set(), set(), {}
     for one, other in pairs:
         pair = (min(one["id"], other["id"]), max(one["id"], other["id"]))
         here, there = stating.get(one["id"], ()), stating.get(other["id"], ())
@@ -1317,9 +1317,35 @@ def _numbers_apart(case_id):
         elif any(posting_prints.named_apart(left, right) for listed in (here, there) for turn, left in enumerate(listed) for right in listed[turn + 1:]):
             if "number" in told or "balance" in told and one["trade_time"].time() != time.min and one["id"] not in minutes:
                 full.add(pair)
-    partners = Counter(flow_id for pair in full for flow_id in pair)
-    single = {pair for pair in full if all(partners[flow_id] == 1 for flow_id in pair)}
-    partial |= full - single
+        if pair not in full and one["balance"] == other["balance"] != 0 and None not in (one["balance"], other["balance"]) and "balance" in told:
+            open_pairs[pair] = all(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "same"
+                                   and (_workbook(left) is None or _workbook(left) != _workbook(right))
+                                   for left in rows[one["id"]] for right in rows[other["id"]])
+    full |= import_reprints.one_by_balance(case_id, open_pairs)
+    # Flows that are one posting each with each are one. One that may be either of two that are not is one of them: it
+    # joins the first, those that write most coming first, in an order no import decides.
+    near, group_of, groups = defaultdict(set), {}, []
+    for left, right in full:
+        near[left].add(right)
+        near[right].add(left)
+    empty = (None, "", ())
+    order = {flow_id: (-max(sum(row[field] not in empty for field in ("number", "account", "name")) for row in stating[flow_id]),
+                       _stable(rows[flow_id]), flow_id) for flow_id in near}
+    for flow_id in sorted(near, key=order.get):
+        group = next((group_of[other] for other in sorted(near[flow_id] & group_of.keys(), key=order.get) if near[flow_id] >= group_of[other]), None)
+        if group is None:
+            groups.append(group := set())
+        group.add(flow_id)
+        group_of[flow_id] = group
+    single = {(min(pair), max(pair)) for group in groups for pair in combinations(group, 2)}
+    # What a file states beside a posting is no copy of it, nor of the flows that are one with it; two postings are asked once.
+    asked = {}
+    for pair in sorted(partial | open_pairs.keys() - full, key=lambda pair: sorted((_stable(rows[flow_id]), flow_id) for flow_id in pair)):
+        both = [group_of.get(flow_id, {flow_id}) for flow_id in pair]
+        if both[0] is not both[1] and set().union(*(files[flow_id] for flow_id in both[0])).isdisjoint(
+                set().union(*(files[flow_id] for flow_id in both[1]))):
+            asked.setdefault(frozenset(map(min, both)), pair)
+    partial = set(asked.values())
     shown = {flow_id for pair in single | partial for flow_id in pair}
     return single, partial, {flow_id: rows[flow_id] for flow_id in shown}
 
@@ -1564,7 +1590,7 @@ def _groups(case_id, printed=None):
     copies, loose, account_rows = _one_account(case_id)
     if printed is not None:
         printed += copies
-    unproved = unproved | near | open_cards | loose - listed - carded
+    unproved = (unproved | near | open_cards | loose - listed - carded) - named
     full, links = full | halves | dates | listed | carded | named, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
     link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
@@ -2289,10 +2315,13 @@ def rebuild(case_id):
             stored.append((group["key"], True, not _open_left(group, rows, classes, apart)))
             continue
         stored.append((group["key"], False, False))
+        # Two postings a link asks about are asked once, whatever other rows are folded into either.
+        linked = {frozenset(map(classes.find, pair)) for pair in group["links"]}
         for index, left in enumerate(group["members"]):
             for right in group["members"][index + 1:]:
                 relation = _pair_relation(group, left, right, rows)
-                if relation is None:
+                if relation is None or frozenset((left, right)) not in group["links"] and len(
+                        ends := {classes.find(left), classes.find(right)}) > 1 and ends in linked:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
     folds = _with_copies(case_id, folds, _printed_again(printed, {flow_id for group in groups for flow_id in group["members"]}), apart)

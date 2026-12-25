@@ -16,6 +16,9 @@ from app import db
 from test_automatic_table_import import preview
 from test_card_ledger_direction import _csv, _import
 from test_folder_evidence import complete
+from test_mirror_pending_groups import export_import
+from test_posting_prints import load
+from test_same_side_pending import _upload, _withdraw
 
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "交易流水号", "币种", "摘要", "交易网点名称"]
 PAID, CARD = "本笔支付唯一编号", "本方卡号"
@@ -38,6 +41,8 @@ NAMELESS, STRANGER = {"other": ("", "")}, {"other": (THIRD, "合成丁")}
 OTHER_9 = row("11:00:00", "7.00", "893.00", "9")
 BARE = but(PAY, number="", balance="")
 LONG = "货" * 70, "款" * 70
+# What a bank prints in a number's cell without a digit is no number (ruling of 2026-12-25).
+WORD, OTHER_WORD = "网上银行", "柜面"
 
 
 def unnumbered(entry):
@@ -106,6 +111,14 @@ TABLE = {
     "9 between three files": ([[but(BARE, note="货款")], [BARE], [but(BARE, note="转账")]], 2, 1, 3, 3),
     "9 a shorter summary": ([[but(BARE, note=note)] for note in ("货款", "货款；二", "货款；三")], 2, 1, 3, 3),
     "9 two long summaries": ([[but(BARE, note=LONG[0])], [BARE], [but(BARE, note=LONG[1])]], 2, 1, 3, 3),
+    "a word for a number: two payments of one second": ([[but(PAY, number=WORD), but(PAY, number=WORD, balance="800.00")]], 2, 0),
+    "a word for a number: alike without a balance": ([[but(BARE, number=WORD), but(BARE, number=WORD)]], 2, 1),
+    "a word for a number: paid and returned": ([[but(PAY, number=WORD), but(BACK, number=WORD)], [but(PAY, number=WORD)]], 2, 0),
+    "a word for a number: a copy": ([[but(PAY, number=WORD), but(NEXT, number=WORD)], [but(PAY, number=WORD)]], 2, 0),
+    "a word for a number: another word": ([[but(PAY, number=WORD)], [but(PAY, number=OTHER_WORD)]], 1, 0),
+    "a word for a number: beside a real one": ([[PAY, NEXT], [but(PAY, number=WORD)]], 2, 0),
+    "a word for a number: beside a real one, no balance": ([[PAY], [but(PAY, number=WORD, balance="")]], 2, 1),
+    "a word for a number: in a column no field reads": ([[but(PAY, paid=WORD)], [but(PAY, paid=OTHER_WORD)]], 1, 0),
     "10 one row states neither": ([[PAY], [BARE]], 2, 1),
     "10 a number and a balance": ([[unnumbered(PAY)], [but(PAY, balance="")]], 2, 1),
 }
@@ -120,10 +133,11 @@ def _account(form, place):
 
 def _cells(entry, place, extra):
     day = date(2026, 1, 2) + timedelta(days=place)
-    number = f"SYN{100 + place}{entry['number']}" if entry["number"] else ""
+    # A word is written as it is: every row of a table may carry the same one.
+    number = f"SYN{100 + place}{entry['number']}" if entry["number"].isdigit() else entry["number"]
     cells = [f"{day} {entry['at']}".strip(), _account(entry["own"], place), entry["holder"], _account(entry["other"][0], place), entry["other"][1],
              entry["side"], entry["amount"], entry["balance"], number, "CNY", entry["note"], entry["branch"]]
-    return cells + [f"PAY{100 + place}{entry['paid']}" if entry["paid"] else "", _account(entry["card"], place)][:2 if extra else 0]
+    return cells + [f"PAY{100 + place}{entry['paid']}" if entry["paid"].isdigit() else entry["paid"], _account(entry["card"], place)][:2 if extra else 0]
 
 
 def _files(names):
@@ -219,3 +233,34 @@ def test_a_return_beside_rows_that_name_a_counterparty_or_none_reads_beside_othe
         for name in names:
             del TABLE[name]
     assert _state(case, names)[names[0]][0] == 3
+
+
+# What a balance alone joins is read from what the case holds now: the last file of each shows that it proved nothing.
+LATE = ["4 a balance that a further file never moves", "4 the day alone, the return in a file of its own", "2 between three files"]
+
+
+@pytest.mark.parametrize("order", permutations(range(3)), ids=lambda order: "".join(map(str, order)))
+def test_a_file_that_takes_a_balance_back_is_withdrawn_and_packed(client, make_case, order):
+    case, files = make_case("SYN late"), _files(LATE)
+    uploads = {at: _upload(client, case, files[at][0], _csv(*files[at][1])) for at in order}
+    whole = _state(case, LATE)
+    assert whole == _expected(LATE, "files")
+    _, restored = export_import(client, case)
+    assert _state(restored, LATE) == whole
+    _withdraw(client, case, uploads[2])
+    # The payment alone in each: one, told by its balance, and nothing is asked.
+    assert _state(case, LATE) == dict.fromkeys(LATE, (1, 0))
+    _, restored = export_import(client, case)
+    _import(client, restored, files[2][0], _csv(*files[2][1]))
+    assert _state(restored, LATE) == whole
+
+
+@pytest.mark.parametrize("dated_only", [True, False], ids=["the day alone", "a balance that never moves"])
+def test_an_original_read_again_with_a_further_column_is_the_same_rows(client, make_case, dated_only):
+    head = [*HEAD[:8], "核心记账号", *HEAD[9:]]
+    entries = dated(PAY, BACK, NEXT) if dated_only else [PAY, but(NEXT, balance="900.00")]
+    case, blob = make_case("SYN read again"), _csv(head, [_cells(entry, 0, False) for entry in entries])
+    load(client, case, ("SYN.csv", blob))
+    before = _state(case, LATE[:1])
+    load(client, case, ("SYN-again.csv", blob), {"trade_no": "核心记账号"})
+    assert _state(case, LATE[:1]) == before

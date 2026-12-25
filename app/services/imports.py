@@ -4146,8 +4146,6 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 # held row wrote no link and moves nothing.
                 corrections = correct_former_folds(session["case_id"], import_id,
                                                    sorted(set((table_plan or {}).get("_former_fold_rows", ()))))
-                from .import_reprints import release
-                corrections += release(session["case_id"], import_id)
                 if corrections:
                     receipt.update(rows_corrected=len(corrections), source_corrections=corrections)
                     from app import analysis_snapshot

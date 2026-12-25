@@ -1,7 +1,7 @@
 """A placeholder in the mapped transaction number column states no number (F77, H1 of the review of 97af85f).
 
 The 交易流水号 column maps to the flow's transaction number. A cell there
-holding only a placeholder (-, —, /, \\, N/A, No., 无, 空, null) reads as a
+holding only a placeholder (no digit, whatever the word, or zeros alone) reads as a
 blank one, in the import, the startup backfill and the analysis alike:
 
 * in one file two such rows are two payments, as two blank ones are (D3: no
@@ -38,7 +38,7 @@ CARRIERS = ["table", "zip-each", "zip-one", "directory"]
 
 
 @pytest.mark.parametrize("carrier", ["table", "zip-one", "directory"])
-@pytest.mark.parametrize("number", ["-", "N/A", "无", ""])
+@pytest.mark.parametrize("number", ["-", "N/A", "无", "", "0", "0000", "网上银行"])
 def test_two_placeholder_rows_of_one_file_are_two_payments_as_two_blank_rows(client, make_case, carrier, number):
     case_id = make_case(f"Synthetic placeholder rows {carrier} {number!r}")
     _carry(client, case_id, carrier, [("SYN-one.csv", _file(number, number))])
@@ -56,8 +56,11 @@ PAIRS = [
     ("-", "SYN-000001", (2, "200.00", [1])),
     ("SYN-000001", "SYN-000002", (2, "200.00", [])),
     ("SYN-000001", "SYN-000001", (1, "100.00", [])),
+    ("网上银行", "柜面", (1, "100.00", [])),
+    ("0", "", (1, "100.00", [])),
+    ("网上银行", "SYN-000001", (2, "200.00", [1])),
 ]
-IDS = ["blank-wu", "dash-na", "nocolumn-dash", "emdash-null", "blank-real", "dash-real", "real-other", "real-same"]
+IDS = ["blank-wu", "dash-na", "nocolumn-dash", "emdash-null", "blank-real", "dash-real", "real-other", "real-same", "word-word", "zero-blank", "word-real"]
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)

@@ -138,9 +138,10 @@ def _instant(row):
     return row.get("trade_time_utc") is not None, importer._tkey(row.get("trade_time_utc") or row["trade_time"])
 
 
-def still_accounts(by_position, accounts, case, excluded=()):
+def still_accounts(by_position, accounts, case, excluded=(), unseen=False):
     """The own accounts whose written balance never follows their postings, in this upload and in the case: always
-    zero, or the same after every one. A posting listed again is one."""
+    zero, or the same after every one. A posting listed again is one. ``unseen``: those too that show one posting
+    alone, whose balance nothing has shown to follow it yet."""
     seen, moved = defaultdict(set), defaultdict(set)
     for row in by_position.values():
         account = row.get("self_account")
@@ -162,7 +163,7 @@ def still_accounts(by_position, accounts, case, excluded=()):
             for posting in (row["first"], row["last"]):
                 utc, stamp, amount, paid = posting.values() if isinstance(posting, dict) else posting
                 moved[row["account"]].add((utc, importer._tkey(stamp), amount, paid))
-    return {account for account, balances in seen.items() if len(balances) == 1 and (len(moved[account]) > 1 or balances == {0})}
+    return {account for account, balances in seen.items() if len(balances) == 1 and (unseen or len(moved[account]) > 1 or balances == {0})}
 
 
 def _blocks(groups, by_position, actual, records):
@@ -1032,7 +1033,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                 replays.add(pos)
     if not found:
         return {}
-    still = still_accounts(by_position, {by_position[pos]["self_account"] for pos in found}, case, excluded)
+    still, unseen = (still_accounts(by_position, {by_position[pos]["self_account"] for pos in found}, case, excluded, unseen) for unseen in (False, True))
     # Every row that states a flow, those of this upload added file by file: a further one meets them all.
     stating = {flow: [(source, row, _written(row, still)) for source, row in entries] for flow, entries in _stating(case, priors, rows, excluded).items()}
     texts = {flow: posting_prints.joined([written for *_, written in entries]) for flow, entries in stating.items()}
@@ -1068,14 +1069,21 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                     if flow in issued:
                         issued[flow].append(numbers(taker))
         edges, reasons, wrote = {}, {}, {pos: _written(by_position[pos], still) for pos in positions}
+        waiting = set()
         for pos in sorted(positions):
             for flow in sorted(found[pos]):
                 if flow not in texts or flow in claimed:
                     continue
                 reason = _reason(wrote[pos], [written for *_, written in stating[flow]], numbers(pos), issued[flow], clocks[pos] is not None and flow not in minutes, lambda pos=pos: doubt.turned(pos))
-                if reason:
+                if reason == "balance" and (clocks[pos] is None or flow in minutes or by_position[pos]["self_account"] in unseen):
+                    waiting.add(pos)
+                elif reason:
                     reasons[pos, flow] = reason
         for pos in positions:
+            # What a balance alone tells here a later file may take back: the row is counted on its own, and
+            # ``same_side_pairs._numbers_apart`` reads from the whole case whether the two are one.
+            if pos in waiting and not any((pos, flow) in reasons for flow in found[pos]):
+                parted[pos] = None
             # Two numbers of one kind are two postings until something else proves them one: both count, and are asked.
             met = [flow for flow in found[pos] if flow in texts and flow not in claimed]
             if met and not any((pos, flow) in reasons for flow in met) and all(_renumbered(
@@ -1201,61 +1209,35 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
         amount * times for (_, amount), times in totals[span].items()) >= Decimal(str(by_position[pos]["amount"]))}
 
 
-# Where an export writes no second, or its account shows one balance alone, only what the case holds beside them says whether
-# a balance names one posting. A file imported later may say so: ``release``.
-def release(case, source):
-    """Give the rows a balance alone had joined to a flow one of their own, where ``source`` shows that it proves nothing.
-
-    A row that writes no transaction number and one that writes some are one posting by the balance after it, unless the
-    account never moves it or the amount came back within the day or the minute both write. The rows keep their records;
-    their links move to a flow of what they state. Returns the moved links, as ``correct_former_folds`` does.
-    """
-    joined = db.q_raw("""
-        with books as materialized (
-          select distinct v.self_account own from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
-          where f.case_id=? and f.source_id=? and coalesce(v.self_account,'')<>''
-        ), unmoved as materialized (
-          select v.self_account own from flows v semi join books b on b.own=v.self_account
-          where v.case_id=? and v.balance is not null and v.amount<>0 group by 1 having min(v.balance)=max(v.balance)
-        ), weak as materialized (
-          select v.id from flows v semi join books b on b.own=v.self_account
-          where v.case_id=? and v.balance<>0 and v.amount<>0 and (v.self_account in (select own from unmoved)
-            or date_trunc('minute',coalesce(v.trade_time_utc,v.trade_time))=coalesce(v.trade_time_utc,v.trade_time))
-        )
-        select distinct f.flow_id from flow_sources f join weak w on w.id=f.flow_id
-        join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
-        where f.case_id=? and f.disposition='duplicate'""", [case, source, case, case, case])
-    if not joined:
-        return []
+def one_by_balance(case, pairs):
+    """Of these pairs of flows of one own account, moment, amount and side that state one balance, those that are one
+    posting as the case stands now, read as ``_reason`` reads a row beside a flow: by the balance, or where it tells
+    nothing (it never follows the account, or the amount came back within the day or the minute that is all they write)
+    by what is left of them. ``pairs``: ``{(flow, flow): whether they may be one without the balance}``."""
+    if not pairs:
+        return set()
     flows = {row["flow_id"]: row for row in db.q_raw(f"""select id flow_id,{",".join(FIELDS)},trade_time_utc from flows
-        where case_id=? and id in (select unnest(?::bigint[]))""", [case, [row["flow_id"] for row in joined]])}
-    stating = {flow: rows for flow, rows in _stating(case, flows, flows, ()).items()
-               if len({bool(overlap.stated_trade_no(row)) for _, row in rows}) > 1}
-    if not stating:
-        return []
-    by_position = {turn: flows[flow] for turn, flow in enumerate(stating, 1)}
-    still = still_accounts(by_position, {row["self_account"] for row in by_position.values()}, case)
-    minutes = time_precision.whole_minutes(case, {flow: flows[flow]["trade_time"] for flow in stating})
-    coarse = [turn for turn, row in by_position.items() if same_ledger_repeat.moment(row)[1] or row["flow_id"] in minutes]
-    turned = _turned_back(case, {"records": [{"member_path": str(turn)} for turn in by_position]}, by_position, coarse)
-    moves = []
-    for turn, row in by_position.items():
-        if row["self_account"] not in still and turn not in turned:
-            continue
-        flow, kept, apart = row["flow_id"], [], []
-        # Those that write a number beside the balance keep the flow: the others are a posting of theirs.
-        numbered = bool(overlap.stated_trade_no(stating[flow][0][1]))
-        for entry in stating[flow]:
-            (kept if bool(overlap.stated_trade_no(entry[1])) == numbered else apart).append(entry)
-        fields = {field: apart[0][1].get(field) for field in FIELDS}
-        [added] = db.con().execute(f"""insert into flows by name select * exclude(id) replace({",".join(f"? as {field}" for field in fields)},
-            (select batch_id from import_source_operations where case_id=? and source_id=? and active) as batch_id)
-            from flows where case_id=? and id=? returning id""", [*fields.values(), case, apart[0][0][0], case, flow]).fetchone()
-        for place, _ in apart:
-            db.x("update flow_sources set flow_id=? where case_id=? and source_id=? and source_row=?", [added, case, *place])
-            [record] = db.q_raw("select member_path,source_row from import_records where case_id=? and source_id=? and record_no=?", [case, *place])
-            moves.append({"source_id": place[0], "record_no": place[1], **record, "from_flow_id": str(flow), "to_flow_id": str(added)})
-    return moves
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case, sorted({flow for pair in pairs for flow in pair})])}
+    by_position = dict(enumerate(flows.values(), 1))
+    still = still_accounts(by_position, {row["self_account"] for row in flows.values()}, case)
+    minutes = time_precision.whole_minutes(case, {flow: row["trade_time"] for flow, row in flows.items()})
+    coarse = {flow for flow, row in flows.items() if same_ledger_repeat.moment(row)[1] or flow in minutes}
+    turned = _turned_back(case, {"records": [{"member_path": ""}] * len(flows)}, by_position, [pos for pos, row in by_position.items() if row["flow_id"] in coarse])
+    turned = {by_position[pos]["flow_id"] for pos in turned}
+    rows = {flow: [_written(row, still) for _, row in entries] for flow, entries in _stating(case, flows, flows, ()).items()}
+
+    def one(left, right):
+        timed = not coarse & {left, right}
+        met = {row["account"] for row in rows[left]} & {row["account"] for row in rows[right]}
+        for here, there in ((left, right), (right, left)):
+            mine, theirs = posting_prints.joined(rows[here]), rows[there]
+            reason = posting_prints.agree_all(mine, theirs)
+            if reason == "balance" and not timed and turned & {left, right}:
+                reason = posting_prints.agree_all({**mine, "balance": None}, [{**row, "balance": None} for row in theirs])
+            if (timed or met and reason != "text") and (reason == "balance" or reason in ("blank", "text") and pairs[left, right]):
+                return True
+        return False
+    return {pair for pair in pairs if rows.keys() >= set(pair) and one(*pair)}
 
 
 def balance_tells_nothing(case, by_position, positions, excluded=()):
@@ -1398,7 +1380,8 @@ def _between(case, plan, groups, settled, by_position, numbers, order, moved, ap
     ``sheets``: the files are sheets of one workbook, whose rows of the very same facts nothing has matched."""
     found = {}
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
-    still = still_accounts(by_position, {by_position[pos]["self_account"] for files in groups for rows in files.values() for pos in rows}, case, excluded)
+    still, unseen = (still_accounts(by_position, {by_position[pos]["self_account"] for files in groups for rows in files.values() for pos in rows},
+                                    case, excluded, unseen) for unseen in (False, True))
     doubt = _Doubt(case, plan, by_position, {pos for files in groups for rows in files.values() for pos in rows}, excluded)
     for files in groups:
         # Of a crowd, only the rows of one number or balance are compared.
@@ -1425,15 +1408,18 @@ def _between(case, plan, groups, settled, by_position, numbers, order, moved, ap
             for peer in free if crowd else ():
                 for said in _known(by_position[peer]):
                     near[said].append(peer)
-            edges, reasons = {}, {}
+            edges, reasons, waiting = {}, {}, {}
             for pos in mine:
                 for peer in dict.fromkeys(peer for said in _known(by_position[pos]) if len(near.get(said, ())) ** 2 <= PAIR_LIMIT
                                           for peer in near.get(said, ())) if crowd else free:
                     one = (peer, *stands[peer])
                     reason = _reason(written[pos], [written[at] for at in one],
                                      numbers(pos), list(map(numbers, one)), None not in (clock(pos), clock(peer)), lambda pos=pos: doubt.turned(pos), sheets)
-                    if reason:
+                    if reason == "balance" and (None in (clock(pos), clock(peer)) or by_position[pos]["self_account"] in unseen):
+                        waiting[pos] = peer    # As ``_by_facts`` reads it.
+                    elif reason:
                         reasons[pos, peer] = reason
+            parted.update((pos, peer) for pos, peer in waiting.items() if not any(edge[0] == pos for edge in reasons))
             for pos in mine:
                 # As ``_by_facts`` reads it.
                 peer = next(iter(free), None)

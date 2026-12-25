@@ -276,7 +276,8 @@ from .cases import ServiceError
 #      its first print, and balances close over it once. Two alike of one second printed against their order close too.
 #  63  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
-#      parted from the registered posting follows it, and stands for it once that is withdrawn.
+#      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
+#      a digit, whatever its word, or of zeros alone states no number.
 REREAD_GENERATION = 63
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

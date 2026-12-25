@@ -1380,11 +1380,10 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                        unnest(?::varchar[]) wanted_payee_account
                 ) wanted on (coalesce(flows.trade_no,'')=wanted.wanted_trade_no
                   -- A blank or placeholder number meets stored blank and
-                  -- placeholder numbers (F77). A placeholder never holds a
-                  -- digit (is_placeholder reads NFKC text: a digit there is
-                  -- alphanumeric), so a stored number with an ASCII digit is
-                  -- never one: the history stays bounded (review of 80d22fda).
-                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[0-9]'))
+                  -- placeholder numbers (F77). A placeholder holds no
+                  -- digit but zeros (is_placeholder), so a stored number with
+                  -- another ASCII digit is never one: the history stays bounded (review of 80d22fda).
+                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[1-9]'))
                   and coalesce(flows.payer_account,'')=wanted.wanted_payer_account
                   and coalesce(flows.payee_account,'')=wanted.wanted_payee_account
                 where case_id = ? {trial_guard}

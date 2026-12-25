@@ -1277,17 +1277,14 @@ def _read(fact, majorities):
 
 _PAIRABLE_REASONS = frozenset((None, CONFLICT, "conflicting_direction", "negative_amount", "missing_direction",
                                "balance_direction_conflict"))
-_BLANK_NUMBERS = frozenset(("无", "空", "n/a", "na", "null", "none", "nil", "-", "--", "/", "—", "——"))
 
 
 def placeholder_number(number):
-    """Whether an issued number is a placeholder, not an identity: blank, a
-    blank substitute (无, N/A, -), only zeros and separators (0000, 00-00) or
-    one non-alphanumeric character repeated (----, ////, ****). A short real
-    number (1, 8888, AAAA) is evidence. A placeholder is no evidence for D6."""
-    text = (number or "").strip().lower()
-    return (not text or text in _BLANK_NUMBERS or not text.strip("0-_./ ")
-            or len(set(text)) == 1 and not text[0].isalnum())
+    """Whether an issued number is a placeholder, not an identity: blank, only zeros and separators (0000, 00-00), or
+    no digit at all, whatever word fills the column. A short real number (1, 8888) is evidence. A placeholder is no
+    evidence for D6."""
+    from .services.import_posting_overlap import is_placeholder
+    return is_placeholder(number)
 
 
 def _book(fact):

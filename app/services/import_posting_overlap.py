@@ -1056,24 +1056,18 @@ def _run_kind(run):
 # Texts a cell writes where it states no number (review of 8d51757 by the
 # external recheck, item C): one rule for the import, the startup backfill and
 # the same-side analysis, all of which read cells through ``_number_reading``.
-_PLACEHOLDERS = frozenset({"n/a", "na", "nan", "null", "none", "no", "nil", "无", "空", "无编号", "暂无"})
-
-
 def is_placeholder(text):
-    """Whether a cell's text states no number: blank, a dash or slash alone, N/A, No., 无, 空, a bare label."""
-    norm = unicodedata.normalize("NFKC", "" if text is None else str(text)).strip().casefold()
-    if not norm or norm in _PLACEHOLDERS:
-        return True
-    if not _unlabelled(norm).strip(" .:-_/\\"):
-        return True
-    return not any(char.isalnum() for char in norm)
+    """Whether a cell's text states no number: blank, zeros alone, or no digit at all, whatever word fills the column
+    (a dash, N/A, 无, a bare label or any other; ruling of 2026-12-25)."""
+    norm = unicodedata.normalize("NFKC", "" if text is None else str(text))
+    return not any(char.isdigit() for char in norm) or not norm.strip("0-_./\\: \t\r\n")
 
 
 @lru_cache(maxsize=8192)
 def _number_reading(text):
     """The canonical spelling of an issued number or row ordinal: a tuple of runs.
 
-    A placeholder (``is_placeholder``: "-", "—", "/", "N/A", "No.", "无" ...)
+    A placeholder (``is_placeholder``: "-", "/", "N/A", "无", any word without a digit, zeros alone)
     reads ``()``, no number, as a blank cell does.
 
     NFKC and case folding; without a leading label (``no.``, ``no:``, ``no``

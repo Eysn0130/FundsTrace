@@ -89,7 +89,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 10. One row states a number or a balance, and the other states neither | two | yes |
 
 - Rows 2 to 4 are proof, the others are not. What is not proved is counted. A summary, a branch or a bank name proves neither one payment nor two.
-- Two different real numbers of one kind are never joined by a balance (ruling of 2026-12-25): both rows count, and are asked. A voucher number beside a transaction number is of another kind and contradicts nothing, and a placeholder is no number.
+- Two different real numbers of one kind are never joined by a balance (ruling of 2026-12-25): both rows count, and are asked. A voucher number beside a transaction number is of another kind and contradicts nothing. A cell without a digit, whatever word fills the column, or of zeros alone is no number: it joins no rows and tells none apart.
 - A payment is what all the rows joined to it state together. A row that differs from any of them is not joined to it, though the row that came first left that cell blank, wrote less of a summary or masked the name.
 - A further issued number that only one of the two rows writes does not tell them apart.
 - Rows are matched one to one within each file. A row of the very facts of a registered payment is that payment before anything else is compared.
