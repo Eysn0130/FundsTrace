@@ -2,6 +2,7 @@
 import pytest
 
 from app import db
+from app.services.trace_review import _booked_direction
 from test_automatic_table_import import preview
 from test_direction_values import reread, table, values
 from test_folder_evidence import complete
@@ -34,8 +35,8 @@ def test_two_words_the_balances_explain_rest_on_the_balances(client, make_case):
     complete(client, case, preview(client, case, table(["甲", "乙", "甲", "乙", "甲"], [100, 80, 110, 100, 140], amounts=[50, 20, 30, 10, 40])), ready=True)
     client.post("/api/main-accounts", json={"case_id": case, "account": "SYN-A"}).raise_for_status()
     assert _bases(case) == {"source_code_balance_chain", "source_running_balance"}
-    [row] = db.q_raw("select id from flows where case_id=? and amount=30", [case])
-    assert shown(client, case, row["id"]) == [(way, "balances") for way in ("out", "in", "out")]  # The row and its neighbours.
+    [first] = db.q_raw("select id from flows where case_id=? and amount=50", [case])  # Only its word's meaning says its way.
+    assert shown(client, case, first["id"])[0] == ("in", "balances")
 
 
 def test_flags_the_whole_ledger_turns_rest_on_the_balances(client, make_case):
@@ -46,3 +47,15 @@ def test_flags_the_whole_ledger_turns_rest_on_the_balances(client, make_case):
     rows = review(client, case, next(iter(ids.values())))["rows"]
     assert rows and all((row["review_fields"]["book_direction"], row["review_fields"]["book_direction_basis"])
                         == (own[row["id"]], "balances") for row in rows)
+
+
+@pytest.mark.parametrize("basis", ["source_flag_reversed_by_balances", "source_running_balance", "same_entry_book_balances",
+                                   "source_code_balance_chain", "source_flagged_negative_balance_chain", "balance_chain"])
+def test_a_direction_still_asked_is_not_shown_as_settled(basis):
+    own = {"self_account": "SYN-A", "payer_account": "SYN-A", "payee_account": "SYN-B"}
+    row = {**own, **{"raw_" + field: value for field, value in own.items()}}
+    locator = {"direction_basis": basis, "disposition": "imported"}
+    assert _booked_direction(row, locator) == ("out", "balances")
+    assert _booked_direction(row, {**locator, "sign_question": '{"field": "currency"}'}) == ("out", "balances")
+    assert _booked_direction(row, {**locator, "sign_question": '{"field": "direction"}'}) == (None, None)
+    assert _booked_direction({**row, "raw_self_account": "SYN-B"}, locator) == (None, None)
