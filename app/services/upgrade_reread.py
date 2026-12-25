@@ -266,13 +266,16 @@ from .cases import ServiceError
 #  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
 #      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
 #      more column count once; where every copy was held one of them counts.
-REREAD_GENERATION = 59
+#  60  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
+#      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
+#      parted from the registered posting follows it, and stands for it once that is withdrawn.
+REREAD_GENERATION = 60
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {59: "467e3d72cc768d40662b49d08a65ae78"}
+READINGS_PINNED = {60: "2e011ab721b7c695f85de1f981834bd5"}
 
 
 def readings_digest():

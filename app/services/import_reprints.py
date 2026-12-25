@@ -264,8 +264,9 @@ def _holders(case, accounts):
         [case, sorted(accounts)])}
 
 
-def within(case, plan, incoming, by_position, actual, records, roles, file_of):
-    """``{position: (position, note)}``: rows of one file that print a posting an earlier row states."""
+def within(case, plan, incoming, by_position, actual, records, roles, file_of, apart):
+    """``{position: (position, note)}``: rows of one file that print a posting an earlier row states. ``apart`` tells why
+    two rows on two cards are not one posting (``held_rows``); only a whole listing proves the ``partial``."""
     groups = []
     for group in incoming.values():
         if len(group) > 1:
@@ -313,6 +314,8 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of):
         named = holders.get(key[1])
         order = [listing for _, listing in rows if named and listing[1] == named]
         for pos, kept in posting_prints.listings(rows, order):
+            if (parted := apart(pos, kept)) in ("name", "books"):
+                continue
             row, peer = by_position[pos], by_position[kept]
             mine, theirs = records[pos], records[kept]
             original, other = actual[mine.member, mine.number], actual[theirs.member, theirs.number]
@@ -320,7 +323,11 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of):
                         if mine.member == theirs.member and original[0] == other[0] else
                         overlap._regions_relation(row, original, other, _mapped(roles, mine.member, original),
                                                   _mapped(roles, theirs.member, other)))
-            if relation is None or relation[0] == "one":
+            if parted:
+                if relation is None or relation[0] in ("one", "balance") or (
+                        row.get("balance") is None and _unnamed(original) == _unnamed(other)):
+                    undated[key[0], key[1], listing_of[pos], listing_of[kept]].append((pos, kept))
+            elif relation is None or relation[0] == "one":
                 link(pos, kept)
             elif relation[0] == "balance" and row["self_account"] not in still:
                 clocks = [second(by_position[at], plan["records"][at - 1]["details"]) for at in (pos, kept)]
@@ -480,7 +487,7 @@ def _several(plan, groups, by_position, numbers):
     return told
 
 
-def told_twice(plan, groups, by_position, records, numbers, taken, moved):
+def told_twice(plan, groups, by_position, records, numbers, taken, moved, apart):
     """``{position: (position, note)}`` of ``restated``: the number is one, and nothing else both rows write tells
     them apart but names and texts, nor the other account where the balance after both is one. Without a balance
     both have to write the second. The row that writes most of them is the posting. ``moved`` takes the rows that the
@@ -495,7 +502,8 @@ def told_twice(plan, groups, by_position, records, numbers, taken, moved):
         for pos in sorted(wrote, key=lambda pos: (-full[pos], pos)):
             peer = next((peer for peer in kept if (reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
                          and (reason == "posting" or None not in (clock(pos), clock(peer)))
-                         and _told(reason, numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)), None)
+                         and _told(reason, numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)
+                         and not apart(pos, peer)), None)
             if peer is None:
                 if several and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
                     moved |= {pos, *(peer for peer in kept if _facts(by_position[pos]) == _facts(by_position[peer]))}
@@ -1065,7 +1073,7 @@ def sheets(plan, incoming, file_of):
     return [found for found in groups.values() if len(found) > 1]
 
 
-def between_sheets(plan, groups, by_position, numbers, taken):
+def between_sheets(plan, groups, by_position, numbers, taken, apart):
     """``{position: (position, note)}``: rows of a sheet that print a posting an earlier sheet of the workbook states.
 
     The sheets of one workbook are one file (H2), whose rows are matched one to one as those of two files are where a
@@ -1082,7 +1090,8 @@ def between_sheets(plan, groups, by_position, numbers, taken):
         if len({second(by_position[pos], plan["records"][pos - 1]["details"]) for pos in positions}) < posting_prints.SECONDS_SHOWN:
             for pos in positions:
                 del found[pos]
-    return {pos: (peer, note(reason)) for pos, (peer, reason) in found.items()}
+    return {pos: (peer, note(reason)) for pos, (peer, reason) in found.items()
+            if (parted := apart(pos, peer)) is None or parted == "partial" and reason in ("blank", "text")}
 
 
 def _known(row):

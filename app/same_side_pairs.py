@@ -59,7 +59,9 @@ from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
 # v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
-POLICY = "same-side-pending-v12"
+# v13 (2026-12-25): two cards of one account in one file, asked where the import could not tell; ``_two_numbers`` goes by the
+# number each table itself writes.
+POLICY = "same-side-pending-v13"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -1056,7 +1058,7 @@ def _shared_numbers(case_id):
             select distinct fs.flow_id,json_extract_string(r.details_json,?) said from import_records r
             join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-            where r.case_id=? and r.disposition='imported' and contains(r.details_json,?)""",
+            where r.case_id=? and r.disposition in ('imported','duplicate') and contains(r.details_json,?)""",
                       [f"$.{import_posting_overlap.NUMBER_QUESTION}", case_id, f'"{import_posting_overlap.NUMBER_QUESTION}"'])
     asked = {(row["flow_id"], item[0], int(item[1]), item[2]) for row in marked for said in (row["said"] or "").split()
              for item in (said.split(":"),) if len(item) == 3 and item[1].isascii() and item[1].isdigit() and len(item[1]) < 10}
@@ -1066,21 +1068,21 @@ def _shared_numbers(case_id):
     found = db.q_raw(f"""
             with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row,
                 unnest(?::varchar[]) number),
-            named as (select distinct k.id as asked,k.sha,k.source_row,fs.flow_id from asked k
+            named as (select distinct k.id as asked,k.sha,k.source_row,k.number,fs.flow_id from asked k
                 join import_members m on m.case_id=? and m.sha256=k.sha
                 join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
                   and r.source_row=k.source_row
                 join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
                 join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active),
             -- A named row whose material was withdrawn: another file may still state its flow, found by its facts and number.
-            placed as (select asked,flow_id from named
-                union select k.id,f.id from asked k join {book} a on a.case_id=? and a.id=k.id
+            placed as (select asked,flow_id,number from named
+                union select k.id,f.id,k.number from asked k join {book} a on a.case_id=? and a.id=k.id
                 join {book} f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
                   and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
                   and left(sha256(coalesce(f.trade_no,'')),12)=k.number
                   and (coalesce(f.self_account,'')='' or coalesce(a.self_account,'')='' or f.self_account=a.self_account)
                 where not exists (select 1 from named n where n.asked=k.id and n.sha=k.sha and n.source_row=k.source_row))
-            select a.id as asked,f.id from placed p join {book} a on a.case_id=? and a.id=p.asked
+            select a.id as asked,f.id,p.number from placed p join {book} a on a.case_id=? and a.id=p.asked
             join {book} f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
               and f.amount=a.amount and f.currency=a.currency
               and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
@@ -1094,8 +1096,11 @@ def _shared_numbers(case_id):
     rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
     files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}
     confirmed = _confirmed(case_id, list(rows))
+    # But for the rows of one account on two cards: the file itself leaves open whether they are one.
+    printed = {(row["asked"], row["id"]) for row in found if row["number"] == import_posting_overlap.SAME_FILE}
+    printed |= {(right, left) for left, right in printed}
     pairs = {(left, right) for left, right in pairs if left in files and right in files
-             and not files[left] & files[right] and not {left, right} & set(confirmed)}
+             and ((left, right) in printed or not files[left] & files[right]) and not {left, right} & set(confirmed)}
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
@@ -1184,6 +1189,8 @@ def _row_relation(left, right, aligned=()):
             and left["text"][0] == right["text"][0] and left["text"] != right["text"]) else None
     # Two rows of one table alike under one number count twice only where the balances around them moved twice.
     if import_posting_overlap.own_readings(left_numbers):
+        if left["own_card"] != right["own_card"]:
+            return None    # Two cards that each keep a balance; the import marks what it could not tell ("shared").
         return "unproved" if left["known"] and right["known"] and left["text"] == right["text"] else None
     # Two rows of one table with no number of their own: one balance after both, or two cards or two holder
     # names of one account, is more likely one posting listed again than two (v11).
