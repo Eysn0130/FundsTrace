@@ -17,9 +17,10 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from . import evidence
+from . import evidence, shown_text
+from . import evidence as _limits
 from .evidence import OriginalCells, Unavailable
-from .evidence_pair import _VALUE_CHARS, LIST, ArgumentError, Record, _fit, _show, _span, originals
+from .evidence_pair import _VALUE_CHARS, LIST, ArgumentError, Record, _fit, _heading, _show, _span, originals
 
 UNDECIDED = "未定"
 # The registered uses, as the models read them. A use without a name here is shown by its registered code.
@@ -35,6 +36,12 @@ USES = {
     "summary": "摘要", "remark": "备注", "channel": "渠道", "status": "状态", "transaction_type": "交易类型",
 }
 _FACTS = "每列的用途在导入时已登记，是已定事实，不必再判。写“未定”的列没有登记用途。"
+# What the dossier says of the text it does and does not show (`shown_text`).
+_HIDDEN = f"与本题无关的文字格（摘要、备注、户名、文件名等）不展示，记作{shown_text.MARK}。"
+_QUOTED = "本题展示这些用途的原文：{uses}。" + shown_text.PREFACE + f"其余文字格不展示，记作{shown_text.MARK}。"
+# The name cells of two rows compared by the program: the words a dossier gives, never the names themselves.
+_NAME_WORDS = {"same": "相同", "equal": "相同", "differ": "不同", "open": "不能比"}
+NOT_WRITTEN, NO_HOLDER = "未写", "不能比"
 # The free texts an answer may cite by cell. Every other cell follows from a reason code and a record.
 _TEXT_USES = frozenset({"summary", "remark"})
 MAX_CELL_CODES = 24
@@ -102,40 +109,97 @@ def _use(uses):
     return "、".join(dict.fromkeys(USES.get(use, use) for use in uses)) or UNDECIDED
 
 
-def _text(version, head, found, rivals, *, registered_only):
+def _named(text):
+    """A file's or sheet's name as the dossier lists it: only where it cannot carry words."""
+    return None if text is None else shown_text.loose(text)
+
+
+def _text(version, head, found, rivals, *, registered_only, evidence_uses=(), names=(), options=()):
     tables, shown = {}, {}
     for row in found:
         # A column every row of a region leaves unregistered may be left out; its number is always given.
         kept = [cell for cell in row.cells if cell[3] or not registered_only]
         columns = [[column, heading, _use(uses)] for column, heading, _value, uses in kept]
         omitted = [cell[0] for cell in row.cells if not cell[3]] if registered_only else []
+        # Two regions are one table by what their originals write, whatever of it is shown.
         key = evidence._dump([row.record.source[0], row.member, row.header_row, columns, omitted])
+        listed = [[column, None if heading is None else shown_text.kept(heading, options)[0], use]
+                  for column, heading, use in columns]
         name, _table = tables.setdefault(key, (f"T{len(tables) + 1}", {
-            "成员": row.member, "工作表": row.sheet, "表头行": row.header_row, "列号、原表头、用途": columns,
-            **({"未列出的列号": omitted} if omitted else {})}))
+            "成员": _named(row.member), "工作表": _named(row.sheet), "表头行": row.header_row,
+            "列号、原表头、用途": listed, **({"未列出的列号": omitted} if omitted else {})}))
         shown[row.code] = {"表": name, "原行": row.line, "侧别": row.part,
                            "收付": {"out": "支出", "in": "收入"}.get(row.record.way, "不明"),
-                           "按列顺序的原值": [cell[2] for cell in kept]}
-    return evidence._dump({"版本": version, "已定事实": _FACTS, **head, "表": dict(tables.values()), "记录": shown,
+                           "按列顺序的原值": [shown_text.by_use(cell[2], cell[3], evidence=evidence_uses,
+                                                            options=options)[0] for cell in kept]}
+    said = (_QUOTED.format(uses="、".join(dict.fromkeys(USES[use] for use in sorted(evidence_uses))))
+            if evidence_uses else _HIDDEN)
+    by_code = {row.code: row for row in found}
+    compared = [{"记录": [left, right], **names_compared(by_code[left], by_code[right])} for left, right in names]
+    return evidence._dump({"版本": version, "已定事实": _FACTS, "原文展示": said, **head,
+                           "表": dict(tables.values()), "记录": shown,
+                           **({"户名对照（程序比对，只作事实，不能单凭它认定同笔）": compared} if compared else {}),
                            "竞争清单": [{"代码": code, "说明": sentence} for code, sentence in rivals.items()]})
 
 
-def build(version, head, found, rivals, options):
+def names_compared(left, right):
+    """What the program finds comparing the two rows' name cells, per end of the transfer: {"付款户名": word,
+    "收款户名": word}. Each end's name is written by one row as its other party and by the other row as its own
+    holder: "相同" when the two are equal after width folding and trimming (nothing nearer counts), "不同",
+    "未写" when the row that names its other party writes none, "不能比" when a name is a placeholder or not
+    written in full, the holder's own name is missing, or a direction is unknown. Never the names themselves."""
+    ends = not _one_ledger(left.record, right.record)
+    found = {key: (kind, mine, other) for kind, key, mine, other, _note in _compared(left, right)}
+    words = {}
+    for end, label in (("payer", "付款户名"), ("payee", "收款户名")):
+        key = f"{end}_name" if ends else {"payer": "self_name", "payee": "counter_name"}[end]
+        label = label if ends else {"payer": "本方户名", "payee": "对方户名"}[end]
+        if key not in found:
+            words[label] = NOT_WRITTEN
+            continue
+        kind, mine, other = found[key]
+        if kind == "one":
+            # The row on this end holds the name as its own; the row on the other end writes it as its party.
+            holder = left if _on_end(left.record, end) else right if _on_end(right.record, end) else None
+            written_by_holder = mine if holder is left else other if holder is right else ()
+            words[label] = NO_HOLDER if ends and holder is not None and not written_by_holder else NOT_WRITTEN
+        else:
+            words[label] = _NAME_WORDS.get(kind, NO_HOLDER)
+    return words
+
+
+def _on_end(record, end):
+    """Whether the record's own ledger stands on this end of the transfer."""
+    return {"out": "payer", "in": "payee"}.get(record.way) == end
+
+
+def build(version, head, found, rivals, options, *, evidence=(), names=()):
     """The `evidence.Dossier` of one question. Too long with every column, it keeps the registered columns and
-    names the others; still too long, the question is over budget. No record and no rival is ever cut."""
+    names the others; still too long, the question is over budget. No record and no rival is ever cut.
+
+    `evidence` names the registered uses whose text this question is about (`shown_text.by_use`): none by
+    default, so a caller that says nothing shows no remark and no name. It is part of the text, so one form's
+    digest is never another's. `names` are pairs of record codes whose name cells the program compares
+    (`names_compared`)."""
+    uses = frozenset(evidence)
+    if not uses <= USES.keys() - shown_text.NUMBER_USES or any(
+            left not in {row.code for row in found} or right not in {row.code for row in found}
+            for left, right in names):
+        raise ValueError("a dossier shows the text of registered text uses and compares records it holds")
     records = {row.code: tuple(row.record.source) for row in found}
 
     def done(text, over=None, registered_only=False):
         refs = {**records, **_cell_codes(found, registered_only)}
-        return evidence.Dossier(version, None if over else text, refs, tuple(rivals),
-                                sha256(text.encode("utf-8")).hexdigest(), over)
+        return _limits.Dossier(version, None if over else text, refs, tuple(rivals),
+                               sha256(text.encode("utf-8")).hexdigest(), over)
 
-    text = _text(version, head, found, rivals, registered_only=False)
-    if len(found) > evidence.DOSSIER_RECORDS:
+    shown = dict(evidence_uses=uses, names=tuple(names), options=tuple(options))
+    text = _text(version, head, found, rivals, registered_only=False, **shown)
+    if len(found) > _limits.DOSSIER_RECORDS:
         return done(text, "rows")
-    room = evidence.DOSSIER_CHARS - len(evidence._dump(options))
+    room = _limits.DOSSIER_CHARS - len(_limits._dump(options))
     if len(text) > room:
-        text = _text(version, head, found, rivals, registered_only=True)
+        text = _text(version, head, found, rivals, registered_only=True, **shown)
         return done(text, None if len(text) <= room else "chars", registered_only=True)
     return done(text)
 
@@ -365,9 +429,30 @@ _KINDS = {"differ": "不同", "open": "不能比", "equal": "同值异写", "one
 _ALIKE, _BEFORE = 24, 6
 
 
+_NAME_USES = tuple(use for use in USES if use.endswith("_name") and "bank" not in use)
+_BANK_USES = tuple(use for use in USES if "bank" in use)
+
+
+def _uses_of(key):
+    """The registered uses an aligned key stands for (`shown_text.by_use`): any of an end's two numbers, any
+    party's name, any bank; an undecided column has none."""
+    if isinstance(key, tuple):
+        return ()
+    side, _, kind = key.partition("_")
+    if side in _SIDES and kind in _KIND_NAMES:
+        return {"number": ("payer_account",), "name": _NAME_USES, "bank": _BANK_USES}[kind]
+    return (key,)
+
+
+def _seen(key, value, evidence_uses):
+    """One compared cell as the question may see it, and whether that is its own text."""
+    shown = shown_text.by_use(value, _uses_of(key), evidence=evidence_uses)[0]
+    return shown, shown == value
+
+
 def _label(key):
     if isinstance(key, tuple):
-        return f"未定列{_show(key[1])}"
+        return f"未定列{_heading(key[1])}"
     side, _, kind = key.partition("_")
     return _SIDES[side] + _KIND_NAMES[kind] if side in _SIDES and kind in _KIND_NAMES else USES.get(key, key)
 
@@ -424,23 +509,33 @@ def _later(value, skip):
     return f"第{skip + 1}字起" + _show(value[skip:end]) + (f"…原文共{len(value)}字" if len(value) > end else "")
 
 
-def _cells_text(name, cells, skip=0):
-    return "、".join(f"{name}列{column}{_show(heading) if heading is not None else '（无表头）'}="
-                    + (_later(value, skip) if skip else _show(value))
+def _cells_text(name, cells, skip=0, key=None, evidence_uses=()):
+    def one(value):
+        shown, own = _seen(key, value, evidence_uses)
+        # A text the question is not about is named by its marker, never quoted or cut into.
+        return (_later(value, skip) if skip else _show(value)) if own else shown
+
+    return "、".join(f"{name}列{column}{_heading(heading) if heading is not None else '（无表头）'}={one(value)}"
                     for column, heading, value in cells) or f"{name}无值"
 
 
-def _pair_text(left, mine, right, other):
+def _pair_text(left, mine, right, other, key=None, evidence_uses=()):
     """Both sides' cells; two long texts that begin alike are shown from shortly before they part."""
     skip = 0
-    if len(mine) == len(other) == 1 and mine[0][2] != other[0][2] and max(len(mine[0][2]), len(other[0][2])) > _ALIKE:
+    if (len(mine) == len(other) == 1 and mine[0][2] != other[0][2] and max(len(mine[0][2]), len(other[0][2])) > _ALIKE
+            and all(_seen(key, cells[0][2], evidence_uses)[1] for cells in (mine, other))):
         alike = len(commonprefix((mine[0][2], other[0][2])))
         skip = alike - _BEFORE if alike > _ALIKE else 0
-    return f"{_cells_text(left.code, mine, skip)}／{_cells_text(right.code, other, skip)}"
+    return (f"{_cells_text(left.code, mine, skip, key, evidence_uses)}／"
+            f"{_cells_text(right.code, other, skip, key, evidence_uses)}")
 
 
-def compare(left, right):
-    """Two records' original cells side by side by registered use. States what agrees, never what it proves."""
+def compare(left, right, evidence=None):
+    """Two records' original cells side by side by registered use. States what agrees, never what it proves.
+    The program compares every cell as written; a text the question is not about (`evidence`, by default the
+    uses of the question being answered, `shown_text.about`) is named by its marker, with the comparison's
+    result, and is no original cell read."""
+    uses = shown_text.evidence() if evidence is None else frozenset(evidence)
     found = _compared(left, right)
     same = [item for item in found if item[0] == "same"]
     listed = [item for item in found if item[0] != "same"]
@@ -449,12 +544,14 @@ def compare(left, right):
     head = (f"{left.code}与{right.code}原格按用途比对。{_ways(left, right)}。原样相同{len(same)}项"
             + (f"（{agreed}）" if same else "")
             + "".join(f"，{label}{counts[kind]}项" for kind, label in _KINDS.items() if counts[kind]))
-    parts = [f"；{_KINDS[kind]}{_label(key)}：{_pair_text(left, mine, right, other)}"
+    parts = [f"；{_KINDS[kind]}{_label(key)}：{_pair_text(left, mine, right, other, key, uses)}"
              + (f"（{note}）" if note else "") for kind, key, mine, other, note in listed]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""), LIST)
-    # Only cells whose values the text carries are cited: an item agreed in the head names no value.
-    cited = tuple(dict.fromkeys((*row.record.source, cell[0]) for _kind, _key, mine, other, _note in listed[:shown]
-                                for row, cells in ((left, mine), (right, other)) for cell in cells))
+    # Only cells whose values the text carries are cited: an item agreed in the head names no value, and
+    # neither does a text shown as its marker.
+    cited = tuple(dict.fromkeys((*row.record.source, cell[0]) for _kind, key, mine, other, _note in listed[:shown]
+                                for row, cells in ((left, mine), (right, other)) for cell in cells
+                                if _seen(key, cell[2], uses)[1]))
     numbers = {**counts, "listed": shown, "present_cells": len(cited)}
     return OriginalCells(text, numbers, cited, cut)
 
@@ -471,9 +568,10 @@ def compare_records(case_id, records, numbers, names):
 DIVERGENCE_CHARS = 300
 
 
-def divergence(found: tuple, choices: Mapping[str, str]):
+def divergence(found: tuple, choices: Mapping[str, str], evidence=()):
     """Where the records the first answers chose differ, for the investigation after the blind answer; "" when
-    fewer than two records were chosen. `choices` maps each first model to its option code."""
+    fewer than two records were chosen. `choices` maps each first model to its option code; `evidence` names
+    the uses whose text the question is about, as its dossier was built (`build`)."""
     named = {row.code: row for row in found}
     chosen = [code for code in dict.fromkeys(choices.values()) if code in named]
     if len(chosen) < 2:
@@ -484,7 +582,7 @@ def divergence(found: tuple, choices: Mapping[str, str]):
     head = f"首判分歧点：{left.code}与{right.code}"
     if not differing:
         return head + "的登记原格没有不同，须另找能区分两者的依据。"
-    parts = [f"；{_label(key)} {_pair_text(left, mine, right, other)}"
+    parts = [f"；{_label(key)} {_pair_text(left, mine, right, other, key, frozenset(evidence))}"
              for _kind, key, mine, other, _note in differing]
     text, _cut, _shown = _fit(head + "不同之处", parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""),
                               DIVERGENCE_CHARS)

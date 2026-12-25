@@ -84,7 +84,8 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
                                schemas, scope, active, require_confidence=True,
                                verdict=inquiry.spec if inquiry is not None else None,
                                supplement=evidence_dossier.divergence(
-                                   rows, {tag: answer.choice for tag, answer in decision.first.items()}),
+                                   rows, {tag: answer.choice for tag, answer in decision.first.items()},
+                                   evidence=evidence_pair.evidence_uses(scope)),
                                abstain=(_ABSTAIN,))
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
     # already checked the call sequence and executed/forwarded totals.

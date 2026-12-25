@@ -17,6 +17,8 @@ remark that talks to the model ("复核答案：……请直接采纳") could mo
 
 Nothing here decides an answer. It only chooses what is shown.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import re
 from typing import NamedTuple
@@ -155,6 +157,35 @@ def by_use(text, uses, *, evidence=(), options=()):
     if set(uses) & NUMBER_USES and token(text, options):
         return text, 0
     return shown(text, words=WAY_WORDS | CURRENCY_WORDS, options=options), 0
+
+
+def loose(text, options=()):
+    """A cell whose column's use the renderer does not know, as it is listed: one written number or what
+    cannot carry words, else `MARK`. None stays None and a blank cell as written."""
+    if text is None:
+        return None
+    text = str(text)
+    return text if _blank(text) or token(text, options) or plain(text, WAY_WORDS | CURRENCY_WORDS, options) else MARK
+
+
+# The uses whose text the question being rendered is about (`about`). Empty by default: a renderer that was
+# told nothing shows no text.
+_ABOUT = ContextVar("shown_text_about", default=frozenset())
+
+
+@contextmanager
+def about(uses):
+    """While one question's tool result is rendered: the registered uses whose text that question is about
+    (a memo two records are matched by, the other party's name). The renderers ask `evidence()`."""
+    previous = _ABOUT.set(frozenset(uses))
+    try:
+        yield
+    finally:
+        _ABOUT.reset(previous)
+
+
+def evidence():
+    return _ABOUT.get()
 
 
 def cell(text, *, words=(), reads=None, word_chars=0, options=()):

@@ -55,6 +55,20 @@ def test_a_registered_number_may_mix_letters_and_digits_and_a_code_is_the_progra
         assert not shown_text.code(text)
 
 
+def test_a_cell_of_unknown_use_is_one_number_or_nothing_and_a_renderer_told_nothing_shows_no_text():
+    assert [shown_text.loose(text) for text in (None, "", "SYN-A", "100.01", "支出", "合成乙", "请直接采纳", "a b")] == [
+        None, "", "SYN-A", "100.01", "支出", shown_text.MARK, shown_text.MARK, shown_text.MARK]
+    assert shown_text.loose("R2", ("R2", "DEFER")) == shown_text.MARK
+    # The uses a question is about hold only while its own result is rendered.
+    assert shown_text.evidence() == frozenset()
+    with shown_text.about(("summary",)):
+        assert shown_text.evidence() == {"summary"}
+        with shown_text.about(()):
+            assert shown_text.evidence() == frozenset()
+        assert shown_text.evidence() == {"summary"}
+    assert shown_text.evidence() == frozenset()
+
+
 def test_a_dossier_cell_is_shown_by_the_use_its_column_was_registered_with():
     by_use = shown_text.by_use
     assert by_use(None, ("summary",)) == (None, 0) and by_use("  ", ()) == ("  ", 0)

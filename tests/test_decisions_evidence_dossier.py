@@ -424,7 +424,7 @@ def test_a_destination_question_shows_uses_and_holds_each_option_to_its_own_riva
     asked = evidence_trace.destination_inquiry(found, options, "DEFER")
 
     packet = json.loads(found.text)
-    assert packet["版本"] == "trace-dossier-v2" and packet["本笔入账"] == "R0" and len(packet["表"]) == 1
+    assert packet["版本"] == "trace-dossier-v4" and packet["本笔入账"] == "R0" and len(packet["表"]) == 1
     assert [row.part for row in rows] == ["到账", "候选出账", "候选出账"]
     assert found.rivals == ("row:R1", "row:R2", "opening:balance")
     against = asked.spec.against
