@@ -4253,7 +4253,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
     # same original read another way is that row and stays out, and so do one whose registered row cannot be read and
     # one that only a number standing for nothing tells apart (_UntellingNumbers): the posting is counted beside it.
-    answered = set()
+    answered, still_open = set(), []
     for pos in sorted(held & undecided):
         if (pos in hold_reasons
                 or pos in plan.get("_card_conflict_notes", {}) or pos in plan.get(_REFERENCE_HOLDS, {})):
@@ -4289,10 +4289,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             plan.setdefault("_card_posting_keys", {})[pos] = (
                 DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v14-open", by_position[pos]["_record_key"]]).encode()).hexdigest(),
                 None, pos)
-        details = plan["records"][pos - 1]["details"]
-        details["reason"] = (details.get("reason", "") + " " + (
-            "本案另有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
-            "本行照常计入，与那一笔同侧待核。")).strip()
+        still_open.append(pos)
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
@@ -4354,6 +4351,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         for text in [CARD_QUESTION_REASON] * (pos in card_questions and pos not in moved) + [NUMBER_QUESTION_REASON] * (pos in number_questions):
             if text not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + text).strip()
+    for pos in still_open:
+        # A row that follows a registered flow after all asks nothing.
+        details = plan["records"][pos - 1]["details"]
+        details["reason"] = (details.get("reason", "") + " " + (
+            "本案已登记来源有一笔同一时间、同金额、同方向的流水，本行记作那一笔的另一份导出，不新增资金。"
+            if pos in plan.get("_card_existing_postings", {}) else
+            "本案另有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
+            "本行照常计入，与那一笔同侧待核。")).strip()
     for pos in sorted(card_notes.keys() - held):
         details = plan["records"][pos - 1]["details"]
         if card_notes[pos] not in details.get("reason", ""):

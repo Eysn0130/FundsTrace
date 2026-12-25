@@ -123,14 +123,14 @@ def test_where_the_balances_close_with_it_paid_it_was(client, make_case, why, ro
 
 
 @pytest.mark.parametrize("words", [("退款", "退款"), ("转账", "转账"), ("转账", "退款"), ("退款", "转账")])
-def test_two_open_rows_one_paid_and_one_received_stay_open(client, make_case, words):
-    """Of two alike the balances say that one was paid and one came back, not which."""
+def test_two_open_rows_one_paid_and_one_received_count_by_their_flag_and_ask(client, make_case, words):
+    """Of two alike the balances say that one was paid and one came back, not which (2026-12-25: neither is left out)."""
     open_rows = [(B, "-9.00", "出", "", "", word) for word in words]
     _, flows, records = _read(client, make_case, _table(*OPEN, *BACK, *open_rows, (C, "1.00", "出", "86.00", "", "转账"),
                                                           (C, "1.00", "出", "85.00", "", "转账")), HEADERS)
-    assert not {(A, B, "9.00"), (B, A, "9.00")} & set(flows)
+    assert flows.count((A, B, "9.00")) == 2 and (B, A, "9.00") not in flows
     assert [record["details"]["source_signed_amount"] for record in records.values()
-            if record["disposition"] == "unresolved"] == ["-9.00", "-9.00"]
+            if "amount_sign_question" in record["details"]] == ["-9.00", "-9.00"]
 
 
 @pytest.mark.parametrize("word", ["转账", "退款"])
@@ -143,12 +143,13 @@ def test_rows_that_must_all_be_paid_are(client, make_case, word):
 @pytest.mark.parametrize("word", ["转账", "退款"])
 @pytest.mark.parametrize("rows,after,paid", [(2, "74.00", 0), (3, "65.00", 0), (2, "56.00", 2)])
 def test_with_no_like_row_proved_the_balances_still_speak(client, make_case, word, rows, after, paid):
-    """75.00 before and 1.00 paid after: 74.00 is one 9.00 paid and one received, 65.00 two and one, 56.00 both paid."""
+    """75.00 before and 1.00 paid after: 74.00 is one 9.00 paid and one received, 65.00 two and one, 56.00 both paid.
+    Which one came back nothing tells: they count by their flag, and ask (2026-12-25)."""
     table = [(C, "80.00", "进", "80.00", "", "转账"), (C, "5.00", "出", "75.00", "", "转账"),
              *[(B, "-9.00", "出", "", "", word)] * rows, (C, "1.00", "出", after, "", "转账")]
     _, flows, records = _read(client, make_case, _table(*table), HEADERS)
-    assert flows.count((A, B, "9.00")) == paid and (B, A, "9.00") not in flows
-    assert sum(record["disposition"] == "unresolved" for record in records.values()) == rows - paid
+    assert flows.count((A, B, "9.00")) == rows and (B, A, "9.00") not in flows
+    assert sum("amount_sign_question" in record["details"] for record in records.values()) == rows - paid
 
 
 @pytest.mark.parametrize("word", ["转账", "退款"])
