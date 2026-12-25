@@ -150,6 +150,13 @@ def test_the_one_asked_for_is_named_before_the_list(ask, question, given, first)
     assert shown.count("原件位置") == 1
 
 
+@pytest.mark.parametrize("question,named", [("本方最近转出去几笔？", 0), ("本方最近一笔转给了谁？", 1)])
+def test_how_many_of_late_is_not_which_was_last(ask, question, named):
+    asked = ask()
+    asked.facts.question = question
+    assert asked(payer="本方").count("**最晚的一笔**") == named
+
+
 def test_one_of_several_alike_is_not_named_as_the_only_one(client, make_case):
     cid = make_case("Synthetic ties")
     accepted(client, cid, [("a.csv", csv_rows([
@@ -169,8 +176,8 @@ def _taken(client, cid, files):
 
 
 @pytest.mark.parametrize("question,order,said", [
-    ("最早的一笔是哪笔？", "时间从早到晚", "**最早的在 2026-03-01**，当天有 2 笔，其中 1 笔没有写明时刻，分不出先后。"),
-    ("最晚的一笔是哪笔？", "时间从晚到早", "**最晚的一笔**：2026-03-05（没有写明时刻），"),
+    ("最早的一笔是哪笔？", "时间从早到晚", "**最早的在 2026-03-01**，当天有 2 笔，其中 1 笔时刻不明，分不出先后。"),
+    ("最晚的一笔是哪笔？", "时间从晚到早", "**最晚的一笔**：2026-03-05（时刻不明），"),
 ])
 def test_a_day_without_its_hour_is_not_told_as_midnight(client, make_case, question, order, said):
     cid = make_case("Synthetic hours")

@@ -332,7 +332,7 @@ def _asked_side(question):
 def _asked_order(question):
     """The order whose first record the question asks for, or None where it names none or several."""
     question = _SPAN.sub(" ", question)
-    if _REST.search(question) or re.search("大额|小额|金额[排前]|从大到小|从小到大|[之以]后|[之以]前", question):
+    if _REST.search(question) or re.search("大额|小额|金额[排前]|从大到小|从小到大|[之以]后|[之以]前|最近[^，,。]{0,6}(?:几|多少)[笔次]", question):
         return None
     found = [order for order, words in _FIRST.items() if re.search(words, question)]
     return found[0] if len(found) == 1 and re.search(
@@ -1181,7 +1181,7 @@ class Flows:
                     and time_precision in ('minute','second','fraction')""", [bare]).fetchone()[0]
             dated = bool(bare) and len(flows) == 1
             if bare and not dated:
-                unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔没有写明时刻，分不出先后。"
+                unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔时刻不明，分不出先后。"
         stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
         lines, places, many, first = [], [], {}, [unclear] if unclear else []
         if asked:
@@ -1197,7 +1197,7 @@ class Flows:
                           _text(currency), "未写" if amount is None else format(amount, ",f"),
                           _text(summary) + (f"（{state}）" if state else ""), _text(trade), position])
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
-                one = f"{str(when)[:10] + '（没有写明时刻）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
+                one = f"{str(when)[:10] + '（时刻不明）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
                 first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
