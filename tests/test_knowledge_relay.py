@@ -253,20 +253,37 @@ def test_only_a_request_without_any_whole_answer_is_missing():
     assert unanswered([call("a", finish="length"), call("b", 502)]) == "length"
     assert unanswered([call("a", 503), {"role": "wiki", "sha256": "a", "code": 200}]) == "request"
     assert unanswered([{"role": "embedding", "sha256": "a"}]) == "request"
+    # A cut answer was delivered, so a whole one for the same body does not undo it.
+    assert unanswered([call("a"), call("a", finish="length")]) == "length"
+    assert unanswered([call("a", finish="length"), call("a")]) == "length"
 
 
 def test_a_request_held_for_other_work_shows_as_waiting():
     relay = Relay(None, "engine-key", model="chat-m", embedding="embed-m", priority="batch")
-    seen = []
+    working, held, wait = [], [], relay.closed.wait
+
+    def hold(seconds):
+        held.append(relay.waiting)
+        return wait(seconds)
 
     def upstream(role, path, body):
-        seen.append(relay.waiting)
-        if len(seen) < 3:
-            raise Yield(0.1, busy=len(seen) == 1)
+        working.append(relay.waiting)
+        if len(working) in (1, 4):
+            raise Yield(0.1, busy=True)
+        if len(working) == 2:
+            raise Yield(0.1)
+        if len(working) == 5:
+            raise ConnectionResetError
         return Reply()
 
     relay.upstream = upstream
+    relay.closed.wait = hold
     with relay:
+        # Refused for other work, then for a model that is still loading, then answered.
         assert post(relay, "/v1/embeddings", {"input": "x"}, "engine-key")[0] == 200
-    # Refused for other work, then for a model that is still loading, then answered.
-    assert seen == [False, True, False] and relay.waiting is False
+        assert held == [True, False] and relay.waiting is False
+        # Refused for other work, then broken off: the wait is over all the same.
+        assert post(relay, "/v1/embeddings", {"input": "y"}, "engine-key")[0] == 502
+        assert held == [True, False, True] and relay.waiting is False
+    # Never shown while the model works on this very request.
+    assert working == [False] * 5

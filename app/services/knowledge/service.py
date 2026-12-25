@@ -1116,7 +1116,9 @@ class KnowledgeService:
             entry = self.active["request"]
             self.staging.clear()
         try:
-            result = intake.inspect(root, before, view["documents"], documents)
+            gone = materials.lost(root / before["head"], view["documents"]) if before["head"] else set()
+            known = [{**d, "unavailable": True} if d["id"] in gone else d for d in view["documents"]]
+            result = intake.inspect(root, before, known, documents)
             with self.lock:
                 if self.root != root or self.current(session) != before or self.active["request"] != entry:
                     raise HTTPException(409, "知识库已切换，请重新选择文档。")

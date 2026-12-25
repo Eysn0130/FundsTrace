@@ -234,3 +234,27 @@ def test_a_price_whose_figure_is_in_a_hidden_column_leaves_the_comparison_open(a
     library.snapshot("root", "edition")["documents"][0]["locations"] = [
         {"where": "表1 · 第 2 行（隐藏列 B）", "text": row, "veiled": [[at, len(row)]]}]
     assert "批注或隐藏的内容里可能另有价款" in _asked(ask)[0].answer("")
+
+
+@pytest.mark.parametrize("lost", [("2",), ("1", "2")])
+def test_a_damaged_original_is_neither_absent_nor_left_out_of_the_price(ask, filed, monkeypatch, lost):  # noqa: F811
+    paid = _paid(ask)
+    price = f"本合同价款为人民币 {paid:,.2f} 元。"
+    filed([HEAD, price], [HEAD, "合同价款为人民币 900.00 元。"])
+    monkeypatch.setattr(materials, "lost", lambda folder, documents: {*lost})
+    monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
+        {"document": "2", "text": "", "unavailable": True}])
+    asked, text = _asked(ask)
+    said = asked.answer("")
+    known = canvas_library.documents("7")
+    ahead = SimpleNamespace(question=ASKED, own=["合成甲"], used=False, blocks=[], documents=[], agreed=None, absent=set())
+    canvas_library.ahead("7", known, ahead, ["QH-HT-21"], [], [], ["合成丙物流"])
+    for shown in (text, said, ahead.blocks[0]):
+        assert "资料2.docx》" in shown and "已损坏或缺失" in shown
+        assert "900.00" not in shown and "两数" not in shown
+        assert "本案知识库里没有" not in shown and "没有找到写有" not in shown
+    assert not ahead.absent and not asked.facts.absent
+    assert (price in text) is (lost == ("2",))
+    # Words that only the readable part was searched for.
+    said = _asked(ask, "合同里的担保人是谁？", "担保人")[1]
+    assert "读得到的资料里没有查到" in said and "已损坏或缺失" in said

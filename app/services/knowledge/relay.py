@@ -49,7 +49,7 @@ class Relay:
         self.failures = 0
         self.model_failed = False
         # True while other work has the model and requests of this task are held.
-        self.waiting = False
+        self.waiting = False  # a request is held because other work has the model
         self.tool_evidence = []
         self.verified_ids = []
         self.positions = {}
@@ -96,16 +96,13 @@ class Relay:
 def unanswered(calls):
     """Why the engine lacks a model answer: "length" (cut at the token limit), "request" (never answered) or None.
 
-    The engine repeats a request that broke off with the same body, so only a body without any whole answer counts."""
-    pending = {}
-    for call in calls:
-        key = call["role"], call.get("sha256")
-        if pending.get(key, "") is None:
-            continue
-        pending[key] = (("length" if call.get("finish") == "length" else None)
-                        if call.get("code") == 200 and not call.get("transport") else "request")
-    left = set(pending.values()) - {None}
-    return "length" if "length" in left else "request" if left else None
+    The engine repeats a request that broke off with the same body, so only a body without any whole answer counts.
+    A cut answer has reached the engine and disqualifies the batch, whatever else came back for the same body."""
+    if any(call.get("finish") == "length" for call in calls):
+        return "length"
+    asked = {(call["role"], call.get("sha256")) for call in calls}
+    whole = {(call["role"], call.get("sha256")) for call in calls if call.get("code") == 200 and not call.get("transport")}
+    return "request" if asked - whole else None
 
 
 def _observe(event, payload):
@@ -220,7 +217,6 @@ class _Handler(BaseHTTPRequestHandler):
             with owner.serial:
                 try:
                     res = owner.upstream(role, self.path, params)
-                    owner.waiting = False
                     try:
                         kind = res.getheader("Content-Type", "application/json")
                         stream = "text/event-stream" in kind
@@ -236,7 +232,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 except Yield as yielded:
                     wait = yielded.retry_after
-                    owner.waiting = yielded.busy
+                    busy = yielded.busy
                     if yielded.failed:
                         owner.failures += 1
                         event["failed"] = event.get("failed", 0) + 1
@@ -253,7 +249,12 @@ class _Handler(BaseHTTPRequestHandler):
                 event["cut"] = True
                 self.close_connection = True
                 return
-            if (not batch and time.monotonic() - began + wait > FOREGROUND_WAIT) or owner.closed.wait(wait):
+            owner.waiting = busy
+            try:
+                ended = not batch and time.monotonic() - began + wait > FOREGROUND_WAIT or owner.closed.wait(wait)
+            finally:
+                owner.waiting = False
+            if ended:
                 event["code"] = 503
                 self.send_response(503)
                 self.send_header("Retry-After", str(max(1, round(wait))))

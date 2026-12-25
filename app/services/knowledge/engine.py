@@ -218,6 +218,7 @@ class WeKnora:
         self.proc = None
         self.token = None
         self.kb = None
+        self.embedding = None  # the one model whose own route may be used, see keep_waiting
 
     def environment(self, keys, *, register=False):
         env = clean_env(self.root)
@@ -286,7 +287,8 @@ class WeKnora:
     def api(self, path, body=None, method=None, **kwargs):
         route = path.partition("?")[0]
         # A dot segment could be normalized by the engine's router into another route.
-        if (not any(pattern.fullmatch(route) for pattern in ROUTES)
+        own = bool(self.embedding) and route == "/models/" + self.embedding
+        if (not own and not any(pattern.fullmatch(route) for pattern in ROUTES)
                 or {".", ".."} & {unquote(part) for part in route.split("/")}):
             raise ValueError("Engine route not allowed: " + route)
         out = request(self.p, "/api/v1" + path, body, self.token, method, **kwargs)
@@ -327,6 +329,27 @@ class WeKnora:
             raise ValueError("Unexpected endpoint scope")
         return {"model": model_id, "embedding": embed_id, "kb": self.kb, "mcp": reader["path"],
                 "bearer": reader["token"]}
+
+    def keep_waiting(self, embedding):
+        """Give the embedding model of a library made by an earlier version the same time to wait for its turn."""
+        if not embedding:
+            return
+        self.embedding = embedding
+        path = "/models/" + embedding
+        before = self.api(path)
+        stored = before["parameters"]
+        spec = stored.get("spec") or {}
+        compat = spec.get("compat") or {}
+        if compat.get("request_timeout_seconds") == EMBEDDING_WAIT:
+            return
+        wanted = {**stored, "spec": {**spec, "compat": {**compat, "request_timeout_seconds": EMBEDDING_WAIT}}}
+        # The engine keeps the stored key. It takes the description from the request, so that is sent back too.
+        self.api(path, {"name": before["name"], "type": before["type"], "source": before["source"],
+                        "description": before.get("description") or "", "parameters": wanted}, "PUT")
+        after = self.api(path)
+        if (after["parameters"] != wanted
+                or any(before.get(k) != after.get(k) for k in ("id", "name", "type", "source", "description"))):
+            raise ValueError("Embedding model settings were not kept")
 
     def upload(self, name, data):
         boundary = "ftlab" + secrets.token_hex(16)

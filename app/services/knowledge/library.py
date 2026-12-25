@@ -220,7 +220,7 @@ def stage(root, old, operation=None):
         shutil.copytree(root / old / "data", folder / "data")
         shutil.copyfile(root / old / "binding.json", folder / "binding.json")
         if (root / old / "originals").is_dir():
-            shutil.copytree(root / old / "originals", folder / "originals")
+            shutil.copytree(root / old / "originals", folder / "originals", ignore_dangling_symlinks=True)
     return head, folder
 
 
@@ -329,6 +329,8 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         if not old:
             bound = store.create(provider.port, provider.key, provider.model, embedding)
             write(folder / "binding.json", bound)
+        else:
+            store.keep_waiting(read(folder / "binding.json").get("embedding"))
         if index_only:
             set_wiki_mode(store, False)
         progress("ready", prior=len(docs))

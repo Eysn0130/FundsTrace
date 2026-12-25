@@ -2,12 +2,12 @@
 import json
 
 import pytest
-from knowledge_fixtures import FIRST, SECOND, damage_original
+from knowledge_fixtures import SECOND, damage_original, page
 from test_knowledge_history_preview import switch
 from test_knowledge_service import P, bind, kb
 from test_knowledge_wiki_edit import change, desk, post, publish, row
 
-from app.services.knowledge import engine, library, lookup, materials, offline, paths
+from app.services.knowledge import engine, library, lookup, materials, notes, offline, paths
 
 
 def path_of(bound, number, head=None):
@@ -124,4 +124,54 @@ def test_the_review_and_the_canvas_never_get_its_text(tmp_path, monkeypatch):
     assert lookup.search("7", "A股账户", for_review=True)[0]["document"] == "doc-b"
     registered = canvas_library.documents("7").all
     assert [bool(clauses) for _, clauses in registered] == [False, True]
-    assert "已损坏或缺失" in canvas_library._quoted(*registered[0])
+    assert "已损坏或缺失" in canvas_library._unread(canvas_library._gone(doc for doc, _ in registered))
+
+
+def test_an_edited_page_keeps_the_words_of_its_links(desk):
+    client, window, intact, _ = desk
+    linked = publish(client, intact, **change(intact, "整理。参见 [[关联页]]，又见 [[关联页|这一页]]。"))
+    before = row(linked)["content"]
+    assert "|关联页]]" in before and "|这一页]]" in before
+    for head in library.state(paths.case_root("7"))["lineage"]:
+        damage_original(path_of(intact, 1, head), "missing")
+    now = bind(client, window, request=3).json()
+    shown = row(now)["content"]
+    assert "关联页" not in shown and "|这一页]]" in shown
+    # Nothing but the reader's own words differs, so there is nothing to save.
+    assert post(client, now, "note", **change(now, shown)).status_code == 400
+    edited = publish(client, now, **change(now, shown.replace("整理", "整理补充")))
+    done = supply(client, edited, edited["view"]["documents"][1]["id"], SECOND[1]).json()["manifest"]
+    assert row({"view": done["view"]})["content"] == before.replace("整理", "整理补充")
+    assert not row({"view": done["view"]}).get("revision_held")
+
+
+def test_a_note_keeps_the_words_of_its_links(desk):
+    client, window, intact, _ = desk
+    root = paths.case_root("7")
+    path = root / library.state(root)["head"] / "view.json"
+    view = engine.read(path)
+    text = "先看 [[Topic|关联页]]，再看 [[claim]]，另见 [[Topic|退款情况]]。"
+    view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", text))
+    view["note_ids"] = ["n1"]
+    view["graph"]["nodes"].append({"slug": "synthesis/ft-1"})
+    engine.write(path, view)
+    damage_original(path_of(intact, 1), "missing")
+    now = bind(client, window, request=3).json()
+    shown = row(now, "n1")["content"]
+    assert "待补原件" in shown
+
+    def prepare(content):
+        return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
+
+    assert prepare(shown.replace("先看", "首先看")) == text.replace("先看", "首先看")
+    # A link made while the original is lost keeps no word of the reader's notice either.
+    assert "待补原件" not in prepare(shown + f"[[{row(now, 'other')['title']}]]")
+
+
+def test_adding_the_lost_file_again_points_to_its_document(desk):
+    client, window, intact, _ = desk
+    damage_original(path_of(intact, 1), "missing")
+    now = bind(client, window, request=3).json()
+    plan = client.post(P + "/plan", data={"case": "7", "session": now["session"], "seq": now["seq"]},
+                       files=[("documents", (SECOND[0], SECOND[1]))])
+    assert "补回原件" in plan.json()["items"][0]["error"]

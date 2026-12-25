@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from . import library
 from . import review
-from .wiki_links import rewrite
+from .wiki_links import links, rewrite
 from .engine import read, write
 from .materials import lost
 
@@ -35,6 +35,21 @@ def wiki_page(visible, data):
             or data["version"] != page["version"]):
         raise ValueError("此页面不可编辑或版本已更新。请重新打开页面。")
     return page
+
+
+def _kept_labels(shown, stored, held):
+    """{page id: the words its links had} where the reader shows its own words for a page whose original is lost.
+
+    `held` gives that page for each link target the reader shows. Links stay in number and order when projected."""
+    kept = defaultdict(list)
+    pairs = links(shown), links(stored)
+    if len(pairs[0]) == len(pairs[1]):
+        for now, was in zip(*pairs):
+            slug, _, label = now[1].replace("\\|", "|").partition("|")
+            page = held.get(slug)
+            if page and label == page["title"]:
+                kept[page["id"]].append(was[1].replace("\\|", "|").partition("|")[2])
+    return kept
 
 
 def _wiki_edit(root, before, view, page, data, resolve, targets):
@@ -65,8 +80,8 @@ def _wiki_edit(root, before, view, page, data, resolve, targets):
         else:
             raise ValueError("历史版本不属于当前原稿和来源。")
     # Identical wording can still have a different author when restoring history.
-    current = page.get("body", page["content"]) if target is None else view.get("page_edits", {}).get(key, {}).get("content")
-    if content == current:
+    stored = view.get("page_edits", {}).get(key, {}).get("content")
+    if content == stored or target is None and content in (page.get("body", page["content"]), raw["content"] if stored is None else stored):
         raise ValueError("页面正文没有变化。")
     edit = dict(base=base, version=page["version"] + 1, content=content, targets=targets,
                 updated_at=datetime.now(timezone.utc).isoformat())
@@ -128,6 +143,13 @@ def prepare(root, before, data):
         canonical[review.folded_slug(p["slug"])].add(p["id"])
 
     targets = {}
+    held = {p["slug"]: p for p in visible if p.get("risk") == "source"}
+    withheld = {p["id"]: p for p in held.values()}
+    kept = {}
+    if withheld and target is None and key:
+        shown = next(p for p in visible if p["id"] == key)
+        edit = (view.get("page_edits", {}).get(key) or {}).get("content") if wiki else None
+        kept = _kept_labels(shown.get("body", shown["content"]), edit or by_id[key]["content"], held)
 
     def resolve(match):
         name, _, label = match[1].replace("\\|", "|").partition("|")
@@ -141,7 +163,16 @@ def prepare(root, before, data):
         if dest == key:
             raise ValueError("请移除页面对自身的引用。")
         page = by_id[dest]
-        if wiki and (slugs.get(page["slug"]) != dest or "|" in label):
+        if dest in withheld and label.strip() in ("", withheld[dest]["title"]):
+            # The reader's own words for it must not outlast the lost original.
+            words = kept[dest].pop(0) if kept.get(dest) else None
+            if words is None:  # a link made now: nothing the lost original said can be checked
+                words = "相关页"
+            if not words and not wiki:
+                targets[page["slug"]] = dest
+                return "[[" + page["slug"] + "]]"
+            label = words or page["slug"]
+        elif wiki and (dest not in withheld and slugs.get(page["slug"]) != dest or "|" in label):
             raise ValueError("请检查双链目标和显示文字。")
         if len(canonical[review.folded_slug(page["slug"])]) != 1:
             raise ValueError("当前库中存在仅大小写不同的页面地址。这条双链没有唯一目标。")

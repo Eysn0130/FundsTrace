@@ -508,7 +508,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             if key not in visible_slugs or visible_slugs[key] == page["id"] or not alias or "|" in alias:
                 raise ValueError("修订中的双链目标无效。")
             targets[key] = visible_slugs[key]
-            if key in withheld:
+            # Its own title cannot be computed now. A stored revision was checked when it was saved, a new one is below.
+            if key in withheld and (isinstance(edit, StoredRevision) or _SUMMARY_LABEL.fullmatch(alias)):
                 return "相关页"
             if key in neutral and (alias == labels[key][1] or _OLD_LABEL.fullmatch(alias)):
                 return "相关页"  # the title this reader itself gave to a held page
@@ -550,6 +551,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             p.pop("edited", None)
             p.pop("revision_held", None)
         if p["slug"] in held:
+            # Folders of the engine's Wiki are named after the page.
+            p = {k: v for k, v in p.items() if k not in ("wiki_path", "category_path")}
             pages.append({**p, "content": "依据的原件已损坏或缺失，暂不显示。补回原件后恢复。", "summary": "", "aliases": [],
                           "source_refs": list(anchors(p)), "anchors": {}, "slices": {}, "risk": "source", "pending": True})
             continue
