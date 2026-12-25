@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from app import paths, pdf_glyphs, pdf_tables, table_import
+from app import paths, pdf_glyphs, pdf_tables, table_amount_sign, table_import
 from app.services import imports
 from pdf_forms import Page, document, width
 from pdf_ledgers import Ledger, money
@@ -531,6 +531,19 @@ def test_a_first_row_is_not_paid_because_rows_written_like_it_are(newest, change
 
 
 @pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize("changes", [
+    [800000, -3000, -1250, -9900, -4500, 1990, -700, -8800], [5000, -3000, 1000, -2000, 7700, -900, 4400, -1250],
+    [800000, -3000, -1250, -9900, -4500, -700, -8800]])
+def test_a_first_row_received_under_a_column_of_minuses_is_never_silent(newest, changes):
+    items = chained(changes, start=1_000_000)
+    ledger, rows = signed_book(items)
+    for row in rows:
+        row[1] = "-" + row[1].lstrip("+-")
+    counted = [record for record in plan_of(ledger.raw(rows[::-1] if newest else rows))["records"] if record["disposition"] == "accepted"]
+    assert "amount_sign_question" in counted[-1 if newest else 0]["details"]
+
+
+@pytest.mark.parametrize("newest", [False, True])
 def test_a_lone_plus_below_does_not_make_a_plain_first_payment_come_in(newest):
     items = chained([-50000, -3000, 1990, -1250, -9900, -4500, -8800, -700], start=1_000_000)
     ledger, rows = signed_book(items)
@@ -796,6 +809,12 @@ def test_the_stated_account_is_the_whole_number_and_nothing_beside_it(statement,
     assert flows(plan) == expected(items) and {row["self_account"] for row in plan["rows"]} == {own}
 
 
+def assert_open_currency(plan, count):
+    """As a sheet that names a foreign currency outside its columns: every row counts in no currency and it is asked (F91)."""
+    assert [row["currency"] for row in plan["rows"]] == [""] * count
+    assert any(table_amount_sign.QUESTION in record["details"] for record in plan["records"])
+
+
 @pytest.mark.parametrize("closing", [["期末余额：1,000.00"], ["总笔数：4"], ["期初余额：1,000.00", "期末余额：1,000.00"], ["本页小计 4 笔"]])
 @pytest.mark.parametrize("own, currency", [(CARD, "美元"), ("NRA0200011118888", "人民币")])
 def test_a_second_ledger_begins_at_its_own_statement(closing, own, currency):
@@ -810,8 +829,11 @@ def test_a_second_ledger_begins_at_its_own_statement(closing, own, currency):
     for row in sides_with_total(items[5:]):
         y = ledger._row(page, y, row)
     plan = plan_of(document([page]))
-    assert [row["self_account"] for row in plan["rows"] if row["self_account"] != CARD] == [own] * 4 * (currency == "人民币")
-    assert len([row for row in plan["rows"] if row["self_account"] == CARD]) <= 5 * (currency == "人民币")
+    if currency != "人民币":
+        assert_open_currency(plan, len(items))
+        return
+    assert [row["self_account"] for row in plan["rows"] if row["self_account"] != CARD] == [own] * 4
+    assert len([row for row in plan["rows"] if row["self_account"] == CARD]) <= 5
 
 
 def test_an_account_whose_end_is_unclear_holds_the_original():
@@ -825,7 +847,7 @@ def test_a_foreign_ledger_is_never_counted_in_yuan(statement):
     items = entries(6)
     ledger, rows = plain_list(items)
     ledger.head = [[(20, "户名：测试甲"), (100, f"账号：{CARD}")], [(20, statement)]]
-    assert not plan_of(ledger.raw(rows))["rows"]
+    assert_open_currency(plan_of(ledger.raw(rows)), len(items))
 
 
 @pytest.mark.parametrize("remark", ["往来", "备注：货款"])

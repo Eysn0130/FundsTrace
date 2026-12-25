@@ -32,11 +32,17 @@ class _Task:
         self.ticket = None
         self.ticket_until = 0
         self.serial = Lock()  # A registration owns mutable schema and drill state.
-        with db.read_lock():
-            if (not self.same_case()
-                    or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
-                raise HTTPException(409)
-            revision = analysis_snapshot.revision(cid, owner["revision"])
+        try:
+            with case_database.committed(cid):
+                if (not self.same_case()
+                        or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
+                    raise HTTPException(409)
+                revision = analysis_snapshot.revision(cid, owner["revision"])
+                case_database.give_way(cid)
+        except case_database.SnapshotError:
+            raise HTTPException(503) from None  # Main asks again, and then says so.
+        except HTTPException:
+            raise HTTPException(409) from None
         self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)
@@ -45,7 +51,8 @@ class _Task:
             scope, lambda: self.active() and self.same_case(), self.facts, self.sources.add)}
 
     def same_case(self):
-        rows = db.q("select created_at from cases where id=?", [self.case_id])
+        with case_database.committed(self.case_id):
+            rows = db.q("select created_at from cases where id=?", [self.case_id])
         return bool(rows) and self.case_key == f"{self.case_id}-{rows[0]['created_at']}"
 
     def active(self):
@@ -62,8 +69,10 @@ class _Task:
         if not self.active():
             raise HTTPException(409)
         for source in self.sources:
-            imports._source(imports._source_session(self.case_id, source))
-        with db.read_lock():
+            with case_database.committed(self.case_id):
+                session = imports._source_session(self.case_id, source)
+            imports._source(session)
+        with case_database.committed(self.case_id):
             analysis_snapshot.revision(self.case_id, self.revision)
             if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
                     "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):

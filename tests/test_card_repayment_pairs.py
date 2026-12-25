@@ -287,3 +287,29 @@ def test_a_debt_that_follows_its_amounts_lacks_no_row(owed, missing):
     span = [(CARD, "CNY", datetime(2026, 1, 1), datetime(2026, 1, 4))]
     told = lambda debts: balance_chain.broken_by_time(span, index, lambda *_: False, owed=debts)
     assert told({(CARD, "CNY")} if owed else frozenset()) == [missing]
+
+
+@pytest.mark.parametrize("owed,left,folds", [
+    # The card owed 370 before it paid out 100 and 470 after. The receipt that comes to 370 is the 100 sent back,
+    # written under the payee; one that comes to 570, what money held would have come from, is the payee's own.
+    (True, "370.00", False), (True, "570.00", True), (True, "100.00", True), (True, "", True),
+    # The same book as money held: -370 before, -470 after.
+    (False, "-370.00", False), (False, "370.00", True), (False, "570.00", True),
+])
+def test_one_number_does_not_fold_what_was_sent_back_to_a_card(client, make_case, owed, left, folds):
+    def book(own, *rows):
+        return _csv(["信用卡账单（合成）" if own == CARD else "交易明细"] + [""] * 8, [
+            ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "摘要", "余额", "交易流水号"],
+            *([when, own, peer, way, amount, "CNY", "转账", balance, number] for when, peer, way, amount, balance, number in rows)])
+    debt, moves = 0, []
+    for day, peer, way, amount in ((3, SHOP, "出", 300), (4, OTHER, "出", 120), (6, OTHER, "进", 50), (9, SAVINGS, "出", 100),
+                                   (12, SHOP, "出", 70)):
+        debt += amount if way == "出" else -amount
+        moves.append((f"2026-01-{day:02d} 10:00:07", peer, way, f"{amount}.00", f"{debt if owed else -debt}.00",
+                      "SYN77001" if peer == SAVINGS else f"SYN8{day:04d}"))
+    case_id = make_case("一个流水号，付款方是信用卡")
+    register(client, case_id, ("card.csv", book(CARD, *moves)))
+    register(client, case_id, ("savings.csv", book(SAVINGS, ("2026-01-09 10:00:07", CARD, "进", "100.00", left, "SYN77001"))))
+    assert balance_chain.owed_ledgers(case_id) == ({(CARD, "CNY")} if owed else set())
+    rules = [row["rule"] for row in db.q_raw("select rule from mirror_pairs where case_id=? and flow_id<>kept_id", [case_id])]
+    assert rules == (["serial"] if folds else [])

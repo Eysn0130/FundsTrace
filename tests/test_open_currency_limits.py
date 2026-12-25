@@ -1,6 +1,7 @@
 """What names an open currency and what does not, how it is asked about, and that older readings stand as they were."""
 import io
 import json
+import time
 
 from openpyxl import Workbook
 import pytest
@@ -8,6 +9,8 @@ import pytest
 from app import source_ledger, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
 from app.services import cases
 from test_card_ledger_direction import _csv, _import
+from test_cross_source_support import register
+from test_folder_evidence import accepted, account, table
 
 OWN, OTHER = "6222000000000018", "6222000000000026"
 HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "账户币种"]
@@ -198,7 +201,14 @@ def test_two_currencies_without_a_code_ask_apart(first, then):
 
 
 @pytest.mark.parametrize("words", ["美元收款账户", "美元账户、结汇", "美元账户(结汇)", "美元贷款账户", "结售汇美元账户", "美元账户利息按季结算", "转入美元账户",
-                                   "美元(现汇)", "账户为美元", "该账户为美元", "全部为美元", "日币账户", "美元卡", "本账户可结汇美元"])
+                                   "美元(现汇)", "账户为美元", "该账户为美元", "全部为美元", "日币账户", "美元卡", "本账户可结汇美元", "可疑交易美元账户明细", "可疑交易报告(美元账户)", "能源集团美元账户明细",
+                                   "可结汇美元账户", "支持结汇的美元账户", "如有疑问以上金额均为美元", "2024年1月31日币种美元",
+                                   "可兑换美元账户明细", "可兑换美元存款对账单", "支持美元账户明细", "支持人民币、美元账户明细", "支持多币种美元账户明细",
+                                   "可使用美元卡交易明细", "可使用美元信用卡对账单", "支持人民币、美元",
+                                   "支持人民币、美元账户 交易明细", "合成银行 支持人民币、美元账户 对账单", "支持人民币、美元账户", "账户类型 支持人民币、美元账户",
+                                   "可使用美元信用卡", "可使用美元信用卡 对账单", "产品名称 支持人民币、美元信用卡", "账户性质 支持美元结算账户", "支持美元结算账户",
+                                   "可兑换美元账户", "可兑换美元账户 明细", "支持美元账户 交易明细", "账户类型 可兑换美元账户", "可开立美元账户 明细",
+                                   "本对账单为美元", "如需美元账户对账单请到柜台打印 本对账单为美元"])
 def test_a_line_outside_the_table_that_names_a_foreign_account_is_always_asked_about(words):
     rows = _row(day=1)[:5], _row(day=2)[:5]
     for text in (words, "备注：" + words):
@@ -207,7 +217,12 @@ def test_a_line_outside_the_table_that_names_a_foreign_account_is_always_asked_a
             assert _currencies(plan) == [""] * 2 and len(_asked(plan)) == 1, text
 
 
-@pytest.mark.parametrize("words", ["可结汇", "支持外币", "本行支持外币账户", "支持美元账户结汇", "可办理美元结汇", "可开立美元账户", "如需开通美元账户请联系客户经理",
+@pytest.mark.parametrize("words", ["可结汇", "支持外币", "本行支持外币账户", "支持美元账户结汇", "可办理美元结汇", "可开立美元账户", "如需开通美元账户请联系客户经理", "温馨提示：如需美元账户明细请到柜台打印",
+                                   "如需美元账户对账单请联系柜台", "如需打印美元账户对账单请到柜台", "支持外币现钞存取", "可申请外币信用卡",
+                                   "您可以通过手机银行查询外币账户", "本行可提供美元、港币等外币存款服务", "支持人民币、美元等多币种结算",
+                                   "可开立人民币及外币账户", "如有美元存款需求请联系客户经理", "本行可提供美元账户对账单", "可打印美元账户对账单请到柜台",
+                                   "支持人民币、美元、欧元、港币、日元、英镑、澳元、加元、新加坡元、瑞士法郎、新西兰元、卢布等多币种结算",
+                                   "本对账单所列汇率为美元兑人民币", "本对账单不为美元",
                                    "外币业务请咨询95588", "本对账单不含外币账户", "购汇美元", "美元兑人民币汇率7.10"])
 def test_what_a_bank_offers_in_other_currencies_leaves_the_table_in_yuan(words):
     rows = _row(day=1)[:5], _row(day=2)[:5]
@@ -226,3 +241,54 @@ def test_a_teller_s_number_moved_under_the_name_names_nobody(cells, name):
     plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
     assert [row["payer_name"] for row in plan["rows"]] == ["合成乙"] * 3 + [name]
     assert (plan["rows"][-1]["payer_account"], str(plan["rows"][-1]["amount"])) == (OTHER, "10.00")
+
+
+def test_a_long_list_of_currencies_is_read_at_once():
+    started = time.monotonic()
+    for word in ("外币、", "美元外币", "人民币外币", "人民币、多币种、外币、", "人民币、美元、"):
+        for start in ("支持", "如需", "可以通过手机银行查询"):
+            table_import._without_guidance(start + word * 300 + "甲")
+    assert time.monotonic() - started < 20
+
+
+TWICE = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "交易流水号"]
+
+
+def _posting(own, currency):
+    return ["2026-01-06 10:00:02", own, "合成甲", OTHER, "合成乙", "进", "500.00", "550.00", currency, "SYN7001"]
+
+
+@pytest.mark.parametrize("order", ["two", "two one", "one two"])
+def test_one_posting_under_two_numbers_counts_once_when_nobody_reads_its_currency(client, database, make_case, order):
+    """A sheet prints the posting under two numbers in an unread currency; another prints one of them in yuan."""
+    cid = make_case("两号一笔")
+    books = {"two": [_posting(OWN, "SYN-UNREAD"), _posting("6222000000000901", "SYN-UNREAD")], "one": [_posting(OWN, "CNY")]}
+    for name in order.split():
+        register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
+    assert stats["flows"] == 1 and [total["amount"] for total in stats["amount_totals"]] == ["500.00"]
+    if "one" in order:
+        assert [total["currency"] for total in stats["amount_totals"]] == ["CNY"]
+
+
+@pytest.mark.parametrize("order", ["ocd", "cod", "odc", "dco"])
+def test_a_ledger_printed_again_under_the_card_counts_once_beside_an_unread_currency(client, database, make_case, order):
+    cid, card = make_case("账号与卡各印"), "6222000000000107"
+    books = {"o": [_posting(OWN, "SYN-UNREAD")], "c": [_posting(OWN, "CNY")], "d": [_posting(card, "CNY")]}
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    for name in order:
+        register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
+    assert stats["flows"] == 1 and [(t["currency"], t["amount"]) for t in stats["amount_totals"]] == [("CNY", "500.00")]
+
+
+@pytest.mark.parametrize("party,serial,counted", [(OTHER, "", 1), ("6222000000000034", "", 2), (OTHER, "SYN7002", 2)])
+@pytest.mark.parametrize("unread_first", [True, False])
+def test_a_print_without_a_balance_beside_an_unread_currency(client, make_case, unread_first, party, serial, counted):
+    """One lacks the balance and one the currency: one posting where all else is alike, two where a party or a number differs."""
+    cid, unread = make_case("缺余额"), _posting(OWN, "SYN-UNREAD")
+    named = [*unread[:3], party, *unread[4:7], "", "CNY", serial or unread[9]]
+    files = [("unread.csv", unread), ("named.csv", named)]
+    for name, row in files if unread_first else reversed(files):
+        register(client, cid, (name, _csv(TWICE, [row])))
+    assert client.get("/api/stats", params={"case_id": cid}).json()["flows"] == counted

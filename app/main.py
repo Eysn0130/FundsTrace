@@ -3334,7 +3334,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
               + ([("同侧待认定", same_side_note)] if same_side_note else [])
               + ([("原行待判定", question_note)] if question_note else [])
               + ([("解析修订", current_resolution["revision"]),
-                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
+                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内、同流水号或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
     fname = f"追踪流水_案件{case_id}.xlsx"
     return Response(
         buf.getvalue(),
@@ -3347,8 +3347,10 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     排除口径：本案仍有以该账号为 self_account 的流水；其流水疑似截断或银行写明超限的仍列入。主账号角色不代表已取得账簿。
     本方流水不限当前画布；同币种内按交易总额降序。"""
     ledgers = {r["account"] for r in db.q("""
-        select distinct coalesce(e.entity_id,f.self_account) as account from flows f
+        select distinct coalesce(e.entity_id,a.account,s.account,f.self_account) as account from flows f
         left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+        left join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
         where f.case_id = ? and f.self_account is not null and f.self_account <> ''
     """, [case_id])}
     from . import funds_projection

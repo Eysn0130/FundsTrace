@@ -2,14 +2,17 @@
 
 A payment and a receipt of one amount and one written time, each naming the other's account in full, under a serial that
 nothing else in the case bears, are one transfer. The balances are no condition: a book's first row has none before it,
-and a card's book may write what is owed. They only speak against the pair, where both books are proved to lack a row
-there. Not told by a number: two books that each count their own rows, or number whole batches between the two, and, where
-a clock writes no seconds, one of several such rows of that minute, or a payment that ends its book beside a receipt that
-begins the other, which may be two of one batch. Such pairs are left to the other rules. Read-only; no remark is read.
+and a card's book may write what is owed. They only speak against the pair, where one book is proved to lack a row
+there and the other may lack one too: two payments under one number, a half of each left in either book. Not told by a
+number: two books that each count their own rows, or number whole batches between the two, and, where a clock writes no
+seconds, one of several such rows of that minute, or a payment that ends its book beside a receipt that begins the
+other, which may be two of one batch. Such pairs are left to the other rules. Read-only; no remark is read.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 
 from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs
 
@@ -24,7 +27,8 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
         if number is not None and open_to(row) and _names_other(row):
             sides[number][row["self_account"] != row["payer_account"]].append(row)
     found = [(left[0], right[0]) for left, right in sides.values() if len(left) == len(right) == 1
-             and _alike(left[0], right[0]) and frozenset((left[0]["id"], right[0]["id"])) not in told
+             and _alike(left[0], right[0], classes.owed) and frozenset((left[0]["id"], right[0]["id"])) not in told
+             and not (_only_time(left[0], dated) or _only_time(right[0], dated))
              and not mirror_pairs._numbers_contradict(references, left[0]["id"], right[0]["id"])]
     minute = lambda row: (_relation(row), mirror_pairs._clock(row).replace(second=0, microsecond=0))
     beside = Counter(map(minute, rows))
@@ -37,22 +41,63 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     gaps = mirror_pairs._reciprocal_gaps(case_id, found, references, classes)
     broken = mirror_pairs._broken(case_id, found, dated, classes.unposted, owed=classes.owed,
-                                  account_claims=classes.ledger_claims[1])
-    return [pair for pair, lacking in zip(found, broken) if pair[0]["id"] not in gaps and not all(lacking)]
+                                  account_claims=classes.ledger_claims[1], strict=True)
+    # Two transfers leave a row out of each book. Where one is proved to lack a row, only the other proved whole tells
+    # the two rows are one; and nothing does where a clock writes no seconds.
+    asked = [[pair] for pair, lacking in zip(found, broken) if any(lacking) and dated.minute.isdisjoint(row["id"] for row in pair)]
+    whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(case_id, asked, dated, classes.unposted, owed=classes.owed,
+                                                                      account_claims=classes.ledger_claims[1])}
+    return [pair for pair, lacking in zip(found, broken) if pair[0]["id"] not in gaps and not all(lacking)
+            and (not any(lacking) or pair[0]["id"] in whole)]
 
 
 def _number(row, dated):
-    """The record's serial, unless it writes no time of day, or the number is cut short or only the record's time."""
+    """The record's serial, unless the record writes no time of day or the number is cut short."""
     number = mirror_pairs._plain_serial(row)
-    if number is None or row["id"] in dated or account_keys.unusable_identifier(number) or account_keys.partial_number(number):
-        return None
-    digits = "".join(character for character in number if character.isdigit())
-    # From the year, its last two digits, the month, the day or the hour on; with the seconds a cell to the minute leaves out.
-    written = [clock.strftime("%Y%m%d%H%M%S%f")[at:] for clock in (row["trade_time"], row["trade_time_utc"]) if clock
-               for at in (0, 2, 4, 6, 8)]
-    told = len(digits) >= 4 and any(text.startswith(digits) for text in written) or row["id"] in dated.minute and any(
-        digits[:-2] == text[:-8] for text in written)
-    return None if told else number
+    usable = number is not None and row["id"] not in dated and not (
+        account_keys.unusable_identifier(number) or account_keys.partial_number(number))
+    return number if usable else None
+
+
+def _only_time(row, dated):
+    """Whether the record's serial only writes its time, be it as Greenwich reads the clock of this country."""
+    number = mirror_pairs._plain_serial(row)
+    # 2041/3/5 9:07:03 leaves out the noughts that 20410305090703 writes.
+    texts = {"".join(filter(str.isdecimal, text)) for text in (number, re.sub(r"(?<!\d)\d(?!\d)", r"0\g<0>", number))}
+    clocks = [clock for clock in (row["trade_time"], row["trade_time_utc"]) if clock]
+    return any(_tells(digits, clock, row["id"] in dated.minute) for digits in texts for clock in clocks) or any(
+        _tells(digits, clock - timedelta(hours=8), row["id"] in dated.minute)
+        for digits in texts if len(digits) >= 12 for clock in clocks)
+
+
+# The date in its three orders or by the day of the year, with the year in four digits or two, or none, and the time alone.
+_WRITTEN = ("%Y%m%d%H%M", "%y%m%d%H%M", "%m%d%H%M", "%d%H%M", "%H%M", "%d%m%Y%H%M", "%m%d%Y%H%M", "%d%m%y%H%M", "%m%d%y%H%M",
+            "%d%m%H%M", "%Y%j%H%M", "%I%M", "%Y%m%d%I%M", "%y%m%d%I%M", "%m%d%I%M", "%d%m%Y%I%M", "%m%d%Y%I%M")
+
+
+def _tells(digits, clock, minute):
+    """Whether these digits only write this time: in one of the usual orders, cut short or filled up with zeros at either
+    end, or as seconds or thousandths since 1970 in any time zone. ``minute``: the cell leaves out the seconds, which the
+    digits may write. More digits after a time than zeros are a number of their own."""
+    if len(digits) < 4:
+        return False
+    bare = digits.lstrip("0")
+    for form in _WRITTEN:
+        text = clock.strftime(form)
+        full = text + clock.strftime("%S%f") + "0" * 12
+        if full.startswith(digits) or len(bare) >= 4 and full.lstrip("0").startswith(bare):
+            return True
+        for written, start in ((digits, text), (bare, text.lstrip("0"))):
+            rest = written[len(start):]
+            if minute and start and written.startswith(start) and len(rest) >= 2 and rest[:2] < "60" and not rest[2:].strip("0"):
+                return True
+    if digits in (clock.strftime("%H%M%S%Y%m%d"), clock.strftime("%H%M%S%d%m%Y")):
+        return True
+    if len(bare) not in (9, 10, 12, 13, 15, 16):
+        return False
+    since = int(bare[:len(bare) - (len(bare) - 9) // 3 * 3])
+    apart = since - (since % 60 if minute else 0) - (clock.replace(tzinfo=None) - datetime(1970, 1, 1)) // timedelta(seconds=1)
+    return abs(apart) <= 14 * 3600 and apart % 900 == 0
 
 
 def _names_other(row):
@@ -66,13 +111,21 @@ def _relation(row):
     return tuple(row[field] for field in ("payer_account", "payee_account", "amount", "currency", "basis"))
 
 
-def _alike(payer, payee):
-    """One relation, amount, currency and written time. A receipt that comes to the balance its payment left from is
-    the payment sent back, written under the payee; where nothing was left, it may as well be all of it in an empty
-    account."""
+def _alike(payer, payee, owed):
+    """One relation, amount, currency and written time, and not the payment sent back."""
     return (_relation(payer) == _relation(payee) and mirror_pairs._clock(payer) == mirror_pairs._clock(payee)
-            and (not payer["balance"] or payee["balance"] is None
-                 or payee["balance"] != payer["balance"] + payer["amount"]))
+            and not sent_back(payer, payee, owed))
+
+
+def sent_back(payer, payee, owed):
+    """Whether the receipt comes to the balance its payment left from: the payment sent back, written under the payee.
+    Where nothing was left, it may as well be all of it in an empty account. A payment raises the balance of a book that
+    states its debt (``owed``: balance_chain.owed_ledgers)."""
+    if payer["balance"] is None or payee["balance"] is None:
+        return False
+    if (payer["self_account"], payer["currency"]) in owed:
+        return payee["balance"] == payer["balance"] - payer["amount"]
+    return bool(payer["balance"]) and payee["balance"] == payer["balance"] + payer["amount"]
 
 
 def _written_once(case_id, found, classes):

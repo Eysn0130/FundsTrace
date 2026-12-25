@@ -17,7 +17,7 @@ COLUMNS = ["id", "payer_account", "payee_account", "self_account", "amount", "cu
            "summary", "trade_no", "payer_name", "payee_name", "raw_payer_account", "raw_payee_account",
            "raw_self_account", "payer_card", "payee_card", "self_card", "self_source_card", "payer_display_account",
            "payee_display_account", "self_display_account", "basis", "event_conflict", "link_payer", "link_payee",
-           "ambiguous_partners", "ambiguous", "reversal"]
+           "ambiguous_partners", "ambiguous", "unnamed_partners", "reversal"]
 
 
 def _ledger(name, rows):

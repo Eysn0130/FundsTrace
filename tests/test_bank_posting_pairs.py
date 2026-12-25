@@ -175,10 +175,9 @@ def test_paired_postings_count_once_and_retain_both_balances_status_and_proof(cl
     assert (restored_graph["transaction_count"], restored_graph["edges"][0]["total"]) == (1, "37.41")
 
 
-def _unproved_pair(graph, observed):
+def _unproved_pair(graph, observed, folded):
     # No posting contract proves an event. One number of one second on rows that name each other still folds them
     # (v44); without it both original rows count.
-    folded = len({(row["trade_no"], row["trade_time"]) for row in observed}) == 1
     assert len(observed) == 2 and all(row["amount"] == "37.41" for row in observed)
     ids = {row["id"] for row in observed}
     edge, = graph["edges"]
@@ -194,23 +193,27 @@ def _unproved_pair(graph, observed):
     return edge
 
 
-@pytest.mark.parametrize("changes,pending", [
-    ([(3, {"交易余额": ""})], True), ([(3, {"交易余额": "2037.42"})], True),
-    ([(2, {"交易余额": ""})], True), ([(2, {"交易金额": ""})], True), ([(2, {"交易是否成功": "失败"})], True),
-    ([(3, {"交易时间": "2038-02-04 09:00:02"})], False),
-    ([(2, {"交易时间": "2038-02-04 09:00:01"})], True),
-    ([(3, {"交易时间": "2038-02-04T09:00:01+08:00"})], True),
-    ([(3, {"对手开户银行": "SYN Other Institution"})], False), ([(3, {"对手开户银行": ""})], False),
-    ([(1, {"对手开户银行": "不详"}), (3, {"对手开户银行": "不详"})], False),
-    ([(1, {"对手开户银行": "未知"}), (3, {"对手开户银行": "未知"})], False),
+@pytest.mark.parametrize("changes,pending,folded", [
+    ([(3, {"交易余额": ""})], True, True), ([(3, {"交易余额": "2037.42"})], True, True),
+    ([(2, {"交易余额": ""})], True, True),
+    # The payee's row left out for want of an amount may be the one its book lacks, and the payer's two rows prove
+    # nothing: one transfer in truth, but not proved.
+    ([(2, {"交易金额": ""})], True, False),
+    ([(2, {"交易是否成功": "失败"})], True, True),
+    ([(3, {"交易时间": "2038-02-04 09:00:02"})], False, False),
+    ([(2, {"交易时间": "2038-02-04 09:00:01"})], True, True),
+    ([(3, {"交易时间": "2038-02-04T09:00:01+08:00"})], True, False),
+    ([(3, {"对手开户银行": "SYN Other Institution"})], False, True), ([(3, {"对手开户银行": ""})], False, True),
+    ([(1, {"对手开户银行": "不详"}), (3, {"对手开户银行": "不详"})], False, True),
+    ([(1, {"对手开户银行": "未知"}), (3, {"对手开户银行": "未知"})], False, True),
     # Different/missing primary IDs do not prove a merge; v2 also withholds
     # certainty when a different owner may be the opposite source observation.
-    ([(3, {"交易流水号": "SYN independent transaction"})], True), ([(3, {"交易流水号": "-"})], True),
-    ([(3, {"日志号": "SYN independent log"})], False), ([(3, {"凭证号": "SYN independent voucher"})], False),
-    ([(3, {"凭证号": "SYN-" + "V" * 129})], False),
-    ([(3, {"交易卡号": "SYN different subledger card"})], True),
+    ([(3, {"交易流水号": "SYN independent transaction"})], True, False), ([(3, {"交易流水号": "-"})], True, False),
+    ([(3, {"日志号": "SYN independent log"})], False, True), ([(3, {"凭证号": "SYN independent voucher"})], False, True),
+    ([(3, {"凭证号": "SYN-" + "V" * 129})], False, True),
+    ([(3, {"交易卡号": "SYN different subledger card"})], True, True),
 ])
-def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, make_case, changes, pending):
+def test_missing_or_conflicting_pair_evidence_proves_no_event(client, make_case, changes, pending, folded):
     rows = entries()
     for index, change in changes:
         rows[index].update(change)
@@ -218,7 +221,7 @@ def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, mak
     raw = encoded(rows)
     view, _ = add_source(client, cid, raw)
     observed = targets(client, cid)
-    edge = _unproved_pair(tracked_graph(client, cid, observed), observed)
+    edge = _unproved_pair(tracked_graph(client, cid, observed), observed, folded)
     # Bank posting candidates have a separate disclosure from the mirror
     # question. Neither creates an event or a time-basis decision.
     # An absent primary leaves only the other posting registered as a
@@ -377,7 +380,7 @@ def test_currencies_and_members_do_not_create_cross_source_pair_authority(client
         z.writestr("b.csv", encoded(entries()[2:]))
     add_source(client, cid, out.getvalue(), "separate.zip")
     observed = targets(client, cid)
-    _unproved_pair(tracked_graph(client, cid, observed), observed)
+    _unproved_pair(tracked_graph(client, cid, observed), observed, True)
 
 
 def test_generic_primary_field_and_nonreciprocal_parties_do_not_gain_bank_pair_authority(client, make_case):
@@ -388,7 +391,7 @@ def test_generic_primary_field_and_nonreciprocal_parties_do_not_gain_bank_pair_a
     cid = make_case("SYN unregistered source family")
     add_source(client, cid, encoded(rows, headers=generic))
     observed = targets(client, cid)
-    _unproved_pair(tracked_graph(client, cid, observed), observed)
+    _unproved_pair(tracked_graph(client, cid, observed), observed, True)
     rows = entries()
     rows[3]["交易对手账卡号"] = "SYN-C"
     cid = make_case("SYN nonreciprocal accounts")
@@ -516,7 +519,7 @@ def test_old_ready_parser_replays_old_interpretation_until_explicit_new_import(c
     rows = targets(client, cid)
     # The frozen old parser never registered bank proof. Only an explicit
     # new import supplies the missing contract for this same member.
-    _unproved_pair(tracked_graph(client, cid, rows), rows)
+    _unproved_pair(tracked_graph(client, cid, rows), rows, True)
     add_source(client, cid, raw)
     current = client.get("/api/graph", params={"case_id": cid}).json()
     assert (current["transaction_count"], current["edges"][0]["total"]) == (1, "37.41")
@@ -544,7 +547,7 @@ def test_repeated_support_cannot_hide_a_retained_independent_reference(client, m
     cid = make_case("SYN independent reference on repeated support")
     view, _ = add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
-    _unproved_pair(tracked_graph(client, cid, observed), observed)
+    _unproved_pair(tracked_graph(client, cid, observed), observed, True)
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert len(records) == 5 and records[4]["flow_id"] == records[1]["flow_id"]
     assert json.loads(records[4]["details"]["bank_posting_pair_evidence"])["independent_references"]
@@ -612,7 +615,7 @@ def test_earlier_bank_draft_reopens_with_rebuilt_pending_fields_and_unchanged_so
         database.con()
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     # Rebuild both kinds of pending information, retaining the original amounts.
-    edge = _unproved_pair(graph, observed)
+    edge = _unproved_pair(graph, observed, True)
     assert edge["pending_observation_count"] == edge["pending_pair_observation_count"] == 1
     assert graph["case_event_summary"]["policy"] == event_resolution.BANK_SUMMARY_POLICY
     assert database.q_raw("select * from import_records where case_id=? order by record_no", [cid]) == before

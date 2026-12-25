@@ -95,9 +95,12 @@ from .table_import import _ISO_CURRENCIES
 # v44: a payment and a receipt of one time that name each other under a number of their own fold on that number, whatever
 # their balances leave open (mirror_same_number).
 # v48: the rules of v40 and those of v39 to v44 as one: a ledger proved to state its debt is whole, or lacks a row, by the debt.
-# v49: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
+# v49: a record that names no other account waits with the one of the other ledger that names it, never counted apart in
+# silence. No number folds two records where one book is proved to lack a row and the other is not proved whole.
+# A row counted in a currency nobody knows may be one a ledger lacks (_unposted_rows).
+# v50: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
 # other's only one (mirror_cards).
-POLICY = "ledger-mirror-pairs-v49"
+POLICY = "ledger-mirror-pairs-v50"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2586,14 +2589,15 @@ def _keeping(found, classes):
     earlier clock, the timed record), decides, and a tie goes to the first
     original row by content (``same_side_pairs.stable_keys``), never to an
     internal ID; only records with no original row fall back to it."""
-    def rank(side):
+    def rank(rule, side):
         payment, order = side
-        return payment not in classes.members, order
-    stable = classes.stable({payment for _, left, right in found if rank(left) == rank(right)
+        # A record that names no other account has no relation to carry the money on: rebuild's order says so first.
+        return rule == "decided_same" and order[0], payment not in classes.members, order
+    stable = classes.stable({payment for rule, left, right in found if rank(rule, left) == rank(rule, right)
                              for payment, _ in (left, right)})
     result = []
     for rule, left, right in found:
-        kept, folded = sorted((left, right), key=lambda side: (*rank(side), stable.get(side[0], ()), side[0]))
+        kept, folded = sorted((left, right), key=lambda side: (*rank(rule, side), stable.get(side[0], ()), side[0]))
         result.append((kept[0], folded[0], rule))
     return result
 
@@ -2612,7 +2616,12 @@ def _pending_candidates(case_id, used, classes=None):
     A masked or scientific-notation number whose visible digits fit several
     own accounts (F15/F12) is ambiguous: the record and every opposite record
     on those accounts come back with ``ambiguous_partners`` (the ambiguous
-    records each opposite record may answer), for one group with no pairing."""
+    records each opposite record may answer), for one group with no pairing.
+
+    A record that names no other account at all (v49) meets an opposite record that names its account, of its amount
+    and currency within TOLERANCE of it, in the ledger of that record (``unnamed_partners``, their IDs and ledgers;
+    _with_unnamed joins them). A name it states for the other party must be that ledger's own, unless the two
+    records write one serial."""
     # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
@@ -2624,12 +2633,21 @@ def _pending_candidates(case_id, used, classes=None):
         classes = classes or _Classes(case_id)
         source, params = mirror_relations.comparison_source(classes.books, case_id)
         reversals, paired = classes.reversals
+        from . import evidence_resolution
+        unnamed = _unnamed_partners(case_id, source, params)
         ledgers = db.q_raw(f"""select distinct self_account account,trim(self_name) own_name
             from {source} where case_id=? and coalesce(self_account,'')<>''""", [*params, case_id])
+        # Several accounts of one holder may stand under one card: whose card it is, one of them, says
+        # nothing of a payment to the card that another of them books.
+        beside = db.q_raw(f"""select distinct {evidence_resolution.sql_key('c.own_card')} card,e.self_account account
+            from flow_source_cards c join {source} e on e.id=c.flow_id
+            where e.case_id=? and c.case_id=? and c.own_card<>e.self_account""", [*params, case_id, case_id])
         # A row that writes its own card as the other end is read without one (own_transfers); where it waits by that
         # card, the account it may be stands there (mirror_cards).
         payer, payee = ("coalesce(nullif(e.payer_account,''),d.account)", "coalesce(nullif(e.payee_account,''),d.account)")
-        chosen = db.q_raw(f"""with base as materialized (
+        chosen = db.q_raw(f"""with unnamed as materialized (
+                select unnest(?::bigint[]) id,unnest(?::bigint[]) partner,unnest(?::varchar[]) account
+            ), base as materialized (
                 select e.id,{payer} payer_account,{payee} payee_account,e.self_account=e.payer_account paying,e.amount,e.currency,
                     case when e.self_account=e.payer_account then e.raw_payee_account else e.raw_payer_account end raw_counter,
                     trim(case when e.self_account=e.payer_account then e.payee_name else e.payer_name end) counter_name
@@ -2663,6 +2681,15 @@ def _pending_candidates(case_id, used, classes=None):
                 select l.id,m.account from loose l
                     join account_partial_matches m on m.case_id=? and m.flow_id=l.id and m.raw=l.raw_counter
                 where m.account in (select account from own) and l.counter not in (select account from own)
+            ), disputed as (
+                select entity_id account,unnest(json_extract_string(details_json,'$.disputed_cards[*]')) card
+                from resolution_entities where case_id=? and contains(details_json,'"disputed_cards"')
+            ), beside as (
+                select unnest(?::varchar[]) card,unnest(?::varchar[]) account
+            ), under as (
+                select l.id,s.account from loose l join beside s on s.card={evidence_resolution.sql_key('l.raw_counter')}
+                where s.account<>l.counter
+                union select l.id,d.account from loose l join disputed d on d.card=l.counter
             ), ambiguous as (
                 select id from digits group by id having count(distinct account)>1
                 union select id from carded where not alone
@@ -2691,9 +2718,12 @@ def _pending_candidates(case_id, used, classes=None):
                 -- places, or under another name) may still be the account (F15).
                 union select l.id,m.account from loose l
                     join account_spelling_matches m on m.case_id=? and m.raw=l.raw_counter
+                -- A card kept apart from an account (disputed_cards), or written on the own rows of another.
+                union select id,account from under
             ), linked as (
                 select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
-                where l.counter not in (select account from own) and n.account<>l.counter
+                where (l.counter not in (select account from own) or (l.id,n.account) in (select (id,account) from under))
+                  and n.account<>l.counter
                   and l.id not in (select id from ambiguous)
                   and exists (select 1 from base o where case when o.paying then o.payer_account else o.payee_account end=n.account
                       and o.amount=l.amount and o.currency=l.currency
@@ -2714,12 +2744,15 @@ def _pending_candidates(case_id, used, classes=None):
             ) select b.id,b.link_payer,b.link_payee,
                 (select list(o.partial_id order by o.partial_id) from opposite o where o.id=b.id) ambiguous_partners,
                 b.id in (select partial_id from opposite) ambiguous,
+                (select list([u.partner::varchar,u.account] order by u.partner) from unnamed u where u.id=b.id) unnamed_partners,
                 b.id in (select id from carded union select peer_id from carded) carded
-            from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
+            from (from keyed union all select distinct id,null,null,null::boolean,null,null,null,null from unnamed
+                where id not in (select id from keyed)) b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
-              or b.id in (select partial_id from opposite) or b.id in (select id from opposite)""",
-            [*params, case_id, case_id, case_id, [row["account"] for row in ledgers], [row["own_name"] for row in ledgers],
-             case_id, case_id, case_id])
+              or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
+              or b.id in (select id from unnamed) or b.id in (select partner from unnamed)""",
+            [*map(list, unnamed), *params, case_id, case_id, case_id, [row["account"] for row in ledgers], [row["own_name"] for row in ledgers],
+             case_id, case_id, case_id, [row["card"] for row in beside], [row["account"] for row in beside], case_id])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
@@ -2734,12 +2767,49 @@ def _pending_candidates(case_id, used, classes=None):
         more = found[row["id"]]
         row.update(link_payer=more["link_payer"], link_payee=more["link_payee"],
                    ambiguous_partners=more["ambiguous_partners"], ambiguous=more["ambiguous"],
-                   carded=more["carded"])
+                   unnamed_partners=more["unnamed_partners"], carded=more["carded"])
     # Both records of a proven reversal pair are no candidates; any other marked record folds only with
     # the record a number names (_unnamed_marks).
     for row in rows:
         row["reversal"] = row["id"] in reversals
     return [row for row in rows if row["id"] not in used and row["id"] not in paired]
+
+
+def _unnamed_partners(case_id, source, params):
+    """(IDs, partner IDs, partner ledgers), side by side: each record that names no other account, and each opposite
+    record it may be (``_pending_candidates``). Read apart from the other candidates and narrow: most records of a
+    large case name somebody without a ledger, and few that name nobody have an opposite record."""
+    ledgers = [row["account"] for row in db.q_raw(
+        f"select distinct self_account account from {source} where case_id=? and self_account<>''", [*params, case_id])]
+    met = db.q_raw(f"""with near as materialized (
+            select id,self_account own,self_account=payer_account paying,amount,currency,trade_time_utc is not null utc,
+                epoch_us(coalesce(trade_time_utc,trade_time)) clock,
+                coalesce(case when self_account=payer_account then payee_account else payer_account end,'') other
+            from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
+              and self_account<>'' and self_account in (payer_account,payee_account)
+              and payer_account is distinct from payee_account
+              and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')
+                  in (select unnest(?::varchar[]))
+        ) select b.id,o.id partner,o.own account from near b
+            join near o on o.other=b.own and o.paying<>b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
+        where b.other='' and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers], TOLERANCE // timedelta(microseconds=1)])
+    if not met:
+        return [], [], []
+    rows = {row["id"]: row for row in db.q_raw(f"""select id,trim(coalesce(trade_no,'')) number,
+            trim(coalesce(case when self_account=payer_account then payee_name else payer_name end,'')) peer
+        from {source} f where case_id=? and id in (select unnest(?::bigint[])) and not exists (
+            select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
+                and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))""",
+        [*params, case_id, sorted({pair[end] for pair in met for end in ("id", "partner")})])}
+    names = {(row["account"], row["own_name"]) for row in db.q_raw(
+        f"""select distinct self_account account,trim(self_name) own_name from {source}
+            where case_id=? and self_account in (select unnest(?::varchar[]))""",
+        [*params, case_id, sorted({pair["account"] for pair in met})])}
+    kept = sorted((pair["id"], pair["partner"], pair["account"]) for pair in met
+                  if pair["id"] in rows and pair["partner"] in rows and (
+                      not (peer := rows[pair["id"]]["peer"]) or (pair["account"], peer) in names
+                      or rows[pair["id"]]["number"] and rows[pair["id"]]["number"] == rows[pair["partner"]]["number"]))
+    return tuple(map(list, zip(*kept))) if kept else ([], [], [])
 
 
 class _Union:
@@ -2931,6 +3001,8 @@ def _unposted_rows(case_id, unnamed=False):
     interval, including the stored account digest when no row was posted.
     ``unnamed``: a row whose own account is blank, or is none the case has a
     ledger of, may be of any ledger of its source member.
+    A row counted in a currency nobody knows is among them too ("posted" its last
+    field): it is in no ledger that could show it, and may be of any currency's.
     """
     from . import account_keys, balance_chain
     found, strangers = [], []
@@ -3008,6 +3080,16 @@ def _unposted_rows(case_id, unnamed=False):
             members[row["source_id"], row["member_path"]].add(balance_chain.account_key(row["raw"]))
         found += [(amount, (owner, *scope), period, False) for member, amount, scope, period in strangers
                   for owner in members[member]]
+    for row in db.q_raw(f"""select coalesce(nullif(raw_self_account,''),self_account) own,amount,trade_time,trade_time_utc
+            from {db.case_flows(case_id)} where case_id=? and coalesce(currency,'') not in {_CURRENCIES_SQL}""", [case_id]):
+        clock, period = row["trade_time_utc"] or row["trade_time"], (datetime.min, datetime.max)
+        if clock is not None:
+            whole_day = row["trade_time_utc"] is None and clock.time() == time.min
+            period = clock, (datetime.combine(clock.date(), time.max) if whole_day
+                             else _clamped(clock, _SECOND if clock.second or clock.microsecond else _MINUTE))
+        # Its own account, however another ledger of it is spelled.
+        owners = {balance_chain.account_key(row["own"])} | spelled.get(account_keys.spelling_key(row["own"]), set())
+        found += [(row["amount"], (own, "", row["trade_time_utc"] is not None), period, "posted") for own in owners if own]
     return found
 
 
@@ -3157,9 +3239,9 @@ def _regular(pairs, dated):
     return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
-def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None):
-    """The groups of pairs one of whose ledgers is proved by its balances to lack no row that would make any of them
-    other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
+def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False):
+    """The groups of pairs one of whose ledgers (``both``: each of them) is proved by its balances to lack no row that would make any
+    of them other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
     A record the balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
     ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``.
 
@@ -3177,7 +3259,7 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     pairs, stretches = zip(*((pair, stretch) for pair, stretch in zip(pairs, stretches) if stretch in held))
     windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims)
     index = *index, withheld | balance_chain.read_from_balances(case_id), reach
-    spans, whole = defaultdict(list), set()
+    spans, whole, first = defaultdict(list), set(), set()
     for _, scope, period, _ in unposted:
         spans[scope].append(period)
     overlaps = _movement_counts(spans)
@@ -3186,15 +3268,20 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
         closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], *span) for _, (row, span) in asked],
                                               index=index, wide=True, owed=owed)
         closed = _all_read(case_id, [window for _, window in asked], closed, overlaps)
-        whole.update({stretch for stretch, _ in asked} - {stretch for (stretch, _), held in zip(asked, closed) if not held})
+        proved = {stretch for stretch, _ in asked} - {stretch for (stretch, _), held in zip(asked, closed) if not held}
+        if both:
+            whole, first = (proved & first if side else set()), proved
+        else:
+            whole |= proved
     return [group for group, stretch in zip(groups, firsts) if stretch in whole]
 
 
-def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None):
+def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, strict=False):
     """For each pair, whether each of its two ledgers lacks a row that could make the two records two transfers:
     [(payer's, payee's)]. Its balances prove it, or a row that was not entered there bears the amount, or none that
-    can be read. One of another amount may be what its balances miss, and then they prove nothing. A row that writes
-    neither whose it is nor how much says nothing of any one ledger."""
+    can be read. One of another amount may be what its balances miss, and then they prove nothing; but ``strict`` takes
+    the ledger as lacking a row all the same, and a row posted in a currency nobody knows takes no proof away. A row
+    that writes neither whose it is nor how much says nothing of any one ledger."""
     from . import balance_chain
     if not pairs:
         return []
@@ -3203,7 +3290,7 @@ def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None):
     for amount, scope, period, named in unposted:
         if amount is None and not named:
             continue
-        for key in {amount, None if amount is None else "read"}:
+        for key in {amount, None if amount is None else "read"} - ({"read"} if named == "posted" else set()):
             spans[key][scope].append(period)
     counts = {key: _movement_counts(periods) for key, periods in spans.items()}
 
@@ -3216,7 +3303,7 @@ def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None):
                            _clamped(low, -offset), _clamped(high, -offset))
 
     def unread(number, low, high):
-        return entered("read", number, low, high) > entered(windows[number][0]["amount"], number, low, high)
+        return not strict and entered("read", number, low, high) > entered(windows[number][0]["amount"], number, low, high)
     found = balance_chain.broken_by_time([(row["self_account"], row["currency"], *span) for row, span in windows],
                                          index, unread, owed=owed)
     found = [lacking or bool(entered(row["amount"], number, *span) or entered(None, number, *span))
@@ -3510,6 +3597,10 @@ def _adjacent_contradiction(left_rows, right_rows, dated, numbers):
                for payer in payers for run, low, high in ranges(payer) for position in range(low, high))
 
 
+def _unnamed(row):
+    return not (row["payer_account"] and row["payee_account"])
+
+
 def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None, keys=None, unpaired=False):
     """One judgment group (payer rows, payee rows) with its maximum matching.
 
@@ -3574,7 +3665,9 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
         gap = int(abs((_clock(left) - _clock(right)).total_seconds())) if timed else None
         days = abs((left["trade_time"].date() - right["trade_time"].date()).days)
         candidates = [row for row in (left, right) if row["id"] not in dated]
-        kept = candidates[0] if len(candidates) == 1 else min(left, right, key=order)
+        # A record that names no other account draws no line: the one that does keeps the money.
+        named = [row for row in (left, right) if not _unnamed(row)]
+        kept = (named if len(named) == 1 else candidates if len(candidates) == 1 else [min(left, right, key=order)])[0]
         folded = right if kept is left else left
         matched.append((kept["id"], folded["id"], gap, days))
     oversize = len(members) > GROUP_LIMIT
@@ -3663,6 +3756,33 @@ def named_three_day_pair(case_id, ids):
     return frozenset(ids) in named
 
 
+def _with_unnamed(rows, classes):
+    """The rows, each that names no other account (v49) joined to the records it met that still wait: under the key of
+    their ledger when it is one, ambiguous when several, and left out when none does. No rule folds it."""
+    if not any(row["unnamed_partners"] for row in rows):
+        return rows
+    rows = [dict(row) for row in rows]
+    waiting = defaultdict(list)
+    for row in rows:
+        waiting[row["cls"]].append(row)
+    kept = []
+    for row in rows:
+        if row["unnamed_partners"]:
+            met = {account: payment for flow_id, account in row["unnamed_partners"]
+                   if (payment := classes.rep(int(flow_id))) in waiting}
+            if not met:
+                continue
+            if len(met) == 1:
+                row["link_payee" if row["self_account"] == row["payer_account"] else "link_payer"] = next(iter(met))
+            else:
+                row["ambiguous"] = True
+                for flow_id, _ in row["unnamed_partners"]:
+                    for mate in waiting.get(classes.rep(int(flow_id)), ()):
+                        mate["ambiguous_partners"] = sorted({*(mate["ambiguous_partners"] or ()), row["id"]})
+        kept.append(row)
+    return kept
+
+
 def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None, withheld=frozenset(), *, names_only=False, proof_order=None):
     """The three-day rule's folds and the pending judgment groups: ``(pairs, groups)``.
 
@@ -3679,6 +3799,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
     every = _mark_reused(classes.pending_rows, classes.reused_numbers)
     rows = [row for row in every if row["cls"] not in used]
+    rows = _with_unnamed(rows, classes)
     apart = classes.expand(apart)
     if not rows:
         return set() if names_only else ([], [])
@@ -3952,10 +4073,8 @@ def _present(case_id, flow_ids):
     make a record read as a transfer between an account and itself, and the
     fact must still be kept and carried by packages. ``shaped`` marks a record
     now in the two-ledger shape (two different endpoints, its own ledger one
-    of them, a positive amount in an ISO currency, a source time): only then
-    can a fact about it apply (see _applies). ``own_card`` marks one that names its own number as the
-    other end (own_transfers): the card may be another account's too, and the answer says so
-    (mirror_cards.answer). ``confirmed`` marks a record a
+    of them, the other perhaps not named (v49), a positive amount in an ISO currency, a source time): only then
+    can a fact about it apply (see _applies). ``confirmed`` marks a record a
     scoped reference now confirms as an event: reference proof counts it, so
     no fact about it is applied meanwhile. Any other membership (a reference
     reused by an unrelated ledger, say) says nothing about whether two judged
@@ -3968,12 +4087,10 @@ def _present(case_id, flow_ids):
             f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
             case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
             coalesce(f.amount>0 and f.currency in {_CURRENCIES_SQL}
-                and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
-                and f.payer_account<>f.payee_account
+                and coalesce(f.self_account,'')<>''
+                and (coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='' or f.payer_account<>f.payee_account)
                 and f.self_account in (f.payer_account,f.payee_account)
                 and f.trade_time is not null, false) shaped,
-            f.amount>0 and f.currency in {_CURRENCIES_SQL} and f.trade_time is not null and exists(select 1 from own_transfers o
-                where o.case_id=f.case_id and o.flow_id=f.id and not o.own and o.direction<>'unknown') own_card,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                    and m.status='confirmed') confirmed
         from {db.case_flows(case_id)} f
@@ -4306,6 +4423,12 @@ def _standing_facts(case_id):
     return facts, rows
 
 
+def _one_relation(left, right):
+    """Whether two records name one payer and one payee; one of them may leave the other ledger's account out (v49)."""
+    ends = [(left[field], right[field]) for field in ("payer_account", "payee_account")]
+    return all(one == other or not (one and other) for one, other in ends) and not (_unnamed(left) and _unnamed(right))
+
+
 def _applies(pair, fact, rows, decisions, classes=None):
     """The two records through which a standing fact applies now, else None.
 
@@ -4324,7 +4447,7 @@ def _applies(pair, fact, rows, decisions, classes=None):
     about the payment: a "same" fact applies through any two of its records
     on one relation, on the sides judged (ruling on 4e3a1a2)."""
     reps = sorted(pair)
-    if any(rows[flow_id]["confirmed"] or not (rows[flow_id]["shaped"] or rows[flow_id]["own_card"]) for flow_id in reps):
+    if any(rows[flow_id]["confirmed"] or not rows[flow_id]["shaped"] for flow_id in reps):
         return None
     if fact[0] != "same":
         return [rows[flow_id] for flow_id in reps]
@@ -4341,7 +4464,7 @@ def _applies(pair, fact, rows, decisions, classes=None):
             left, right = members
             if left["amount"] != right["amount"] or left["currency"] != right["currency"]:
                 continue
-            if (left["payer_account"], left["payee_account"]) != (right["payer_account"], right["payee_account"]):
+            if not _one_relation(left, right):
                 written = left["raw_payer_account"], left["raw_payee_account"]
                 if (classes is None or written != (right["raw_payer_account"], right["raw_payee_account"])
                         or written not in classes.books):
@@ -4375,7 +4498,9 @@ def _card_links(case_id, pairs):
     for payer_id, payee_id in pairs:
         payer, payee = raw.get(payer_id), raw.get(payee_id)
         if (payer is None or payee is None or payer["typed"] or payee["typed"]
-                or payer["self_account"] != payer["payer_account"] or payee["self_account"] != payee["payee_account"]):
+                or payer["self_account"] != payer["payer_account"] or payee["self_account"] != payee["payee_account"]
+                or any(not row[field] or counterparty.is_placeholder(row[field]) for row in (payer, payee)
+                       for field in ("payer_account", "payee_account"))):
             continue
         if payer["payer_account"] == payee["payer_account"] and payer["payee_account"] != payee["payee_account"]:
             candidates[(payer_id, payee_id)] = (payer["payee_account"], payee["self_account"])
@@ -4388,6 +4513,33 @@ def _card_links(case_id, pairs):
         where f.case_id=? and coalesce(s.account,f.self_account) in (select unnest(?::varchar[]))""",
         [case_id, sorted({card for card, _ in candidates.values()})])}
     return {pair: link for pair, link in candidates.items() if link[0] not in owned}
+
+
+def _answered_numbers(case_id, pairs):
+    """``{(number, account)}``: the numbers the two records of each (payer, payee) pair write for the other's own account."""
+    rows = {row["id"]: row for row in db.q_raw("""select id,payer_account,payee_account,self_account from flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in pairs for flow_id in pair})])}
+    return {(number, account) for payer, payee in pairs if payer in rows and payee in rows
+            for number, account in ((rows[payer]["payee_account"], rows[payee]["self_account"]),
+                                    (rows[payee]["payer_account"], rows[payer]["self_account"]))
+            if number and account and number != account}
+
+
+def answered_cards(case_id):
+    """``{(card, account)}`` the user's standing "same" answers state, whatever the account register's reading of the
+    card is meanwhile (evidence_resolution._Disputes). A model's answer states none (_judged_cards)."""
+    facts, _, decisions = _standing(case_id)
+    return _answered_numbers(case_id, [
+        tuple(sorted(pair, key=lambda flow_id: decisions[decision_id]["sides"].get(flow_id) != "payer"))
+        for pair, (relation, decision_id) in facts.items() if relation == "same" and decisions[decision_id]["actor"] == "user"])
+
+
+def _disputed_cards(case_id, numbers):
+    """The (card, account) of ``numbers`` the case keeps apart although the register gives the account the card."""
+    from . import account_keys
+    disputed = {(card, row["entity_id"]) for row in db.q_raw("""select entity_id,json_extract_string(details_json,'$.disputed_cards[*]') cards
+        from resolution_entities where case_id=? and contains(details_json,'"disputed_cards"')""", [case_id]) for card in row["cards"]}
+    return disputed & {tuple(map(account_keys.full_number, pair)) for pair in numbers}
 
 
 def _card_bindings(case_id, cards):
@@ -4417,8 +4569,7 @@ def _same_answers(case_id, *, people_only=False):
         payer = next((flow_id for flow_id in pair if sides.get(flow_id) == "payer"), None)
         payee = next((flow_id for flow_id in pair if sides.get(flow_id) == "payee"), None)
         if (relation == "same" and payer is not None and payee is not None
-                and not any(rows[flow_id]["confirmed"] or not (rows[flow_id]["shaped"] or rows[flow_id]["own_card"])
-                            for flow_id in (payer, payee))):
+                and not any(rows[flow_id]["confirmed"] or not rows[flow_id]["shaped"] for flow_id in (payer, payee))):
             same[(payer, payee)] = decision_id
     return same
 
@@ -4578,7 +4729,7 @@ def rebuild(case_id):
         locked.append({**group, "verdict": "same"})
         held.update(pair)
         # Ordered as _group orders them: the timed record, else the earlier.
-        order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
+        order = {row["id"]: (_unnamed(row), row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
     withheld = set()
@@ -4924,7 +5075,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from datetime import datetime, timezone
     from uuid import uuid4
     from fastapi import HTTPException
-    from . import analysis_snapshot
+    from . import account_keys, analysis_snapshot
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
@@ -5013,14 +5164,18 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             # A number the tables tie to another account, or to several, is a binding (F48): the
             # answer cannot make it this account's.
             oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
-            links = _card_links(case_id, oriented)
             # Where the tables tie the card to this account as well, the answer reads this one record (mirror_cards).
             tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw(
                 "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
-            links = {pair: link for pair, link in links.items() if not tied & {pair, pair[::-1]}}
-            bound = _card_bindings(case_id, {card for card, _ in links.values()})
-            if any(bound.get(card, {account}) != {account} for card, account in links.values()):
+            oriented = [pair for pair in oriented if not tied & {pair, pair[::-1]}]
+            disputed = _disputed_cards(case_id, _answered_numbers(case_id, oriented))
+            links = {*_card_links(case_id, oriented).values(), *disputed}
+            bound = _card_bindings(case_id, {card for card, _ in links})
+            # Where only a holder's name speaks against the register's card, the user may say it is the account's.
+            if any(bound.get(card, {account}) - ({card} if actor == "user" and (card, account) in disputed else set()) != {account}
+                   for card, account in links):
                 raise ServiceError(409, "mirror_card_bound", "这张卡号已对应其他账户（一卡绑定多个账户），不能凭户名认定为同一笔")
+        answered = answered_cards(case_id)
         sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
         seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
         basis = {"facts": facts, "score_same": rows[0]["score_same"]}
@@ -5047,7 +5202,15 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
         decision_id = decision_ids[0]
         aliases = card_aliases(case_id)
-        rebuild(case_id)
+        changed_cards = {tuple(map(account_keys.full_number, pair)) for pair in answered_cards(case_id) ^ answered}
+        if any(account in bound for card, account in changed_cards
+               for bound in [_card_bindings(case_id, {card}).get(card, ())]):
+            # Whose card it is follows from the answer (evidence_resolution._Disputes), for every record of the card.
+            from . import event_resolution, evidence_resolution
+            evidence_resolution.rebuild(case_id)
+            event_resolution.rebuild(case_id, force_full=True)
+        else:
+            rebuild(case_id)
         if card_aliases(case_id) != aliases:
             from . import case_reversals, event_resolution
             if case_reversals.concerned(case_id):
@@ -5245,7 +5408,7 @@ def rule_pairs(case_id, flow_ids):
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "serial":
-            basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码"
+            basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码，据此"
         elif same_reference:
             basis += "，参考号相同"
         elif same_serial and row["rule"] != "three_day":

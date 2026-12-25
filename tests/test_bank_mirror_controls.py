@@ -104,16 +104,21 @@ def test_reused_serial_cannot_ignore_an_independent_reference_on_duplicate_suppo
     assert len(graph["mirror_pending"]) == 1
 
 
-def test_one_number_of_one_second_tells_the_pair_among_two_payments(client, make_case):
-    # Two rows of one number, second and amount that name each other are one transfer (v44), also beside a payment
-    # 101 s before and a receipt 101 s after, which are 202 s apart and wait.
+@pytest.mark.parametrize("shared", [True, False], ids=["one number", "two numbers"])
+def test_one_number_of_one_second_tells_the_pair_among_two_payments(client, make_case, shared):
+    # The history behind these rows is two payments, each received 101 s later: the payment of 09:00:01 is the second,
+    # the receipt of 09:00:01 the first's. Under one number the two are read as one transfer (v44) and one payment is
+    # counted short: the residual risk docs/money-contract.md states for two ledgers that number on their own.
+    # Under two numbers nothing tells which receipt is whose, and the two are never folded as one.
     cid = make_case("SYN opposite sides of two payments")
     original = entries()
     original[3]["对手开户银行"] = "SYN Other Institution"
+    if not shared:
+        original[3]["交易流水号"] = "SYN-PAIR-B"
     add_source(client, cid, encoded(original))
     observed = targets(client, cid)
     graph = tracked_graph(client, cid, observed)
-    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, "37.41")
+    assert (graph["transaction_count"], len(graph["mirror_pending"])) == ((1, 0) if shared else (2, 1))
     # Both complete books balance to the cent, including the previously
     # visible 1.00 postings.
     rest = [
@@ -130,12 +135,13 @@ def test_one_number_of_one_second_tells_the_pair_among_two_payments(client, make
     ]
     add_source(client, cid, encoded(rest), "other-postings.csv")
     all_four = targets(client, cid)
-    assert sorted(row["trade_no"] for row in all_four) == ["SYN-FIRST-DEBIT", "SYN-PAIR", "SYN-PAIR", "SYN-SECOND-CREDIT"]
-    current = client.get("/api/graph", params={"case_id": cid}).json()
+    assert len(all_four) == 4
+    current = tracked_graph(client, cid, all_four)
     edge, = current["edges"]
-    assert set(map(str, edge["ids"])) == {row["id"] for row in observed}
-    assert (current["transaction_count"], edge["cnt"], edge["total"]) == (1, 1, "37.41")
-    assert current["funds"]["confirmed_event_count"] == 0
+    assert (current["transaction_count"], edge["total"]) == ((3, "112.23") if shared else (4, "149.64"))
+    [group] = current["mirror_pending"]
+    waiting = {row["id"] for row in all_four} - ({row["id"] for row in observed} if shared else set())
+    assert set(group["member_ids"]) == waiting and current["funds"]["confirmed_event_count"] == 0
 
 
 @pytest.mark.parametrize("account,direction,stamp,unit,folded", [

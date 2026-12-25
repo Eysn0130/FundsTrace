@@ -29,6 +29,8 @@ from . import db
 
 _WRAPPED = re.compile(r'^="(.*)"$', re.S)
 _DECORATION = re.compile(r"[\s\-']")
+# A number in groups of four or more parted by dots; one dot alone may be a decimal's.
+_DOTTED = re.compile(r"[0-9]{4,}(\.[0-9]+){2,}")
 _KEY = re.compile(r"[0-9A-Za-z]*[0-9][0-9A-Za-z]*")
 
 
@@ -51,8 +53,15 @@ def spelling_key(value):
     """The letters-and-digits key of an account spelling, or None when it is not a plain number."""
     if not isinstance(value, str):
         return None
-    key = _DECORATION.sub("", _unwrapped(value))
+    text = _unwrapped(value)
+    key = _DECORATION.sub("", text.replace(".", "") if _DOTTED.fullmatch(text) else text)
     return key if key and _KEY.fullmatch(key) else None
+
+
+def masked(value):
+    """Whether ``value`` hides digits: asterisks, dots or a run of X, or an X or Y among digits alone."""
+    text = _DECORATION.sub("", unicodedata.normalize("NFKC", value))
+    return bool(re.search(r"[*×●•]|[xX]{2,}|…|\.{2,}|^[0-9]+([xXyY]+[0-9]+|[yY]{2,})$", text))
 
 
 FULL_DIGITS = 8

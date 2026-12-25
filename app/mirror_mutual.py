@@ -20,10 +20,10 @@ own (``mutual_group``). How many they are is then known, never which receipt is 
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
-from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
+from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
 RULE, GROUP_RULE = "mutual", "mutual_group"
 REACH = timedelta(days=15)
@@ -68,7 +68,77 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     found = [group for group in found if not any(payer["id"] in broken for payer, _ in group)]
     left = {payer["id"] for group in found for payer, _ in group}
     beside = [pair for number, pair in around.items() if number not in left]
-    return mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
+    found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
+    # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer; where the
+    # receipt comes to what the payment left from, as money sent back does, both books whole alone (v49).
+    strange = _strange(case_id, found, references, dated, classes) | {
+        group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
+    sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
+        case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
+    return [group for group in found if group[0][0]["id"] not in strange - sure]
+
+
+def _strange(case_id, groups, references, dated, classes):
+    """The first payer record ID of each group in which a record names its other end as certainly somebody else than
+    the holder of that account, and no number that names one transfer is written by both records.
+
+    The holder is whom the account's own book names; where it never says, whom the other books do; and where they do
+    not either, whom those records of the book in question do that are in none of these groups: what one book repeats
+    does not vouch for it."""
+    pairs = [pair for group in groups for pair in group]
+    accounts = sorted({row["self_account"] for pair in pairs for row in pair})
+    ids = sorted({flow_id for pair in pairs for row in pair for flow_id in classes.of(row["id"])})
+    if not accounts:
+        return set()
+    named, apart = defaultdict(lambda: defaultdict(set)), defaultdict(set)
+    # Another copy of a payment speaks for the book it was kept from, not for a book of its own.
+    flows = db.case_flows(case_id)
+    books = {row["id"]: row["self_account"] for row in db.q_raw(
+        f"select id,self_account from {flows} where case_id=? and id in (select unnest(?::bigint[])) and self_account<>''",
+        [case_id, sorted(set(classes.kept.values()))])}
+    copies = {flow_id: books[kept] for flow_id, kept in classes.kept.items() if flow_id != kept and kept in books}
+    side = """select distinct f.{0}_account account,coalesce(c.book,f.self_account) book,trim(f.{0}_name) as written,
+                f.id in (select unnest(?::bigint[])) asked
+            from {1} f left join (select unnest(?::bigint[]) id,unnest(?::varchar[]) book) c on c.id=f.id
+            where f.case_id=? and f.{0}_account in (select unnest(?::varchar[])) and trim(f.{0}_name)<>''"""
+    given = [ids, list(copies), list(copies.values()), case_id, accounts]
+    for row in (row for end in ("payer", "payee") for row in db.q_raw(side.format(end, flows), given)):
+        if counterparty.is_placeholder(row["written"], name=True):
+            continue
+        named[row["account"]][row["book"]].add(row["written"])
+        if not row["asked"]:
+            apart[row["account"], row["book"]].add(row["written"])
+
+    def another(name, account, book):
+        said = named[account]
+        known = said.get(account) or {
+            other for by, names in said.items() if by != book for other in names} or apart[account, book]
+        # What stands in brackets is a note, a bank's name there too, and never the holder.
+        name, known = account_identity.holder(name)[0], {account_identity.holder(one)[0] for one in known} - {""}
+        return bool(name and known) and account_identity.strangers({name}, known) and all(
+            _written_apart(name, other) for other in known)
+
+    alone = mirror_same_number._written_once(
+        case_id, [pair for pair in pairs if mirror_pairs._plain_serial(pair[0]) is not None], classes)
+
+    def told(payment, receipt):
+        number = mirror_pairs._plain_serial(payment)
+        ours, theirs = (references.get(row["id"]) or {} for row in (payment, receipt))
+        return (number is not None and number == mirror_pairs._plain_serial(receipt)
+                and payment["id"] in alone and not any(mirror_same_number._only_time(row, dated) for row in (payment, receipt))
+                or any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items()))
+    return {group[0][0]["id"] for group in groups if any(
+        not told(payment, receipt) and (another(payment["payee_name"], receipt["self_account"], payment["self_account"])
+                                        or another(receipt["payer_name"], payment["self_account"], receipt["self_account"]))
+        for payment, receipt in group)}
+
+
+def _written_apart(name, other):
+    """Whether more than a slip or two of the pen tells two names apart: more than two characters of the shorter, or
+    more than half of it."""
+    shorter = min(len(name), len(other))
+    differ = shorter - sum((Counter(name) & Counter(other)).values())
+    return differ > 2 or 2 * differ > shorter
 
 
 def _paying(row):

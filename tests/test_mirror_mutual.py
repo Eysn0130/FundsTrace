@@ -425,3 +425,127 @@ def test_three_transfers_that_lose_a_row_on_either_side_are_never_matched_across
         join effective_flows r on r.id in (a.id,b.id) and r.id<>p.id
         where m.case_id=? and m.flow_id<>m.kept_id""", [cid])
     assert folded and [row for row in folded if truth[row["payer"], row["paid"]] != row["got"]] == []
+
+
+@pytest.mark.parametrize("name,serial,whole,folded", [
+    ("张三丰", "", (A,), 0),
+    ("张三丰", "", (B,), 0),
+    # A bank named in a note does not make the name a bank's.
+    ("张三丰（某某银行）", "", (A,), 0), ("合成乙（某某银行）", "", (A,), 1), ("（某某银行）", "", (A,), 1),
+    # Told by a number both write, or by both books' balances.
+    ("张三丰", "SYN-K7Q210", (A,), 1),
+    ("张三丰", "", (A, B), 1),
+    # One name written otherwise, cut short, masked, or in another script; and a bank's, which holds no account here.
+    ("合成已", "", (A,), 1), ("合成", "", (A,), 1), ("合**", "", (A,), 1), ("HECHENG YI", "", (A,), 1),
+    ("合成跨行清算", "", (A,), 1), ("某某银行", "", (A,), 1), ("", "", (A,), 1),
+])
+@pytest.mark.parametrize("side", ["payment", "receipt"])
+def test_a_name_that_is_somebody_elses_leaves_the_pair_waiting(client, make_case, name, serial, whole, folded, side):
+    paid = ("10:00:00", B, -43, {"serial": serial, **({"name": name} if side == "payment" else {})})
+    got = ("10:00:05", A, 43, {"serial": serial, **({"name": name} if side == "receipt" else {})})
+    cid = _case(client, make_case, [paid], [got], whole=whole)
+    assert len(_rules(cid)) == folded
+    waiting = db.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])
+    assert len(waiting) == (0 if folded else 2)
+
+
+@pytest.mark.parametrize("book_of", [A, C])
+def test_other_records_say_who_holds_an_account_whose_own_book_never_does(client, make_case, monkeypatch, book_of):
+    # The very book that writes the strange name here may write the holder's everywhere else.
+    monkeypatch.setitem(NAMES, B, "")
+    paid = ("10:00:00", B, -43, {"name": "张三丰"})
+    told = ("2041-03-10 10:00:00", B, -8, {"name": "合成乙"})
+    cid = _case(client, make_case, [paid, *([told] if book_of == A else [])], [R])
+    if book_of == C:
+        assert _rules(cid) == ["mutual"]
+        register(client, cid, book("c.csv", _ledger(C, [told]), head=HEAD))
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("serial,more", [
+    ("20410315100000", None), ("20410315", None), ("SYN-USED-1", -9), ("SYN-USED-1", 9)])
+def test_a_number_that_names_no_one_posting_does_not_outweigh_the_name(client, make_case, serial, more):
+    paid = ("10:00:00", B, -43, {"name": "张三丰", "serial": serial})
+    ours = [paid, *([("2041-03-12 10:00:00", OTHER, more, {"serial": serial})] if more else [])]
+    assert _rules(_case(client, make_case, ours, [("10:00:05", A, 43, {"serial": serial})])) == []
+
+
+@pytest.mark.parametrize("name,other,apart", [
+    ("北京合成贸易有限公司", "北京虚构科技有限公司", True), ("张三", "李四", True), ("王小明", "李大明", True),
+    # One slip cannot be told from another holder.
+    ("王明", "王伟", False), ("王小明", "王小红", False), ("北京合成贸易有限公司", "北京虚构贸易有限公司", False),
+])
+def test_how_far_two_names_are_written_apart(name, other, apart):
+    assert mirror_mutual._written_apart(name, other) is mirror_mutual._written_apart(other, name) is apart
+
+
+def test_a_book_that_repeats_a_strange_name_does_not_vouch_for_it(client, make_case, monkeypatch):
+    monkeypatch.setitem(NAMES, B, "")
+    strange = {"name": "张三丰"}
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange), ("2041-03-12 10:00:00", B, -8, strange)], [R])
+    assert "mutual" in _rules(cid)  # nobody says otherwise
+    register(client, cid, book("c.csv", _ledger(C, [("2041-03-10 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    assert _rules(cid) == []
+
+
+def test_another_books_own_pair_still_says_who_holds_the_account(client, make_case, monkeypatch):
+    # Two other books name B otherwise than each other; the one that agrees does so in a pair of its own.
+    monkeypatch.setitem(NAMES, B, "")
+    strange = {"name": "张三丰"}
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange)],
+                [R, ("2041-03-11 10:00:05", C, 8), ("2041-03-12 10:00:05", OTHER, 5)])
+    register(client, cid, book("d.csv", _ledger(OTHER, [("2041-03-12 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    assert (B, A) not in _folded_books(cid)
+    register(client, cid, book("c.csv", _ledger(C, [("2041-03-11 10:00:00", B, -8, strange)], True), head=HEAD))
+    assert {(B, A), (B, C)} <= _folded_books(cid)
+
+
+@pytest.mark.parametrize("blank", ["-", "不详"])
+@pytest.mark.parametrize("where", ["other", "own"])
+def test_a_name_that_says_nothing_does_not_hide_whom_the_account_belongs_to(client, make_case, monkeypatch, blank, where):
+    # The placeholder stands in a third book, or in the account's own; D still names B.
+    monkeypatch.setitem(NAMES, B, blank if where == "own" else "")
+    cid = _case(client, make_case, [("10:00:00", B, -43, {"name": "张三丰"})], [R])
+    register(client, cid, book("d.csv", _ledger(OTHER, [("2041-03-12 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    if where == "other":
+        register(client, cid, book("c.csv", _ledger(C, [("2041-03-11 10:00:00", B, -8, {"name": blank})]), head=HEAD))
+    assert _rules(cid) == []
+
+
+def test_two_books_that_agree_do_not_outweigh_the_accounts_own(client, make_case):
+    strange = {"name": "张三丰"}
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange)], [R])
+    register(client, cid, book("c.csv", _ledger(C, [("2041-03-11 10:00:00", B, -8, strange)]), head=HEAD))
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("named,again", [("张三丰", 43), ("张三丰", 8), ("合成乙", 43)])
+def test_a_copy_of_a_payment_does_not_vouch_for_its_name(client, make_case, monkeypatch, named, again):
+    # A table of payers and payees, with no book of its own, lists one of A's payments once more.
+    monkeypatch.setitem(NAMES, B, "")
+    strange = {"name": "张三丰", "serial": "SYN-P-1"}
+    more = ("2041-03-12 10:00:00", B, -8, {"name": "张三丰", "serial": "SYN-P-2"})
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange), more], [R])
+    register(client, cid, book("d.csv", _ledger(OTHER, [("2041-03-12 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    assert _rules(cid) == []
+    stamp, serial = ("2041-03-15 10:00:00", "SYN-P-1") if again == 43 else ("2041-03-12 10:00:00", "SYN-P-2")
+    register(client, cid, ("list.csv", ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种,交易流水号\n"
+        f"{stamp},{A},合成甲,{B},{named},{again}.00,CNY,{serial}\n").encode()))
+    assert mirror_pairs._Classes(cid).kept  # the list is read as a copy
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("currency,rules", [("USD", ["mutual"]), ("币种甲", [])])
+def test_a_row_in_a_currency_nobody_knows_may_be_one_the_book_lacks(client, make_case, currency, rules):
+    # A dollar row belongs to another ledger of A; one of a currency nobody knows may be a renminbi row A lacks.
+    cid = _case(client, make_case, [P], [R])
+    more = [["2041-03-15 10:00:20", A, NAMES[A], C, NAMES[C], "借", "7.00", "", currency, "SYN-M-1", "转账", ""]]
+    register(client, cid, book("more.csv", more, head=HEAD))
+    assert db.q_raw("select count(*) n from flows where case_id=? and amount=7", [cid])[0]["n"] == 1
+    assert _rules(cid) == rules
+
+
+def _folded_books(cid):
+    rows = db.q_raw("""select distinct a.self_account one,b.self_account other from mirror_pairs m
+        join flows a on a.id=m.flow_id join flows b on b.id=m.kept_id where m.case_id=? and m.flow_id<>m.kept_id""", [cid])
+    return {pair for row in rows for pair in ((row["one"], row["other"]), (row["other"], row["one"]))}
