@@ -29,8 +29,14 @@ _SOURCE_PREFIX = re.compile(r"(?:来源于?|出处|出自|来自|源自|摘自|�
 _SOURCE_SUFFIX = re.compile(r"[\s》*]*(?:中|内)?(?:记载|载明|显示|证明|指出|可知|[：:])")
 _SOURCE_COLUMN = re.compile(r"来源|出处|原文|依据|凭证|引用|证据")
 _OLD_LABEL = re.compile(r"待核条目 [0-9a-f]{10}")  # titles of held pages before they quoted their original
+HIDDEN_MARK = "（原显示文字 "
 LOST = "待补原件："  # begins the title of a page whose original is lost
 _SUMMARY_LABEL = re.compile(r"(.+) · 摘要(?: \d+)?")
+
+
+def plain_name(name):
+    """A file name that can stand in a link."""
+    return re.sub(r"[\[\]|]", " ", name)
 
 
 def parts(match):
@@ -41,7 +47,7 @@ def parts(match):
 
 def hidden_mark(target, label):
     """What stands for a label that cannot be shown: made of the label itself, so it can only ever mean this one."""
-    return "（原显示文字 " + hashlib.sha256(f"{target}\0{label}".encode()).hexdigest()[:10] + "）"
+    return HIDDEN_MARK + hashlib.sha256(f"{target}\0{label}".encode()).hexdigest()[:10] + "）"
 
 
 def table_link_columns(text):
@@ -416,7 +422,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             continue
         if p["slug"] in withheld:
             # Its title and address came from the original that is gone, like its text.
-            title = base = LOST + re.sub(r"[\[\]|]", " ", withheld[p["slug"]][0])
+            title = base = LOST + plain_name(withheld[p["slug"]][0])
             count = 1
             while title in taken:
                 count += 1

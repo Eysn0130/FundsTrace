@@ -199,6 +199,10 @@ def test_an_amount_never_moves_to_another_link(desk):
     assert notes.prepare(root, library.state(root), dict(title="另存", aliases=[], content=one))["content"] == first
     with pytest.raises(ValueError, match="无法核对"):
         prepare(one.replace("原显示文字 ", "原显示文字 0"))
+    # Words around the notice are neither dropped nor allowed to replace the hidden label.
+    for label in ("见" + one.partition("|")[2][:-2], "《" + one.partition("|")[2][:-2] + "》"):
+        with pytest.raises(ValueError, match="无法核对"):
+            prepare(one.partition("|")[0] + "|" + label + "]]")
     # A draft kept until the original is back is not saved with the reader's notice in it.
     assert supply(client, now, now["view"]["documents"][1]["id"], SECOND[1]).status_code == 200
     with pytest.raises(ValueError):
@@ -232,3 +236,23 @@ def test_adding_the_lost_file_again_points_to_its_document(desk):
     plan = client.post(P + "/plan", data={"case": "7", "session": now["session"], "seq": now["seq"]},
                        files=[("documents", (SECOND[0], SECOND[1]))])
     assert "补回原件" in plan.json()["items"][0]["error"]
+
+
+def test_a_page_may_have_a_title_like_the_notice(desk):
+    client, window, intact, _ = desk
+    root = paths.case_root("7")
+    path = root / library.state(root)["head"] / "view.json"
+    view = engine.read(path)
+    for number, title in enumerate(("待补原件：甲公司合同", f"待补原件：{SECOND[0]}"), 1):
+        view["pages"].append(page(f"n{number}", f"synthesis/ft-{number}", title, "synthesis", "合成。"))
+        view["graph"]["nodes"].append({"slug": f"synthesis/ft-{number}"})
+    view["note_ids"] = ["n1", "n2"]
+    engine.write(path, view)
+    text = f"见 [[待补原件：甲公司合同]] 和 [[待补原件：{SECOND[0]}]]"
+
+    def prepare(content):
+        return notes.prepare(root, library.state(root), dict(title="另存", aliases=[], content=content))["content"]
+
+    saved = prepare(text)
+    assert saved == f"见 [[synthesis/ft-1|待补原件：甲公司合同]] 和 [[synthesis/ft-2|待补原件：{SECOND[0]}]]"
+    assert prepare(saved) == saved
