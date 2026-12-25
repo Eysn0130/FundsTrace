@@ -32,6 +32,23 @@ def links(text, *, allow_helper=True):
     return [m for m, flag in zip(matches, mask) if flag == ord("1")]
 
 
+def _label(match):
+    return re.split(r"\\?\|", match[1])[-1].strip().rpartition("/")[2] if "|" not in match[1] else re.split(r"\\?\|", match[1])[-1].strip()
+
+
+def without_broken(text):
+    """The text with every link that is not closed or not opened properly turned into its words. Code stays as it is."""
+    if "[[" not in text and "]]" not in text:
+        return text
+    parts = re.split(r"(^(?:```|~~~).*?^(?:```|~~~)[^\n]*$|(`+)(?!`).*?(?<!`)\2(?!`))", text, flags=re.S | re.M)
+    for n in range(0, len(parts), 3):
+        part = re.sub(r"(?<!\\)\[\[([^\[\]\r\n]+)\](?!\])", _label, parts[n])
+        part = re.sub(r"(?<![\[\\])\[([^\[\]\r\n|]+\|[^\[\]\r\n]+)\]\]", _label, part)
+        part = re.sub(r"(?<!\\)\[\[([^\[\]\r\n]+)$", _label, part, flags=re.M)
+        parts[n] = re.sub(r"(?<!\\)\[\[(?![^\[\]\r\n]+\]\])", "", part)
+    return "".join(part for n, part in enumerate(parts) if n % 3 != 2)
+
+
 def rewrite(text, replace, *, allow_helper=True):
     parts, cursor = [], 0
     for match in links(text, allow_helper=allow_helper):

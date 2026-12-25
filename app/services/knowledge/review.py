@@ -8,8 +8,9 @@ from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
 from .materials import current, left_unread, reread, without
+from .person_names import Names, person
 from .reversals import left_out
-from .wiki_links import rewrite
+from .wiki_links import rewrite, without_broken
 
 # A narrow review signal for observed errors, not a classifier for legal or financial facts.
 TERMS = ("法律效力", "法律责任", "必须", "须前往", "犯罪", "违法",
@@ -201,6 +202,32 @@ def _edited_links(pages, graph, outgoing):
     return {**graph, "nodes": list(nodes.values()), "edges": kept + added}
 
 
+def source_title(words, wanted, taken):
+    """A title for an entry whose own cannot be shown: the sentence of its originals that is nearest to it."""
+    def pairs(text):
+        return {text[i:i + 2] for i in range(len(text) - 1)}
+    found = []
+    for text in words:
+        for sentence in re.split(r"[。；;\r\n]| \| ", text):
+            line = re.sub(r"^(?:[A-Z]{1,3}\d+|第 \d+ 列)　", "", sentence.strip())
+            line = re.sub(r"[\[\]|`*#<>\\~]", "", line).strip(" 　-_=")
+            if re.search(r"[A-Za-z\u3400-\u9fff]{2}", line):
+                found.append(line)
+    line = max(found, key=lambda line: (wanted in line, len(pairs(wanted) & pairs(line))), default="原件未提供文字")
+    if len(line) > 28:
+        # Never a part of a number: a cut amount would be another amount.
+        cut = line[:28]
+        if re.match(r"[\d,，.．]", line[28]):
+            cut = re.sub(r"[\d,，.．]+$", "", cut)
+        line = cut.rstrip("，,、：: ") + "…"
+    title, number = "待核：" + line, 2
+    while title in taken:
+        title = f"待核：{line}（{number}）"
+        number += 1
+    taken.add(title)
+    return title
+
+
 def project(view, folder, *, allow_helper=True, workspace=False):
     """Return a reader/export projection, never overwrite the raw semantic fingerprint."""
     # Agent and background lookup use the default, native-only projection. Never hand
@@ -219,6 +246,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                          "edges": [e for e in graph["edges"] if e["source"] in visible_slugs and e["target"] in visible_slugs]}
     check_citations(view)
     view = link_view(view, allow_helper=allow_helper)
+    written = view.get("note_ids", [])
+    for p in view["pages"]:
+        if p.get("id") not in written:
+            p.update({field: without_broken(p[field]) for field in ("content", "summary") if p.get(field)})
     docs, visible, decisions = {}, [], {}
     for d in view["documents"]:
         # Regenerate exact offsets from the hash-verified carrier also for old snapshots.
@@ -259,6 +290,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # A "本次登记" reference may not bridge physical blocks or originals.
         return "\n\n".join(opened[key][i]["text"][start:end] for key, spans in anchors(p).items() for i, start, end in spans
                              if not opened[key][i].get("aside"))
+
+    def words(p):
+        return [opened[key][i]["text"] for key, spans in anchors(p).items() for i in dict.fromkeys(i for i, _, _ in spans)
+                if not opened[key][i].get("aside")]
 
     def also(text, shown, keys):
         """What the same originals say against `text`, cited part or not, unless `shown` has it already."""
@@ -310,6 +345,14 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 evidence[key] = physical
         return evidence, Records.combine(complete)
 
+    known = Names({d["id"]: [row["text"] for row in d["locations"] if current(row)] for d in visible})
+    called = {name for p in view["pages"] if p["page_type"] == "entity" and p.get("source_refs")
+              for title in (p["title"], *(p.get("aliases") or [])) if (name := person(title))}
+
+    def name_risk(text, p):
+        """A name in `text` that the originals of this page do not show to be complete, or None."""
+        return known.risk(names.pattern.sub(" ", text), tuple(sorted(anchors(p))), called)
+
     def page_risk(text, original, proof):
         selected, complete = proof
         plain = names.pattern.sub(" ", text)
@@ -323,6 +366,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     summary_labels = {}
     summary_names = set()
     notes = set(view.get("note_ids", []))
+    taken = {p["title"] for p in view["pages"]}
     for p in view["pages"]:
         if p.get("id") in notes:
             if p["page_type"] != "synthesis" or p.get("source_refs") or p.get("chunk_refs"):
@@ -337,9 +381,9 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # Graph and link search also index aliases. Filter only the reader's
         # copy, preserving the original edition and manual note aliases.
         if p.get("aliases"):
-            p["aliases"] = [alias for alias in p["aliases"] if not page_risk(alias, original, proof)]
+            p["aliases"] = [alias for alias in p["aliases"] if not page_risk(alias, original, proof) and not name_risk(alias, p)]
         # A numbered ASCII route alone need not be a record number.
-        unsafe = page_risk(p["title"], original, proof)
+        unsafe = page_risk(p["title"], original, proof) or p["page_type"] != "summary" and name_risk(p["title"], p)
         # Only an exact machine rendering of the verified title can rely
         # on its spelling. An independent slug may contain a different claim.
         if not unsafe and slug != folded_slug(p["title"]):
@@ -347,7 +391,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                       if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
         if unsafe:
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
-            title, key = "待核条目 " + code, "review/" + code
+            title = source_title(words(p), person(p["title"]) or p["title"], taken)
+            key = "review/" + code
             neutral[p["slug"]] = key
             labels[p["slug"]] = labels[p["title"]] = (key, title)
         if p["page_type"] == "summary":
@@ -394,6 +439,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         return result
 
     pages, outgoing = [], {}
+    raw_titles = {p.get("id"): p["title"] for p in view["pages"]}
     safe = [replace_keys(p) for p in view["pages"]]
     by_slug = {p["slug"]: p for p in safe}
     safe_by_id = {p.get("id"): p for p in safe}
@@ -481,7 +527,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             start or end != len(by_id[key]["locations"][i]["text"]) for i,start,end in entries)}
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
         ocr = any(by_id[key].get("scans") for key in where)
-        reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
+        unsure = name_risk(raw_titles[p.get("id")], p) if p.get("masked") and not ocr else None
+        reason = "scan" if ocr else "name" if unsure else "title" if p.get("masked") else page_risk(plain, origin, proof)
+        if not reason and (unsure := name_risk(plain, p)):
+            reason = "name"
         if reason and not ocr:
             # The excerpt alone would mislead just the same.
             excerpt += also(p["title"] + "\n" + plain, excerpt, where)
@@ -495,10 +544,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 decisions[p["id"]] = token
             resolved = bool(p.get("id") and view.get("resolutions", {}).get(p["id"]) == token)
             p.update(content=excerpt, draft=p["content"], summary="", risk=reason,
-                     riskText=risk_text(reason, plain, origin), pending=not resolved, excerpt=True, reviewed=resolved)
+                     riskText=unsure or risk_text(reason, plain, origin), pending=not resolved, excerpt=True, reviewed=resolved)
         else:
             p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
-            if p.get("summary") and page_risk(p["summary"], origin, proof):
+            if p.get("summary") and (page_risk(p["summary"], origin, proof) or name_risk(p["summary"], p)):
                 p["summary"] = ""
             if workspace:
                 p["editable"] = True
