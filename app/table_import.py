@@ -3167,60 +3167,90 @@ def _either_way_flags(headers, profile, found, region_rows):
                            "basis": table_structure_reading.EITHER_WAY_BASIS}]
 
 
+def _bare_number(text):
+    """A cell of a number column without what a spreadsheet puts round it: ="1", '1, 1.0, 1,000. None: nothing written."""
+    text = unicodedata.normalize("NFKC", _text(text)).strip()
+    if wrapped := re.fullmatch(r'="?([^"]*)"?', text):
+        text = wrapped[1].strip()
+    text = text.lstrip("'")
+    if not text or text.casefold() in _NO_ENTRY or not re.search(r"\w", text):
+        return None
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.0+)?", text):
+        text = text.replace(",", "")
+    return re.sub(r"(?<=\d)\.0+$", "", text)
+
+
 class RowNumbers:
-    """Whether the numbers of a column, in row order, could only count rows: they are short, or each is one more than
-    the one before from a low start. A few blank, broken or unreadable cells change nothing. Such a number says nothing
-    of its posting to another table, and taken for a serial number it makes two postings of one printed in two exports."""
+    """Whether the numbers of a column, in row order, could only count rows: they are short, or each is one more or
+    less than the one before down to a low number. A few blank, broken or unreadable cells change nothing."""
     LOW = 100_000
 
     def __init__(self):
         self.numbers = self.others = self.low = self.steps = 0
-        self.first = self.last = None
+        self.least = self.last = None
 
     def add(self, text):
-        text = unicodedata.normalize("NFKC", _text(text)).strip().lstrip("'")
-        if not text or text.casefold() in _NO_ENTRY or not re.search(r"\w", text):
+        if (text := _bare_number(text)) is None:
             return
-        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.0+)?", text):
-            text = text.replace(",", "")
-        if not (found := re.fullmatch(r"(\d{1,15})(?:\.0+)?", text)):
+        if not re.fullmatch(r"\d{1,15}", text):
             self.others += 1
             return
-        number = int(found[1])
+        number = int(text)
         self.numbers += 1
         self.low += number < self.LOW
         self.steps += self.last is not None and abs(number - self.last) == 1
-        self.first, self.last = number if self.first is None else self.first, number
+        self.least, self.last = number if self.least is None else min(self.least, number), number
 
     def counts(self):
         return bool(self.numbers and self.others * 5 <= self.numbers + self.others and (
-            self.low * 5 >= self.numbers * 4 or self.first < self.LOW and self.steps * 5 >= self.numbers * 4))
+            self.low * 5 >= self.numbers * 4 or self.least < self.LOW and self.steps * 5 >= self.numbers * 4))
 
 
-def _counts_the_rows(index, headers, region_rows):
-    """Whether this column only counts the rows in any table of the member under these headings: each is read alike."""
+class IssuedNumbers:
+    """Whether the numbers of a column show by themselves that somebody issued them to the postings: nearly all are long,
+    nearly all differ, and they do not run on one by one, unless long enough to carry a day. Whatever shows less may
+    count the rows of its export (1, No.1, 100001), and such a number makes two postings of one printed in two exports."""
+    LONG, DATED = 10 ** 6, 10 ** 12
+
+    def __init__(self):
+        self.written = self.long = self.steps = 0
+        self.seen, self.last = set(), None
+
+    def add(self, text):
+        if (text := _bare_number(text)) is None:
+            return
+        self.written += 1
+        number = int(re.sub(r"\D", "", text) or 0) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", text) else 0
+        if number < self.LONG or re.fullmatch(r"20\d\d-?\d\d-?\d\d", text):
+            return
+        self.long += 1
+        self.seen.add(text)
+        self.steps += number < self.DATED and self.last is not None and abs(number - self.last) == 1
+        self.last = number
+
+    def issued(self):
+        return bool(self.written and self.long * 5 >= self.written * 4 and len(self.seen) * 5 >= self.long * 4
+                    and self.steps * 2 < self.long)
+
+
+def _issued_numbers(index, headers, region_rows):
+    """Whether this column holds issued numbers in every table of the member that heads its columns so: each is read alike."""
     rows, first = region_rows[:2]
     names, tables = tuple(map(_text, headers)), []
-    current = None
     for place, row in enumerate(rows):
         if place == first or row and tuple(map(_text, row)) == names:
-            current = RowNumbers()
-            tables.append(current)
-            if place != first:
-                continue
-        if not row or current is None or len(row) != len(headers):
-            continue
-        text = _text(row[index])
-        if text and not re.search(r"\d", text) and re.search(r"\w", text) and text.casefold() not in _NO_ENTRY and sum(
-                1 for cell in row if _text(cell) and not re.search(r"\d", _text(cell))) == sum(1 for cell in row if _text(cell)):
-            current = None  # another table's heading row, or a line of words
-            continue
-        current.add(text)
-    return any(table.counts() for table in tables)
+            tables.append(IssuedNumbers())
+        elif row and tables and len(row) == len(headers):
+            written = [text for cell in row if (text := _text(cell))]
+            # Another table's heading row, or a line of words, holds no digit in any cell.
+            if any(re.search(r"\d", text) for text in written):
+                tables[-1].add(row[index])
+    tables = [table for table in tables if table.written]
+    return bool(tables) and all(table.issued() for table in tables)
 
 
 def _serial_numbers(headers, profile, found, region_rows):
-    """The headings that name a balance or a serial number by themselves, less each serial that only counts the rows."""
+    """The headings that name a balance or a serial number by themselves, less each serial its numbers do not show to be issued."""
     fields = {}
     for index, header in enumerate(headers):
         base = _header_parts(header, profile)[0]
@@ -3231,8 +3261,8 @@ def _serial_numbers(headers, profile, found, region_rows):
             known = region_rows[3] if len(region_rows) > 3 and region_rows[3] is not None else {}
             key = ("serial", index, tuple(map(_text, headers)))
             if key not in known:
-                known[key] = _counts_the_rows(index, headers, region_rows)
-            if known[key]:
+                known[key] = _issued_numbers(index, headers, region_rows)
+            if not known[key]:
                 continue
         fields[base] = field
     return fields

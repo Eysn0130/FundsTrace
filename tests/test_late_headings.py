@@ -358,12 +358,15 @@ def test_a_heading_that_names_the_serial_number_is_read_unless_it_counts_the_row
     head, number = _head(name, 凭证号="柜员"), lambda i: (f"8{i * 37:06d}",)
     assert [row["trade_no"] for row in _read(head, number)["rows"]] == [number(i)[0] for i in range(40)]
     assert not any(row["trade_no"] for row in _read(head, number, version=15)["rows"])
-    # Serials that follow one another from a high number are still the bank's own.
-    assert [row["trade_no"] for row in _read(head, lambda i: (str(80012345 + i),))["rows"]] == [str(80012345 + i) for i in range(40)]
+    # Dated numbers may follow one another; so do those of a bank that counts its postings, but these a table may give too.
+    assert [row["trade_no"] for row in _read(head, lambda i: (str(20260309000001 + i),))["rows"]] == [str(20260309000001 + i) for i in range(40)]
+    assert not any(row["trade_no"] for row in _read(head, lambda i: (str(80012345 + i),))["rows"])
     for count in (lambda i: (str(i),), lambda i: (str(100 - i),), lambda i: (f"{i % 10 + 1:04d}",), lambda i: (f"{i + 1}.0",),
                   lambda i: ("" if i == 7 else str(i + 1),), lambda i: ("-" if i == 7 else str(i + 1),), lambda i: (f"'{i + 1}",),
                   lambda i: (str(i + 1 + (i > 5)),), lambda i: (str(i // 2 + 1),), lambda i: (str((2, 1, 1, 2, 3, 1)[i % 6]),),
-                  lambda i: (f"{99990 + i:,}",)):
+                  lambda i: (f"{99990 + i:,}",), lambda i: (f'="{i + 1}"',), lambda i: (f"No.{i + 1}",), lambda i: (f"第{i + 1}笔",),
+                  lambda i: (f"{i + 1}/40",), lambda i: (f"SYN{i + 1:08d}",), lambda i: (str(100001 + i),), lambda i: ("80012345",),
+                  lambda i: ("未登记" if i % 3 else f"8{i * 37:06d}",)):
         assert not any(row["trade_no"] for row in _read(head, count)["rows"])
 
 
@@ -384,15 +387,17 @@ def test_an_earlier_reading_still_reads_its_own_stamps():
 
 @pytest.mark.parametrize("name,number", [
     ("流水序号", lambda n: str(n + 1)), ("业务流水", lambda n: "" if n == 3 else str(n + 1)),
-    ("业务流水", lambda n: f"{n + 1}.0"), ("业务流水号", lambda n: str(n + 1 + (n > 3)))])
-def test_two_exports_that_number_their_own_rows_count_their_common_postings_once(client, make_case, name, number):
+    ("业务流水", lambda n: f"{n + 1}.0"), ("业务流水", lambda n: str(n + 1 + (n > 3))),
+    ("业务流水", lambda n: f'"=""{n + 1}"""'), ("业务流水", lambda n: str(100001 + n))])
+@pytest.mark.parametrize("headers", [1, 2])
+def test_two_exports_that_number_their_own_rows_count_their_common_postings_once(client, make_case, name, number, headers):
     from test_automatic_table_import import preview
     from test_folder_evidence import complete
     case = make_case()
     for part, places in enumerate((range(0, 12), range(5, 20))):
         rows = [f"2026-01-{place + 1:02d} 10:0{place % 6}:00,SYN-A,合成甲,贷,{place * 7 + 100}.00,SYN-B{place},合成乙{place},{number(n)}"
                 for n, place in enumerate(places)]
-        content = "\n".join([f"交易时间,本方账号,本方户名,借贷标志,交易金额,对方账号,对方户名,{name}", *rows]).encode()
+        content = "\n".join([f"交易时间,本方账号,本方户名,借贷标志,交易金额,对方账号,对方户名,{name}"] * headers + rows).encode()
         complete(client, case, preview(client, case, content, f"synthetic-{part}.csv"), ready=True)
     found = client.get(f"/api/v1/cases/{case}/flows").json()
     assert len(found["items"]) == 20
