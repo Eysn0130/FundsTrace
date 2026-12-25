@@ -262,7 +262,7 @@ PAPER_QUESTIONS = [
     ("p2", "询问笔录里说丁测试退回多少钱？流水里能查到吗？", ["答：退过一次", "36000.00", "两数相等", "2026-03-12 11:00:00"]),
     ("p3", "设备押金是多少钱？费用合计是多少？", ["费用清单", "3000.00", "9750.50"]),
     ("p4", "借款合同约定借款多少？林合成实际付给周测试多少钱？", ["借款合同", "120000.00", "128000.00", "两数不相等"]),
-    ("p5", "丙测试商行说退给周测试多少钱？流水里实际退了多少？", ["5000.00", "两边对不上"]),
+    ("p5", "丙测试商行说退给周测试多少钱？流水里实际退了多少？", ["5000.00", "没有查到丙测试商行付给周测试的流水"]),
     ("p6", "周测试说付给丙测试商行多少钱？流水里实际付了多少？", ["没有找到写明", "70000.00"]),
     ("p7", "借款合同约定的年利率是多少？", ["4.35%"])]
 NONE_QUESTIONS = [("e1", "收据编号是多少？见证人是谁？", ["本案知识库里还没有资料"])]
@@ -321,7 +321,7 @@ def judge(name, answer, wanted, rows):
     if name in {question[0] for question in PAPER_QUESTIONS + NONE_QUESTIONS}:
         return [*map(str, missing(answer, wanted)), *(one for one in FORBIDDEN[name] if re.search(one, answer))]
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
-    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
+    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN", "- 资料《")))))
     books = re.sub(r"金额(?:等于|不低于|不高于) [\d,.]+", "", books)  # What was looked for, not what was found.
     # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
     # Each only as the case's own side paying it, as in the books.

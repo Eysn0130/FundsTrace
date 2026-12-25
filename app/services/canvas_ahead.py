@@ -41,7 +41,7 @@ def read(case, facts, run, sides):
     `sides` fills in who the case's own side is and returns the names of all others. Returns whether time ran out."""
     whole, short, loose = numbers(facts.question)
     known = library.documents(case)
-    if known is not None and not known and not (whole or short) and canvas_claims.asks_papers(facts.question) and not canvas_claims._MAKES.search(facts.question):
+    if known is not None and not known and not (whole or short) and canvas_claims.asks_papers(facts.question) and not canvas_claims._ELSEWHERE.search(facts.question):
         facts.used = True  # Said once, so that the model does not go looking.
         facts.blocks.append(library.EMPTY)
         facts.documents.append(library.EMPTY)

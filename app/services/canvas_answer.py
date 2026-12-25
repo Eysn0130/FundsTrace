@@ -132,7 +132,8 @@ def _results(facts, cited):
     first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     cited = set().union(*map(told, cited))
-    every = [one for one in every if one in facts.documents or not canvas_claims.unasked(facts, one)]
+    aside = [one for one in every if one not in facts.documents and canvas_claims.unasked(facts, one)]
+    every = [one for one in every if one not in aside]
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
@@ -143,7 +144,7 @@ def _results(facts, cited):
             one for one in shown if one in facts.documents]
     # The two people the question names, and the way it asks about, come before all else.
     shown.sort(key=lambda one: one not in first)
-    room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
+    room, blocks, left = LARGEST, [], [one for one in found if one not in kept] + [one for one in aside if one in facts.found()]
     for one in shown:
         room -= len(one.encode())
         if room < 0:

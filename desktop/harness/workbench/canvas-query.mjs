@@ -97,7 +97,7 @@ export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000
         // No reply in time, or any other failure, leaves the question to the model as before.
         if (type === 'ftdb.before' && typeof call === 'string' && call.length <= 64) {
           const bound = task.messageId && message.messageId === task.messageId && message.sessionId === task.owner.sessionId
-            && typeof params === 'string';
+            && message.requestId === task.requestId && message.address === address && typeof params === 'string';
           const reply = bound && await ask({method:'tools/call', grant:task.grant, params:{name:'case_db_answer',
             arguments:{text:'', first:true}, question:params}}).catch(() => null);
           if (tasks.get(id) !== task) return;

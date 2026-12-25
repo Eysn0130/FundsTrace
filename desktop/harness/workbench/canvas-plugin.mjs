@@ -428,8 +428,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     const cancel = () => pending.resolve('');
     waiting.addEventListener('abort', cancel, {once:true});
     try {
-      const {id, messageId, sessionId, question} = task;
-      send({type:'ftdb.before', id, call:pending.call, messageId, sessionId, params:question});
+      const {id, messageId, requestId, sessionId, address, question} = task;
+      send({type:'ftdb.before', id, call:pending.call, messageId, requestId, sessionId, address, params:question});
       return await pending.promise;
     } finally {
       waiting.removeEventListener('abort', cancel);

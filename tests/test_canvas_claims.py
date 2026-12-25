@@ -1,10 +1,8 @@
 """What the case's papers say was paid, beside what the books have. Synthetic."""
-from decimal import Decimal
-
 import pytest
 
 from app.services import canvas_ahead, canvas_answer, canvas_claims, canvas_library as papers, case_database_review as review
-from app.services.knowledge import lookup
+from app.services.knowledge import library, lookup
 from tests.test_canvas_flows import ask  # noqa: F401  the synthetic books
 from tests.test_canvas_library import filed  # noqa: F401
 
@@ -55,7 +53,7 @@ def test_the_day_may_differ_where_the_amount_does_not(ask, filed):  # noqa: F811
 
 
 @pytest.mark.parametrize("answer, said", [
-    ("合成丙物流退给我 300.00 元。", "**两边对不上**"), ("合成丙物流没有退过 300.00 元。", "没有付、没有退或尚欠"), ("不记得了。", "没有找到写明 合成丙物流 这笔钱金额")])
+    ("合成丙物流退给我 300.00 元。", "没有查到 合成丙物流 付给 本方 的流水"), ("合成丙物流没有退过 300.00 元。", "没有付、没有退或尚欠"), ("不记得了。", "没有找到写明 合成丙物流 这笔钱金额")])
 def test_a_value_missing_on_either_side_is_said(ask, filed, answer, said):  # noqa: F811
     filed(["询问笔录\n问：合成丙物流退过钱吗？\n答：" + answer])
     shown = looked(ask, "合成丙物流说退了多少钱？流水里实际是多少？", {"payer": "合成丙物流"})[1]
@@ -122,7 +120,8 @@ def test_a_case_without_papers_is_told_of_before_the_model(ask, filed, monkeypat
     cid, question = ask().case, "收据编号是多少？见证人是谁？"
     filed()
     assert canvas_claims.nothing_there(cid, question) == papers.EMPTY
-    for other in ("你好", "他一共转出去多少钱？", "合同款付了多少？", "帮我起草一份借款合同", "这份收据的编号是多少？", "收据.pdf 的编号是多少？", "收据在流水里对应哪一笔？"):
+    for other in ("你好", "他一共转出去多少钱？", "合同款付了多少？", "帮我起草一份借款合同", "这份收据的编号是多少？", "收据.pdf 的编号是多少？", "收据在流水里对应哪一笔？", "合成丁的余额是多少？合同里怎么写的？", "笔录里提到的合成丁取现多少？", "合同签了以后资金去向是哪里？", "合同价款结清了吗？",
+                  "借款合同一般包括哪些条款？", "以下是一份协议的内容：甲方出资。请总结要点。", "合同里怎么写的？合成丁呢？"):
         assert canvas_claims.nothing_there(cid, other) == "", other
     filed(COSTS)
     assert canvas_claims.nothing_there(cid, question) == ""
@@ -147,14 +146,66 @@ def test_an_answer_on_record_is_never_quoted_without_its_question_nor_the_other_
 @pytest.mark.parametrize("text, told", [
     ("甲某付给乙某 3 元", ("甲某", "乙某")), ("甲某向乙某出借 3 元", ("甲某", "乙某")), ("甲某向乙某借了 3 元", ("乙某", "甲某")),
     ("甲某收到乙某归还的 3 元", ("乙某", "甲某")), ("今收到乙某交来 3 元", ("乙某", None)), ("甲某退过 3 元", ("甲某", None)),
-    ("甲某收到 3 元", (None, "甲某")), ("甲某从乙某处借 3 元", ("乙某", "甲某")), ("甲某和乙某是朋友", None), ("甲某付给乙某，乙某付给甲某", None),
-    ("甲某给乙某转了 3 元", ("甲某", "乙某"))])
+    ("甲某收到 3 元", (None, "甲某")), ("甲某从乙某处借 3 元", ("乙某", "甲某")), ("甲某和乙某是朋友", None), ("甲某付给乙某，乙某付给甲某", ()),
+    ("甲某给乙某转了 3 元", ("甲某", "乙某")), ("甲某付3元给乙某", ("甲某", "乙某")),
+    # The word for a debt is no word for lending.
+    ("甲某向乙某归还借款 3 元", ("甲某", "乙某")), ("甲某向乙某支付借款 3 元", ("甲某", "乙某")), ("甲某向乙某还借款 3 元", ("甲某", "乙某")),
+    ("甲某向乙某退还收取的定金 3 元", ("甲某", "乙某")),
+    # Whoever tells of a payment did not make it.
+    ("甲某还说乙某退了 3 元", ("乙某", None)), ("甲某说付了 3 元", ("甲某", None)), ("甲某转述乙某 3 元", None), ("甲某打电话给乙某", None), ("甲某汇报乙某", None),
+    ("甲某要求乙某退还甲某 3 元", ("乙某", "甲某")),
+    # Someone the books do not know is never taken for one they do.
+    *((text, ()) for text in ("甲某退给赵某某 3 元", "甲某付给钱某某 3 元", "甲某付给万某 3 元", "甲某退还赵某某 3 元", "甲某向赵某付了 3 元", "甲某说赵某退了 3 元",
+                              "甲某和乙某一起付给孙某某 3 元", "甲某替乙某还了 3 元", "甲某转给乙某的朋友 3 元", "付给赵某 3 元"))])
 def test_who_a_sentence_says_paid(text, told):
     assert canvas_claims._direction(text, {"甲某", "乙某"}) == told
 
 
-def test_what_was_only_asked_is_no_statement():
-    yes = canvas_claims._amounts
-    assert yes("问：是不是退了 600.00 元？\n答：是的。") == {(Decimal("600.00"), "CNY"): False}
-    assert not yes("问：是不是退了 600.00 元？\n答：不是。") and not yes("问：退了 600.00 元？\n答：记不清了。")
-    assert yes("问：是不是退了 600.00 元？\n答：不对，退了 500.00 元。") == {(Decimal("500.00"), "CNY"): False}
+@pytest.mark.parametrize("text, told", [
+    ("甲某付给乙某 9,999.00 元。后来乙某向甲某转了 700.00 元。", [("甲某", "乙某", "9999.00", ""), ("乙某", "甲某", "700.00", "")]),
+    ("乙某退了 8,000.00 元。丙某付了 300.00 元。", [("乙某", None, "8000.00", ""), (None, None, "300.00", "")]),
+    ("问：乙某退给甲某多少？\n答：退了 8,000.00 元。\n设备押金 3,000.00 元", [("乙某", "甲某", "8000.00", "")]),
+    ("问：乙某退给甲某多少？\n答：我给了他 300.00 元。", [(None, None, "300.00", "")]),
+    ("问：是不是乙某退了 8,000.00 元？\n答：对这件事我不清楚。", [(None, None, "8000.00", "")]), ("问：是不是乙某退了 8,000.00 元？\n答：对方记不清了。", [(None, None, "8000.00", "")]),
+    ("问：乙某没有退 8,000.00 元，是吗？\n答：是的。", [(None, None, "8000.00", "")]), ("问：乙某有没有退 8,000.00 元？\n答：是的。", [("乙某", None, "8000.00", "")]),
+    ("问：乙某应不应该退 8,000.00 元？\n答：是的。", [(None, None, "8000.00", "")]),
+    ("乙某拒绝退给甲某 8,000.00 元", [("乙某", "甲某", "8000.00", "denied")]), ("乙某答应退给甲某 8,000.00 元", [("乙某", "甲某", "8000.00", "owed")]),
+    ("乙某应退还甲某，金额 8,000.00 元", [("乙某", "甲某", "8000.00", "owed")]), ("没多久乙某就退了 8,000.00 元", [("乙某", None, "8000.00", "")]),
+    ("乙某大概退了 8,000.00 元", [("乙某", None, "8000.00", "unsure")]), ("乙某退了1万5千元", []), ("合同总价 50,000.00 元", [])])
+def test_what_a_passage_says_was_paid(text, told):
+    found = canvas_claims._statements(text, {"甲某", "乙某"})
+    assert [(*(way or (None, None)), str(amount[0]), state) for way, amount, state, _ in found] == told
+
+
+@pytest.mark.parametrize("answer, wanted", [
+    ("合成丁退给赵某某 8,000.00 元。", "看不出是谁付给谁"), ("合成甲和合成丁一起付给孙某某 8,000.00 元。", "看不出是谁付给谁"), ("合成丁退了八千元。", "写法没有读出"),
+    ("合成丁拒绝退给合成甲 8,000.00 元。", "没有付、没有退或尚欠"), ("合成丁答应退给合成甲 8,000.00 元。", "没有说已经付了"), ("合成丁大概退了 8,000.00 元。", "说得不确定")])
+def test_what_is_no_plain_statement_gets_no_verdict(ask, filed, answer, wanted):  # noqa: F811
+    filed(["询问笔录\n问：后来呢？\n答：" + answer])
+    against = looked(ask, "笔录里说合成丁退了多少钱？流水里实际是多少？")[0].facts.against
+    assert wanted in against and "两数相等" not in against and "两数不相等" not in against
+
+
+def test_a_scanned_paper_gets_no_verdict(ask, filed):  # noqa: F811
+    filed(["询问笔录\n问：退过吗？\n答：合成丁退给合成甲 600.00 元。"], scans=True)
+    against = looked(ask, "笔录里说合成丁退了多少钱？流水里实际是多少？")[0].facts.against
+    assert "图像识别稿" in against and "600.00" in against and "两数" not in against
+
+
+def test_an_amount_in_a_comment_or_a_hidden_cell_gets_no_verdict(ask, filed):  # noqa: F811
+    said = "合成丁退给合成甲 600.00 元。"
+    filed(["情况说明\n" + said])
+    document = library.snapshot("root", "edition")["documents"][0]
+    asks = "情况说明里说合成丁退了多少钱？流水里实际是多少？"
+    for rows, open_ in (([{"text": said}], False), ([{"text": said, "aside": "remark"}], True), ([{"text": said, "veiled": [[7, len(said)]]}], True)):
+        document["locations"] = rows
+        against = looked(ask, asks)[0].facts.against
+        assert ("批注或隐藏" in against, "两数不相等" in against) == (open_, not open_)
+
+
+def test_payments_of_a_party_the_question_names_are_kept_and_others_are_told_of(ask, filed):  # noqa: F811
+    filed(COSTS)
+    said = looked(ask, "费用清单里设备押金是多少？合成丁呢？", {"query": "设备押金"}, {"party": "合成丁"})[1]
+    assert "3,000.00" in said and "| 合成丁 |" in said
+    said = looked(ask, "设备押金是多少钱？", {"query": "设备押金"}, {"party": "合成丁"})[1]
+    assert "付款方" not in said and "没有列出" in said

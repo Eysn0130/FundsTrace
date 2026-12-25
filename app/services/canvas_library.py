@@ -277,6 +277,15 @@ def documents(case):
     return Known(grant, [(doc, _passages(doc)) for doc in known])
 
 
+def empty(case):
+    """Whether the case has no document at all, without reading any."""
+    try:
+        grant = lookup.bind(case)
+        return not (grant and grant.head and library.snapshot(grant.root, grant.head)["documents"])
+    except (lookup.Unavailable, ValueError, OSError):
+        return False
+
+
 @dataclass(frozen=True)
 class Known:
     grant: object
