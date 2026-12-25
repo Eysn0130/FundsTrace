@@ -6,7 +6,7 @@ const NAME = /[^\s"“”'‘’`《》<>|*?:：,，。；;！!()（）[\]【】
 const SOURCE = /(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从|由)\s*(?:[本这]\S{0,4}的?\s*)?["“《`「*]*$/, MOVED = /(?:把|将)\s*["“《`「*]*$/;
 // A name the words before it ran into: 已根据流水.xlsx. With a saving word inside, it is what was made.
 // 按月汇总 and 对比表 are names of their own.
-const RUN_IN = /^(?:(?:我|现)?已经?|我|现)(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从)|^(?:根据|依据|读取|读了|参照|基于|打开)/;
+const RUN_IN = /^(?:(?:我|现)?已经?|我|现)(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从)|^(?:根据|按照|依据|读取|读了|参照|基于|打开)/;
 const FILE = /文件|文档|表格|报告|报表|PPT|演示稿|幻灯片|Excel|Word|PDF/i;
 const flat = text => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
@@ -40,7 +40,7 @@ function known(upTo, files) {
       let at = text.length, left = name.length;
       while (left && at) { const char = text[--at]; if (/\s/.test(char)) continue; if (char !== name[--left]) return false; }
       // A name that goes on to the left is another file's, unless what stands there is only how the sentence runs.
-      return !left && !/[\p{L}\p{N}_-]/u.test((text[at - 1] ?? '').replace(/[为到了成是在件名叫即把将作存出建入好和与及或档格告表稿份]/, ''));
+      return !left && !/[\p{L}\p{N}_-]/u.test((text[at - 1] ?? '').replace(/[为到了成是在件名叫即把将作存出建入好和与及或档格告表稿份按照从比据取于]/, ''));
     });
   });
 }
