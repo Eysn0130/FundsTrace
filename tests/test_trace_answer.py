@@ -178,13 +178,15 @@ def test_one_payment_has_one_answer_whichever_record_it_is_given_at(client, make
     imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
                                   ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
              "a.csv", mark_own=True)
-    imported(client, cid, statement(B, ("2026-06-17 08:30:30", A, "进", "100.00"), ("2026-06-17 10:00:00", C, "出", "70.00"),
-                                    ("2026-06-17 11:00:00", D, "出", "60.00"), ("2026-06-18 08:00:00", E, "进", "5.00")),
-             "b.csv", mark_own=True)
+    # Only balances on both sides make the two records one payment; 戊's record, unknown to 乙's ledger, keeps the step open.
+    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
+                                  ("2026-06-17 10:00:00", C, "出", "70.00"), ("2026-06-17 11:00:00", D, "出", "30.00"),
+                                  ("2026-06-18 08:00:00", E, "出", "5.00")), "b.csv", mark_own=True)
+    imported(client, cid, statement(E, ("2026-06-17 09:30:00", B, "出", "30.00")), "e.csv")
     same = [str(row["id"]) for row in db.q_raw("""select id from flows where case_id=? and payer_account=? and payee_account=?
         order by id""", [cid, A, B])]
     ids = rows_by(client, cid)
-    first, second = ids[B, C, "70.00"], ids[B, D, "60.00"]
+    first, second = ids[B, C, "70.00"], ids[B, D, "30.00"]
     assert len(same) == 2 and len(tracing._fold_mates(cid, same[:1])) == 2
     for record in same:
         trace(client, cid, record)

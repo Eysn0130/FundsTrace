@@ -183,7 +183,7 @@ def test_an_answer_of_the_user_in_place_of_a_judged_party_keeps_it_away(client, 
 
 def test_nothing_is_written_on_a_step_the_user_answered_or_took_off_meanwhile(client, make_case):
     for change in ("answer", "remove"):
-        cid, ids, _ = _case(client, make_case, _written(SAID))
+        cid, ids, _ = _case(client, lambda name: make_case(f"{name}, {change}"), _written(SAID))
         anchor = ids[B, A, "100.03"]
         trace(client, cid, anchor, x=1)
         question, ticket = _question(cid, anchor), _ticket(cid, anchor)
