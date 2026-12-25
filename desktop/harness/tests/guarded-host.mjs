@@ -1,0 +1,52 @@
+// The real Harness behind the data guard (Windows, synthetic data only): the settings, two cases and 终端 start as in
+// the installed app, and what runs inside each reaches its own folder and nothing else of the app.
+// Run: FT_HARNESS_STAGE=<stage> FT_HARNESS_NODE=<node 24.22.3> node desktop/harness/tests/guarded-host.mjs <agent-guard.exe>
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
+import {dataGuard} from '../workbench/data-guard.mjs';
+import {prepareHosts, homeFor} from '../workbench/host.mjs';
+import {workbenchSettings, SETTINGS_IDENTITY} from '../workbench/settings.mjs';
+
+const root = await realpath(await mkdtemp(path.join(process.env.LOCALAPPDATA, 'FundsTrace 守卫 ')));
+const userData = path.join(root, 'userData'), dataDir = path.join(userData, 'data-v2'), settingsRoot = path.join(userData, 'agent-workbench-settings');
+const caseRoot = path.join(userData, 'agent-workbench', 'cases-v2'), run = path.join(root, 'run'), original = path.join(dataDir, 'uploads', 'original.csv');
+for (const folder of [path.dirname(original), settingsRoot, run]) await mkdir(folder, {recursive: true});
+await writeFile(original, 'SYNTHETIC ORIGINAL');
+const signal = new AbortController().signal;
+let settings; const hosts = [];
+try {
+  const guard = dataGuard({exe: path.resolve(process.argv[2]), userData, dataDir, speech: path.join(settingsRoot, 'speech-to-text')});
+  const startHost = await prepareHosts({runtimeDir: process.env.FT_HARNESS_STAGE, nodePath: process.env.FT_HARNESS_NODE, temporaryRoot: run, guard,
+    caseRoot, dataDir, trash: async () => {}, settingsRoot, settingsProfile: () => settings.profile(),
+    fixture: {model: 'stream-check', gateDir: run, overlay: '- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n', entries: [
+      {id: 'fundstrace-synthetic', name: fileURLToPath(new URL('synthetic-model.mjs', import.meta.url))},
+      {id: 'fundstrace-guard-probe', name: fileURLToPath(new URL('guard-probe.mjs', import.meta.url)), config: {original, caseRoot}}]}});
+  settings = workbenchSettings({startHost, settingsHome: homeFor(settingsRoot, SETTINGS_IDENTITY), idleMs: 600000});
+  await settings.request('read', undefined, () => true);
+  const seen = async host => {
+    const file = path.join(host.work, 'guard-probe.json');
+    for (let turn = 0; turn < 100; turn++) { const text = await readFile(file, 'utf8').catch(() => ''); if (text.endsWith('\n')) return JSON.parse(text); await delay(200); }
+    throw Error('The probe did not answer');
+  };
+  const first = await startHost({caseId: '1', caseKey: '1-a', identity: 'case-1', signal}); hosts.push(first);
+  await writeFile(path.join(first.work, 'note.txt'), 'SYNTHETIC');
+  const second = await startHost({caseId: '2', caseKey: '2-a', identity: 'case-2', signal}); hosts.push(second);
+  const tools = await startHost({identity: 'tools-1', caseId: 'tools', role: 'tools', signal}); hosts.push(tools);
+  const expected = {own: true, original: false, changed: false, listed: false, command: false};
+  for (const host of hosts) assert.deepEqual(await seen(host), expected);
+  // Still the app's own: it reads and changes what each wrote, and a second start finds the case's folder open again.
+  assert.equal(await readFile(original, 'utf8'), 'SYNTHETIC ORIGINAL');
+  await second.stop(); hosts.splice(1, 1);
+  await rm(path.join(second.work, 'guard-probe.json'));
+  const again = await startHost({caseId: '2', caseKey: '2-a', identity: 'case-2', signal}); hosts.push(again);
+  assert.deepEqual(await seen(again), expected);
+  assert.ok(await stat(path.join(first.work, 'note.txt')));
+  console.log('guarded Host test passed', JSON.stringify(again.timings));
+} finally {
+  await Promise.allSettled(hosts.map(host => host.stop()));
+  await settings?.dispose();
+  await rm(root, {recursive: true, force: true, maxRetries: 5}).catch(error => console.warn(error.message));
+}

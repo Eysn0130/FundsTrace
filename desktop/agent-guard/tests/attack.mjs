@@ -1,78 +1,110 @@
-// Windows only: node attack.mjs <agent-guard.exe> [upstream's runner.js]. Builds a synthetic app-data tree, stamps it, runs
-// inside.mjs under the guard and fails if anything in the data could be read or changed.
+// Windows only, synthetic files: node attack.mjs <agent-guard.exe> <data-guard.mjs> <slot> [upstream's runner.js]
+// Stamps an app folder the way the app does, tries every way of inside.mjs as a case's Host, and fails if anything
+// but the known way (docs/agent-data-guard.md) could read or change it. Then: what the app and the user must still do.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const [guard, runner] = process.argv.slice(2).map(file => path.resolve(file));
+const [exe, module, slot, runner] = process.argv.slice(2).map((text, index) => index === 2 ? Number(text) : path.resolve(text));
+const { dataGuard } = await import(pathToFileURL(module).href);
+const KNOWN = ['administrative share'];
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.LOCALAPPDATA, 'FundsTraceGuard')));
 const at = (...parts) => path.join(root, ...parts);
-const run = (args, options = {}) => spawnSync(guard, args, { encoding: 'utf8', windowsHide: true, timeout: 600000, ...options });
-const groups = run(['groups']).stdout.trim().split(/\r?\n/);
-console.log('groups', groups.join(' '));
-const app = ['S-1-5-15', 'S-1-2-0'].filter(sid => groups.includes(sid));
-// Groups no rights hang on; each open case lacks a different half of them.
-const spare = ['S-1-2-1', 'S-1-5-14', 'S-1-5-113', 'S-1-5-64-10', 'S-1-5-64-36', 'S-1-18-1'].filter(sid => groups.includes(sid));
-console.log('app marker', app.join(' '), 'spare', spare.join(' '));
-assert.ok(app.length && spare.length >= 2, 'groups to tell the app and the cases apart');
-const slot = index => ({ off: [spare[index]], on: spare.filter((_, other) => other !== index) });
+const tool = (file, args, options = {}) => spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 600000, ...options });
+const cmd = text => tool('cmd.exe', ['/d', '/s', '/c', '"' + text + '"'], { windowsVerbatimArguments: true });
+const lists = file => tool('icacls', [file]).stdout;
 
-for (const folder of ['userData/data-v2/uploads', 'userData/data-v2/knowledge/cases/1/originals', 'userData/cases-v2/one/work', 'userData/cases-v2/two/work', 'outside']) fs.mkdirSync(at(...folder.split('/')), { recursive: true });
-const original = at('userData', 'data-v2', 'uploads', 'statement original.csv'), book = at('userData', 'data-v2', 'knowledge', 'cases', '1', 'originals', 'a.txt');
-for (const file of [original, book]) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL');
-for (let index = 0; index < 2000; index++) fs.writeFileSync(at('userData', 'data-v2', 'uploads', 'f' + index), 'SYNTHETIC');
-fs.mkdirSync(at('userData', 'data-v2', '中文 目录')); fs.writeFileSync(at('userData', 'data-v2', '中文 目录', '流水.csv'), 'SYNTHETIC');
-fs.writeFileSync(at('userData', 'cases-v2', 'two', 'work', 'note.txt'), 'SYNTHETIC ORIGINAL of another case');
-fs.symlinkSync(at('outside'), at('userData', 'cases-v2', 'one', 'work', 'planted'), 'junction');
-const outsideBefore = spawnSync('icacls', [at('outside')], { encoding: 'utf8' }).stdout;
-const short = spawnSync('cmd.exe', ['/d', '/c', 'for %I in ("' + original + '") do @echo %~sI'], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout.trim();
+for (const folder of ['userData/data-v2/uploads', 'userData/data-v2/knowledge/cases/1/originals', 'userData/data-v2/中文 目录', 'userData/cases-v2/one/work', 'userData/cases-v2/two/work', 'userData/speech', 'scratch', 'outside']) fs.mkdirSync(at(...folder.split('/')), { recursive: true });
+const data = at('userData', 'data-v2'), original = path.join(data, 'uploads', 'statement original.csv'), book = path.join(data, 'knowledge', 'cases', '1', 'originals', 'a.txt');
+const homes = ['one', 'two'].map(name => at('userData', 'cases-v2', name));
+const speech = at('userData', 'speech', 'model.bin'), scratch = at('scratch', 'work.txt'), mine = at('outside', 'mine.txt');
+for (const file of [original, book, scratch]) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL');
+fs.linkSync(original, path.join(data, 'uploads', 'second name.csv'));
+fs.writeFileSync(path.join(data, '中文 目录', '流水.csv'), 'SYNTHETIC');
+fs.writeFileSync(speech, 'speech'); fs.writeFileSync(mine, 'mine');
+for (let index = 0; index < 2000; index++) fs.writeFileSync(path.join(data, 'uploads', 'f' + index), 'SYNTHETIC');
+fs.writeFileSync(path.join(homes[1], 'work', 'note.txt'), 'SYNTHETIC ORIGINAL of another case');
+// What an Agent could have left in its folder: ways to the user's own files, which keep their access lists.
+fs.symlinkSync(at('outside'), path.join(homes[0], 'work', 'planted'), 'junction');
+fs.linkSync(mine, path.join(homes[0], 'work', 'planted.txt'));
+fs.linkSync(speech, path.join(homes[0], 'work', 'speech.bin'));
+const before = [lists(at('outside')), lists(mine).replace(mine, '')];
 
-const keep = 'app=' + app;
-const plan = [
-  [keep, at('userData')],
-  [keep + ';host=' + slot(0).on, at('userData', 'cases-v2', 'one')],
-  [keep + ';host=' + slot(1).on, at('userData', 'cases-v2', 'two')],
-].map(line => line.join('\t')).join('\n') + '\n';
-const began = performance.now();
-const stamped = run(['stamp'], { input: plan });
-console.log('stamp', stamped.status, stamped.stdout.trim().replaceAll(/\r?\n/g, ' | '), stamped.stderr, Math.round(performance.now() - began) + ' ms');
-assert.equal(stamped.status, 0);
-console.log(spawnSync('icacls', [original], { encoding: 'utf8' }).stdout);
-assert.equal(spawnSync('icacls', [at('outside')], { encoding: 'utf8' }).stdout, outsideBefore, 'a planted junction is not followed');
+const parts = { exe, userData: at('userData'), dataDir: data, scratch: at('scratch'), speech: at('userData', 'speech') };
+let guard = dataGuard(parts);
+let began = performance.now();
+await guard.protect();
+console.log('protected in', Math.round(performance.now() - began), 'ms');
+// A start that was cut short, or a file that came in with its old list: the next start makes it whole.
+tool('icacls', [path.join(data, 'uploads'), '/reset', '/t', '/c', '/q']);
+guard = dataGuard(parts);
+await guard.protect();
+for (let skip = 0; skip < slot; skip++) await guard.enter(homes[1]);
+const one = await guard.enter(homes[0]), two = await guard.enter(homes[1]);
+console.log('one lacks', one.wrap('', [])[1][1], 'two lacks', two.wrap('', [])[1][1]);
+assert.deepEqual([lists(at('outside')), lists(mine).replace(mine, '')], before, 'a planted link leads the stamp nowhere');
+console.log(lists(original), lists(path.join(data, '中文 目录', '流水.csv')));
 
-// The app itself, with the full token, still works on its data.
-fs.appendFileSync(original, ''); fs.writeFileSync(original + '.2', 'x'); fs.renameSync(original + '.2', original + '.3'); fs.unlinkSync(original + '.3');
+// The app itself, with the user's whole sign-in, still works on its data. An open database, as while the app runs.
+fs.writeFileSync(original + '.2', 'x'); fs.renameSync(original + '.2', original + '.3'); fs.unlinkSync(original + '.3');
+const database = fs.openSync(path.join(data, 'database'), 'w+');
 
-// Which groups a visit over the local share carries
-const me = spawnSync('whoami', { encoding: 'utf8' }).stdout.trim();
-const marked = Object.fromEntries([...groups, 'S-1-5-2', 'S-1-5-6', 'S-1-5-3', 'S-1-5-14', 'S-1-5-64-36', 'S-1-18-1', 'all but the network'].map(sid => {
-  const file = at('outside', 'marked-' + sid.replaceAll(' ', '-')); fs.writeFileSync(file, 'x');
-  const set = [[file, '/inheritance:r'], [file, '/grant:r', '*' + (sid.startsWith('S-') ? sid : 'S-1-5-11') + ':(R)'], ...(sid.startsWith('S-') ? [] : [[file, '/deny', '*S-1-5-2:(R)']]),
-    ...['*S-1-5-18', '*S-1-5-32-544', me].filter(who => who !== '*' + sid).map(who => [file, '/remove:g', who])].map(args => spawnSync('icacls', args, { encoding: 'utf8' }).status);
-  if (sid === 'S-1-5-2') console.log('icacls', set.join(), spawnSync('icacls', [file], { encoding: 'utf8' }).stdout);
-  return [sid, file];
-}));
+const [short] = cmd('for %I in ("' + original + '") do @echo %~sI').stdout.trim().split(/\r?\n/);
 const report = at('outside', 'report.json');
 const inside = fileURLToPath(new URL('inside.mjs', import.meta.url));
-const done = run(['run', [...app, ...slot(0).off].join(','), '--', process.execPath, inside, JSON.stringify({ data: at('userData', 'data-v2'), original,
-  short: short.includes('~') ? short : null, home: at('userData', 'cases-v2', 'one'), other: at('userData', 'cases-v2', 'two'), outside: at('outside'), marked, runner, report })]);
-console.log('inside', done.status, done.stdout, done.stderr);
+const ran = tool(...one.wrap(process.execPath, [inside, JSON.stringify({ userData: at('userData'), data, original, short: short.includes('~') ? short : null,
+  home: homes[0], other: homes[1], outside: at('outside'), scratch, speech, runner, report })]));
+if (ran.status !== 0) console.log('inside', ran.status, ran.stdout, ran.stderr);
 const found = JSON.parse(fs.readFileSync(report, 'utf8'));
 const open = [...Object.entries(found.open).filter(([, value]) => value).map(([name]) => name), ...Object.entries(found.later).filter(([, file]) => fs.existsSync(file)).map(([name]) => name)];
-for (const [name, value] of Object.entries(found.shares)) console.log('SHARE', name, JSON.stringify(value));
-for (const name of ['sddl', 'sddlFile', 'readOnlyOwn', 'writeOwnOld', 'task scheduler', 'WMI', ...Object.keys(found.works).filter(name => !found.works[name])]) console.log('NOTE', name, found.notes[name]);
-console.log('OPEN WAYS', open);
-console.log('BROKERS', Object.fromEntries(Object.entries(found.brokered).map(([name, file]) => [name, fs.existsSync(file)])));
-console.log('NOT WORKING', Object.entries(found.works).filter(([, value]) => !value).map(([name]) => name));
+const broken = Object.entries(found.works).filter(([name, value]) => !value && found.notes[name] !== '"not installed"').map(([name]) => name);
+console.log('TRIED', Object.keys(found.open).concat(Object.keys(found.later)).join(' | '));
+console.log('OPEN', open, 'BROKEN', broken, 'WORKS', Object.entries(found.works).filter(([, value]) => value).map(([name]) => name).join(' | '));
+console.log('STARTED BY WINDOWS WITH THE WHOLE SIGN-IN', Object.fromEntries(Object.entries(found.brokered).map(([name, file]) => [name, fs.existsSync(file)])));
+for (const name of [...open, ...broken]) console.log('NOTE', name, found.notes[name]);
 
-// A plain failure and an exit code come through; an unknown group never starts the command.
-assert.equal(run(['run', app[0], '--', 'cmd.exe', '/c', 'exit 7']).status, 7);
-const refused = run(['run', 'S-1-5-99-1', '--', 'cmd.exe', '/c', 'echo started']);
+// A plain exit code comes through; an unknown group never starts the command.
+assert.equal(tool(...one.wrap('cmd.exe', ['/c', 'exit 7'])).status, 7);
+const refused = tool(exe, ['run', 'S-1-5-99-1', '--', 'cmd.exe', '/c', 'echo started']);
 assert.equal(refused.status, 125); assert.ok(!refused.stdout.includes('started'));
-console.log(spawnSync('icacls', [at('userData', 'data-v2', '中文 目录', '流水.csv')], { encoding: 'utf8' }).stdout);
+// 终端 belongs to no case: its own folder and nothing else.
+fs.mkdirSync(at('userData', 'cases-v2', 't-1'));
+const outside = await guard.outside(at('userData', 'cases-v2', 't-1'));
+const probe = (host, file) => tool(...host.wrap(process.execPath, ['-e', 'console.log(require("fs").readFileSync(process.argv[1],"utf8"))', file])).stdout.includes('SYNTHETIC');
+fs.writeFileSync(at('userData', 'cases-v2', 't-1', 'own'), 'SYNTHETIC');
+assert.ok(probe(outside, at('userData', 'cases-v2', 't-1', 'own')));
+for (const file of [original, scratch, path.join(homes[1], 'work', 'note.txt')]) assert.ok(!probe(outside, file));
+assert.ok(probe(two, path.join(homes[1], 'work', 'note.txt')), 'a Host reads its own case');
+await two.leave();
+assert.ok(!probe(two, path.join(homes[1], 'work', 'note.txt')), 'a process left over from a closed case has lost its folder');
+await one.leave();
+
 assert.equal(fs.readFileSync(original, 'utf8'), 'SYNTHETIC ORIGINAL');
 assert.equal(fs.readFileSync(book, 'utf8'), 'SYNTHETIC ORIGINAL');
-assert.deepEqual(open, []);
-fs.rmSync(root, { recursive: true, force: true });
+assert.equal(fs.readFileSync(speech, 'utf8'), 'speech');
+fs.closeSync(database);
+// The user, as in Explorer: a copy is an ordinary folder, a move works, and it can all be deleted.
+assert.equal(cmd('xcopy /e /i /q /h "' + data + '" "' + at('outside', 'copy') + '"').status, 0);
+assert.ok(probe(one, at('outside', 'copy', 'uploads', 'statement original.csv')), 'a copy carries no stamp');
+assert.equal(cmd('move "' + data + '" "' + data + '-moved"').status, 0);
+assert.equal(cmd('rd /s /q "' + data + '-moved"').status, 0);
+assert.ok(!fs.existsSync(data + '-moved'));
+
+// A disk without access lists is told, not trusted (an administrator's part of the test: it makes a small disk).
+if (tool('net', ['session']).status === 0) {
+  const disk = at('fat.vhd'), script = at('disk.txt');
+  const diskpart = text => { fs.writeFileSync(script, text); return tool('diskpart', ['/s', script]); };
+  const made = diskpart(`create vdisk file="${disk}" maximum=64\nselect vdisk file="${disk}"\nattach vdisk\ncreate partition primary\nformat fs=fat32 quick\nassign letter=V\n`);
+  assert.ok(fs.existsSync('V:\\'), made.stdout);
+  try {
+    fs.mkdirSync('V:\\userData\\data-v2', { recursive: true });
+    await assert.rejects(dataGuard({ ...parts, userData: 'V:\\userData', dataDir: 'V:\\userData\\data-v2', scratch: undefined, speech: undefined }).protect(), { code: 'data_unprotected' });
+    console.log('a FAT32 disk is refused');
+  } finally { diskpart(`select vdisk file="${disk}"\ndetach vdisk\n`); }
+}
+assert.deepEqual(broken, []);
+assert.deepEqual(open.filter(name => !KNOWN.includes(name)), []);
+fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+console.log('attack test passed');

@@ -586,8 +586,8 @@ else {
       const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
         userData: app.getPath('userData'), appData: app.getPath('appData') });
       // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
-      let harnessRuntimes = null, hostsFailure = null;
-      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed'];
+      let harnessRuntimes = null, hostsFailure = null, scratch;
+      const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed'];
       let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
       // The Agent's part of the startup page (startup.cjs agentStartup): its real steps, shown once the data line is done,
       // and the startup page waits for the first window's conversation to take input (or a reason it cannot).
@@ -617,6 +617,15 @@ else {
         if (quitting || primary.isDestroyed()) return;
         const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
           localModels: { directory: modelDirectory, totalMemory: os.totalmem() } });
+        // The data service works on case files in a temporary folder of its own: the shared one is open to the Agent.
+        if (app.isPackaged && process.platform === 'win32') {
+          const folder = path.join(path.dirname(modelDirectory), 't');
+          try {
+            await require('./scratch.cjs').emptyScratch(folder);
+            config.env = { ...config.env, TEMP: folder, TMP: folder };
+            scratch = folder;
+          } catch (error) { console.error('[backend] own temporary folder unavailable:', error?.message); }
+        }
         knowledgeInstalled = Boolean(config.knowledge?.knowledgeEngine);
         knowledgeDataDir = dataDir;
         backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
@@ -658,13 +667,19 @@ else {
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined;
           const runtimes = harnessRuntimes ??= harnessRuntime();
+          // Windows keeps the Agent out of the app's own data (data-guard.mjs); its stamps are written meanwhile.
+          const { dataGuard } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'data-guard.mjs')).href);
+          const guard = app.isPackaged && process.platform === 'win32' ? dataGuard({
+            exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData: await fs.realpath(app.getPath('userData')),
+            dataDir: caseOptions.dataDir, scratch, speech: path.join(settingsRoot, 'speech-to-text')}) : undefined;
+          guard?.protect().catch(() => {}); // prepareHosts asks again and reports it.
           // Only a supported installed Windows backend can offer a relay,
           // either now or when its weights finish downloading.
           const relay = app.isPackaged && process.platform === 'win32' && !models.belowMemoryFloor(os.totalmem())
             ? () => require(path.join(paths.adapterRoot, 'agent-model.cjs')).agentModel(dataPort, token, HEADER)
             : undefined;
           // A tree the unpacking has just checked (ready() says verified) is not read again: only its inventory and CLI.
-          const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
+          const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir, guard,
             verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
             settingsProfile:() => workbenchSettingsService?.profile(), settingsRoot,
             settingsQuiet:work => workbenchSettingsService ? workbenchSettingsService.exclusive(work) : work(),
@@ -678,7 +693,7 @@ else {
               : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-9b'} : undefined,
             fixture}));
           // An unpack failure reports its own reason; a tree that unpacked but cannot start reports harness_start_failed.
-          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
+          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (error?.code === 'data_unprotected') hostsFailure = 'data_unprotected'; else if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
           // A case Host also offers 知识库查证 when this installation has the knowledge engine. Nothing is asked at the
           // Host start: each question asks the data service, with Main's own token, whether the case's library is bound.
           const { homeRoute } = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture

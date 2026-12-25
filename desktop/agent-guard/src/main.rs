@@ -166,8 +166,8 @@ mod imp {
         Ok(new)
     }
 
-    /// The text of the command as it was written, after ` -- `.
-    fn command_line() -> Outcome<Vec<u16>> {
+    /// The text of the command as it was written, after `run <sids> -- `.
+    fn command_line(sids: &str) -> Outcome<Vec<u16>> {
         let line = unsafe { GetCommandLineW() };
         let mut length = 0;
         unsafe {
@@ -176,14 +176,14 @@ mod imp {
             }
         }
         let line = unsafe { std::slice::from_raw_parts(line, length) };
-        let mark: Vec<u16> = " -- ".encode_utf16().collect();
+        let mark: Vec<u16> = format!(" run {sids} -- ").encode_utf16().collect();
         let at = line.windows(mark.len()).position(|part| part == mark).ok_or("no command")?;
         Ok(line[at + mark.len()..].iter().copied().chain([0]).collect())
     }
 
     pub fn run(sids: &str) -> Outcome<i32> {
         let token = kept_out_token(sids)?;
-        let mut command = command_line()?;
+        let mut command = command_line(sids)?;
         // The same start-up block: Node passes its pipes to a child in it.
         let mut startup: StartupInfo = unsafe { std::mem::zeroed() };
         unsafe { GetStartupInfoW(&mut startup) };
@@ -232,6 +232,7 @@ mod imp {
         folder: Vec<u64>,
         file: Vec<u64>,
         lone_file: Vec<u64>,
+        /// The app's own files only: every one of them must take the stamp.
         linked: bool,
     }
     fn descriptor(text: &str) -> Outcome<Vec<u64>> {
@@ -254,14 +255,16 @@ mod imp {
     }
     /// `app=<sids>`: full access for the user while one of these groups is enabled (the app's own processes).
     /// `host=<sids>`: full access also while all of these are (the Host that owns the folder).
-    /// `read`: the user may read and run, whatever the groups. `links`: also stamp files that have several names.
+    /// `read`: the user may read and run, whatever the groups.
+    /// `open`: full access for the user, as in any folder of theirs. `links`: also stamp files that have several names.
     fn policy(text: &str, user: &str) -> Outcome<Stamp> {
-        let (mut app, mut host, mut read, mut linked) = (None, None, false, false);
+        let (mut app, mut host, mut read, mut open, mut linked) = (None, None, false, false, false);
         for part in text.split(';') {
             match part.split_once('=') {
                 Some(("app", sids)) => app = Some(sid_list(sids)?),
                 Some(("host", sids)) => host = Some(sid_list(sids)?),
                 None if part == "read" => read = true,
+                None if part == "open" => open = true,
                 None if part == "links" => linked = true,
                 _ => return Err(format!("unknown policy {part}")),
             }
@@ -276,6 +279,9 @@ mod imp {
             list += &format!("(XA;{flags};FA;;;BA;(Member_of_Any {{{app}}}))(A;{flags};FA;;;SY)");
             // The owner may always rewrite the list, unless an entry for OWNER RIGHTS says otherwise.
             list += &format!("(A;{flags};RC;;;OW)");
+            if open {
+                list += &format!("(A;{flags};FA;;;{user})");
+            }
             if read {
                 list += &format!("(A;{flags};0x1200a9;;;{user})");
             }
@@ -349,7 +355,7 @@ mod imp {
 
     /// The thing of this name in an open folder. No other path leads to it, so a folder on the way that is swapped for
     /// a link meanwhile cannot send the stamp elsewhere. None: gone, or held by a program that shares it with nobody.
-    fn open_in(folder: &Handle, name: &[u16], access: u32) -> Outcome<Option<Handle>> {
+    fn open_in(folder: &Handle, name: &[u16], access: u32, strict: bool) -> Outcome<Option<Handle>> {
         let bytes = (name.len() * 2) as u16;
         let name = NtName { length: bytes, room: bytes, text: name.as_ptr() };
         let object = NtObject { size: size_of::<NtObject>() as u32, folder: folder.0, name: &name, attributes: 0, security: null(), quality: null() };
@@ -359,10 +365,41 @@ mod imp {
         } as u32;
         match code {
             0 => Ok(Some(Handle(file))),
-            // OBJECT_NAME_NOT_FOUND, DELETE_PENDING, SHARING_VIOLATION
-            0xC000_0034 | 0xC000_0056 | 0xC000_0043 => Ok(None),
+            // OBJECT_NAME_NOT_FOUND, DELETE_PENDING
+            0xC000_0034 | 0xC000_0056 => Ok(None),
+            // SHARING_VIOLATION, ACCESS_DENIED: a case folder may hold what the Agent itself made hard to open. That one
+            // thing stays as it is; the app's own files (`links`) must all take the stamp.
+            0xC000_0043 | 0xC000_0022 if !strict => Ok(None),
             _ => Err(format!("Opening a protected file failed (0x{code:08X})")),
         }
+    }
+
+    /// Whether the thing already carries a stamp: only stamps have conditional entries here.
+    fn ours(file: &Handle) -> Outcome<bool> {
+        let (mut buffer, mut size) = (vec![0u64; 512], 0);
+        if unsafe { GetKernelObjectSecurity(file.0, DACL_SECURITY_INFORMATION, buffer.as_mut_ptr().cast(), 4096, &mut size) } == 0 {
+            return if unsafe { GetLastError() } == ERROR_INSUFFICIENT_BUFFER { Ok(false) } else { Err(failed("GetKernelObjectSecurity")) };
+        }
+        // SECURITY_DESCRIPTOR_RELATIVE: the list's offset at 16. ACL: the count at 4, entries from 8 (type 0, size 2).
+        let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size as usize) };
+        let word = |at: usize| bytes.get(at..at + 2).map_or(0, |two| u16::from_le_bytes([two[0], two[1]]) as usize);
+        let list = word(16) | word(18) << 16;
+        let mut at = list + 8;
+        for _ in 0..if list == 0 { 0 } else { word(list + 4) } {
+            if bytes.get(at) == Some(&ACCESS_ALLOWED_CALLBACK) {
+                return Ok(true);
+            }
+            at += word(at + 2).max(4);
+        }
+        Ok(false)
+    }
+    /// FAT and exFAT keep no access lists; a stamp there would only look like one.
+    fn keeps_lists(file: &Handle) -> Outcome<bool> {
+        let mut flags = 0;
+        if unsafe { GetVolumeInformationByHandleW(file.0, null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0) } == 0 {
+            return Err(failed("GetVolumeInformationByHandle"));
+        }
+        Ok(flags & FILE_PERSISTENT_ACLS != 0)
     }
 
     /// The folder first, so what is made in it meanwhile inherits, then everything in it. A link is left as it is:
@@ -372,6 +409,9 @@ mod imp {
         let info = facts(&first)?;
         if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
             return Err("a protected place is a link".into());
+        }
+        if !keeps_lists(&first)? {
+            return Err("this disk keeps no access lists".into());
         }
         if info.attributes & ATTRIBUTE_DIRECTORY == 0 {
             set(&first, &stamp.lone_file, true)?;
@@ -383,6 +423,10 @@ mod imp {
             return Err("a protected place is a link".into());
         }
         set(&first, &stamp.root, true)?;
+        // Some network disks accept a list and drop its conditions.
+        if !ours(&first)? {
+            return Err("this disk keeps no access lists".into());
+        }
         let mut count = (1, 0);
         stamp_inside(&first, stamp, &mut count)?;
         Ok(count)
@@ -390,13 +434,13 @@ mod imp {
     fn stamp_inside(folder: &Handle, stamp: &Stamp, count: &mut (u64, u64)) -> Outcome<()> {
         for name in names(folder)? {
             let access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
-            let Some(item) = open_in(folder, &name, access)? else {
+            let Some(item) = open_in(folder, &name, access, stamp.linked)? else {
                 count.1 += 1;
                 continue;
             };
             let info = facts(&item)?;
             let inside = info.attributes & ATTRIBUTE_DIRECTORY != 0;
-            if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 || !inside && info.links > 1 && !stamp.linked {
+            if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 || !inside && info.links > 1 && !stamp.linked && !ours(&item)? {
                 count.1 += 1;
                 continue;
             }
@@ -404,7 +448,7 @@ mod imp {
             count.0 += 1;
             if inside {
                 // The same folder, opened again to list it; still the folder, not a link put in its place.
-                let Some(again) = open_in(folder, &name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)? else { continue };
+                let Some(again) = open_in(folder, &name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, stamp.linked)? else { continue };
                 if facts(&again)?.attributes & ATTRIBUTE_REPARSE_POINT == 0 {
                     stamp_inside(&again, stamp, count)?;
                 }

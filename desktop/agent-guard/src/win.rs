@@ -86,6 +86,10 @@ pub struct JobLimits {
     pub rest: [u32; 31],
 }
 
+pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+pub const FILE_PERSISTENT_ACLS: u32 = 8;
+pub const ACCESS_ALLOWED_CALLBACK: u8 = 9;
+
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetLastError() -> u32;
@@ -105,6 +109,8 @@ extern "system" {
     pub fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> BOOL;
     pub fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const c_void, creation: u32, flags: u32, template: HANDLE) -> HANDLE;
     pub fn GetFileInformationByHandle(file: HANDLE, info: *mut FileInformation) -> BOOL;
+    pub fn GetVolumeInformationByHandleW(file: HANDLE, name: *mut u16, name_size: u32, serial: *mut u32, longest: *mut u32, flags: *mut u32,
+        system: *mut u16, system_size: u32) -> BOOL;
     pub fn GetFileInformationByHandleEx(file: HANDLE, class: i32, buffer: *mut c_void, size: u32) -> BOOL;
 }
 /// UNICODE_STRING, OBJECT_ATTRIBUTES and IO_STATUS_BLOCK, to open a name in an open folder.
@@ -142,5 +148,6 @@ extern "system" {
     pub fn CreateProcessAsUserW(token: HANDLE, application: *const u16, command: *mut u16, process: *const c_void, thread: *const c_void,
         inherit: BOOL, flags: u32, environment: *const c_void, directory: *const u16, startup: *const StartupInfo, info: *mut ProcessInformation) -> BOOL;
     pub fn ConvertStringSecurityDescriptorToSecurityDescriptorW(text: *const u16, revision: u32, descriptor: *mut *mut c_void, size: *mut u32) -> BOOL;
+    pub fn GetKernelObjectSecurity(handle: HANDLE, information: u32, descriptor: *mut c_void, size: u32, needed: *mut u32) -> BOOL;
     pub fn SetKernelObjectSecurity(handle: HANDLE, information: u32, descriptor: *const c_void) -> BOOL;
 }

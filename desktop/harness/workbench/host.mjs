@@ -103,7 +103,9 @@ async function compositionKey({manifestSha256,policyDigest,node,args,role,home,e
 }
 
 export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick',
-  caseRoot,dataDir,trash,settingsQuiet=work=>work(),speechRoot=settingsRoot && path.join(settingsRoot,'speech-to-text')}) {
+  caseRoot,dataDir,trash,guard,settingsQuiet=work=>work(),speechRoot=settingsRoot && path.join(settingsRoot,'speech-to-text')}) {
+  // Installed on Windows (data-guard.mjs): no Host before the app's data opens to the app alone.
+  await guard?.protect();
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
   // Every start checks the inventory, presence and native files (about 2 s); the full read is for packaging.
@@ -208,7 +210,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     }
     return carryBack({home,settings,keptOff:disabledRows,valid:readable,quiet:settingsQuiet,shipped:name=>bundles.get(name)===true});
   }));
-  const keepSpeech=home=>speech.length ? inTurn(()=>quietly('speech files',()=>collectSpeech({home,shared:speechRoot,assets:speech}))) : false;
+  const keepSpeech=home=>speech.length ? inTurn(()=>quietly('speech files',async()=>{await collectSpeech({home,shared:speechRoot,assets:speech});await guard?.shared();})) : false;
   // Registry changes run one at a time.
   const registryFile=caseRoot && path.join(caseRoot,'registry.json');
   let registryTurn=Promise.resolve();
@@ -269,7 +271,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.caseKey??=caseKey;
     if (record.reserved) record.reserved--; else record.running++;
-    let released=false, copiedKeys=false, serving, settingsUsed, startedWith, composing=false;
+    let released=false, copiedKeys=false, confined, serving, settingsUsed, startedWith, composing=false;
     record.role??=role;
     const release=()=>{ if(!released){released=true;record.running--;record.hosts?.delete(serving);} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
@@ -332,7 +334,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     }
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (local) { env.FT_HARNESS_LOCAL_MODEL=local.model; env.FT_LOCAL_MODEL_KEY=local.key; }
-    const command=node, args=[cliPath,'--profile','web'];
+    // The settings Host runs no Agent and no commands, and lists the archived conversations of every case.
+    if (guard && role!=='settings') confined=await (role==='tools' ? guard.outside(home) : guard.enter(home));
+    const launch=list=>confined ? confined.wrap(node,list) : [node,list];
+    const args=[cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:START_TIMEOUT_MS,maxBuffer:1024*1024};
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
     const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
@@ -365,16 +370,16 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       phase=mark('compositionReused',phase);
     } else {
     await rm(checked,{force:true});
-    const base=await run(command,[...args,'--dump-default-config'],options);
+    const base=await run(...launch([...args,'--dump-default-config']),options);
     phase=mark('defaultDump',phase);
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
-      ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
+      ? (await run(...launch([...args,'--dump-config']),options)).stdout : undefined;
     // The same release on an untouched profile, asked for only when the user's own bundles changed the default dump.
     // They are upstream's optional ones from this runtime (ownBundles).
     const pristine=async()=>{
       const fresh=path.join(home,'composition-pristine'), gone={recursive:true,force:true,maxRetries:5,retryDelay:100};
       await rm(fresh,gone);
-      try { return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
+      try { return (await run(...launch([cliPath,'--profile','web','--dump-default-config']),{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
       finally { await rm(fresh,gone); }
     };
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout,localProfile,pristine});
@@ -385,7 +390,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await writeFile(patch,content,{mode:0o600});
     args.push('--patch',patch);
     phase=performance.now();
-    const merged=await run(command,[...args,'--dump-config'],options);
+    const merged=await run(...launch([...args,'--dump-config']),options);
     phase=mark('mergedDump',phase);
     await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries});
     phase=mark('policyCheck',phase);
@@ -394,7 +399,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     }
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
-    const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],
+    const child=spawn(...launch([...args,'--host','127.0.0.1','--port',String(port),'--no-open']),
       {cwd:work,env,stdio:['pipe','ignore','ignore','ipc']});
     child.stdin.on('error',()=>{});child.stdin.end(peer);
     if (role==='case') kb?.attach(child);
@@ -411,6 +416,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if (role!=='settings') await dropKeys(home);
       // What the panel changed in this case, and the speech files it downloaded, outlive its Host.
       if (role==='case' && settingsUsed) { await carry(home,settingsUsed); await keepSpeech(home); }
+      // Its folder closes again to every Host.
+      await confined?.leave();
     };
     try {
       const deadline=AbortSignal.any([signal,AbortSignal.timeout(START_TIMEOUT_MS)]);
@@ -450,7 +457,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     } catch(error) {
       // A cancelled initialization or a rejected policy can fail after
       // copying the case credentials but before spawning a child.
-      try { if (copiedKeys) await dropKeys(home); } finally { release(); }
+      try { if (copiedKeys) await dropKeys(home); await confined?.leave(); } finally { release(); }
       // Refused while composing or starting on these settings, and not cancelled or out of time: the settings may be why.
       if (composing && !signal?.aborted && !['TimeoutError','AbortError'].includes(error?.name) && !error?.killed && error?.code!=='ETIMEDOUT') {
         try { error.settingsStage=true; Object.defineProperty(error,'startedWith',{value:startedWith}); } catch {}

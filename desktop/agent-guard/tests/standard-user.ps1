@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true') { throw 'GitHub Actions only: this makes a local account.' }
 $Stage = 'C:\guard-test'
 [void](New-Item -ItemType Directory -Force $Stage)
-Copy-Item desktop/agent-guard/tests/*.mjs $Stage
+Copy-Item desktop/agent-guard/tests/*.mjs, desktop/harness/workbench/data-guard.mjs $Stage
 Copy-Item desktop/agent-guard/target/release/agent-guard.exe $Stage
 Copy-Item -Recurse desktop/harness/runtime/node_modules $Stage/node_modules
 $Node = (Get-Command node).Source
@@ -17,7 +17,7 @@ icacls $Stage /grant "guardtest:(OI)(CI)M" /q | Out-Null
 `$env:LOCALAPPDATA=Join-Path `$env:USERPROFILE 'AppData\Local'; `$env:TEMP=Join-Path `$env:LOCALAPPDATA 'Temp'; `$env:TMP=`$env:TEMP
 [void](New-Item -ItemType Directory -Force `$env:TEMP)
 whoami /groups
-& '$Node' $Stage\attack.mjs $Stage\agent-guard.exe $Stage\node_modules\@deepseek-ai\dsh-sandbox-windows-acl\lib\runner.js
+& '$Node' $Stage\attack.mjs $Stage\agent-guard.exe $Stage\data-guard.mjs 2 $Stage\node_modules\@deepseek-ai\dsh-sandbox-windows-acl\lib\runner.js
 "exit `$LASTEXITCODE"
 "@ | Set-Content -Encoding utf8BOM $Stage\run.ps1
 $Credential = [Management.Automation.PSCredential]::new("$env:COMPUTERNAME\guardtest", $Password)
