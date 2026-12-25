@@ -158,7 +158,7 @@ class Census:
                 if true:
                     found["true_columns"] += 1
                     found["true_supported"] += status == "supported"
-                    if status == "supported":
+                    if status == "supported" and check.path:
                         found["true_on:" + check.path.split("__")[1]] += 1
                     if status != "supported":
                         self.missed[field].update(_why(check, changed, open_uses))
@@ -166,7 +166,7 @@ class Census:
                 if status == "supported" and _same(region, column, field):
                     found["same_values"] += 1
                     continue
-                if status == "supported" and check.path.endswith("only_date"):
+                if status == "supported" and (check.path or "").endswith("only_date"):
                     # 这条路径的依据就是表头写明了本笔交易，换上去的表头不能算数：换回原表头再核一次。
                     found["by_given_heading"] += 1
                     own = changed._replace(headings={**changed.headings, column: region.headings.get(column, "")})
@@ -174,7 +174,7 @@ class Census:
                     status = check.status
                 found["wrong_columns"] += 1
                 found["wrong_" + status] += 1
-                if status == "supported":
+                if status == "supported" and check.path:
                     found["wrong_on:" + check.path.split("__")[1]] += 1
                 self.families[field][family] += 1
                 if holds(changed, field, column):
