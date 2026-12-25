@@ -215,7 +215,7 @@ def test_a_holder_one_table_leaves_blank_stays_blank_whoever_else_names_it(clien
     case = make_case()
     for index in order:
         register(client, case, files[index])
-    _check(client, case, 13, 14, _total(rows + rows[7:8]))
+    _check(client, case, 13, 13, _total(rows + rows[7:8]))
     assert undecided_count(case) == 1
 
 

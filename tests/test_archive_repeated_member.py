@@ -247,18 +247,20 @@ def test_sources_sharing_a_file_are_read_again_together(client, database, make_c
     assert not database.q_raw("select 1 from import_records where case_id=? and disposition='unresolved'", [cid])
 
 
-def test_a_file_whose_flow_names_no_own_account_waits_beside_it(client, database, make_case):
-    """Its flow came from a table of two sides: an archive's row is never that flow, and never a second one."""
+def test_a_file_whose_flow_a_table_of_two_sides_states_too_counts_once(client, database, make_case):
+    """Both ends written alike, each row of the own book is a payment that table states (ruling of 2026-12-24): one
+    each. The same book in an archive is the rows registered."""
     rows = lines(3, balance=False)
     sides = [["付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易时间", "交易金额", "交易流水号", "币种"],
              *([row[6], row[7], row[0], row[1], row[2], row[3], row[8], row[9]] for row in rows[1:])]
     raw = encoded("xlsx", rows)
     cid = make_case("Synthetic flow of two sides")
     imported(client, cid, ("两端.csv", encoded("csv", sides)))
-    assert counts(imported(client, cid, ("本账.xlsx", raw))) == (0, 3)
+    assert counts(imported(client, cid, ("本账.xlsx", raw))) == (3, 0)
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["flows"] == 3
     result = imported(client, cid, ("zip", [("本账.xlsx", raw), OTHER]))
-    assert counts(result) == (3, 0) and result["table_summary"]["unresolved"] == 3
-    assert len(facts(database, cid)) == 6
+    assert counts(result) == (3, 3) and not result["table_summary"].get("unresolved")
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["flows"] == 6
 
 
 def bank39(*, twins):
@@ -280,7 +282,7 @@ def total(database, cid):
 @pytest.mark.parametrize("twins", [0, 1, 2])
 def test_a_line_printed_again_beside_a_held_row_is_no_new_payment(client, database, make_case, route, twins):
     # The archive reads the holder's name otherwise than the file alone (F62), so its rows wait.
-    # One line printed again waits; three equal lines are a payment each, as in any file (ruling D3).
+    # A line printed again with its balance moved the account once, however often it is printed (v14).
     raw = bank39(twins=twins)
     for order in permutations((("bank39.xlsx", raw), (route, [("bank39.xlsx", raw), OTHER]))):
         cid = make_case(f"Synthetic printed line of a held file, {order[0][0]} first")
@@ -289,8 +291,7 @@ def test_a_line_printed_again_beside_a_held_row_is_no_new_payment(client, databa
                 table_file(client, cid, *item)
             else:
                 imported(client, cid, item)
-        expected = (8, Decimal("840.00")) if twins == 2 else (6, Decimal("636.00"))
-        assert total(database, cid) == expected, [name for name, _ in order]
+        assert total(database, cid) == (6, Decimal("636.00")), [name for name, _ in order]
 
 
 @pytest.mark.parametrize("balance", [True, False])
@@ -302,7 +303,9 @@ def test_a_printed_line_waits_with_the_row_registered_under_other_facts(client, 
     before = total(database, cid)
     database.x("update flows set payee_bank='另一读法' where case_id=? and amount=12", [cid])
     result = imported(client, cid, ("zip", [(f"甲.{kind}", raw), OTHER]))
-    assert counts(result) == (3, 2) and result["table_summary"]["unresolved"] == 2
+    # Another bank name tells no two postings apart (v14): the row is the one registered. The workbook's waits as one.
+    waits = 2 if kind == "xlsx" else 0
+    assert counts(result) == (3, 4 - waits) and result["table_summary"]["unresolved"] == waits
     assert total(database, cid) == (before[0] + 3, before[1] + 333)
 
 
