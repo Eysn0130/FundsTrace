@@ -7908,7 +7908,10 @@ def _flags_name_foreign(rows, index, candidates, profile, headers_at=(), known=N
     if columns not in known:
         known[columns] = [number for number, row in enumerate(rows) if any(
             column < len(row or ()) and _writes_foreign(_enum(row[column]))
-            and (not table_structure_reading.exported_codes() or _flags_a_payment(row, column, candidates)) for column in columns)]
+            and (not table_structure_reading.exported_codes() or _flags_a_payment(row, column, candidates)
+                 # The cell under 账户币种 in an account's own block is no flag.
+                 and not (number and column < len(rows[number - 1] or ()) and _currency_heading(_norm(_text(rows[number - 1][column])))))
+            for column in columns)]
     first = next((number for number in known[columns] if number >= index), None)
     if first is None:
         return False
@@ -17227,7 +17230,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 settle_titles()
                 sheet_transactions.add(index)
             elif (index - 1 in kept_notes and interpreted
-                  and not any("index" in item for item in row_candidates.get("currency", ()))
+                  # What a flag names has no column of its own: HKD under 账户币种 may stand in the flags' column.
+                  and not any(item.get("index") is not None for item in row_candidates.get("currency", ()))
                   and _account_currency_row(kept_notes[index - 1], row)):
                 # The strict note reader needs the value beneath the account
                 # block's currency label, even where the ledger columns align.
