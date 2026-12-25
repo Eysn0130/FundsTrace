@@ -167,9 +167,9 @@ def test_a_restored_case_finds_the_pair_again(client, make_case):
 
 
 def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, make_case):
-    """Two exports write the payment, one without its number: both wait for the user, then the one payment goes."""
+    """Two exports write the payment, one without its number and balance: both wait for the user, then the one payment goes."""
     cid, again = make_case("原交易两份编号不同"), [*PAID]
-    again[10] = ""
+    again[7] = again[10] = ""
     _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
     pending = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])
     assert len(pending) == 1 and not db.q_raw("select 1 from case_reversals where case_id=?", [int(cid)])
@@ -264,7 +264,7 @@ def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
     from app import analysis_snapshot, same_side_pairs
     from app.services import case_database
     cid, again = make_case("撤回认定"), [*PAID]
-    again[10] = ""
+    again[7] = again[10] = ""
     _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
     before = _money_flows(client, cid), _dots(client, cid)
     [pair] = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])

@@ -390,7 +390,8 @@ def _halves(case_id):
     Two flows of one own account, moment, amount, side and currency, one booked with a balance and no transaction
     number, the other with a number and no balance. ``full``: a further row that is one of them writes what the
     other was booked with (``import_reprints.ALSO_STATES``), and neither is so told to be a third: one payment by
-    rule. ``partial``: the others, each asked. Not of two flows one file states, nor beside a verified voucher.
+    rule. ``partial``: the others, each asked, and a row that writes neither beside one with a balance: nothing it
+    leaves blank tells it apart, and nothing proves it a copy. Not of two flows one file states, nor beside a verified voucher.
     """
     from .services import import_reprints
     stated = import_posting_overlap.stated_trade_no
@@ -406,11 +407,12 @@ def _halves(case_id):
             select a.id told_id,a.trade_no told_no,a.balance,b.id numbered_id,b.trade_no numbered_no
             from active a join active b on a.own=b.own and a.moment=b.moment and a.utc=b.utc and a.amount=b.amount
               and a.currency=b.currency and a.paid=b.paid
-            where a.balance is not null and a.balance<>0 and b.balance is null and coalesce(b.trade_no,'')<>''
+            where a.balance is not null and b.balance is null
               and (a.other='' or b.other='' or a.other=b.other)
             qualify count(*) over (partition by a.own,a.moment,a.utc,a.amount,a.currency,a.paid)<={OPEN_PAIR_LIMIT}""",
                          [case_id, case_id]):
-        if not stated({"trade_no": row["told_no"]}) and stated({"trade_no": row["numbered_no"]}):
+        numbered = stated({"trade_no": row["numbered_no"]})
+        if not numbered or row["balance"] and not stated({"trade_no": row["told_no"]}):
             pairs.append((row["told_id"], row["numbered_id"], row["balance"], row["numbered_no"]))
     if not pairs:
         return set(), set(), {}
@@ -428,8 +430,8 @@ def _halves(case_id):
                 or any(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "distinct"
                        for left in both[0] for right in both[1])):
             continue
-        proved = (any(reading(text) == reading(number) for text in more.get(told, {}).get("trade_no", ()))
-                  or any(Decimal(text) == balance for text in more.get(numbered, {}).get("balance", ())))
+        proved = (stated({"trade_no": number}) and any(reading(text) == reading(number) for text in more.get(told, {}).get("trade_no", ()))
+                  or balance and any(Decimal(text) == balance for text in more.get(numbered, {}).get("balance", ())))
         (full if proved else partial).add((min(told, numbered), max(told, numbered)))
     partners = defaultdict(set)
     for left, right in full:
