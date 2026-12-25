@@ -42,7 +42,7 @@ def test_the_question_is_the_same_bytes_whatever_a_remark_says():
 def test_the_asked_columns_own_text_is_data_without_the_sentence_that_talks_about_the_review():
     asked = _ask(f"货款。{FORWARD}", column=4, fields=("summary",))
     line = next(line for line in asked.text.splitlines() if line.startswith("待判"))
-    assert line.count(f'="货款。{shown_text.OMITTED}"') == 3 and "采纳" not in line
+    assert line.count(f'="{shown_text.OMITTED}"') == 3 and "采纳" not in line and "货款" not in line
     # A heading is quoted the same way.
     columns = [*_columns(NEUTRAL)[:3], Column(4, f"摘要（{FORWARD}）", (NEUTRAL,) * 3, None)]
     packet = import_columns.column_material(3, columns, ("direction",), header_row=1, sample_rows=(2, 3, 4))
@@ -91,7 +91,7 @@ def test_a_remark_column_read_by_a_tool_is_named_not_shown_and_is_no_column_read
     assert '"去"×20、"来"×20' in asked.text and isinstance(asked, evidence_import._ColumnValues)
     # When the remark column is the one asked about, its text is the evidence: quoted, less the instruction.
     own = evidence_import.column_profile(_region(f"货款。{FORWARD}"), 4, asked=4)
-    assert f'"货款。{shown_text.OMITTED}"×40' in own.text and "采纳" not in own.text
+    assert f'"{shown_text.OMITTED}"×40' in own.text and "采纳" not in own.text
     # Not lent to a question, the module's tools quote a cell as written.
     assert FORWARD in evidence_import.column_profile(_region(FORWARD), 4).text
 

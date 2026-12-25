@@ -26,6 +26,30 @@ def test_one_terminal_outcome_per_binding_and_a_new_binding_asks_again(make_case
     assert registry.outcomes(case, "import") == {"adopted": 1}
 
 
+def test_a_cannot_tell_with_an_unread_locating_tool_is_asked_again_only_so_often(make_case):
+    case = make_case("Synthetic unread library")
+    unread = {"review_stage_locating_tool_unread": 1, "review_library_unread": 1}
+
+    def end():
+        registry.record(case, "pair", "g7", binding_sha256=BINDING, outcome="undecided",
+                        reason="investigation_tool_failed", gate_passed=False, counts=dict(unread))
+        return registry.terminal(case, "pair", "g7", BINDING)
+
+    # Asked, then asked again twice. Unfinished after the first two; ending the same way the third time it
+    # is left with the user as undecided and is settled, so nothing asks it for ever.
+    seen = [end() for _ in range(registry.UNREAD_ASKS + 1)]
+    assert [row["outcome"] for row in seen] == ["failed"] * registry.UNREAD_ASKS + ["undecided"]
+    assert [row["counts"]["review_locating_unread_asked"] for row in seen] == [1, 2, 3]
+    assert seen[-1]["outcome"] in registry.SETTLED and seen[-1]["reason"] == "investigation_tool_failed"
+    # Another failure of a tool is not counted with it, and a new binding starts afresh.
+    registry.record(case, "pair", "g7", binding_sha256=BINDING, outcome="undecided",
+                    reason="investigation_tool_failed", gate_passed=False, counts={"review_tool_calls": 1})
+    assert registry.terminal(case, "pair", "g7", BINDING)["outcome"] == "failed"
+    registry.record(case, "pair", "g7", binding_sha256=OTHER, outcome="undecided",
+                    reason="investigation_tool_failed", gate_passed=False, counts=dict(unread))
+    assert registry.terminal(case, "pair", "g7", OTHER)["counts"]["review_locating_unread_asked"] == 1
+
+
 def test_attempts_stay_in_their_case_and_leave_with_it(make_case):
     first, second = make_case("Synthetic attempts A"), make_case("Synthetic attempts B")
     for case in (first, second):
