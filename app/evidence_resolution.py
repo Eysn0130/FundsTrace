@@ -28,7 +28,7 @@ from . import account_keys, analysis_snapshot, counterparty, db, table_direction
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
-CARD_PROJECTION = "endpoint-cards-v8-one-number-one-account"
+CARD_PROJECTION = "endpoint-cards-v10-currency-ledgers"
 _SCOPED_EQUAL_REASON = "scoped_equal_account_card_declaration"
 DETAIL_FIELD = "resolution_evidence"
 TRIAL_LEAF_OCCURRENCE_PREFIX = "trial-leaf:"
@@ -74,6 +74,11 @@ def _text(value):
     return value if not any(unicodedata.category(c) in {"Cc", "Cf"} for c in value) else ""
 
 
+def number_text(value):
+    """``_text`` of an account or card cell; characters no reader sees are no part of a number (account_keys.visible)."""
+    return _text(account_keys.visible(value)) if isinstance(value, str) else ""
+
+
 def _literal_missing(value):
     """A missing marker of any identifier: null, none, nan, n/a, or no letter or digit."""
     return value.casefold() in {"null", "none", "nan", "n/a"} or not any(character.isalnum() for character in value)
@@ -99,8 +104,8 @@ def _projection_evidence(data):
     return data
 
 
-def _field(headers, cells, names):
-    values = {_text(value) for header, value in zip(headers, cells) if header.strip() in names and _text(value)}
+def _field(headers, cells, names, read=_text):
+    values = {text for header, value in zip(headers, cells) if header.strip() in names and (text := read(value))}
     return next(iter(values)) if len(values) == 1 else ""
 
 
@@ -152,13 +157,13 @@ def auxiliary_evidence(headers, cells, role, *, native_observations=False):
         return None
     bank = _field(headers, cells, _BANK)
     if role == "subaccount":
-        parent, account = _field(headers, cells, _PARENT), _field(headers, cells, _CHILD)
+        parent, account = (_field(headers, cells, names, number_text) for names in (_PARENT, _CHILD))
         if not parent or not account:
             return None
         value = {"role": role, "scope_eligible": eligible, "parent": parent, "account": account, "bank": bank,
                  "currency": _field(headers, cells, _CURRENCY)}
     else:
-        account, card = _field(headers, cells, _ACCOUNT), _field(headers, cells, _CARD)
+        account, card = (_field(headers, cells, names, number_text) for names in (_ACCOUNT, _CARD))
         if not account and not card:
             return None
         value = {"role": role, "scope_eligible": eligible, "account": account, "card": card, "bank": bank,
@@ -173,7 +178,7 @@ def transaction_evidence(headers, cells, candidates, result, pair_reader, *, own
         account, card = pair_reader(cells, candidates, side + "_account", [])
         # Explicitly named card columns remain independently typed.
         if side in {"self", "counter"}:
-            direct = _field(headers, cells, {item.get("source_name", "") for item in candidates.get(side + "_card", ())})
+            direct = _field(headers, cells, {item.get("source_name", "") for item in candidates.get(side + "_card", ())}, number_text)
             card = card or direct
         bank = result.get(side + "_bank", "")
         if side == "self":
@@ -182,7 +187,7 @@ def transaction_evidence(headers, cells, candidates, result, pair_reader, *, own
         mixed_identifier = any(item.get("mixed_identifier") or item.get("source_name", "").strip() in mixed_headers
                                for item in candidates.get(side + "_account", ()))
         identifier_type = "account_or_card" if mixed_identifier else "account" if account else "card"
-        endpoints[side] = {"account": _text(account), "card": _text(card), "identifier_type": identifier_type, "bank": _text(bank),
+        endpoints[side] = {"account": number_text(account), "card": number_text(card), "identifier_type": identifier_type, "bank": _text(bank),
                            "name": _text(result.get(side + "_name", ""))}
     own = result.get("self_account") or ""
     if own:
@@ -205,7 +210,7 @@ def transaction_evidence(headers, cells, candidates, result, pair_reader, *, own
     # its roles. Retain that account only if the typed pair has no card fallback.
     for side in ("payer", "payee", "self"):
         if side not in excluded_account_fallback and not endpoints[side]["account"] and not endpoints[side]["card"]:
-            endpoints[side]["account"] = _text(result.get(side + "_account", ""))
+            endpoints[side]["account"] = number_text(result.get(side + "_account", ""))
             endpoints[side]["identifier_type"] = "account"
     from . import table_import
     signature = frozenset(header.strip() for header in headers)
@@ -215,7 +220,7 @@ def transaction_evidence(headers, cells, candidates, result, pair_reader, *, own
     # The portable transaction declaration binds every role to the retained
     # observation. A manual mapping can leave that declaration incomplete.
     if excluded_account_fallback and any(
-        (endpoints[side]["account"] or endpoints[side]["card"]) != (result.get(side + "_account") or "")
+        (endpoints[side]["account"] or endpoints[side]["card"]) != number_text(result.get(side + "_account") or "")
         for side in roles
     ):
         return None
@@ -223,8 +228,8 @@ def transaction_evidence(headers, cells, candidates, result, pair_reader, *, own
 
 
 def feedback_evidence(raw, row, context, *, include_counter=False):
-    own = {"account": _text(raw["交易账号"]), "card": _text(raw["交易卡号"]), "identifier_type": "account" if raw["交易账号"] else "card", "bank": "", "name": ""}
-    other = {"account": _text(raw["交易对手账卡号"]), "card": "", "identifier_type": "account_or_card", "bank": _text(raw["对手开户银行"]), "name": _text(raw["对手户名"])}
+    own = {"account": number_text(raw["交易账号"]), "card": number_text(raw["交易卡号"]), "identifier_type": "account" if raw["交易账号"] else "card", "bank": "", "name": ""}
+    other = {"account": number_text(raw["交易对手账卡号"]), "card": "", "identifier_type": "account_or_card", "bank": _text(raw["对手开户银行"]), "name": _text(raw["对手户名"])}
     if context[2] == "unknown":
         empty = {"account": "", "card": "", "identifier_type": "account", "bank": "", "name": ""}
         endpoints = {"payer": empty, "payee": empty, "self": own}
@@ -347,16 +352,42 @@ def bind_occurrences(plan, *, operation_scopes=False):
         previous_value = previous_projection = None
 
 
-# Shorter numbers are a teller's, a desk's or a bank's own; they name no account outside their source.
+# A shorter number that only counterparties carry is a teller's, a desk's or a bank's own; it names no account
+# outside its source. One that keeps a ledger of the case is an account (_short_accounts).
 _SHORTEST_ACCOUNT = 8
 
 
-def _whole_number(number):
-    """Whether ``number`` is an account number written whole: no placeholder, internal short number, mask or
-    number cut to scientific notation."""
-    return (counterparty.given(number) and len(account_keys.spelling_key(number) or "") >= _SHORTEST_ACCOUNT
+def _complete_number(number):
+    """Whether ``number`` is written whole: no placeholder, mask or number cut to scientific notation."""
+    return (counterparty.given(number) and bool(account_keys.spelling_key(number))
             and account_keys.partial_number(number) is None
             and not re.search(r"[*＊×●•]|[xX]{2,}|…|\.{2,}", number))
+
+
+def _whole_number(number):
+    """Whether ``number`` is an account number written whole and long enough to be no internal short number."""
+    return _complete_number(number) and len(account_keys.spelling_key(number)) >= _SHORTEST_ACCOUNT
+
+
+def _short_accounts(case_id, held):
+    """The short numbers that keep a ledger or stand in the register: (one account each, two holders').
+
+    ``held`` is {number: {(bank, holder)}} as those rows state them. A bank left out or written another way
+    parts nothing of one holder; two holders share a number only where the bank is stated and the same.
+    """
+    if case_id is not None:
+        for row in db.q_raw("""select distinct self_account number,coalesce(self_name,'') holder,
+                    coalesce(case self_account when payer_account then payer_bank when payee_account then payee_bank end,'') bank
+                from flows where case_id=? and length(self_account)<?""", [case_id, 2 * _SHORTEST_ACCOUNT]):
+            held[row["number"]].add((row["bank"], row["holder"]))
+    joined, parted = set(), set()
+    for number, stated in held.items():
+        if _complete_number(number) and not _whole_number(number):
+            named = [(bank, holder) for bank, holder in stated if holder]
+            apart = any(holder != other and not (bank and second and (bank.startswith(second) or second.startswith(bank)))
+                        for bank, holder in named for second, other in named)
+            (parted if apart else joined).add(number)
+    return joined, parted
 
 
 def _entity_id(bank, kind, number):
@@ -627,6 +658,7 @@ class _CaseEvidence:
         self.case_id = case_id
         self.record_count = self.auxiliary_count = 0
         self.staging = None
+        self.card_accounts = {}
         self._validated_values = None
         self._range_state = None
         self._replay = None
@@ -744,20 +776,243 @@ def _compute(evidence, *, collect_endpoints=True, staging=None):
     return _project(evidence, collect_endpoints, staging)
 
 
+def _card_accounts(registered, beside, accounts, one_child, whole):
+    """{number: its node}, {card: its account}, {number: every account stated for it} for cards and subaccounts.
+
+    Judged once for the case, whichever table, side or column writes the number and in whichever order the
+    files came: the account register says whose card it is, and where that is silent the own rows that write
+    a card beside their account do. It is that account's node where they name one account, also through
+    another card of it; it stays its own where they name several, where the register holds the number as an
+    account or where two numbers name each other. A number that is not ``whole`` keeps the reading of its own source.
+    """
+    nodes = {child: _entity_id("", "subaccount", child) for child in one_child}
+    claims = {child: {node} for child, node in nodes.items()}
+    stated = {}
+    for card in registered.keys() | beside.keys():
+        ledgers = registered.get(card) or beside[card]
+        if card not in nodes and whole(card) and all(map(whole, ledgers)):
+            stated[card] = ledgers
+    named = {card: next(iter(ledgers)) for card, ledgers in stated.items() if len(ledgers) == 1 and card not in accounts}
+
+    def account_of(number):
+        """The end of the chain; None where it runs in a circle."""
+        seen = set()
+        while number in named:
+            if number in seen:
+                return None
+            seen.add(number)
+            number = named[number]
+        return number
+
+    for card in [card for card in named if account_of(card) is None]:
+        seen, number = [], card
+        while number in named and number not in seen:
+            seen.append(number)
+            number = named[number]
+        if number == card:
+            stated[card] = stated[card] | {card}
+    for card in [card for card in named if len(stated[card]) > 1]:
+        del named[card]
+    owners = {}
+    for card, ledgers in stated.items():
+        ends = {account_of(account) for account in ledgers}
+        if len(ends) == 1 and card not in accounts and card not in ends:
+            [owners[card]] = ends
+            nodes[card] = nodes.get(owners[card], owners[card])
+            claims[card] = {nodes[card]}
+        else:
+            nodes[card] = card
+            claims[card] = {card, *ledgers}
+    return nodes, owners, claims
+
+
+def _currency_ledgers(case, declarations, stated):
+    """``account_of(number)``, the account whose ledger of one currency a number written with that currency's code
+    and a digit is (account_keys.currency_ledger), else None; and {number of a record so written: its account}.
+
+    The subaccount register says whose it is, or else the account register holds the number before the code. Where
+    two numbers of one account, itself and its cards among them, keep ledgers of one currency, or two holders are
+    named, each number stays an account of its own, so no two balances run into one; so does a number the records
+    only name as a counterparty beside another ledger of that currency. ``stated``: ``_stated_cards`` of the case.
+    """
+    from .account_identity import _holder_conflict
+    parents, registered, cards, names = defaultdict(set), set(), defaultdict(set), defaultdict(set)
+
+    def key(number):
+        found = account_keys.currency_ledger(number)
+        return found[0] if found else account_keys.full_number(number)
+
+    def stem(number):
+        found = account_keys.currency_ledger(number)
+        return found[1] if found else number
+
+    for data in declarations:
+        if data["role"] == "subaccount" and data["account"]:
+            parents[key(data["account"])].add(data["parent"])
+        elif data["role"] == "account":
+            number, card = data["account"], data["card"]
+            registered |= {key(number), key(card)} - {""}
+            names[key(number or card)].add(data["name"])
+            if number and card and key(number) != key(card):
+                cards[key(card)].add(key(number))
+    if not registered and not parents:
+        return lambda number: None, {}
+    for card, accounts in stated.items():
+        cards.setdefault(key(card), set(map(key, accounts)))
+
+    @lru_cache(maxsize=65536)
+    def accounts_of(number):
+        """The accounts a card is stated for, through other cards of theirs; another number is its own."""
+        seen, reach, found = set(), [number], set()
+        while reach:
+            if (one := reach.pop()) not in seen:
+                seen.add(one)
+                reach.extend(cards[one]) if one in cards else found.add(one)
+        return frozenset(found or (number,))
+
+    @lru_cache(maxsize=65536)
+    def group(number):
+        """The account all of whose numbers are weighed together: the one before the code, or whose card it is."""
+        number, seen = key(number), set()
+        while number not in seen:
+            seen.add(number)
+            stems = {stem(account) for account in accounts_of(number)}
+            if len(stems) == 1:
+                [number] = stems
+        return number
+
+    def currency_accounts(card, currency=None):
+        # Registered with the account itself, too, the card tells of no ledger but the account's.
+        return {account for account in accounts_of(card) if account != card and (found := account_keys.currency_ledger(account))
+                and found[1] not in accounts_of(card)
+                and currency in (None, account_keys.currency_code(found[0][-4:-1]))}
+
+    # The numbers whose ledger of a currency the case holds, and those its records name anywhere. A card stands for
+    # the one number of that currency it is registered with, unless that number keeps a ledger beside it.
+    ledgers, spoken, written, apart = defaultdict(set), defaultdict(set), set(), set()
+    if case is not None:
+        own = [(key(row["number"]), account_keys.currency_code(row["currency"]), row["names"]) for row in db.q_raw(
+            """select self_account number,coalesce(currency,'') currency,list(distinct coalesce(self_name,'')) names
+                from flows where case_id=? and coalesce(self_account,'')<>'' group by all""", [case.case_id])]
+        printed = {number for number, _, _ in own}
+        for number, currency, stated_names in own:
+            names[number].update(stated_names)
+            told = currency_accounts(number, currency)
+            if len(told) == 1 and (len(accounts_of(number)) == 1 or printed.isdisjoint(told)):
+                [number] = told
+            ledgers[group(number), currency].add(number)
+        carded = {card for card in cards if currency_accounts(card)}
+        for row in db.q_raw("""select distinct number,currency from (
+                    select unnest([payer_account,payee_account,self_account]) number,coalesce(currency,'') currency from flows where case_id=?
+                    union all select unnest([own_card,own_account]),'' from flow_source_cards where case_id=?)
+                where regexp_matches(number,'[A-Za-z]{3}[^A-Za-z]{1,8}$') or number in (select unnest(?::varchar[]))
+                    or ? and not regexp_full_match(number,'[0-9A-Za-z]*')""",
+                [case.case_id, case.case_id, sorted(carded), bool(carded)]):
+            number = key(row["number"])
+            if account_keys.currency_ledger(number) is not None:
+                written.add(row["number"])
+                named = {number}
+            elif number not in carded:
+                continue
+            else:
+                named = currency_accounts(number, account_keys.currency_code(row["currency"]))
+            for number in named:
+                spoken[group(number), account_keys.currency_code(number[-4:-1])].add(number)
+    for place, numbers in spoken.items():
+        own = ledgers.get(place, set())
+        if len(own | numbers) > 1:
+            apart |= (numbers | own) - (own if len(own) == 1 else set())
+    for numbers in ledgers.values():
+        if len(numbers) > 1:
+            apart |= numbers.union(*map(currency_accounts, numbers))
+    held = defaultdict(set)
+    for number, stated_names in names.items():
+        held[group(number)].update(stated_names)
+
+    @lru_cache(maxsize=65536)
+    def account_of(number):
+        found = account_keys.currency_ledger(number)
+        if found is None or found[0] in apart:
+            return None
+        whole, account = found
+        if owners := parents.get(whole, set()) - {""}:
+            if {group(parent) for parent in owners} != {group(account)}:
+                return None
+        elif account not in registered:
+            return None
+        return None if _holder_conflict(held[group(account)]) else account
+
+    return account_of, {account_keys.spelling_key(number): account for number in written if (account := account_of(number))}
+
+
+class _WholeNumbers:
+    """Evidence whose account numbers written in groups are read whole (account_keys.full_number), and those of
+    one currency's ledger as their account (_currency_ledgers); the records keep what they wrote."""
+
+    def __init__(self, evidence, account_of):
+        self.evidence, self.account_of = evidence, account_of
+
+    def __iter__(self):
+        for source_id, position, flow_id, data in self.evidence:
+            data = self._read(data)
+            if "endpoints" in data:
+                read = {role: self._read(item) for role, item in data["endpoints"].items()}
+                if any(read[role] is not item for role, item in data["endpoints"].items()):
+                    data = {**data, "endpoints": read}
+            yield source_id, position, flow_id, data
+
+    def _read(self, item):
+        whole = {key: number for key in ("account", "card", "parent")
+                 if item.get(key) and (number := self.account_of(item[key]) or account_keys.full_number(item[key])) != item[key]}
+        if not whole:
+            return item
+        if item.get("card") and self.account_of(item["card"]):
+            whole["_written_card"] = item["card"]
+        return {**item, "_written_account": item.get("account", ""), **whole}
+
+
+def _stated_cards(case_id):
+    """{card: accounts} the own rows of every table write beside each other, by spelling key."""
+    stated = defaultdict(set)
+    for row in db.q_raw("""select distinct c.own_card card,c.own_account account from flow_source_cards c
+            join flows f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account where c.case_id=?""", [case_id]):
+        card, account = (account_keys.spelling_key(row[key]) or row[key] for key in ("card", "account"))
+        if card != account:
+            stated[card].add(account)
+    return stated
+
+
 def _project(evidence, collect_endpoints, staging):
-    evidence = contextualize(evidence)
+    case = evidence if isinstance(evidence, _CaseEvidence) else None
+    stated_cards = _stated_cards(case.case_id) if case is not None else {}
+    account_of, currency_ledgers = _currency_ledgers(
+        case, (data for *_, data in (case.auxiliary() if case is not None else evidence)), stated_cards)
+    evidence = _WholeNumbers(contextualize(evidence), account_of)
+    typed_cards, beside = defaultdict(set), defaultdict(set)
+    for card, ledgers in stated_cards.items():
+        card, ledgers = account_of(card) or card, {account_of(number) or number for number in ledgers}
+        beside[card] |= ledgers - {card}
+    beside = {card: ledgers for card, ledgers in beside.items() if ledgers}
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
     declarations = []
     explicit_accounts, stated_accounts, source_conflicts = set(), set(), 0
-    has_scoped_card = False
+    has_scoped_card, held = False, defaultdict(set)
     for source_id, position, flow_id, data in evidence:
         source_conflicts += bool(data.get("_source_scope_conflict"))
         if data["role"] == "account":
             declarations.append((source_id, data))
+            if data["account"] and len(data["account"]) < 2 * _SHORTEST_ACCOUNT:
+                held[data["account"]].add((data["bank"], data["name"]))
         elif data["role"] == "subaccount":
             parent_claims.append((source_id, data))
         elif data["role"] == "transaction":
-            for item in data["endpoints"].values():
+            for side, item in data["endpoints"].items():
+                if side in ("self", data["own_side"]):
+                    if item["account"] and item["card"] and item["account"] != item["card"]:
+                        typed_cards[item["card"]].add(item["account"])
+                    own = item["account"] or item["card"]
+                    if own and len(own) < 2 * _SHORTEST_ACCOUNT:
+                        held[own].add((item["bank"], item["name"]))
                 if item["account"] and item["identifier_type"] == "account":
                     stated_accounts.add(item["account"])
                 if item["bank"] and item["account"] and item["identifier_type"] == "account":
@@ -772,8 +1027,25 @@ def _project(evidence, collect_endpoints, staging):
             context = _scoped_relation_context(item, bank)
             if context is not None:
                 scoped_card_targets[context, item["card"]].add(item["account"])
+    card_ledgers = defaultdict(set)
+    for (_, card), ledgers in card_targets.items():
+        card_ledgers[card].update(ledgers)
+    # A subaccount table may write the main account by its card. Where the register gives that card to one account
+    # and holds no account of its number, the account is meant; the card names no main account of the account itself.
+    declared = {item["account"] for _, item in declarations}
+    main_cards = {card: next(iter(ledgers)) for card, ledgers in card_ledgers.items()
+                  if len(ledgers) == 1 and card not in declared and all(map(_whole_number, (card, *ledgers)))}
     parents, subaccounts, parent_accounts, incomplete_parents = defaultdict(set), set(), set(), set()
+    numbered_parents = set()
     for scope, item in parent_claims:
+        if account_of(item.get("_written_account", "")):
+            item = {**item, "account": ""}  # one currency's ledger of the account, no subaccount
+        if item["parent"] in main_cards:
+            main, child = main_cards[item["parent"]], item["account"]
+            # The card written as its own subaccount names none.
+            item = {**item, "parent": main if main != child else "", "account": child if child != item["parent"] else ""}
+        elif item["parent"]:
+            numbered_parents.add((item["bank"] or "unscoped:" + scope, item["parent"]))
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         if len(possible) == 1:
             bank = next(iter(possible))
@@ -796,10 +1068,8 @@ def _project(evidence, collect_endpoints, staging):
     for (bank, child), values in parents.items():
         for parent in values:
             children_by_parent[bank, parent].add(child)
-    entities, banks = {}, defaultdict(set)
-    card_ledgers = defaultdict(set)
-    for (_, card), ledgers in card_targets.items():
-        card_ledgers[card].update(ledgers)
+    # The bank texts that stand beside a node's own number or in its own ledger, and those beside a card of it elsewhere.
+    entities, banks, card_banks = {}, defaultdict(set), defaultdict(set)
     # A declared subaccount is one, too, whatever bank text stands beside it, where its declarations
     # agree on its parent.
     child_parent = defaultdict(set)
@@ -809,29 +1079,41 @@ def _project(evidence, collect_endpoints, staging):
     parent_numbers = {parent for _, parent in child_parents}
     account_numbers = (stated_accounts | {number for _, number in typed_accounts}) - child_parent.keys() - parent_numbers
 
-    def card_account(card):
-        """The one account every declaration of the case gives a card, whatever bank text it stands beside."""
-        ledgers = card_ledgers.get(card, ())
-        number = next(iter(ledgers)) if len(ledgers) == 1 else None
-        return number if number and number != card and _whole_number(number) and _whole_number(card) and (
-            number not in child_parent and number not in parent_numbers) else None
+    joined, parted = _short_accounts(case.case_id if case is not None else None, held)
+    joined, parted = joined - child_parent.keys() - parent_numbers, parted - child_parent.keys() - parent_numbers
+
+    def whole(number):
+        return number in joined or _whole_number(number)
+
+    registered = {card: ledgers for card, ledgers in card_ledgers.items() if ledgers != {card}}
+    # A number not written whole is read as a card only among the tables without typed evidence.
+    typed_keys = {(account_keys.spelling_key(card) or card, account_keys.spelling_key(account) or account)
+                  for card, ledgers in typed_cards.items() for account in ledgers}
+    short = {card: accounts for card, ledgers in beside.items()
+             if (accounts := {account for account in ledgers if (card, account) not in typed_keys})}
+    beside = {card: beside.get(card, set()) | typed_cards.get(card, set()) for card in beside.keys() | typed_cards.keys()}
+    nodes, owners, claims = _card_accounts(
+        registered, beside, declared | child_parent.keys()
+        | parent_numbers | {parent for _, parent in parent_accounts}, one_child, whole)
+    if case is not None:
+        # Two holders' number is one of theirs where a table without typed evidence writes it.
+        apart = {number: {number, *(_entity_id(bank, "account", number) for bank, _ in held[number] if bank)} for number in parted}
+        case.card_accounts = short | apart | claims | {
+            number: {nodes.get(account, account)} for number, account in currency_ledgers.items()}
 
     # A ledger recurs as both self and one side of many observations. Cache
     # only within this replay: the mutable targets belong to these declarations.
     @lru_cache(maxsize=128)
-    def entity(bank, kind, number):
+    def entity(bank, kind, number, by_card=False):
         if not number:
             raise ValueError("empty typed entity identifier")
         # One number is one account, whichever file, column or bank text states it
         # (maintainer rule, 2026-12-03): the number itself is the node, as it is for
         # a record without typed evidence. Only a declared subaccount, a number not
         # written whole and a contradicted record keep an identity of their own.
-        if kind != "card" and number in one_child and not bank.startswith("uncertain:"):
+        if number in one_child and not bank.startswith("uncertain:"):
             kind = "subaccount"
-        # So does a card of another ledger: a row that writes only the card is not of the account that
-        # carries the same number.
-        numbered = (kind != "subaccount" and not bank.startswith("uncertain:") and _whole_number(number)
-                    and (kind == "account" or card_ledgers.get(number, {number}) == {number}))
+        numbered = kind != "subaccount" and not bank.startswith("uncertain:") and whole(number)
         child = kind == "subaccount" and number in one_child
         key = number if numbered else _entity_id("" if child else bank, kind, number)
         stated = "" if bank.startswith("unscoped:") else bank
@@ -842,7 +1124,7 @@ def _project(evidence, collect_endpoints, staging):
             declared = "resolved" if stated else "unscoped"
             target["status"] = min(target["status"] or declared, declared, key=_STATE_RANK.__getitem__)
         if stated and (numbered or child):
-            banks[key].add(stated)
+            (card_banks if by_card else banks)[key].add(stated)
         if numbered:
             if _KIND_RANK[kind] < _KIND_RANK[target["kind"]]:
                 target["kind"] = kind
@@ -863,13 +1145,14 @@ def _project(evidence, collect_endpoints, staging):
             if item["name"]:
                 target["names"].add(item["name"])
     for bank, parent in incomplete_parents:
-        entity(bank, "account", parent)
+        entity(bank, "account", parent, (bank, parent) not in numbered_parents)
     for bank, child in subaccounts:
         entity(bank, "subaccount", child)
     for (bank, child), targets in parents.items():
         target = entity(bank, "subaccount", child)
         if len(targets) == 1:
-            parent = entity(bank, "account", next(iter(targets)))
+            [number] = targets
+            parent = entity(bank, "account", number, (bank, number) not in numbered_parents)
             target["parent_entity_id"] = parent["entity_id"]
         else:
             target["status"] = "conflict"
@@ -903,16 +1186,26 @@ def _project(evidence, collect_endpoints, staging):
                 if not bank:
                     bank = "unscoped:" + source_id
                 mixed = item["identifier_type"] == "account_or_card"
-                ambiguity = False
+                ambiguity = by_card = False
                 reason = item.get("_projection_reason") or ("explicit_account" if number else "card_only")
-                if mixed:
+                carrier = number if card in ("", number) else "" if number else card
+                if carrier in owners or number in owners:
+                    # Whatever column writes it, the card is its account's node.
+                    number, card = owners[carrier or number], carrier or card
+                    by_card = role not in ("self", data["own_side"])
+                    reason = "typed_identifier_relation" if mixed else "account_card_declaration"
+                elif mixed and carrier in nodes and carrier not in one_child:
+                    # Several accounts claim it, or it is one itself: it is its own node.
+                    if (bank, carrier) in typed_accounts or carrier in account_numbers:
+                        number, card, reason = carrier, "", "typed_identifier_relation"
+                    else:
+                        number, card, reason = "", carrier, "card_ledger_undetermined"
+                elif mixed:
                     carrier = number or card
                     direct = {carrier} if (bank, carrier) in typed_accounts else set()
                     linked = card_targets.get((bank, carrier), set())
                     if not linked and carrier in account_numbers and card_ledgers.get(carrier, {carrier}) == {carrier}:
                         direct = {carrier}
-                    elif not linked and not direct and carrier not in account_numbers and card_account(carrier):
-                        linked = {card_account(carrier)}
                     candidates = direct | linked
                     if len(candidates) == 1 and (bank, next(iter(candidates))) not in child_parents and (not linked or next(iter(candidates)) != carrier):
                         number, card, reason = next(iter(candidates)), carrier if linked else "", "typed_identifier_relation"
@@ -932,14 +1225,12 @@ def _project(evidence, collect_endpoints, staging):
                     # establishes that account only, never one of its child ledgers.
                     if not item["account"] and item["card"] and scoped_targets == {card}:
                         number, reason, scoped_equal = card, _SCOPED_EQUAL_REASON, True
-                    elif len(targets) == 1 and next(iter(targets)) != card and (bank, next(iter(targets))) not in child_parents:
+                    elif card not in nodes and len(targets) == 1 and next(iter(targets)) != card and (bank, next(iter(targets))) not in child_parents:
                         number, reason = next(iter(targets)), "account_card_declaration"
-                    elif not targets and card_account(card):
-                        number, reason = card_account(card), "account_card_declaration"
                 if collect_endpoints and (reason == _SCOPED_EQUAL_REASON) != scoped_first:
                     continue
                 kind = "identifier" if ambiguity else "subaccount" if (bank, number) in subaccounts else "account" if number else "card"
-                target = entity(bank, kind, number or card)
+                target = entity(bank, kind, number or card, by_card)
                 if card:
                     target["cards"].add(card)
                 if item["name"]:
@@ -960,10 +1251,12 @@ def _project(evidence, collect_endpoints, staging):
                     continue
                 card_state = ("missing" if not card else "conflict" if conflict or len(targets) > 1 or data.get("_source_scope_conflict")
                               else "confirmed" if state == "resolved" else "unresolved")
-                observed = (item["account"], card, card_state)
+                written = item.get("_written_account", item["account"])
+                card = item.get("_written_card", card) if card == item["card"] else card
+                observed = (written, card, card_state)
                 key = (flow_id, role)
                 existing = projections.get(key)
-                if existing is None:
+                if existing is None or not existing[0]:  # a source that writes none does not speak against this one
                     projections[key] = (target["entity_id"], state, reason, *observed)
                 elif existing[0] != target["entity_id"]:
                     previous = entities.get(existing[0], {})
@@ -985,7 +1278,7 @@ def _project(evidence, collect_endpoints, staging):
                         projections[key] = (uncertain["entity_id"], "conflict", "conflicting_source_context", "", "", "conflict")
                 else:
                     old_account, old_card, old_card_state = existing[3:]
-                    account = min(value for value in (old_account, item["account"]) if value) if old_account or item["account"] else ""
+                    account = min(value for value in (old_account, written) if value) if old_account or written else ""
                     cards_disagree = bool(old_card and card and old_card != card)
                     unresolved_disagreement = old_card_state == "conflict" and not old_card or card_state == "conflict" and not card
                     merged_card = "" if cards_disagree or unresolved_disagreement else old_card or card
@@ -1004,16 +1297,20 @@ def _project(evidence, collect_endpoints, staging):
             if projection["card_state"] == "confirmed" and projection["entity_id"] in entities:
                 entities[projection["entity_id"]]["reliable_cards"].add(projection["endpoint_card"])
         projection = None  # Do not retain the final streamed endpoint during later passes.
-    for key, stated in banks.items():
-        # Bank texts that differ are kept with their records, never chosen between.
+    for key in banks.keys() | card_banks.keys():
+        # Bank texts that differ are kept with their records, never chosen between; what stands beside a card
+        # does not take away the one its account has.
+        stated = banks[key] or card_banks[key]
         entities[key]["bank"] = next(iter(stated)) if len(stated) == 1 else ""
-        if len(stated) > 1:
-            entities[key]["banks"] = sorted(stated)
+        if len(every := banks[key] | card_banks[key]) > 1:
+            entities[key]["banks"] = sorted(every)
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
-        beside = [card for card in target["cards"] if card != target["account_number"] and target["account_number"] not in card_ledgers.get(card, ())]
-        if beside:
-            target["unregistered_cards"] = beside
+        number = target["account_number"]
+        held = [card for card in target["cards"] if card != number and (
+            owners.get(card) == number if card in nodes else number in card_ledgers.get(card, ()))]
+        if held:
+            target["held_cards"] = held
         target["reliable_cards"] = sorted(target["reliable_cards"])
         target["names"] = sorted(target["names"])
         # Use the typed ledger number. Source associations do not establish
@@ -1027,8 +1324,13 @@ def _project(evidence, collect_endpoints, staging):
 def _names_own(data, item):
     """Whether the counterparty's number, its account before its card, is the record's own account or card."""
     own = data["endpoints"].get("self") or {}
-    keys = {account_keys.spelling_key(own[field]) for field in ("account", "card") if own.get(field)} - {None}
-    return account_keys.spelling_key(item["account"] or item["card"]) in keys
+
+    def written(end, field="account"):
+        return account_keys.spelling_key(end.get("_written_" + field, end.get(field)))
+
+    # Another currency's ledger of the account is no name for this one: money moved to it stays inside the account.
+    keys = {written(own), written(own, "card")} - {None}
+    return (written(item) or written(item, "card")) in keys
 
 
 def _same_scoped_card_observation(weak, weak_entity, strong_observed, strong_entity):
@@ -1081,6 +1383,7 @@ def _rebuild(case_id, evidence, staging):
                "auxiliary_records": evidence.auxiliary_count if isinstance(evidence, _CaseEvidence) else sum(data["role"] != "transaction" for *_, data in evidence),
                "evidence_records": evidence.record_count if isinstance(evidence, _CaseEvidence) else len(evidence),
                "note": "仅使用明确类型的来源声明；未提供机构、仅卡及矛盾关系保留局部缺口，不按姓名或余额合并。"}
+    claims = evidence.card_accounts if isinstance(evidence, _CaseEvidence) else {}
     # Raw evidence has served all decisions and summary counts. Retaining the
     # decoded journal during hashing and persistence duplicates the entire case.
     del evidence
@@ -1097,6 +1400,10 @@ def _rebuild(case_id, evidence, staging):
         db.x("delete from resolved_endpoints where case_id=?", [case_id])
         db.x("delete from resolution_entities where case_id=?", [case_id])
         db.x("delete from resolution_subject_aliases where case_id=?", [case_id])
+        db.x("delete from card_accounts where case_id=?", [case_id])
+        if claims:
+            _insert_projection("card_accounts", ["case_id", "card", "account"],
+                               [[case_id, card, account] for card in sorted(claims) for account in sorted(claims[card])])
         if entities:
             _insert_projection("resolution_entities", ["case_id", "entity_id", "kind", "account_number", "display_account", "bank", "details_json"],
                                ([case_id, item["entity_id"], item["kind"], item["account_number"], item["display_account"], item["bank"], _json(item)] for item in _consume_projection(entities)))
@@ -1202,26 +1509,25 @@ def _subject_aliases(entities):
     targets, a current card-only node or an identity conflict cannot transfer a
     user declaration to a ledger. Raw declarations remain stored on their key.
     A node that is its number answers for every former key of that number: they
-    differed only by the bank text and the kind of column it stood in. Where
-    another account holds the number as a card, it answers for the account keys.
-    Only the account register gives a card to an account: a row that writes both
-    side by side leaves the card's marks on the card.
+    differed only by the bank text and the kind of column it stood in. So does
+    the account that a card is judged to be of (``_card_accounts``), for the card.
     """
     candidates = defaultdict(set)
     for item in entities:
         candidates[item["entity_id"]].add(item["entity_id"])
-    registered = {item["entity_id"]: set(item["cards"]) - {item["account_number"], *item.get("unregistered_cards", ())} for item in entities}
-    held = set().union(*registered.values())
     for item in entities:
         settled = item["kind"] in {"account", "subaccount"} and item["status"] in {"resolved", "name_conflict"}
         numbered = item["entity_id"] == item["account_number"]
-        own_kinds = _FORMER_KINDS if numbered and item["account_number"] not in held else _FORMER_KINDS[:2] if numbered or settled else ()
+        own_kinds = _FORMER_KINDS if numbered else _FORMER_KINDS[:2] if settled else ()
         for bank in item.get("banks") or [item["bank"]] * bool(item["bank"]):
             for kind in own_kinds:
                 candidates[_entity_id(bank, kind, item["account_number"])].add(item["entity_id"])
-            for card in registered[item["entity_id"]] if settled else ():
-                for kind in ("card", "identifier"):
+            for card in item.get("held_cards", ()) if settled else ():
+                for kind in _FORMER_KINDS if _whole_number(card) else ("card", "identifier"):
                     candidates[_entity_id(bank, kind, card)].add(item["entity_id"])
+        for card in item.get("held_cards", ()):
+            if _whole_number(card):
+                candidates[card].add(item["entity_id"])
     return sorted((alias, next(iter(targets))) for alias, targets in candidates.items() if len(targets) == 1)
 
 
@@ -1396,7 +1702,7 @@ def registry(case_id):
         for item in items:
             item.pop("reliable_cards", None)
             item.pop("banks", None)
-            item.pop("unregistered_cards", None)
+            item.pop("held_cards", None)
         return {"case_id": str(cid), "resolution": summary(cid), "entities": items}
 
 

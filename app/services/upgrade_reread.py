@@ -231,15 +231,19 @@ from .cases import ServiceError
 #      whose status leaves it open, may be its original, nor where its number or the one its text names is another
 #      row's. A table that writes payer and payee pairs its 冲正 as well. 出 beside a minus counted as paid is marked
 #      where the ledger writes as many payments without one or paid the same amount.
-#  56  amount-sign-reading-v16: a direction that nothing but the sign of an amount tells counts with a question,
+#  56  A row whose income and expense stand in two columns keeps the own card written beside
+#      its own account (source_ledger.OWN_CARD_FIELD), which its case then reads on that account.
+#      A number with a character no reader sees keeps its typed evidence (evidence_resolution.number_text).
+#  57  amount-sign-reading-v16: a direction that nothing but the sign of an amount tells counts with a question,
 #      one for the whole table where neither its balances nor its classes show what a sign means.
-REREAD_GENERATION = 56
+#      出 beside a minus that nothing explains counts with a question; so does a card's bill its words alone explain.
+REREAD_GENERATION = 57
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {56: "6fc29d8b22b24bcc0b6f34876c6f51ae"}
+READINGS_PINNED = {57: "6fc29d8b22b24bcc0b6f34876c6f51ae"}
 
 
 def readings_digest():

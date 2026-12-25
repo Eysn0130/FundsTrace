@@ -1215,6 +1215,12 @@ create table if not exists resolved_endpoints (
 create table if not exists resolution_projection_versions (
     case_id integer primary key, card_version varchar not null
 );
+-- Every number judged to be a card or a subaccount, once for the case (evidence_resolution): one row names
+-- its node, several are the accounts it may be of, itself included.
+create table if not exists card_accounts (
+    case_id integer not null, card varchar not null, account varchar not null,
+    primary key (case_id, card, account)
+);
 create table if not exists resolution_subject_aliases (
     case_id integer not null, raw_account varchar not null, account varchar not null,
     primary key (case_id, raw_account)
@@ -1697,12 +1703,13 @@ def con():
                 # counterparty names no counterparty: the ledger did not pay itself. A record
                 # counted with another as one leg of the ledger has the ends that record states,
                 # so one posting has one pair of ends (the cells as written stay in raw_*).
+                # The bank a record writes is its own; only where it writes none does its account's entry give it.
                 effective_projection = f"""
                     with aliases as materialized (select * from card_account_aliases), keyed as (
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
                       {account_keys_sql},
-                      coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
-                      coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
+                      coalesce(case when {counterparty.sql_given('f.payer_bank')} then f.payer_bank end,nullif(p.bank,''),f.payer_bank) payer_bank,
+                      coalesce(case when {counterparty.sql_given('f.payee_bank')} then f.payee_bank end,nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
                       c.self_card self_source_card,
                       coalesce(case when pe.card_state='confirmed' then nullif(pe.endpoint_card,'') end,

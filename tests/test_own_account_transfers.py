@@ -470,6 +470,7 @@ def test_cells_an_upgrade_writes_in_place_are_read_at_once(client, database, mak
     database.con().execute(f"copy (select source_id,{columns} from import_identity_cells where case_id={int(case_id)}) to '{cells}' (format parquet)")
     database.x("delete from import_identity_cells where case_id=?", [case_id])
     database.x("delete from flow_source_cards where case_id=?", [case_id])
+    database.x("delete from card_accounts where case_id=?", [case_id])
     # A library written before the reading noted the way of such a row on its record.
     database.x("""update import_records set details_json=json_merge_patch(details_json,'{"own_account_direction":null}')
         where case_id=? and contains(details_json,'"own_account_direction"')""", [case_id])
