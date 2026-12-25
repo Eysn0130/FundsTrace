@@ -15,6 +15,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from fastapi import HTTPException
+from openpyxl.utils.datetime import from_excel
 
 from ... import account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
 from ... import event_resolution, ledger_sequences, scoped_flows, source_ledger, table_amount_sign, table_financial, table_import, table_mapping, table_time_formats, transaction_time
@@ -129,7 +130,10 @@ def _originals(case_id, revision, rows):
     by_id, layouts = {row["id"]: row for row in rows}, {}
     for loc in trace_review._locators(case_id, ids, include_ledger=True, every_source=True):
         if not loc["ledger_evidence"] and loc["direction_basis"] == table_amount_sign.BOOK_BASIS:
-            loc = _turned_locator(case_id, by_id[loc["flow_id"]], loc, layouts)
+            member = loc["source_id"], loc["member_path"]
+            if member not in layouts:
+                layouts[member] = trace_review._original_layout(case_id, loc)[0]
+            loc = trace_review._turned_locator(by_id[loc["flow_id"]], loc, layouts[member])
         if not loc["suffix"] or not loc["ledger_evidence"] or loc["disposition"] not in {"imported", "duplicate"}:
             return
         book = books.setdefault((loc["source_id"], loc["member_path"], loc["header_scope"]), {})
@@ -169,29 +173,11 @@ def _originals(case_id, revision, rows):
     return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers)
 
 
-def _turned_locator(case_id, row, loc, layouts):
-    """The locator of a posting in a ledger whose flags all say the opposite of its balances
-    (``table_amount_sign.BOOK_BASIS``). Its import keeps no snapshot, since the flag as written states another way
-    than the one booked. What was booked stands in for it here, and `_turned_posting` holds it against the cells."""
-    key = loc["source_id"], loc["member_path"]
-    if key not in layouts:
-        layouts[key] = trace_review._original_layout(case_id, loc)[0]
-    header = trace_review._physical_header(loc, layouts[key])
-    ends = [row["self_account"] == row[side + "_account"] for side in ("payee", "payer")]
-    if not header or not row["raw_self_account"] or ends[0] == ends[1]:
-        return loc
-    clocks = {key: row[key] and transaction_time.text(row[key]) for key in ("trade_time", "trade_time_utc")}
-    booked = {**clocks, "amount": str(row["amount"]), "balance": None if row["balance"] is None else str(row["balance"]),
-              "currency": row["currency"], **{name: row["raw_" + name] or "" for name in ("self_account", "payer_account", "payee_account")}}
-    return {**loc, "header_scope": header, "turned": True, "ledger_evidence": card_queue._json({
-        "kind": "financial", "header_scope": int(header), "direction": "in" if ends[0] else "out", "row": booked,
-        "reported_status": loc["reported_status"] or "unknown"})}
-
-
 def _turned_posting(row, loc, booked, line, columns):
-    """Whether the cells of a `_turned_locator` posting write what was booked, and its flag plainly the opposite way.
+    """Whether the cells of a `trace_review._turned_locator` posting write what was booked, and its flag plainly the opposite way.
 
-    The way itself is not proved here: `_assess` asks the balances for it, row by row."""
+    The way itself is not proved here: `_assess` asks the balances for it, row by row. They prove it for money held;
+    that the ledger is no debt, the import has shown by the interest it pays (`table_amount_sign`)."""
     if (booked["reported_status"] not in {"unknown", "source_reported_success"} or loc["time_evidence_limited"]
             or not loc["time_evidence"] or not table_time_formats.validate_source_time_evidence(loc["time_evidence"])):
         return False
@@ -206,6 +192,13 @@ def _turned_posting(row, loc, booked, line, columns):
     if error or amount is None or amount <= 0:  # A minus beside the flag says the way too: two marks, not one.
         return False
     stamps = json.loads(loc["time_evidence"])["values"]
+
+    def same_time():
+        """The cell the import read, or a date cell of the workbook, which stores a number of days."""
+        cell = line[columns["trade_time"][0]["index"]]
+        if cell["kind"] != "number":
+            return stamps[0]["raw"] == text("trade_time")
+        return from_excel(float(cell["value"])).replace(microsecond=0) == row["trade_time"].replace(microsecond=0)
     values = [table_import._text(cell["value"]) if cell["present"] else "" for cell in line]
     written = table_import._written_currency(values, columns)
     return (row["raw_self_account"] in {text(field, place) for field in ("self_account", "self_card")
@@ -214,7 +207,7 @@ def _turned_posting(row, loc, booked, line, columns):
             and (written or "CNY") == row["currency"] and not any(table_import._unbound_currency_columns(
                 [cell["header"] or "" for cell in line], columns))
             and len(stamps) == 1 and stamps[0]["role"] == "transaction"
-            and stamps[0]["column_index"] == columns["trade_time"][0]["index"] + 1 and stamps[0]["raw"] == text("trade_time")
+            and stamps[0]["column_index"] == columns["trade_time"][0]["index"] + 1 and same_time()
             and stamps[0]["basis"] in {"source_wall_clock", "explicit_offset"}
             and table_import._time(stamps[0]["wall_clock"]) == row["trade_time"]
             and transaction_time.clock({"trade_time_utc": stamps[0]["utc"]}) == row["trade_time_utc"])
@@ -623,9 +616,9 @@ def _book(case_id, revision, rows, locators):
               "本笔入账": material[0], "全部候选出账": material[1:]}
     digest = sha256(card_queue._json([source, first["sha256"], first["member_sha256"], first["parser_version"],
                                     ids, packet]).encode()).hexdigest()
-    # Split columns and statements without a counterparty extend the rule
-    # proof only. Neither grants a new model question about these cells.
-    return _Window(rows, None if split or own_only else packet, digest, verdicts,
+    # Split columns, statements without a counterparty and turned flags extend
+    # the rule proof only. None grants a new model question about these cells.
+    return _Window(rows, None if split or own_only or any(loc.get("turned") for _, loc in entries) else packet, digest, verdicts,
                    tuple((source, loc["record_no"]) for _, loc in entries), peers)
 
 

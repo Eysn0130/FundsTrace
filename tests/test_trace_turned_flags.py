@@ -19,14 +19,27 @@ _BEFORE = [("in", E, "300.00", "转账"), ("out", E, "20.00", "转账"), ("in", 
 _STEP = [("in", B, "100.03", "转账"), ("out", C, "20.01", "转账"), ("out", D, "30.02", "转账"), ("in", E, "5.00", "转账")]
 
 
-def _case(client, make_case, *, wrong, step=_STEP):
+def _workbook(rows):
+    from io import BytesIO
+    from openpyxl import Workbook
+    book, out = Workbook(), BytesIO()
+    for row in [HEADERS, *rows]:
+        book.active.append(row)
+    book.save(out)
+    return out.getvalue()
+
+
+def _case(client, make_case, *, wrong, step=_STEP, dates=False):
     balance, rows = Decimal("1000.00"), []
     for number, (way, other, amount, text) in enumerate([*_BEFORE, *step]):
         balance += Decimal(amount) if way == "in" else -Decimal(amount)
         stamp = datetime(2030, 2, 1, 9) + timedelta(days=30 * number)
-        rows.append([f"{stamp:%Y-%m-%d %H:%M:%S}", A, other, amount, FLAG[OTHER[way] if wrong else way], f"{balance:.2f}", "CNY", text])
+        rows.append([stamp if dates else f"{stamp:%Y-%m-%d %H:%M:%S}", A, other, amount, FLAG[OTHER[way] if wrong else way], f"{balance:.2f}", "CNY", text])
     cid = make_case(f"SYN turned flags {wrong}")
-    imported(client, cid, _csv(HEADERS, rows), "turned.csv")
+    if dates:
+        imported(client, cid, _workbook(rows), "turned.xlsx")
+    else:
+        imported(client, cid, _csv(HEADERS, rows), "turned.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     return cid, rows_by(client, cid)
 
@@ -46,6 +59,34 @@ def test_mixed_money_has_the_same_range_as_where_the_flags_are_right(client, mak
         found.append(_range(client, cid, ids[(B, A, "100.03")]))
     # 50.03 left before the next receipt. The older money, 1,280.93 or 10.00, could have paid all of it or 10.00.
     assert found[0] == found[1] == (lower, "50.03")
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+@pytest.mark.parametrize("place", ["inside", "just before"])
+def test_a_row_that_says_it_is_a_reversal_leaves_the_step_open_either_way(client, make_case, wrong, place):
+    """The flag beside it may name the payment taken back: only the balances tell its way, in a turned ledger too."""
+    spent = ("out", E, "1270.93", "冲正" if place == "just before" else "转账")
+    step = [spent, _STEP[0], (*_STEP[1][:3], "冲正" if place == "inside" else "转账"), *_STEP[2:]]
+    cid, ids = _case(client, make_case, wrong=wrong, step=step)
+    trace(client, cid, ids[(B, A, "100.03")])
+    assert _range(client, cid, ids[(B, A, "100.03")]) is None
+
+
+def test_date_cells_of_a_workbook_are_read_as_the_import_read_them(client, make_case):
+    cid, ids = _case(client, make_case, wrong=True, dates=True)
+    assert _bases(cid) == {"source_flag_reversed_by_balances"}
+    trace(client, cid, ids[(B, A, "100.03")])
+    assert _range(client, cid, ids[(B, A, "100.03")]) == ("0.00", "50.03")
+
+
+def test_drawn_payments_of_a_turned_ledger_are_checked_against_their_cells(client, make_case):
+    """1,280.93 left before the inflow: all that went out after it came from it."""
+    from app.services import trace_review
+    cid, ids = _case(client, make_case, wrong=True, step=[("out", E, "1280.93", "转账"), *_STEP])
+    anchor, paid = ids[(B, A, "100.03")], [ids[(A, C, "20.01")], ids[(A, D, "30.02")]]
+    assert sorted(trace(client, cid, anchor)["picked_ids"]) == sorted(paid)
+    stored = trace_review._stored(cid, [int(row) for row in paid])
+    assert {row["business_status"] for row in stored.values()} == {"verified"} and len(stored) == 2
 
 
 @pytest.fixture
@@ -78,5 +119,5 @@ def test_a_cell_that_says_otherwise_refuses_the_posting(turned, heading, value):
 def test_a_status_that_is_not_plain_success_refuses_the_posting(turned):
     check, calls = turned
     for row, loc, booked, line, columns in calls:
-        assert not check(row, loc, {**booked, "reported_status": "failed"}, line, columns)
+        assert not check(row, loc, {**booked, "reported_status": "explicit_failure"}, line, columns)
         assert not check(row, {**loc, "time_evidence": None}, booked, line, columns)

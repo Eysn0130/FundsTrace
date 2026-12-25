@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
-from .. import table_import, time_precision, transaction_time
+from .. import table_amount_sign, table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
 from . import import_layout_trial, import_report, imports, trace_group_evidence
 from .cases import ServiceError
@@ -2253,6 +2253,23 @@ def _physical_header(locator, document):
         return str(header)
 
 
+def _turned_locator(row, locator, document):
+    """The locator of a posting in a ledger whose flags all say the opposite of its balances
+    (``table_amount_sign.BOOK_BASIS``). Its import keeps no snapshot, since the flag as written states another way
+    than the one booked. What was booked stands in for it here, and proves nothing until it is held against the cells
+    (`_counterparty_column_verdict`, `trace_route._turned_posting`)."""
+    header = _physical_header(locator, document)
+    ends = [row["self_account"] == row[side + "_account"] for side in ("payee", "payer")]
+    if not header or not row["raw_self_account"] or ends[0] == ends[1]:
+        return locator
+    booked = {**{key: row[key] and transaction_time.text(row[key]) for key in ("trade_time", "trade_time_utc")},
+              "amount": str(row["amount"]), "balance": None if row["balance"] is None else str(row["balance"]), "currency": row["currency"],
+              **{name: row["raw_" + name] or "" for name in ("self_account", "payer_account", "payee_account")}}
+    return {**locator, "header_scope": header, "turned": True, "ledger_evidence": json.dumps({
+        "kind": "financial", "header_scope": int(header), "direction": "in" if ends[0] else "out", "row": booked,
+        "reported_status": locator["reported_status"] or "unknown"}, ensure_ascii=False)}
+
+
 def _two_ended_region(locator, evidence, *, document=None):
     """For a table with a payer and a payee on every row: the header row and each end's account column."""
     header = _physical_header(locator, document) if document is not None else locator["header_scope"]
@@ -2277,6 +2294,9 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, 
         return row["id"], _verification_receipt(revision, row["id"], status, reason, candidate, citation, automatic=True,
                                                 anchor_id=anchors.get(int(row["id"])), record=identity)
     document, evidence = _original_layout(case_id, entries[0][1])
+    entries = [(row, _turned_locator(row, locator, document)
+                if not locator["ledger_evidence"] and locator.get("direction_basis") == table_amount_sign.BOOK_BASIS else locator)
+               for row, locator in entries]
     plans, positions, extra = {}, set(), set()
     result = {}
     for row, locator in entries:
