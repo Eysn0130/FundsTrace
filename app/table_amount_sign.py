@@ -2723,7 +2723,8 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
     ``minuses`` receives each row counted as paid by its 出 and minus alone, in a ledger that writes as many payments
     without one or paid the same amount so: it counts, and is asked about, since it may be money back (2026-12-24).
     ``received_back`` receives each 出 with a minus that counts as received if it is left to a question: only so do
-    the balances about it close, or, where they do not tell, two rows like it at least were received and none paid.
+    the balances about it close, or, where they do not tell, two rows like it at least were received and none paid,
+    in a ledger that writes most of its payments without a minus.
 
     A negative beside a flag: 出 with a minus is a payment in a table that
     writes its payments so, and a payment taken back in a table that writes
@@ -2734,9 +2735,9 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
     (reversal and refund wording is only corroboration: such a row speaks for
     its like, never for a plain one); and, with no row proved, a ledger where
     every 出 is negative and every 进 positive, whose minus is notation.
-    A minus no balance reads is notation where a card's repayments are printed so (_spelled), else money that
-    came back where a like row that went through stands before it (_takes_back) and the table did not change its
-    notation (_turns). Any other negative has no direction and goes to
+    A minus no balance reads is notation where a card's repayments are printed so (_spelled). Beside 进 it is else
+    money given back where a like row that went through stands before it (_takes_back) and the table did not change
+    its notation (_turns); beside 出 such a row proves nothing. Any other negative has no direction and goes to
     2+1; a positive beside a flag always has the flag's, unless a proved deposit's balances turn it.
     """
     outcomes = {}
@@ -2883,6 +2884,9 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
             elif bare and fact["flag"] == "in" and until and fact["time"] <= until:
                 # The turn of the notation may print one row both ways: then the other one counts.
                 direction = None if (fact["amount"], fact["time"]) in received else ("in", "explicit_direction")
+            elif bare and fact["flag"] == "out" and _takes_back(fact, likes, printed, refunds.get(key)) is not None:
+                # A payment like it before proves nothing (2026-12-25): it counts as paid, and asks.
+                direction = taken[key] = None
             elif bare and (back := _takes_back(fact, likes, printed, refunds.get(key))) is not None:
                 direction = taken[key] = None
                 if not turns[fact["flag"]] and not back.get("doubt"):
@@ -2919,7 +2923,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
                 if key in contrary:
                     shown_ways = [ledgers.closes(fact, owed=True) if fact["time"] is not None else set(), set(map(_turned, told))]
                 seen = next((way for way in shown_ways if len(way) == 1), None)
-                if seen == {"in"} or seen is None and likely[bool(fact["held"])]:
+                if seen == {"in"} or seen is None and not unclear and not minus_is_out and likely[bool(fact["held"])]:
                     received_back.add(key)
             outcomes[key] = (("direction", *direction) if direction else
                              ("question", CONFLICT if fact["flag"] == "in" and not fact["held"] else "negative_amount"))
