@@ -164,7 +164,7 @@ def test_a_currency_note_compound_still_holds_a_table_by_the_foreign_account_it_
 def test_a_bound_currency_cell_reads_the_yuan_sign_as_cny_and_nothing_unlisted(
         client, make_case, suffix, value, currency):
     # The bound cell keeps its raw text (no NFKC), so the half- and full-width
-    # signs are read on their own; an unlisted code stays pending.
+    # signs are read on their own; an unlisted code counts as written, its currency open (2026-12-24).
     cid = make_case(f"Synthetic bound currency {value}")
     rows = [[*HEAD.split(","), "币种"], [*ROW.split(","), value]]
     source = register(client, cid, ("plain" + suffix, _encode(rows, suffix)))
@@ -173,8 +173,8 @@ def test_a_bound_currency_cell_reads_the_yuan_sign_as_cny_and_nothing_unlisted(
         assert row["reason_code"] == "transaction_valid"
         assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
     else:
-        assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
-        assert funds(client, cid)[0] == 0
+        assert row["disposition"] == "imported" and table_amount_sign.QUESTION in row["details"]
+        assert funds(client, cid) == (1, [{"currency": value, "amount": "12.34"}])
 
 
 @pytest.mark.parametrize("value,booked", [("USD", None), ("美元", None), ("XYZ", None), ("", "12.34"),

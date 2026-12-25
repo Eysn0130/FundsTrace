@@ -1,5 +1,6 @@
 """What names an open currency and what does not, how it is asked about, and that older readings stand as they were."""
 import io
+import json
 
 from openpyxl import Workbook
 import pytest
@@ -35,7 +36,8 @@ def _asked(plan):
     ("840", "人民币", "840"), ("韩元", "人民币", "韩元"), ("日币", "人民币", "日币"), ("美钞", "人民币", "美钞"),
     ("港元户", "人民币", "港元户"), ("韩元", "美元", "韩元"), ("0840", "美元", "USD"), ("0840", "人民币", "0840"),
     *((cell, "人民币", cell) for cell in ("578", "挪威克朗", "外币", "外汇", "非人民币", "其他币种", "美元(现钞)", "美元-840", "HK$", "€", "$",
-                                          "USD/CNY", "韩元(KRW)", "US", "现汇")),
+                                          "USD/CNY", "韩元(KRW)", "US", "现汇", "KZT", "USD1", "840USD", "DOLLAR", "USA", "OTHER",
+                                          "NON-CNY", "XYZ", "398", "104", "012")),
     ("美元(现钞)", "美元", "USD"), ("USD/CNY", "美元", "USD/CNY"), ("A1", "人民币", "CNY"), ("未知", "人民币", "CNY"),
     ("人民币万元", "人民币", None), ("万元", "人民币", None), ("人民币万元", "美元", None)])
 def test_another_column_names_no_cell_that_speaks_of_another_currency_or_writes_a_scale(cell, account, counted):
@@ -118,3 +120,55 @@ def test_each_sheet_that_names_a_foreign_currency_asks_once():
     book.save(raw)
     plan = table_import.parse(raw.getvalue(), suffix=".xlsx", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
     assert [row["currency"] for row in plan["rows"]] == [""] * 4 and _asked(plan) == [3, 3]
+
+
+def _plain(*lines):
+    width = max(map(len, lines))
+    return table_import.parse("\n".join(",".join([*line, *[""] * (width - len(line))]) for line in lines).encode(), suffix=".csv",
+                              _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+
+
+PLAIN = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"]
+
+
+def _currencies(plan):
+    return [row["currency"] for row in plan["rows"]]
+
+
+def test_a_foreign_flag_is_seen_whatever_its_row_lacks_and_wherever_the_columns_stand():
+    near, far = _row(day=1)[:5], _row(day=2)[:5]
+    other = [["本方账号", "对方账号", "交易时间", "收付标志", "摘要", "交易金额"],
+             [OWN, near[2], "2024-01-03 10:00:00", "借-美元", "货款", "50.00"], [OWN, near[2], "2024-01-04 10:00:00", "贷", "货款", "50.00"]]
+    assert _currencies(_plain(PLAIN, near, far, *other))[-1] == "币种待定"
+    for flag in ("借-韩元", "借-外汇"):
+        plan = _plain(PLAIN, near, ["不详", OWN, near[2], flag, ""], far)
+        assert _currencies(plan) == ["币种待定"] * 2 and _asked(plan)
+
+
+@pytest.mark.parametrize("words", ["美元活期账户", "美元帐户", "对公美元账户", "本公司美元账户", "此账户为美元户", "美元往来户", "美元流水", "以美元计",
+                                   "按美元计价", "美元(USD)", "USD(美元)", "本外币账户"])
+def test_a_remark_outside_the_table_is_read_as_the_words_without_its_label(words):
+    rows = _row(day=1)[:5], _row(day=2)[:5]
+    for lines in ([["备注：" + words], PLAIN, *rows], [["备注：", words], PLAIN, *rows], [PLAIN, *rows, ["备注：" + words]]):
+        plan = _plain(*lines)
+        assert _currencies(plan) == [""] * 2 and len(_asked(plan)) == 1
+    for words in ("购汇美元", "美元结汇", "美元货款", "汇出 USD 100"):
+        assert _currencies(_plain(["备注：" + words], PLAIN, *rows)) == ["CNY"] * 2
+
+
+@pytest.mark.parametrize("column", [3, 6])
+def test_an_unread_payment_s_own_words_leave_the_table_in_yuan(column):
+    head = [*PLAIN[:3], "对方户名", *PLAIN[3:], "备注"]
+    first, last = ([*row[:3], "合成", *row[3:5], ""] for row in (_row(day=1), _row(day=3)))
+    broken = ["", OWN, first[2], "合成", "借", "见附件", ""]
+    broken[column] = "美元账户"
+    assert _currencies(_plain(head, first, broken, last)) == ["CNY"] * 2
+
+
+def test_each_foreign_currency_of_a_sheet_asks_with_its_own_line():
+    parts = [([f"{name}账户交易明细"], PLAIN, _row(day=day)[:5]) for day, name in enumerate(("美元", "港币", "美元"), 1)]
+    plan = _plain(*(line for part in parts for line in part))
+    assert _currencies(plan) == [""] * 3 and _asked(plan) == [3, 6]
+    questions = [json.loads(record["details"][unit_statement_reading.CURRENCY_QUESTION_FIELD]) for record in plan["records"]
+                 if record["details"].get(unit_statement_reading.CURRENCY_QUESTION_FIELD)]
+    assert [(question["line"], question["candidates"]) for question in questions] == [(1, ["CNY", "USD"]), (4, ["CNY", "HKD"]), (7, ["CNY", "USD"])]
