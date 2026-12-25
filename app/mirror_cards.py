@@ -1,4 +1,4 @@
-"""Transfers whose one book names the other's card where the other book is of an account (``card``, v37).
+"""Transfers whose one book names the other's card where the other book is of an account (``card``, v40).
 
 A pays B, and A's book writes B's card. The two rows then stand on two relations, and either book counts the
 transfer. What ties the card to B's book is a row of that book that prints it, or the account table of the case.
@@ -89,12 +89,13 @@ _COLUMNS = """f.id,f.payer_account,f.payee_account,f.self_account,f.payer_name,f
 
 def _moves(case_id):
     """Put every movement of a book into a narrow temp table, with the number its other end writes: typed evidence keeps
-    that beside the key. The accounts of a large case are read this once (large reads: one of the view at a time)."""
+    that beside the key. Numbers proved one ledger are that ledger, as in effective_flows. The accounts of a large case are
+    read this once (large reads: one of the view at a time)."""
     db.x("drop table if exists _card_moves")
     db.x(f"""create temp table _card_moves as
         with typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nullif(endpoint_account,'')) number
             from resolved_endpoints where case_id=? and role in ('payer','payee'))
-        select m.* exclude(role,raw),{_KEY.format("coalesce(e.number,m.raw)")} number from (
+        select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own),{_KEY.format("coalesce(e.number,m.raw)")} number from (
             select f.id,f.self_account own,f.raw_self_account raw_own,f.self_account=f.payer_account paying,f.amount,f.currency,
                 coalesce(f.trade_time_utc,f.trade_time) clock,
                 case when f.self_account=f.payer_account then 'payee' else 'payer' end as role,
@@ -102,7 +103,8 @@ def _moves(case_id):
             from ledger_key_flows f where f.case_id=? and f.amount>0 and f.currency in {mirror_pairs._CURRENCIES_SQL}
                 and f.trade_time is not null and coalesce(f.self_account,'')<>''
                 and f.self_account in (f.payer_account,f.payee_account) and f.payer_account is distinct from f.payee_account) m
-        left join typed e on e.flow_id=m.id and e.role=m.role""", [case_id, case_id])
+        left join typed e on e.flow_id=m.id and e.role=m.role
+        left join standing_ledger_identities i on i.case_id=? and i.member=m.own""", [case_id, case_id, case_id])
 
 
 def _rows(case_id, links, settled):

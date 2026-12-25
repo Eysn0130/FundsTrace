@@ -124,14 +124,16 @@ def test_a_short_or_lettered_value_still_keys_its_row(client, make_case):
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
 
 
-@pytest.mark.parametrize("value,reason", [("6222****1111", "own_identity_masked"),
-                                          # All zeros are a placeholder (counterparty.is_placeholder): no own number.
-                                          ("00000000", "missing_identity"),
-                                          ("6.22E+18", "unsafe_account_number")])
-def test_a_masked_zero_or_scientific_value_leaves_its_row_waiting(client, make_case, value, reason):
+@pytest.mark.parametrize("value,reason", [
+    # How the own account is written withholds no money (user ruling of 2026-12-24).
+    ("6222****1111", "transaction_valid"), ("6.22E+18", "transaction_valid"),
+    # All zeros are a placeholder (counterparty.is_placeholder): no own number.
+    ("00000000", "missing_identity")])
+def test_only_an_own_cell_that_writes_no_account_leaves_its_row_waiting(client, make_case, value, reason):
     content = lines(["账/卡号", *TAIL], [CARD, *ROWS[0]], [value, *ROWS[1]])
     view = preview(client, make_case(reason), content)
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, reason: 1}
+    assert view["table_summary"]["reason_counts"] == (
+        {"transaction_valid": 2} if reason == "transaction_valid" else {"transaction_valid": 1, reason: 1})
 
 
 def test_a_joined_counterparty_column_is_not_the_owner(client, make_case):
@@ -254,6 +256,20 @@ def test_a_blank_own_cell_the_chain_does_not_carry_stays_waiting(client, make_ca
 
 
 
+@pytest.mark.parametrize("cell", ["", "无", "-", "*", "0", "0000000000", "NULL"])
+@pytest.mark.parametrize("place", [0, 1, 2])
+def test_an_own_cell_not_given_beside_a_counterparty_account_never_fails_the_file(client, make_case, place, cell):
+    """The other rows are counted, and the middle one by the account its balances carry."""
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "账户余额"]
+    rows = [["2024-01-05 09:00:00", "收", "100.00", "1100.00"], ["2024-01-06 09:00:00", "付", "20.00", "1080.00"],
+            ["2024-01-07 09:00:00", "付", "30.00", "1050.00"]]
+    content = lines(head, *([row[0], cell if place == n else "SYN-ACCT-01", f"SYN-PEER-0{n}", *row[1:]]
+                            for n, row in enumerate(rows)))
+    view = preview(client, make_case(f"{place}{cell}"), content)
+    assert view["table_summary"]["reason_counts"] == (
+        {"transaction_valid": 3} if place == 1 else {"transaction_valid": 2, "missing_identity": 1})
+
+
 def test_a_value_with_no_digit_never_keys_its_row(client, make_case):
     for heading in ("公司账号", "账/卡号"):
         content = lines([heading, *TAIL], [CARD, *ROWS[0]], ["张三", *ROWS[1]])
@@ -266,18 +282,21 @@ def test_a_value_with_no_digit_never_keys_its_row(client, make_case):
     ["查询账号", "交易时间", "交易金额", "收付标志", "对方账号", "商户名称", "商户单号", "交易状态"],
     ["查询账号", "交易时间", "交易金额", "收付标志", "对方账号", "商户名称", "交易单号", "交易状态"],
 ])
-def test_a_payment_institution_layout_keeps_its_guard(client, make_case, head):
+def test_a_query_account_is_the_own_one_in_a_payment_institution_layout(client, make_case, head):
+    """The heading 查询账号 says whose account it is; the merchant columns beside it do not (2026-12-24)."""
     row = ["SYN-Q-1", "2025-01-03 10:12:13", "100.10", "收", "SYN-PEER", "某商户", "SYN-ORDER-1", "成功"]
     view = preview(client, make_case(str(head)), lines(head, row))
-    assert view["table_summary"]["accepted"] == 0
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
+    assert own(view) == {("self_account", "1")}
 
 
 @pytest.mark.parametrize("name", ["微信支付账单流水.csv", "支付宝交易明细.csv"])
-def test_a_wallet_bill_keeps_its_guard(client, make_case, name):
+def test_a_file_name_does_not_change_whose_the_query_account_is(client, make_case, name):
     head = ["查询账号", "交易时间", "交易金额", "收付标志", "对方账号", "商户名称"]
     row = ["SYN-Q-1", "2025-01-03 10:12:13", "100.10", "收", "SYN-PEER", "某商户"]
     view = preview(client, make_case(name), lines(head, row), filename=name)
-    assert view["table_summary"]["accepted"] == 0
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
+    assert own(view) == {("self_account", "1")}
 
 
 def _pairs(case):

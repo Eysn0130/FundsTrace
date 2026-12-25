@@ -109,8 +109,8 @@ def test_what_is_not_certain_waits_and_is_counted_as_written(client, make_case, 
 
 
 def test_only_this_payment_is_read_as_the_account(client, make_case):
-    """Another payment to the same card, with no receipt, stays with the card."""
-    cid = _case(client, make_case, _book(A, CA, PAID, ("2041-03-25 10:00:00", "出", CB, "70.00")), _book(B, CB, GOT))
+    """Another payment to a card of two accounts, with no receipt, stays with the card."""
+    cid = _case(client, make_case, _book(A, CA, PAID, ("2041-03-25 10:00:00", "出", CB, "70.00")), _book(B, "", GOT), SEVERAL)
     assert _state(client, cid) == (["card"], 2, 0)
     ends = {row["amount"]: row["payee_account"] for row in db.q_raw(
         "select cast(amount as int) amount,payee_account from effective_flows where case_id=? and self_account=payer_account", [cid])}

@@ -1,4 +1,4 @@
-"""Transfers two ledgers both write, each naming the other, counted once where one ledger is whole (``mutual``, v36).
+"""Transfers two ledgers both write, each naming the other, counted once where one ledger is whole (``mutual``, v39).
 
 Two account books that each write the other's account, one amount paid out here and received there within
 TOLERANCE, are one transfer when nothing else in either book could be its counterpart: over REACH either side as

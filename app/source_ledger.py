@@ -156,7 +156,7 @@ def validate(encoded):
                 or type(proof["column_index"]) is not int or not 1 <= proof["column_index"] <= table_import.MAX_COLUMNS):
             raise ValueError("来源存款字面与记账方向不一致")
     elif (not unoriented and table_import._enum(value["source_direction"]) not in directions
-            and table_amount_sign.flag_word(table_import._enum(value["source_direction"])) != value["direction"]):
+            and table_amount_sign.flag_word(table_import._enum(value["source_direction"]), beside=True) != value["direction"]):
         # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too.
         raise ValueError("来源标注方向不一致")
     if value["source_currency"] and value["source_currency"] not in table_import._ISO_CURRENCIES:
@@ -255,8 +255,9 @@ def install_source_views(connection):
     # A card a table states beside its own account, and beside no other
     # account, is that account's card (F34): flows naming the card are read on
     # the account. A card stated beside two accounts names neither (a binding,
-    # F48). Sources with typed endpoints keep their own card relations
-    # (evidence_resolution), so their rows state no alias here.
+    # F48).
+    # A case with typed sources judges each number once for every table
+    # (card_accounts, evidence_resolution), so its rows are read there.
     # A user's "same" answer about a payment to such a number and the receipt
     # on an own account states the alias too (mirror_card_aliases, F34 ruling
     # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
@@ -281,10 +282,11 @@ def install_source_views(connection):
 
 # The texts of the views over cards and visible records. Each takes the relations it reads by name, so that one
 # text serves both the view over every record and scoped_flows, which gives it the few records asked for.
-def card_bindings_sql(flows="flows", cards="flow_source_cards", endpoints="resolved_endpoints"):
+def card_bindings_sql(flows="flows", cards="flow_source_cards", judged="card_accounts"):
     return f"""
-        select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from (select * from {cards} where (case_id,flow_id) not in (select case_id,flow_id from {endpoints})) c
+        select case_id,card,account from {judged}
+        union all select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
+        from (select * from {cards} where case_id not in (select case_id from resolution_state)) c
         join {flows} f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
@@ -1301,7 +1303,8 @@ def direction_question_export_note(count, counts=None):
 
 _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
                    "payer": "付款方格", "payee": "收款方格",
-                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格"}
+                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格",
+                   "currency": "币种格"}
 
 
 def direction_question_note(case_id, flow_id):
@@ -1323,7 +1326,7 @@ def direction_question_note(case_id, flow_id):
     question = json.loads(details[QUESTION])
     cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
-    subject = "是否动账" if question.get("field") == "status" else "收付方向"
+    subject = {"status": "是否动账", "currency": "币种"}.get(question.get("field"), "收付方向")
     return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
 
 

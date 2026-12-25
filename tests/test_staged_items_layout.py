@@ -2,6 +2,7 @@
 import copy
 import datetime as dt
 import sqlite3
+import time
 from decimal import Decimal
 
 import pytest
@@ -76,6 +77,10 @@ def test_public_full_staging_page_limit_aborts_and_retry_preserves_original(clie
         patch.setattr(imports, '_bind_table_plan', restrict)
         patch.setattr(staging.StagedMap, 'flush', observed_flush)
         failed = complete(client, cid, view)
+    # The job shows its error a moment before its thread lets go of the plan.
+    until = time.monotonic() + 10
+    while time.monotonic() < until and not all(store._closed for store in limits):
+        time.sleep(.01)
     assert limits and all(store._closed for store in limits)
     assert full_errors == [sqlite3.SQLITE_FULL]
     assert failed['stage'] == 'error' and failed['result'] is None

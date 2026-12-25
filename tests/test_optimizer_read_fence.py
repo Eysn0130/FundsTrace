@@ -240,6 +240,9 @@ def test_snapshot_binding_change_while_waiting_for_admission_fails_without_retry
         def __exit__(self, *args):
             return admission.__exit__(*args)
 
+        def _is_owned(self):
+            return admission._is_owned()
+
     def no_retry(*args, **kwargs):
         raise AssertionError("binding change must not initialize or open another reader")
 

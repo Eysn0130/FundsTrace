@@ -245,20 +245,24 @@ def declared_references(case_id, flow_ids):
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
+    ``ledgers_read``: the caller is ``account_identity``, deriving the case
+    again under the identities it has just read.
     """
     from . import account_identity, account_keys, mirror_cards, mirror_pairs, same_side_pairs
     # What the last rebuild read a card as is found again below; nothing before that may rest on it.
     mirror_cards.clear(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
-    # Which keys are one ledger: stored only and read by nothing yet, so it is read after this
-    # transaction and cannot fail it.
-    account_identity.read_later(case_id)
+    # Which keys are one ledger is read from the whole case after this transaction, which it cannot
+    # fail: until then no identity stands and everything below counts each record as written. An
+    # answer about a pair changes no record, and the identities stand through it.
+    if not ledgers_read and pair_decision is None:
+        account_identity.read_later(case_id)
     result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
                              pair_decision=pair_decision)
     # Same-side folds read event membership and come before the two-ledger

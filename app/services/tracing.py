@@ -15,6 +15,7 @@ put back by an automatic step. Callers own the case transaction.
 """
 import contextlib
 import json
+import threading
 from datetime import datetime, time, timedelta
 
 from app import counterparty, db, ledger_navigation, principal_ledger, scoped_flows
@@ -1075,13 +1076,13 @@ def _follow_failed(case_id, error):
     refresh_later(case_id)
 
 
-def _catch_up(case_id, *, report=True):
+def _catch_up(case_id, *, report=True, end=None):
     """Decide again the steps the answers since can reach. False when there are none known, or more waits.
 
     ``report``: the automatic steps it took off are said by the next refresh the page asks for."""
     if case_id not in _reach:
         return False
-    with db.transaction(), _redrawing(case_id):
+    with _redrawing(case_id, end):
         reach = _reach.pop(case_id, None)
         if reach is None:
             return not needs_refresh(case_id)
@@ -1236,54 +1237,112 @@ def _exists(case_id):
 _refresh_locks = {}
 # The cases whose background refresh is asked for and not begun: one does for every change until it begins.
 _asked = set()
-_refresh_guard = __import__("threading").Lock()
+_refresh_guard = threading.Lock()
 
 
-def _redrawing(case_id):
+# Set when the program ends (``stop``), until a next start in this process: no refresh of it opens a further transaction.
+_ending = threading.Event()
+_idle = threading.Condition(_refresh_guard)
+_running = 0  # refreshes under way or waiting for another one of their case; guarded by _refresh_guard
+
+
+class _Ending(Exception):
+    """The program ends: the case keeps waiting, and the next start decides it again."""
+
+
+def begin():
+    """The program starts: refreshes may run until ``stop`` sets what this returns."""
+    global _ending
+    with _refresh_guard:
+        if _ending.is_set():
+            _ending = threading.Event()
+        return _ending
+
+
+def stop(timeout=None):
+    """Before the database closes: every refresh ends before its next transaction, its case left waiting.
+
+    Waits for them; True when none is left running. One that outlasts ``timeout`` opens nothing either."""
+    with _idle:
+        _ending.set()
+        return _idle.wait_for(lambda: not _running, timeout)
+
+
+@contextlib.contextmanager
+def _refreshing():
+    global _running
+    with _idle:
+        _running += 1
+    try:
+        yield
+    finally:
+        with _idle:
+            _running -= 1
+            _idle.notify_all()
+
+
+@contextlib.contextmanager
+def _redrawing(case_id, end=None):
+    """One transaction of a refresh, or none once ``end`` is set."""
     from . import upgrade_reread
-    return upgrade_reread.redrawing(case_id)
+    # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
+    with db._lock:
+        if end is not None and end.is_set():
+            raise _Ending
+        with db.transaction(), upgrade_reread.redrawing(case_id):
+            yield
 
 
 def _case_lock(case_id):
     with _refresh_guard:
-        return _refresh_locks.setdefault(int(case_id), __import__("threading").Lock())
+        return _refresh_locks.setdefault(int(case_id), threading.Lock())
 
 
 def refresh_later(case_id):
     """Start the refresh of the case in the background, now (after an import owed its drawing)."""
-    import threading
     from app import diagnostics
     with _refresh_guard:
         if case_id in _asked:
             return
         _asked.add(case_id)
+        end = _ending
 
     def run():
-        with _case_lock(case_id):
+        with _refreshing(), _case_lock(case_id):
             with _refresh_guard:
                 _asked.discard(case_id)
             try:
-                if needs_refresh(case_id) or case_id in _reach:  # Asked twice, the first pass did it.
-                    _refresh(case_id)
+                if not end.is_set() and (needs_refresh(case_id) or case_id in _reach):  # Asked twice, the first pass did it.
+                    _refresh(case_id, end)
             except Exception as error:
                 diagnostics.record("trace_refresh_failed", error=error, case_id=case_id)
     threading.Thread(target=run, name=f"trace-refresh-{case_id}", daemon=True).start()
 
 
-def refresh(case_id, wait=None):
+def refresh(case_id, wait=None, *, end=None):
     """One refresh of the case at a time: a caller waits for one under way, then finds the case current.
 
-    With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2)."""
-    lock = _case_lock(case_id)
-    if not lock.acquire(timeout=-1 if wait is None else wait):
-        return False
+    With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2).
+    ``end``: what stops it (``begin``), by default the present one."""
+    end, lock = end or _ending, _case_lock(case_id)
+    with _refreshing():
+        if not lock.acquire(timeout=-1 if wait is None else wait):
+            return False
+        try:
+            return _refresh(case_id, end)
+        finally:
+            lock.release()
+
+
+def _refresh(case_id, end):
+    """``_pass``, or False where the program ends before it is through."""
     try:
-        return _refresh(case_id)
-    finally:
-        lock.release()
+        return _pass(case_id, end)
+    except _Ending:
+        return False
 
 
-def _refresh(case_id):
+def _pass(case_id, end):
     """Complete owed drawing and decide every dot and traced step of the case again under this rule.
 
     Each chunk of REFRESH_CHUNK steps is its own transaction, so imports and
@@ -1293,23 +1352,23 @@ def _refresh(case_id):
     keeps waiting. Interrupted, the case keeps waiting too, and the next
     refresh does it all again: the result is that of one complete pass.
     Returns whether the case is current. Call it outside a transaction."""
-    if _catch_up(case_id):
+    if _catch_up(case_id, end=end):
         return True
     # Each transaction first sees that the case is still there: a deleted case stops the pass (Low 1).
-    with db.transaction(), _redrawing(case_id):
+    with _redrawing(case_id, end):
         if _exists(case_id) and not follows_ledger(case_id):
             # A write no one followed may also have made automatic steps possible.
             mains = [row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
             if len(mains) > 1:
                 _owe(case_id, ACCOUNTS_ONLY, None, mains)
     while True:
-        with db.transaction(), _redrawing(case_id):
+        with _redrawing(case_id, end):
             if not _exists(case_id):
                 return False
             if not _owed_drawing(case_id):
                 break
     for _ in range(REFRESH_ATTEMPTS):
-        with db.transaction(), _redrawing(case_id):
+        with _redrawing(case_id, end):
             if not _exists(case_id):
                 return False
             if not _decided_by_another(case_id):
@@ -1331,7 +1390,7 @@ def _refresh(case_id):
                [("step", steps[index:index + REFRESH_CHUNK]) for index in range(0, len(steps), REFRESH_CHUNK)]
         changed = False
         for kind, chunk in work:
-            with db.transaction(), _redrawing(case_id):
+            with _redrawing(case_id, end):
                 if not _exists(case_id):
                     return False
                 if _epoch(case_id) != epoch:
@@ -1344,7 +1403,7 @@ def _refresh(case_id):
                 epoch = _epoch(case_id)
         if changed:
             continue
-        with db.transaction(), _redrawing(case_id):
+        with _redrawing(case_id, end):
             if not _exists(case_id):
                 return False
             if _epoch(case_id) == epoch:
@@ -1394,15 +1453,18 @@ def retire_uncounted(case_id):
     return withdrawn
 
 
-def refresh_all():
+def refresh_all(end=None):
     """On start: every case whose tracing state waits is decided again, chunk by chunk (``refresh``)."""
     from app import diagnostics
-    waiting = [row for row in db.q("select id from cases order by id") if needs_refresh(row["id"])]
-    for row in waiting:
-        try:
-            refresh(row["id"])
-        except Exception as error:
-            diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
+    end = end or _ending
+    with _refreshing():
+        cases = [] if end.is_set() else db.q("select id from cases order by id")
+        waiting = [row for row in cases if not end.is_set() and needs_refresh(row["id"])]
+        for row in waiting:
+            try:
+                refresh(row["id"], end=end)
+            except Exception as error:
+                diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
 
 
 def traced_steps(case_id, canvas_id, anchor_id):
@@ -1829,8 +1891,15 @@ def _journal_changes(case_id, batch_id):
     invalidate a route even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
         return []
+    # A card the account register gives to an account, or no longer does, moves the records that name it.
+    accounts = _statement_accounts(case_id, batch_id) | {row["account"] for row in db.q_raw("""
+        select distinct unnest(json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),['$.account','$.card'])) account
+        from import_records r join import_source_operations o on r.case_id=o.case_id and r.source_id=o.source_id
+        where r.case_id=? and o.batch_id=? and r.disposition in ('auxiliary','removed')
+          and json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),'$.role')='account'""",
+        [case_id, batch_id]) if row["account"]}
     change = {"clock": None, "own": None, "zoned": False}
-    found = [{**change, "accounts": accounts}] if (accounts := _statement_accounts(case_id, batch_id)) else []
+    found = [{**change, "accounts": accounts}] if accounts else []
     if db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'

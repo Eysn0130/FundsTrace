@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from app import db, scoped_flows
+from app import account_identity, db, scoped_flows
 
 VIEWS = ("effective_flows", "effective_visible_flows")
 OWN = [f"62280000000000{n:02d}" for n in range(4)]
@@ -20,15 +20,15 @@ SPELLED = {_spaced(number): number for number in [*OWN[:2], OTHERS[0], *CARDS[:3
 PARTIAL = [f"{number[:6]}****{number[-4:]}" for number in (OWN[0], OTHERS[0])]
 WRITTEN = [*OWN, *OTHERS, *CARDS, *SPELLED, *PARTIAL, "0000", "无", "", None]
 ENTITIES = [*OWN[:2], *OTHERS[:2], "acct:1", "acct:O'Neil"]
+# Numbers two exports prove to be one ledger, and the one they are read as.
+ONE_LEDGER = {OWN[1]: OWN[0], OTHERS[3]: OTHERS[2], OTHERS[4]: OTHERS[2], "acct:1": OWN[3]}
 
 
-def _stated_cards(number, pick, typed):
+def _stated_cards(number, pick):
     """The cards a record states beside a number. Two cards name one account each: one by its plain number, one
     where source and record write both apart. The third is stated beside two accounts, by the second in another
-    writing only, and the rest beside several: they name none. A record whose ends are ``typed`` names no card's
-    account, so that what one states beside the first card leaves it its account."""
-    if typed and number == OWN[1]:
-        return [CARDS[0]]
+    writing only, and the rest beside several: they name none. A case that has judged its cards reads them from
+    ``card_accounts`` alone, whatever the records state."""
     if number in (OWN[0], _spaced(OWN[0])):
         return [CARDS[0]]
     if number == _spaced(OWN[1]):
@@ -47,7 +47,7 @@ def _fill(case_id, seed):
     """A case whose stored rows meet in every way the views read them, whatever an import would write."""
     pick = random.Random(seed)
     ids = list(range(case_id * 1000, case_id * 1000 + 300))
-    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials", "moves", "card ends")}
+    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials", "moves", "folds", "card ends")}
     for flow in ids:
         own = pick.choice([*OWN, *SPELLED, *CARDS[:2], "", None])
         payer, payee = pick.choice(WRITTEN), pick.choice(WRITTEN)
@@ -59,26 +59,38 @@ def _fill(case_id, seed):
                               pick.choice(["CNY", "USD"]), "摘要", own, pick.choice(["甲", "乙", ""])])
         if pick.random() < .15:
             rows["ledger"].append([case_id, flow, pick.choice(WRITTEN), "丙", None])
-        if typed := pick.random() < .4:
+        if pick.random() < .4:
             rows["endpoints"] += [[case_id, flow, role, pick.choice(ENTITIES), "confirmed", "", pick.choice(["", *OWN]),
                                    pick.choice(["", *CARDS]), pick.choice(["confirmed", "missing", "conflict"])]
                                   for role in pick.sample(["payer", "payee", "self", "counter"], pick.randint(1, 4))]
         for role, number in (("payer", payer), ("payee", payee), ("self", own)):
             if number and pick.random() < .3:
-                rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick, typed)]
+                rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick)]
         rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
                              for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
         rows["card ends"] += [[case_id, flow, role, pick.choice([*OWN, *ENTITIES]), "t"] for role in ("payer", "payee") if pick.random() < .1]
         if payer and payer == payee and pick.random() < .8:
             rows["moves"].append([case_id, flow, pick.choice(["in", "out", "unknown"]), pick.random() < .8])
+        if pick.random() < .1:  # Counted with another record as one leg, whose ends it takes.
+            ends = [pick.choice([*OWN, *OTHERS]), pick.choice([*OWN, *OTHERS, ""])] if pick.random() < .8 else [None, None]
+            rows["folds"].append([case_id, flow, ids[0], pick.choice([None, None, "unproven"]), OWN[0], *ends])
     rows["spellings"] = [[case_id, raw, account] for raw, account in SPELLED.items()]
     rows["decided"] = [[case_id, card, pick.choice(OWN), f"d{card}"] for card in CARDS[3:]]
     rows["entities"] = [[case_id, entity, "account", entity, entity, "银行", "{}"] for entity in ENTITIES[::2]]
-    tables = {"flows": "flows(id,case_id,batch_id,trade_no,trade_time,payer_name,payer_account,payer_bank,payee_name,"
+    if seed >= 10:
+        rows["judged"] = [[case_id, CARDS[0], OWN[0]], [case_id, CARDS[1], OWN[1]], [case_id, CARDS[2], OWN[2]], [case_id, CARDS[2], OWN[3]]]
+        rows["state"] = [[case_id, "judged"]]
+        rows["cards"] += [[case_id, flow, "self", OWN[3], CARDS[0]] for flow in ids[:5]]
+    rows["identities"] = [[case_id, member, ledger, "t"] for member, ledger in ONE_LEDGER.items()]
+    rows["identity state"] = [[case_id, account_identity.POLICY]]
+    tables = {"folds": "ledger_leg_folds(case_id,flow_id,leg,held,ledger,payer,payee)", "identities": "ledger_identities",
+              "identity state": "ledger_identity_state(case_id,policy)",
+              "flows": "flows(id,case_id,batch_id,trade_no,trade_time,payer_name,payer_account,payer_bank,payee_name,"
                        "payee_account,payee_bank,amount,balance,currency,summary,self_account,self_name)",
               "ledger": "source_ledger_index(case_id,flow_id,counter_account,counter_name,counter_bank)",
               "endpoints": "resolved_endpoints", "cards": "flow_source_cards", "partials": "account_partials",
-              "spellings": "account_spellings", "decided": "mirror_card_aliases", "card ends": "mirror_card_ends", "entities": "resolution_entities"}
+              "spellings": "account_spellings", "decided": "mirror_card_aliases", "card ends": "mirror_card_ends", "entities": "resolution_entities",
+              "judged": "card_accounts", "state": "resolution_state(case_id,revision)"}
     if _moves_kept():
         tables["moves"] = "own_transfers"
     with db.transaction() as con:
@@ -174,8 +186,9 @@ def test_an_account_holding_most_of_the_case_is_read_from_the_whole_case(make_ca
             "select * from effective_flows where case_id=? and self_account=?", [case_id, account])
 
 
-KNOWN = {"account_partials", "account_spellings", "batches", "flow_source_cards", "flow_sources", "flows", "import_members",
-         "import_records", "import_source_operations", "import_sources", "mirror_card_aliases", "mirror_card_ends", "resolution_entities",
+KNOWN = {"account_partials", "account_spellings", "batches", "card_accounts", "flow_source_cards", "flow_sources", "flows",
+         "import_members", "import_records", "import_source_operations", "import_sources", "ledger_identities",
+         "ledger_identity_state", "ledger_leg_folds", "mirror_card_aliases", "mirror_card_ends", "resolution_entities", "resolution_state",
          "resolved_endpoints", "source_ledger_index"}
 
 
@@ -206,3 +219,15 @@ def test_the_macros_name_every_stored_table_by_its_schema():
     for name, sql in macros.items():
         assert not re.search(laid_out, sql), name
         assert not {found for found in re.findall(r"(?<![\w.\"])\"?(\w+)\"?(?![\w(.\"])", sql) if found in _stored()}, name
+
+
+def test_an_account_joined_of_two_numbers_reads_what_either_wrote(filled, share):
+    """Two numbers proved one ledger are one account: asked for, it has the records that write only the other one, and
+    those counted as a leg whose ends name it (2026-12-24: they were left out)."""
+    case_id, _ = filled
+    for member, ledger in ONE_LEDGER.items():
+        rows = db.q_raw("select * from " + scoped_flows.of(case_id, [ledger]))
+        sides = ("raw_payer_account", "raw_payee_account", "raw_self_account")
+        assert any(member in [row[side] for side in sides] and ledger not in [row[side] for side in sides]
+                   for row in rows) or member.startswith("acct:"), member
+        assert not db.q_raw("select 1 from " + scoped_flows.of(case_id, [member])), "the ledger's key names it"
