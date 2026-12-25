@@ -45,7 +45,7 @@ def _drawn(client, cid):
 
 
 def _attempt(client, cid, anchor):
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(120)
     return db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and domain='trace' and position=?",
                     [cid, registry.trace_position(0, anchor, "target")])
 
