@@ -550,24 +550,62 @@ def test_an_answer_stands_when_the_named_row_is_withdrawn_and_another_file_still
     assert same_side(client, cid) == [2]
 
 
-@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
-@pytest.mark.parametrize("balance", ["", "99.50"], ids=["no balance", "the same balance"])
-def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file_alike(client, make_case, monkeypatch, balance, order):
-    """Each file writes its number on a payment and its fee. The first lists the fee under both accounts of one holder,
-    one posting: beside a fee without a balance both count and are asked; one with that balance is held as it, and so is
-    the second print, whichever file came first."""
-    from app import same_side_pairs
+FEE_AT = "2032-06-07 09:00:03"
+
+
+def _fee_files(at=FEE_AT, number="PAY-1", owns=("000810", "000811"), names=("李四", "李四", "李四"), balance="99.50", led=False):
+    """Two files that each write one number on a payment and its fee; the first lists the fee under each of ``owns``."""
+    def row(number, amount, counter, left, own="000810", name="李四", when=at):
+        return posting(number, when, amount, "支", counter=counter, 交易余额=left, 本方卡号="", 本方账号=own, 本方户名=name)
+    # ``led``: each number's own book leads up to the fee.
+    before = ([row(number, "50.00", "10002", "100.00", when="2032-06-07 09:00:01"),
+               row(number, "30.00", "10004", "100.00", "000811", when="2032-06-07 09:00:02")] if led else
+              [row(number, "50.00", "10002", "100.00")])
+    return [csv_carrier(before + [row(number, "0.50", "10009", "99.50", own, name) for own, name in zip(owns, names)]),
+            workbook_carrier([row("PAY-2", "60.00", "10003", "159.50" if balance else ""), row("PAY-2", "0.50", "10009", balance)])]
+
+
+@pytest.fixture
+def fee_headings(monkeypatch):
     for name in ("HEADERS", "CSV_HEADERS"):
         monkeypatch.setitem(globals(), name, ["本方户名" if head == "姓名(查询条件)" else head for head in globals()[name]])
-    def book(number, amount, counter, left, fee, *owns):
-        rows = [posting(number, "2032-06-07 09:00:00", value, "支", counter=party, 交易余额=after, 本方卡号="", 本方账号=own, 本方户名="李四")
-                for own in owns for value, party, after in ((amount, counter, left), ("0.50", "10009", fee))]
-        return [row for row in rows if row["本方账号"] == owns[0] or row["交易金额"] == "0.50"]
-    files = [csv_carrier(book("PAY-1", "50.00", "10002", "100.00", "99.50", "000810", "000811")),
-             workbook_carrier(book("PAY-2", "60.00", "10003", "159.50" if balance else "", balance, "000810"))]
+
+
+def _fee_case(client, make_case, files, order):
     cid = make_case("Synthetic fee under two accounts")
-    for index in order:
-        register(client, cid, files[index])
+    return cid, {index: register(client, cid, files[index]) for index in order}
+
+
+def _fee_counts(client, cid):
+    from app import same_side_pairs
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
-    assert (stats["flows"], stats["amount_totals"][0]["amount"]) == ((3, "110.50") if balance else (4, "111.00"))
-    assert same_side_pairs.undecided_count(int(cid)) == (0 if balance else 1)
+    return stats["flows"], stats["amount_totals"][0]["amount"], same_side_pairs.undecided_count(int(cid))
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("change,counts", [
+    ({}, (3, "110.50", 0)), ({"owns": ("000810", "000811", "000812")}, (3, "110.50", 0)),
+    ({"balance": ""}, (4, "111.00", 1)), ({"at": "2032-06-07"}, (4, "111.00", 1)), ({"at": "2032-06-07 09:05"}, (4, "111.00", 1)),
+    ({"number": "0000"}, (4, "111.00", 1)), ({"led": True}, (5, "141.00", 1)), ({"names": ("李四", "王五")}, (4, "111.00", 0)),
+], ids=["one", "three accounts", "no balance", "day only", "whole minute", "zeros", "two by the balances", "two holders"])
+def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file_alike(
+        client, make_case, fee_headings, change, counts, order):
+    """The first file lists the fee under both accounts of one holder, one posting by its five facts. Beside the other
+    file's it is that posting again where the balances say so, whichever file came first; short of a fact both count
+    and are asked, and two holders are two."""
+    cid, _ = _fee_case(client, make_case, _fee_files(**change), order)
+    assert _fee_counts(client, cid) == counts
+
+
+def test_a_fee_listed_under_two_accounts_stays_when_the_file_that_booked_it_leaves(client, make_case, fee_headings):
+    cid, sources = _fee_case(client, make_case, _fee_files(), (1, 0))
+    client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _fee_counts(client, cid) == (2, "50.50", 0)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (1, 2, 0), (2, 1, 0)])
+def test_a_third_file_of_the_second_account_keeps_the_fee_one(client, make_case, fee_headings, order):
+    files = _fee_files()
+    third = csv_carrier([posting("PAY-1", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000811", 本方户名="李四")])
+    cid, _ = _fee_case(client, make_case, [*files, ("third.csv", third[1])], order)
+    assert _fee_counts(client, cid) == (3, "110.50", 0)

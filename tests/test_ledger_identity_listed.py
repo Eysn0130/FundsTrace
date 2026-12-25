@@ -244,13 +244,28 @@ def _crowd(count, *, number=True, balance=True, party=None):
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0)])
-def test_a_crowd_two_files_state_half_of_each_is_one_where_a_third_states_both(client, make_case, order):
-    files = [_table("told.csv", _crowd(70, number=False)), _table("numbered.csv", _crowd(70, balance=False)), _table("both.csv", _crowd(70))]
+@pytest.mark.parametrize("count", [70, 105])
+def test_a_crowd_two_files_state_half_of_each_is_one_where_a_third_states_both(client, make_case, order, count):
+    files = [_table("told.csv", _crowd(count, number=False)), _table("numbered.csv", _crowd(count, balance=False)),
+             _table("both.csv", _crowd(count))]
     case = make_case()
     for index in order:
         register(client, case, files[index])
-    assert _counts(client, case) == (70, "70.00")
+    assert _counts(client, case) == (count, f"{count}.00")
     assert not undecided_count(case)
+
+
+def test_every_row_of_a_crowd_is_asked_beside_one_it_may_be(client, make_case):
+    """Whichever rows sort first, the 70 with a balance are asked beside the other file's, not beside numbered rows of their own."""
+    own = _crowd(70, number=False)[0][1] + _change(_crowd(140, balance=False)[0][1][70:], range(70), 摘要="另一批")
+    case = make_case()
+    register(client, case, _table("mine.csv", [(ACCOUNT, own)]))
+    register(client, case, _table("theirs.csv", [(ACCOUNT, _crowd(210, balance=False)[0][1][140:])]))
+    assert _counts(client, case) == (210, "210.00")
+    from app import db
+    asked = db.q("""select count(*) filter (where balance is not null) told,count(*) filter (where balance is null) bare from flows
+                    where case_id=? and id in (select flow_id from same_side_group_members where case_id=?)""", [case, case])[0]
+    assert (asked["told"], asked["bare"]) == (70, 70)
 
 
 def test_a_crowd_of_payments_to_as_many_parties_is_asked_party_by_party(client, make_case):

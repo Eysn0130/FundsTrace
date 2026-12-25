@@ -760,7 +760,11 @@ def candidates(case, incoming, history):
               and (v.balance is null or w.bal is null or v.balance=w.bal)
               and (w.other='' or (case when w.paid then v.payee_account else v.payer_account end) in ('',w.other)
                    or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)
-            qualify count(*) over (partition by w.utc,w.tm,w.amt,w.cur,w.own,w.paid)<={PAIR_LIMIT}""", [*columns, case]):
+            window same as (partition by w.utc,w.tm,w.amt,w.cur,w.own,w.paid)
+            -- Of a crowd, only the flows of the row's own number or balance.
+            qualify count(*) over same<={PAIR_LIMIT}
+              or w.number<>'' and v.trade_no=w.number and count(*) filter (where w.number<>'' and v.trade_no=w.number) over same<={PAIR_LIMIT}
+              or v.balance=w.bal and count(*) filter (where v.balance=w.bal) over same<={PAIR_LIMIT}""", [*columns, case]):
         found[row.pop("pos")][row["id"]] = row
     return found
 
@@ -1042,6 +1046,12 @@ def between_sheets(plan, groups, by_position, numbers, taken):
     return {pos: (peer, note(reason)) for pos, (peer, reason) in found.items()}
 
 
+def _known(row):
+    """The number and the balance a row writes, to look it up by."""
+    number, balance = overlap.stated_trade_no(row), same_ledger_repeat.decimal(row.get("balance"))
+    return [said for said in (("number", number or None), ("balance", balance)) if said[1] is not None]
+
+
 def _between(plan, groups, settled, by_position, numbers, order, sheets=False):
     """``{position: (position, reason)}``: rows of one file of the upload that print a posting of an earlier one.
 
@@ -1050,22 +1060,28 @@ def _between(plan, groups, settled, by_position, numbers, order, sheets=False):
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
     still = still_accounts(by_position, {by_position[pos]["self_account"] for files in groups for rows in files.values() for pos in rows})
     for files in groups:
-        if sum(map(len, files.values())) ** 2 > 4 * PAIR_LIMIT:
-            continue
+        # Of a crowd, only the rows of one number or balance are compared.
+        crowd = sum(map(len, files.values())) ** 2 > 4 * PAIR_LIMIT
         kept = []
         for path in sorted(files, key=lambda path: order.get(path, 0)):
-            free, mine = list(kept), []
+            free, mine, alike, near = dict.fromkeys(kept), [], defaultdict(list), defaultdict(list)
+            for peer in kept:
+                alike[_facts(by_position[peer])].append(peer)
             for pos in files[path]:
                 # A row of the very facts of an earlier one is matched by those facts already.
-                same = None if sheets else next((peer for peer in free if _facts(by_position[pos]) == _facts(by_position[peer])
+                same = None if sheets else next((peer for peer in alike.get(_facts(by_position[pos]), ()) if peer in free
                                                  and not _told_apart(numbers(pos), numbers(peer))), None)
                 if same is not None:
-                    free.remove(same)
+                    del free[same]
                 elif pos not in settled:
                     mine.append(pos)
+            for peer in free if crowd else ():
+                for said in _known(by_position[peer]):
+                    near[said].append(peer)
             edges, reasons = {}, {}
             for pos in mine:
-                for peer in free:
+                for peer in dict.fromkeys(peer for said in _known(by_position[pos]) if len(near.get(said, ())) ** 2 <= PAIR_LIMIT
+                                          for peer in near.get(said, ())) if crowd else free:
                     ours, theirs = _written(by_position[pos], still), _written(by_position[peer], still)
                     reason = posting_prints.agree(ours, theirs)
                     if reason and (reason in ("posting", "number") or not sheets and reason != "text" and ours["account"] == theirs["account"] or None not in (

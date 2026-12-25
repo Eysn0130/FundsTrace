@@ -591,7 +591,13 @@ def _states_another(row, prior, *, numbers=True):
 # the registered rows it may repeat, each "member digest:physical row:digest of its number".
 NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
+# On a row whose twin under another number of its holder is held as a registered posting: that posting's row, alike.
+LISTED_BESIDE = "listed_beside_registered"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
+
+
+def _row_named(sha, number, prior):
+    return f"{sha}:{number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"
 
 
 def _own_side(row):
@@ -2398,7 +2404,7 @@ def _count_one_of_each(incoming, history, held, copies, plan, untold):
     rows a registered flow holds that only a number standing for nothing tells apart (_UntellingNumbers)."""
     for key, group in incoming.items():
         positions = sorted(row["_source_row"] for row in group if row["_source_row"] not in copies)
-        if not positions or not held.issuperset(positions) or not untold.isdisjoint(positions):
+        if not positions or not held.issuperset(positions) or not untold.keys().isdisjoint(positions):
             continue
         first = next(row for row in group if row["_source_row"] == positions[0])
         if any(not _states_another(first, entry[1]) for entry in history.get(key, ())):
@@ -2407,23 +2413,20 @@ def _count_one_of_each(incoming, history, held, copies, plan, untold):
         plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
 
 
-def _hold_listed_again(plan, rows, held, copies, untold):
-    """A row held as the registered posting it may be waits with the same row under another number of its holder:
-    one posting this table lists twice (``same_side_pairs._two_numbers``), whichever file came first."""
+def _name_listed_again(plan, rows, held, untold):
+    """A row counted while the same row under another number of its holder is held as a registered posting names that
+    posting too: ``same_side_pairs`` reads the two as one, or asks, whichever file came first."""
     def fact(row):
         own, balance = row.get("self_account"), row.get("balance")
         if not own or not row.get("self_name") or balance is None or not Decimal(balance) or not stated_trade_no(row) or _own_side(row) is None:
             return None
         return (plan["records"][row["_source_row"] - 1]["member_path"], row["self_name"], row.get("trade_time_utc") or row["trade_time"],
                 _own_side(row), Decimal(row["amount"]), row.get("currency"), Decimal(balance), stated_trade_no(row))
-    waiting = {key: row.get("self_account") for row in rows
-               if row["_source_row"] in held and row["_source_row"] in untold and (key := fact(row))} if untold else {}
-    added = set()
+    waiting = {key: row for row in rows if row["_source_row"] in held and row["_source_row"] in untold and (key := fact(row))} if untold else {}
     for row in rows if waiting else ():
-        if row["_source_row"] not in held and row["_source_row"] not in copies and waiting.get(fact(row), row.get("self_account")) != row.get("self_account"):
-            added.add(row["_source_row"])
-    held |= added
-    return added
+        first = waiting.get(fact(row)) if row["_source_row"] not in held else None
+        if first is not None and first["self_account"] != row["self_account"]:
+            plan["records"][row["_source_row"] - 1]["details"][LISTED_BESIDE] = untold[first["_source_row"]]
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
@@ -2897,7 +2900,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     or collision_records[item["_source_row"]].verified)
 
     # Rows held beside another of the same facts, registered or of this upload, for no reason of their own.
-    undecided, untold = set(), set()
+    undecided, untold = set(), {}
     for key in collisions:
         group = incoming[key]
         if not group:
@@ -3803,8 +3806,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if not told and untelling.no_balance(item, prior, (src, old_member)):
                     # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
                     told = True
-                    number_questions[pos][
-                        f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"] = None
+                    number_questions[pos][_row_named(sha, old_number, prior)] = None
                 if told and _distinct(item,original,prior,other) or (
                         (sha, old_number) != (members.get(member), number)
                         and _states_another(item, prior, numbers=told)):
@@ -3840,7 +3842,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                                 by_numbers and (other is None or other[2] is None),
                                                 (src, old_member))
                 if not told:
-                    untold.add(item["_source_row"])
+                    untold[item["_source_row"]] = _row_named(sha, old_number, prior)
                 elif not special_pair:
                     undecided.add(item["_source_row"])
                 if special_pair:
@@ -4084,7 +4086,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                          evidence=evidence, container=container, historical=historical, implicit=implicit,
                          alternatives=alternatives, file_of=file_of, order=in_stable_order)
     _count_one_of_each(incoming, history, held, all_copies, plan, untold)
-    decided |= _hold_listed_again(plan, rows, held, all_copies, untold)
     # A row its original lists again, wherever it lists it, is the row it repeats (v14).
     import_reprints.settle(plan, {pos: kept for pos, kept in relisted.items() if pos not in all_copies},
                            by_position, collision_records, held, hold_reasons)
@@ -4138,6 +4139,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details[NUMBER_QUESTION] = " ".join(list(number_questions[pos])[:NUMBER_QUESTION_LIMIT])
         if NUMBER_QUESTION_REASON not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + NUMBER_QUESTION_REASON).strip()
+    _name_listed_again(plan, rows, held, untold)
     for pos in sorted(copied_rows - held):
         details = plan["records"][pos - 1]["details"]
         if COPY_NOTE not in details.get("reason", ""):
