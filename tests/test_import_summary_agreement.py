@@ -61,7 +61,7 @@ def test_only_the_proved_mapping_changes_and_the_import_waits_for_confirmation(
     assert decision["admission"] == "auto" and decision["agreement"]["admitted"] is True
     assert decision["proof"]["kind"] == "assessed_column"
     assert decision["proof"]["path"] == "summary__whole_column"
-    assert decision["gate"]["material_version"] == "import-column-use-v15" and decision["review"] is None
+    assert decision["gate"]["material_version"] == "import-column-use-v16" and decision["review"] is None
     assert len(models[0]) == 2 and len({port for port, _ in models[0]}) == 2
     assert all(set(json.loads(body)["questions"]["choice"]["criteria"]) == {"summary", "NEW", "NONE"}
                for _, body in models[0])

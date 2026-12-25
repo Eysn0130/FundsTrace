@@ -147,14 +147,14 @@ def test_an_open_direction_column_named_by_both_first_models_is_staged_for_confi
     assert [asked_column(text) for _, text in seen] == ["C3", "C3"]
     sent = seen[0][1]
     assert set(json.loads(sent)["questions"]["choice"]["criteria"]) == {"direction", "NEW", "NONE"}
-    assert "SYN-A" not in sent and "SYN-B" not in sent and "100.25" in sent and "4.00" not in sent
+    assert "SYN-A" not in sent and "SYN-B" not in sent and "100.25" in sent and 'R6C2="4.00"' in sent
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert decision["field"] == "direction" and decision["column"] == 3
     assert decision["admission"] == "confirm_required" and decision["proof"] == {"kind": "none"}
     assert decision["basis"] == "model_header_choice" and decision["review"] is None
     assert decision["scope"]["preview_revision"] == view["ready_evidence"]["revision"]
-    assert decision["material_counts"]["sampled_rows"] == [2, 4, 5]
-    assert decision["material_counts"]["sample_rows"] == 3
+    assert decision["material_counts"]["sampled_rows"] == [2, 4, 5, 6]
+    assert decision["material_counts"]["sample_rows"] == 4
     assert [first["confidence_bucket"] for first in decision["first"]] == ["0_90_0_95", "0_90_0_95"]
     assert "标记" not in json.dumps(decision, ensure_ascii=False)
     # The staged answer is not a mapping: nothing was imported.

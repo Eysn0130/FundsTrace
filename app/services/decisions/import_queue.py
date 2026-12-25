@@ -216,19 +216,21 @@ def _present_fields(summary):
     return present
 
 
-def _columns(cells, header, reserved, *, fixed=None):
-    """Every physical column of the heading row with the first non-blank data rows' original values."""
+def _columns(cells, header, reserved, *, fixed=None, rows=None):
+    """Every physical column of the heading row with the original values of the first three data rows that are not
+    blank, or of the given `rows`, blank ones left out."""
+    wanted = rows
     headings = {cell["column"]: None if cell.get("present") is False else cell["value"]
                 for cell in cells.get(header, ())}
     sample, rows = [], []
-    for row in sorted(number for number in cells if number > header):
+    for row in sorted(number for number in cells if number > header and (wanted is None or number in wanted)):
         # The text the preview reads, as str; None only where the row has no such cell.
         values = {cell["column"]: None if cell["value"] is None or cell.get("present") is False
                   else str(cell["value"]) for cell in cells[row]}
         if any(value not in (None, "") for value in values.values()):
             sample.append(row)
             rows.append(values)
-        if len(rows) == 3:
+        if wanted is None and len(rows) == 3:
             break
     columns = []
     for column, heading in sorted(headings.items()):
@@ -538,6 +540,8 @@ def plan(case_id, import_id, preview, *, layout=None):
     for member, header, prefix, columns, scope, headings, possible, seen, all_status_held in opened:
         # A region that cannot be read whole leaves only its first rows to go by.
         read = whole.get((member, header))
+        spread = _spread(session, regions[(member, header)], profile, columns, scope, read, possible,
+                         (reserved.get((member, header), {}), fixed.get((member, header), {}))) if read else {}
         for n, (named, uses) in possible.items():
             position, key, column = prefix + f"c{n}", (member, header, f"C{n}"), (read or seen)[n]
             choices = tuple(field for field in uses if column.allows(field, whole=read is not None)
@@ -553,8 +557,35 @@ def plan(case_id, import_id, preview, *, layout=None):
                 skipped.append((position, key, QUESTION_LIMIT))
             else:
                 unread = {field: stated for field in choices if read is not None and (stated := column.stated(field))}
-                asks.append((position, key, columns, {**scope, "fields": choices, "unread": unread}, headings))
+                shown, sample = spread.get(n) if "direction" in choices and n in spread else (columns, scope["sample_rows"])
+                asks.append((position, key, shown, {**scope, "sample_rows": sample, "fields": choices, "unread": unread}, headings))
     return asks, skipped
+
+
+def _spread(session, entry, profile, columns, scope, read, possible, given):
+    """{column: (columns, rows)} for the questions about a flag whose first rows do not show what it says: the
+    rows of each of its values, read back from the retained original in one pass."""
+    from .. import import_ready_evidence, imports
+
+    header, first = scope["header_row"], scope["sample_rows"]
+    wanted = {n: rows for n, (_named, uses) in possible.items() if "direction" in uses and (
+        rows := import_columns.flag_rows(first, read[n].places)) != list(first)}
+    if not wanted:
+        return {}
+    kept, (reserved, fixed) = {column.column for column in columns}, given
+    try:
+        with imports._source(session, snapshot=True) as snapshot:
+            cells = import_ready_evidence._cells(snapshot, session, entry, {header}.union(*wanted.values()), profile,
+                                                 physical_presence=True)
+    except (*_READ_ERRORS, ServiceError):
+        return {}
+    found = {}
+    for n, rows in wanted.items():
+        shown, sample = _columns(cells, header, reserved, fixed=fixed, rows=frozenset(rows))
+        # The question keeps its first rows in their place: the other columns show only these.
+        if sample[:len(first)] == list(first):
+            found[n] = [item for item in shown if item.column in kept], sample
+    return found
 
 
 def _question(target_column, columns, fields, header, sample, *, region_fields=None, unread=None):
@@ -581,7 +612,7 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, a
         first = max(samples, default=header) + 1
         schema["properties"]["row"] = {"type": "integer", "minimum": first, "maximum": last}
         schema["required"].append("row")
-        description = f"按首包样值之后的物理行号（{first} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
+        description = f"按首包前三行样值之后的物理行号（{first} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
     else:
         description = "按列号补查首包因篇幅省略的参照列原表头和同一组样格。"
 
@@ -781,12 +812,14 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             tools = {name: tool._replace(run=evidence_import._run(name, read_region=read_region, asked=target_column))
                      for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
-            if target["region_last_row"] > max(scope["sample_rows"], default=target["header_row"]):
-                tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, scope["sample_rows"],
+            # The tools go by the first rows: every later one can be read, shown in the question or not.
+            first_rows = import_columns.first_rows(scope["sample_rows"])
+            if target["region_last_row"] > max(first_rows, default=target["header_row"]):
+                tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, first_rows,
                                                     asked=target_column)
                 schemas["column_cell"] = tools["column_cell"].target_schema
             if omitted := asked.review_columns - asked.shown_columns:
-                tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, scope["sample_rows"],
+                tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, first_rows,
                                                        omitted=True, asked=target_column)
                 schemas["column_samples"] = tools["column_samples"].target_schema
             # The same columns the tools above may read, as one read-only table: the review can count and filter

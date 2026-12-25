@@ -23,10 +23,10 @@ EXPANDED_COLUMN_VERSION = "import-column-use-v4"
 PROGRESS_COLUMN_VERSION = "import-column-use-v5"
 IDENTITY_COLUMN_VERSION = "import-column-use-v6"
 QUALIFIED_COLUMN_VERSION = "import-column-use-v7"
-COLUMN_VERSION = "import-column-use-v15"
+COLUMN_VERSION = "import-column-use-v16"
 TIED = "reserved_tie"
 # Same column packet, different question when some regional choices are ruled out.
-SCOPED_QUESTION_VERSION = "import-column-roles-v13"
+SCOPED_QUESTION_VERSION = "import-column-roles-v14"
 # Historical question digests remain checkable without granting a current measurement.
 _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               EXPANDED_COLUMN_VERSION: "import-column-roles-v2",
@@ -39,9 +39,14 @@ _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               "import-column-use-v11": "import-column-roles-v9",
               "import-column-use-v12": "import-column-roles-v10",
               "import-column-use-v13": "import-column-roles-v11",
-              "import-column-use-v14": "import-column-roles-v12"}
+              "import-column-use-v14": "import-column-roles-v12",
+              "import-column-use-v15": "import-column-roles-v13"}
 # Questions that carry the wording of the amount as it is asked now.
-_ENTRY_AMOUNT = frozenset({"import-column-use-v13", "import-column-use-v14"})
+_ENTRY_AMOUNT = frozenset({"import-column-use-v13", "import-column-use-v14", "import-column-use-v15"})
+# Questions whose cells are shown by `shown_text`; an earlier one keeps every cell as it was asked.
+_GUARDED = frozenset({"import-column-use-v15", COLUMN_VERSION})
+# What a flag is read by: shown at every row of a direction question, the other columns at the first rows only.
+_BESIDE_FLAG = frozenset({"trade_time", "amount", "income_amt", "expense_amt", "balance"})
 # Uses whose cells the rules read themselves, with the longest word such a cell may be (a way, a currency;
 # an amount or a time is never a word). A cell of a column the rules gave one of them is shown where it
 # reads as that use (`shown_text.shown`).
@@ -67,6 +72,8 @@ MAX_MATERIAL_CHARS = 6700
 REASONS = frozenset({"too_many_columns", "no_open_columns", "heading_not_single_line", "column_already_decided"})
 _HEADING_CHARS = _VALUE_CHARS = 40
 _SAMPLE_ROWS = 3
+# A direction question: how many different values it shows, on how many rows in all, and how long a value may be.
+FLAG_VALUES, FLAG_ROWS, FLAG_CHARS = 4, 12, 12
 _TARGETS = {
     "direction": "每笔流水的收支或借贷方向标志",
     "self_account": "流水所属的本方账号或卡号",
@@ -188,20 +195,40 @@ def unread_line(column, field, unread, *, quoted=False):
         for row, value in unread.examples)
 
 
+def first_rows(rows):
+    """The leading rows every shown column has, without those added for a flag's values."""
+    return tuple(rows[:_SAMPLE_ROWS])
+
+
+def flag_rows(first, places):
+    """The rows a question about a flag shows: the first rows, and for each of its values two rows with the posting
+    before and after (`import_options.Column.places`), so that the balances beside it say which way the money went."""
+    rows = set(first)
+    for turn in range(2):
+        for found in places:
+            if turn < len(found) and len(near := rows.union(found[turn])) <= FLAG_ROWS:
+                rows = near
+    return sorted(rows)
+
+
 def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None,
                     unread=None):
     """Ask what one physical column means. Keep each original string intact.
 
     A wide table can omit other columns for context budget, never the target.
     The row numbers are physical positions supplied by the original reader.
+    Rows beyond the first three (`flag_rows`) are shown of the target and of the
+    columns a flag is read by: the time, the amount and the balance.
     `unread` {field: import_options.Unread} states the cells of the whole
     target column that cannot be read as an offered use.
     """
     targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS
     if version in _OLD_ROLES and version not in _ENTRY_AMOUNT:
         targets = {**targets, "amount": _EARLIER_AMOUNT}
-    # From v15 a cell is shown by `shown_text`; an earlier question keeps every cell as it was asked.
-    guarded = version not in (FIVE_FIELD_VERSION, *_OLD_ROLES)
+    guarded = version in _GUARDED
+    # What a flag is read by goes first into the budget, and alone shows the rows beyond the first ones.
+    flag = version == COLUMN_VERSION and "direction" in fields
+    spread = flag and len(sample_rows) > _SAMPLE_ROWS
     by_column = {item.column: item for item in columns}
     if (len(by_column) != len(columns) or column not in by_column or type(column) is not int
             or any(type(n) is not int or n <= 0 for n in by_column)
@@ -227,13 +254,19 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
                   "待判原列尚无唯一用途，只核它与剩余选项的对应。样值不能证明整列。")
     if guarded:
         intro += shown_text.PREFACE + f"其他列与本题无关的文字格不展示，记作{shown_text.MARK}。"
+    if spread:
+        intro += "待判列与已定的时间、金额、余额列另列出各取值所在行及其前后行，其余列只列前三行。"
     notes = [unread_line(column, field, unread[field], quoted=guarded)
              for field in options if field in (unread or {})]
     remaining = (MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
                  - sum(len(note) + 1 for note in notes))
     lines = {}
-    for number in sorted(by_column, key=lambda n: (abs(n - column), n)):
+    nearest = sorted(by_column, key=lambda n: (n != column, flag and by_column[n].decided not in _BESIDE_FLAG,
+                                               abs(n - column), n))
+    for number in nearest:
         item = by_column[number]
+        if spread and number != column and item.decided not in _BESIDE_FLAG:
+            item = item._replace(values=item.values[:_SAMPLE_ROWS])
         role = "待判" if number == column else "已定" if item.decided is not None else "参照"
         if progress and item.decided == TIED:
             role = "并列候选"

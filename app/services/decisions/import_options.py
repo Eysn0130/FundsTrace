@@ -16,6 +16,7 @@ import re
 from typing import NamedTuple
 
 from ... import table_amount_sign, table_financial, table_import
+from . import import_columns
 
 EXAMPLES = 3
 # As for a party's accounts (table_import.party_account_values): four cells in five fit.
@@ -115,17 +116,28 @@ class Column:
         self.written = self._long = 0
         self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
+        # A flag's first few values: the first two rows of each, with the posting rows on both sides.
+        self._places, self._before, self._open = {}, None, None
         self._known = {}  # what a repeated text says, for this column's lifetime only
 
     def add(self, row, text, kind="text"):
         original = "" if text is None else str(text)
         text = original.strip()
+        before, self._before = self._before, row
+        if self._open is not None:
+            self._open.append(row)
+            self._open = None
         if kind != "formula" and (not text or _NOTHING.fullmatch(text)):
             return
         self.written += 1
         self._long += kind != "formula" and _long(text)
         if len(self.values) < 3:
             self.values.add(table_import._enum(text))
+        if "direction" in self.examples and len(text) <= import_columns.FLAG_CHARS and (
+                len(self._places) < import_columns.FLAG_VALUES or text in self._places):
+            if len(places := self._places.setdefault(text, [])) < 2:
+                self._open = [row] if before is None else [before, row]
+                places.append(self._open)
         said = self._known.get((kind, text))
         if said is None:
             said = {field: None if _untold(field, kind, text) else reads(field, text) for field in self.examples}
@@ -138,6 +150,12 @@ class Column:
                 self.unread[field] += 1
                 if len(self.examples[field]) < EXAMPLES:
                     self.examples[field].append((row, original))
+
+    @property
+    def places(self):
+        """For each of the first different values of a column that may be a flag, in the order met: the rows
+        around its first two places."""
+        return list(self._places.values())
 
     @property
     def blank(self):
