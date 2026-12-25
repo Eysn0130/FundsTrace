@@ -21,7 +21,6 @@ const WANTS = {
   file: /文件|文档|表格|报告|报表|材料|幻灯|演示|附件|图表|画图|白板|笔记|保存|另存|导出|生成|制作|起草|撰写|写[一个份成入到篇段]|做[一个份成张]|整理成|排版|压缩|解压|重命名|改名|word|excel|ppt|pdf|docx?|xlsx?|pptx?|csv|markdown|\.\w{2,5}\b|\b(?:file|document|report|save|export|write|draft)\b/i,
   other: /定时|每天|每周|每月|提醒|插件|子代理|子智能体|连接器|日历|邮件|\bMCP\b/i,
   change: /改|修订|修正|换|更新|覆盖|调整|编辑|补充|填|更正|纠正|\b(?:edit|update|replace|fix|change)\b/i,
-  into: /写[入进到]|存[为到入进成]|保存|导出|生成|输出|\b(?:write|save|export)\b/i,
   remove: /删|去掉|去除|移除|清空|清理|清除|\b(?:remove|delete|clear)\b/i,
   move: /重命名|改名|移动|移到|挪|归档|整理|\b(?:rename|move)\b/i,
 };
@@ -44,7 +43,7 @@ const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|
 const THINGS = {remove: '文件|目录|附件|副本|files?|folders?', move: '文件|目录|附件|副本|files?|folders?', change: '文件|文档|附件|报告|报表|表格|材料|笔记|幻灯片|演示稿|files?|documents?|reports?'};
 // A question about what happened is not leave to do it again. For a file that is named, any wish about its text will do.
 const ASKS = /谁|什么时候|何时|有没有|是否|过吗|过没|了吗|了没|为什么|为何|怎么|如何|\b(?:who|when|why|how|did|was)\b/i;
-const EDITS = /加|增|插|删|去掉|去除|精简|缩短|扩写|翻译|润色|排序|合并|应[为该是]|替|补|标[注红出]|\b(?:add|insert|remove|delete|shorten|translate|polish|sort|merge)\b/i;
+const EDITS = /完善|优化|重写|改写|改正|修一|加|增|插|删|去掉|去除|精简|缩短|扩写|翻译|润色|排序|合并|应[为该是]|替|补|标[注红出]|\b(?:add|insert|remove|delete|shorten|translate|polish|sort|merge)\b/i;
 const FILE = /[^\s"'“”‘’《》「」、]+\.[a-z]\w{1,4}(?![\w.])/i;
 /**
  * Whether the person asked to remove, move or change these files: they named each of them, or spoke of files in general
@@ -57,15 +56,17 @@ export function leaves({words, about = ''}, kind, files) {
   const named = file => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && (names(text, base) || stem.length > 1 && names(text, stem) || kind === 'change' && spoken.length > 0 && names(about, base)); };
   return parts.some(part => near.test(part) && !FILE.test(part)) || files.length > 0 && files.every(named);
 }
-const LEADS = /(?:润色|翻译|缩短|精简|扩写|排序|合并|导出|生成|文件|更正|修正|修订|覆盖|编辑|补充|调整|整理|打开|更新|移动|归档|清空|清理|清除|移除|去除|增加|[删除把将改掉个份在到为给往名写换和与的是里])$/;
+/** Whether a file is named as the place to write to, not as what the result is made from. */
+export const into = (words, name) => [...words.matchAll(/(?:(?:写|存|保存|另存|导出|生成|输出|放)[到为成入进至在]|\b(?:write|save|export)\b[^\n]{0,40}?\b(?:to|as|in|into)\b)([^\n]*)/gi)].some(([, rest]) => names(' ' + rest, name));
+const LEADS = /(?:润色|翻译|缩短|精简|扩写|排序|合并|导出|生成|文件|更正|修正|修订|覆盖|编辑|补充|调整|整理|打开|更新|移动|归档|清空|清理|清除|移除|去除|增加|完善|优化|重写|改写|检查|附件|桌面|[下对进成删除把将改掉个份在到为给往名写换和与的是里])$/;
 // 说明.txt is not named by 流水说明.txt.
 const names = (text, name) => { for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) if (!/[\w\-]/.test(text[at - 1] ?? '') && !/[\w\-]/.test(text[at + name.length] ?? '') && !(/\p{Script=Han}/u.test(name[0]) && /\p{Script=Han}/u.test(text[at - 1] ?? '') && !LEADS.test(text.slice(Math.max(0, at - 3), at)))) return true; return false; };
 
 // ---- What a command does --------------------------------------------------
 const NETWORK = new RegExp([
-  /\b(?:https?|ftps?|wss?|sftp|ssh|ldap|telnet):/, /(?:^|[\s"'`=(,;[{|&<>]|[a-z]{2}::?)[\\/]{2,}[\w.$@%{}\u0080-\uffff-]+[\\/]/, /(?:^|[\s"'`=(,;|&<>]|[a-z]{2}::?)\\{2,}[\w.$@%\u0080-\uffff-]{2,}(?=["'`\s;|&)]|$)/, /\bfile:\/\/[^\/]/, /[\\/]{2}[?.][\\/]+(?:unc|globalroot)\b/, /\bwww\.[\w-]/, /\/dev\/(?:tcp|udp)\b/, /\bmailto:/,
-  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|bitsadmin|ssh|scp|sftp|rsync|ftp|tftp|telnet|ncat?|netcat|socat|nslookup|dig|ping|tracert|traceroute|pathping|test-(?:net)?connection|resolve-dnsname|send-mailmessage|new-psdrive|new-pssession|enter-pssession|new-cimsession|rclone|mstsc|outlook|msedge|chrome|firefox|iexplore|winget|choco|scoop|apt|apt-get|brew|docker|podman|conda|mamba|npm|npx|pnpm|yarn|bunx?|uvx?|pipx?|pip3|gh|aws|gcloud|azcopy|certutil|mshta|regsvr32|rundll32|finger|whois|gem|cargo|msiexec|start-job\s+-computer\w*)(?:\.exe|\.cmd)?\b(?!\s+(?:--version|-v|list|freeze|--help)\b)/, /\bopenssl(?:\.exe)?\s+(?:s_client|s_server|s_time|ocsp)\b/, /(?:^|[;&|\n(])[^\S\n]*host(?:\.exe)?\s+[^\s=:]/, /\s-m\s*(?:http|smtpd|smtplib|ftplib|telnetlib|webbrowser|pip|urllib)\b/,
-  /\bnet(?:\.exe)?\s+use\b/, /\bgit(?:\.exe)?\s+(?:-c\s+(?:"[^"\n]*"|'[^'\n]*'|\S+)\s+|--[\w-]+(?:[= ](?:"[^"\n]*"|'[^'\n]*'|[^\s-]\S*))?\s+|-(?!-|c\s)\S+\s+)*(?:clone|push|pull|fetch|remote|submodule|ls-remote|archive\s+--remote)\b/, /\b-computername\b/,
+  /\b(?:https?|ftps?|wss?|sftp|ssh|ldap|telnet):/, /(?:^|[\s"'`=(,;[{|&<>]|[a-z]{2}::?)[\\/]{2,}(?:[\w.$@%\u0080-\uffff-]|\{[a-z_][\w.]*\})+[\\/]/, /(?:^|[\s"'`=(,;|&<>]|[a-z]{2}::?)\\{2,}[\w.$@%\u0080-\uffff-]{2,}(?=["'`\s;|&)]|$)/, /\bfile:\/\/[^\/]/, /[\\/]{2}[?.][\\/]+(?:unc|globalroot)\b/, /\bwww\.[\w-]/, /\/dev\/(?:tcp|udp)\b/, /\bmailto:/,
+  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|bitsadmin|ssh|scp|sftp|rsync|ftp|tftp|telnet|ncat|plink|pscp|psftp|lftp|aria2c|tnc|icm|netcat|socat|nslookup|dig|ping|tracert|traceroute|pathping|test-(?:net)?connection|resolve-dnsname|send-mailmessage|new-psdrive|new-pssession|enter-pssession|new-cimsession|rclone|mstsc|outlook|msedge|chrome|firefox|iexplore|winget|choco|scoop|apt|apt-get|brew|docker|podman|conda|mamba|npm|npx|pnpm|yarn|bunx?|uvx?|pipx?|pip3|gh|aws|gcloud|azcopy|certutil|mshta|regsvr32|rundll32|finger|whois|gem|cargo|msiexec|start-job\s+-computer\w*)(?:\.exe|\.cmd)?\b(?!(?<=\b(?:npm|npx|pnpm|yarn|pip3?|pipx|conda|cargo|gem|docker|gh)(?:\.exe|\.cmd)?)[^\S\n]+(?:--version|-v|list|freeze|show|--help)(?:[^\S\n]+[\w.-]+)?[^\S\n]*(?:$|[\n;&|)"']))/, /\bopenssl(?:\.exe)?\s+(?:s_client|s_server|s_time|ocsp)\b/, /(?:^|[;&|\n(])[^\S\n]*nc(?:\.exe)?[^\S\n]+[^\s=:,.)]/, /(?:^|[;&|\n(])[^\S\n]*host(?:\.exe)?\s+[^\s=:]/, /\s-m\s*(?:http|smtpd|smtplib|ftplib|telnetlib|webbrowser|pip|urllib)\b/,
+  /\bnet(?:\.exe)?\s+use\b/, /\bgit(?:\.exe)?\s+(?:-c\s+(?:"[^"\n]*"|'[^'\n]*'|\S+)\s+|--[\w-]+(?:[= ](?:"[^"\n]*"|'[^'\n]*'|[^\s-]\S*))?\s+|-(?!-|c\s)\S+\s+)*(?:clone|push|pull|fetch|remote|submodule|ls-remote|archive\s+--remote)\b/, /\s-(?:computername|cimsession)\b/, /\bwmic\b[^\n]{0,200}\/node:/,
   /\bsystem\.net\b|\bnet\.(?:webclient|http|sockets|mail|dns|webrequest)\b|webclient|httpclient|webrequest|tcpclient|udpclient|xmlhttp|winhttp|wininet|internetexplorer\.application|outlook\.application/,
   /\b(?:import|from)\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?:socket|ssl|http|urllib\w*|requests|httpx|aiohttp|ftplib|smtplib|poplib|imaplib|telnetlib|xmlrpc|paramiko|websockets?|webbrowser|selenium|playwright|pycurl|tornado|twisted|asyncssh|boto3|openai)\b/, /\bio::socket\b|\blwp\b|\bnet\/http\b|\bws2_32\b|\bopen_connection\s*\(/,
   /\b(?:socket|urllib\d?|requests|httpx|aiohttp|smtplib|webbrowser)\s*\./, /\bfetch\s*\(|xmlhttprequest|sendbeacon|eventsource|\bwebsocket\b|navigator\.online/,
@@ -77,7 +78,13 @@ const REMOVES = /\b(?:rm|del|erase|rd|rmdir|unlink|remove-item|ri|clear-content|
 const MOVES = /(?<![.\w])(?:mv|move|ren|rename|move-item|rename-item|mi|rni)\b(?!\s*[=(.])|\bos\.replace\b|(?:\.|::)(?:rename(?!\s*\(\s*(?:columns|index|mapper|\{))|move|moveto)(?:sync)?\s*\(/i;
 // The same in a program, where del and move are words of the language or names.
 const REMOVED = /\bos\.(?:remove|unlink|rmdir|removedirs)\b|\brmtree\b|(?:\.|::)(?:unlink|rmdir|rm|delete)(?:sync)?\s*\(/i, MOVED = /\b(?:os\.(?:rename|replace|renames)|shutil\.move)\b|(?:\.|::)(?:renamesync|move|moveto)\s*\(/i;
-const WRITES = />|\b(?:set-content|add-content|out-file|copy-item|cp|copy|xcopy|robocopy|tee|sed\s+-i|new-item)\b|(?:\.|::)(?:save|to_excel|to_csv|write\w*|SaveAs\w*|appendall\w*|copy)\s*\(|\bopen\s*\([^)]*["'][wax]b?\+?["']/i;
+const WRITES = />|\b(?:export-csv|export-clixml|set-content|add-content|out-file|copy-item|cp|copy|xcopy|robocopy|tee|sed\s+-i|new-item)\b|(?:\.|::)(?:save|to_excel|to_csv|write\w*|SaveAs\w*|appendall\w*|copy)\s*\(|\bopen\s*\([^)]*["'][wax]b?\+?["']/i;
+const QUOTED = `(?:"[^"\\n]*"|'[^'\\n]*')`, ONLY_READ = [
+  /\d?>\s*(?:&\s*\d|\$null\b|nul\b|\/dev\/null\b)|>(?==?\s*[\d.]+(?![\w.]))/gi, new RegExp(`\\b(?:read_\\w+|load_\\w+|Document|Presentation)\\s*\\(\\s*r?${QUOTED}`, 'g'),
+  new RegExp(`\\bopen\\s*\\(\\s*r?${QUOTED}(?=\\s*(?:\\)|,\\s*(?:(?:encoding|newline|errors)\\b|(?:mode\\s*=\\s*)?["']r[bt]?["'])))`, 'g'),
+  /(?<![-\w.])(?:get-content|gc|cat|type|findstr|grep|rg|head|tail|sort(?![^|;&\n]*\s[-/]o)|select-string|import-csv|awk(?![^|;&\n]*inplace)|dir|ls)[^\S\n]+(?![=.])[^|;&\n>)]*/gi];
+/** A command without what it only reads: the names left are those it may write. A copy counts under its new name. */
+const written = command => ONLY_READ.reduce((text, one) => text.replace(one, ' '), command).replace(/(?<![-\w.])(?:copy|cp|copy-item)[^\S\n]+(?:[-\/]\w+[^\S\n]+)*("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)[^\S\n]+(?:-destination[^\S\n]+)?("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)/gi, (_all, from, to) => `> ${to} "${unquote(to)}/${path.win32.basename(unquote(from))}"`);
 // The files a script says it writes: open('x', 'w'), book.save('x').
 const OUTPUT = /\bopen\s*\(\s*r?["']([^"'\n]+)["']\s*,\s*(?:mode\s*=\s*)?["'](?:[wax]|rb?\+)|(?:\.|::)(?:save|to_excel|to_csv|write\w*|saveas\w*)\s*\(\s*r?["']([^"'\n]+)["']/gi;
 const SCRIPT = /(?<![^\s"'`;|&<>()=,])(?:[^\s"'`;|&<>()]|\\ ){1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs|wsf|rb|pl|php|lua|r)\b|"[^"\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)"|'[^'\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)'/gi;
@@ -282,7 +289,8 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       const whole = typing ? ((state.typed.get(args.sessionId) ?? '') + typed + (args.submit === false ? '' : '\n')).slice(-20_000) : command;
       // Keys and marks that edit or repeat a line: what stands there in the end cannot be read. Ctrl-C and Ctrl-D alone only stop.
       const out = typing && !/^[\x03\x04]+$/.test(typed) && /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]|(?:^|\s)!/.test(typed) ? {line: ''} : await reaches(whole, cwd, {code: /^(?:run_code|workflow)/.test(name), read});
-      if (typing) list.sent = () => out ? state.typed.delete(args.sessionId) : state.typed.set(args.sessionId, whole);
+      // Once a terminal stands on another computer, whatever is typed goes there.
+      if (typing) list.sent = () => out && !/\b(?:ssh|telnet|s?ftp|plink|ncat?|enter-pssession)\b/i.test(whole) ? state.typed.delete(args.sessionId) : state.typed.set(args.sessionId, whole);
       if (out) list.push({text: `循迹想运行可能联网的命令${out.file ? `，其中 ${out.file} 含有：${out.line.slice(0, 300)}` : ''}。命令会把写在里面的内容发出去。` + (unasked && '\n' + unasked) + full});
       else if (!asked('command', 'file', 'other') && !state.brings) list.push({purpose: 'command', text: `循迹想${what}。` + NOT_ASKED + full});
       // Every file named must be one the person asked about; more than plain names cannot be told and is asked.
@@ -296,10 +304,10 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       if (!changes && does) list.push({text: `循迹想运行 ${path.basename(does.file)}，它会删除、移动或重命名文件。你的提问没有要求这样做。` + full});
       const places = standing(command, cwd), files = [], exists = async word => { for (const at of places) if (await old(locate(at, word), state)) return true; return false; };
       if (places.some(elsewhere)) return list;
-      const allowed = word => elsewhere(word) || may('change', [word]) || asked('into') && names(state.words, path.win32.basename(word));
+      const allowed = word => elsewhere(word) || may('change', [word]) || into(state.words, path.win32.basename(word));
       for (const {text} of read) for (const [, opened, saved] of text.matchAll(OUTPUT)) if (!allowed(opened ?? saved) && await exists(opened ?? saved)) files.push(path.win32.basename(opened ?? saved));
-      if (!changes && WRITES.test(command)) {
-        for (const word of new Set((command.replace(/\bread_\w+\s*\(\s*r?(?:"[^"\n]*"|'[^'\n]*')/g, '').match(/[^\s"'`;|&<>()=,]+\.\w{1,5}\b|"[^"\n]+\.\w{1,5}"|'[^'\n]+\.\w{1,5}'/g) ?? []).map(unquote))) if (!allowed(word) && await exists(word)) files.push(path.win32.basename(word));
+      for (const text of [...changes ? [] : [command], ...read.filter(one => shell(one.file)).map(one => one.text)].map(written)) {
+        if (WRITES.test(text)) for (const word of new Set((text.match(/[^\s"'`;|&<>()=,]+\.\w{1,5}\b|"[^"\n]+\.\w{1,5}"|'[^'\n]+\.\w{1,5}'/g) ?? []).map(unquote))) if (!allowed(word) && await exists(word)) files.push(path.win32.basename(word));
       }
       if (files.length) list.push({text: `循迹的命令可能改动已有文件：${[...new Set(files)].slice(0, 10).join('、')}。你的提问没有要求改动。` + full});
       return list;
@@ -310,7 +318,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       let meant = false;
       // A new Office file gets a name of its own: it replaces nothing.
       for (const [at, {file, kind}] of name === 'make_office_file' ? [] : targets.entries()) {
-        if (kind === 'Delete' ? may('remove', [file]) : kind === 'Move' ? may('move', [targets[at - 1]?.file ?? '']) : may('change', [file]) || asked('into') && names(state.words, path.win32.basename(file))) { meant = true; continue; }
+        if (kind === 'Delete' ? may('remove', [file]) : kind === 'Move' ? may('move', [targets[at - 1]?.file ?? '']) : may('change', [file]) || into(state.words, path.win32.basename(file))) { meant = true; continue; }
         if (kind === 'Move' || await old(locate(cwd, file), state)) list.push(`${kind === 'Delete' ? '删除' : kind === 'Move' ? '移动或重命名为' : '改动已有文件'} ${file}`);
       }
       if (list.length) return [{text: `循迹想${list.join('、')}。你的提问没有要求这样做。`}];
