@@ -1,4 +1,4 @@
-"""An account written once in a merged cell stands for every payment the cell covers (F87). All data is synthetic."""
+"""An account written once in a merged cell stands for every payment the cell covers (F91). All data is synthetic."""
 import io
 
 import pytest

@@ -46,11 +46,18 @@ def test_public_typed_native_voucher_is_independent_of_transaction_serial(client
 
 
 @pytest.mark.parametrize("extra", [(('交易流水号', 'SYN-CONFLICT'),), (('凭证号', 'SYN-CONFLICT'),)])
-def test_native_typed_voucher_keeps_same_role_conflict(client, make_case, extra):
+def test_native_typed_voucher_counts_once_beside_another_number(client, make_case, extra):
+    """Ruling of 2026-12-24: a serial or voucher number written two ways keeps no payment out. It counts once, by the
+    first number, and the original keeps both."""
     cid = make_case("Synthetic native same-role conflict")
-    view = preview(client, cid, source(amount="12.34", extra=extra))
-    assert view["table_summary"]["accepted"] == 0 and view["table_summary"]["unresolved"] == 1
+    data = source(amount="12.34", extra=extra)
+    view = preview(client, cid, data)
+    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["unresolved"] == 0
     assert complete(client, cid, view)["stage"] == "done"
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (flow["trade_no"], flow["amount"], flow["payer_account"], flow["payee_account"]) == (
+        "SYN-PRIMARY", "12.34", "SYN-NATIVE-B", "SYN-NATIVE-A")
+    assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == data
 
 
 @pytest.mark.parametrize("change", [{"kind": ""}, {"omit": "交易柜员号"}])

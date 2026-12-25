@@ -1,4 +1,4 @@
-"""F86 (table-structure-reading-v14): small statements that were left out whole.
+"""F86 (table-structure-reading-v15): small statements that were left out whole.
 
 A last record that lost only its blank tail, an own account headed 客户帐号 beside
 split amounts, a counterparty written by two accounts, codes no rule can read, and

@@ -1,4 +1,4 @@
-"""帐 is 账 in every heading, 存取 is a flag, and one row the source ledger cannot vouch for keeps no other out (F87)."""
+"""帐 is 账 in every heading, 存取 is a flag, and one row the source ledger cannot vouch for keeps no other out (F91)."""
 import json
 import re
 

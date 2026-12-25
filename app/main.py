@@ -57,6 +57,8 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
 
 @asynccontextmanager
 async def application_lifespan(application):
+    from .services import tracing
+    ending = tracing.begin()  # before the interrupted imports below, which may ask for a refresh
     try:
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
@@ -69,6 +71,14 @@ async def application_lifespan(application):
         import_service.recover_interrupted()
         # What the last run left of the cases it read for questions.
         case_database.sweep_orphans()
+        # The libraries of deleted cases, before the host empties knowledge/removed at readiness and before the
+        # background work below can hold the writer lock.
+        knowledge = getattr(application.state, "knowledge", None)
+        if knowledge is not None:
+            try:
+                knowledge.retire_deleted()
+            except OSError:
+                pass
         from .services import import_intake_queue
         try:
             import_intake_queue.sweep(startup=True)  # kept copies of selected files that no entry still needs
@@ -88,7 +98,6 @@ async def application_lifespan(application):
     # in the background; the first screen does not wait, and opening a case does
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
     import threading
-    from .services import tracing
 
     from . import account_identity
 
@@ -99,14 +108,17 @@ async def application_lifespan(application):
         except Exception as error:
             diagnostics.record("ledger_identity_failed", error=error)
         try:
-            tracing.refresh_all()
+            tracing.refresh_all(ending)
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
+    # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
+    tracing.stop(3)
     case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.
-    account_identity.stop(10)
+    account_identity.stop(8)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -319,6 +331,13 @@ def _undrawable(case_id, ids):
         return set()
     return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows_among(?,?) f
         where not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
+
+
+def _without_paired(case_id, ids):
+    """These records less those a reversal of another file offsets, and the note that counts the latter."""
+    from . import source_ledger
+    paired = source_ledger.paired_outside(case_id, ids)
+    return [flow_id for flow_id in ids if flow_id not in paired], {"offset": {"count": len(paired)}} if paired else {}
 
 
 def _undrawable_note(count):
@@ -1300,7 +1319,9 @@ def canvas_from_flows(body: CanvasFromFlowsIn):
         name = body.name.strip()
         if not name:
             raise HTTPException(400, "画布名称不能为空")
-        ids = sorted(_require_flows(body.case_id, body.flow_ids, effective=True))
+        ids, offset = _without_paired(body.case_id, sorted(_require_flows(body.case_id, body.flow_ids, effective=True)))
+        if offset:
+            raise HTTPException(422, f"所选流水中有 {offset['offset']['count']} 条已与另一份文件的冲正抵销，不能上图")
         _require_graphable(body.case_id, ids)
         if not ids:
             raise HTTPException(400, "请选择需要上图的流水")
@@ -1430,7 +1451,7 @@ def track(body: TrackIn):
             if len(body.flow_ids) != 1:
                 raise HTTPException(403,"仅限所选原行")
             books.bind_live(body.case_id, body.canvas_id, body.flow_ids[0])
-        ids = _require_flows(body.case_id, body.flow_ids, effective=True)
+        ids, offset = _without_paired(body.case_id, _require_flows(body.case_id, body.flow_ids, effective=True))
         # What can be drawn is drawn; records with no account at either end are counted, not drawn (L6).
         undrawable = _undrawable(body.case_id, ids)
         ids = [flow_id for flow_id in ids if flow_id not in undrawable]
@@ -1445,8 +1466,8 @@ def track(body: TrackIn):
             tracing.affirmed(body.case_id, body.canvas_id, ids)
             tracing.reconsider(body.case_id, body.canvas_id, ids, back=back)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
-            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
-        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
+            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable)), **offset}
+        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/track")
@@ -1484,7 +1505,7 @@ def restore_track_state(body: TrackStateIn):
         review = None
         if body.review_token is not None:
             review = trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
-        _require_flows(body.case_id, added, effective=True)
+        added, offset = _without_paired(body.case_id, _require_flows(body.case_id, added, effective=True))
         undrawable = _undrawable(body.case_id, added)
         added = [flow_id for flow_id in added if flow_id not in undrawable]
         if removed:
@@ -1508,7 +1529,7 @@ def restore_track_state(body: TrackStateIn):
         # A step whose anchor came back draws what the ledger proves now.
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
-        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
+        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/graph")
@@ -1645,6 +1666,7 @@ def track_bulk(body: BulkTrackIn):
                 # undecided step (F31), the ledger cannot say (ordering.reasons)
                 # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "range" if decision is not None and tracing.range_settled(decision) else
                                         "pending" if decision is not None and decision["status"] == "pending" else
                                         "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
@@ -1914,6 +1936,9 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
         raise HTTPException(422, "该侧账号缺失，无法定位账户流水；原交易仍保留在明细中")
     from . import ledger_navigation
     own = ledger_navigation.own_anchor(case_id, acct, f)
+    if own is None and for_review:
+        # The step is read from the own ledger's record of this payment; so are the records shown around it.
+        own = ledger_navigation.own_anchor(case_id, acct, ledger_navigation.own_record(case_id, acct, f)[0])
     window = ledger_navigation.context_window(case_id, acct, (own or f) if for_review else f, x, own_entry=own)
     rows = window["rows"]
     source_ledger.decorate(case_id, rows)
@@ -3142,6 +3167,9 @@ def _tracked_export_data(case_id, canvas_id):
         from effective_visible_flows f join tracked_flows tf on tf.flow_id = f.id
         where tf.case_id = ? and tf.canvas_id = ? and f.case_id = ? order by f.trade_time
     """, [case_id, canvas_id, case_id])
+    # Drawn before the other file came: the canvas shows neither half of the pair, nor does its workbook.
+    shown = set(_without_paired(case_id, [row["id"] for row in rows])[0])
+    rows = [row for row in rows if row["id"] in shown]
     if not rows:
         raise HTTPException(400, "当前画布没有已追踪的流水")
     return rows, _pending_accounts(case_id, canvas_id)

@@ -110,6 +110,7 @@ const documentExplanation = (item: Record<string, unknown>, isAttachment: boolea
   item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',
   item.header_row != null ? `表头第 ${String(item.header_row)} 行` : '未能唯一识别表头',
   item.row_count != null ? `来源记录 ${String(item.row_count)} 条` : '',
+  item.pages_without_rows ? `第 ${String(item.pages_without_rows)} 页没有流水` : '',
 ].filter(Boolean).join(' · ');
 
 export function ResolutionSummary({ value, complete }: { value: NonNullable<ImportPreview['resolution']>; complete: boolean }) {

@@ -23,7 +23,7 @@ def sample(balance_heading):
 
 
 @pytest.mark.parametrize(("heading", "expected_factor", "expected_balance"),
-                         [("联机余额", "1", "40.00"), ("交易余额(分)", "0.01", "0.40")])
+                         [("联机余额", "1", None), ("交易余额(分)", "0.01", "0.40")])
 def test_balance_role_binds_original_column_and_preserves_formal_confirmation(
         client, database, make_case, monkeypatch, heading, expected_factor, expected_balance):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -65,8 +65,11 @@ def test_balance_role_binds_original_column_and_preserves_formal_confirmation(
     restored = client.get(base + "/imports").raise_for_status().json()["items"][0]
     assert restored["mapping"]["balance"] == heading
     flows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
+    # 分 in the amount's heading says nothing of a balance whose own heading names no unit, and these balances join
+    # in neither unit: they stay blank, their cells kept as written, and every amount counts (docs/automatic-import.md).
     assert {flow["trade_no"]: (flow["amount"], flow["balance"]) for flow in flows} == {
-        "POS-1": ("0.32", expected_balance), "POS-2": ("0.22", None), "POS-3": ("0.17", "0.00")}
+        "POS-1": ("0.32", expected_balance), "POS-2": ("0.22", None),
+        "POS-3": ("0.17", "0.00" if expected_balance else None)}
     rows = client.get(job + "/review", params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
     assert [[cell["value"] for cell in row["original"]] for row in rows] == originals
     src = f"{base}/sources/{before['import_id']}"

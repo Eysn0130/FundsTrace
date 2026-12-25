@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 from zipfile import BadZipFile
 
-from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, same_ledger_repeat, table_archive, table_import as table, time_precision
+from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, pdf_tables, same_ledger_repeat, table_archive, table_import as table, time_precision
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -146,7 +146,7 @@ def source_merged_columns(case, source):
     return _Lazy(read)
 
 
-def _decode_table(raw, suffix, profile, readings, *, pdf=False):
+def _decode_table(raw, suffix, profile, readings):
     """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
     decode, decoded_as = table.table_structure_reading.decoded_by(readings)
     # A table selected into a dedicated family is decoded as its import decoded it (F74).
@@ -162,7 +162,7 @@ def _decode_table(raw, suffix, profile, readings, *, pdf=False):
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
                 return [sheet] if sheet else []
             return table._csv(raw, suffix, profile)
-        return table._excel(raw, suffix, mark_errors=True, pdf=pdf)
+        return table._excel(raw, suffix, mark_errors=True, pdf=True)
 
 
 def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, readings, unreadable):
@@ -181,9 +181,9 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
 
     def sheets_of(leaf, read, kind):
         if decoded is None:
-            return _decode_table(read(), kind, profile, readings, pdf=leaf is None)
+            return _decode_table(read(), kind, profile, readings)
         if (leaf, kind, profile, recorded) not in decoded:
-            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings, pdf=leaf is None)
+            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings)
         return decoded[leaf, kind, profile, recorded]
 
     if suffix != _ZIP:
@@ -200,14 +200,14 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
     # An inner worksheet has its own member path and logical digest.
     leaves = {table.archive_workbook_path(path) or path for path in wanted}
     for leaf in sorted(leaves):
-        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | set(table_archive.table_xls.READING_NAMES):
+        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | {".pdf"} | set(table_archive.table_xls.READING_NAMES):
             continue
         try:
             stream.seek(0)
             with import_originals._member(stream, leaf) as payload:
                 raw = payload.read()
             # The reader the import chose for this member: by its leading bytes for a workbook name.
-            kind = table_archive.member_reading(leaf, raw[:4096])
+            kind = ".xls" if pdf_tables.is_pdf(raw) else table_archive.member_reading(leaf, raw[:4096])
             if kind not in _TABLE_SUFFIXES:
                 continue
             sheets = sheets_of(leaf, lambda: raw, kind)
@@ -574,15 +574,67 @@ def _distinct(row, original, prior, other):
                 and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
 
 
-def _states_another(row, prior):
+def _states_another(row, prior, *, numbers=True):
     """Whether two rows of one key state two postings: both write a transaction number, or a balance after
     the posting, and they differ (v12). A blank or a placeholder on either side is no record and tells nothing.
-    One physical row read under two mappings is one posting, whatever column each took its number from."""
+    One physical row read under two mappings is one posting, whatever column each took its number from.
+    Without ``numbers`` only the balances tell (_UntellingNumbers)."""
     here, there = stated_trade_no(row), stated_trade_no(prior)
-    if here and there and here != there:
+    if numbers and here and there and here != there:
         return True
     balances = row.get("balance"), prior.get("balance")
     return None not in balances and Decimal(balances[0]) != Decimal(balances[1])
+
+
+class _UntellingNumbers:
+    """The transaction numbers that do not tell two postings apart.
+
+    A voucher read where a row writes no transaction number is no other transaction number. And a number a
+    file writes beside different postings does not tell its row from a registered one that writes another
+    number: the same posting would count again under the wrong number. Where a row of the same facts writes
+    the number on the other side, too, it still names that row (a payment and its fee under one number)."""
+
+    def __init__(self, case, rows):
+        self._case, self._rows, self._incoming, self._registered = case, rows, None, {}
+
+    def _repeats(self, number):
+        if self._incoming is None:
+            first, self._incoming = {}, set()
+            for row in self._rows:
+                if (trade := stated_trade_no(row)) and first.setdefault(trade, key := hash(_key(row))) != key:
+                    self._incoming.add(trade)
+        return number in self._incoming
+
+    def _repeated(self, source, number):
+        if (source, number) not in self._registered:
+            self._registered[source, number] = db.con().execute("""
+                select count(*) from (select distinct coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
+                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')
+                from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                where f.case_id=? and f.source_id=? and v.trade_no=? limit 2)""",
+                [self._case, source, number]).fetchone()[0] > 1
+        return self._registered[source, number]
+
+    @staticmethod
+    def _voucher(row, original):
+        """Whether the number of a readable row stands under a voucher heading only."""
+        if not original or original[2] is None:
+            return False
+        headings, literals = original[2]
+        reading = _number_reading(stated_trade_no(row))
+        found = {table._norm(name) for name, literal in zip(headings, literals)
+                 if _cell_literal(literal) and _number_reading(_cell_literal(literal)) == reading}
+        return bool(found) and found <= _VOUCHER_HEADINGS
+
+    def tell_nothing(self, row, original, prior, other, source, competitors, group):
+        """Whether the differing numbers of ``row`` and the registered ``prior`` prove no second posting."""
+        here, there = stated_trade_no(row), stated_trade_no(prior)
+        if not here or not there or here == there:
+            return False
+        if self._voucher(row, original) != self._voucher(prior, other):
+            return True
+        return (all(stated_trade_no(entry[1]) != here for entry in competitors) and self._repeats(here)
+                or all(stated_trade_no(entry) != there for entry in group) and self._repeated(source, there))
 
 
 def _alternate(left, right):
@@ -2387,6 +2439,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             incoming[_key(row)].append(row)
     if not incoming:
         return set()
+    untelling = _UntellingNumbers(case, rows)
     args = [list(x) for x in zip(*incoming)]
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
     select = ",".join("v." + name for name in fields)
@@ -3603,8 +3656,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                if _distinct(item,original,prior,other) or (
-                        (sha, old_number) != (members.get(member), number) and _states_another(item, prior)):
+                told = not untelling.tell_nothing(
+                    item, original, prior, other, src, history.get(key, ()), [*incoming[key], *read_only[key]])
+                if told and _distinct(item,original,prior,other) or (
+                        (sha, old_number) != (members.get(member), number)
+                        and _states_another(item, prior, numbers=told)):
                     continue
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)

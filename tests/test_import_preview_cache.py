@@ -381,7 +381,7 @@ cid=db.q("insert into cases(name) values ('Synthetic process cache') returning i
 v=asyncio.run(imports._upload(str(cid),UploadFile(file=io.BytesIO(content.getvalue()),filename='synthetic.zip'),'v1',resolve_evidence=True))
 assert import_preview_cache._slot is not None
 (db.DATA_DIR/'control.json').write_text(json.dumps({'case_id':str(cid),'view':v}))
-db._con.close();db._con=None
+db.close()
 if os.environ['CACHE_EXIT_ABRUPT']=='1':os._exit(0)
 '''
     recover = r'''
@@ -404,7 +404,7 @@ with TestClient(app) as client:
  assert job['stage']=='done',job
  assert client.get(f'/api/v1/cases/{cid}/flows').json()['total']==1
 print('synthetic restart verified')
-db._con.close();db._con=None
+db.close()
 '''
     first = subprocess.run([sys.executable, '-c', prepare], cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert first.returncode == 0, first.stderr

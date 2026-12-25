@@ -455,6 +455,7 @@
     view.remaining = view.visibleIds ? [...(adjacent.get(saved.root) || [])].filter(id => !view.visibleIds.has(id)).length : 0;
     state.forceFit = false; state.justAdded = null; state.forceRebuild = !reuse;
     renderGraph(null, reuse); state.forceRebuild = false;
+    window.watchGraphAsking?.();
     restoreCamera(target);
     state.graphSelection?.rebind(selectedIds);
     state.graphSelection?.refresh();
@@ -1101,9 +1102,10 @@
         if (remove) closeDrawer();
         // Records with no account at either end are counted, not drawn (L6).
         const undrawable = remove ? 0 : Number(result.undrawable?.count || 0);
-        toast(remove ? `已移除 ${ids.length} 条记录` : undrawable
-          ? `已上图 ${ids.length - undrawable} 条记录；${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）`
-          : `已上图 ${ids.length} 条记录`, undrawable ? 'warn' : 'ok');
+        // Taken back by a reversal of another file: such records count nowhere.
+        const offset = remove ? 0 : Number(result.offset?.count || 0);
+        toast(remove ? `已移除 ${ids.length} 条记录` : `已上图 ${ids.length - undrawable - offset} 条记录`
+          + (undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）` : ''), undrawable ? 'warn' : 'ok');
       }
     });
   }

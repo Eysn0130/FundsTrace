@@ -397,3 +397,136 @@ def test_an_upgrade_rereads_a_cut_account_and_reverts(client, database, make_cas
     assert current() == {SPACED} and status(client, case)["revert_available"]
     assert revert_current(client, case).status_code == 200
     assert current() == {"6222"}
+
+
+# F88: an own column blank in every row ------------------------------------
+
+SPLIT_HEAD = ["交易时间", "本方账号", "本方户名", "收入金额", "支出金额", "余额", "对方账号", "对方户名"]
+
+
+def split_rows(own="", holders=("", "", ""), blank="", day=1):
+    return [[f"2024-01-0{day} 10:00:00", own, holders[0], "100.00", blank, "1100.00", "SYN-0002", "李四"],
+            [f"2024-01-0{day + 1} 10:00:00", own, holders[1], blank, "30.00", "1070.00", "SYN-0003", "王五"],
+            [f"2024-01-0{day + 2} 10:00:00", own, holders[2], "50.00", blank, "1120.00", "SYN-0002", "李四"]]
+
+
+def parsed(*rows, name="", version=True):
+    return table_import.parse(lines(*rows), suffix=".csv", _structure_reading=version, _source_name=name)
+
+
+@pytest.mark.parametrize("own", ["", "—", "-", "--", "/", "无", "NULL"])
+@pytest.mark.parametrize("blank", ["", "—", "0.00"])
+def test_an_own_column_blank_in_every_row_takes_the_account_stated_beside_the_table(own, blank):
+    rows = split_rows(own, blank=blank)
+    for plan in (parsed(["账号：" + CARD], SPLIT_HEAD, *rows), parsed(SPLIT_HEAD, *rows, name=CARD + "流水.csv")):
+        assert [(row["self_account"], str(row["amount"])) for row in plan["rows"]] == [
+            (CARD, "100.00"), (CARD, "30.00"), (CARD, "50.00")]
+        assert [row["payee_account"] == CARD for row in plan["rows"]] == [True, False, True]
+
+
+def test_a_blank_own_column_takes_no_account_the_source_does_not_settle():
+    accepted = lambda *rows, **options: parsed(*rows, **options)["stats"]["ok"]
+    rows = split_rows("—")
+    assert accepted(SPLIT_HEAD, *rows) == 0
+    assert accepted(["账号：" + CARD], ["账号：" + OTHER], SPLIT_HEAD, *rows) == 0
+    assert accepted(["账号：6222****0018"], SPLIT_HEAD, *rows) == 0
+    # One written number leaves the column to its rows.
+    assert accepted(["账号：" + CARD], SPLIT_HEAD, *split_rows(OTHER)[:1], *rows[1:]) == 1
+    # Several holders, or another than the one stated, are not one account's rows.
+    assert accepted(["账号：" + CARD], SPLIT_HEAD, *split_rows("—", ("张三", "李四", "张三"))) == 0
+    assert accepted(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *split_rows("—", ("李四",) * 3)) == 0
+    assert accepted(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *split_rows("—", ("张三",) * 3)) == 3
+    # A source read by the version before keeps its rows as they were.
+    assert accepted(["账号：" + CARD], SPLIT_HEAD, *rows, version=11) == 0
+
+
+@pytest.mark.parametrize("days", [("13/07/2024", "14/07/2024", "15/07/2024"), ("07/13/2024", "07/14/2024", "07/15/2024")])
+def test_a_number_the_rows_write_is_never_covered_by_the_one_above(days):
+    # Whatever way the days are written, the rows' own numbers stand.
+    rows = [[day, own, *row[2:]] for day, own, row in zip(days, (OTHER, OTHER, OTHER), split_rows())]
+    for plan in (parsed(["账号：" + CARD], SPLIT_HEAD, *rows), parsed(SPLIT_HEAD, *rows, name=CARD + "流水.csv")):
+        assert [row["self_account"] for row in plan["rows"]] == [OTHER] * 3
+    rows[2][1] = ""
+    assert [row["self_account"] for row in parsed(["账号：" + CARD], SPLIT_HEAD, *rows)["rows"]] == [OTHER] * 2
+
+
+def owners(*table):
+    """The own account of each transaction of a table, by its day."""
+    return {row["trade_time"].day: row["self_account"] for row in parsed(*table)["rows"]}
+
+
+def days(own, first, count=3):
+    return dict.fromkeys(range(first, first + count), own)
+
+
+def test_an_account_on_another_line_of_the_table_ends_the_one_stated_above():
+    rows, head = split_rows("—"), ["账号：" + CARD]
+    # In the own column of a line without a time.
+    for line in (["", OTHER, "", "", "", "", "", ""], ["期初余额", OTHER, "", "", "", "1000.00", "", ""]):
+        assert parsed(head, SPLIT_HEAD, line, *rows)["stats"]["ok"] == 0
+    # Stated halfway down, with no heading of its own: the rows below it are that account's (F89).
+    assert owners(head, SPLIT_HEAD, *rows, ["账号：" + OTHER], *split_rows("—", day=5)) == {**days(CARD, 1), **days(OTHER, 5)}
+    assert parsed(head, SPLIT_HEAD, *rows, head, *split_rows("—", day=5))["stats"]["ok"] == 6
+    # On a later page too, and written with no colon.
+    amounts = ["", "", "150.00", "30.00"]
+    for line, own in ((["账号：" + OTHER], OTHER), (["账号 " + OTHER], None), (["账　　号：" + OTHER], None),
+                      (["户    名：李四 账    号：" + OTHER], None), (["Acct " + OTHER], None), (["账户 6222****0026"], None),
+                      ([OTHER], None), (["户名：李四"], None)):
+        got = owners(head, SPLIT_HEAD, *rows, SPLIT_HEAD, *split_rows("—", day=4), line, *split_rows("—", day=7))
+        assert got == {**days(CARD, 1), **days(CARD, 4), **(days(own, 7) if own else {})}, line
+    # Beside an amount it may be the total of the rows above it: neither those nor the ones below are told.
+    for line in ([OTHER, *amounts], ["6222****0026", *amounts], ["小计", *amounts, "", "", "", "账号：" + OTHER], ["账号：" + OTHER, *amounts],
+                 ["小计", "", "", "150.00", "30.00", OTHER], ["小计", "", "", "账号：" + OTHER, "150.00", "30.00"],
+                 ["李四", "", "", "账号：" + OTHER, "150.00", "30.00"], ["", "", "", "6222****0026", "150.00", "30.00"]):
+        for heading in ([], [SPLIT_HEAD]):
+            assert owners(head, SPLIT_HEAD, *rows, line, *heading, *split_rows("—", day=5)) == {}, line
+    for word in ("总计", "累计", "分户小计", "本户合计", "李四"):
+        for number, ok in ((OTHER, 0), (CARD, 6)):
+            line = [word, *amounts, "", "", "账号：" + number]
+            assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == ok, line
+    signed = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号", "对方户名"]
+    flows = [["2024-01-0%d 10:00:00" % day, "", flag, "10.00", "%d.00" % balance, OTHER, "甲"]
+             for day, flag, balance in ((1, "收", 110), (2, "支", 100), (3, "收", 110), (4, "支", 100))]
+    for text, ok in (("账号：" + OTHER, 0), (OTHER, 0), ("6222****0026", 0), ("支", 4)):
+        assert parsed(head, signed, *flows[:2], ["李四", "", text, "20.00"], *flows[2:])["stats"]["ok"] == ok, text
+    numbered = lambda table: [[str(index), *row] for index, row in enumerate(table, 1)]
+    for text, ok in (("账号：" + OTHER, 0), ("小计 账号：" + OTHER, 0), (OTHER, 0), ("账号：" + CARD, 6), ("合计", 6)):
+        plan = parsed(head, ["序号", *SPLIT_HEAD], *numbered(rows), [text, *amounts, ""], *numbered(split_rows("—", day=5)))
+        assert plan["stats"]["ok"] == ok, text
+    # What speaks of no other account changes nothing.
+    for line in (["第 1 页"], ["客服电话：4008888888"], ["账 号 " + SPACED], ["期初余额", "", "", "", "", "1000.00"], ["本月合计", "", "", "150.00", "30.00"]):
+        assert parsed(head, SPLIT_HEAD, *rows, line, *split_rows("—", day=5))["stats"]["ok"] == 6, line
+    # A remark that names an account says nothing of the table.
+    remarked = [[*row, "转入账号：" + OTHER if row is rows[1] else ""] for row in rows]
+    assert parsed(head, [*SPLIT_HEAD, "备注"], *remarked)["stats"]["ok"] == 3
+
+
+def test_a_two_row_header_of_uneven_length_is_read():
+    rows = [["2024-01-01 10:00:00", "100.00", "", "1100.00", OTHER, "甲", "货款", CARD],
+            ["2024-01-02 10:00:00", "", "30.00", "1070.00", OTHER, "甲", "货款", CARD]]
+    plan = parsed(["交易时间", "收入金额", "支出金额", "余额", "对方信息", "", "摘要", "本方账号"],
+                  ["", "", "", "", "账号", "户名"], *rows)
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 2
+
+
+def test_a_holder_spaced_otherwise_is_one_holder():
+    rows = split_rows("—", ("张三", "张 三", "张三"))
+    assert parsed(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *rows)["stats"]["ok"] == 3
+
+
+def test_a_blank_own_column_goes_on_over_a_reprinted_header_and_never_to_another_account():
+    first, second = split_rows("—"), split_rows("—", day=5)
+    head = ["账号：" + CARD]
+    assert parsed(head, SPLIT_HEAD, *first, SPLIT_HEAD, *second)["stats"]["ok"] == 6
+    assert parsed(head, SPLIT_HEAD, *first, head, SPLIT_HEAD, *second)["stats"]["ok"] == 6
+    # The other account's own rows (F89).
+    plan = parsed(head, SPLIT_HEAD, *first, ["账号：" + OTHER], SPLIT_HEAD, *second)
+    assert [row["self_account"] for row in plan["rows"]] == [CARD] * 3 + [OTHER] * 3
+
+
+def test_a_blank_own_column_is_booked_under_the_account_above_it(client, make_case):
+    case = make_case()
+    view = preview(client, case, lines(["户名：张三"], ["账号：" + CARD], SPLIT_HEAD, *split_rows("—")))
+    assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (3, 0)
+    _job, flows, _stats = committed(client, case, view)
+    assert own_accounts(flows) == {CARD} and len(flows) == 3

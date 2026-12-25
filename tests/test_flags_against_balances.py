@@ -868,6 +868,20 @@ def test_one_flag_over_few_amounts_follows_balances_that_all_close(client, make_
     assert _asked(records) if title else turned <= set(_asked(records))
 
 
+@pytest.mark.parametrize("flag", ["in", "out"])
+@pytest.mark.parametrize("word", ["冲正", "撤销"])
+def test_a_reversal_of_one_flag_over_repeated_amounts_follows_its_balance(client, make_case, flag, word):
+    """The amounts turned are too few to read the ledger by, but a reversal no original is found for has its own way."""
+    balance, rows, sign = Decimal(20000), [], 1 if flag == "in" else -1
+    for number, move in enumerate((700, 300, 200, -310, 700, -700, -200, -300, 500)):
+        balance += sign * move
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{abs(move)}.00", FLAG[flag], f"{balance:.2f}", "CNY",
+                     word if number == 3 else ""])
+    case_id, records = _read(client, make_case, rows)
+    assert _undecided(records) == [] and _asked(records)
+    assert ((A, B, "310.00") if flag == "in" else (B, A, "310.00")) in _money_flows(client, case_id)
+
+
 def test_two_rows_against_one_flag_do_not_turn_an_export_of_one_side(client, make_case):
     """Two payments of twice the next sum are left out, and every balance still closes."""
     balance, rows = Decimal(20000), []

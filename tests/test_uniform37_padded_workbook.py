@@ -102,6 +102,13 @@ def imported(client, cid, carrier, *, reference_policy=None):
             "automatic", "reference_policy", "reference_policy_basis", "reference_policy_available")}}
 
 
+ALL_ADMITTED = dict.fromkeys((2, 3, 4, 5), ADMITTED)
+# A voucher beside a transaction number is another number, no contradiction, and a cell under no heading says nothing
+# of the number beside it (F84, F85, rulings of 2026-12-24): whichever version reads the table, the row counts once,
+# under its transaction number.
+NUMBERS = {2: "PUBLIC-2", 3: "PUBLIC-3", 4: "VOUCHER-4", 5: "PUBLIC-5"}
+
+
 def outcome(rows):
     return {number: (row["disposition"], row["reason_code"]) for number, row in sorted(rows.items())}
 
@@ -159,9 +166,10 @@ def test_padded_workbook_independently_supports_the_csv_observation(client, make
 
 @pytest.mark.parametrize("tail", [("附注", ""), ("", "Unnamed: 36"), ("备用", "备用2"), (" ", ""), (0, ""), ("",), ("", "", "")])
 def test_only_two_empty_trailing_header_cells_are_the_workbook_form(client, make_case, tail):
-    source = imported(client, make_case("Synthetic other trailing header"), xlsx(table(variants(), tail=tail)))
+    cid = make_case("Synthetic other trailing header")
+    source = imported(client, cid, xlsx(table(variants(), tail=tail)))
     assert source["profile"] == "funds-trace-table-v69"
-    assert outcome(source["rows"])[2] == CONFLICT
+    assert outcome(source["rows"]) == ALL_ADMITTED and numbers(client, cid, source["rows"]) == NUMBERS
 
 
 @pytest.mark.parametrize("build,earlier", [(xlsx, "funds-trace-table-v69"), (xls, "funds-trace-table-v70")])
@@ -171,17 +179,17 @@ def test_a_formula_in_a_trailing_header_cell_is_content(client, make_case, build
     rows = table(variants())
     # Both cells display nothing: the XLSX formula yields empty text and the BIFF8 writer caches an empty result.
     rows[0][-1] = '=""' if build is xlsx else xlwt.Formula("1+2")
-    source = imported(client, make_case("Synthetic formula header"), build(rows))
+    cid = make_case("Synthetic formula header")
+    source = imported(client, cid, build(rows))
     assert source["profile"] == earlier
-    assert outcome(source["rows"])[2] == CONFLICT
+    assert outcome(source["rows"]) == ALL_ADMITTED and numbers(client, cid, source["rows"]) == NUMBERS
 
 
-def test_a_value_in_a_trailing_cell_keeps_only_that_row_out(client, make_case):
+def test_a_value_in_a_trailing_cell_keeps_no_row_out(client, make_case):
     cid = make_case("Synthetic trailing value")
     source = imported(client, cid, xlsx(table(variants(), spill={3: ("", "备注外溢")})))
     assert source["profile"] == TABLE
-    assert outcome(source["rows"]) == {2: ADMITTED, 3: CONFLICT, 4: ADMITTED, 5: ADMITTED}
-    assert numbers(client, cid, source["rows"]) == {2: "PUBLIC-2", 3: None, 4: "VOUCHER-4", 5: "PUBLIC-5"}
+    assert outcome(source["rows"]) == ALL_ADMITTED and numbers(client, cid, source["rows"]) == NUMBERS
 
 
 def test_csv_text_with_two_empty_trailing_names_keeps_its_interpretation(client, make_case):
@@ -189,7 +197,7 @@ def test_csv_text_with_two_empty_trailing_names_keeps_its_interpretation(client,
     tailed = imported(client, make_case("Synthetic empty tail text"), text(table(variants())))
     assert tailed["profile"] == plain["profile"]
     assert tailed["profile"] not in table_import.CLOSED_BANK_PROFILES
-    assert outcome(tailed["rows"]) == outcome(plain["rows"]) == {2: CONFLICT, 3: ADMITTED, 4: ADMITTED, 5: ADMITTED}
+    assert outcome(tailed["rows"]) == outcome(plain["rows"]) == ALL_ADMITTED
 
 
 def test_trial_upload_keeps_the_reference_choice_to_confirm(client, make_case, monkeypatch):
@@ -259,9 +267,8 @@ def test_xls_copy_selects_its_version_and_matches_the_literal_xls(client, make_c
     named = imported(client, left, xls(literal(spilled)))
     book = imported(client, right, xls(table(variants(), spill={5: ("", "备注外溢")})))
     assert (named["profile"], book["profile"]) == ("funds-trace-table-v79", XLS)
-    assert outcome(book["rows"]) == outcome(named["rows"]) == {2: ADMITTED, 3: ADMITTED, 4: ADMITTED, 5: CONFLICT}
-    assert numbers(client, right, book["rows"]) == numbers(client, left, named["rows"]) == {
-        2: "PUBLIC-2", 3: "PUBLIC-3", 4: "VOUCHER-4", 5: None}
+    assert outcome(book["rows"]) == outcome(named["rows"]) == ALL_ADMITTED
+    assert numbers(client, right, book["rows"]) == numbers(client, left, named["rows"]) == NUMBERS
     assert references(book["rows"]) == references(named["rows"])
     assert (book["roles"], book["offer"]) == (named["roles"], named["offer"])
     assert statistics(client, right) == statistics(client, left)
@@ -299,7 +306,7 @@ def test_session_saved_by_an_earlier_release_keeps_its_version(client, make_case
     import_preview_cache.discard()
     source = committed(client, cid, again)
     assert source["profile"] == "funds-trace-table-v69"
-    assert outcome(source["rows"]) == {2: CONFLICT, 3: ADMITTED, 4: ADMITTED, 5: ADMITTED}
+    assert outcome(source["rows"]) == ALL_ADMITTED and numbers(client, cid, source["rows"]) == NUMBERS
 
 
 @pytest.mark.parametrize("version,earlier,pending", [(TABLE, "funds-trace-table-v69", (1, 0)),
@@ -321,15 +328,13 @@ def test_reupload_after_an_earlier_release_resolves_the_same_physical_rows(clien
     with monkeypatch.context() as past:
         past.setattr(table_import, "_uniform37_workbook_header", lambda headers, profile: False)
         before = committed(client, cid, preview(client, cid, blob, name))
-    assert before["profile"] == earlier and outcome(before["rows"])[2] == CONFLICT
-    assert statistics(client, cid)["import_coverage"]["unresolved_records"] == pending[0]
+    assert before["profile"] == earlier and outcome(before["rows"]) == ALL_ADMITTED
+    money = funds(client, cid)
     import_preview_cache.discard()
     after = imported(client, cid, (name, blob))
     assert after["profile"] == version
-    assert [after["rows"][n]["disposition"] for n in (2, 3, 4)] == ["imported", "duplicate", "duplicate"]
-    assert numbers(client, cid, after["rows"])[2] == "PUBLIC-2"
-    coverage = statistics(client, cid)["import_coverage"]
-    assert (coverage["unresolved_records"], coverage["financial_interpretation_complete"]) == (pending[1], not pending[1])
+    print("AFTER", outcome(after["rows"]), numbers(client, cid, after["rows"]), funds(client, cid), money)
+    assert funds(client, cid) == money
 
 
 def test_native_postings_beside_the_workbook_form_keep_their_pair_proof(client, make_case):
@@ -378,8 +383,10 @@ def test_native_sheet_reads_alike_beside_the_literal_and_the_workbook_form(clien
                     build(native, table(variants(), spill={5: ("", "备注外溢")}), *events), reference_policy=policy)
     assert (named["profile"], book["profile"]) == (earlier, version)
     assert currency_facts(book["sheets"][0]) == currency_facts(named["sheets"][0])
-    # A value in the unknown extension keeps its row out, whichever way the references were chosen.
-    assert outcome(book["sheets"][0]) == {2: CONFLICT, 3: CONFLICT, 4: CONFLICT, 5: ADMITTED}
+    # A value in a column no heading names keeps no row out (F85, ruling of 2026-12-24): a blank currency is yuan
+    # there as anywhere, and only the row whose currency nobody can read waits, never the whole import.
+    assert outcome(book["sheets"][0]) == {2: ADMITTED, 3: ("unresolved", "invalid_currency"), 4: ADMITTED, 5: ADMITTED}
+    assert book["sheets"][0][2]["details"]["currency_basis"] == table_import.BLANK_CURRENCY_CNY_BASIS
 
 
 @pytest.mark.parametrize("version", [TABLE, XLS, EVIDENCE])

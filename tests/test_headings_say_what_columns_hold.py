@@ -81,6 +81,7 @@ def test_two_writings_of_a_name_or_bank_never_withhold_the_row(head, rows, first
         assert row[f"{party}_{side}"] == (other if closer else one)
     # A source read by an earlier version is replayed as it was read.
     assert set(reasons(read(*table, version=10))) == {"conflicting_field"}
+    assert moved(read(*table, version=12)) == moved(plan)
 
 
 def test_a_name_left_empty_or_marked_so_yields_to_the_other_column():

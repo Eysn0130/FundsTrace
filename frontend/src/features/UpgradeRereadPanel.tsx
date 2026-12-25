@@ -7,6 +7,10 @@ const changes = { added: '新增', removed: '移除', changed: '内容变化', d
 const reasons: Record<string, string> = {
   reread_needs_review: '新版本读法需要重新预览确认映射',
   reread_held_at_write: '写入时出现预览时没有的待核行',
+  evidence_context_overlap: '其中有文件与本案另一来源是同一份原件，仍按原读法保留',
+  historical_evidence_overlap: '其中有文件与本案另一来源是同一份原件，仍按原读法保留',
+  invalid_table_file: '保存的原件这次没有读出，请重新预览',
+  pdf_read_interrupted: '其中的 PDF 没有读完，请重新预览',
   source_missing: '保存的原件暂时读不到（被移走或所在磁盘未连接），放回原处后下次启动会按新版本重读',
 };
 // An original back after it could not be read: read again at a start only after a re-read that
