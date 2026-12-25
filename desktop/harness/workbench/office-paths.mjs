@@ -106,6 +106,8 @@ function checkName(part) {
 export async function placeFile(root, name, {said = '', p = path, home = homedir(), folderExists = isFolder, reading = false} = {}) {
   name = String(name ?? '').trim().replace(/^["'“‘]+|["'”’]+$/g, '').trim();
   if (!name) throw new OfficeFileError('缺少文件名，如 报告.docx。');
+  // A file is read where the person says it is, and written only where they say to put it.
+  const told = word => reading ? said.includes(word) : putIn[word].test(said);
   let id = null, outside = null;
   if (p.isAbsolute(name) || /^[a-z]:[\\/]/i.test(name)) {
     const full = p.resolve(name);
@@ -116,13 +118,13 @@ export async function placeFile(root, name, {said = '', p = path, home = homedir
       const near = nearRelative(root, full, p);
       // Off by blanks alone it is the case folder, also where an earlier slip has left such a folder behind.
       if (near && !named && (near.off === 0 || !await folderExists(parent))) id = near.rest;
-      else if (!named && !Object.keys(places).some(word => putIn[word].test(said) && places[word].some(one => p.resolve(home, one) === parent)))
-        throw new OfficeFileError('这个位置不在本案文件夹里，用户也没有点名要存到那里。只写文件名即可，如 “' + p.basename(full) + '”。');
+      else if (!named && !Object.keys(places).some(word => told(word) && places[word].some(one => p.resolve(home, one) === parent)))
+        throw new OfficeFileError(reading ? '这个位置不在本案文件夹里，用户也没有提到它。请用户把文件放进本案文件夹。' : '这个位置不在本案文件夹里，用户也没有点名要存到那里。只写文件名即可，如 “' + p.basename(full) + '”。');
       else outside = {folder: parent, base: p.basename(full)};
     }
   } else {
     const parts = slashes(name).split('/').filter(part => part && part !== '.');
-    const place = Object.keys(places).find(word => parts.length === 2 && parts[0] === word && putIn[word].test(said));
+    const place = Object.keys(places).find(word => parts.length === 2 && parts[0] === word && told(word));
     if (place) {
       for (const one of places[place]) if (!outside && await folderExists(p.join(home, one))) outside = {folder: p.join(home, one), base: parts[1]};
       if (!outside) throw new OfficeFileError(`没有找到用户的“${place}”文件夹，请只写文件名，存到本案文件夹。`);
@@ -134,7 +136,7 @@ export async function placeFile(root, name, {said = '', p = path, home = homedir
   }
   if (outside) {
     checkName(outside.base);
-    if (!await folderExists(outside.folder)) throw new OfficeFileError('用户点名的文件夹不存在，没有新建。请核对位置，或只写文件名存到本案文件夹。');
+    if (!await folderExists(outside.folder)) throw new OfficeFileError('用户点名的文件夹不存在，没有新建。请核对位置，或只写本案文件夹里的文件名。');
     return {file: p.join(outside.folder, outside.base), id: null, inside: false};
   }
   const parts = id.split('/').filter(Boolean);

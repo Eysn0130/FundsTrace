@@ -9,7 +9,7 @@ const COUNT = /笔数|次数|人数|户数|天数|数量|件数|个数|序号/, 
 const UNSUMMED = /余额|单价|汇率|利率|比例|占比|序号/;
 /** A column of account, card or serial numbers. 账户余额 is an amount all the same. */
 export const isDigits = name => DIGITS.test(name) && !(MONEY.test(name) && !/号/.test(name));
-export const isMoney = name => MONEY.test(name) && !isDigits(name) && !COUNT.test(name) && !/日期|时间/.test(name);
+export const isMoney = name => MONEY.test(name) && !isDigits(name) && !COUNT.test(name) && !/日期|时间|大写|说明|备注/.test(name);
 export const isAmount = name => MONEY_WORD.test(name) && isMoney(name);
 export const isCount = name => COUNT.test(name) || YEAR.test(name);
 // A label that says its row adds others up. Written with blanks between, before or behind other words it is one too.
@@ -80,7 +80,7 @@ function columnType(name, given, values) {
   if (YEAR.test(name) && given !== 'date' && all(one => /^\d{1,4}$/.test(String(one).trim()))) return 'year';
   if (isMoney(name) && ['number', 'integer'].includes(given)) return 'amount';
   if (given && given !== 'text') return given;
-  if (money && !COUNT.test(name) && (given === undefined ? !/日期|时间/.test(name) && (MONEY_WORD.test(name) || all(one => decimal(one))) : all(one => decimal(one)))) return 'amount';
+  if (money && !COUNT.test(name) && !/大写|说明|备注/.test(name) && (given === undefined ? !/日期|时间/.test(name) && (MONEY_WORD.test(name) || all(one => decimal(one))) : all(one => decimal(one)))) return 'amount';
   if (given === undefined && COUNT.test(name) && all(one => decimal(one))) return values.some(one => /\./.test(String(one))) ? 'number' : 'integer';
   if (all(looksMoney)) return 'amount';
   if (given) return given;
@@ -112,7 +112,8 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
   const marked = row => row.find(one => typeof one === 'string' && !blank(one) && !decimal(one) && !date(one) && !isFormula(one))?.trim() ?? '';
   // Sums among the rows they add up. A table of nothing but sums has none that counts twice.
   const some = parts => parts.includes(true) && parts.includes(false);
-  const ends = rows.length > 1 && isTotal(marked(rows.at(-1)));
+  // 本月合计 below plain rows is their total as well.
+  const ends = rows.length > 1 && (isTotal(marked(rows.at(-1))) || isPart(marked(rows.at(-1))) && !rows.slice(0, -1).some(row => isPart(marked(row))));
   const body = ends ? rows.slice(0, -1) : rows;
   // A column of nothing but calculations holds quantities, whatever its heading says.
   const worked = at => { const kept = body.map(row => row[at]).filter(value => !blank(value)); return kept.length > 0 && kept.every(value => isFormula(value) && isWorked(value)); };
@@ -131,7 +132,7 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
       return {kind: 'formula', formula};
     }
     if (type === 'text') {
-      const text = String(value).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '');
+      const text = String(value).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/g, '');
       if (text.length > 32000) throw new OfficeFileError(`${where}的文字太长。`);
       return {kind: 'text', text};
     }

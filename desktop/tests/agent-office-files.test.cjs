@@ -344,3 +344,35 @@ test('cells, formulas and days are read as they are meant, part by part, and wha
   assert.match((await readOfficeFile({ file: '合同.pdf', from: '2.3600' }, { ...deps(), words: reader })).text, /乙方：张三[\s\S]*from:"3"[\s\S]*没有读到的内容：第 2 页有图片。.*不能猜/);
   await assert.rejects(readOfficeFile({ file: '没有.pdf' }, deps()), /没有找到.*合同\.pdf/);
 });
+
+test('a file is called missing only when this answer says it was made, and it is not there', async t => {
+  await setup(t);
+  const { claims } = await load('office-claims'), files = ['报告.docx', '对账表.xlsx'].map(name => ({ name })), missing = said => claims(said, files).missing.map(one => one.name).join();
+  for (const said of ['已保存 报告.docx。', '已导出 报告.docx。', '已创建 报告.docx', '已写入 报告.docx。', '已生成 对账表.xlsx 和 报告.docx。', '已生成Word文档 报告.docx', '已生成 报告.docx（根据 招行.xlsx 和 建行.xlsx）。',
+    '已在 报告.docx 中写入 招行.xlsx 的合计。', '附件 合同.pdf 由张三创建。', '合同.pdf 生成于 2024 年，已读完。', '银行出具的 证明.pdf 已保存在知识库中。']) assert.equal(missing(said), '', said);
+  for (const said of ['已生成 汇总.xlsx。', '已保存 报告.docx 和 汇总.xlsx。', '根据 招行.xlsx 已生成 汇总.xlsx。', '汇总.xlsx 已保存到本案文件夹。']) assert.equal(missing(said), '汇总.xlsx', said);
+});
+
+test('a workbook is read to its last sheet, with amounts as Office shows them and what stands beside the cells', async t => {
+  const { build, root, zip, deps } = await setup(t), { readOfficeFile } = await load('office-view');
+  const sheet = name => ({ name, table: { columns: [{ name: '项目', type: 'text' }, { name: '金额', type: 'amount' }], rows: [[{ kind: 'text', text: 'a' }, { kind: 'decimal', value: { units: 435n, scale: 2 } }]], totalRow: false } });
+  const parts = zip.unzip(build.buildXlsx([sheet('甲'), sheet('乙')])), first = 'xl/worksheets/sheet1.xml';
+  parts.set(first, Buffer.from(parts.get(first).toString().replace('>4.35<', '>4.3499999999999996<')));
+  parts.set('xl/worksheets/_rels/sheet1.xml.rels', Buffer.from('<Relationships><Relationship Id="r1" Target="../comments1.xml"/><Relationship Id="r2" Target="../drawings/drawing1.xml"/></Relationships>'));
+  parts.set('xl/comments1.xml', Buffer.from('<comments><commentList><comment ref="B2"><text><r><t>实际为 50</t></r></text></comment></commentList></comments>'));
+  parts.set('xl/drawings/drawing1.xml', Buffer.from('<xdr:wsDr><xdr:pic></xdr:pic></xdr:wsDr>'));
+  await fs.writeFile(path.join(root, 'a.xlsx'), zip.zip(parts));
+  const { text } = await readOfficeFile({ file: 'a.xlsx', sheet: '甲' }, deps());
+  assert.match(text, /B2 4\.35\n批注：B2 实际为 50\n“甲”已读到末尾。后面还有工作表：乙。[\s\S]*没有读到的内容：“甲”有 1 个图片/);
+  await assert.rejects(readOfficeFile({ file: 'a.xlsx', from: '2' }, deps()), /请同时写 sheet/);
+});
+
+test('amounts said in words are known, and the last row is held to the rows above it', async t => {
+  const { createOfficeFile, deps } = await setup(t);
+  const make = (said, columns, rows) => createOfficeFile({ file: '表.xlsx', sections: [{ heading: '表', table: { columns, rows } }] }, deps(said));
+  for (const [said, value] of [['借给李四五万元', '50000'], ['借了三千块', '3000'], ['人民币伍万元整', '50000'], ['三万五千二百元', '35200'], ['1.25万元', '12500'], ['一亿二千万', '120000000']]) await make(said, ['借款人', '借款金额'], [['张三', value]]);
+  await assert.rejects(make('借给李四五万元', ['借款人', '借款金额'], [['张三', '60000']]), /找不到/);
+  await assert.rejects(make('100 200 350', ['项目', '金额'], [['a', '100'], ['b', '200'], ['本月合计', '350']]), /合计写的是 350/);
+  assert.match((await make('100 200 300', ['项目', '金额'], [['a', '100'], ['b', '200'], ['本月合计', '300']])).text, /合计公式已计算并与逐行相加核对一致/);
+  assert.doesNotMatch((await make('100 200', ['项目', '金额'], [['a', '100'], ['b', '200']])).text, /核对一致/);
+});

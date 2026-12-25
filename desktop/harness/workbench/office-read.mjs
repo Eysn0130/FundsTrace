@@ -40,8 +40,8 @@ const links = (files, name) => {
  * [{name, part, cells: Map(ref -> {type, value, formula, format, style}), hidden}]; value is the text the file holds,
  * null if none. `others` names the sheets that hold no cells, `mac` a workbook that counts its days from 1904.
  */
-export function readXlsx(bytes) {
-  const files = unzip(bytes), book = part(files, 'xl/workbook.xml'), linked = links(files, 'xl/workbook.xml'), sheets = [], shared = [], formats = [], custom = new Map();
+export function readXlsx(bytes, limit) {
+  const files = unzip(bytes, limit), book = part(files, 'xl/workbook.xml'), linked = links(files, 'xl/workbook.xml'), sheets = [], shared = [], formats = [], custom = new Map();
   if (files.has('xl/sharedStrings.xml')) {
     let inside = false, phonetic = false;
     walk(files.get('xl/sharedStrings.xml'), (tag, raw, closing, empty) => {
@@ -90,7 +90,27 @@ export function readXlsx(bytes) {
     }, words => { if (cell && into) cell[into] = (cell[into] ?? '') + words; });
     sheets.push({name: attribute(raw, 'name'), part: name, cells, hidden: /hidden/i.test(attribute(raw, 'state') ?? '')});
   });
+  sheets.files = files;
   return sheets;
+}
+/** What stands beside the cells of a sheet: {notes: [[ref, words]], drawn: how many pictures, charts and shapes}. */
+export function besides({files}, name) {
+  const notes = [];
+  let drawn = 0;
+  for (const target of links(files, name).values()) {
+    const source = files.get(target)?.toString('utf8');
+    if (!source) continue;
+    if (/\/drawings\/drawing[^/]*\.xml$/i.test(target)) walk(source, (tag, raw, closing) => { if (!closing && ['pic', 'sp', 'graphicFrame', 'cxnSp'].includes(tag)) drawn++; });
+    // Threaded comments are kept a second time as plain ones.
+    if (/\/(?:comments\/)?comments?\d*\.xml$/i.test(target)) {
+      let ref = null, words = '', taking = false;
+      walk(source, (tag, raw, closing, empty) => {
+        if (tag === 'comment') { if (!closing) { ref = attribute(raw, 'ref'); words = ''; } else if (words.trim()) notes.push([ref, words.trim()]); }
+        if (tag === 't') taking = !closing && !empty;
+      }, text => { if (taking) words += text; });
+    }
+  }
+  return {notes, drawn};
 }
 export const letters = n => { let out = ''; for (; n > 0; n = Math.floor((n - 1) / 26)) out = String.fromCharCode(65 + (n - 1) % 26) + out; return out; };
 export const columnOf = ref => [.../^[A-Z]+/.exec(ref)[0]].reduce((n, char) => n * 26 + char.charCodeAt(0) - 64, 0);

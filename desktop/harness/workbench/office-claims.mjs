@@ -30,8 +30,21 @@ function done(clause) {
 }
 /** Whether the name that ends here is one of these files, also where its own blanks or the words before it ran into it. */
 function known(upTo, files) {
-  const all = flat(upTo);
-  return files.some(one => { const name = flat(one.name); return [name, name.replace(/x$/, '')].some(name => all.endsWith(name) && !/[\p{L}\p{N}_-]/u.test((all.at(-name.length - 1) ?? '').replace(/[为到了成是在件名叫即把将作]/, ''))); });
+  const text = upTo.normalize('NFKC').toLowerCase();
+  return files.some(one => {
+    const whole = flat(one.name);
+    return [whole, whole.replace(/x$/, '')].some(name => {
+      let at = text.length, left = name.length;
+      while (left && at) { const char = text[--at]; if (/\s/.test(char)) continue; if (char !== name[--left]) return false; }
+      // A name that goes on to the left is another file's, unless what stands there is only how the sentence runs.
+      return !left && !/[\p{L}\p{N}_-]/u.test((text[at - 1] ?? '').replace(/[为到了成是在件名叫即把将作存出建入好和与及或档格告表稿份]/, ''));
+    });
+  });
+}
+/** Whether the name is one the file was made from: named so, or in a list that begins so. */
+function isSource(before) {
+  for (let more; (more = /^(.*?)[^\s"“”《》`]+\.[a-z]{3,4}["”》`」*]*\s*(?:和|与|及|、|以及)\s*["“《`「*]*$/i.exec(before));) before = more[1];
+  return SOURCE.test(before);
 }
 
 /** {missing: [{name, elsewhere}], nameless}: files said to be saved that are not among `files`; a file saved without a name. */
@@ -40,11 +53,14 @@ export function claims(text, files) {
   let nameless = false, named = false;
   for (const {text: clause, listed} of clauses(text)) {
     const verb = listed ? 0 : done(clause);
-    if (verb === null) continue;
-    const names = [...clause.matchAll(NAME)].map(one => ({name: one[0], at: one.index, before: clause.slice(0, one.index)}));
-    const after = names.filter(one => (one.at >= verb || one.at + one.name.length > verb) && !SOURCE.test(one.before));
-    const chosen = after.length ? after : names.filter(one => !SOURCE.test(one.before) || MOVED.test(one.before));
-    if (names.length) named = true; else if (FILE.test(clause) && /已|了|完成|成功/.test(clause)) nameless = true;
+    // Who made a document, and what the knowledge base holds, is no claim of this turn's.
+    if (verb === null || /由[^，,]{1,12}(?:创建|生成|导出|制作|新建)|(?:生成|创建|导出)于|知识库/.test(clause)) continue;
+    const names = [...clause.matchAll(NAME)].map(one => ({name: one[0], at: one.index, before: clause.slice(0, one.index)}))
+      // 报告.docx 的合计, 报告.docx 中: something of the file, not the file.
+      .filter(one => !/^["”》`」*]*\s*(?:的|中|里)/.test(clause.slice(one.at + one.name.length)));
+    const after = names.filter(one => (one.at >= verb || one.at + one.name.length > verb) && !isSource(one.before));
+    const chosen = after.length ? after : names.filter(one => !isSource(one.before) || MOVED.test(one.before));
+    if (names.length || new RegExp(NAME.source, 'i').test(clause)) named = true; else if (FILE.test(clause) && /已|了|完成|成功/.test(clause)) nameless = true;
     for (const {name, at} of chosen) {
       if (known(clause.slice(0, at + name.length), files)) continue;
       const last = name.split(/[\\/]/).at(-1), word = [...last.matchAll(VERB)].at(-1), bare = word ? last.slice(word.index + word[0].length).replace(/^[为到了成在]+/, '') || last : last;

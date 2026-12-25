@@ -70,18 +70,21 @@ def _pdf(name, data, number, skip):
     first = number
     while number <= total and number < first + 12 and scanned < SCANS:
         blank, scans, left = [], {}, []
-        items = [(_placed(where, aside), text) for where, text, *aside in materials.sections(
-            name, data, scans=scans, unread=left, pages=range(number, number + 1), blank=blank) if text.strip()]
+        try:
+            items = [(_placed(where, aside), text) for where, text, *aside in materials.sections(
+                name, data, scans=scans, unread=left, pages=range(number, number + 1), blank=blank) if text.strip()]
+        except Exception:  # The document opened. One damaged page does not take the others with it.
+            items, blank, left = [], [], [f"第 {number} 页打不开，可能已损坏"]
         length = sum(len(text) for _, text in items)
         if chosen and size + length > SIZE:
             break
         if blank:
             unread.append(f"第 {number} 页没有读出文字（空白页，或图片、扫描件识别不了）")
-        unread += left
+        unread += [line for line in left if line not in unread]
         scanned += len(scans)
         if length > SIZE:
             # One page over several parts: its passages as one text.
-            whole = "\n".join(text for _, text in items)
+            whole = "\n".join(text if where == f"第 {number} 页" else f"【{where}】{text}" for where, text in items)
             chosen.append([f"第 {number} 页", whole[skip:skip + SIZE]])
             if skip + SIZE < len(whole):
                 return {"items": chosen, "next": [number, skip + SIZE], "total": total, "unit": "页", "unread": unread}

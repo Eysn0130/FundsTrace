@@ -84,3 +84,23 @@ def test_only_known_requests_of_main_are_served(desktop, head, monkeypatch):  # 
     assert desktop.post(PATH, content=json.dumps(head).encode() + b"\nx").status_code == 400
     assert desktop.post(PATH, content=b"x", headers={"x-ft-canvas-owner": "page"}).status_code == 403
     assert desktop.post(PATH, content=b"x", headers={"sec-fetch-site": "same-origin"}).status_code == 403
+
+
+def test_a_damaged_page_is_named_and_the_others_are_read():
+    data = pdf(["one"], ["two"], ["three"])
+    at = data.index(b"<</Type/Page/", data.index(b"(two)"))
+    end = data.index(b"\nendobj", at)
+    found = reading.read("a.pdf", data[:at] + b"<</Type/Pag".ljust(end - at) + data[end:], [1, 0])
+    assert [text for _, text in found["items"]] == ["one", "three"]
+    assert found["unread"] == ["第 2 页打不开，可能已损坏"]
+
+
+def test_a_note_on_a_long_page_keeps_its_name():
+    note = b"/Annots[<</Type/Annot/Subtype/Text/Rect[10 10 30 30]/Contents(DRAFT 1.00)>>]/MediaBox"
+    data = pdf([f"row {n} " + "x" * 60 for n in range(75)]).replace(b"/MediaBox", note)
+    start, words = [1, 0], ""
+    while start:
+        found = reading.read("a.pdf", data, start)
+        words += "".join(text for _, text in found["items"])
+        start = found["next"]
+    assert "批注 1（批注）】DRAFT 1.00" in words

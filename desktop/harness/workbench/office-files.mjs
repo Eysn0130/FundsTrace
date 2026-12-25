@@ -36,7 +36,27 @@ function numbersOf(text) {
       }
     });
   }
+  // 五万元, 伍仟元整, 3万5千, 三万五: words of tens and thousands, with figures among them or not.
+  for (const [run] of String(text).normalize('NFKC').matchAll(/(?:\d+(?:\.\d+)?|[〇零一二两三四五六七八九壹贰叁肆伍陆柒捌玖十百千万亿拾佰仟萬億])+/g)) for (const one of spoken(run)) add(one);
   return found;
+}
+const FIGURES = {〇: 0, 零: 0, 一: 1, 壹: 1, 二: 2, 两: 2, 贰: 2, 三: 3, 叁: 3, 四: 4, 肆: 4, 五: 5, 伍: 5, 六: 6, 陆: 6, 七: 7, 柒: 7, 八: 8, 捌: 8, 九: 9, 玖: 9};
+const TENS = {十: 10, 拾: 10, 百: 100, 佰: 100, 千: 1000, 仟: 1000, 万: 10_000, 萬: 10_000, 亿: 100_000_000, 億: 100_000_000};
+/** The numbers a run of number words can mean, as text. Counted in hundredths: 1.25万 stays exact. */
+function spoken(run) {
+  if (!/[^\d.]/.test(run)) return [];
+  let whole = 0, part = 0, digit = null, last = 0, gap = false;
+  for (const [one] of run.matchAll(/\d+(?:\.\d+)?|[^\d.]/g)) {
+    if (one in TENS) {
+      const unit = TENS[one];
+      if (unit < 10_000) part += (digit ?? 100) * unit; else { part += digit ?? 0; whole = unit === 100_000_000 ? (whole + (part || 100)) * unit : whole + (part || 100) * unit; part = 0; }
+      digit = null; last = unit; gap = false;
+    } else { const value = one in FIGURES ? FIGURES[one] * 100 : Math.round(Number(one) * 100); if (value === 0) gap = true; digit = value; }
+  }
+  const total = whole + part + (digit ?? 0), out = [total];
+  // 三万五 is 35,000.
+  if (digit !== null && last > 10 && !gap && digit < 1000) out.push(whole + part + digit * last / 10);
+  return out.filter(one => Number.isSafeInteger(one) && one > 0).map(one => plain({units: BigInt(one), scale: 2}));
 }
 /** Amounts of a sentence: with a unit, or written to the cent. */
 function amountsOf(text) {
@@ -55,7 +75,7 @@ function amountsOf(text) {
 const owed = (value, heading, type) => value.units !== 0n && !['percent', 'year'].includes(type) && !isCount(heading)
   && (type === 'amount' || isMoney(heading) || value.scale > 0 || Math.abs(Number(plain(value))) >= 1000);
 /** Numbers written into a formula: all but the days of a year and round factors. */
-const literals = formula => [...formula.replace(/"[^"]*"|'[^']*'!/g, ' ').matchAll(/(?<![\w.$])\d+(?:\.\d+)?(?![\w.(!])/g)].map(([one]) => one).filter(one => Number(one) >= 100 && !/^(?:36[0567]|10+)$/.test(one));
+const literals = formula => [...formula.replace(/"[^"]*"|'[^']*'!|\bDATE\([^()]*\)/gi, ' ').matchAll(/(?<![\w.$])\d+(?:\.\d+)?(?![\w.(!])/g)].map(([one]) => one).filter(one => Number(one) >= 100 && !/^(?:36[0567]|10+)$/.test(one));
 
 /**
  * Amounts typed by the model are held to what it was given: the person's words, what was read, this file's own sums.
@@ -72,7 +92,9 @@ function checkSources(blocks, sources) {
         const typed = literals(cell.formula).find(number => !given.has(bare(decimal(number))));
         if (typed) throw new OfficeFileError(`${where}的公式里写了 ${typed}，在用户的话和已读的资料里找不到。公式只引用单元格，数字放在单元格里。`);
       }
-      if (cell.kind !== 'decimal' || !owed(cell.value, name, type) || given.has(bare(cell.value))) return;
+      // 1.25 under 万元 is the 12,500 the person wrote.
+      const whole = /万元/.test(name) && bare({units: cell.value.units * 10_000n, scale: cell.value.scale});
+      if (cell.kind !== 'decimal' || !owed(cell.value, name, type) || given.has(bare(cell.value)) || whole && given.has(whole)) return;
       throw new OfficeFileError(`${where}的 ${plain(cell.value)} ` + (books.has(bare(cell.value))
         ? '是本案流水里的金额，不要抄写。把这张表换成 case_flows，写上和 case_db_summary 相同的条件，由程序从数据库取数。'
         : '在用户的话和已读的资料里都找不到。请核对；本案流水的金额用 case_flows 由程序取数，算出来的数用公式或 total。'));
@@ -84,7 +106,7 @@ function checkSources(blocks, sources) {
 }
 
 // ---- content ----------------------------------------------------------------
-const clean = text => String(text).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').replace(/^\s*[-*]\s+/gm, '• ').trim();
+const clean = text => String(text).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/g, '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').replace(/^\s*[-*]\s+/gm, '• ').trim();
 
 /** Table blocks for conditions on the books: the program's sums, its notes and the records themselves. */
 async function flowsBlocks(section, carry, limit) {
@@ -198,7 +220,8 @@ function compareBlocks(got, want, what) {
 function comparePdf(bytes, want) {
   const {pages, text} = readPdf(bytes);
   if (!pages) throw mismatch('页数');
-  const all = compact(text), times = new Map();
+  // ✅ and other pictures among the words are drawn by whatever font has them, and often leave no text behind.
+  const seen = value => compact(value).replace(/[\p{So}\p{Co}\p{Emoji_Modifier}\ufe0f]/gu, ''), all = seen(text), times = new Map();
   // A cell higher than a page goes on over the next one, with the other cells of its row in between.
   const inPieces = value => {
     for (let done = 0, at = 0; done < value.length;) {
@@ -212,7 +235,7 @@ function comparePdf(bytes, want) {
   for (const one of want) for (const value of one.table ? one.table.flat() : [one.text]) {
     // Letters that run from right to left are drawn in another order than they are read.
     if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(value)) continue;
-    const key = compact(value); if (key) times.set(key, (times.get(key) ?? 0) + 1);
+    const key = seen(value); if (key) times.set(key, (times.get(key) ?? 0) + 1);
   }
   for (const [value, count] of times) {
     let found = 0;
@@ -269,6 +292,7 @@ async function save(place, bytes, {root, former, edited = false}) {
   return {file, id, renamed};
 }
 
+const cellsOf = sheets => sheets.flatMap(one => one.table.rows.flat());
 const located = saved => saved.id ? `已存入本案文件夹，本案文件里可以看到：${saved.id}` : `已存到用户点名的位置：${saved.file}`;
 
 /**
@@ -302,7 +326,7 @@ export async function createOfficeFile(spec, deps) {
     summary = sheets.map(({name, table}) => {
       const totals = table.totalRow ? table.rows.at(-1).flatMap((cell, c) => cell.value ? [`${table.columns[c].name}合计 ${shown(cell, table.columns[c].type)}`] : []) : [];
       return `“${name}”${table.rows.length - (table.totalRow ? 1 : 0)} 行${totals.length ? '，' + totals.join('，') : ''}`;
-    }).join('；') + '。金额是数字，公式已计算并与逐行相加核对一致。';
+    }).join('；') + '。金额是数字' + (cellsOf(all).some(cell => cell.sum && !cell.typed) ? '，合计公式已计算并与逐行相加核对一致。' : cellsOf(all).some(cell => cell.kind === 'formula') ? '，公式已计算。' : '。');
   } else {
     const want = expected(blocks);
     if (format === 'pptx') {
@@ -549,6 +573,25 @@ async function calculated(files, deps, only) {
   }
   return {count, stale};
 }
+/** An Excel table keeps its headings a second time, and Excel calls the file damaged where the two differ. */
+function renameColumns(files, {part}, cells, wanted) {
+  const rel = part.replace(/([^/]+)$/, '_rels/$1.rels'), linked = files.get(rel)?.toString('utf8') ?? '';
+  for (const [, name] of linked.matchAll(/Target="[^"]*\/(tables\/[^"/]+\.xml)"/g)) {
+    let source = files.get('xl/' + name)?.toString('utf8');
+    const range = source && attribute(element(source, 'table')?.tag ?? '', 'ref');
+    if (!range || attribute(element(source, 'table').tag, 'headerRowCount') === '0') continue;
+    const first = anchor(range), row = /\d+$/.exec(first)[0], columns = [...elements(source, 'tableColumn')], names = new Set();
+    for (let c = columns.length - 1; c >= 0; c--) {
+      const ref = lettersOf(columnOf(first) - 1 + c) + row, {start, tag} = columns[c];
+      if (!wanted.has(ref)) { names.add(attribute(tag, 'name').toLowerCase()); continue; }
+      const {value, text} = cells.get(ref);
+      if (!value || !text || names.has(value.toLowerCase())) throw new OfficeFileError(`${ref} 格是表格的列名，要写不重复的文字。`);
+      names.add(value.toLowerCase());
+      source = source.slice(0, start) + tag.replace(/\sname=(?:"[^"]*"|'[^']*')/, () => ` name="${xml(value)}"`) + source.slice(start + tag.length);
+    }
+    files.set('xl/' + name, Buffer.from(source));
+  }
+}
 /** Every part that was changed is still whole XML, as a stricter reader than this one needs it. */
 function checkParts(files, before) {
   for (const [name, bytes] of files) if (bytes !== before.get(name) && /\.(?:xml|rels)$/i.test(name) && !tagged(bytes.toString('utf8'))) throw mismatch('内部结构');
@@ -605,6 +648,7 @@ export async function editOfficeFile(spec, deps) {
     if (spec.fix) for (const {sheet, ref, value, heading} of textNumbers(sheets)) if (!touched.has(sheet.name + '!' + ref)) { put(sheet, ref, plain(decimal(value)), heading, true); fixed++; }
     for (const [sheet, cells] of wanted) if (cells.size) files.set(sheet.part, Buffer.from(setCells(files.get(sheet.part).toString('utf8'), cells)));
     const {count, stale} = await calculated(files, deps, touched);
+    for (const sheet of sheets) renameColumns(files, sheet, now.get(sheet), wanted.get(sheet));
     checkParts(files, before);
     bytes = zip(files);
     const after = readXlsx(bytes);
@@ -618,7 +662,7 @@ export async function editOfficeFile(spec, deps) {
         if ((a?.formula ?? null) !== (b?.formula ?? null) || a?.formula == null && (a?.value ?? null) !== (b?.value ?? null)) throw mismatch(`${sheet.name} 的 ${ref} 格`);
       }
     });
-    const left = auditXlsx(bytes, new Set(stale));
+    const left = auditSheets(after, new Set(stale));
     if (stale.length) left.unshift(`${stale.slice(0, 5).join('、')}${stale.length > 5 ? ` 等 ${stale.length} 格` : ''}的公式这里算不了，旧结果已去掉，用 Excel 打开时会重新计算。`);
     summary = `改了 ${changes.length} 格${fixed ? `，另把 ${fixed} 格文字形式的数字改成数字` : ''}${count ? `，重新计算了 ${count} 个公式` : ''}，已重新打开核对，其他格没有变。` + (left.length ? '\n还需处理：' + left.join('') : '');
   } else {
@@ -671,8 +715,8 @@ function textNumbers(sheets) {
   }
   return found;
 }
-function auditXlsx(bytes, known = new Set()) {
-  const sheets = readXlsx(bytes), said = [], name = one => sheets.length > 1 ? `“${one.name}”的 ` : '';
+export function auditSheets(sheets, known = new Set()) {
+  const said = [], name = one => sheets.length > 1 ? `“${one.name}”的 ` : '';
   const texts = textNumbers(sheets);
   if (texts.length) said.push(`${name(texts[0].sheet)}${texts[0].ref} 等 ${texts.length} 格金额存成了文字，求和会得 0。`);
   for (const sheet of sheets) {
@@ -689,10 +733,10 @@ export function auditOfficeFile(name, bytes) {
   const format = formatOf(name), kind = {xlsx: 'Excel', docx: 'Word', pptx: 'PowerPoint', pdf: 'PDF'}[format];
   if (format !== 'pdf' && Buffer.from(bytes).subarray(0, 8).toString('hex') === 'd0cf11e0a1b11ae1') return [`内容不是 .${format}，是旧格式或加了密码的文件，别的程序可能打不开。`];
   try {
-    if (format === 'xlsx') return auditXlsx(bytes);
+    if (format === 'xlsx') return auditSheets(readXlsx(bytes, 40 * 1024 * 1024));
     if (format === 'docx') readDocx(bytes);
     if (format === 'pptx') readPptx(bytes);
     if (format === 'pdf' && !Buffer.from(bytes).subarray(0, 1024).includes('%PDF-')) throw Error();
     return [];
-  } catch { return [`打不开，不是完整的 ${kind} 文件。`]; }
+  } catch (error) { return error?.unread ? [] : [`打不开，不是完整的 ${kind} 文件。`]; }
 }
