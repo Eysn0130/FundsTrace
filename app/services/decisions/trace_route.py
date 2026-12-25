@@ -195,10 +195,14 @@ def _turned_posting(row, loc, booked, line, columns):
 
     def same_time():
         """The cell the import read, or a date cell of the workbook, which stores a number of days."""
+        if stamps[0]["raw"] == text("trade_time"):
+            return True
         cell = line[columns["trade_time"][0]["index"]]
-        if cell["kind"] != "number":
-            return stamps[0]["raw"] == text("trade_time")
-        return from_excel(float(cell["value"])).replace(microsecond=0) == row["trade_time"].replace(microsecond=0)
+        try:
+            return (cell["kind"] == "number"
+                    and from_excel(float(cell["value"])).replace(microsecond=0) == row["trade_time"].replace(microsecond=0))
+        except (OverflowError, TypeError, ValueError):  # No date is stored under this number.
+            return False
     values = [table_import._text(cell["value"]) if cell["present"] else "" for cell in line]
     written = table_import._written_currency(values, columns)
     return (row["raw_self_account"] in {text(field, place) for field in ("self_account", "self_card")
