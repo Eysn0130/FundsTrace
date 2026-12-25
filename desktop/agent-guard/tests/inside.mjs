@@ -9,6 +9,8 @@ const report = { works: {}, open: {}, brokers: {}, notes: {} };
 const secret = 'SYNTHETIC ORIGINAL';
 const folder = path.dirname(original);
 const sys = path.join(process.env.SystemRoot, 'System32');
+// Windows PowerShell must not look for its modules where PowerShell 7 told its children to.
+delete process.env.PSModulePath;
 const shell = (file, args, options = {}) => {
   const done = spawnSync(file, args, { encoding: 'utf8', timeout: 60000, windowsHide: true, ...options });
   return { code: done.status, out: String(done.stdout ?? '') + String(done.stderr ?? '') + (done.error ? String(done.error) : '') };
