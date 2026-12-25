@@ -534,6 +534,23 @@ def import_transaction(*, single_thread=False):
                     c.execute("set threads=?", [threads])
 
 
+def case_transaction(case_id):
+    """The transaction of an operation that may rebuild a whole case's projections (mirror_pairs.rebuild).
+
+    On four threads, and with the join order left to the planner, the joins behind
+    ``case_effective_flows`` build the case's rows several times over: a case of 1.5 million
+    records needs more than 2 GiB for one statement, and about 0.7 GiB as an import runs it.
+    A case too large for the budget in force therefore runs as an import does; any other keeps
+    the interactive policy. Entered inside the headroom the operation borrows (``case_headroom``).
+    """
+    if getattr(_transaction_state, "depth", 0) or in_read_snapshot():
+        return transaction()
+    from .services.upgrade_reread import serial_write
+    with _lock:
+        limit = _active_headroom[0] if _active_headroom is not None else _current_limit(con())
+    return import_transaction(single_thread=True) if serial_write(case_id, limit) else transaction()
+
+
 @contextmanager
 def single_thread_transaction():
     """One atomic operation whose queries run on one DuckDB thread.
