@@ -1029,8 +1029,10 @@ _INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
 
 
 def _closed_spaces(text):
-    """A note text without the blanks and zero-width characters written inside a label, a currency name or its code."""
+    """A note text without the blanks and zero-width characters written inside a label, a currency name or its code, the
+    other common words for the yen and the dollar written as the usual ones."""
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
+    text = re.sub("(?<![当每今明同])日币", "日元", text).replace("美圆", "美元")
     if not re.search(r"\s", text):
         return text
     text = _SPACED_CHARACTERS.sub(lambda found: re.sub(r"\s+", "", found[0]), text)
@@ -1086,19 +1088,21 @@ _PAYMENT_USES = re.compile(r"货款|定金|订金|预付|尾款|费|利息|结�
 
 def _remark_of_the_table(text):
     """Whether a remark standing outside the transactions speaks of the table or its account, as the same words without
-    the label would (备注：美元账户, 备注：均以美元计): it names a currency and no payment; 备注：购汇美元 does not."""
+    the label would (备注：美元账户, 备注：均以美元计): it names an account in a currency, or a currency and no payment;
+    备注：购汇美元 does not."""
     words = _simplified(_REMARK_LABEL.sub("", unicodedata.normalize("NFKC", text), count=1)).strip()
     if _TABLE_STATEMENT.search(text) or _states_only_currency(words):
         return True
-    first = _currency_mention().search(words)
-    if first is None:
+    if not _currency_mention().search(words):
         return False
-    # What follows the clause that names the account is about something else (美元账户，利息按季结算).
-    end = re.search(r"[\s,;。!]", words[first.end():])
-    clause = words[:first.end() + end.start()] if end else words
-    if re.search("(?:账户|帐户|[账帐]号|户|存款)(?:\\([^()]*\\))?$|(?i:account)$", clause):
-        return not _PAYMENT_ACTS.search(clause)
-    return not (_PAYMENT_ACTS.search(words) or _PAYMENT_USES.search(words))
+    if not _FOREIGN_ACCOUNT:
+        mention, account = _foreign_currency_alternatives(), "(?:[账帐]户|[账帐]号|户(?!名)|存款|[账帐卡])"
+        _FOREIGN_ACCOUNT.append(re.compile(rf"(?:本外币|{mention})[^\s,;。]{{0,8}}{account}|{account}[^\s,;。]{{0,4}}[为是:]\s*{mention}|(?i:{mention}\s*account)"))
+    # An account in another currency may be the table's own, whatever else is said of it (美元收款账户, 美元账户、结汇).
+    return bool(_FOREIGN_ACCOUNT[0].search(words)) or not (_PAYMENT_ACTS.search(words) or _PAYMENT_USES.search(words))
+
+
+_FOREIGN_ACCOUNT = []
 
 
 def _without_guidance(text):
@@ -1134,6 +1138,8 @@ def _without_guidance(text):
             rf"|(?:本行|我行|参考|当日)*{rate}\s*:?\s*1?\s*{currency}\s*[=兑]?\s*[\d.]+\s*(?:人民币元?|元|CNY)?"
             rf"|(?:1\s*)?{currency}\s*[/=]\s*(?:(?:人民币|CNY|RMB)\s*[:=]?\s*\d+\.\d+|\d+\.\d+\s*(?:人民币|CNY|RMB))"
             rf"|{currency}\s+(?i:(?:transactions?|deposits?)\s+(?:are|is)\s+(?:not\s+)?(?:converted|protected|insured))[^,;。!?]*"
+            # 本行支持外币账户, 如需开通美元账户请联系客户经理: what the bank offers. 本账户可结汇美元 speaks of the account.
+            rf"|(?:本行|我行|您)?(?:可以?(?!用)|能够?|支持|如需|如有|如要|欲)[^\s,;。!?:=\d]*?{currency}[^\s,;。!?:=\d]*"
             r")(?=$|[\s,;。!?)])"))
         _GUIDANCE.append(re.compile(rf"(?:(?:参考|当日|交易)*{rate}|(?i:exchange\s+rate))\s*:?\s*[\d.]+(?!\d|\s*[=/])"))
         # 币种 美元汇率 7.10: the label's value is no notice.
@@ -1213,7 +1219,7 @@ def _unowned_currencies(cell):
             rf"{mention}\s*(?:账单|合计|总计|小计|(?i:(?:e-?)?statements?|balance|total))|(?:活期|定期|存款|储蓄|账户|帐户|明细|流水|账单)\s*[\-_]?\s*{mention}(?![\u4e00-\u9fffA-Za-z])"
             rf"|{plain}[\u4e00-\u9fff]{{0,8}}(?:明细|流水|账单|账户|专户|往来户|汇户)(?![\u4e00-\u9fff])"
             rf"|(?:以上|本[表页])[\u4e00-\u9fff]{{0,6}}[为是]\s*{mention}|本[账帐]?户(?![\u4e00-\u9fff]*不(?:支持|办理|可|能|含|包))[\u4e00-\u9fff]{{0,14}}{plain}|(?:合计|总计|余额|总额)\s*[:=]?\s*{mention}"
-            rf"|[均皆都][为是以]?\s*{mention}|(?:本位币|(?<![A-Za-z])(?i:cur))\s*[:=]?\s*{mention}"))
+            rf"|[均皆都][为是以]?\s*{mention}|(?:[账帐]?户|[账帐]号|全部|一律)[为是]\s*{mention}|^{mention}\s*\(?现?[汇钞]\)?$|{plain}\s*卡(?![\u4e00-\u9fff])|(?:本位币|(?<![A-Za-z])(?i:cur))\s*[:=]?\s*{mention}"))
     # A holder's, a bank's or a product's name is no title (户名：合成美元债券投资专户).
     titled = re.sub(r"(?:户名|名称|户主|开户行)\s*[:=]\s*\S*", " ", text)
     if not written and not _foreign_currency_statement().search(text) and not _CURRENCY_TITLE[0].search(titled) and not re.search(
@@ -5916,8 +5922,32 @@ def _shifted(row, candidates):
 def _cut_tail(rows, start, last, candidates, *, ended):
     """_cut_cells, or where it cannot tell, the same of a record that lost its notes and holds every other cell in place."""
     found = _cut_cells(rows, start, last, candidates, ended=ended)
-    return found if found[0] or not table_structure_reading.exported_codes() else _cut_cells(
-        rows, start, last, candidates, ended=ended, note=True)
+    if not table_structure_reading.exported_codes():
+        return found
+    if not found[0]:
+        found = _cut_cells(rows, start, last, candidates, ended=ended, note=True)
+    lost, untaken, doubts = found
+    return lost, {**_codes_for_names(rows, start, last, candidates), **untaken} if lost else untaken, doubts
+
+
+# What a teller, a terminal or an outlet is numbered with, and no party is called.
+_CODE_CELL = re.compile("[A-Za-z]{0,3}[0-9]{2,}")
+
+
+def _codes_for_names(rows, start, last, candidates):
+    """The name cells of a short last record that hold what a column further right is written with (柜员号 007731 under
+    对方户名): a code no name above is like, which a cell missing between them moved there."""
+    row, width, found = rows[last], len(rows[start]), {}
+    full = [other for other in rows[start + 1:last] if len(other) >= width and other != rows[start]]
+
+    def shape(text):
+        return re.sub("[0-9]", "0", re.sub("[A-Za-z]", "A", text.strip()))
+    for column in {item["index"] for field in ("counter_name", "payer_name", "payee_name") for item in candidates.get(field, ()) if "index" in item}:
+        cell = row[column].strip() if column < len(row) else ""
+        if _CODE_CELL.fullmatch(cell) and not any(_CODE_CELL.fullmatch(other[column].strip()) for other in full) and any(
+                shape(other[right]) == shape(cell) for other in full for right in range(column + 1, min(width, column + 1 + width - len(row)))):
+            found[column] = "moved"
+    return found
 
 
 def _cut_cells(rows, start, last, candidates, *, ended, note=False):
@@ -7856,6 +7886,8 @@ def _iso_numbered(digits):
 def _nameable(text, code):
     """Whether another place of the row may name the currency of a cell nobody can read: the cell writes no scale
     (人民币万元) and names no other currency (840, 韩元, 外币, 美元(现钞)). What is not known to name none keeps it open."""
+    if text == _FLAG_WITHOUT_CURRENCY:
+        return True  # The row writes no currency at all.
     cell = _simplified(unicodedata.normalize("NFKC", text)).strip().upper()
     if cell.isdecimal():
         number = int(cell)
@@ -16263,7 +16295,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     party = {item.get("index") for field in ("counter_account", "counter_card") for item in candidates.get(field, ())}
                     structure_notes["counterparty" if party & set(untaken) else "last_cell"] = "；".join(
                         f"文件在第 {column + 1} 列结束，{'对方账号' if column in party else '这一格'}可能没写完，待核，未采用" if why == "cut"
-                        else f"本行缺格，第 {column + 1} 列的号码可能是右边移来的，不能确定是对方账号，待核，未采用"
+                        else f"本行缺格，第 {column + 1} 列的号码可能是右边移来的，不能确定是{'对方账号' if column in party else '对方户名'}，待核，未采用"
                         for column, why in sorted(untaken.items()))
                     row_money_candidates = {**row_money_candidates, **{
                         field: [item for item in items if item.get("index") not in untaken]
@@ -17134,8 +17166,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         own_name = {item["index"] for item in candidates.get("self_name", ()) if "index" in item}
                         around = ["" if at not in own_name and at < len(headers) and _REMARK_COLUMN.search(_text(headers[at])) else cell
                                   for at, cell in enumerate(row or ())]
-                        cells = around
-                    else:
+                        # The source may still print a statement of the whole table there (币种：美元).
+                        cells = [other if not _text(one) and (_TABLE_STATEMENT.search(_text(other)) or _PREAMBLE_CURRENCY_LABEL.search(
+                            _simplified(_text(other)))) else one for one, other in zip_longest(around, stated)]
+                    elif sum(bool(_text(cell)) for cell in row or ()) == 1 or table_structure_reading.states_own_number(row or (), _text):
                         around = _heading_cells(row or (), headers, candidates, raw_rows, index, document["header_rows"][-1])[0]
                         cells = [one if _text(one) else other for one, other in zip_longest(around, stated)]
                 told = _currency_line(row, layout[1].others, headers, not any(

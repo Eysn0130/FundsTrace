@@ -401,8 +401,9 @@ def test_a_statement_alone_below_the_last_payment_holds_in_any_column_but_the_pa
     """The source writes it wherever its page has room, with or without a day; in the remark it may be a wrapped remark."""
     for heading in ("对方户名", "收付标志", "凭证号", "交易渠道", "交易网点", "备注"):
         line = [statement if name == heading else "" for name in FOOT]
-        expected = 3 if heading == "备注" else booked
-        assert (footed(line), footed(["2026-07-31", *line[1:]])) == (expected, expected), heading
+        # Alone on its line a currency stated in the remarks may be the table's (ruling of 2026-12-25): the rows count, open.
+        alone = 0 if "美元" in statement else 3
+        assert (footed(line), footed(["2026-07-31", *line[1:]])) == ((alone, 3) if heading == "备注" else (booked, booked)), heading
         if heading != "备注":  # Whatever else the line holds.
             for other, text in (("备注", "制表人：张三"), ("交易网点", "第1页"), ("凭证号", "3笔"), ("交易金额", "630"), ("本方账号", OWN), ("收付标志", "出")):
                 if other != heading:
