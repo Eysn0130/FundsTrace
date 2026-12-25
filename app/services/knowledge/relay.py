@@ -48,8 +48,8 @@ class Relay:
         # Consecutive model process failures; set to fail the task at MODEL_FAILURES.
         self.failures = 0
         self.model_failed = False
-        # True while other work has the model and requests of this task are held.
-        self.waiting = False  # a request is held because other work has the model
+        self.held = 0  # requests of this task held right now because other work has the model
+        self.counting = threading.Lock()
         self.tool_evidence = []
         self.verified_ids = []
         self.positions = {}
@@ -64,6 +64,14 @@ class Relay:
         self.dsh_key = secrets.token_hex(24)
         self.question_start = 0
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def waiting(self):
+        return self.held > 0
+
+    def hold(self, change):
+        with self.counting:
+            self.held += change
 
     def start_question(self, pages):
         self.pages = pages
@@ -249,11 +257,11 @@ class _Handler(BaseHTTPRequestHandler):
                 event["cut"] = True
                 self.close_connection = True
                 return
-            owner.waiting = busy
+            owner.hold(busy)
             try:
                 ended = not batch and time.monotonic() - began + wait > FOREGROUND_WAIT or owner.closed.wait(wait)
             finally:
-                owner.waiting = False
+                owner.hold(-busy)
             if ended:
                 event["code"] = 503
                 self.send_response(503)

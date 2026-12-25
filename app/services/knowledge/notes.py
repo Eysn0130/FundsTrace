@@ -12,6 +12,9 @@ from .engine import read, write
 from .materials import lost
 
 
+_CLAUSE_END = re.compile(r"[，。；！？,;!?\n]")
+
+
 def fields(data, draft=False):
     title, text, aliases = (data.get(x) for x in ("title", "content", "aliases"))
     if (draft and isinstance(title,str) and len(title) <= 200 and isinstance(text,str) and len(text) <= 30000
@@ -37,10 +40,17 @@ def wiki_page(visible, data):
     return page
 
 
-def _kept_labels(shown, stored, held):
-    """{page id: the words its links had} where the reader shows its own words for a page whose original is lost.
+def _clause(match):
+    """The clause around a link and where the link stands in it."""
+    text = match.string
+    start = max((end.end() for end in _CLAUSE_END.finditer(text, 0, match.start())), default=0)
+    end = _CLAUSE_END.search(text, match.end())
+    return text[start:end.start() if end else len(text)].strip(), match.start() - start
 
-    `held` gives that page for each link target the reader shows. Links stay in number and order when projected."""
+
+def _kept_labels(shown, stored, held):
+    """{page id: [(clause, the words its link had)]} where the reader shows its own words for a page whose original
+    is lost. `held` gives that page for each link target the reader shows. Projection keeps links in number and order."""
     kept = defaultdict(list)
     pairs = links(shown), links(stored)
     if len(pairs[0]) == len(pairs[1]):
@@ -48,8 +58,22 @@ def _kept_labels(shown, stored, held):
             slug, _, label = now[1].replace("\\|", "|").partition("|")
             page = held.get(slug)
             if page and label == page["title"]:
-                kept[page["id"]].append(was[1].replace("\\|", "|").partition("|")[2])
+                kept[page["id"]].append((_clause(now), was[1].replace("\\|", "|").partition("|")[2]))
     return kept
+
+
+def _kept_words(match, kept, title):
+    """What a link shown with the reader's words said before. All such links look alike while the original is lost,
+    and one may have said an amount, so nothing but an untouched clause tells which was which."""
+    if not kept:
+        return "相关页"  # A link made now: nothing the lost original said can be checked.
+    here = {words for clause, words in kept if clause == _clause(match)}
+    if len(here) == 1:
+        return here.pop()
+    every = {words for _, words in kept}
+    if every <= {"", title}:
+        return title if title in every else ""
+    raise ValueError("这句话里的双链指向待补原件的条目，原来的显示文字现在无法核对。请保留这句话原样，或先补回原件再改。")
 
 
 def _wiki_edit(root, before, view, page, data, resolve, targets):
@@ -81,7 +105,13 @@ def _wiki_edit(root, before, view, page, data, resolve, targets):
             raise ValueError("历史版本不属于当前原稿和来源。")
     # Identical wording can still have a different author when restoring history.
     stored = view.get("page_edits", {}).get(key, {}).get("content")
-    if content == stored or target is None and content in (page.get("body", page["content"]), raw["content"] if stored is None else stored):
+    if target is not None:
+        same_text = content == stored
+    else:
+        # The words of a link can be the reader's own (_kept_words), so the stored text counts too, unless it is held.
+        same_text = (content == page.get("body", page["content"])
+                     or not page.get("revision_held") and content == (raw["content"] if stored is None else stored))
+    if same_text:
         raise ValueError("页面正文没有变化。")
     edit = dict(base=base, version=page["version"] + 1, content=content, targets=targets,
                 updated_at=datetime.now(timezone.utc).isoformat())
@@ -165,9 +195,7 @@ def prepare(root, before, data):
         page = by_id[dest]
         if dest in withheld and label.strip() in ("", withheld[dest]["title"]):
             # The reader's own words for it must not outlast the lost original.
-            words = kept[dest].pop(0) if kept.get(dest) else None
-            if words is None:  # a link made now: nothing the lost original said can be checked
-                words = "相关页"
+            words = _kept_words(match, kept.get(dest), page["title"])
             if not words and not wiki:
                 targets[page["slug"]] = dest
                 return "[[" + page["slug"] + "]]"

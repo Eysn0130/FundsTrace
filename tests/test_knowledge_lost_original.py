@@ -163,9 +163,37 @@ def test_a_note_keeps_the_words_of_its_links(desk):
     def prepare(content):
         return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
 
-    assert prepare(shown.replace("先看", "首先看")) == text.replace("先看", "首先看")
+    assert prepare("说明。" + shown) == "说明。" + text
     # A link made while the original is lost keeps no word of the reader's notice either.
     assert "待补原件" not in prepare(shown + f"[[{row(now, 'other')['title']}]]")
+
+
+def test_an_amount_never_moves_to_another_link(desk):
+    client, window, intact, _ = desk
+    root = paths.case_root("7")
+    path = root / library.state(root)["head"] / "view.json"
+    view = engine.read(path)
+    first, last = "首期退款 [[Topic|人民币 500.00 元]]。", "尾期退款 [[Topic|人民币 900.00 元]]。"
+    view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", first + last))
+    view["note_ids"] = ["n1"]
+    view["graph"]["nodes"].append({"slug": "synthesis/ft-1"})
+    engine.write(path, view)
+    damage_original(path_of(intact, 1), "missing")
+    now = bind(client, window, request=3).json()
+    shown = row(now, "n1")["content"]
+    one, two = (part + "。" for part in shown.split("。")[:2])
+    assert "500" not in shown and one[4:] == two[4:]
+
+    def prepare(content):
+        return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
+
+    assert prepare(two) == last
+    assert prepare(two + one) == last + first
+    assert prepare("补充。" + one + two) == "补充。" + first + last
+    # A new or reworded clause: which of the two it meant cannot be told.
+    for content in ("合计" + one[4:] + one + two, one.replace("首期", "第一期"), "合计" + one[4:]):
+        with pytest.raises(ValueError, match="先补回原件"):
+            prepare(content)
 
 
 def test_adding_the_lost_file_again_points_to_its_document(desk):
