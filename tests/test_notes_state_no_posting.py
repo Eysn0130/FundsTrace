@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import io
 import json
+import re
 
 from openpyxl import Workbook
 import pytest
@@ -381,12 +382,16 @@ FOOT = ["交易时间", "本方账号", "对方账号", "对方户名", "收付�
 
 
 def footed(line):
-    """How many of three payments are booked above ``line``, the page's last."""
+    """How many of three payments are booked in yuan above ``line``, the page's last."""
     raw = io.StringIO()
     csv.writer(raw).writerows([FOOT, *([f"2026-07-01 1{at}:00:00", OWN, PEER, "合成商行", way, amount, f"90{at}", "柜面", "合成支行", "货款"]
                                        for at, (way, amount) in enumerate(MOVES[:3])), line])
     plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
-    return plan["stats"]["ok"]
+    # A line that names another currency leaves theirs open: they count, in none (ruling of 2026-12-24).
+    open_ = {row["currency"] for row in plan["rows"]} in ({""}, {table_import._FLAG_WITHOUT_CURRENCY})
+    assert not re.search("币.*美元|金额.*美元|USD", "".join(line)) or len(plan["rows"]) >= 3 or not plan["rows"]
+    assert open_ or {row["currency"] for row in plan["rows"]} <= {"CNY"}
+    return sum(row["currency"] == "CNY" for row in plan["rows"])
 
 
 @pytest.mark.parametrize("statement,booked", [
@@ -396,8 +401,9 @@ def test_a_statement_alone_below_the_last_payment_holds_in_any_column_but_the_pa
     """The source writes it wherever its page has room, with or without a day; in the remark it may be a wrapped remark."""
     for heading in ("对方户名", "收付标志", "凭证号", "交易渠道", "交易网点", "备注"):
         line = [statement if name == heading else "" for name in FOOT]
-        expected = 3 if heading == "备注" else booked
-        assert (footed(line), footed(["2026-07-31", *line[1:]])) == (expected, expected), heading
+        # Alone on its line a currency stated in the remarks may be the table's (ruling of 2026-12-25): the rows count, open.
+        alone = 0 if "美元" in statement else 3
+        assert (footed(line), footed(["2026-07-31", *line[1:]])) == ((alone, 3) if heading == "备注" else (booked, booked)), heading
         if heading != "备注":  # Whatever else the line holds.
             for other, text in (("备注", "制表人：张三"), ("交易网点", "第1页"), ("凭证号", "3笔"), ("交易金额", "630"), ("本方账号", OWN), ("收付标志", "出")):
                 if other != heading:

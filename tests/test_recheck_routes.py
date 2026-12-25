@@ -143,7 +143,7 @@ def test_a_table_read_through_its_originals_counts_two_equal_rows_as_two_payment
     """On 8fd8bad: 2 payments, 80 (the writer folded rows equal cell for cell). Its own rule still decides
     how it meets registered rows: the same bytes again replay each row, and another export of the same
     rows (other bytes) is a copy, row for row, so neither adds a payment."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     name, blob, profile = (("SYN-direct.csv", DIRECT, "funds-trace-table-v179") if kind == "direct" else
                            ("SYN-bank.xlsx", BANK39_BARE, "funds-trace-table-v181"))

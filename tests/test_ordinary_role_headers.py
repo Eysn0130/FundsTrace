@@ -30,7 +30,7 @@ UNPROVED = {
     # v6 (user ruling of 2026-12-16): a joined own account/card column is read value
     # by value (tests/test_own_identity_headings.py); a product number still is not.
     1: ("产品号",),
-    2: ("交易对方账卡号（对手方账号）", "对方账号卡号"),
+    2: ("对方账号卡号",),
     5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
     6: ("对方户名2", "对方客户名备注"),
 }
@@ -63,6 +63,9 @@ def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
             header[column] = label
             view = preview(client, cid, lines(header, ROW))
             assert label not in view["mapping"].values(), label
+    # Both halves say whose number the column holds (F93).
+    header = [*HEAD[:2], "交易对方账卡号（对手方账号）", *HEAD[3:]]
+    assert preview(client, cid, lines(header, ROW))["mapping"]["counter_account"] == header[2]
 
 
 def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
@@ -126,7 +129,11 @@ def test_product_number_does_not_pick_the_ledger_owner(client, make_case):
     values = ["0011111111", "0099999999", "合成甲", "2041-01-01 10:00:11", "19.11", "借", "0002111122", "合成乙"]
     case = make_case("SYN product ledger")
     view = preview(client, case, lines(headings, values))
-    assert "self_account" not in view["mapping"] and view["stats"]["ok"] == 0
+    # From v15 on the account number beside it is the own account; before, the reading took neither.
+    assert view["mapping"]["self_account"] == "核算账号" and view["stats"]["ok"] == 1
+    assert _commit(client, case, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert (flow["payer_account"], flow["payee_account"]) == ("0011111111", "0002111122")
 
 
 def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(client, database, make_case):
@@ -137,7 +144,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v13"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v15"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -743,13 +750,13 @@ def _v4_reader(old):
     old.setitem(imports._READING_GATES, "table_structure", (4, table_structure_reading.REPREVIEW))
 
 
-def test_isolated_trial_keeps_its_own_summary_and_direction_reading(client, make_case, monkeypatch):
+def test_isolated_trial_reads_the_summary_as_the_formal_entry_and_keeps_its_direction_proof(client, make_case, monkeypatch):
     from test_import_posting_role_trial import no_models
     no_models(client, monkeypatch)
     cid = make_case("SYN original direction")
     raw = lines([*HEAD, "摘要描述"], [*ROW, "转账"])
     view = preview(client, cid, raw)
-    assert "summary" not in view["mapping"]
+    assert view["mapping"]["summary"] == "摘要描述"
     body = {"revision": view["layout_review"]["revision"], "member_path": "table.csv",
             "header_row": 1, "source_row": 2, "field": "own_direction_amount"}
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}/layout-review/model-trial"
@@ -815,8 +822,9 @@ def test_an_older_description_cannot_book_the_same_row_again(
     later = preview(client, cid, raw, "later.csv")
     job = _commit(client, cid, later)
     assert job["stage"] == "done"
-    assert job["result"]["table_summary"]["unresolved"] == 1
-    assert job["result"]["rows_dup"] == 0
+    # In another file the same cells are the same row, a repeat of the registered one (posting-identity-v14). The
+    # very bytes the old reading registered are held, and name the source to withdraw (F75).
+    assert (job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == ((1, 0) if additional else (0, 1))
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
     assert sorted((r["summary"], r["amount"]) for r in rows) == (
         [("", "10.01"), ("合成说明乙", "10.01")] if additional else [("", "10.01")])
@@ -847,7 +855,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v13"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v15"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]
@@ -888,14 +896,16 @@ def test_a_changed_description_does_not_lend_old_money_a_conflicting_summary(cli
     assert sorted((r["summary"], r["amount"]) for r in rows) == [("合成乙项", "10.01"), ("合成甲项", "10.01")]
 
 
-def test_distinct_unnumbered_descriptions_in_current_exports_keep_both_transactions(client, make_case):
+def test_descriptions_written_otherwise_in_two_exports_make_no_second_transaction(client, make_case):
+    """A text is no reason to count twice (ruling of 2026-12-24): two exports count as many rows as the fuller one."""
     cid = make_case("SYN current descriptions")
-    for text in ("合成说明甲", "合成说明乙"):
+    for text, counted in (("合成说明甲", (1, 0)), ("合成说明乙", (0, 1))):
         view = preview(client, cid, lines([*HEAD, "摘要描述"], [*ROW, text]))
-        assert _commit(client, cid, view)["result"]["ok"] == 1
+        result = _commit(client, cid, view)["result"]
+        assert (result["ok"], result["rows_dup"]) == counted
     result = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()
     assert sorted((r["summary"], r["amount"]) for r in result["items"]) == [
-        ("合成说明乙", "10.01"), ("合成说明甲", "10.01")]
+        ("合成说明甲", "10.01")]
 
 
 @pytest.mark.parametrize("field,value", [("primary", ""), ("summary", ""), ("balance", "77.10"),

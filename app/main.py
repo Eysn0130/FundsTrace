@@ -891,8 +891,9 @@ def _terminal_dots(source, params, anchor_ids):
             for row in rows}
 
 
-def _decorate_terminals(nodes, source, params, dots=None):
-    """Records with no counterparty at all: exact subtotals on their own node, no node of their own."""
+def _decorate_terminals(nodes, source, params, dots=None, traced=()):
+    """Records with no counterparty at all: exact subtotals on their own node, no node of their own.
+    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question."""
     from . import funds_projection
     terminals = counterparty.terminal_records(source)
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
@@ -905,7 +906,8 @@ def _decorate_terminals(nodes, source, params, dots=None):
         lines[own].append({"kind": kind, "direction": direction, "label": label,
                            **funds_projection.decode_source_summary(rows)})
         if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
-                              if (dot["account"], dot["label"]) == (own, label)), key=int):
+                              if (dot["account"], dot["label"]) == (own, label)),
+                             key=lambda anchor: (anchor not in traced, int(anchor))):
             lines[own][-1]["trace_anchors"] = anchors
     order = list(counterparty.TERMINAL_LABELS)
     unsettled = defaultdict(list)
@@ -1117,6 +1119,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # its own subtotal line when it has no counterparty (F31, Mid 4).
     from .services import tracing
     trace_pending = tracing.pending_on_canvas(case_id, canvas_id)
+    tracked = delta.tracked if delta else [r["flow_id"] for r in db.q_raw(
+        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
+    from . import source_ledger
+    # The tracked rows whose registered question is open: the same dot, on their edge or subtotal line.
+    asked = {item["flow_id"] for item in source_ledger.open_questions(case_id, tracked)}
     # Every two-ended original ID occurs on exactly one source/target edge.
     # The rollup counts original observations, including members folded into
     # one fact. Only an unrepresented observation can add a terminal subtotal.
@@ -1124,13 +1131,12 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # members only when every tracked record lies on an edge, and a delta only
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
     if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
-        dots = _terminal_dots(source, params, [item["anchor_id"] for item in trace_pending])
+        traced = {item["anchor_id"] for item in trace_pending}
+        dots = _terminal_dots(source, params, traced | asked)
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
-        _decorate_terminals(nodes, source, params, dots)
-    tracked = delta.tracked if delta else [r["flow_id"] for r in db.q_raw(
-        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
+        _decorate_terminals(nodes, source, params, dots, traced)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -1164,7 +1170,6 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     ledgers_unread = account_identity.unread(case_id)
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
-    from . import source_ledger
     result = {"analysis_revision": analysis_snapshot.revision(case_id),
             "membership_digest": trace_review.canvas_membership(case_id, canvas_id),
             "funds": rollups[(3, None, None)],
@@ -1191,6 +1196,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["trace_pending"] = trace_pending
         # Traced steps waiting for a re-decision (another rule, or one that failed): the canvas says so.
         result["trace_stale"] = tracing.needs_refresh(case_id)
+    source_ledger.attach_questions(result, asked)
     source_ledger.attach_reversal_suspects(case_id, result)
     # Tracked records with nothing to draw are counted, never silently lost (B1); a window counts its own.
     undrawn = db.q(f"""select f.currency,count(*) n,case when count(f.amount)=count(*) then sum(f.amount) end amount
@@ -2992,14 +2998,12 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if not note:
             return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as
-        # recorded; then rows whose direction is undecided (not counted).
+        # recorded; then the rows whose registered question is open.
         return "；".join(text for text in (
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
-            source_ledger.direction_question_export_note(
-                source_ledger.direction_question_count(case_id, canvas_id, flow_ids),
-                source_ledger.question_counts(case_id))) if text)
+            source_ledger.question_export_note(case_id, canvas_id, flow_ids)) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -3137,9 +3141,13 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         same_side = same_side_pairs.pending_on_canvas(case_id, canvas_id)
         undecided = funds_projection.undecided_by_currency(
             case_id, [group["group_key"] for group in two_sided], [group["group_key"] for group in same_side])
+        for currency, count in source_ledger.question_counts(
+                source_ledger.open_questions(case_id, [row["id"] for row in original_rows])).items():
+            undecided[currency] = undecided.get(currency, 0) + count
         mirror_note = mirror_pairs.least_count_note(len(two_sided))
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
+        question_note = source_ledger.question_export_note(case_id, canvas_id)
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")
@@ -3154,7 +3162,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
                 "transactions": transactions, "undecided": undecided}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
-                             same_side_note=same_side_note)
+                             same_side_note=same_side_note, question_note=question_note)
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -3176,7 +3184,7 @@ def _tracked_export_data(case_id, canvas_id):
 
 
 def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None, mirror_note="",
-                      same_side_note=""):
+                      same_side_note="", question_note=""):
     cols = {"trade_time": "交易时间", "trade_no": "交易流水号",
             "payer_name": "付款户名", "payer_account": "付款账号", "payer_bank": "付款开户行",
             "payee_name": "收款户名", "payee_account": "收款账号", "payee_bank": "收款开户行",
@@ -3244,10 +3252,14 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     with TableWorkbook(buf) as w:
         df.pipe(w.add, "追踪流水")
         if snapshot and "funds" in snapshot:
+            # A currency may hold nothing but rows that wait: no money, still something to decide.
+            totals = snapshot["transactions"]
+            waiting = sorted(set(snapshot["undecided"]) - {item["currency"] for item in totals})
             pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
                            "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
                            "修订": snapshot["analysis_revision"]}
-                          for item in snapshot["transactions"]],
+                          for item in [*totals, *({"currency": currency, "count": 0, "amount": "0.00", "observations": 0}
+                                                  for currency in waiting)]],
                          columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
                          ).pipe(w.add, "资金统计")
             originals = snapshot["observations"]
@@ -3320,6 +3332,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("统计策略", "evidence-bounded-funds-v1"),
             ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
               + ([("同侧待认定", same_side_note)] if same_side_note else [])
+              + ([("原行待判定", question_note)] if question_note else [])
               + ([("解析修订", current_resolution["revision"]),
                    ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内、同流水号或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
     fname = f"追踪流水_案件{case_id}.xlsx"
