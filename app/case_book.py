@@ -29,6 +29,11 @@ def lay_out(case_id, most=MOST_RECORDS):
         exists(select 1 from import_records where case_id=$1 and disposition='cancelled') cancelled""", [case_id])
     if held["records"] > most:
         return False
+    if held["records"] > MOST_RECORDS:
+        from . import ledger_navigation
+        # The tables take the room of two copies of each record.
+        if 2 * held["records"] > ledger_navigation._copy_room():
+            return False
     source = "case_source_effective_flows" if held["cancelled"] else "case_uncancelled_flows"
     try:
         db.snapshot_table("source_effective_flows", f"select * from {source}(?)", [case_id])

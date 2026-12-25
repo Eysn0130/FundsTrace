@@ -36,9 +36,9 @@ class Review:
     pair_receipt: dict = field(default_factory=dict, compare=False)
 
 
-# All callers that issue, use or revoke a review hold the existing DB lock.
+# A review is used under the writers' lock. It may be issued without it, by a card read beside the writers.
 _reviews: dict[str, Review] = {}
-_opening = threading.Lock()  # A card is read beside others, without the writers' lock.
+_opening = threading.Lock()
 _MAX_OPEN = 128
 _EDGE_RELATED_LIMIT = 500
 _PAIR_REVIEW_LIMIT = 64

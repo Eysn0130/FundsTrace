@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from app import analysis_snapshot, case_book, event_resolution, main, scoped_flows
+from app import analysis_snapshot, case_book, event_resolution, ledger_navigation, main, scoped_flows
 from app.services import trace_review, tracing
 from test_event_graph import pair
 from test_event_import import csv_rows, transaction
@@ -171,3 +171,24 @@ def test_a_missing_record_canvas_or_case_is_refused(client, database, case):
     assert opened(client, case + 10**6, flow_id).status_code == 404
     missing = client.get(f"/api/context/{flow_id}", params={"case_id": case, "canvas_id": 10**9, "review": "true"})
     assert missing.status_code == 404 and missing.headers["X-FundsTrace-Canvas-Error"] == "missing"
+
+
+def test_two_readings_in_one_snapshot_keep_their_own_copies(database, case):
+    accounts = [row["self_account"] for row in database.q(
+        "select distinct self_account from effective_flows where case_id=? order by 1", [case])]
+    with database.read_snapshot():
+        for account in accounts[:2]:
+            with ledger_navigation.one_reading():
+                for view in ("effective_flows", "effective_visible_flows"):
+                    table = ledger_navigation._flows(case, account, view)
+                    assert table.startswith("temp.trace_read_")
+                    assert database.q_raw(f"select * from {table} order by id") == database.q_raw(
+                        f"select * from {scoped_flows.of(case, [account], view)} order by id")
+
+
+def test_a_larger_case_is_laid_out_only_where_there_is_room(database, case, monkeypatch):
+    monkeypatch.setattr(case_book, "MOST_RECORDS", 0)
+    for room, laid in ((1, False), (10**6, True)):
+        monkeypatch.setattr(ledger_navigation, "_copy_room", lambda: room)
+        with database.read_snapshot():
+            assert case_book.lay_out(case, case_book.CARD_RECORDS) is laid

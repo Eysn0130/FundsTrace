@@ -457,7 +457,8 @@ def _kept_copy(case_id, account, view):
                 "select count(*) n from account_flow_ids(?,?)", [case_id, [account]])[0]["n"] > room:
             return None
         _reading.made += 1
-        name = f"temp.trace_read_{_reading.made}"
+        # A snapshot keeps the copies of an earlier reading in it, names included.
+        name = f"temp.trace_read_{1 + len(db.snapshot_tables()) if db.in_read_snapshot() else _reading.made}"
         rows = f"select * from {scoped_flows.of(case_id, [account], view)}"
         if db.in_read_snapshot():
             db.snapshot_table(name.removeprefix("temp."), rows)

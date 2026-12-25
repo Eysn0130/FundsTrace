@@ -1807,7 +1807,7 @@ def _open_card(case_id, canvas_id, flow_id, x, side, previous_review):
         locked = book_scope.active is not None or attempt >= _CARD_READS
         card = None if locked else _review_card(case_id, canvas_id, flow_id, x, side, product)
         with db._lock:
-            if books := book_scope.active:
+            if (books := book_scope.active) and not rule_applied:  # The rule has just changed the revision it is bound to.
                 books.bind_live(case_id, canvas_id, flow_id)
             if locked:
                 card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
