@@ -274,9 +274,10 @@ def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, requi
         group = mirror_pairs._group_pairs(case_id, key)
         if not group or set(group.rows) != set(map(int, members)):
             return
-        if facts.get("unnamed") == "no_number" and not any(
-                (row["payee_name" if row["self_account"] == row["payer_account"] else "payer_name"] or "").strip()
-                for row in group.rows.values()):
+        if facts.get("unnamed") == "no_number" and not db.q_raw("""select 1 from flows where case_id=?
+                and id in (select unnest(?::bigint[])) and trim(coalesce(
+                    case when self_account=payer_account then payee_name else payer_name end,''))<>'' limit 1""",
+                [case_id, list(group.rows)]):
             return unavailable(_SILENT)
         # One posting on each side has its own bounded check of the unread rows (unread_postings).
         if (len(members) != 2 or not MODEL_PATH) and pending_clock.over_budget(case_id):
