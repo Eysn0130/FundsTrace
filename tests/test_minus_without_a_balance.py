@@ -542,3 +542,16 @@ def test_a_part_printed_before_the_whole_loses_no_row_after_it(before, flip):
     at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
     ways = ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if table[at[row["_source_row"]]] == rows[5]]
     assert ways == ["in" if flip else "out"]
+
+
+def test_a_row_after_a_part_and_the_whole_follows_the_row_printed_before_it():
+    """Leaving the copies out would join 10.00 paid to the balance before the part, 20.00 lower: as if received."""
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "余额", "交易币种"]
+    rows, balance = [], 1000
+    for day, moved in enumerate((30, 15, 5, -10, -7, 12), 1):
+        balance += moved
+        rows.append([f"2030-06-{day:02d} 09:00:00", A, B, f"{abs(moved)}.00", f"{balance}.00", "CNY"])
+    plan = table_import.parse(_csv(headers, [*rows[1:3], *rows]), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
+    assert ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if at[row["_source_row"]] == 5] == ["out"]
