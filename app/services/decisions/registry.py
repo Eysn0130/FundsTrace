@@ -162,7 +162,7 @@ def trace_position(canvas_id, anchor_id, direction):
 # improvable: a rule, a tool or material is missing. The final table is the advisor's.
 _PAIR_TRACE = {
     "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable",
-                   "counts_unequal", "lone_nearby", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
+                   "counts_unequal", "lone_nearby", "both_ledgers_broken", "counter_records", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
                    "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window",
                    "text_gate", "names_another", "text_points_elsewhere", "joint_payment", "reversal",
                    "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",

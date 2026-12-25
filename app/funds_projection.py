@@ -385,7 +385,7 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
                 and (fact_same_side_kept is null or fact_same_side_kept=id)
                 then case when id=fact_rep_id then 'kept' else 'folded' end end mirror_role,
             case when fact_mirror_rule is not null and _funds_mirror_count=2 and fact_mirror_rule<>'pending'
-                and (fact_same_side_kept is null or fact_same_side_kept=id)
+                and fact_mirror_rule<>'mutual_group' and (fact_same_side_kept is null or fact_same_side_kept=id)
                 then fact_mirror_peer_id end mirror_peer_id,
             case when fact_same_side_kept is not null and _funds_same_side_count>=2
                 then case when id=fact_same_side_kept then 'kept' else 'folded' end end same_side_role,
