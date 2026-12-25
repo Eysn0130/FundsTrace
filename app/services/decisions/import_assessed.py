@@ -27,7 +27,7 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v7"
+VERSION = "import-assessed-v8"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
@@ -41,6 +41,12 @@ _MOVE_STEPS, _MOVE_SIZES = 12, 3
 # other heading they are refused: the day of a clearing, an approval or a file reads the same as that of the posting,
 # and a table may state no time of its postings at all.
 ONLY_DATE = "only_date"
+# A heading outside those (TRNSFR_TS, 钱款进出那天) says something the program cannot read: an answer about it may enter
+# by this path alone, never a rule.
+ANSWERED = "heading_answered"
+# The fewest closing balance steps that bear a direction column out: a flag of another meaning fits five of them by
+# chance in one table of 32.
+_DIRECTION_STEPS = 10
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -49,9 +55,11 @@ CHAIN_BROKEN = "assessed_chain_broken"
 NOT_ITS_OWN = "assessed_sum_not_its_own"
 OTHER_DAY = "assessed_rows_state_another_day"
 DAY_UNWITNESSED = "assessed_day_unwitnessed"
+TIME_AGAINST_ORDER = "assessed_time_against_order"
 FACTS_CHANGED = "assessed_facts_changed"
 registry.register_reasons({UNREADABLE}, kind="unfinished")
-registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, NOT_ITS_OWN, OTHER_DAY, DAY_UNWITNESSED, FACTS_CHANGED},
+registry.register_reasons({SHAPE, RIVAL, CHAIN_MISSING, CHAIN_BROKEN, NOT_ITS_OWN, OTHER_DAY, DAY_UNWITNESSED,
+                           TIME_AGAINST_ORDER, FACTS_CHANGED},
                           kind="improvable")
 _FACTS = ("column_fits", "chain_closes", "rival_none", "rival_decided", "rival_identity", "rival_empty",
           "rival_other_use", "rival_misfit", "rival_chain_broken", "rival_steps_missed",
@@ -88,6 +96,10 @@ _NAMES_POSTING = re.compile(
     r"(?:本笔|该笔|每笔|实际|流水|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
     r"(?:的)?(?:日期时间|日期|日|时间点|时间|时点|时刻|时)|(?:tran|trans|txn|trx|transaction|trade)(?:date|time|datetime|ts|dt|when|day|timestamp)",
     re.I)
+# A heading made of nothing but words for a day, a clock or a place in the table (时间栏, 日期一, DT, RQ) names no event.
+_NEUTRAL_TIME = re.compile(
+    r"(?:年月日|日期|时间|时刻|时点|钟点|时分秒|时分|[年月日时分秒戳某第栏列项值]|字段|[一二三四五六七八九十0-9]"
+    r"|datetime|timestamp|date|time|day|dtm|dt|tm|ts|column|col|field|fld|val|riqi|shijian|rq|sj|[a-e](?![a-z])|[dt])+", re.I)
 _BARE_CLOCK = re.compile(r"时点|时刻|时间补充|时分秒|时分")
 # A date written inside a posting's number, and how many rows on how many days make it a witness.
 _DAY_INSIDE = re.compile(r"(?=(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])))")
@@ -483,6 +495,21 @@ def _other_days(region, column, other):
     return any(one and two and one.date() != two.date() for one, two in pairs)
 
 
+def _against_order(region, column):
+    """Whether the times of a column run against the order of the postings, where the balance tells that order."""
+    roles = {name: n for name, n in _roles(region).items() if name != "trade_time"}
+    return _chain(region, roles)[1] is True and _chain(region, {**roles, "trade_time": column})[1] is not True
+
+
+def _tells_direction(region, roles, column, steps):
+    """Whether the closing balance steps bear a direction column out: enough of them, both ways, and not under its reverse."""
+    from . import import_queue
+
+    sides = [import_queue._chain_flag(text) if text else None for text in region.cells[column]]
+    turned = tuple({"in": "付", "out": "收"}.get(side, text) for side, text in zip(sides, region.cells[column]))
+    return steps >= _DIRECTION_STEPS and {"in", "out"} <= set(sides) and _chain(region._replace(cells={**region.cells, column: turned}), roles)[1] is False
+
+
 def _mostly_times(cells):
     """A column of times with a few unreadable cells is still another time of the row."""
     written = _written(cells)
@@ -583,6 +610,8 @@ def verify(region, field, column, profile):
         if moves is None and (not closes or field == "amount"):
             return refused("refuted" if closes is False else "insufficient",
                            CHAIN_BROKEN if closes is False else CHAIN_MISSING, facts=tuple(facts))
+        if field == "direction" and not _tells_direction(region, roles, column, steps):
+            return refused("insufficient", CHAIN_MISSING, facts=tuple(facts))
         if closes:
             facts.append(_fact("chain_closes", region, column, {"steps": steps}, sorted(roles.items())))
         if moves is not None:
@@ -593,12 +622,16 @@ def verify(region, field, column, profile):
         against, number = _days_in_numbers(region, column, profile)
         if against:
             return refused("refuted", OTHER_DAY, facts=tuple(facts))
-        # Under a heading that does not name the posting (时间栏, 经办日) nothing in the table tells whose time it is: a run
-        # that evening keeps the order of the postings, and their numbers may carry the day of the run.
-        if not _names_posting(region.headings.get(column, ""), profile):
+        if _against_order(region, column):
+            return refused("refuted", TIME_AGAINST_ORDER, facts=tuple(facts))
+        # Under a heading that does not name the posting nothing in the table tells whose time it is: a run that evening
+        # keeps the order of the postings, and their numbers may carry the day of the run. One that names nothing (时间栏)
+        # stays with the user; what another one says (经办日, TRNSFR_TS) only an answer can tell.
+        names = _names_posting(region.headings.get(column, ""), profile)
+        if not names and _NEUTRAL_TIME.fullmatch(re.sub(r"[\W_]+", "", _plain(region.headings.get(column, "")))):
             return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
-        path = ONLY_DATE
-        if number is not None:
+        path = ONLY_DATE if names else ANSWERED
+        if names and number is not None:
             facts.append(_fact("days_in_numbers", region, number, {"rows": len(cells)}, [number, list(region.cells[number])]))
             path = WHOLE
     rivals = competition(region, field, column, profile, moves=moves)

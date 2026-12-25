@@ -31,8 +31,11 @@ def path(field):
 
 
 def paths(field):
-    """Every path `field` can be supported on. A time borne out by its heading alone is counted and opened apart."""
-    return (path(field), f"{field}__{import_assessed.ONLY_DATE}") if field == "trade_time" else (path(field),)
+    """Every path a rule may take `field` on. A time borne out by its heading alone is counted and opened apart, and so
+    are the headings only this rule knows to name the posting (款项发生日). What an answer alone can tell is none of them."""
+    if field != "trade_time":
+        return (path(field),)
+    return tuple(f"{field}__{known}{kind}" for known in ("", "unfamiliar_") for kind in (WHOLE, import_assessed.ONLY_DATE))
 
 
 def open_paths():
@@ -60,8 +63,12 @@ def settle(region, fields, profile, least=None):
     for column in sorted(region.cells):
         if column in region.decided or not _written(region, column):
             continue
-        for field in import_queue._open_uses(region.headings.get(column, ""), profile):
-            if field in named:
+        heading = region.headings.get(column, "")
+        uses = set(import_queue._open_uses(heading, profile))
+        if import_assessed._names_posting(heading, profile):
+            uses.add("trade_time")
+        for field in named:
+            if field in uses:
                 named[field].append(column)
     # Two columns whose headings allow one use: only the check can exclude one of them.
     chosen = {}

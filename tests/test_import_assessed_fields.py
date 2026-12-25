@@ -36,7 +36,8 @@ CASES = {"balance": ("本次账面余额", 6, "balance__chain_closed"),
          "amount": ("实际金额", 5, "amount__chain_closed"),
          "amount, unfamiliar": ("钱数", 5, "amount__unfamiliar_chain_closed"),
          "trade_time": ("业务时间戳", 1, "trade_time__only_date"),
-         "trade_time, unfamiliar": ("款项发生时间", 1, "trade_time__unfamiliar_only_date")}
+         "trade_time, unfamiliar": ("款项发生时间", 1, "trade_time__unfamiliar_only_date"),
+         "trade_time, answered": ("款子划走时间", 1, "trade_time__unfamiliar_heading_answered")}
 
 
 def _table(field):
@@ -124,6 +125,7 @@ def test_columns_that_open_rows_and_columns_that_do_not_are_adopted_together(cli
         [*row[:3], {"支出": "借", "收入": "贷"}[row[3]], *row[4:]] for row in ROWS]
     models[1]["answer"] = lambda _role, text: (
         {"C4": "direction", "C7": "summary"}.get(asked_column(text), "NONE"), 0.95)
+    monkeypatch.setattr(import_assessed, "_DIRECTION_STEPS", 1)
     _calibrate(client, monkeypatch, "direction__chain_closed", "summary__whole_column")
     case = make_case()
     view = preview(client, case, _csv(head, rows))

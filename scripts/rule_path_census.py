@@ -174,13 +174,13 @@ class Census:
                 if status == "supported" and _same(region, column, field):
                     found["same_values"] += 1
                     continue
-                if status == "supported" and (check.path or "").endswith("only_date"):
+                if status == "supported" and field == "trade_time":
                     # 这条路径的依据就是表头写明了本笔交易，换上去的表头不能算数：换回原表头再核一次。
                     found["by_given_heading"] += 1
                     own = changed._replace(headings={**changed.headings, column: region.headings.get(column, "")})
                     check = verify(own, field, column)
-                    if (status := check.status) != "supported":
-                        continue  # 拦下它的是表头，不是核证，不计作反例
+                    if (status := check.status) != "supported" or (check.path or "").endswith("heading_answered"):
+                        continue  # 拦下它的是表头，不是核证，不计作反例；表头要靠作答的，规则不写
                 found["wrong_columns"] += 1
                 found["wrong_" + status] += 1
                 if status == "supported" and check.path:
