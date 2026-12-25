@@ -421,6 +421,7 @@ def test_a_ledger_that_writes_the_others_card_lacks_no_record_of_it(claims, writ
     at, key = datetime(2026, 1, 6, 10), (B, "CNY")
     intervals = balance_chain._Movements(lambda: defaultdict(list))
     intervals.cards = claims
+    intervals.words = {row: _words(("乙", "甲")) for row in (1, 2, 3)}
     intervals[key, "own"][timedelta()] = [(at, (B, written, "500.00"), 1)]
     intervals[key, "unqualified"][timedelta()] = [(at, (B, A, "500.00"), 2)]
     rows = [{"trade_time": at, "trade_time_utc": None}]
@@ -430,20 +431,59 @@ def test_a_ledger_that_writes_the_others_card_lacks_no_record_of_it(claims, writ
     assert balance_chain._missing_movements(key, at, at, rows, intervals, ()) is True
 
 
-@pytest.mark.parametrize("ledger,own,movement,own_names,names,missing", [
+def _words(names, printed=(), serial=None):
+    from app import account_keys, balance_chain
+    return balance_chain._Words(names, (frozenset(), frozenset(map(account_keys.spelling_key, printed))), serial)
+
+
+@pytest.mark.parametrize("ledger,own,movement,own_says,says,missing", [
     # The card is an account with a ledger, too: what it paid A is not what A paid it, from either ledger.
-    (A, (CARD, A), (A, CARD), ("", ""), ("", ""), True), (CARD, (A, CARD), (CARD, A), ("", ""), ("", ""), True),
+    (A, (CARD, A), (A, CARD), _words(("甲", "甲")), _words(("甲", "甲")), True),
+    (CARD, (A, CARD), (CARD, A), _words(("甲", "甲")), _words(("甲", "甲")), True),
     # B's ledger names the card's other holder, A's holder or nobody.
-    (B, (B, CARD), (B, A), ("乙", "戊"), ("乙", "甲"), True), (B, (B, CARD), (B, A), ("乙", "甲"), ("乙", "甲"), False),
-    (B, (B, CARD), (B, A), ("乙", ""), ("乙", "甲"), False)])
-def test_a_record_answers_for_no_movement_the_other_way_or_of_another_holder(ledger, own, movement, own_names, names, missing):
+    (B, (B, CARD), (B, A), _words(("乙", "戊")), _words(("乙", "甲")), True),
+    (B, (B, CARD), (B, A), _words(("乙", "甲")), _words(("乙", "甲")), False),
+    (B, (B, CARD), (B, A), _words(("乙", "")), _words(("乙", "甲")), True),
+    (B, (B, CARD), (B, A), _words(("乙", "-")), _words(("乙", "甲")), True),
+    # Where a name is missing: A's row prints the card itself, or both rows one serial; another name still parts them.
+    (B, (B, CARD), (B, A), _words(("乙", "")), _words(("乙", ""), [CARD]), False),
+    (B, (B, CARD), (B, A), _words(("乙", ""), [CARD]), _words(("乙", "")), True),
+    (B, (B, CARD), (B, A), _words(("乙", ""), serial="SYN-000001"), _words(("乙", ""), serial="SYN-000001"), False),
+    (B, (B, CARD), (B, A), _words(("乙", ""), serial="SYN-000001"), _words(("乙", ""), serial="SYN-000002"), True),
+    (B, (B, CARD), (B, A), _words(("乙", "戊")), _words(("乙", "甲"), [CARD]), True)])
+def test_a_record_answers_for_no_movement_the_other_way_or_of_another_holder(ledger, own, movement, own_says, says, missing):
     from collections import defaultdict
     from datetime import datetime, timedelta
 
     from app import balance_chain
     at, key = datetime(2026, 1, 6, 10), (ledger, "CNY")
     intervals = balance_chain._Movements(lambda: defaultdict(list))
-    intervals.cards, intervals.names = {CARD: {A, OTHER}}, {1: own_names, 2: names}
+    intervals.cards, intervals.words = {CARD: {A, OTHER}}, {1: own_says, 2: says}
     intervals[key, "own"][timedelta()] = [(at, (*own, "500.00"), 1)]
     intervals[key, "unqualified"][timedelta()] = [(at, (*movement, "500.00"), 2)]
     assert balance_chain._missing_movements(key, at, at, [{"trade_time": at, "trade_time_utc": None}], intervals, ()) is missing
+
+
+@pytest.mark.parametrize("cell,named,printed,facts", [
+    # The payee's name cell filled with "-": the ledger's holder 甲 is not 戊, whom B paid.
+    ("-", "戊", "", (8, "7610.00")),
+    # B names nobody: only A's own row, printing the card, says the card is A's here.
+    (None, "", "", (8, "7610.00")), (None, "", CARD, (7, "7110.00"))])
+def test_a_card_of_two_accounts_stands_for_one_only_where_the_records_say_so(client, database, make_case, cell, named, printed, facts):
+    """B pays 500 to A and 300 to a card registered to A and to another account; A's ledger receives both sums."""
+    cid = make_case(f"SYN card of two accounts {cell} {named} {printed}")
+    _register(client, cid, (A, CARD), (OTHER, CARD))
+    receipts = [("2026-01-05 08:00:00", "1000.00", "1000.00", SHOP, "丁"), ("2026-01-06 10:00:20", "500.00", "1500.00", B, "乙"),
+                ("2026-01-06 10:00:50", "300.00", "1800.00", B, "乙"), ("2026-01-07 12:00:00", "5.00", "1805.00", SHOP, "丁")]
+    if cell is None:
+        _plain(client, cid, "a.csv", [(at, "进", amount, balance, payer, name) for at, amount, balance, payer, name in receipts], A, printed)
+    else:
+        head = ["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "余额", "币种", "交易流水号", "本方账号", "本方户名"]
+        register(client, cid, ("a.csv", _csv(head, [[at, payer, name, A, cell, amount, balance, "CNY", f"SYN-A{k:06d}", A, "甲"]
+                                                    for k, (at, amount, balance, payer, name) in enumerate(receipts)])))
+        assert {row["self_name"] for row in database.q_raw("select self_name from flows where case_id=?", [cid])} == {"甲"}
+    _plain(client, cid, "b.csv", [
+        ("2026-01-05 08:00:00", "进", "5000.00", "5000.00", SHOP, "丁"), ("2026-01-06 10:00:00", "出", "500.00", "4500.00", A, "甲"),
+        ("2026-01-06 10:00:40", "出", "300.00", "4200.00", CARD, named), ("2026-01-07 12:00:00", "进", "5.00", "4205.00", SHOP, "丁")], B)
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
+    assert (stats["flows"], stats["amount_totals"][0]["amount"]) == facts

@@ -120,7 +120,7 @@ amount (F13): offer both cent values and adopt ``movement[i]``.
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict, namedtuple
 from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
@@ -130,7 +130,7 @@ import json
 import re
 import threading
 
-from . import ledger_sequences
+from . import counterparty, ledger_sequences
 
 POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
@@ -995,7 +995,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     # Within one precision both ends of the intervals are in the same order. Index each
     # separately so a single date-only record never forces every search to scan a whole day.
     timelines, intervals = {}, _Movements(lambda: defaultdict(list))
-    intervals.cards, intervals.names = _claimed_cards(case_id, [row for rows in books.values() for row in rows])
+    intervals.cards, intervals.words = _claimed_cards(case_id, [row for rows in books.values() for row in rows])
     for (key, basis), records in books.items():
         if copies:
             records = [row for row in records if row["id"] not in copies]
@@ -1032,24 +1032,45 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
 
 class _Movements(defaultdict):
     """The movements of each ledger by clock. ``cards``: {number that keeps a node of its own, a card or a short
-    number of two holders: the accounts the case's register or records state for it}; ``names``: {record that
-    writes one of either: its (payer, payee) names}."""
-    cards, names = {}, {}
+    number of two holders: the accounts the case's register or records state for it}; ``words``: {record that
+    writes one of either: what it says of its two ends (``_Words``)}."""
+    cards, words = {}, {}
 
     def books(self, own, other, end):
-        """Whether a ledger's record may book the movement another book records: the ledger's own end the same,
-        and at the other ``end`` a number stated for the other book's account, beside no other holder's name.
-        Where the records name nobody the two may be one payment, and are taken for it."""
-        from .account_identity import _holder_conflict
+        """Whether a ledger's record books the movement another book records: the ledger's own end the same, and
+        at the other ``end`` a number stated for the other book's account. As others may hold that number too,
+        the records must also say whose it is here: the same holder's name on both, or, where a name is
+        missing, the number printed beside the account on the very row, or one serial on both records."""
+        from . import account_keys
+        from .account_identity import _holder_conflict, holder
         (_, _, movement, one), (_, _, transfer, two) = own, other
         left, right = movement[end], transfer[end]
-        return (movement[1 - end] == transfer[1 - end] and (right in self.cards.get(left, ()) or left in self.cards.get(right, ()))
-                and not _holder_conflict({self.names.get(record, ("", ""))[end] for record in (one, two)}))
+        if movement[1 - end] != transfer[1 - end]:
+            return False
+        if right in self.cards.get(left, ()):
+            number, beside = left, two
+        elif left in self.cards.get(right, ()):
+            number, beside = right, one
+        else:
+            return False
+        one, two = self.words.get(one, _SILENT), self.words.get(two, _SILENT)
+        names = one.names[end], two.names[end]
+        if _holder_conflict(set(names)):
+            return False
+        return (all(counterparty.given(name, name=True) and holder(name)[0] for name in names)
+                or account_keys.spelling_key(number) in self.words.get(beside, _SILENT).numbers[end]
+                or one.serial is not None and one.serial == two.serial)
+
+
+# What a record says of its (payer, payee): their names, the numbers printed for each, and its serial.
+_Words = namedtuple("_Words", "names numbers serial")
+_SILENT = _Words(("", ""), (frozenset(), frozenset()), None)
 
 
 def _claimed_cards(case_id, records):
-    """``cards`` and ``names`` of these records (``_Movements``)."""
-    from . import db
+    """``cards`` and ``words`` of these records (``_Movements``)."""
+    from . import account_keys, db
+    from .mirror_pairs import _plain_serial
     ends = {end for row in records for end in (row["payer_account"], row["payee_account"]) if end}
     cards = defaultdict(set)
     for row in db.q_raw("""with claims as (select card,account from card_accounts where case_id=? and card<>account
@@ -1061,11 +1082,29 @@ def _claimed_cards(case_id, records):
         return {}, {}
     either = cards.keys() | set().union(*cards.values())
     asked = sorted({int(row["id"]) for row in records if not either.isdisjoint((row["payer_account"], row["payee_account"]))})
-    names = {row["id"]: (row["payer"], row["payee"]) for row in db.q_raw("""select id,
-                coalesce(nullif(trim(payer_name),''),case when self_account=payer_account then self_name end,'') payer,
-                coalesce(nullif(trim(payee_name),''),case when self_account=payee_account then self_name end,'') payee
-            from flows where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, asked])}
-    return dict(cards), names
+    # A name cell filled with a placeholder names nobody: the ledger's own holder is still the one it states.
+    name = """coalesce(case when {given} then {side}_name end,case when self_account={side}_account then self_name end,'') {side}"""
+    rows = db.q_raw("select id,self_account,trade_no," + ",".join(
+        name.format(side=side, given=counterparty.sql_given(side + "_name", name=True)) for side in ("payer", "payee"))
+        + " from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, asked])
+    numbers = defaultdict(lambda: {"payer": set(), "payee": set()})
+    for row in db.q_raw("""with asked as (select unnest(?::bigint[]) id)
+            select c.flow_id id,case when c.own_account=f.payer_account then 'payer' when c.own_account=f.payee_account then 'payee' end role,
+                    c.own_card number
+                from flow_source_cards c join flows f on f.case_id=c.case_id and f.id=c.flow_id
+                where c.case_id=? and c.flow_id in (select id from asked) and f.payer_account is distinct from f.payee_account
+            union select flow_id,role,unnest([endpoint_card,endpoint_account]) from resolved_endpoints
+                where case_id=? and flow_id in (select id from asked)
+            union select flow_id,role,unnest([counter_card,counter_account]) from flow_counter_cards
+                where case_id=? and flow_id in (select id from asked)""", [asked, case_id, case_id, case_id]):
+        if row["role"] in ("payer", "payee") and row["number"]:
+            numbers[row["id"]][row["role"]].add(account_keys.spelling_key(row["number"]))
+    # A number one ledger gives to several of these records names none of them.
+    serials = {row["id"]: _plain_serial(row) for row in rows}
+    used = Counter((row["self_account"], serials[row["id"]]) for row in rows)
+    return dict(cards), {row["id"]: _Words(
+        (row["payer"], row["payee"]), (frozenset(numbers[row["id"]]["payer"]), frozenset(numbers[row["id"]]["payee"])),
+        serials[row["id"]] if used[row["self_account"], serials[row["id"]]] == 1 else None) for row in rows}
 
 
 def _missing_movements(key, start, end, rows, intervals, reserved):
