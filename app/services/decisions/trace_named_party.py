@@ -62,34 +62,52 @@ _NUMBERED = re.compile(r"(?<![A-Za-z])NO[.:]? ?(?=[0-9]{4})", re.I)
 
 # Which way the money went for the party a cell names, read from where the verbs stand: who is paid stands after the paying
 # word or before the receiving one, who paid stands after the receiving word or before the paying one.
-_PAID, _RECEIVED = "支付|缴纳|[付汇转交结缴]", "收|领"
-_LAST_VERB = re.compile(f"(?:(?P<pay>{_PAID})|(?P<take>{_RECEIVED}))[^付汇转交结缴收领]*$")
-_FIRST_VERB = re.compile("(?:已经?|均已?|现已?|应|按约定?|按期|按时|[按依凭](?:合同|协议|订单|单号|发票|约定)?(?:编?号)?|确认|全部|全额|部分|统一|直接|本人|个人|所|于|"
-                         f"[0-9A-Za-z ,、:()/.-])*(?:(?P<pay>{_PAID})|(?P<take>{_RECEIVED}))")
-_PAYEE, _PAYER = re.compile("(?:收款|领款)(?:人|方|单位)"), re.compile("(?:付款|交款|缴款|汇款)(?:人|方|单位)")
+_VERB = re.compile("(?P<pay>支付|缴纳|[付汇转交结缴])|(?P<take>收到|收|领)")
+# Papers and kinds of money whose name only holds such a word.
+_NO_VERB = re.compile("收据|预付款|首付款?|结算款|应[付收]款|结清|结讫")
+# What may stand between the name and its verb; with anything else ("甲货款已付") nobody is said to have acted.
+_FILL = re.compile("(?:已经?|均已?|现已?|应|按约定?|按期|按时|[按依凭](?:合同|协议|订单|单号|发票)?(?:编?号)?|确认|全部|全额|部分|统一|直接|本人|个人|所|于|"
+                   "[0-9A-Za-z ,、:()/.-])*$")
+_ROLE = "(?:(?P<out>收款|领款)|(?P<in>付款|交款|缴款|汇款))(?:人|方|单位|户名|账户|账号|卡号)"
+_ROLE_BEFORE, _ANY_ROLE = re.compile(f"{_ROLE}[为系 :(]*$"), re.compile(_ROLE + "|[收付]款 *:")
+_BOTH = frozenset(("in", "out"))
 
 
 def _ways(cell, named, mentions):
-    """The ways of the row the cell speaks of, from the named party's place: "out" where it was paid, "in" where it paid.
-    Both where it says both or where a verb stands so that its way cannot be read; none where it has no verb."""
+    """The way of the row the cell speaks of, from the named party's place: {"out"} where it was paid, {"in"} where it paid,
+    nothing where the cell has no verb. Both unless everything that bears on it agrees: then the cell is not asked about."""
     for item in mentions:  # a name's or number's own characters are no verbs
         if item.end <= named.start or item.start >= named.end:
             cell = cell[:item.start] + " " * (item.end - item.start) + cell[item.end:]
-    before, after = (unicodedata.normalize("NFKC", text).replace("结清", "") for text in (cell[:named.start], cell[named.end:]))
-    whole, found = f"{before}|{after}", set()
-    if _PAYEE.search(whole) or "付其" in whole:
-        found.add("out")
-    if _PAYER.search(whole) or re.search(f"(?:{_PAID})来", whole):
-        found.add("in")
-    before, after = (_PAYER.sub(" ", _PAYEE.sub(" ", text)) for text in (before, after))
-    if (verb := _LAST_VERB.search(before)) and not re.search("[由应][ :(]*$", before):
+    before, after = (_NO_VERB.sub(" ", unicodedata.normalize("NFKC", text)) for text in (cell[:named.start], cell[named.end:]))
+    found = set()
+    if role := _ROLE_BEFORE.search(before):
+        found.add("out" if role["out"] else "in")
+        before = before[:role.start()]
+    if _ANY_ROLE.search(before) or _ANY_ROLE.search(after):
+        return _BOTH
+    # "应甲要求货款付其本户": paid at the wish of the one who is paid.
+    if before.endswith("应") and (wish := re.match("要求(.*)付其本?(?:户|账户|人)", after)):
+        return _BOTH if _VERB.search(before + wish[1] + after[wish.end():]) else {"out"}
+    if "其" in after or "其" in before:
+        return _BOTH
+    ahead, behind = list(_VERB.finditer(before)), list(_VERB.finditer(after))
+    last = re.search("[至到按依凭与向给]?[ :(]*$", before)[0][:1].strip()
+    for verb in ahead:
+        # "转入甲" may be into its account or from it, "收款至甲账户" is no receipt from it.
+        if re.match("[^付汇转交结缴收领]*入", before[verb.end():]) or verb["take"] and re.search("[至到给]", before[verb.end():]):
+            return _BOTH
         found.add("out" if verb["pay"] else "in")
-    if verb := _FIRST_VERB.match(after):
-        # "向甲付款": the verb after the name is the account's own.
-        toward = re.search("[向给与][ :(]*$", before)
-        found.add("out" if bool(verb["pay"]) == bool(toward) else "in")
-    if not found and re.search(f"{_PAID}|{_RECEIVED}", before + after):
-        return {"in", "out"}
+        if before.startswith("来", verb.end()):
+            found.add("in")
+    if behind:
+        if not _FILL.match(after[:behind[0].start()]) or last in ("至", "到", "按", "依", "凭", "与"):
+            return _BOTH
+        for verb in behind:
+            if last == "给" and verb["take"]:
+                return _BOTH
+            # "向甲付款": the verb after the name is the account's own.
+            found.add("out" if bool(verb["pay"]) == (last in ("向", "给")) else "in")
     return found
 
 

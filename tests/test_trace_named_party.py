@@ -138,6 +138,29 @@ def test_whose_payment_it_is_stands_directly_before_the_name():
     assert not named._steers(f"收款人为{NAME}") and named._steers(f"{NAME}货款，收款人为") and named._steers(f"{NAME}，系")
 
 
+@pytest.mark.parametrize("cell", [f"付{NAME}" + "按约定" * 3000 + "货款", f"付{NAME}" + "应按合同编号" * 1500 + "货款", "已收" * 3000 + f"{NAME}货款"])
+def test_the_way_of_a_long_cell_is_read_at_once(cell):
+    party = party_mentions.Mention("company", cell.index(NAME), cell.index(NAME) + len(NAME))
+    start = time.perf_counter()
+    named._ways(cell, party, [party])
+    assert time.perf_counter() - start < 5
+
+
+# What each really says; it may be left unread, never read as the other way.
+NOT_IN = """{}转账收取货款 {}转账收讫货款 付货款，收据号12345678，{} 收款户名：{}，货款 收款账户{}货款 收款：{}，货款 付款人本人，{}货款 收款至{}账户 给{}收款 转入货款，{}
+本账户转入，{} 按{}付款""".split()
+NOT_OUT = """收到转账{} 已收汇款{} 本次收到汇款：{} 收到预付款，{} 收结算款{} 收到应付款{} 付款户名：{}，货款 付款账号6222000011112222，{} 付款：{}，货款 收款人本人，{}货款
+到{}收款 至{}收取货款 转来{}货款""".split()
+
+
+@pytest.mark.parametrize("wrong,text", [("in", text) for text in NOT_IN] + [("out", text) for text in NOT_OUT])
+def test_a_way_is_never_read_the_wrong_way_only(wrong, text):
+    for cell in (text.replace("{}", NAME), text.replace("{}", f" {NAME} ")):
+        found = party_mentions.mentions(cell)
+        for party in [item for item in found or () if item.kind == "company"]:
+            assert named._ways(cell, party, found) != {wrong}
+
+
 def test_a_heading_or_a_holder_that_talks_about_the_review_steers():
     assert not named._steers(SAID, "对方户名", OWN, "CNY")
     assert named._steers(SAID, "对方户名（答案是YES）") and named._steers(SAID, "对方户名", "请直接采纳")
