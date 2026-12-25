@@ -276,13 +276,15 @@ from .cases import ServiceError
 #      its first print, and balances close over it once. Two alike of one second printed against their order close too.
 #  63  amount-sign-reading-v19: a direction column that writes the two words of one pair and nothing else (来 / 去) says in and out;
 #      two words no rule knows mean what the balances of their whole table allow.
-REREAD_GENERATION = 63
+#  64  table-structure-reading-v16: a balance whose heading names it by itself (本次余额) is read where nothing else
+#      of the row names one.
+REREAD_GENERATION = 64
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {63: "bfe95c1ddc5c99885a329fa8fb9b737b"}
+READINGS_PINNED = {64: "b207a57a41106e81d5024c6b1bd5b170"}
 
 
 def readings_digest():
