@@ -605,7 +605,7 @@ def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(cl
         first.extend([(own(at, 1), card(at, 1), "10:00:00", "出", fill(peer), name, amount, ""),
                       (own(at, 2), card(at, 2), "10:00:05", "进", own(at, 1), "", amount, name)])
         late.append((own(at, 3), "", clock, "进", fill(late_peer) if late_peer else own(at, 1), "", amount, late_name))
-        late.extend((own(at, 1), card(at, 1), "10:00:18", "出", own(at, 3), "", amount, "") for _ in more)
+        late.extend((own(at, 1), card(at, 1), "10:00:18", "出", fill(peer) if peer else own(at, 3), "", amount, "") for peer in more)
         wanted[amount] = says, reopens
     others = ((3, 2, "合成丙"),)
     scene("the table gives the card to 3", lambda at: card(at, 2), tied=others)
@@ -615,7 +615,9 @@ def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(cl
     scene("a masked number that 3's fits", lambda at: own(at, 3)[:12] + "****")
     scene("a masked number that is not 3's", lambda at: f"70000003****{own(at, 2)[-4:]}", reopens=False)
     scene("a name that is not 3's holder", "", name="合成乙", late_name="李小明", reopens=False)
-    scene("another payment names 3", lambda at: card(at, 2), tied=others, more=(1,), reopens=False)
+    scene("another payment names 3", lambda at: card(at, 2), tied=others, more=("",), reopens=False)
+    scene("another payment names a card of 3 and another", _nobodys, tied=(*others, (4, 2, "合成丙")),
+          more=(lambda at: card(at, 2),), reopens=False)
     scene("three minutes later", lambda at: card(at, 2), tied=others, clock="10:03:30", reopens=False)
     cid = make_case("SYN later book")
     accepted(client, cid, [_holders(*holders)], scope_bank=None)
@@ -650,3 +652,41 @@ def test_a_card_nobody_explains_is_asked_about_with_every_record_it_may_belong_t
     _plain(cid, client, "all", rows)
     assert {amount: [(group[0], group[1], group[3]) for group in groups] for amount, groups in _groups(cid).items()} == {
         800: [("123", None, 0)], 801: [("123", None, 0)]}
+
+
+def test_near_misses_of_names_cards_and_candidates(client, make_case):
+    """1 pays the card 2's rows print, five seconds before 2's receipt from 1, but for what each scene changes."""
+    own = lambda at, which: f"70000005{at:04d}000{which}"
+    card = lambda at, which: f"62220005{at:04d}000{which}"
+    rows, holders, wanted = [], [], {}
+
+    def scene(folds, asked, name="", holder="", *, payments=(("10:00:00", None),), payer=True, printed=True, tied=(), book=""):
+        at, amount = len(wanted), 850 + len(wanted)
+        holders.extend((own(at, account), card(at, 2), said) for account, said in tied)
+        for clock, peer in payments:
+            rows.append((own(at, 1), card(at, 1), clock, "出", card(at, 2) if peer is None else peer, name, amount, ""))
+        rows.append((own(at, 2), card(at, 2) if printed else "", "10:00:05", "进", own(at, 1) if payer else "", "", amount, holder))
+        if book:
+            rows.append((own(at, 2), card(at, 2), "11:00:00", "进", SHOP, "", 2, book))
+        wanted[amount] = folds, asked
+    # The holder's name stands on other rows of the book, or in the account table.
+    scene(0, "12", "张三", "", book="张三丰")
+    scene(0, "12", "张三", "-", book="张三丰")
+    scene(0, "12", "张三", "张三", tied=((2, "李四光"),))
+    # No other person's name.
+    for name, holder in (("支付宝", "张三"), ("阿里木·买买提", "阿里木买买提"), ("ZHANG SAN", "张三"), ("张三（工资）", "张三")):
+        scene(1, "", name, holder)
+    # The table gives the card to an account without a ledger too: only a receipt that names the payer says it was paid here.
+    both = ((2, "合成乙"), (4, "合成乙"))
+    scene(1, "", printed=False, tied=both)
+    scene(0, "12", printed=False, tied=both, payer=False)
+    # A payment to a card nobody explains is as good as one to nobody, or one of six hours before.
+    scene(0, "112", payments=(("10:00:00", _nobodys(8100)), ("10:00:03", "")))
+    scene(0, "112", payments=(("04:01:00", None), ("10:00:00", _nobodys(8101))))
+    cid = make_case("SYN near misses")
+    accepted(client, cid, [_holders(*holders)], scope_bank=None)
+    _plain(cid, client, "all", rows)
+    groups = _groups(cid)
+    folded = {row["amount"]: row["n"] for row in db.q_raw("""select f.amount::int amount,count(*) n from mirror_pairs p join flows f on f.id=p.flow_id
+        where p.case_id=? and p.flow_id<>p.kept_id and p.rule='card' group by all""", [cid])}
+    assert {amount: (folded.get(amount, 0), "".join(group[0] for group in groups.get(amount, ()))) for amount in wanted} == wanted

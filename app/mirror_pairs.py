@@ -5156,7 +5156,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from datetime import datetime, timezone
     from uuid import uuid4
     from fastapi import HTTPException
-    from . import account_keys, analysis_snapshot
+    from . import account_keys, analysis_snapshot, mirror_cards
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
@@ -5250,6 +5250,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
             # So it does where a later record only asks for the answer again.
             oriented = [] if facts.get("answer_contradicted") else [pair for pair in oriented if not tied & {pair, pair[::-1]}]
+            if facts.get("answer_contradicted") and mirror_cards.refused(case_id, oriented_all):
+                raise ServiceError(409, "mirror_card_bound", "其中一行写的号码现在是案内另一本账自己的账号，不能再认定为同一笔；请答“两笔”")
             disputed = _disputed_cards(case_id, _answered_numbers(case_id, oriented))
             links = {*_card_links(case_id, oriented).values(), *disputed}
             bound = _card_bindings(case_id, {card for card, _ in links})
