@@ -27,7 +27,8 @@ def _read(rows):
 
 
 def _ways(rows):
-    return [_read(rows)[n][1] for n in range(1, len(rows) + 1)]
+    read = _read(rows)
+    return [read[n][1] for n in range(1, len(rows) + 1)]
 
 
 SPENT = [_row(day, C, f"{day}.00", "出", text="消费") for day in (1, 2, 3)]
@@ -463,11 +464,11 @@ def test_a_block_of_two_amount_columns_printed_again_reads_as_its_first_print():
     assert once == [("out", False)] * 3 + [("in", True), ("in", False)] and _split_columns(rows * 2) == once * 2
 
 
-def test_a_row_its_twin_turns_asks():
-    """The balance admits one of the two received: the other counts alike, and says so."""
+def test_a_row_printed_twice_with_one_balance_reads_as_its_first():
+    """The balance admits one of the two received: the other is the same row printed again."""
     rows = [("91.00", "进", "791.00", 1), ("29.00", "出", "762.00", 2), ("-29.00", "出", "791.00", 3),
             ("-29.00", "出", "791.00", 3), ("14.00", "出", "777.00", 4), ("7.00", "出", "770.00", 5)]
-    assert _split_columns(rows)[2:4] == [("in", False), ("in", True)]
+    assert _split_columns(rows)[2:4] == [("in", False)] * 2
 
 
 def test_a_block_printed_again_whose_first_print_a_reversal_takes_back_is_read():
@@ -555,3 +556,71 @@ def test_a_row_after_a_part_and_the_whole_follows_the_row_printed_before_it():
     plan = table_import.parse(_csv(headers, [*rows[1:3], *rows]), suffix=".csv", _amount_sign=True, _structure_reading=True)
     at = {record["record_no"]: record["source_row"] - 2 for record in plan["records"]}
     assert ["in" if row["payee_account"] == A else "out" for row in plan["rows"] if at[row["_source_row"]] == 5] == ["out"]
+
+
+def _long_ledger(rows=500):
+    """[(row, way)]: payments 出, receipts 进, returns 出 with a minus; every 40th posting two alike of one second."""
+    import random
+    from datetime import datetime, timedelta
+    chance, when, balance, ledger = random.Random(7), datetime(2030, 1, 1, 9), 900000, []
+
+    def post(amount, flag, moved, party):
+        nonlocal balance
+        balance += amount if moved == "in" else -amount
+        ledger.append(([str(when), A, party, f"{'-' if flag == '出' and moved == 'in' else ''}{amount}.00", flag,
+                        f"{balance}.00", "CNY", "", "转账"], moved))
+    while len(ledger) < rows:
+        when += timedelta(minutes=chance.randint(1, 300))
+        party, kind = chance.choice([B, C]), chance.random()
+        if len(ledger) % 40 > 37:
+            amount = chance.randint(10, 99) * 5
+            post(amount, "出", "in", party)
+            post(amount, "出", "in", party)
+        else:
+            post(chance.randint(1, 900), "进" if .05 < kind < .3 else "出", "in" if kind < .3 else "out", party)
+    return ledger
+
+
+def _seconds(ledger, turn):
+    from itertools import groupby
+    return [row for _, rows in groupby(ledger, key=lambda row: row[0][0]) for row in turn(list(rows))]
+
+
+@pytest.mark.parametrize("why", ["another account between", "the latest first", "each row twice", "each second twice",
+                                 "a second turned", "some left out"])
+def test_rows_printed_again_at_no_steady_distance_read_as_one_print(why):
+    """However far a row stands from its copy, the balances join it once, and both prints move one way."""
+    import random
+    ledger, chance = _long_ledger(1200 if why == "another account between" else 500), random.Random(3)
+    again = {"another account between": lambda: [
+                 *ledger, *(each for row in ledger for each in (row, *([([row[0][0], C, B, "1.00", "出", "", "CNY", "", ""], None)]
+                                                                      if chance.random() < .4 else [])))],
+             "the latest first": lambda: [*ledger[::-1], *ledger],
+             "each row twice": lambda: [row for row in ledger for _ in range(2)],
+             "each second twice": lambda: _seconds(ledger, lambda rows: rows * 2),
+             "a second turned": lambda: [*ledger, *_seconds(ledger, lambda rows: rows[::-1])],
+             "some left out": lambda: [*ledger, *(row for row in ledger if chance.random() < .8)]}[why]()
+    read = _read([row for row, _ in again])
+    assert [n for n, (row, way) in enumerate(again, 1) if way and read[n][1] != way] == []
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_two_alike_of_one_second_printed_against_their_order_both_came_in(newest):
+    ledger = _seconds(_long_ledger(400), lambda rows: rows[::-1])
+    ledger = ledger[::-1] if newest else ledger
+    assert _ways([row for row, _ in ledger]) == [way for _, way in ledger]
+
+
+@pytest.mark.parametrize("flag", ["出", None])
+def test_a_payment_its_return_and_the_payment_again_are_no_copies(flag):
+    """The first and the last read alike in every cell, the balance too: without one of them the next does not follow."""
+    rows = [_row(1, B, "50.00", "进", "150.00"), _row(2, B, "30.00", "出", "120.00"), _row(3, B, "20.00", "出", "100.00"),
+            _row(3, B, "-20.00", "出", "120.00"), _row(3, B, "20.00", "出", "100.00"), _row(4, B, "7.00", "出", "93.00")]
+    paid_twice = [*rows[:3], _row(3, B, "20.00", "出", "80.00"), _row(3, B, "20.00", "出", "100.00"), rows[5]]
+    if flag:
+        assert _ways(rows) == ["in", "out", "out", "in", "out", "out"]
+    else:
+        from app import table_import
+        cut = [[*row[:4], *row[5:]] for row in paid_twice]
+        plan = table_import.parse(_csv([*HEADERS[:4], *HEADERS[5:]], cut), suffix=".csv", _amount_sign=True, _structure_reading=True)
+        assert ["in" if row["payee_account"] == A else "out" for row in plan["rows"]] == ["out", "out", "out", "in", "out"]

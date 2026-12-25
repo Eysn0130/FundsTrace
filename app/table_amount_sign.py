@@ -94,7 +94,7 @@ SESSION_KEY = "_amount_sign_interpretation"
 VERSION = 17
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v17"
+READING = "amount-sign-reading-v18"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -104,7 +104,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
                              "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
-                             "amount-sign-reading-v16", "amount-sign-reading-v17"))
+                             "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18"))
 
 
 def session_read(request):
@@ -1860,7 +1860,16 @@ class _Ledgers:
                     and (any(self.follows([run[0], *way]) == len(way) for way in (later, later[::-1]))
                          or len(self.moment(later[0])) > 10 and any(self.follows([run[0], fact]) for fact in later))):
                 rows[start:end] = run[::-1]
+            elif (len(run) > 1 and before and any(fact["flag"] == "out" and fact["sign"] == "-" for fact in run)
+                    # 出 beside a minus may have moved either way: the amounts alone must close, one way only.
+                    and self.joins([*before, *run[::-1], later[0]]) and not self.joins([*before, *run, later[0]])):
+                rows[start:end] = run[::-1]
             start = end
+
+    def joins(self, rows):
+        """Whether every row moves the balance of the one before to its own by its amount, either way."""
+        return all(None not in (self.balance(one), self.balance(two), two["amount"])
+                   and abs(self.balance(two) - self.balance(one)) == abs(Decimal(two["amount"])) for one, two in zip(rows, rows[1:]))
 
     def moment(self, fact):
         day = fact["time"][:10]
