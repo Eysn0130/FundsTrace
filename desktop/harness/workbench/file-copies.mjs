@@ -91,7 +91,7 @@ export function difference(name, before, after) {
   const kind = family(extension(name));
   if (!kind || before.length + after.length > LISTED) return '';
   try {
-    const [was, now] = [before, after].map(unzip), {pages} = dropped(was, now), fewer = pages.length ? `少了原来的${pages.join('、')}。` : '';
+    const [was, now] = [before, after].map(bytes => unzip(bytes)), {pages} = dropped(was, now), fewer = pages.length ? `少了原来的${pages.join('、')}。` : '';
     // The size of what is packed decides how long reading takes.
     for (const files of [was, now]) if ([...files].reduce((n, [part, data]) => n + (/\.xml$/.test(part) ? data.length : 0), 0) > CELLS * 200) return fewer;
     const a = contents(kind, before), b = contents(kind, after), lines = [];

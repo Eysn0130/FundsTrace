@@ -1,0 +1,46 @@
+name: Agent command text (Windows)
+
+# Chinese text printed by the Agent's commands, with the real PowerShell runners,
+# cmd on code page 936 and Python writing GBK. Synthetic text only, no model.
+# The runner's own system code page is not Chinese and cannot change without a restart:
+# a Chinese Windows is checked on the acceptance machine with the same script.
+on:
+  pull_request:
+    paths:
+      - desktop/harness/workbench/command-text.mjs
+      - desktop/harness/tests/command-text.mjs
+      - desktop/harness/runtime/package-lock.json
+      - .github/workflows/agent-text-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-text-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  text:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install the locked Harness runtime
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/harness/runtime
+      - name: Commands print and write Chinese text that is read back unchanged
+        shell: cmd
+        env:
+          FT_HARNESS_STAGE: ${{ github.workspace }}\desktop\harness\runtime
+        run: |
+          chcp 936
+          node desktop\harness\tests\command-text.mjs
