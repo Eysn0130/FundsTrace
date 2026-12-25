@@ -81,7 +81,8 @@ def reasons(case):
 def asked(client, case):
     """Groups of rows the user is asked about."""
     client.get(f"/api/v1/cases/{case}/stats").raise_for_status()
-    return db.q_raw("select count(*) n from same_side_groups where case_id=? and not coalesce(settled,false)", [case])[0]["n"]
+    return db.q_raw("""select count(*) n from same_side_groups g where case_id=? and not coalesce(settled,false) and (oversize or exists
+        (select 1 from same_side_group_pairs p where p.case_id=g.case_id and p.group_key=g.group_key and p.judged is null))""", [case])[0]["n"]
 
 
 # One account listed for each card or holder ------------------------------------

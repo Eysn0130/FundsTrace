@@ -84,8 +84,8 @@ def test_a_file_with_balances_and_one_with_numbers_alone_count_and_are_asked(cli
 @pytest.mark.parametrize("memo", ["货款", "往来"])
 @pytest.mark.parametrize("blank,count,expected", [
     ((), 3, (3, 0)), (("交易流水号",), 3, (3, 0)), (("交易后余额",), 3, (3, 0)),
-    # Neither a number nor a balance: a few rows that differ in text count and are asked, many are one.
-    (("交易流水号", "交易后余额"), 3, (6, 3)), (("交易流水号", "交易后余额"), 25, (25, 0))])
+    # Neither a number nor a balance: rows whose two summaries differ count and are asked, however many (ruling of 2026-12-25).
+    (("交易流水号", "交易后余额"), 3, (6, 3)), (("交易流水号", "交易后余额"), 25, (50, 25))])
 def test_a_workbook_that_lists_its_rows_on_two_sheets_counts_them_once(client, make_case, packed, memo, blank, count, expected):
     case = make_case()
     first, second = ([row[:len(HEAD)] for row in without(ledger(count, 摘要=text), *blank)] for text in ("货款", memo))
@@ -133,11 +133,13 @@ def alike(balance, **cells):
 
 @pytest.mark.parametrize("kind", ["csv", "zip"])
 @pytest.mark.parametrize("first,second,count", [
-    # One posting printed for each of two cards is no witness of a balance that never moves.
-    ([alike("1010.00")], [alike("1010.00", 摘要="往来"), alike("1010.00", 摘要="往来", 交易卡号=SECOND)], 1),
+    # Two cards of one file without a number prove no one posting: both count, and are asked (ruling of 2026-12-25).
+    ([alike("1010.00")], [alike("1010.00", 摘要="往来"), alike("1010.00", 摘要="往来", 交易卡号=SECOND)], 2),
     ([alike("")], [alike(""), alike("", 摘要="往来")], 2),
-    ([alike(""), alike("", 摘要="别")], [alike(""), alike("")], 2),
-    ([alike("0.00"), alike("0.00", 摘要="别")], [alike("0.00"), alike("0.00")], 2),
+    # Neither a number nor a balance, and two summaries written: nothing proves them one, and they are asked (ruling of
+    # 2026-12-25).
+    ([alike(""), alike("", 摘要="别")], [alike(""), alike("")], 3),
+    ([alike("0.00"), alike("0.00", 摘要="别")], [alike("0.00"), alike("0.00")], 3),
     ([alike("")], [alike("")] * 2 + [alike("", 摘要="别")], 3),
 ])
 def test_what_two_exports_print_is_what_the_fuller_prints(client, make_case, kind, first, second, count):
@@ -146,6 +148,7 @@ def test_what_two_exports_print_is_what_the_fuller_prints(client, make_case, kin
         for upload in carried(kind, [(HEAD, rows) for rows in files]):
             load(client, case, upload)
         assert counted(client, case)[0] == count
+        assert asked(client, case) or count == max(len(first), len(second))
 
 
 @pytest.mark.parametrize("change", [{"对方账号": ""}, {"对方户名": "合*"}, {"摘要": "往来"}, {"交易流水号": ""}], ids=lambda change: next(iter(change)))
@@ -256,7 +259,7 @@ def test_rows_of_one_batch_count_as_often_as_the_balances_of_the_moment_need(cli
     from datetime import datetime
     template = dict(zip(HEAD, ledger(1)[0]))
     rows = [[{**template, "交易时间": f"{datetime(2025, 1, day, 10, 0, 5):{form}}", "收付标志": side, "交易金额": amount,
-              "交易后余额": balance, "交易流水号": "SN" + number, "摘要": text}[name] for name in HEAD]
+              "交易后余额": balance, "交易流水号": "SN1" + number, "摘要": text}[name] for name in HEAD]
             for day, side, amount, balance, number, text in (
                 (3, "收", "1000.00", "1000.00", "0", "货款"), *((4, *row.split()) for row in moment),
                 (5, "付", "30.00", str(int(moment[-1].split()[2]) - 30), "3", "货款"))]

@@ -510,6 +510,11 @@ def _halves(case_id):
                             if may_be_one(*((row, other) if side == 0 else (other, row)))), None)
                 if met:
                     partial.add((min(row["id"], met["id"]), max(row["id"], met["id"])))
+    by_id = {row["id"]: row for halves in slots.values() for half in halves for row in half}
+    weak = {pair: False for pair in full if not any(by_id[bare]["balance"] is None and by_id[bare]["number"]
+                and reading(by_id[bare]["number"]) in numbers.get(told, ()) for told, bare in (pair, pair[::-1]))}
+    back = weak.keys() - import_reprints.one_by_balance(case_id, weak)
+    full, partial = full - back, partial | back
     partners = defaultdict(set)
     for left, right in full:
         partners[left].add(right)
@@ -1587,7 +1592,7 @@ def _groups(case_id, printed=None):
     unproved = unproved | undecided
     listed, near, listed_rows, repeats = _two_ended(case_id)
     carded, open_cards, carded_rows = _two_numbers(case_id)
-    copies, loose, account_rows = _one_account(case_id)
+    copies, loose, account_rows = _one_account(case_id, named)
     if printed is not None:
         printed += copies
     unproved = (unproved | near | open_cards | loose - listed - carded) - named
@@ -2012,7 +2017,7 @@ def stable_keys(case_id, flow_ids):
     return keys
 
 
-def _one_account(case_id):
+def _one_account(case_id, named=()):
     """``(copies, partial, rows)``: the records of one account that its bank printed under several of its numbers.
 
     One ledger comes once headed by the account and once by its card, or by one number written in groups and plain.
@@ -2118,12 +2123,19 @@ def _one_account(case_id):
         # The number written the most fully first: what each states does not depend on the order of import.
         order = lambda row: (not row["number"], row["balance"] is None, _stable(rows[row["id"]]), row["id"])
         for number in sorted(spelled, key=lambda number: (-len(spelled[number]), number)):
-            listed, edges, reasons = sorted(spelled[number], key=order), {}, {}
-            for place, row in enumerate(listed):
+            one_of = _Classes()
+            for left, right in named:
+                if {left, right} <= {row["id"] for row in spelled[number]}:
+                    one_of.union(left, right)
+            units = {}
+            for row in sorted(spelled[number], key=order):
+                units.setdefault(one_of.find(row["id"]), []).append(row)
+            listed, edges, reasons = list(units.values()), {}, {}
+            for place, unit in enumerate(listed):
                 for at, record in enumerate(records):
-                    if any(differ(row, peer) or holders(row, peer) for peer in record):
+                    if any(differ(row, peer) or holders(row, peer) for row in unit for peer in record):
                         continue
-                    if (reason := min((said for peer in record if (said := proof(row, peer)) is not None), default=None)) is not None:
+                    if (reason := min((said for row in unit for peer in record if (said := proof(row, peer)) is not None), default=None)) is not None:
                         reasons[place, at] = reason
             for place, row in enumerate(listed):
                 # Two payments leave one balance where the amount came back between: it tells them only where both list as many.
@@ -2133,9 +2145,9 @@ def _one_account(case_id):
             taken = posting_prints.paired(dict(sorted(edges.items(), key=lambda item: min((reasons[item[0], at] for at in item[1]), default=9))))
             for place, row in enumerate(listed):
                 if place in taken:
-                    records[taken[place]].append(row)
+                    records[taken[place]].extend(row)
                 else:
-                    records.append([row])
+                    records.append(list(row))
         copies += [[(row["id"], (row["other"] is None, row["card"], row["printed"], row["spelled"])) for row in record]
                    for record in records if len(record) > 1]
         # Each record nothing else stands for is asked beside one it may be.
