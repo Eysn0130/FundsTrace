@@ -1044,6 +1044,9 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     return {"result": "destination" if settled and not open_peer else "range", "row_ids": ids[1:],
             **({"unnamed": [str(key) for key in unnamed]} if unnamed else {}),
             **({"open_peer": open_peer} if open_peer else {}),
+            # The rows whose party an unread column wrote, with its number: what the case knows of it bears on the step.
+            **({"told": written} if not open_peer and (written := {
+                str(key): told[key][0][0] or "" for key in unnamed if key in told}) else {}),
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_cleared" if cleared else "balance_range",
@@ -1091,18 +1094,53 @@ def rivalled(case_id):
 
     It reads every ledger: a change to one that no step stands on can decide a step otherwise, and is seen only
     by asking before and after it (``tracing.watch``)."""
-    rows = set()
-    for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids
+    blank = _nameless(case_id)[0]
+    return _recorded_elsewhere(case_id, blank) if blank else set()
+
+
+def known_parties(case_id):
+    """For the rows an unread column may name the party of (`_may_be_party`): what the case knows of holders and
+    numbers, as one digest a row. Asked before and after a change, as `rivalled` is: a ledger of the party named, or
+    another holder beside its number, decides the step again, wherever its records lie."""
+    blank, told = _nameless(case_id)
+    # Of an open step nothing says whom its originals name.
+    rows = set(blank) - _settled_rows(case_id) | set(told)
+    if not rows:
+        return {}
+    known = [sorted((account or "", sorted(name or "" for name in names)) for account, names in pair_books.holder_names(case_id).items()),
+             *(sorted(map(str, (tuple(row.values()) for row in db.q_raw(sql, [case_id])))) for sql in (
+                 "select card,account from card_account_aliases where case_id=?",
+                 "select card,accounts from card_account_conflicts where case_id=?",
+                 "select raw from account_spelling_matches where case_id=?",
+                 "select endpoint_card from resolved_endpoints where case_id=? and card_state='conflict'",
+                 "select member,ledger from ledger_identities where case_id=?",
+                 "select member from standing_ledger_identities where case_id=?"))]
+    holders = {number: sorted(counterparty_numbers._holders(case_id, number)) for number in set(told.values()) - {""}}
+    return {key: sha256(card_queue._json([known, holders.get(told.get(key, ""), [])]).encode()).hexdigest() for key in rows}
+
+
+def _settled_rows(case_id):
+    """The rows which name no one, of the steps that are settled."""
+    return {int(key) for row in db.q_raw("""select json_extract_string(route_receipt_json,'$.unnamed') unnamed from trace_requests
+        where case_id=? and route_receipt_json is not null""", [case_id]) for key in json.loads(row["unnamed"] or "[]")}
+
+
+def _nameless(case_id):
+    """The rows which name no one, of the steps the user traced, and of them those an unread column names, by number."""
+    rows, told = set(), {}
+    for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,
+                json_extract_string(t.route_receipt_json,'$.told') told,p.candidate_ids
             from trace_requests t left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
               and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""", [case_id, sorted(_PENDING)]):
         rows.update(map(int, json.loads(row["unnamed"] or "[]")))
+        told.update({int(key): number for key, number in json.loads(row["told"] or "{}").items()})
         if row["candidate_ids"]:
             rows.update((int(row["anchor_id"]), *map(int, json.loads(row["candidate_ids"]))))
     blank = [row["id"] for row in db.q_raw("""select id from effective_flows_among(?,?)
         where coalesce(payer_account,'')='' or coalesce(payee_account,'')=''""", [case_id, sorted(rows)])] if rows else []
-    return _recorded_elsewhere(case_id, blank) if blank else set()
+    return blank, told
 
 
 def conditional_range(case_id, anchor_id, reason):

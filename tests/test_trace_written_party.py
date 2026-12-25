@@ -49,9 +49,8 @@ def test_the_heading_says_whose_the_column_is(heading, ways):
 
 
 def _written(value, heading="对方信息", **changes):
-    """The row of 20.01 names its payee in a column of its own; the account's holder is written beside it."""
-    lines = [line.split(",") for line in _unnamed(extra=(heading, value), **changes).decode().splitlines()]
-    return "".join(",".join([*line, "本方户名" if not number else OWN]) + "\n" for number, line in enumerate(lines)).encode()
+    """The row of 20.01 names its payee in a column of its own; the account's holder is a company."""
+    return _unnamed(extra=(heading, value), **changes).decode().replace(",甲,", f",{OWN},").encode()
 
 
 @pytest.mark.parametrize("value", [NAME, C, f"{NAME} {C}"])
@@ -104,6 +103,16 @@ def test_the_name_of_another_ledger_of_the_case_has_to_show_its_side(client, mak
         assert _step(client, cid, anchor)["status"] == "pending" and graph(client, cid)["trace_pending"]
         _withdraw(client, cid, other)
         assert _step(client, cid, anchor)["status"] == "proven" and not graph(client, cid)["trace_pending"]
+
+
+def test_another_holder_beside_the_number_opens_the_step_and_its_dot(client, make_case):
+    cid, ids, _ = _case(client, make_case, _written(f"{NAME} {C}"))
+    anchor = ids[B, A, "100.03"]
+    assert len(trace(client, cid, anchor, x=1)["picked_ids"]) == 2
+    # An unrelated payment, on another day, by the same number under another name.
+    book = statement(E, ("2026-01-05 10:00:00", C, "进", "7.00")).decode().replace(",丙,", f",{OTHER},").encode()
+    imported(client, cid, book, "other.csv")
+    assert _step(client, cid, anchor)["status"] == "pending" and graph(client, cid)["trace_pending"]
 
 
 def test_a_number_a_bank_uses_for_itself_counts_only_where_the_original_calls_it_an_account():
