@@ -30,13 +30,14 @@ _AFTER = re.compile("的|之间|及|把|被|或|等人|本人|先生|女士|同�
 # These may end a name as well, so one alone settles nothing for a short name.
 _LINKS = "与和向从在于将对是为因自至须已未又也均共分即拟并应"
 # The last character of a would-be name and the link behind it, when the two are one verb.
-_VERB = re.compile("[交付借还转汇给归划拨存打支][与于至向自从]|[来出取]自|[属位系签]于|[作称视认改定列记写成]为|[说称现后仍还先再就才则正曾另表].")
+_VERB = re.compile("[交付借还转汇给归划拨存打支][与于至向自从]|[来出取]自|[属位系签]于|[作称视认改定列记写成]为|[说称尚并早确经现后仍还先再就才则正曾另表当随愿都].")
 _ROLE = (r"(?:(?:出借|借款|收款|付款|证明|见证|经办|担保|保证|委托|受托|代理|联系|负责|申请|当事|债权|债务|持有|开户|持卡|汇款|承租|出租|买受|出卖|签收|被告|原告)人?"
          r"|[甲乙丙丁买卖]方|姓名|户名|户主|法定代表人|经理|股东)")
 _LABEL = re.compile(rf"(?:姓名|户名|[甲乙丙丁]方|[{_HAN}]{{1,4}}[人员方])(?:（[^（）\n]{{0,12}}）|\([^()\n]{{0,12}}\))?"
                     r"\s*(?:[：:]|(?:\s\|\s)(?:[A-Z]{1,3}\d+|第 \d+ 列)　)\s*")
-# A gap behind a character that stands alone is spacing, as in 林　合. Behind a word it can divide two columns.
-_GAP = re.compile(rf"(?<![{_HAN}])([{_HAN}])[ \u3000](?=[{_HAN}])")
+# A gap behind a character that stands alone is spacing, as in 林　合. Behind a word it can divide two columns, and
+# so can one behind the short entries of a statement.
+_GAP = re.compile(rf"(?<![{_HAN}])([{_HAN}])[ \u3000](?=[{_HAN}])(?!(?<=[借贷收支男女元].)[{_HAN}]{{2}})")
 # A sign that was not read, a mask, or the dot inside a foreign name does not show where a name ends.
 _UNREAD = "·•・*＊□\u2e80-\u2fdf\ue000-\uf8ff\ufffd\u200b-\u200d"
 # Stands where a page or a wrapped line breaks off, so that nobody can tell what follows.
@@ -62,11 +63,16 @@ def _width(line):
     return sum(2 if unicodedata.east_asian_width(char) in "WFA" else 1 for char in line)
 
 
-# A line that holds a name alone or behind a short label.
-_ALONE = re.compile(rf"\s*(?:.*[：:|]\s*|[{_HAN}]{{0,3}}[人方员名]\s*)?(?:{_NAME.pattern})")
+# A line that holds a name alone, behind a short label, or behind the time of a chat message.
+_ALONE = re.compile(rf"\s*(?:\d{{4}}[\d年月日/.: -]*\s|.*[：:|]\s*|[{_HAN}]{{0,3}}[人方员名]\s*)?(?:{_NAME.pattern})")
 
 
+# What begins a new line of a title, loosely, and what surely begins one behind a name.
 _FIELD = re.compile(rf"[{_HAN}（）()]{{1,12}}[：:]|身份|证件|联系|电话|手机|地址|住址|户籍|账号|卡号|开户|银行|日期|时间|性别|签字|签名|盖章|[{_HAN}]{{1,4}}人(?![{_HAN}]{{4}})")
+_NEXT = re.compile(
+    rf"{_ROLE}(?:（[^（）]{{0,12}}）|\([^()]{{0,12}}\))?\s*[：:]|身份证|证件|联系(?:电话|方式)|电话|手机|地址|住址|户籍|账号|卡号|开户|日期|时间|性别|金额|事由|用途|签字|签名|盖章|\d{{4}}\s?[-/.年]")
+# A row of a statement.
+_ROW = re.compile(r"\d{4}[-/.年]\d")
 
 
 def flowing(texts, *, headings=False):
@@ -85,10 +91,13 @@ def flowing(texts, *, headings=False):
             continue  # one figure on two lines
         if headings:
             ends = not (full and wide) or _FIELD.match(after)
+        elif _ROW.match(line) and _ROW.match(after) and re.search(rf"\s(?:{_NAME.pattern})$", line):
+            ends = True
         elif wide:
             ends = not full and (not after or _ALONE.fullmatch(line))
         else:
-            ends = not after or _ALONE.fullmatch(line) and (not full or _FIELD.match(after) or _ALONE.fullmatch(after))
+            ends = not after or len(after) > 1 and _ALONE.fullmatch(line) and (
+                not full or _NEXT.match(after) or _ALONE.fullmatch(after))
         if ends or not re.search(rf"[{_HAN}]$", line):
             out.append("\n")
         elif not re.match(rf"[{_HAN}]", after):
