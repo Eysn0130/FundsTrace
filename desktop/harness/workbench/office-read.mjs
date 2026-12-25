@@ -1,4 +1,4 @@
-// Reads finished Office files and the PDF exported from them, for the program's own comparison with what was asked.
+// Reads Office files, and PDFs exported from them, for the program's own comparisons.
 import { inflateSync } from 'node:zlib';
 import { unzip } from './office-zip.mjs';
 

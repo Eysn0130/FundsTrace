@@ -244,6 +244,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
     const queries = role==='case' && canvasBridge;
     if (role==='case') entries.push({id:'fundstrace-office-files',name:path.join(adapterRoot,'workbench/office-plugin.mjs')});
+    if (role==='case') entries.push({id:'fundstrace-file-guard',name:path.join(adapterRoot,'workbench/file-guard.mjs')});
     if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
     const overlay=fixture?.overlay || local?.overlay || '';

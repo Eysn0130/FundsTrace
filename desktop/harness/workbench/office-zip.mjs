@@ -1,7 +1,7 @@
 // The zip container of Word, Excel and PowerPoint files, written and read back with Node alone.
 import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 
-const LIMIT = 250 * 1024 * 1024;
+const LIMIT = 120 * 1024 * 1024;
 
 /** parts: Map or entries of [name, string | Buffer]. */
 export function zip(parts) {
@@ -25,23 +25,27 @@ export function zip(parts) {
   return Buffer.concat([...files, list, end]);
 }
 
-/** Map of name to Buffer. Throws on anything that is not a whole, plain zip. */
+// Sound as far as anyone here can tell, only not of a kind or size that is read.
+const unread = () => Object.assign(Error('zip not read'), {unread:true});
+
+/** Map of name to Buffer. Throws on anything that is not a whole, plain zip; `unread` on one that may well be. */
 export function unzip(bytes) {
   bytes = Buffer.from(bytes.buffer ?? bytes, bytes.byteOffset ?? 0, bytes.byteLength);
   const end = bytes.lastIndexOf('PK\x05\x06', undefined, 'latin1');
   if (end < 0) throw Error('not a zip');
-  const parts = new Map();
+  const parts = new Map(), count = bytes.readUInt16LE(end + 10);
   let at = bytes.readUInt32LE(end + 16), total = 0;
-  for (let left = bytes.readUInt16LE(end + 10); left > 0; left--) {
+  if (count === 0xffff || at === 0xffffffff) throw unread();
+  for (let left = count; left > 0; left--) {
     if (bytes.readUInt32LE(at) !== 0x02014b50) throw Error('damaged zip');
     const method = bytes.readUInt16LE(at + 10), crc = bytes.readUInt32LE(at + 16), packed = bytes.readUInt32LE(at + 20), size = bytes.readUInt32LE(at + 24);
     const names = bytes.readUInt16LE(at + 28), local = bytes.readUInt32LE(at + 42);
     const name = bytes.toString('utf8', at + 46, at + 46 + names);
     total += size;
-    if (total > LIMIT || parts.size > 10_000) throw Error('zip too large');
+    if (total > LIMIT || parts.size > 10_000 || bytes.readUInt16LE(at + 8) & 1 || ![0, 8].includes(method)) throw unread();
     const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28), raw = bytes.subarray(start, start + packed);
-    const data = method === 8 ? inflateRawSync(raw, {maxOutputLength: Math.max(size, 1)}) : method === 0 ? raw : null;
-    if (!data || data.length !== size || crc32(data) !== crc) throw Error('damaged zip');
+    const data = method === 8 ? inflateRawSync(raw, {maxOutputLength: Math.max(size, 1)}) : raw;
+    if (data.length !== size || crc32(data) !== crc) throw Error('damaged zip');
     if (!name.endsWith('/')) parts.set(name, data);
     at += 46 + names + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
   }
