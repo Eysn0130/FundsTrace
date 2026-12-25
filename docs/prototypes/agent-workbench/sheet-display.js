@@ -30,7 +30,7 @@ function numberCell(cell) {
 
 // A shortened text carries its full one behind it in Unicode tag characters, which have no glyph and no width. The view
 // hands on what it draws, to a copied table or to a spoken selection, without saying which cell it came from.
-const TAGS=0xe0000, CARRIED=/[\u{e0021}-\u{e007e}]+$/u;
+const TAGS=0xe0000, CARRIED=/(?<![\u{e0021}-\u{e007e}])[\u{e0021}-\u{e007e}]+$/u;
 const carry=(shown,full)=>shown+[...encodeURIComponent(full)].map(ch=>String.fromCodePoint(TAGS+ch.charCodeAt(0))).join('');
 // What a cell says, whatever its column has room for.
 export function fullText(shown) {
@@ -39,6 +39,10 @@ export function fullText(shown) {
 }
 
 export function settleSheets(sheets,measure) {
+  // Only the text added below may count as carried, never one that came with the file.
+  for (const {celldata} of sheets) for (const {v} of celldata || []) {
+    for (const key of ['m','v']) if (typeof v?.[key]==='string') v[key]=v[key].replace(CARRIED,'');
+  }
   for (const sheet of sheets) {
     const config=sheet.config ||= {}, hidden=config.colhidden || {};
     const lengthOf=c=>hidden[c]!=null ? 0 : (config.columnlen?.[c] || sheet.defaultColWidth || 73)+1;
@@ -51,8 +55,6 @@ export function settleSheets(sheets,measure) {
     for (const item of sheet.celldata || []) {
       const {v}=item;
       if (!v) continue;
-      // Only the text added below may count as carried, never one that came with the file.
-      if (typeof v.m==='string') v.m=v.m.replace(CARRIED,'');
       if (numberCell(v)) {
         // The view turns text upwards only; every other angle is drawn level.
         if (v.m && room(item)>-1-DRAWN_PADDING-ZOOM_ROOM && !(v.rt>0) && !Number(v.tr)) numbers.push(item);

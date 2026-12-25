@@ -47,7 +47,8 @@ test('tag characters that came with the file are never taken for a full text', a
   const flag = '🏴' + tags('gbeng') + '\u{e007f}';
   const cells = ['备注' + tags('%'), '100.00' + tags('999.00'), flag].map((m, r) => at(r, 0, {v: m, m, ct: {t: 's'}}));
   settleSheets([sheet(cells)], measure);
-  assert.deepEqual(cells.map(({v}) => fullText(v.m)), ['备注', '100.00', flag]);
+  // The view copies the drawn text, or the value itself for the format "w".
+  for (const key of ['m', 'v']) assert.deepEqual(cells.map(({v}) => fullText(v[key])), ['备注', '100.00', flag]);
 });
 
 test('a number that fits its column in Excel widens the column instead', async () => {
