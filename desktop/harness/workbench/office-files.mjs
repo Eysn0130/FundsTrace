@@ -37,14 +37,15 @@ function numbersOf(text) {
     });
   }
   // 五万元, 伍仟元整, 3万5千, 三万五: words of tens and thousands, with figures among them or not.
-  for (const [run] of String(text).normalize('NFKC').matchAll(/(?:\d+(?:\.\d+)?|[〇零一二两三四五六七八九壹贰叁肆伍陆柒捌玖十百千万亿拾佰仟萬億])+/g)) for (const one of spoken(run)) add(one);
+  for (const [run] of String(text).normalize('NFKC').matchAll(/(?:\d+(?:\.\d+)?|[〇零一二两三四五六七八九壹贰叁肆伍陆柒捌玖十百千万亿拾佰仟萬億])+(?:[元圆块][零整正]?(?:[\d一二两三四五六七八九壹贰叁肆伍陆柒捌玖][角毛])?零?(?:[\d一二两三四五六七八九壹贰叁肆伍陆柒捌玖]分)?)?/g)) for (const one of spoken(run)) add(one);
   return found;
 }
 const FIGURES = {〇: 0, 零: 0, 一: 1, 壹: 1, 二: 2, 两: 2, 贰: 2, 三: 3, 叁: 3, 四: 4, 肆: 4, 五: 5, 伍: 5, 六: 6, 陆: 6, 七: 7, 柒: 7, 八: 8, 捌: 8, 九: 9, 玖: 9};
 const TENS = {十: 10, 拾: 10, 百: 100, 佰: 100, 千: 1000, 仟: 1000, 万: 10_000, 萬: 10_000, 亿: 100_000_000, 億: 100_000_000};
 /** The numbers a run of number words can mean, as text. Counted in hundredths: 1.25万 stays exact. */
-function spoken(run) {
-  if (!/[^\d.]/.test(run)) return [];
+function spoken(words) {
+  const [run, rest = ''] = words.split(/[元圆块]/), cents = [...rest.matchAll(/(.)([角毛分])/g)].reduce((sum, [, one, unit]) => sum + (FIGURES[one] ?? Number(one)) * (unit === '分' ? 1 : 10), 0);
+  if (!/[^\d.]/.test(run) && !cents) return [];
   let whole = 0, part = 0, digit = null, last = 0, gap = false;
   for (const [one] of run.matchAll(/\d+(?:\.\d+)?|[^\d.]/g)) {
     if (one in TENS) {
@@ -53,9 +54,9 @@ function spoken(run) {
       digit = null; last = unit; gap = false;
     } else { const value = one in FIGURES ? FIGURES[one] * 100 : Math.round(Number(one) * 100); if (value === 0) gap = true; digit = value; }
   }
-  const total = whole + part + (digit ?? 0), out = [total];
+  const total = whole + part + (digit ?? 0) + cents, out = [total];
   // 三万五 is 35,000.
-  if (digit !== null && last > 10 && !gap && digit < 1000) out.push(whole + part + digit * last / 10);
+  if (digit !== null && last > 10 && !gap && !cents && digit < 1000) out.push(whole + part + digit * last / 10);
   return out.filter(one => Number.isSafeInteger(one) && one > 0).map(one => plain({units: BigInt(one), scale: 2}));
 }
 /** Amounts of a sentence: with a unit, or written to the cent. */
@@ -93,7 +94,7 @@ function checkSources(blocks, sources) {
         if (typed) throw new OfficeFileError(`${where}的公式里写了 ${typed}，在用户的话和已读的资料里找不到。公式只引用单元格，数字放在单元格里。`);
       }
       // 1.25 under 万元 is the 12,500 the person wrote.
-      const whole = /万元/.test(name) && bare({units: cell.value.units * 10_000n, scale: cell.value.scale});
+      const whole = cell.kind === 'decimal' && /万元/.test(name) && bare({units: cell.value.units * 10_000n, scale: cell.value.scale});
       if (cell.kind !== 'decimal' || !owed(cell.value, name, type) || given.has(bare(cell.value)) || whole && given.has(whole)) return;
       throw new OfficeFileError(`${where}的 ${plain(cell.value)} ` + (books.has(bare(cell.value))
         ? '是本案流水里的金额，不要抄写。把这张表换成 case_flows，写上和 case_db_summary 相同的条件，由程序从数据库取数。'
@@ -580,12 +581,14 @@ function renameColumns(files, {part}, cells, wanted) {
     let source = files.get('xl/' + name)?.toString('utf8');
     const range = source && attribute(element(source, 'table')?.tag ?? '', 'ref');
     if (!range || attribute(element(source, 'table').tag, 'headerRowCount') === '0') continue;
-    const first = anchor(range), row = /\d+$/.exec(first)[0], columns = [...elements(source, 'tableColumn')], names = new Set();
+    const first = anchor(range), row = /\d+$/.exec(first)[0], columns = [...elements(source, 'tableColumn')];
+    const at = c => lettersOf(columnOf(first) - 1 + c) + row, names = new Set(columns.filter((_, c) => !wanted.has(at(c))).map(one => attribute(one.tag, 'name').toLowerCase()));
     for (let c = columns.length - 1; c >= 0; c--) {
-      const ref = lettersOf(columnOf(first) - 1 + c) + row, {start, tag} = columns[c];
-      if (!wanted.has(ref)) { names.add(attribute(tag, 'name').toLowerCase()); continue; }
+      const ref = at(c), {start, tag} = columns[c], old = attribute(tag, 'name');
+      if (!wanted.has(ref) || cells.get(ref).text && cells.get(ref).value === old) { names.add(old.toLowerCase()); continue; }
       const {value, text} = cells.get(ref);
       if (!value || !text || names.has(value.toLowerCase())) throw new OfficeFileError(`${ref} 格是表格的列名，要写不重复的文字。`);
+      for (const [other, bytes] of files) if (/\/worksheets\/[^/]+\.xml$/.test(other)) for (const {inner: formula} of elements(bytes.toString('utf8'), 'f')) if (decoded(formula).includes(`[${old}]`)) throw new OfficeFileError(`有公式用到列名“${old}”，不能改 ${ref} 格。`);
       names.add(value.toLowerCase());
       source = source.slice(0, start) + tag.replace(/\sname=(?:"[^"]*"|'[^']*')/, () => ` name="${xml(value)}"`) + source.slice(start + tag.length);
     }

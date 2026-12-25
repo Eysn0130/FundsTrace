@@ -15,6 +15,8 @@ export const isCount = name => COUNT.test(name) || YEAR.test(name);
 // A label that says its row adds others up. Written with blanks between, before or behind other words it is one too.
 const label = text => text.replace(/\s+/g, '').replace(/[：:]$/, '').replace(/[（(][^（()）]*[)）]$/, '');
 const isTotal = text => /^(?:本页|全部|全案|各项|金额|总)?(?:合计|总计|共计|总额)(?:金额|数|额)?$|^(?:grand)?total$/i.test(label(text));
+/** The sum of a table named by its time: 本月合计. 转入合计 at the end of a summary is a line of its own. */
+const isSpan = text => /^(?:(?:本|当|全|上)(?:页|日|周|月|季度?|年度?|期|次|表)|(?:\d{2,4}年)?(?:\d{1,2}|十?[一二三四五六七八九十])月份?|\d{4}年度?)?(?:合计|总计|共计|小计)(?:金额|数|额)?$|^subtotal$/i.test(label(text));
 const isPart = text => /^(?:合计|总计|共计|小计|subtotal|total)|(?:合计|总计|共计|小计|subtotal)$/i.test(label(text));
 /** An amount by its own look: thousands set apart, or written to the cent. */
 const looksMoney = value => typeof value === 'string' && /^[-+]?(?:[¥￥$€£]\s*)?[-+]?(?:\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|\d+\.\d{2})\s*元?$/.test(value.trim());
@@ -113,7 +115,7 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
   // Sums among the rows they add up. A table of nothing but sums has none that counts twice.
   const some = parts => parts.includes(true) && parts.includes(false);
   // 本月合计 below plain rows is their total as well.
-  const ends = rows.length > 1 && (isTotal(marked(rows.at(-1))) || isPart(marked(rows.at(-1))) && !rows.slice(0, -1).some(row => isPart(marked(row))));
+  const ends = rows.length > 1 && (isTotal(marked(rows.at(-1))) || isSpan(marked(rows.at(-1))) && !rows.slice(0, -1).some(row => isPart(marked(row))));
   const body = ends ? rows.slice(0, -1) : rows;
   // A column of nothing but calculations holds quantities, whatever its heading says.
   const worked = at => { const kept = body.map(row => row[at]).filter(value => !blank(value)); return kept.length > 0 && kept.every(value => isFormula(value) && isWorked(value)); };

@@ -349,8 +349,10 @@ test('a file is called missing only when this answer says it was made, and it is
   await setup(t);
   const { claims } = await load('office-claims'), files = ['报告.docx', '对账表.xlsx'].map(name => ({ name })), missing = said => claims(said, files).missing.map(one => one.name).join();
   for (const said of ['已保存 报告.docx。', '已导出 报告.docx。', '已创建 报告.docx', '已写入 报告.docx。', '已生成 对账表.xlsx 和 报告.docx。', '已生成Word文档 报告.docx', '已生成 报告.docx（根据 招行.xlsx 和 建行.xlsx）。',
-    '已在 报告.docx 中写入 招行.xlsx 的合计。', '附件 合同.pdf 由张三创建。', '合同.pdf 生成于 2024 年，已读完。', '银行出具的 证明.pdf 已保存在知识库中。']) assert.equal(missing(said), '', said);
-  for (const said of ['已生成 汇总.xlsx。', '已保存 报告.docx 和 汇总.xlsx。', '根据 招行.xlsx 已生成 汇总.xlsx。', '汇总.xlsx 已保存到本案文件夹。']) assert.equal(missing(said), '汇总.xlsx', said);
+    '已在 报告.docx 中写入 招行.xlsx 的合计。', '附件 合同.pdf 由张三创建。', '合同.pdf 生成于 2024 年，已读完。', '银行出具的 证明.pdf 已保存在知识库中。',
+    '已根据流水.xlsx生成报告。', '已根据流水.xlsx和对账.xlsx生成报告。', '已把 流水.xlsx 转成 报告.docx 并保存。', '报告.docx 的内容已保存。']) assert.equal(missing(said), '', said);
+  for (const said of ['已生成 汇总.xlsx。', '已保存 报告.docx 和 汇总.xlsx。', '根据 招行.xlsx 已生成 汇总.xlsx。', '汇总.xlsx 已保存到本案文件夹。', '已生成名为“汇总.xlsx”的表格。', '已生成名为 汇总.xlsx 的 Excel 文件，存入本案文件夹。',
+    '已把 流水.xlsx 转成 汇总.xlsx 并保存。', '已由程序生成 汇总.xlsx。']) assert.equal(missing(said), '汇总.xlsx', said);
 });
 
 test('a workbook is read to its last sheet, with amounts as Office shows them and what stands beside the cells', async t => {
@@ -370,9 +372,30 @@ test('a workbook is read to its last sheet, with amounts as Office shows them an
 test('amounts said in words are known, and the last row is held to the rows above it', async t => {
   const { createOfficeFile, deps } = await setup(t);
   const make = (said, columns, rows) => createOfficeFile({ file: '表.xlsx', sections: [{ heading: '表', table: { columns, rows } }] }, deps(said));
-  for (const [said, value] of [['借给李四五万元', '50000'], ['借了三千块', '3000'], ['人民币伍万元整', '50000'], ['三万五千二百元', '35200'], ['1.25万元', '12500'], ['一亿二千万', '120000000']]) await make(said, ['借款人', '借款金额'], [['张三', value]]);
+  for (const [said, value] of [['借给李四五万元', '50000'], ['借了三千块', '3000'], ['人民币伍万元整', '50000'], ['三万五千二百元', '35200'], ['1.25万元', '12500'], ['一亿二千万', '120000000'],
+    ['壹万贰仟叁佰肆拾伍元陆角柒分', '12345.67'], ['八百九十元五角', '890.5'], ['12元5分', '12.05']]) await make(said, ['借款人', '借款金额'], [['张三', value]]);
   await assert.rejects(make('借给李四五万元', ['借款人', '借款金额'], [['张三', '60000']]), /找不到/);
   await assert.rejects(make('100 200 350', ['项目', '金额'], [['a', '100'], ['b', '200'], ['本月合计', '350']]), /合计写的是 350/);
   assert.match((await make('100 200 300', ['项目', '金额'], [['a', '100'], ['b', '200'], ['本月合计', '300']])).text, /合计公式已计算并与逐行相加核对一致/);
+  for (const rows of [[['期初余额', '1000'], ['转入合计', '500']], [['最大单笔', '50000'], ['转入合计', '120000']]]) await make('1000 500 50000 120000', ['项目', '金额'], rows);
+  await make('3万元', ['项目', '金额（万元）', '备注（万元）'], [['a', '3', ''], ['b', '', '无']]);
+  await make('12500元', ['项目', '金额（元）', '金额（万元）'], [['a', '12500', '=B2/10000']]);
   assert.doesNotMatch((await make('100 200', ['项目', '金额'], [['a', '100'], ['b', '200']])).text, /核对一致/);
+});
+
+test('a heading of an Excel table changes in both places, and never to one that is taken or in use', async t => {
+  const { editOfficeFile, build, root, zip, deps } = await setup(t), file = path.join(root, 'a.xlsx');
+  const columns = ['名称', '金额', '税'].map((name, c) => ({ name, type: c ? 'amount' : 'text' })), cell = units => ({ kind: 'decimal', value: { units, scale: 0 } });
+  const parts = zip.unzip(build.buildXlsx([{ name: 'S', table: { columns, rows: [[{ kind: 'text', text: 'a' }, cell(5n), cell(1n)]], totalRow: false } }]));
+  parts.set('xl/worksheets/_rels/sheet1.xml.rels', Buffer.from('<Relationships><Relationship Id="r1" Target="../tables/table1.xml"/></Relationships>'));
+  parts.set('xl/tables/table1.xml', Buffer.from('<table ref="A1:C2"><tableColumns>' + columns.map((one, n) => `<tableColumn id="${n + 1}" name="${one.name}"/>`).join('') + '</tableColumns></table>'));
+  const start = zip.zip(parts), edit = async (...changes) => { await fs.writeFile(file, start); await editOfficeFile({ file: 'a.xlsx', changes: changes.map(([cell, value]) => ({ cell, value })) }, deps()); };
+  const names = async () => [...zip.unzip(await fs.readFile(file)).get('xl/tables/table1.xml').toString().matchAll(/name="([^"]+)"/g)].map(one => one[1]).join();
+  await assert.rejects(edit(['C1', '金额']), /不重复/); assert.deepEqual(await fs.readFile(file), start);
+  await edit(['B1', '税'], ['C1', '金额']); assert.equal(await names(), '名称,税,金额');
+  await edit(['A1', '项目']); assert.equal(await names(), '项目,金额,税');
+  const sheet = parts.get('xl/worksheets/sheet1.xml').toString();
+  parts.set('xl/worksheets/sheet1.xml', Buffer.from(sheet.replace('</row></sheetData>', '<c r="D2"><f>SUM(T1[金额])</f><v>5</v></c></row></sheetData>')));
+  await fs.writeFile(file, zip.zip(parts));
+  await assert.rejects(editOfficeFile({ file: 'a.xlsx', changes: [{ cell: 'B1', value: '数额' }] }, deps()), /有公式用到列名/);
 });

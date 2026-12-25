@@ -4,6 +4,8 @@ const VERB = /保存|存入|存到|存放|存好|存为|存成|存在(?=本案|�
 const NOT_DONE = /(?:没有?|未能?|无法|不能|不会|失败|是否|如果|若|要不要|需要|可以?|请|(?<!已)将|会|想|准备|建议|打算|正在|即将|能够?|要)[^，,]{0,8}$/, FAILED = /^[^，,]{0,3}(?:失败|不成功|不了|出错)/;
 const NAME = /[^\s"“”'‘’`《》<>|*?:：,，。；;！!()（）[\]【】]+\.(?:docx?|xlsx?|pptx?|pdf)(?![a-z0-9])/gi;
 const SOURCE = /(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从|由)\s*(?:[本这]\S{0,4}的?\s*)?["“《`「*]*$/, MOVED = /(?:把|将)\s*["“《`「*]*$/;
+// A name the words before it ran into: 已根据流水.xlsx. With a saving word inside, it is what was made.
+const RUN_IN = /^(?:我|现)?(?:已经?)?(?:根据|按照?|依据|读取|读了|参照|对照|对比|基于|打开|从)/;
 const FILE = /文件|文档|表格|报告|报表|PPT|演示稿|幻灯片|Excel|Word|PDF/i;
 const flat = text => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
@@ -42,7 +44,9 @@ function known(upTo, files) {
   });
 }
 /** Whether the name is one the file was made from: named so, or in a list that begins so. */
-function isSource(before) {
+function isSource(before, name) {
+  if (RUN_IN.test(name) && name.search(VERB) < 0) return true;
+  before = before.slice(-300);
   for (let more; (more = /^(.*?)[^\s"“”《》`]+\.[a-z]{3,4}["”》`」*]*\s*(?:和|与|及|、|以及)\s*["“《`「*]*$/i.exec(before));) before = more[1];
   return SOURCE.test(before);
 }
@@ -54,12 +58,14 @@ export function claims(text, files) {
   for (const {text: clause, listed} of clauses(text)) {
     const verb = listed ? 0 : done(clause);
     // Who made a document, and what the knowledge base holds, is no claim of this turn's.
-    if (verb === null || /由[^，,]{1,12}(?:创建|生成|导出|制作|新建)|(?:生成|创建|导出)于|知识库/.test(clause)) continue;
+    if (verb === null || /(?<!已[^，,]{0,2})由[^，,]{1,12}(?:创建|生成|导出|制作|新建)|(?:生成|创建|导出)于|知识库/.test(clause)) continue;
     const names = [...clause.matchAll(NAME)].map(one => ({name: one[0], at: one.index, before: clause.slice(0, one.index)}))
       // 报告.docx 的合计, 报告.docx 中: something of the file, not the file.
-      .filter(one => !/^["”》`」*]*\s*(?:的|中|里)/.test(clause.slice(one.at + one.name.length)));
-    const after = names.filter(one => (one.at >= verb || one.at + one.name.length > verb) && !isSource(one.before));
-    const chosen = after.length ? after : names.filter(one => !isSource(one.before) || MOVED.test(one.before));
+      .filter(one => !/^["”》`」*]*\s*(?:的(?!\s*(?:新|电子)?\s*(?:文件|文档|表格|报告|报表|工作簿|演示|幻灯|excel|word|ppt|pdf))|中|里)/i.test(clause.slice(one.at + one.name.length)) || /(?:名为|名叫|名是|叫做?|命名为)\s*["“《`「*]*$/.test(one.before));
+    // 把 流水.xlsx 转成 报告.pdf: the second one is new.
+    const turned = one => MOVED.test(one.before) && names.some(other => other.at > one.at && /转|换成|导出|另存|存为|存成|做成|整理/.test(clause.slice(one.at + one.name.length, other.at)));
+    const after = names.filter(one => (one.at >= verb || one.at + one.name.length > verb) && !isSource(one.before, one.name) && !turned(one));
+    const chosen = after.length ? after : names.filter(one => (!isSource(one.before, one.name) || MOVED.test(one.before)) && !turned(one));
     if (names.length || new RegExp(NAME.source, 'i').test(clause)) named = true; else if (FILE.test(clause) && /已|了|完成|成功/.test(clause)) nameless = true;
     for (const {name, at} of chosen) {
       if (known(clause.slice(0, at + name.length), files)) continue;
