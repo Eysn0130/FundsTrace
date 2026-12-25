@@ -121,7 +121,7 @@ def test_a_two_ended_record_with_no_way_stated_is_neither_income_nor_expense(cli
     record = client.get(f"/api/context/{flow['id']}/record/{flow['id']}", params={"case_id": case_id},
                         headers={"X-FundsTrace-Review": opened["review"]["token"]})
     assert record.status_code == 200 and "付款方与收款方是同一账户" in record.json()["message"], record.text
-    assert "1 条本人账户内划转" in source_ledger.direction_question_export_note(0, source_ledger.question_counts(case_id))
+    assert "1 条本人账户内划转" in source_ledger.question_export_note(case_id)
     found = _get(client, f"/api/v1/cases/{case_id}/flows", granularity="observations", account=A)["items"]
     assert len(found) == 2
 
@@ -167,8 +167,8 @@ def test_two_cells_that_name_nothing_are_not_one_number(client, database, make_c
         ["2026-01-06 10:00:00", own, CARD, "6222000044440004", "", "进", "20.00", "720.00", "CNY"]]))
     assert _found(database, case_id) == []
     count, income, expense, parties = sums = _sums(client, case_id, own)
-    # A number masked in part names a party of its own (F85: 单独成点), and the card beside it does not stand in for it.
-    party = account or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else card)
+    # A number masked in part names a party of its own (F85: 单独成点) where no card beside it is written whole.
+    party = account or card or (next(number for number in parties if number.startswith(nothing + "·")) if nothing.endswith("9999") else None)
     paid = {party: ("0.00", "300.00")} if party else {}
     assert (count, income, expense) == (2, "20.00", "300.00")
     assert {number: money for number, money in parties.items() if number} == {**paid, "6222000044440004": ("20.00", "0.00")}
@@ -1089,6 +1089,25 @@ def test_a_leg_whose_other_print_names_the_other_party_keeps_that_party(client, 
     assert ends == [{"payer": ACCOUNT, "payee": party, "own_transfer": None}]
 
 
+def test_a_move_counted_on_neither_side_never_says_it_is_counted(client, database, make_case):
+    """Its state asks as well: neither the note of its dot nor the export says the row is in the sums."""
+    from app import source_ledger
+
+    case_id = make_case("SYN neither side")
+    _import(client, case_id, "two.csv", _csv(
+        ["交易时间", "付款账号", "收款账号", "交易金额", "币种", "交易类型", "交易是否成功（1成功 2处理中）"], [
+            ["2026-01-05 10:00:00", SHOP, A, "1000.00", "CNY", "转账", "1"],
+            ["2026-01-05 11:00:00", SHOP, A, "7.00", "CNY", "转账", "2"],
+            ["2026-01-06 10:00:00", A, A, "300.00", "CNY", "活期转定期", "2"]]))
+    assert _sums(client, case_id)[:3] == (3, "1007.00", "0.00")
+    ids = {str(row["amount"]): row["id"] for row in database.q_raw("select id,amount from effective_flows where case_id=?", [case_id])}
+    counted, neither = (source_ledger.direction_question_note(case_id, ids[amount]) for amount in ("7.00", "300.00"))
+    assert "本行已照常计入资金统计" in counted
+    assert "已照常计入" not in neither and "未计入收支" in neither and neither.count("原第 4 行") == 1 and "原第 3 行" not in neither
+    note = source_ledger.question_export_note(case_id)
+    assert "1 条记录是否动账待判定，已照常计入" in note and "本案 1 条本人账户内划转" in note
+
+
 @pytest.mark.parametrize("holder,name", [("张三", "张三"), (None, "整存整取户")])
 def test_a_move_inside_one_account_opens_no_path_to_its_written_name(client, make_case, holder, name):
     case_id = make_case("SYN own move path")
@@ -1302,3 +1321,33 @@ def test_a_main_accounts_name_tells_its_own_moves_at_once(client, database, make
     assert marks() == "out" and opened() == "out"
     client.request("DELETE", "/api/main-accounts", json={"case_id": int(case_id), "account": A}).raise_for_status()
     assert marks() is None and opened() is None
+
+
+@pytest.mark.parametrize("side,account,card,party", [
+    ("own", "6217****9999", "6222000055550005", "6222000055550005"), ("other", "6217****9999", "6222000055550005", "6222000055550005"),
+    ("other", "6217****9999", "6222****0005", "6217****9999·")], ids=["own", "other", "both masked"])
+def test_a_card_written_whole_names_the_party_of_a_masked_account(client, database, make_case, side, account, card, party):
+    """Own or other: the endpoint is the number written whole, the money and its way stay, the masked cell stays readable."""
+    from test_mirror_pending_groups import export_import
+    from test_trace_review import review
+    whole, case_id = "6222000033330003", make_case(f"SYN masked {side}")
+    cells = [account, card, whole, ""] if side == "own" else [whole, "", account, card]
+    _import(client, case_id, "book.csv", _csv(SPELLED, [
+        ["2026-01-05 10:00:00", *cells, "出", "300.00", "700.00", "CNY"],
+        ["2026-01-06 10:00:00", *cells, "进", "20.00", "720.00", "CNY"]]))
+
+    def ends(case):
+        return database.q_raw("select payer_account,payee_account,amount from effective_flows where case_id=? order by trade_time", [case])
+    first, second = found = ends(case_id)
+    masked, other = ("payer_account", "payee_account") if side == "own" else ("payee_account", "payer_account")
+    assert (first[masked] == party or first[masked].startswith("6217****9999·") and party.endswith("·")) and first[other] == whole
+    assert (second[other], second[masked]) == (first[masked], whole)
+    assert [format(row["amount"], ".2f") for row in found] == ["300.00", "20.00"]
+    [kept] = database.q_raw("select min(id) id from flows where case_id=?", [case_id])
+    original = client.get(f"/api/context/{kept['id']}/record/{kept['id']}", params={"case_id": case_id},
+                          headers={"X-FundsTrace-Review": review(client, case_id, kept["id"])["review"]["token"]})
+    assert original.status_code == 200 and account in original.text, original.text
+    _, restored = export_import(client, case_id)
+    assert [row["amount"] for row in ends(restored)] == [row["amount"] for row in found]
+    if not party.endswith("·"):
+        assert ends(restored) == found

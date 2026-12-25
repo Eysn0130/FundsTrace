@@ -23,7 +23,9 @@ def sample(balance_heading):
 
 
 @pytest.mark.parametrize(("heading", "expected_factor", "expected_balance"),
-                         [("联机余额", "1", None), ("交易余额(分)", "0.01", "0.40")])
+                         [  # Amounts in 分 beside a balance of no written unit that no step proves: the balance stays empty,
+                            # and the confirmation says so too (rulings of 2026-12-24).
+                             ("联机余额", "", None), ("交易余额(分)", "0.01", "0.40")])
 def test_balance_role_binds_original_column_and_preserves_formal_confirmation(
         client, database, make_case, monkeypatch, heading, expected_factor, expected_balance):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)

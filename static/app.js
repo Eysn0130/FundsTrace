@@ -7477,19 +7477,20 @@ function sameSideDotEdgeHits(edges, pending) {
   return hits;
 }
 
-/* Source relations (no money) holding a row whose direction the rules and
- * the decision channel (2+1) left undecided: the yellow dot opens that row's
- * detail, whose note names the original cells and why. No user direction
- * choice is offered (ruling of 2026-12-04). */
+/* Relations holding a row whose registered question (which way it moved, whether
+ * it moved at all) neither the rules nor the decision channel (2+1) answered,
+ * counted or not: the yellow dot opens that row's detail, whose note names the
+ * original cells and why. No user direction choice is offered (ruling of 2026-12-04). */
 function directionQuestionDotHits(edges) {
   const hits = new Map();
   for (const edge of edges || []) {
-    const ids = edge?.kind === 'source_ledger' ? (edge.direction_question?.ids || []).map(String) : [];
-    if (ids.length) hits.set(edgeKey(edge), [{ kind: 'direction_question', anchor: ids[0], ids }]);
+    const found = [], ids = (edge?.direction_question?.ids || []).map(String);
+    if (ids.length) found.push({ kind: 'direction_question', anchor: ids[0], ids });
     // A money relation holding a pair the strict reversal pairing refused:
     // both rows count by their proven directions; the dot opens why.
     const suspects = edge && edge.kind !== 'source_ledger' ? (edge.possible_reversal?.ids || []).map(String) : [];
-    if (suspects.length) hits.set(edgeKey(edge), [{ kind: 'possible_reversal', anchor: suspects[0], ids: suspects }]);
+    if (suspects.length) found.push({ kind: 'possible_reversal', anchor: suspects[0], ids: suspects });
+    if (found.length) hits.set(edgeKey(edge), found);
   }
   return hits;
 }

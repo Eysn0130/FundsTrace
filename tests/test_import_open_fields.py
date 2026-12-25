@@ -179,7 +179,7 @@ def test_missing_half_of_split_amount_uses_the_original_unit_and_direction(clien
     seen, rule = models
     _replies(rule, {"C6": "expense_amt"})
     case = make_case()
-    data = ("交易时间,收入金额,本方账号,对方账号,对方户名,出账数额（分）\n"
+    data = ("交易时间,收入金额,本方账号,对方账号,对方户名,本方出账数额（分）\n"
             "2026-01-01 10:00:00,100.25,SYN-A,SYN-B,合成乙,\n"
             "2026-01-02 10:00:00,,SYN-A,SYN-B,合成乙,3025\n").encode()
     view = preview(client, case, data)
@@ -305,7 +305,7 @@ def test_unknown_or_conflicting_scales_and_currencies_are_not_confirmable(client
 def test_a_late_split_movement_never_contradicts_the_other_amount_or_a_written_flag(client, make_case, models):
     _, rule = models
     _replies(rule, {"C7": "expense_amt"})
-    head = "交易日期,收入金额,借贷标志,本方账号,对方账号,对方户名,出账数额\n"
+    head = "交易日期,收入金额,借贷标志,本方账号,对方账号,对方户名,本方出账数额\n"
     data = head + "".join(f"2026-01-{n:02d},,借,SYN-A,SYN-B,合成乙,101.11\n" for n in range(1, 4))
     for i, conflict in enumerate(("100,借", ",贷")):
         case = make_case(f"Synthetic split conflict {i}")

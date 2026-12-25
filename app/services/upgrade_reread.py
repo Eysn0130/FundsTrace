@@ -234,13 +234,45 @@ from .cases import ServiceError
 #  56  A row whose income and expense stand in two columns keeps the own card written beside
 #      its own account (source_ledger.OWN_CARD_FIELD), which its case then reads on that account.
 #      A number with a character no reader sees keeps its typed evidence (evidence_resolution.number_text).
-REREAD_GENERATION = 56
+#  57  table-structure-reading-v14 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
+#      counts, its currency open as written; another currency column or the money heading of the row names it.
+#      A card written whole beside a masked account names the party, own or other.
+#      摘要名称 and 文字摘要 are summary columns.
+#  58  unit-statement-reading-v4: the currency the lines above and below the
+#      transactions state is read however its label is spaced (币　种：美元) or
+#      written beside the own number (账号：6222… USD). A blank currency cell is
+#      that currency, one that names another is held; a currency named without
+#      saying whose it is holds the rows and asks (currency_question); a table without
+#      a currency column counts its rows in no currency and asks once.
+#      table-structure-reading-v15 (F86): a last record whose blank tail was cut no longer
+#      leaves the whole table out; 客户帐号 and alike are the own account beside split
+#      amounts too; 对方交易账号 names the counterparty, 对方记账账号 where that is blank;
+#      a time written to the minute and to the second counts by the latter.
+#      F91: 原币金额 is the amount where no other
+#      heading speaks of money; 2020-01-02-03.04.05.123456 is read; the currency
+#      code 001 is CNY cell by cell, proved by an equal yuan amount, and an open
+#      currency where one denies it; a status I or A nowhere explained counts as blank;
+#      a flag I or O is in or out, or what the balances prove; a day that reads counts
+#      where its clock does not (20240105., 5).
+#      A counterparty number named twice in one heading, or as the payee or payer
+#      beside an own account, is the counterparty's.
+#      F92: a currency column beside 原币金额 is the currency of 原币金额. Another
+#      amount of the row that differs from it is read in the account's currency
+#      where the balances move by it, and otherwise 原币金额 is taken with its currency.
+#      F93: 业务日期时间, 账面数额, 存入数额 / 取出数额 ... are read as time and amounts where
+#      nothing else in the row names the item; a ledger whose time or amount is headed in
+#      words no rule knows is shown with that column open instead of not at all, and counts
+#      nothing until it is decided; an original the reading before could read is read alike.
+#  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
+#      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
+#      more column count once; where every copy was held one of them counts.
+REREAD_GENERATION = 59
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {56: "f2e9bcdc54ad248b4eccc3542340b417"}
+READINGS_PINNED = {59: "467e3d72cc768d40662b49d08a65ae78"}
 
 
 def readings_digest():

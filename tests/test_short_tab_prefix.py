@@ -1,11 +1,16 @@
-"""Only intact records of an ordinary TAB ledger can survive a shortened last record."""
+"""Only intact records of an ordinary TAB ledger can survive a shortened last record.
+
+This is the reading of table-structure-reading-v10 and before, which its sources keep.
+From v11 on such a file is read as the table it was cut from (F84,
+test_cut_tails_and_twin_headings.py, which runs the same cases).
+"""
 import csv
 import io
 
 import pytest
 
 from app import table_import as table
-from app import import_preview_cache
+from app import import_preview_cache, table_structure_reading
 from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_retained_csv_tail import optional_metadata_source
@@ -28,6 +33,11 @@ def split_clock():
                 ("11:00:03", "进", "4.03", "104.02"), ("11:59:00", "出", "99.99", "4.03")], 1)]
     data[-1] = data[-1][:-2]
     return [header, *data]
+
+
+@pytest.fixture(autouse=True)
+def before_cut_tails(monkeypatch):
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".txt", ".tsv"])
@@ -130,14 +140,17 @@ def test_what_a_transaction_notes_changes_no_complete_row(number, column, text):
         ("20.00", "0000021", "0000010"), ("0.01", "0000010", "0000022"), ("4.03", "0000023", "0000010")]
 
 
-@pytest.mark.parametrize("case", [
+CASES = [
     "amount_unit", "two_amounts", "two_times", "query_account",
     "nonblank_suffix", "interior_gap", "second_header", "misaligned_tail", "wrong_currency",
     "wrong_direction", "lost_metadata", "competing_columns", "other_delimiter",
     "wrong_account", "double_direction", "omitted_clock", "wrong_status",
     "swapped_clock", "shifted_name", "alternative", "query_name", "rival_account", "foreign_currency",
-])
-def test_scope_conflict_or_unproved_cells_never_use_the_prefix_profile(case):
+]
+
+
+def cut_case(case):
+    """(rows, delimiter) of a table whose last record is two cells short, varied by ``case``."""
     rows = split_clock()
     delimiter = "\t"
     if case == "amount_unit":
@@ -187,6 +200,12 @@ def test_scope_conflict_or_unproved_cells_never_use_the_prefix_profile(case):
         rows[0][12] = "原账户2"
     elif case == "foreign_currency":
         rows[0][12] = "second_currency"
+    return rows, delimiter
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_scope_conflict_or_unproved_cells_never_use_the_prefix_profile(case):
+    rows, delimiter = cut_case(case)
     raw = encoded(rows, delimiter)
     with pytest.raises(table.TableImportError):
         table.parse(raw, suffix=".csv", profile=PROFILE, _ordinary_source_posting=True)

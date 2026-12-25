@@ -414,6 +414,12 @@ def unusable_identifier(value):
             or (key is not None and bool(re.fullmatch(r"0+", key))))
 
 
+def whole_number(value):
+    """Whether a cell writes one account in full: no blank, placeholder, mask or damaged number."""
+    from . import counterparty
+    return not unusable_identifier(value) and counterparty.given(value) and partial_number(value) is None
+
+
 def identifier_shape(value):
     """The shape of a written number: "card", "account" or None (no recognisable shape).
 

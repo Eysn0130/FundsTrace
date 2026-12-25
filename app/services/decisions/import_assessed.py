@@ -23,8 +23,12 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v1"
+VERSION = "import-assessed-v2"
 KIND = "assessed_column"
+# How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
+# the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
+ASSESSED, RULED = "assessed", "rule"
+RULE_VERSION = f"{VERSION}:import-verified-v1"
 WHOLE, CHAIN = "whole_column", "chain_closed"
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
@@ -42,15 +46,19 @@ _MONEY = frozenset({"amount", "income_amt", "expense_amt", "balance"})
 # Uses the balance equation reads. The others change no amount and no direction.
 CHAINED = _MONEY | {"direction"}
 _TEXT = frozenset({"summary", "channel"})
+# Uses that can make a row readable the preview still held; no other use may add a row.
+OPENING = CHAINED | {"trade_time", "currency"}
 # Identity uses stay with the rules (import_queue.RULE_ONLY_FIELDS).
-FIELDS = CHAINED | _TEXT | {"trade_time", "time_part", "currency", "trade_no"}
+# Nor is a serial number told by its column: account numbers, codes and times differ from row to row as well.
+FIELDS = CHAINED | _TEXT | {"trade_time", "time_part", "currency"}
+_POSTED = ("amount", "income_amt", "expense_amt")
+_ORIGINAL = re.compile(r"原币|外币")
 # Headings that state a subject other than this posting's text. Anything not
 # listed here or recognised as another standard use stays a competitor.
 _OTHER_SUBJECT = re.compile(
     r"(?:交易|开户|受理|经办|营业|所属|对方|对手|本方|业务|记账|发起|操作)*"
     r"(?:机构|网点|支行|分行|银行|开户行|行名|行号|联行号|柜员|柜员号|终端|终端号|地区|地区号|地址|国家|城市|省份|"
     r"IP|IP地址|MAC|MAC地址|设备号)(?:名称|代码|编号|号|编码)?", re.IGNORECASE)
-_SERIAL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]*")
 
 
 def _digest(value):
@@ -83,13 +91,34 @@ def _carries(field, column, region, profile):
         return all(table_financial.clock(text) for text in cells)
     if field == "currency":
         return all(table_import._source_currency(text.strip()) in table_import._ISO_CURRENCIES for text in cells)
-    if field == "trade_no":
-        # A posting number repeats on no other row of the region.
-        return (len(set(cells)) == len(cells)
-                and all(_SERIAL.fullmatch(text.strip()) and re.search(r"\d", text) for text in cells))
     # Free text: a column of nothing but numbers, dates, markers or currencies describes no posting.
     return not any(_carries(other, column, region, profile) for other in ("amount", "trade_time", "time_part",
                                                                          "direction", "currency"))
+
+
+def one_sum(region, posted):
+    """Whether the `posted` columns are the only sums the region writes: beside another one (原币金额, 折人民币) a
+    currency column may mean either."""
+    return not any(n not in posted and table_import.other_sum(heading) and _written(region.cells.get(n, ()))
+                   for n, heading in region.headings.items())
+
+
+def _one_sum(region, column):
+    """Whether the currency column can only name the sum the rows are posted in."""
+    posted = [n for n, use in region.decided.items() if use in _POSTED]
+    names = {n: table_import._norm(heading) for n, heading in region.headings.items()}
+    if not one_sum(region, posted):
+        return False
+    return bool(posted) and (not _ORIGINAL.search(names.get(column, ""))
+                             or all(_ORIGINAL.search(names.get(n, "")) for n in posted))
+
+
+def _one_code(field, cells):
+    """Whether a time, clock or currency column says one thing throughout, which a code of another kind reads as too
+    (a branch number as a clock, a status as a currency number). A currency written by name is no such code."""
+    said = {text.strip() for text in _written(cells)}
+    return field in {"trade_time", "time_part", "currency"} and len(said) == 1 and not (
+        field == "currency" and not said.pop().isdigit())
 
 
 def _roles(region):
@@ -212,7 +241,10 @@ def verify(region, field, column, profile):
     if (not fits or not _carries(field, column, region, profile)
             or field == "balance" and import_queue._NOT_BOOK_BALANCE.search(region.headings.get(column, ""))
             # A posting has a time and an amount on every row; an empty one is not this column's use.
-            or field in {"amount", "trade_time", "direction"} and len(_written(cells)) != len(cells)):
+            or field in {"amount", "trade_time", "direction"} and len(_written(cells)) != len(cells)
+            or _one_code(field, cells) or field == "currency" and not _one_sum(region, column)
+            or field in _POSTED and "currency" in region.decided.values() and not one_sum(
+                region, {column, *(n for n, use in region.decided.items() if use in _POSTED)})):
         return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]
@@ -234,6 +266,9 @@ def verify(region, field, column, profile):
     exclusions = tuple(claims.Exclusion(f"column:{n}", fact) for n, fact in rivals)
     if any(fact is None for _n, fact in rivals):
         return refused("insufficient", RIVAL, facts=tuple(facts), exclusions=exclusions, scope_digest=scope)
+    if field in ("amount", "trade_time") and field not in import_queue._open_uses(region.headings.get(column, ""), profile):
+        # Its heading says nothing of this use (F93): a path of its own, which only an answer can enter by.
+        path = f"unfamiliar_{path}"
     return claims.checked(claims.Verified("supported", CLAIM, f"{field}__{path}", None, tuple(facts), exclusions, scope))
 
 
@@ -272,16 +307,23 @@ def base(plan):
     return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]))
 
 
-def keeps(before, plan, fields):
-    """Whether `plan`, read with the assessed `fields`, still states everything `before` accepted.
-    Only a use the balance equation reads, a time or a currency can make further rows readable."""
+def opened(entries):
+    """The regions (member, heading row) in which one of these column choices can make further rows readable."""
+    return {(entry["member_path"], entry["header_row"]) for entry in entries if entry["field"] in OPENING}
+
+
+def keeps(before, plan, regions):
+    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`."""
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
             for first, last in spans for row in range(first, last + 1)]
     if len(kept) != before["accepted"] or any(key not in core for key in kept):
         return False
-    if not (CHAINED | {"trade_time", "currency"}).intersection(fields) and len(core) != len(kept):
-        return False
+    headings = {document["member_path"]: sorted(document.get("header_rows") or ()) for document in plan["documents"]}
+    for member, row in core.keys() - set(kept):
+        heading = max((n for n in headings.get(member, ()) if n < row), default=None)
+        if (member, heading) not in regions:
+            return False
     return _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]
 
 
@@ -289,6 +331,29 @@ def question(narrowed):
     """The question version a unit is calibrated under: packet, options and this check."""
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
     return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
+
+
+def _reader(session, request, profile):
+    """Read the original through the ordinary parser with these frozen choices and hand its plan to `use`."""
+    from .. import import_column_decision as decisions, import_column_values, imports
+
+    def read(chosen, use):
+        # The plan's rows are staged on disk and readable only until it is closed.
+        parsed = import_column_values._plan(session, {
+            **request, decisions.KEY: {**(request.get(decisions.KEY) or {}), "decisions": chosen}}, profile)
+        try:
+            return use(parsed[0].attrs["table_plan"])
+        finally:
+            imports._close_staging(parsed)
+    return read
+
+
+def standing(session):
+    """The rows this preview accepts as it stands (`Base`)."""
+    from .. import import_column_decision as decisions, imports
+
+    request = json.loads(session["request_json"] or "{}")
+    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)
 
 
 def trial(case_id, import_id, revision, scope, field, column):
@@ -299,30 +364,21 @@ def trial(case_id, import_id, revision, scope, field, column):
     would alter one of them, or None when the preview moved on. Never called
     under the database lock: each read can take as long as the preview's."""
     from ..cases import ServiceError
-    from .. import import_column_decision as decisions, import_column_values, imports
+    from .. import import_column_decision as decisions, imports
     from . import import_queue
 
     current = import_queue._current(case_id, import_id, revision)
     if current is None or current[0]["sha256"] != scope["source_sha256"]:
         return None
     session = current[0]
-    request, profile = json.loads(session["request_json"] or "{}"), imports._table_profile(session)
-    earlier = decisions.frozen(request)
-
-    def read(chosen, use):
-        # The plan's rows are staged on disk and readable only until it is closed.
-        parsed = import_column_values._plan(session, {
-            **request, decisions.KEY: {**(request.get(decisions.KEY) or {}), "decisions": chosen}}, profile)
-        try:
-            return use(parsed[0].attrs["table_plan"])
-        finally:
-            imports._close_staging(parsed)
+    request = json.loads(session["request_json"] or "{}")
+    earlier, read = decisions.frozen(request), _reader(session, request, imports._table_profile(session))
 
     try:
         before = read(earlier, base)
-        kept = read([*earlier, {"member_path": scope["member_path"], "header_row": scope["header_row"],
-                                "field": field, "column": column, "basis": decisions.CONFIRMED}],
-                    lambda plan: keeps(before._asdict(), plan, {field}))
+        choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
+                  "field": field, "column": column, "basis": decisions.CONFIRMED}
+        kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice])))
     except (ServiceError, table_import.TableImportError):
         return FACTS_CHANGED if import_queue._current(case_id, import_id, revision) else None
     if import_queue._current(case_id, import_id, revision) is None:
@@ -332,7 +388,7 @@ def trial(case_id, import_id, revision, scope, field, column):
 
 def proof(check, before, entry):
     """What a staged choice carries of its check: codes, column numbers, row spans, counts and digests."""
-    return {"kind": KIND, "version": VERSION, "level": "assessed", "claim": check.claim, "path": check.path,
+    return {"kind": KIND, "version": VERSION, "level": ASSESSED, "claim": check.claim, "path": check.path,
             "scope_digest": check.scope_digest, "base": before._asdict(),
             "facts": [{"kind": fact.kind, "places": [list(place) for place in fact.places],
                        "numbers": dict(fact.numbers), "sha256": fact.digest} for fact in check.facts],
@@ -341,10 +397,13 @@ def proof(check, before, entry):
 
 
 def unit_entry(staged):
-    """The calibration entry a staged choice was admitted under, if it still stands."""
+    """The calibration entry, or the open rule path, a staged choice was admitted under, if it still stands."""
     held, gate = staged.get("proof") or {}, staged.get("gate") or {}
     if held.get("kind") != KIND or held.get("version") != VERSION or held.get("claim") != CLAIM:
         return None
+    if held.get("level") == RULED:
+        entry = calibration.rule_path("import", CLAIM, held.get("path"), RULE_VERSION)
+        return entry if entry and held.get("calibration_sha256") == _digest(list(entry)) else None
     entry = calibration.lookup("import", CLAIM, held.get("path"), gate.get("unit_question"), gate.get("unit_model"))
     if entry is None or entry.action != "write" or held.get("calibration_sha256") != _digest(list(entry)):
         return None

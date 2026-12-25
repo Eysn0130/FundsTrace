@@ -185,7 +185,7 @@ def _cross_index(case_id, books, current_rows, wanted):
     # Older registered/legacy observations may predate source-ledger snapshots.
     from .table_cancellation_links import active_support_sql
     rows = db.q_raw(f"""select f.payer_account,f.payee_account,f.self_account,f.currency,f.amount,
-        f.trade_time,f.trade_time_utc from flows f where f.case_id=? and f.amount>0
+        f.trade_time,f.trade_time_utc from {source_ledger.settled_flows_sql(case_id, every=True)} f where f.case_id=? and f.amount>0
         and f.self_account in (f.payer_account,f.payee_account)
         and f.id not in (select unnest(?::bigint[])) and
           (not exists(select 1 from flow_sources fs where fs.case_id=f.case_id and fs.flow_id=f.id)

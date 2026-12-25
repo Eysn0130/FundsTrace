@@ -86,14 +86,42 @@ def _parse(rows):
     return table_import.parse(_csv(NO_CURRENCY, [[*row[:6], row[7]] for row in rows]), suffix=".csv", _amount_sign=True, _structure_reading=True)
 
 
+OPEN = table_import._FLAG_WITHOUT_CURRENCY  # It counts, its currency open: no yuan (ruling of 2026-12-24).
 NO_CURRENCY = [name for name in HEADERS if name != "交易币种"]
 
 
-@pytest.mark.parametrize("flag", ["借-韩元", "借-US$", "借-美元-人民币", "借-USD/CNY"])
+@pytest.mark.parametrize("flag,open_as", [("借-韩元", "韩元"), ("借-US$", "US$"), ("借-外汇", "外汇"), ("借-美元-人民币", None), ("借-USD/CNY", None)])
 @pytest.mark.parametrize("balance", ["6.00", ""])
-def test_a_flag_whose_currency_is_not_read_never_counts_as_yuan(flag, balance):
+def test_a_flag_whose_currency_is_not_read_never_counts_as_yuan(flag, open_as, balance):
+    """Unread, it counts with its currency open as written; two currencies that contradict each other wait."""
     plan = _parse([_row(1, "10.00", "贷-美元", balance and "10.00"), _row(2, "4.00", flag, balance)])
-    assert [row["currency"] for row in plan["rows"]] == ["USD"]
+    assert [row["currency"] for row in plan["rows"]] == ["USD", *([open_as] if open_as else [])]
+
+
+@pytest.mark.parametrize("flag,currency,counted", [
+    ("借-韩元", "CNY", []), ("借-韩元", "USD", []), ("借-外汇", "人民币", []), ("借-外汇", "USD", ["USD"]), ("借-韩元", "01", ["01"]),
+    ("借-美元", "01", ["USD"]), ("借-美元", "人民币", []), ("借-韩元", "KRW", ["KRW"]), ("借-日币", "JPY", ["JPY"]), ("借-加币", "CAD", ["CAD"]),
+    ("借-港纸", "HKD", ["HKD"]), ("840借", "USD", ["USD"]), ("借-日币现汇", "日元", ["JPY"]), ("借-日币", "USD", []),
+    ("借-坚戈", "USD", ["USD"])])  # No other name is known for 坚戈: the column's currency stands (ruling of 2026-12-25).
+def test_an_unread_flag_currency_beside_the_currency_column(flag, currency, counted):
+    plan = table_import.parse(_csv(HEADERS, [_row(1, "10.00", flag, currency=currency)]), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == counted
+    if not counted:
+        assert plan["records"][0]["reason_code"] == "invalid_currency" and table_amount_sign.QUESTION in plan["records"][0]["details"]
+
+
+@pytest.mark.parametrize("column,flag", [("USD", "借-韩元"), ("CNY", "借-韩元"), ("CNY", "借-美元"), ("USD", "借-HKD")])
+def test_a_flag_and_a_currency_column_against_each_other_wait(column, flag):
+    plan = table_import.parse(_csv(HEADERS, [_row(1, "10.00", "贷"), _row(2, "4.00", flag, currency=column)]), suffix=".csv",
+                              _amount_sign=True, _structure_reading=True)
+    assert plan["records"][-1]["reason_code"] == "invalid_currency"
+
+
+def test_money_headed_as_yuan_against_a_foreign_flag_waits():
+    names = [name.replace("交易金额", "交易金额(人民币)") for name in NO_CURRENCY]
+    rows = [[*row[:6], row[7]] for row in (_row(1, "10.00", "贷"), _row(2, "4.00", "借-韩元"), _row(3, "5.00", "借-美元"))]
+    plan = table_import.parse(_csv(names, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [row["currency"] for row in plan["rows"]] == ["CNY"] and {record["disposition"] for record in plan["records"][-2:]} == {"unresolved"}
 
 
 @pytest.mark.parametrize("flag", ["借USD", "借美元", "USD借", "借-美元户", "借·美元"])
@@ -104,10 +132,10 @@ def test_a_currency_written_against_the_word_is_read_too(flag):
 
 def test_a_row_without_a_currency_among_foreign_flags_is_asked_about():
     plan = _parse([_row(1, "30.00", "借-美元"), _row(2, "30.00", "贷-冲正"), _row(3, "5.00", "贷")])
-    assert [row["currency"] for row in plan["rows"]] == ["USD"]
-    for record in plan["records"][-2:]:
-        assert record["reason_code"] == "invalid_currency" and '"currency"' in record["details"][table_amount_sign.QUESTION]
-        assert table_amount_sign.CURRENCY_FIELD not in record["details"]
+    assert [row["currency"] for row in plan["rows"]] == ["USD", OPEN, OPEN]
+    reversal, plain = plan["records"][-2:]
+    assert table_amount_sign.SUSPECT_FIELD in reversal["details"]  # Its payment may be the one in dollars: a dot.
+    assert any('"currency"' in record["details"].get(table_amount_sign.QUESTION, "") for record in (reversal, plain))
     # Among flags that write yuan, or none, it is yuan.
     plan = _parse([_row(1, "30.00", "借-人民币"), _row(3, "5.00", "贷")])
     assert [row["currency"] for row in plan["rows"]] == ["CNY", "CNY"]
@@ -139,8 +167,9 @@ def test_each_table_of_a_sheet_reads_its_own_flags():
 
 
 def test_the_same_header_printed_again_is_the_same_table():
-    assert _two_tables(("借-美元", "贷-美元"), NO_CURRENCY, ("借", "贷")) == [("10.00", "USD"), ("5.00", "USD")]
-    assert _two_tables(("借", "贷"), NO_CURRENCY) == [("3.00", "USD"), ("4.00", "USD")]
+    assert _two_tables(("借-美元", "贷-美元"), NO_CURRENCY, ("借", "贷")) == [
+        ("10.00", "USD"), ("5.00", "USD"), ("3.00", OPEN), ("4.00", OPEN)]
+    assert _two_tables(("借", "贷"), NO_CURRENCY) == [("10.00", OPEN), ("5.00", OPEN), ("3.00", "USD"), ("4.00", "USD")]
 
 
 @pytest.mark.parametrize("line", [["本页小计", "收入", "5.00", "支出", "10.00", "余额", "0.00"], ["账号", A, "户名", "测试甲", "币种", "", ""],
@@ -150,7 +179,8 @@ def test_a_line_that_is_no_header_ends_no_table(line):
     rows = [[*_row(1, "10.00", "借")[:6], ""], [*_row(1, "5.00", "贷")[:6], ""], line, [*_row(2, "3.00", "借-美元")[:6], ""],
             [*_row(2, "2.00", "借")[:6], ""]]
     plan = table_import.parse(_csv(NO_CURRENCY, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
-    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("3.00", "USD")]
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [
+        ("10.00", OPEN), ("5.00", OPEN), ("3.00", "USD"), ("2.00", OPEN)]
 
 
 @pytest.mark.parametrize("flag", ["冲正-美元", "待定-美元", "转账-USD", "美元", "USD-1", "冲正-韩元", "韩元", "退票-US$", "日币", "借-加币", "借-瑞郎", "冲正-韩圜", "借-NTD"])
@@ -163,21 +193,21 @@ def test_a_header_printed_again_with_other_spaces_is_the_same():
     again = [name.replace("本方", "本方 ") for name in NO_CURRENCY]
     plan = table_import.parse(_csv(NO_CURRENCY, [[*_row(1, "10.00", "借")[:6], ""], again, [*_row(2, "3.00", "借-美元")[:6], ""]]),
                               suffix=".csv", _amount_sign=True, _structure_reading=True)
-    assert [row["currency"] for row in plan["rows"]] == ["USD"]
+    assert [row["currency"] for row in plan["rows"]] == [OPEN, "USD"]
 
 
-@pytest.mark.parametrize("first,second,counted", [("借", "借-美元", ["13.00"]), ("借-美元", "贷", ["10.00"]), ("借", "贷", ["10.00", "13.00", "12.00"])])
+@pytest.mark.parametrize("first,second,currencies", [
+    ("借", "借-美元", [OPEN, "USD", OPEN]), ("借-美元", "贷", ["USD", OPEN, OPEN]), ("借", "贷", ["CNY"] * 3)])
 @pytest.mark.parametrize("head", [["交易时间,本方,,对方,,交易金额,收付标志,余额", ",账号,户名,账号,户名,,,"],
                                   ["交易时间,本方账号,户名,对方账号,对方户名,交易金额,收付标志,余额"]])
 @pytest.mark.parametrize("tail", ["", ","])
-def test_pages_that_print_their_header_again_are_one_table(first, second, counted, head, tail):
+def test_pages_that_print_their_header_again_are_one_table(first, second, currencies, head, tail):
     def row(day, amount, flag):
         return f"2030-06-{day:02d} 09:00:00,{A},甲,{B},乙,{amount},{flag},"
     lines = [*(line + tail for line in head), row(1, "10.00", first) + tail, *(line + ("" if len(head) == 1 else tail) for line in head),
              row(2, "13.00", second) + ("" if len(head) == 1 else tail), row(3, "12.00", "贷") + ("" if len(head) == 1 else tail)]
     plan = table_import.parse("\n".join(lines).encode(), suffix=".csv", _amount_sign=True, _structure_reading=True)
-    assert [str(row["amount"]) for row in plan["rows"]] == counted
-    assert {row["currency"] for row in plan["rows"]} == ({"CNY"} if len(counted) == 3 else {"USD"})
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == list(zip(("10.00", "13.00", "12.00"), currencies))
 
 
 @pytest.mark.parametrize("flag", ["借-美元", "借-韩元"])
@@ -194,12 +224,16 @@ def test_a_page_may_print_the_lower_row_of_a_header_alone(flag, pages):
 @pytest.mark.parametrize("beside", ["借-", "借", ""])
 def test_a_common_name_of_a_foreign_currency_is_never_yuan(word, beside):
     rows = [_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", beside + word, "6.00"), _row(3, "2.00", "贷", "8.00")]
-    assert not _parse(rows)["rows"]
+    counted = {str(row["amount"]): row["currency"] for row in _parse(rows)["rows"]}
+    # A currency alone is no direction, and 离岸 beside 人民币 is two currencies: that row waits.
+    assert list(counted) == (["10.00", "4.00", "2.00"] if beside and word != "离岸人民币" else ["10.00", "2.00"])
+    assert "CNY" not in counted.values()
 
 
 @pytest.mark.parametrize("flag", ["日币支出", "日币借", "港纸支出", "外汇支出", "借方840", "840借", "D840"])
 def test_a_direction_written_against_a_foreign_currency_hides_it_not(flag):
-    assert not _parse([_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", flag, "6.00"), _row(3, "2.00", "贷", "8.00")])["rows"]
+    rows = _parse([_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", flag, "6.00"), _row(3, "2.00", "贷", "8.00")])["rows"]
+    assert len(rows) == 3 and rows[0]["currency"] == rows[2]["currency"] == OPEN and rows[1]["currency"] in flag
 
 
 @pytest.mark.parametrize("flag", ["贷-非冲正", "非冲正-贷", "非冲正交易", "贷-非撤销"])
@@ -217,7 +251,7 @@ def test_no_reversal_is_neither_a_reversal_nor_a_currency(flag, balances, curren
 
 
 def test_a_currency_number_beside_a_direction_is_a_currency():
-    assert not _parse([_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", "借-840", "6.00")])["rows"]
+    assert [row["currency"] for row in _parse([_row(1, "10.00", "贷", "10.00"), _row(2, "4.00", "借-840", "6.00")])["rows"]] == [OPEN, "840"]
     assert table_amount_sign.compound_flag("840") is None
     assert table_amount_sign.compound_flag("借-156")["currencies"] == ()
 
@@ -269,7 +303,7 @@ def test_words_beside_an_unread_currency_leave_the_way_open():
 
 def test_an_unread_foreign_currency_is_the_only_question():
     record = _parse([_row(1, "10.00", "借-韩元")])["records"][-1]
-    assert record["reason_code"] == "invalid_currency" and table_amount_sign.QUESTION in record["details"]
+    assert record["disposition"] == "accepted" and table_amount_sign.QUESTION in record["details"]
 
 
 def test_a_currency_column_that_agrees_with_the_flag_needs_no_other():
@@ -281,7 +315,7 @@ def test_a_currency_column_that_agrees_with_the_flag_needs_no_other():
 
 def test_a_row_of_unknown_currency_turns_no_row_beside_it():
     rows = [_row(1, "10.00", "贷-USD", "110.00"), _row(2, "10.00", "贷", "120.00"), _row(3, "5.00", "待定-USD", "115.00")]
-    assert [row["payee_account"] == A for row in _parse(rows)["rows"]][1:] in ([], [False])
+    assert [row["payee_account"] == A for row in _parse(rows)["rows"]][1:] in ([True], [True, False])
 
 
 def test_a_row_not_read_keeps_the_currency_its_flag_writes():
