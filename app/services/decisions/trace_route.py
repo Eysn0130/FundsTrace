@@ -17,12 +17,12 @@ from uuid import uuid4
 from fastapi import HTTPException
 from openpyxl.utils.datetime import from_excel
 
-from ... import account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
+from ... import account_identity, account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
 from ... import event_resolution, ledger_sequences, scoped_flows, source_ledger, table_amount_sign, table_financial, table_import, table_mapping, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, party_text, registry
 
 
 POLICY = "trace-balance-route-v1"
@@ -81,6 +81,8 @@ class _Window(NamedTuple):
     cited: tuple
     # Each row whose other end is not proved: None when its original names no one, else why that is open.
     peers: dict
+    # Of those naming no one: what an unread column writes as the whole party ({row: "原第3行“对方信息”列：…"}).
+    told: dict = {}
 
 
 def _tickets(case_id, canvas_id, anchor_ids, revision):
@@ -158,7 +160,7 @@ def _originals(case_id, revision, rows):
     base = _book(case_id, revision, rows, primary)
     if not base:
         return
-    digests, peers = [base.digest], base.peers
+    digests, peers, told = [base.digest], base.peers, base.told
     for book in copies:
         if book is primary:
             continue
@@ -170,7 +172,10 @@ def _originals(case_id, revision, rows):
         digests.append(other.digest)
         # A copy may write a party where the first one is blank.
         peers = {key: peers.get(key) or other.peers.get(key) for key in {**peers, **other.peers}}
-    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers)
+        if {key: party for key, (party, _) in told.items()} != {key: party for key, (party, _) in other.told.items()}:
+            peers.update(dict.fromkeys({**told, **other.told}, UNREAD))
+    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers,
+                         told={key: value for key, value in told.items() if not peers.get(key)})
 
 
 def _turned_posting(row, loc, booked, line, columns):
@@ -360,6 +365,24 @@ def _own_only_posting(row, locator, ledger, line, columns):
             and (table_import._source_currency(values["currency"]) if values.get("currency") else "") == ledger["source_currency"])
 
 
+def _writes_a_number(value, digits, own):
+    """Whether a cell writes a number other than our own, in ``digits`` digits however spelled, or in part."""
+    text = unicodedata.normalize("NFKC", value).strip()
+    found = counterparty_numbers.runs(text)
+    if any(key not in own() for *_, key in found):
+        return True
+    for start, end, *_ in reversed(found):
+        text = text[:start] + text[end:]
+    count = sum(map(str.isdecimal, text))
+    return count >= digits or count >= 2 and bool(_MASK.search(text))
+
+
+def _writes_party(heading, value, own):
+    """Whether a column the import left unread writes, by its heading, who the other end is."""
+    digits = _party_digits(heading)
+    return digits is not None and (_writes_a_number(value, digits, own) if digits else account_keys.spelling_key(value) not in own())
+
+
 def _open_peer(row, header, line, own, *, incoming):
     """Whether this original names no one at its other end (None), else why its party is still open.
 
@@ -369,17 +392,6 @@ def _open_peer(row, header, line, own, *, incoming):
             peer + "_account", "raw_" + peer + "_account", peer + "_card", "source_counter_account")):
         return UNVERIFIED
 
-    def writes_a_number(value, digits):
-        """Whether a cell writes a number other than our own, in ``digits`` digits however spelled, or in part."""
-        text = unicodedata.normalize("NFKC", value).strip()
-        found = counterparty_numbers.runs(text)
-        if any(key not in own() for *_, key in found):
-            return True
-        for start, end, *_ in reversed(found):
-            text = text[:start] + text[end:]
-        count = sum(map(str.isdecimal, text))
-        return count >= digits or count >= 2 and bool(_MASK.search(text))
-
     for index, cell in enumerate(line):
         value = table_import._text(cell["value"]) if cell["present"] else ""
         if not counterparty.given(value):
@@ -387,12 +399,11 @@ def _open_peer(row, header, line, own, *, incoming):
         fields = set(cell["fields"])
         if fields & counterparty_numbers.OTHER_END:
             # A name or a bank alone leaves the account unwritten. A bank's own number has 12 digits.
-            if (counterparty_numbers.names_other_end(fields) or writes_a_number(value, 4)
+            if (counterparty_numbers.names_other_end(fields) or _writes_a_number(value, 4, own)
                     and not (all("bank" in field for field in fields) and re.fullmatch("[0-9]{12}", value.strip()))):
                 return UNVERIFIED
         elif fields <= counterparty_numbers.FREE_TEXT:
-            digits = _party_digits(header[index]["value"] if index < len(header) else "")
-            if digits is not None and (writes_a_number(value, digits) if digits else account_keys.spelling_key(value) not in own()):
+            if _writes_party(header[index]["value"] if index < len(header) else "", value, own):
                 return UNREAD
 
 
@@ -429,6 +440,48 @@ def _party_digits(heading):
             numbered = _SERIAL_HEADING.search(part) or coded and not re.search("账号|卡号", part)
             found.append(8 if numbered else 4)
     return min(found, default=None)
+
+
+def _written_party(case_id, row, header, line, own, *, source_row, incoming):
+    """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
+
+    Every column headed as the other end must say the same, nothing may say that it is the account itself, and the
+    case may not know the number otherwise: under another holder's name, disputed, or as the number of one of its own
+    ledgers, which would have to hold the other side (`_recorded_elsewhere`)."""
+    unread = [set(cell["fields"]) <= counterparty_numbers.FREE_TEXT for cell in line]
+    if _open_peer(row, header, [{**cell, "present": False} if skip else cell for cell, skip in zip(line, unread)], own,
+                  incoming=incoming):
+        return None  # A column the import does know writes a number of the other end.
+    way, end, mine = ("in", "payer", "payee") if incoming else ("out", "payee", "payer")
+    found, holders = {}, {name for name in (row.get("self_name"), row.get(mine + "_name")) if counterparty.given(name, name=True)}
+    for index, cell in enumerate(line):
+        value = table_import._text(cell["value"]) if cell["present"] else ""
+        heading = header[index]["value"] if index < len(header) else ""
+        if not unread[index] or not counterparty.given(value) or not _writes_party(heading, value, own):
+            continue
+        party = party_text.read(heading, value, way)
+        if not party:
+            return None
+        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), (heading, value))
+    if len(found) != 1:
+        return None
+    [((key, name), (heading, value))] = found.items()
+    written = row.get(end + "_name")
+    if name:
+        if not holders or any(own_name in name or not account_identity.names_apart({name}, {own_name}) for own_name in holders):
+            return None
+        if counterparty.given(written, name=True) and account_identity.names_apart({name}, {written}):
+            return None
+    if key:
+        number = party_text.read(heading, value, way).number
+        try:
+            if (not counterparty_numbers.excludes_own(number, own()) or counterparty_numbers.disputed(case_id, {key})
+                    or counterparty_numbers.reused(case_id, key, holder=name or (written or ""))
+                    or counterparty_numbers.ledger_key(case_id, number)):
+                return None
+        except ValueError:
+            return None
+    return (key, name), f"原第 {source_row} 行“{heading.strip()}”列写明对方：{value.strip()}。"
 
 
 def _opposite(case_id, ids):
@@ -531,7 +584,7 @@ def _book(case_id, revision, rows, locators):
     money_fields = [("balance", table_import._balance_money)]
     if not split:
         money_fields.append(("amount", table_import._money))
-    material, peers = [], {}
+    material, peers, told = [], {}, {}
 
     @cache
     def own_numbers():
@@ -612,6 +665,9 @@ def _book(case_id, revision, rows, locators):
         if (verdicts[row["id"]]["evidence_status"] != "supported"
                 or not row["payer_account" if incoming else "payee_account"]):
             peers[row["id"]] = _open_peer(row, header, line, own_numbers, incoming=incoming)
+            if peers[row["id"]] == UNREAD and (party := _written_party(
+                    case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
+                peers[row["id"]], told[row["id"]] = None, party
         # Display labels de-duplicate headings and invent labels for blank cells.
         # Keep the physical header and distinguish absent cells from explicit blanks.
         material.append({"原行": loc["source_row"], "列号、表头、原值": [
@@ -625,7 +681,7 @@ def _book(case_id, revision, rows, locators):
     # Split columns, statements without a counterparty and turned flags extend
     # the rule proof only. None grants a new model question about these cells.
     return _Window(rows, None if split or own_only or any(loc.get("turned") for _, loc in entries) else packet, digest, verdicts,
-                   tuple((source, loc["record_no"]) for _, loc in entries), peers)
+                   tuple((source, loc["record_no"]) for _, loc in entries), peers, told)
 
 
 def _read(case_id, anchor_id, revision):
@@ -698,7 +754,7 @@ def _outside_window(case_id, account, rows):
 
 
 def _proof(case_id, window, *, share_only=False):
-    proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None)
+    proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None, window.told)
     return proof
 
 
@@ -854,7 +910,7 @@ def _rebuilt(case_id, rows, interval):
             "competition": interval.get("competition") or ledger_navigation.group_competition(case_id, account, rows)}
 
 
-def _assess(case_id, rows, verdicts, peers=None):
+def _assess(case_id, rows, verdicts, peers=None, told=()):
     """Check all competing books, original positions, posting order and individual extrema.
 
     With ``peers`` (`_Window.peers`) a row whose other end is not proved is placed by its original row alone.
@@ -951,7 +1007,9 @@ def _assess(case_id, rows, verdicts, peers=None):
         grade = "balance_range"
         sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
     elif unnamed:
-        sentence += "原件未写对方账号。"
+        sentence += "".join(told[key][1] for key in unnamed if key in told)
+        sentence += "" if all(key in told for key in unnamed) else "其余原件未写对方账号。" if any(
+            key in told for key in unnamed) else "原件未写对方账号。"
     return {"result": "destination" if settled and not open_peer else "range", "row_ids": ids[1:],
             **({"unnamed": [str(key) for key in unnamed]} if unnamed else {}),
             **({"open_peer": open_peer} if open_peer else {}),
