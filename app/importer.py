@@ -566,6 +566,16 @@ def parse_time(v):
             return r
         except ValueError:
             pass
+    # 2024-01-05.05.03:07 mixes dots and colons: the day is sure, its clock is nobody's to guess.
+    if mixed := re.match(r"(\d{4}-\d{1,2}-\d{1,2}|\d{8})(?!\d)(.*)$", s):
+        day, clock = mixed.groups()
+        whole = re.fullmatch(r"[ T,，-]*\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d*)?)?\s*(?:[ap]\.?m\.?|Z|UTC|GMT|[+-]\d{1,2}(?::?\d{2})?)?\s*", clock, re.I)
+        if not whole and re.search(r"(?<!\d)\d{4}[-./]\d{1,2}[-./]\d", clock):
+            return None  # Two days in one cell.
+        if not whole and ":" in clock and re.search(r"\.\d|\d\.", clock):
+            if not re.fullmatch(r"[\d:.\sT,-]*(?:[ap]\.?m\.?|Z|UTC|GMT)?(?:[+-]\d[\d:]*)?\s*", clock, re.I):
+                return None
+            s = day
     t = pd.to_datetime(s, errors="coerce")
     if not pd.isna(t):
         return t.to_pydatetime()
