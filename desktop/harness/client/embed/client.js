@@ -59,7 +59,6 @@ window.__ModuleLoader__.load({
         const managed = {'#fundstrace-plugins': 'plugins', '#fundstrace-schedules': 'schedules'}[location.hash];
         if (managed) return mountManagement(ctx, managed);
         const Empty = () => null;
-        ctx.effect(() => outsidePictures(), 'fundstrace: outside pictures');
         // The panel's 本案文件 menu sorts and draws files the way upstream does: its own file-type classification
         // and the same file-type glyphs its tabs and file tree show (rendered once per kind, then reused).
         let primitives = null, createElement, flushSync, createRoot;
@@ -114,6 +113,7 @@ window.__ModuleLoader__.load({
           return createElement('div', {role:'status'}, '已超时停止，未查完。');
         }));
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
+        ctx.effect(() => outsidePictures(), 'fundstrace: outside pictures');
         if (!previewing) ctx.effect(() => {
           let disposed = false, stop;
           workIcons.then(renderer => {
