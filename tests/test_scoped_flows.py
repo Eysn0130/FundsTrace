@@ -72,7 +72,7 @@ def _fill(case_id, seed):
             rows["reversals"].append([case_id, "SYN", flow, flow, "reversal", flow % 3 > 0, "SYN-2", flow])
         if own and (payer == own) != (payee == own) and pick.random() < .2:  # The party other prints of the posting name.
             rows["parties"].append([case_id, flow, "payee" if payer == own else "payer", pick.choice(["", *OTHERS, *SPELLED, *CARDS]),
-                                    pick.choice(["", "丁"]), "SYN", flow, pick.choice([None, None, "[]"])])
+                                    pick.choice(["", "丁"]), "SYN", flow, pick.choice([None, None, "[]"]), None])
         if payer and payer == payee and pick.random() < .8:
             rows["moves"].append([case_id, flow, pick.choice(["in", "out", "unknown"]), pick.random() < .8])
         if pick.random() < .1:  # Counted with another record as one leg, whose ends it takes.
