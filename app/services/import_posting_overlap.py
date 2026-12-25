@@ -3071,8 +3071,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             regions = defaultdict(list)
             for item, member, number, original in present:
                 pos = item["_source_row"]
-                if (pos in held or pos in bound or pos in copies or not original or original[2] is None
-                        or occurrence_row(pos)):
+                # A row bound to its flow is still a row of its file: another
+                # row's repeat of it is judged against it.
+                if pos in held or pos in copies or not original or original[2] is None or occurrence_row(pos):
                     continue
                 # Rows of one member in two table regions, and of two sheets of
                 # one workbook member, are rows of one file too (H2).
@@ -3554,7 +3555,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 _unmapped_cells(original, frozenset() if special_here else mapped) or {}))
             historical_numbers = None
             met_apart = False
-            for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
+            # Read by originals on either side, this very physical row decides
+            # before another one stating the same money (a line printed again).
+            candidates = sorted(history.get(key, ()), key=lambda entry: not (
+                (entry[4], entry[5]) == (members.get(member), number)
+                and (special_here or previous[entry[2]][2] in _BY_ORIGINALS)))
+            for fid, prior, src, old_member, sha, old_number, alternate in candidates:
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.
                 known=registered.get(anchor)

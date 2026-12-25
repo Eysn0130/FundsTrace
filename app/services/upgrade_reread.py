@@ -1281,6 +1281,32 @@ def _prepare(case_id, old, replacing, budget):
         raise
 
 
+def _sharing_sources(case_id, sources):
+    """{source: the sources among ``sources`` that registered one of its tables from the same bytes}."""
+    ids = sorted(source["import_id"] for source in sources)
+    found = {}
+    for row in db.q_raw("""
+            with tables as (select source_id,sha256 from import_members where case_id=? and role in ('table','transaction')
+                              and source_id in (select unnest(?::varchar[])))
+            select distinct a.source_id,b.source_id other from tables a join tables b using(sha256) where a.source_id<>b.source_id""",
+            [case_id, ids]):
+        found.setdefault(row["source_id"], set()).add(row["other"])
+    originals = {}
+    for source in sources:
+        originals.setdefault((source["sha256"], source["size_bytes"]), []).append(source["import_id"])
+    for same in originals.values():
+        for source in same if len(same) > 1 else ():
+            found.setdefault(source, set()).update(set(same) - {source})
+    return found
+
+
+def _active_originals(case_id):
+    """Every registration that stands in the case, whether or not it can be read again."""
+    return db.q_raw("""select s.source_id import_id, s.sha256, s.size_bytes from import_sources s
+                       join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active
+                       where s.case_id=?""", [case_id])
+
+
 def _held_at_write(case_id, import_id):
     """The original rows the write left for review."""
     from .imports import HELD_DISPOSITIONS
@@ -1288,6 +1314,16 @@ def _held_at_write(case_id, import_id):
         """select distinct member_path, source_row from import_records
            where case_id=? and source_id=? and disposition in (select unnest(?::varchar[]))""",
         [case_id, import_id, list(HELD_DISPOSITIONS)])}
+
+
+def _counted_rows(case_id, import_ids):
+    """{source: its original rows that count, or repeat a counted posting}."""
+    found = {}
+    for row in db.q_raw("""select distinct source_id, member_path, source_row from import_records
+                           where case_id=? and source_id in (select unnest(?::varchar[])) and disposition in ('imported','duplicate')""",
+                        [case_id, sorted(import_ids)]):
+        found.setdefault(row["source_id"], set()).add((row["member_path"], int(row["source_row"])))
+    return found
 
 
 def _queue_folder(path):
@@ -1474,6 +1510,7 @@ def _reread_pass(case_id, left):
     # records this generation as always (it schedules, and names what a revert declines). A start
     # reads such an original again once it is back, only after a re-read that finished (``_due``).
     prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing], None
+    sharing, together = _sharing_sources(case_id, sources), set()
     # Retry under the same memory cap. Keep just the plan being written and
     # avoid parallel query buffers, still committing all originals together.
     low_memory = previous.get("state") in ("pending", "waiting", "failed") and _memory_failure(previous)
@@ -1484,16 +1521,17 @@ def _reread_pass(case_id, left):
                 skipped.append(_review_item(old, reason))
                 continue
             itself = frozenset({old["import_id"]})
-            copies = frozenset(source["import_id"] for source in sources if source["import_id"] not in left
-                               and (source["sha256"], source["size_bytes"]) == (old["sha256"], old["size_bytes"]))
+            copies = itself | {source for source in sharing.get(old["import_id"], ()) if source not in left}
             try:
                 try:
                     prepared.append((old, *_prepare(case_id, old, itself, budget)))
                 except ServiceError as error:
-                    if error.code not in _REFUSALS or copies == itself:
+                    if error.code not in _REFUSALS and error.code != "reread_needs_review" or copies == itself:
                         raise
-                    # Registrations of one original refuse each other's former reading: they are replaced together.
+                    # Registrations of one file, alone or in an archive, refuse or
+                    # hold each other's former reading: they are replaced together.
                     prepared.append((old, *_prepare(case_id, old, copies, budget)))
+                    together.add(old["import_id"])
             except ServiceError as error:
                 skipped.append(_review_item(old, error.code))
             with db.transaction():
@@ -1528,6 +1566,10 @@ def _reread_pass(case_id, left):
                 _hold(case_id, dict(zip(old_ids, new_ids)))
                 if not appending:
                     _snapshot(case_id, staging)
+                # A file also registered by a source that keeps its former reading: its rows would
+                # wait beside that source's, and go with it when it is withdrawn.
+                beside = _sharing_sources(case_id, _active_originals(case_id))
+                counted = _counted_rows(case_id, [source for source in old_ids if beside.get(source, set()) - set(old_ids)])
                 # An appended mapping lives in the previous snapshot directory.
                 # Complete event checks before writing into that retained tree.
                 defer_events = _withdraw_originals(
@@ -1552,7 +1594,13 @@ def _reread_pass(case_id, left):
                         raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
                     # By original row, not by number: a row held now that its preview accepted
                     # needs the user, even when as many others were released (review L4).
-                    if found := _held_at_write(case_id, new_id) - expected:
+                    waiting = _held_at_write(case_id, new_id)
+                    if waiting & expected & counted.get(old["import_id"], set()):
+                        raise _Refused(old["import_id"], "reread_needs_review")
+                    if found := waiting - expected:
+                        if old["import_id"] in together:
+                            # A source it was to be replaced with stays as it was read.
+                            raise _Refused(old["import_id"], "reread_needs_review")
                         held.append(_review_item(old, "reread_held_at_write", len(found)))
                 if held:
                     raise _NeedsReview(held)
