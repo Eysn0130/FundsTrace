@@ -900,3 +900,34 @@ def test_a_class_against_the_proved_sign_of_a_bill_counts_and_asks():
 def test_a_row_without_a_word_still_counts_by_the_signs_of_its_bill(written, ways):
     found = titled(TITLED, [[f"2024-01-{day:02d} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(written, 1)])
     assert [way for way, _ in found] == ways and [asked for _, asked in found] == [True] + [False] * (len(ways) - 1)
+
+
+@pytest.mark.parametrize("why,head,rows,ways,asked", (
+    ("its own balance", ["余额"], (("100.00", "消费", "1100.00"), ("50.00", "消费", "1150.00"), ("30.00", "消费撤销", "1120.00"),
+                                 ("40.00", "消费", "1160.00")), ["out", "out", "in", "out"], [0]),
+    ("a bill that writes purchases with a minus", ["余额"], (
+        ("-100.00", "消费", "1100.00"), ("-50.00", "消费", "1150.00"), ("30.00", "消费撤销", "1120.00"), ("-40.00", "消费", "1160.00")),
+     ["out", "out", "in", "out"], [0]),
+    ("what its classes prove of the signs", ["交易类型"], (("-100.00", "超市", "消费"), ("-50.00", "超市", "消费"), ("30.00", "超市", "消费撤销")),
+     ["out", "out", "in"], []),
+    ("the word it takes back", [], (("100.00", "消费"), ("50.00", "消费"), ("30.00", "消费撤销"), ("20.00", "还款")),
+     ["out", "out", "in", "in"], [0]),
+))
+def test_a_purchase_taken_back_on_a_bill_is_received(why, head, rows, ways, asked):
+    found = titled([*TITLED, *head], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    assert [way for way, _ in found] == ways and [n for n, (_, ask) in enumerate(found) if ask] == asked, why
+
+
+@pytest.mark.parametrize("sign", ("", "-"))
+def test_a_fee_given_back_does_not_hide_that_the_balance_is_the_credit_left(sign):
+    other = "" if sign else "-"
+    rows = [(f"{sign}100.00", "超市", "消费", "8900.00"), (f"{sign}50.00", "超市", "消费", "8850.00"), (f"{other}3.00", "手续费返还", "调整", "8853.00"),
+            (f"{sign}20.00", "超市", "消费", "8833.00"), (f"{other}30.00", "", "还款", "8863.00"), (f"{sign}13.00", "超市", "", "8850.00")]
+    found = titled([*TITLED, "交易类型", "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    assert found == [("out", True), ("out", False), ("in", False), ("out", False), ("in", False), ("out", False)]
+
+
+def test_balances_too_few_to_tell_the_credit_left_leave_no_bill_silent():
+    rows = [("100.00", "超市", "消费", "8900.00"), ("50.00", "超市", "", "8850.00"), ("20.00", "超市", "消费", "8830.00"), ("13.00", "超市", "", "8817.00")]
+    found = titled([*TITLED, "交易类型", "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    assert all(way for way, _ in found) and sum(asked for _, asked in found) == 1

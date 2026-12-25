@@ -205,7 +205,8 @@ FAILED_REASON = "原交易在原表中写明没有办成，没有动账；这条
 CURRENCY_FIELD = "canonical_currency"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
-CAME_MINUS_REASON = "标志写“出”而金额带负号，余额或同样写法的行显示是收入，与标志不符，已按收入计入"
+PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这一行写正号，已照标志按付出计入"
+CAME_MINUS_REASON = "标志写“出”而金额带负号，余额、冲正字样或同样写法的行显示是收入，与标志不符，已按收入计入"
 CARD_WORD_REASON = "本表写明是信用卡账单，但余额、收付标志和交易类型都没有证明这些行的方向；暂按摘要写的消费、还款计入"
 CARD_ROW_REASON = "本行写的消费、还款与正负号在本账单里的含义相反，两样只有一样对，已按较可靠的一样暂定方向计入"
 TAKEN_BACK = "负数没有余额可核"
@@ -263,6 +264,7 @@ CARD_BASIS = "source_card_action"
 CARD_CONVENTION = "信用卡账簿：摘要动作词与金额符号一致（正为卡账户付出、负为卡账户收入）"
 _ACTION_OUT = re.compile("|".join(ACTION_OUT))
 _ACTION_IN = re.compile("|".join(ACTION_IN))
+_GIVEN_BACK = re.compile("返还|退还|减免")  # 手续费返还, 年费减免: the bank gives back what the word charges.
 # A column marking reversals (D6) and the values that mark one.
 _MARKED = "(?:冲正|沖正|撤销|撤銷|冲销|沖銷|抹[账帐帳])"
 _MARK_HEADING = re.compile(f"(是否)?(已被?|被)?{_MARKED}(?:交易)?(标[志识记]|標[誌識記]|状态|狀態)?")
@@ -425,6 +427,8 @@ def action(text):
     if outs and ins:
         # A return or refund of a purchase (消费退款) moves money back in.
         return "in" if outs == {"消费"} and ins - {"还款"} else None
+    if outs and _GIVEN_BACK.search(text):
+        return "in"
     return "in" if ins else "out" if outs else None
 
 
@@ -3140,14 +3144,15 @@ def _plus_means(rows, chain, owed=False):
 
 
 def _card_balances(members, chain):
-    """({row: (way, basis)}, whether the balances were turned): what the balances of a card's bill say of each row.
-    Read as money owed they may deny all but one in ten of the rows that say 消费 or 还款, two at least: then they are
-    the credit left, or a debt written with a minus, and tell the opposite, as far as those words are right."""
+    """({row: (way, basis)}, whether they were turned, whether they are borne out): what the balances of a card's bill
+    say of each row. Read as money owed they may deny the rows that say 消费 or 还款, two at least and twice as many
+    as agree: then they are the credit left, or a debt written with a minus, and tell the opposite, as far as those
+    words are right. They are borne out where as many agree instead."""
     told = Counter(chain[fact["row"]][0] == fact["action"] for fact in members
                    if fact.get("action") and not fact.get("reversal") and chain[fact["row"]][0])
-    if told[False] < 2 or told[True] * 10 >= told.total():
-        return chain, False
-    return {row: (_turned(way), CARD_BASIS) if way else (way, basis) for row, (way, basis) in chain.items()}, True
+    if told[False] >= 2 and told[False] >= 2 * told[True]:
+        return {row: (_turned(way), CARD_BASIS) if way else (way, basis) for row, (way, basis) in chain.items()}, True, False
+    return chain, False, told[True] >= 2 and told[True] >= 2 * told[False]
 
 
 def _card_plus(members, chain):
@@ -3174,17 +3179,19 @@ def _card_settled(members):
 
 def _card_outcome(fact, chain, owes=False, proved=None, meant=None, settled=False):
     """A row of a card's bill. Its balance comes first, then what the signs of the bill are proved to mean; the word
-    of its summary is a clue. ``owes``: the balances prove that this bill writes money spent as plus."""
+    of its summary is a clue. ``owes``: the balances prove that this bill writes money spent as plus, or they agree
+    with its other rows."""
     written, action, (direction, basis) = "out" if fact["sign"] == "+" else "in", fact.get("action"), chain
-    if action == written:
+    back = action and fact.get("reversal")  # The word names the posting taken back.
+    if action == written and not (back and (direction or not fact.get("marked"))):
         if owes and direction and direction != written:
             return ("direction", direction, basis, False, RAISED_SIGN_REASON)
         return ("direction", written, CARD_BASIS)
     if direction:
         return ("direction", direction, basis)
     signed = written if settled and not action or meant == "out" else _turned(written) if meant else None
-    if action and fact.get("reversal"):
-        return ("direction", signed or written, CARD_BASIS)  # The word names the posting taken back.
+    if back:
+        return ("direction", signed or (written if fact.get("marked") else _turned(action)), CARD_BASIS)
     if not action:
         return ("direction", signed, CARD_BASIS) if signed else (
             "question", "negative_amount" if fact["sign"] == "-" else "missing_direction")
@@ -3197,14 +3204,15 @@ def _card_outcome(fact, chain, owes=False, proved=None, meant=None, settled=Fals
 def _ask_card_words(members, outcomes_of, chain, proved, turned):
     """One question for a card's bill whose directions rest on what its summaries say (2026-12-25): a word there is
     a clue, and no proof. The row's own balance is, or its class, or what the bill's signs are proved to mean; but
-    not where the balances had to be turned to agree with the words."""
-    if proved and not turned:
-        return
-    def explained(fact, way):
+    not where the balances had to be turned to agree with the words, or deny the row."""
+    def open_(fact, way):
+        shown = chain[fact["row"]][0]
+        if turned or shown and shown != way:
+            return True
         # A class that opposes the sign of its row explains nothing while the signs are open.
-        return way == chain[fact["row"]][0] or way == fact.get("kind_way") == ("out" if fact["sign"] == "+" else "in")
+        return not (proved or shown or way == fact.get("kind_way") == ("out" if fact["sign"] == "+" else "in"))
     waiting = [fact for fact in members if (outcome := outcomes_of(fact).get((fact["path"], fact["row"])))
-               and outcome[0] == "direction" and outcome[2] == CARD_BASIS and (turned or not explained(fact, outcome[1]))]
+               and outcome[0] == "direction" and outcome[2] == CARD_BASIS and open_(fact, outcome[1])]
     if first := _earliest(waiting, members):
         key = first["path"], first["row"]
         outcomes_of(first)[key] = (*outcomes_of(first)[key][:3], False, CARD_WORD_REASON)
@@ -3495,10 +3503,11 @@ def decide(facts, unlocated, failed=()):
         if card:
             plain = [fact for fact in members if fact["row"] in chain and fact["sign"] in {"+", "-"} and not (
                 fact["flag"] or fact["column"] or fact.get("declared") or (fact["path"], fact["row"]) in paired)]
-            told, turned = _card_balances(plain, chain)
+            told, turned, borne_out = _card_balances(plain, chain)
             proved, meant = _card_plus(plain, told)
             shown_plus = _plus_shown(plain, told)
-            owes, settled = proved == "out" and shown_plus["out"] >= 2 and _agreed(shown_plus) == "out", _card_settled(members)
+            owes = borne_out or proved == "out" and shown_plus["out"] >= 2 and _agreed(shown_plus) == "out"
+            settled = _card_settled(members)
             for fact in members:
                 key = fact["path"], fact["row"]
                 if fact["status"] == "other":
@@ -3755,27 +3764,32 @@ def decide(facts, unlocated, failed=()):
     # 出 beside a minus leaves its direction open, not its amount or its account: it counts, and asks (2026-12-25).
     # 进 beside a minus contradicts itself, and waits.
     def split(fact):
-        return fact["flag"] == "out" and fact["sign"] == "-" and fact["column"] == "expense" and not fact.get("reversal")
+        return fact["flag"] == "out" and fact["column"] == "expense"
     # What the balances showed of the rows like it in one ledger, each printed row once.
     alike = defaultdict(Counter)
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():
-            if split(by_key[key]) and key not in folded and outcome[0] == "direction" and outcome[2] in {RUNNING_BASIS, WITNESS_BASIS}:
-                alike[_ledger(by_key[key])][outcome[1]] += 1
+            fact = by_key[key]
+            if (split(fact) and fact["sign"] == "-" and not fact.get("reversal") and key not in folded
+                    and outcome[0] == "direction" and outcome[2] in {RUNNING_BASIS, WITNESS_BASIS}):
+                alike[_ledger(fact)][outcome[1]] += 1
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():
             fact = by_key[key]
             if outcome == ("question", "conflicting_direction") and split(fact):
+                if fact["sign"] == "+" and not fact.get("reversal"):
+                    outcomes[key] = "direction", "out", "explicit_direction", False, PAID_PLUS_REASON
+                    continue
                 ways, like = ledgers.closes(fact) if fact["time"] is not None else set(), alike[_ledger(fact)]
-                if ways == {"in"} or len(ways) != 1 and like["in"] >= 2 and not like["out"]:
+                # A reversal takes back what its flag and its column name.
+                if fact.get("reversal") or ways == {"in"} or len(ways) != 1 and like["in"] >= 2 and not like["out"]:
                     received_back.add(key)
-            if (outcome[0] == "question" and fact["flag"] == "out" and fact["sign"] == "-" and (
-                    outcome[1] == "conflicting_direction" if fact["column"] == "expense" else
-                    outcome[1] == "negative_amount" and not fact["column"])):
-                back = key in received_back
-                minuses.discard(key)
-                outcomes[key] = ("direction", "in" if back else "out", RUNNING_BASIS if back else "explicit_direction", False,
-                                 CAME_MINUS_REASON if back else PAID_MINUS_REASON)
+            elif not (outcome == ("question", "negative_amount") and fact["flag"] == "out" and not fact["column"]):
+                continue
+            back = key in received_back
+            minuses.discard(key)
+            outcomes[key] = ("direction", "in" if back else "out", RUNNING_BASIS if back else "explicit_direction", False,
+                             CAME_MINUS_REASON if back else PAID_MINUS_REASON)
     for region, evidence in shown.items():
         _ask_unproved([fact for fact in regions[region] if fact["status"] != "other"],
                       lambda fact: fallback if watched(fact) else final, asked, evidence)

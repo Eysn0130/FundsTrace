@@ -378,3 +378,18 @@ def test_a_minus_in_the_paid_column_beside_money_out_counts_and_asks(why, rows, 
     assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ways, why
     records = plan["records"][-len(rows):]
     assert [n for n, record in enumerate(records) if "amount_sign_question" in record["details"]] == asked, why
+
+
+@pytest.mark.parametrize("rows,ways,asked", [
+    # A reversal takes back what its flag and its column name.
+    ([("20.00", "970.00", "消费"), ("-7.00", "", "冲正"), ("5.00", "972.00", "消费")], ["out", "in", "out"], [1]),
+    # The column writes its payments with a minus: a plus beside 出 is a payment still.
+    ([("-10.00", "", "消费"), ("-20.00", "", "消费"), ("-30.00", "", "消费"), ("5.00", "", "消费")], ["out"] * 4, [3]),
+])
+def test_a_sign_unlike_its_paid_column_beside_money_out_counts_and_asks(rows, ways, asked):
+    from app import table_import
+    raw = _csv(["交易时间", "本方账号", "对方账号", "收付标志", "收入金额", "支出金额", "余额", "摘要", "交易币种"],
+               [[f"2030-06-{day:02d} 09:00:00", A, B, "出", "", *cells, "CNY"] for day, cells in enumerate(rows, 1)])
+    plan = table_import.parse(raw, suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ways
+    assert [n for n, record in enumerate(plan["records"][-len(rows):]) if "amount_sign_question" in record["details"]] == asked
