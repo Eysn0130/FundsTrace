@@ -194,7 +194,8 @@ window.__ModuleLoader__.load({
         }
         if (!previewing) window.FundsQueryRequest = (method, request) => {
           if (!current || request.sessionId !== current) return;
-          if (method === 'session/updateQueue') return generation(current);
+          // An empty prompt is the person's own press of 重试 on a failed turn. It passes no input box.
+          if (method === 'session/updateQueue' || Array.isArray(request.content) && !request.content.length) return generation(current);
           if (direct.has(request.requestId)) return direct.get(request.requestId);
           if (submission?.id !== current) return;
           submission.requestId ??= request.requestId;

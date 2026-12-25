@@ -1,5 +1,6 @@
 """Synthetic statement copies through preview, commit and the ordinary case readers."""
 from decimal import Decimal
+import re
 
 import pytest
 
@@ -50,6 +51,32 @@ def test_one_number_in_a_hundred(client, database, make_case, first, second, ind
         assert {row[1] for row in exported} >= {original, replacement}
     assert withdraw(client, cid, last) == 200
     _check(client, cid, 100, 100, _total(_busy(100)))
+
+
+@pytest.mark.parametrize("rows", [100, 513])
+@pytest.mark.parametrize("other,joined", [("{}", True), ("9{}", False)])
+def test_the_leading_zeros_one_export_drops_are_no_other_number(client, database, make_case, rows, other, joined):
+    """Two exports of one book under two spellings of its account: a few of the numbers begin with zeros, which the
+    shorter one drops. The number alone proves nothing, the balances around the row do."""
+    cid = make_case()
+    for key, held in ((ACCOUNT, _busy(rows)[:rows * 7 // 10]), (THIRD, _busy(rows))):
+        name, data = _book(key + ".csv", "本方账号", key, held)
+
+        def number(found, key=key):
+            index = int(found[1])
+            if index % 30 != 7:
+                return f"41{index:09d}"
+            return f"{index:011d}" if key == THIRD else other.format(index)
+        last = register(client, cid, (name, re.sub(r"SYN-L-(\d+)", number, data.decode()).encode()))
+    stated = rows + rows * 7 // 10
+    if joined:
+        _check(client, cid, rows, stated, _total(_busy(rows)))
+    else:
+        _check(client, cid, stated, stated, f"{Decimal(_total(_busy(rows))) + Decimal(_total(_busy(rows)[:rows * 7 // 10])):.2f}")
+    [pair] = db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid])
+    assert pair["verdict"] == ("same" if joined else "number_differs")
+    assert withdraw(client, cid, last) == 200
+    _check(client, cid, rows * 7 // 10, rows * 7 // 10, _total(_busy(rows)[:rows * 7 // 10]))
 
 
 def test_independent_account_spelling_does_not_fold_disputed_debit(client, database, make_case):

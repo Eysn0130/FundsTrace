@@ -142,6 +142,7 @@ _ACCOUNT_IDS = """asked as materialized (
           select account from asked
           union select card from asked_cards
           union select s.account from account_spellings s where s.case_id=cid and s.raw in (select card from asked_cards)
+          union select j.card from card_accounts j where j.case_id=cid and j.account in (select account from asked)
           union select m.card from mirror_card_aliases m where m.case_id=cid and m.account in (select account from asked)
         ), asked_written as materialized (
           select account from asked_named
@@ -190,11 +191,10 @@ def _picked_sql(source_effective_sql):
           select c.* from flow_source_cards c where c.case_id=cid and c.own_card in (
             select card from picked_keys
             union select s.raw from account_spellings s where s.case_id=cid and s.account in (select card from picked_keys))
-        ), picked_card_endpoints as materialized (
-          select e.case_id,e.flow_id from resolved_endpoints e
-          where e.case_id=cid and e.flow_id in (select flow_id from picked_card_rows)
+        ), picked_judged as materialized (
+          select j.* from card_accounts j where j.case_id=cid and j.card in (select card from picked_keys)
         ), picked_bindings as materialized ({
-          source_ledger.card_bindings_sql(cards="picked_card_rows", endpoints="picked_card_endpoints")}
+          source_ledger.card_bindings_sql(cards="picked_card_rows", judged="picked_judged")}
         ), picked_decided as materialized (
           select * from mirror_card_aliases where case_id=cid
         ), picked_aliases as materialized (

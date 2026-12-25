@@ -822,8 +822,9 @@ def test_an_older_description_cannot_book_the_same_row_again(
     later = preview(client, cid, raw, "later.csv")
     job = _commit(client, cid, later)
     assert job["stage"] == "done"
-    assert job["result"]["table_summary"]["unresolved"] == 1
-    assert job["result"]["rows_dup"] == 0
+    # In another file the same cells are the same row, a repeat of the registered one (posting-identity-v14). The
+    # very bytes the old reading registered are held, and name the source to withdraw (F75).
+    assert (job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == ((1, 0) if additional else (0, 1))
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
     assert sorted((r["summary"], r["amount"]) for r in rows) == (
         [("", "10.01"), ("合成说明乙", "10.01")] if additional else [("", "10.01")])
@@ -895,14 +896,16 @@ def test_a_changed_description_does_not_lend_old_money_a_conflicting_summary(cli
     assert sorted((r["summary"], r["amount"]) for r in rows) == [("合成乙项", "10.01"), ("合成甲项", "10.01")]
 
 
-def test_distinct_unnumbered_descriptions_in_current_exports_keep_both_transactions(client, make_case):
+def test_descriptions_written_otherwise_in_two_exports_make_no_second_transaction(client, make_case):
+    """A text is no reason to count twice (ruling of 2026-12-24): two exports count as many rows as the fuller one."""
     cid = make_case("SYN current descriptions")
-    for text in ("合成说明甲", "合成说明乙"):
+    for text, counted in (("合成说明甲", (1, 0)), ("合成说明乙", (0, 1))):
         view = preview(client, cid, lines([*HEAD, "摘要描述"], [*ROW, text]))
-        assert _commit(client, cid, view)["result"]["ok"] == 1
+        result = _commit(client, cid, view)["result"]
+        assert (result["ok"], result["rows_dup"]) == counted
     result = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()
     assert sorted((r["summary"], r["amount"]) for r in result["items"]) == [
-        ("合成说明乙", "10.01"), ("合成说明甲", "10.01")]
+        ("合成说明甲", "10.01")]
 
 
 @pytest.mark.parametrize("field,value", [("primary", ""), ("summary", ""), ("balance", "77.10"),

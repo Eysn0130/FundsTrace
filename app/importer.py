@@ -841,11 +841,15 @@ def _ledger_key(books, r, default_currency=""):
     The payer's book and the payee's book each record their own row, balance
     and identity for one transfer; whether the two are one transfer is decided
     by the statistics, not by sharing a flow. Only an own account that is an
-    endpoint of the row names such a book. A row that declares none, or meets
-    a stored one that declares none, keeps the former reuse.
+    endpoint of the row names such a book. A row that declares none is one a
+    book already holds where it writes both ends whole; a book's row that
+    meets a stored one that declares none is kept with its own account, and
+    the statistics read the two as one payment, whatever came first
+    (``same_side_pairs._two_ended``).
     ``books`` holds the own accounts of each posting key in arrival order: the
     one string of the usual single ledger, or a tuple once a second appears.
     """
+    from . import account_keys
     facts, own = _posting_key(r, default_currency), r.get("self_account") or ""
     if own not in (r.get("payer_account"), r.get("payee_account")):
         own = ""
@@ -854,10 +858,8 @@ def _ledger_key(books, r, default_currency=""):
         books[facts] = own
     elif own != known and (type(known) is str or own not in known):
         first = known if type(known) is str else known[0]
-        if not own:
+        if not own and all(map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
             own = first
-        elif "" in ((known,) if type(known) is str else known):
-            own = ""
         else:
             books[facts] = (known, own) if type(known) is str else (*known, own)
     return "ledger", facts, own
@@ -893,7 +895,9 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v9+unmapped-source-reference-v5",
                                                   "posting-identity-v10+unmapped-source-reference-v5",
                                                   "posting-identity-v11+unmapped-source-reference-v5",
-                                                  "posting-identity-v12+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v12+unmapped-source-reference-v5",
+                                                  "posting-identity-v13+unmapped-source-reference-v5",
+                                                  "posting-identity-v14+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",

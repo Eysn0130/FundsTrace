@@ -231,11 +231,14 @@ from .cases import ServiceError
 #      whose status leaves it open, may be its original, nor where its number or the one its text names is another
 #      row's. A table that writes payer and payee pairs its 冲正 as well. 出 beside a minus counted as paid is marked
 #      where the ledger writes as many payments without one or paid the same amount.
-#  56  table-structure-reading-v14 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
+#  56  A row whose income and expense stand in two columns keeps the own card written beside
+#      its own account (source_ledger.OWN_CARD_FIELD), which its case then reads on that account.
+#      A number with a character no reader sees keeps its typed evidence (evidence_resolution.number_text).
+#  57  table-structure-reading-v14 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
 #      counts, its currency open as written; another currency column or the money heading of the row names it.
 #      A card written whole beside a masked account names the party, own or other.
 #      摘要名称 and 文字摘要 are summary columns.
-#  57  unit-statement-reading-v4: the currency the lines above and below the
+#  58  unit-statement-reading-v4: the currency the lines above and below the
 #      transactions state is read however its label is spaced (币　种：美元) or
 #      written beside the own number (账号：6222… USD). A blank currency cell is
 #      that currency, one that names another is held; a currency named without
@@ -260,13 +263,16 @@ from .cases import ServiceError
 #      nothing else in the row names the item; a ledger whose time or amount is headed in
 #      words no rule knows is shown with that column open instead of not at all, and counts
 #      nothing until it is decided; an original the reading before could read is read alike.
-REREAD_GENERATION = 57
+#  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
+#      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
+#      more column count once; where every copy was held one of them counts.
+REREAD_GENERATION = 59
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {57: "4a10cf6d0428b748fa2d29b3e8f116fb"}
+READINGS_PINNED = {59: "467e3d72cc768d40662b49d08a65ae78"}
 
 
 def readings_digest():

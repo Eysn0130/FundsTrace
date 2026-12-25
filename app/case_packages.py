@@ -1848,6 +1848,13 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
+            if source_ledger.OWN_CARD_FIELD in details:
+                try:
+                    source_ledger.validate_own_card(details[source_ledger.OWN_CARD_FIELD])
+                except ValueError:
+                    _invalid("来源本方卡号无效")
+                if source_ledger.FIELD in details:
+                    _invalid("来源本方卡号与来源记账语义重复")
             if feedback_limits.DETAIL_FIELD in details and (
                     reason not in feedback_limits.REASONS or feedback_limits.read(details[feedback_limits.DETAIL_FIELD]) is None):
                 _invalid("查询超限说明与来源记录不一致")
@@ -2069,9 +2076,11 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                                     or source_ledger.FIELD not in details or ledger_entry["direction"] != "unknown"):
                                 _invalid("中性对方声明与来源观察不一致")
                             named = ledger_entry.get("counterparty", {})
-                            same = not item["card"] and all(item[key] == named.get(key, "") for key in ("account", "name", "bank"))
+                            same = not item["card"] and (
+                                item["account"] == evidence_resolution.number_text(named.get("account", ""))
+                                and all(item[key] == named.get(key, "") for key in ("name", "bank")))
                         else:
-                            same = (item["account"] or item["card"]) == (original.get(side + "_account") or "")
+                            same = (item["account"] or item["card"]) == evidence_resolution.number_text(original.get(side + "_account") or "")
                         if not same:
                             unlike.add((source_id, path, source_row))
                             break
@@ -2360,10 +2369,27 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 linked = current_facts.get((source_id, record["record_no"]))
                 actual = (linked,) if linked is not None else ()
             for flow in actual:
-                _table_cancellation_flow(details, flow, table_cancellations)
+                _table_cancellation_flow(details, flow, table_cancellations, _not_adopted(record))
 
 
-def _table_cancellation_flow(details, flow, policy):
+def _not_adopted(record):
+    """The facts a duplicate states and was not booked under (import_reprints.adopt), its own observation retained."""
+    details = record["details"]
+    if record["disposition"] != "duplicate" or "cancellation_role" in details:
+        return frozenset()
+    try:
+        basis = json.loads(details.get("table_structure_basis") or "{}")
+    except (TypeError, ValueError):
+        return frozenset()
+    support = basis.get("duplicate_support") if isinstance(basis, dict) else None
+    fields = support.get("not_adopted") if isinstance(support, dict) else None
+    if (not isinstance(fields, list) or not all(isinstance(field, str) for field in fields)
+            or not re.fullmatch(r"[0-9a-f]{64}", str(support.get("observed_sha256")))):
+        return frozenset()
+    return frozenset(fields) & {"trade_no", "self_account", "currency"}
+
+
+def _table_cancellation_flow(details, flow, policy, not_adopted=frozenset()):
     """Bind slim source evidence to an actual flow authorized by its record role.
 
     Without a retained flow the original digest remains a historical commitment;
@@ -2393,10 +2419,12 @@ def _table_cancellation_flow(details, flow, policy):
                            and (basis == "none" and not stated
                                 or basis == "legacy_voucher_fallback" and stated
                                 and details["cancellation_reference_sha256"] != policy.hash_value(stated)))
+    # A row that prints a posting stated already is booked under the facts of that posting. What it observed itself
+    # keeps its digests; it pairs nothing.
     if (details["cancellation_time"] != actual_time
             or details["cancellation_movement"] != "positive" and not signed_read
-            or details["cancellation_scope_sha256"] not in actual_scopes
-            or details["cancellation_reference_sha256"] != primary_reference and not unbound_placeholder):
+            or details["cancellation_scope_sha256"] not in actual_scopes and not {"self_account", "currency"} & not_adopted
+            or details["cancellation_reference_sha256"] != primary_reference and not unbound_placeholder and "trade_no" not in not_adopted):
         _invalid("自动表格成员观察与保留流水事实不一致")
     if "cancellation_amount" not in details:
         return
@@ -3188,7 +3216,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

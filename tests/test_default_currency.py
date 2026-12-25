@@ -1167,6 +1167,8 @@ def test_a_ready_under_currency_6_cannot_commit_an_aligned_foreign_block(client,
     with monkeypatch.context() as former:
         former.setattr(imports, "SOURCE_CURRENCY_INTERPRETATION_VERSION", 6)
         former.setattr(table_import, "_account_currency_row", lambda *args: False)
+        # The block's 账户币种 stands in the ledger's flag column; that reading read no currency off a flag.
+        former.setattr(table_import, "_flags_name_foreign", lambda *args, **kwargs: False)
         ready = _upload(client, cid, _encode(_aligned_block(), ".csv"))
     assert ready["stats"]["ok"] == 2
     base = f"/api/v1/cases/{cid}/imports/{ready['import_id']}"

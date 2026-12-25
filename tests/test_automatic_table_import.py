@@ -735,11 +735,11 @@ def test_envelope_replay_does_not_reuse_different_facts_from_manual_table_mappin
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert len(records) == 1 and records[0]["source_row"] == 2
     if archive_profile == "funds-trace-table-archive-v3":
-        assert (result["result"]["ok"], result["result"]["rows_dup"]) == (1, 0)
-        flow_id = records[0]["flow_id"]
-        actual = next(row for row in flows if row["id"] == str(flow_id))
-        assert actual["payer_account"] == "SYN-A" and actual["payee_account"] == "SYN-B"
-        assert actual["id"] != str(before[0]["id"])
+        # v3 knows no earlier reading of a row and booked the payment a second time, the other way round. The original
+        # row is one, cell for cell, so it is the posting it was registered as (ruling of 2026-12-24).
+        assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 1)
+        assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
+        assert [row["id"] for row in flows] == [str(records[0]["flow_id"])] == [str(before[0]["id"])]
     else:
         assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 0)
         assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
@@ -778,7 +778,7 @@ def test_envelope_replay_does_not_reuse_different_facts_from_manual_table_mappin
     assert layered(json.loads(_members(archive)["meta.json"])) == 6
     restored = case_packages.import_package(archive)["case_id"]
     if archive_profile == "funds-trace-table-archive-v3":
-        assert len(client.get(f"/api/v1/cases/{restored}/flows").json()["items"]) == 2
+        assert len(client.get(f"/api/v1/cases/{restored}/flows").json()["items"]) == 1
     else:
         assert len(client.get(f"/api/v1/cases/{restored}/flows").json()["items"]) == 1
         assert facts(database, restored) == facts(database, cid)

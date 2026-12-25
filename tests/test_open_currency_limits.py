@@ -9,6 +9,8 @@ import pytest
 from app import source_ledger, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
 from app.services import cases
 from test_card_ledger_direction import _csv, _import
+from test_cross_source_support import register
+from test_folder_evidence import accepted, account, table
 
 OWN, OTHER = "6222000000000018", "6222000000000026"
 HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "账户币种"]
@@ -248,3 +250,34 @@ def test_a_long_list_of_currencies_is_read_at_once():
         for start in ("支持", "如需", "可以通过手机银行查询"):
             table_import._without_guidance(start + word * 300 + "甲")
     assert time.monotonic() - started < 20
+
+
+TWICE = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "交易流水号"]
+
+
+def _posting(own, currency):
+    return ["2026-01-06 10:00:02", own, "合成甲", OTHER, "合成乙", "进", "500.00", "550.00", currency, "SYN7001"]
+
+
+@pytest.mark.parametrize("order", ["two", "two one", "one two"])
+def test_one_posting_under_two_numbers_counts_once_when_nobody_reads_its_currency(client, database, make_case, order):
+    """A sheet prints the posting under two numbers in an unread currency; another prints one of them in yuan."""
+    cid = make_case("两号一笔")
+    books = {"two": [_posting(OWN, "SYN-UNREAD"), _posting("6222000000000901", "SYN-UNREAD")], "one": [_posting(OWN, "CNY")]}
+    for name in order.split():
+        register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
+    assert stats["flows"] == 1 and [total["amount"] for total in stats["amount_totals"]] == ["500.00"]
+    if "one" in order:
+        assert [total["currency"] for total in stats["amount_totals"]] == ["CNY"]
+
+
+@pytest.mark.parametrize("order", ["ocd", "cod", "odc", "dco"])
+def test_a_ledger_printed_again_under_the_card_counts_once_beside_an_unread_currency(client, database, make_case, order):
+    cid, card = make_case("账号与卡各印"), "6222000000000107"
+    books = {"o": [_posting(OWN, "SYN-UNREAD")], "c": [_posting(OWN, "CNY")], "d": [_posting(card, "CNY")]}
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    for name in order:
+        register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
+    stats = client.get("/api/stats", params={"case_id": cid}).json()
+    assert stats["flows"] == 1 and [(t["currency"], t["amount"]) for t in stats["amount_totals"]] == [("CNY", "500.00")]

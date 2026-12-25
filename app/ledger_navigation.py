@@ -700,7 +700,8 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
 def _unsettled_moves(case_id, account, currency):
     """The moves inside the account that state no way (own_transfers): neither end names the account."""
     def read():
-        if not db.q_raw("select 1 from own_transfers where case_id=? and direction='unknown' limit 1", [case_id]):
+        if not db.q_raw("""select 1 from own_transfers where case_id=? and direction='unknown'
+                union all select 1 from standing_ledger_identities where case_id=? limit 1""", [case_id, case_id]):
             return []
         return db.q_raw(f"""select f.id,f.trade_time_utc,cast({transaction_time.sql_clock("f")} as varchar) stamp,f.amount,f.currency
             from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.own_transfer='unknown'""", [case_id, account])

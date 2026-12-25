@@ -71,6 +71,21 @@ def test_two_exports_of_one_ledger_hold_one_pair(client, make_case, order):
     assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
 
 
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("order", ["ab", "ba"])
+@pytest.mark.parametrize("twice", ["payment", "reversal", "both"])
+def test_a_row_listed_under_a_second_number_leaves_with_the_pair(client, make_case, twice, order, turned):
+    """One table repeats a row under another number of the same holder: one posting, so a pair takes both prints back,
+    and neither print answers a reversal of its own."""
+    def listed(row, wanted):
+        again = [_row("01-10 " + row[0][11:], *row[5:8], B, row[9], row[10], own="0000SYND")] if twice in (wanted, "both") else []
+        return [*again, row] if turned else [row, *again]
+    cid = make_case("两个号码 冲正")
+    files = {"a": [*BEFORE, *listed(PAID, "payment")], "b": [*listed(BACK, "reversal"), *AFTER]}
+    _load(client, cid, **{name: files[name] for name in order})
+    assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
+
+
 @pytest.mark.parametrize("part", ([*BEFORE, PAID], [BACK, *AFTER]))
 def test_a_file_that_repeats_one_half_of_a_pair_adds_nothing(client, make_case, part):
     cid = make_case("只重复一半")
@@ -152,9 +167,9 @@ def test_a_restored_case_finds_the_pair_again(client, make_case):
 
 
 def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, make_case):
-    """Two exports write the payment, one without its number: both wait for the user, then the one payment goes."""
+    """Two exports write the payment, one without its number and balance: both wait for the user, then the one payment goes."""
     cid, again = make_case("原交易两份编号不同"), [*PAID]
-    again[10] = ""
+    again[7] = again[10] = ""
     _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
     pending = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])
     assert len(pending) == 1 and not db.q_raw("select 1 from case_reversals where case_id=?", [int(cid)])
@@ -245,11 +260,66 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
     assert [amount for *_, amount in _money_flows(client, cid)].count("10.00") == 1 and _dots(client, cid) == 0
 
 
+@pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
+@pytest.mark.parametrize("strict", [True, False], ids=["strict-pair", "read-pair"])
+@pytest.mark.parametrize("change,counted,dots", [
+    ({}, 0, 0), ({"余额": ""}, 1, 1), ({"交易流水号": ""}, 1, 1),  # Alike as far as both write: not proved, asked.
+    ({"交易流水号": "N9"}, 1, 0), ({"余额": "8.00"}, 1, 0), ({"交易时间": "2026-01-10 10:06:01"}, 1, 0)])
+def test_a_reversal_another_file_prints_without_its_wording(client, make_case, order, strict, change, counted, dots):
+    """One file says 冲正 and holds the pair; another prints the same two rows, the second with a blank summary.
+    With one moment, number, amount and balance it is that very row; the order of import decides nothing."""
+    cid, bare = make_case("没写冲正字样"), dict(zip(HEAD, BACK))
+    bare.update({"摘要": "", **change})
+    back = _row("01-10 10:06:00", "出", "-300.00", "18500.00", B, "冲正", "N3") if strict else BACK
+    if strict and "交易流水号" not in change:
+        bare["交易流水号"] = "N3"
+    files = {"said": [*BEFORE, PAID, back], "bare": [*BEFORE, PAID, [bare[name] for name in HEAD]]}
+    _load(client, cid, **{name: files[name] for name in order})
+    flows = _money_flows(client, cid)
+    assert flows.count(("0000SYNB", "0000SYNA", "300.00")) == counted and _dots(client, cid) == dots
+    assert ("0000SYNA", "0000SYNB", "300.00") not in flows and len(flows) == 2 + counted
+
+
+def _changed(row, **cells):
+    return [cells.get(name, value) for name, value in zip(HEAD, row)]
+
+
+def _dated(rows, **cells):
+    return [_changed([row[0][:10], *row[1:]], **cells) for row in rows]
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
+@pytest.mark.parametrize("case,counted,dots", [
+    # A day alone does not say that the rows are one, though all else they write agrees: asked, not passed over.
+    ("days, no number", 1, 1), ("day beside a clock", 1, 1), ("a clock beside the day", 1, 1),
+    # The four that prove it are written alike, and the bank writes the other party in another way.
+    ("another account", 0, 0), ("another name", 0, 0)])
+def test_a_reversal_without_its_wording_beside_a_day_or_another_party(client, make_case, order, case, counted, dots):
+    cid, said, bare = make_case(case), [*BEFORE, PAID, BACK], [*BEFORE, PAID, _changed(BACK, 摘要="")]
+    files = {"days, no number": (_dated(said, 交易流水号=""), _dated(bare, 交易流水号="")),
+             "day beside a clock": (_dated(said), bare), "a clock beside the day": (said, _dated(bare)),
+             "another account": (said, [*bare[:3], _changed(bare[3], 对方账号=C)]),
+             "another name": (said, [*bare[:3], _changed(bare[3], 对方账号="", 对方户名="某清算户")])}[case]
+    _load(client, cid, **{name: files[name == "bare"] for name in order})
+    flows = _money_flows(client, cid)
+    assert [flow[2] for flow in flows].count("300.00") == counted and _dots(client, cid) == dots
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("whole", "part"))))
+@pytest.mark.parametrize("unread", ["whole", "part"])
+def test_a_payment_taken_back_in_a_file_whose_currency_nobody_can_read(client, make_case, order, unread):
+    """The pair stands in one file, its payment again in another; one of the two writes a currency no rule knows."""
+    cid, files = make_case("币种认不出"), {"whole": [*BEFORE, PAID, BACK], "part": [*BEFORE, PAID]}
+    files[unread] = [_changed(row, 币种="SYN-UNREAD") for row in files[unread]]
+    _load(client, cid, **{name: files[name] for name in order})
+    assert "300.00" not in [flow[2] for flow in _money_flows(client, cid)] and _dots(client, cid) == 0
+
+
 def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
     from app import analysis_snapshot, same_side_pairs
     from app.services import case_database
     cid, again = make_case("撤回认定"), [*PAID]
-    again[10] = ""
+    again[7] = again[10] = ""
     _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
     before = _money_flows(client, cid), _dots(client, cid)
     [pair] = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])

@@ -2091,8 +2091,15 @@ def _journal_changes(case_id, batch_id):
     invalidate a route even if the same observations and displayed endpoints survive."""
     if batch_id is None or not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
         return []
+    # A card the account register gives to an account, or no longer does, moves the records that name it.
+    accounts = _statement_accounts(case_id, batch_id) | {row["account"] for row in db.q_raw("""
+        select distinct unnest(json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),['$.account','$.card'])) account
+        from import_records r join import_source_operations o on r.case_id=o.case_id and r.source_id=o.source_id
+        where r.case_id=? and o.batch_id=? and r.disposition in ('auxiliary','removed')
+          and json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),'$.role')='account'""",
+        [case_id, batch_id]) if row["account"]}
     change = {"clock": None, "own": None, "zoned": False}
-    found = [{**change, "accounts": accounts}] if (accounts := _statement_accounts(case_id, batch_id)) else []
+    found = [{**change, "accounts": accounts}] if accounts else []
     if db.q_raw("""select 1 from import_records r join import_source_operations o
             on r.case_id=o.case_id and r.source_id=o.source_id where r.case_id=? and o.batch_id=?
             and (r.disposition in ('unresolved','review','cancelled','duplicate') or r.reason_code='reversal_pair'

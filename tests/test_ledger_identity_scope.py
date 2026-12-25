@@ -92,8 +92,10 @@ def test_independent_payment_numbers_are_checked_before_counting_debits(client, 
 @pytest.mark.parametrize("mixed", [True, False])
 def test_balance_thresholds_cannot_pool_currencies(client, database, make_case, mixed):
     cid = make_case()
+    # Two exports alike in every row are one book from 11 balances on (2026-12-24): a mixed one stays below that.
+    size = 20 if mixed else 52
     for own in (ACCOUNT, THIRD):
-        name, data = _book(own + ".csv", "本方账号", own, _busy(52), serial=False)
+        name, data = _book(own + ".csv", "本方账号", own, _busy(size), serial=False)
         head, *lines = data.decode().splitlines()
         rows = [head + ",交易币种", *(line + (",USD" if mixed and i % 2 else ",CNY")
                                    for i, line in enumerate(lines))]
@@ -105,17 +107,17 @@ def test_balance_thresholds_cannot_pool_currencies(client, database, make_case, 
         assert (stats["flows"], {v["currency"]: v["amount"] for v in stats["amount_totals"]}) == (count, totals)
         assert sum(edge[2] for edge in _canvas(client, cid)["edges"]) == count
 
-    # Each book has 26 credits and 26 debits. Neither stream meets the bar alone.
-    rows = _busy(52)
+    # As many credits as debits. Neither stream meets the bar alone, nor do both.
+    rows = _busy(size)
     credits, debits = _total(rows[::2]), _total(rows[1::2])
     twice = {"CNY": _total(rows[::2], 2), "USD": _total(rows[1::2], 2)}
     for reopen in (False, True):
         if reopen:
             cold_reopen(database)
             account_identity.ensure_all()
-        check(104 if mixed else 52, twice if mixed else {"CNY": _total(rows)})
+        check(2 * size if mixed else size, twice if mixed else {"CNY": _total(rows)})
     assert withdraw(client, cid, last) == 200
-    check(52, {"CNY": credits, "USD": debits} if mixed else {"CNY": _total(rows)})
+    check(size, {"CNY": credits, "USD": debits} if mixed else {"CNY": _total(rows)})
 
 
 @pytest.mark.parametrize("complete", [True, False])
@@ -125,20 +127,20 @@ def test_each_currency_needs_a_whole_book_of_its_own(client, make_case, complete
         name, data = _book(own + ".csv", "本方账号", own, ROWS)
         head, *lines = data.decode().splitlines()
         # Two complete books may reuse a serial in different currencies.
-        # A single split book has thirty rows of each, too few in either.
+        # A single split book has ten rows of each, too few in either.
         rows = [head + ",交易币种"]
         for i, line in enumerate(lines):
-            if complete or i < 30:
+            if complete or i < 10:
                 rows.append(line + ",CNY")
-            if complete or i >= 30:
+            if complete or 10 <= i < 20:
                 rows.append(line + ",USD")
         register(client, cid, (name, "\n".join(rows).encode()))
     assert account_identity.wait_idle(30)
     stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
-    assert stats["flows"] == 120
-    assert stats["funds"]["observation_count"] == (240 if complete else 120)
+    assert stats["flows"] == (120 if complete else 40)
+    assert stats["funds"]["observation_count"] == (240 if complete else 40)
     assert {v["currency"]: v["amount"] for v in stats["amount_totals"]} == (
-        {"CNY": ONCE, "USD": ONCE} if complete else {"CNY": _total(ROWS[:30], 2), "USD": _total(ROWS[30:], 2)})
+        {"CNY": ONCE, "USD": ONCE} if complete else {"CNY": _total(ROWS[:10], 2), "USD": _total(ROWS[10:20], 2)})
 
 
 @pytest.mark.parametrize("other,joined", [("same", True), ("balance", False), ("missing", False), ("time", False), ("rival", False)])

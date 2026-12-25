@@ -152,6 +152,7 @@ OPPOSED_REASON = "本账户写明收付的各行都与余额变动相反，看�
 OPPOSED_COLUMN_REASON = "本账户写明收付的各行都与余额变动相反，只有本行相同，已按列名和正负号计入"
 REVERSAL_REASON = "本行写明冲正而找不到原交易，标志与余额变动说法不一，看不出余额是存款还是欠款，请核对收付"
 OWED_REASON = "本账户写明收付的各行都与余额变动相反，余额按欠款读；本行没有写明收付，已按欠款余额的变动计入"
+OTHER_CODE_REASON = "标志写的是代码，本行这个代码没有余额能直接证明；另一个代码由余额证明，本代码按与它相反计入，请核对收付"
 # L2: 2+1 is not called yet; the row waits for a decision.
 MODEL_NOTE = "规则未能认定收付方向，待判定；保留原行和来源记账，未计入资金统计。"
 STATUS_NOTE = "规则未能认定是否动账，待判定；保留原行，未计入资金统计。"
@@ -2347,7 +2348,9 @@ def _code_meanings(facts, unlocated, proven):
     the same direction. Where the chain leaves a code
     open, ``_two_codes`` reads the file's balances for both of its codes
     together. A word no reader knows gets no such meaning: only the balances
-    of its own row read it."""
+    of its own row read it.
+
+    Returned with the code no balance shows, if any: it means what the other does not, and asks once."""
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
@@ -2364,15 +2367,17 @@ def _code_meanings(facts, unlocated, proven):
                 votes[fact["code"]][direction] += 1
     meanings = {code: next(iter(found)) for code, found in votes.items() if len(found) == 1}
     if len(set(meanings.values())) != len(meanings):
-        return {}
+        return {}, None
     codes = sorted({fact["code"] for fact in facts if _file_code(fact.get("code"))})
     if len(codes) == 2 and len(meanings) < 2 and all(len(found) == 1 for found in votes.values()):
-        return _two_codes(read, codes) or meanings
-    return meanings
+        both, unshown = _two_codes(read, codes)
+        if both:
+            return both, unshown
+    return meanings, None
 
 
 def _two_codes(regions, codes):
-    """The one meaning of a file's two codes that its balances allow, or {}.
+    """The one meaning of a file's two codes that its balances allow, or {}, and the code no row shows, if any.
 
     The rows of one moment may run down the page or up it: they run as the codes keep one meaning. Every balance
     must follow from the one before it, at least two rows must show the meaning, and a code no row shows only
@@ -2392,8 +2397,8 @@ def _two_codes(regions, codes):
             unread |= found[1]
         else:
             if shown.total() >= 2 and all(shown[code] or code not in unread for code in codes):
-                allowed.append(meaning)
-    return allowed[0] if len(allowed) == 1 else {}
+                allowed.append((meaning, next((code for code in codes if not shown[code]), None)))
+    return allowed[0] if len(allowed) == 1 else ({}, None)
 
 
 def _orders(ledger):
@@ -3504,7 +3509,7 @@ def decide(facts, unlocated, failed=()):
         once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded), folded)
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
-    codes = _code_meanings(facts, unlocated, proven)
+    codes, unshown = _code_meanings(facts, unlocated, proven)
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
@@ -3677,8 +3682,13 @@ def decide(facts, unlocated, failed=()):
                 # inferred meaning against it is a conflict (chain, then 2+1).
                 meaning = codes.get(code) if turn is None else None
                 if fact["status"] != DECIDED:
-                    outcomes[key] = (("direction", meaning, CODE_BASIS) if meaning else ("direction", direction, basis, False, doubt) if direction else
-                                     ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction"))
+                    if meaning:
+                        # Every row read against the other code says so; the first that counts asks for all of them.
+                        outcomes[key] = "direction", meaning, CODE_BASIS, False, OTHER_CODE_REASON if code == unshown else None
+                    elif direction:
+                        outcomes[key] = "direction", direction, basis, False, doubt
+                    else:
+                        outcomes[key] = "question", "negative_amount" if fact["sign"] == "-" else "missing_direction"
                     continue
                 if meaning and meaning != fact["direction"]:
                     outcomes[key] = ("direction", direction, basis) if direction else ("question", CONFLICT)

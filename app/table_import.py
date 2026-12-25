@@ -1978,6 +1978,7 @@ MONEY_NAMES_CURRENCY_BASIS = "原表币种栏本行的写法认不出，按金�
 FLAG_CURRENCY_BASIS = "本表收付标志写有外币，本行没有写明是哪种货币，本行照常计入，币种待定"
 OPEN_CURRENCY = "_open_currency"  # the writing itself, kept off the record
 OPEN_STATUS = "_open_status"  # the question about a status code nobody explains, put once for the table
+OTHER_CODE = "_other_code"  # what a row read against the other flag code could ask of its own, kept off the record
 _SCALE_IN_CURRENCY = re.compile(
     r"[万萬千仟百佰亿億兆分角厘]|thousand|million|billion|cent|(?:(?<![a-z])|^(?:cny|rmb|usd|hkd|eur|jpy|gbp))(?:[kmw]|wan)\W*$|\d\s*0{2}", re.I)
 CURRENCY_REASON = "币种栏的写法不能认定是哪种货币"
@@ -2020,7 +2021,9 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD,
                             # A counted row whose number does not tell it from a registered one.
                             "shared_number_question",
-                            "own_account_direction"})
+                            # One whose twin under another number of its holder is held as a registered posting.
+                            "listed_beside_registered",
+                            "own_account_direction", "own_card_beside"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -10738,10 +10741,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if (mode == "B" and amount == 0 and not direction and not raw_direction
                 and any(item.get("allow_unoriented") for item in candidates.get("direction", []))):
             issues.append("missing_direction")
+        own_card = identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", [])
         snapshot = ledger.capture(fields, amount=amount, balance=balance, currency=currency,
             source_currency=currencies[0] if currencies else "", stamp=times[0] if times else None,
             direction=explicit_direction, raw_direction=raw_direction,
-            card=identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", []),
+            card=own_card,
             issues=issues, signed=signed, mode=mode, reported_status=notes.get("reported_status"), before=before, zoned=zoned_fields,
             allow_unoriented=any(item.get("allow_unoriented") for item in candidates.get("direction", [])),
             allow_source_observation=any(item.get("allow_source_observation") for item in candidates.get("direction", [])),
@@ -10755,6 +10759,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             snapshot = None
         if snapshot:
             notes[ledger.FIELD] = snapshot
+        elif stated := ledger.own_card(fields["self_account"], own_card):
+            notes[ledger.OWN_CARD_FIELD] = stated
     if (amount_sign is not None and mode == "A" and amount is not None and amount < 0
             and issues == ["negative_amount"]):
         # A two-ended row has no own side for its sign (D4): the decision
@@ -10831,15 +10837,16 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     doubt = None if doubt == "unexplained" else doubt
     asked = sign and (sign.get("doubt") or sign["basis"] == table_amount_sign.SIGN_BASIS
                       and (sign.get("asked") or reading.get("asked")))
+    of_code = asked == table_amount_sign.OTHER_CODE_REASON and not doubt
     if doubt or asked:
         # The row counts; what its source leaves open is asked of 2+1.
-        notes[table_amount_sign.QUESTION] = table_amount_sign.question(
+        notes[OTHER_CODE if of_code else table_amount_sign.QUESTION] = table_amount_sign.question(
             {"counted", "not_counted"} if doubt else {"in", "out"},
             _question_cells(row, candidates, status_places if doubt else ()),
             {"status": table_status.UNKNOWN_REASON, "conflict": table_status.CONFLICTING_REASON,
              "hold": table_status.NOTED_REASON}.get(doubt, asked),
             field="status" if doubt else "direction")
-    elif open_currency:
+    if open_currency and (of_code or not doubt and not asked):
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
         notes[OPEN_CURRENCY] = open_currency
@@ -15176,6 +15183,25 @@ def _independent_direction_postings(raw, suffix, profile, *, reference_policy, v
             {doc["member_path"]: doc["header_rows"] for doc in plan["documents"]})
 
 
+def _ask_other_code(rows, currency_again):
+    """Ask once of a file about the flag code no balance shows, at the first of ``rows`` that counts and asks nothing.
+
+    Where each of them asks something, one that asks about its currency leaves that to the next row that writes it. No
+    question is dropped for this one: without such a row the code is not asked about."""
+    def free(record):
+        return record["disposition"] == "accepted" and table_amount_sign.QUESTION not in record["details"]
+    for record, question, _ in rows:
+        if free(record):
+            record["details"][table_amount_sign.QUESTION] = question
+            return
+    for record, question, currency in rows:
+        again, about = currency_again.get(currency, (None, None))
+        if record["disposition"] == "accepted" and again is not None and free(again):
+            again["details"][table_amount_sign.QUESTION] = about
+            record["details"][table_amount_sign.QUESTION] = question
+            return
+
+
 def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
            profile=PROFILE, details_pool=None,
            defer_occurrence_binding=False, retain_csv_format=False, auto_event_profile=False, decoded_csv=None,
@@ -15648,6 +15674,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
+    code_rows = []  # each row read against the other flag code: its record, what it could ask, the currency it asks about
+    currency_again = {}  # (member, such a currency): the next record that writes it, and its question
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
     failed_facts, two_ended, idle_numbers, row_ends = [], [], set(), {}
     # The closed members of a frozen archive reading: their adapter decides their money.
@@ -16887,6 +16915,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if prior_ledger := previous.get("details", {}).get("source_ledger_evidence"):
                             if result is not None or previous.get("disposition") == disposition:
                                 parsed_details["source_ledger_evidence"] = prior_ledger
+                                parsed_details.pop("own_card_beside", None)
                 own_side = parsed_details.pop("_resolved_own_side", "")
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
@@ -17098,10 +17127,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 account = next((text for item in accounts if item.get("index") is not None
                                 and (text := _text(_value(row, item))) and _literal_identity(text)), "")
                 identity_rows[(sheet["path"], index)] = (account or result.get("self_account") or "", tuple(written))
+            of_code, asks_currency, repeats = details.pop(OTHER_CODE, None), None, None
             if (code := details.pop(OPEN_CURRENCY, None)) is not None and disposition == "accepted":
                 # One writing nobody can read is one question of the table, put at its first row.
                 if (sheet["path"], code) in asked_currencies:
-                    details.pop(table_amount_sign.QUESTION, None)
+                    repeats = details.pop(table_amount_sign.QUESTION, None)
+                else:
+                    asks_currency = sheet["path"], code
                 asked_currencies.add((sheet["path"], code))
             open_status = details.pop(OPEN_STATUS, None)
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
@@ -17145,6 +17177,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             plan["records"].append(record)
             if debt is not None:
                 open_debts[debt_table].append((record, debt))
+            if repeats:
+                currency_again.setdefault((sheet["path"], code), (record, repeats))
+            if of_code and disposition == "accepted":
+                code_rows.append((record, of_code, asks_currency))
             if one_code in asked_codes and asked_codes[one_code] is None:
                 asked_codes[one_code] = record
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
@@ -17454,6 +17490,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)
+    if code_rows:
+        _ask_other_code(code_rows, currency_again)
     if (physical_source and len(sheets) == 1 and profile == VOUCHER_REFERENCE_PROFILE and not plan["rows"]
             and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])
             # A region whose own-account cell waits for a decision keeps it.
