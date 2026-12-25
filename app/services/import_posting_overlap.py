@@ -593,7 +593,7 @@ NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
 # In place of a number's digest: the named row stands in the same file under another card of the account.
 SAME_FILE = "card"
-CARD_QUESTION_REASON = "同一账户的两行写着不同的卡号，时间、金额和对方都相同，但没有都写明流水号和交易后余额（整张表都写 0 的按没写看），不能证明是一笔印了两遍还是两笔；本行照计"
+CARD_QUESTION_REASON = "同一账户的两行卡号写得不同（或只有一行写了卡号），时间、金额和对方都相同，但没有都写明流水号和交易后余额（整张表都写 0 的按没写看），不能证明是一笔印了两遍还是两笔；本行照计"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
 
@@ -1576,16 +1576,12 @@ def _card_sets(present, roles, plan, records):
         groups[key].append((item,n,value.strip(),original))
     membership={}
     established={}
-    deferred=set()
     for group_key,rows in groups.items():
         blank=[entry for entry in rows if not entry[2]]
         filled=[entry for entry in rows if entry[2]]
         if not blank or not filled:
-            # Every row writes its card: ``settled`` tells a ledger printed for two cards from two payments.
             continue
         anchor=blank[0][0]["_source_row"]
-        for item,_,_,_ in rows:
-            membership[item["_source_row"]]=anchor
         original=blank[0][3]
         ref=original[3]
         if (len(rows)==2 and _reported_number(filled[0][2])
@@ -1594,11 +1590,9 @@ def _card_sets(present, roles, plan, records):
                 and original[7] in roles[group_key[0],original[0]].get("trade_no",())
                 and ref[1].strip()==blank[0][0].get("trade_no")):
             established[anchor]=rows
-        else:
-            # The blank row already supports its own account and movement.
-            # The other observation still lacks exclusive linkage.
-            deferred.update(item["_source_row"] for item,_,_,_ in rows if item["_source_row"]!=anchor)
-    return membership, established, deferred
+            membership.update((item["_source_row"], anchor) for item,_,_,_ in rows)
+        # Other rows count each, unless ``settled`` proves them one posting (ruling of 2026-12-25).
+    return membership, established
 
 
 _DECIMAL_TEXT = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?")
@@ -2774,7 +2768,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return proved
 
     def own_card(pos):
-        """The own card a row writes and its column (from 1), or None."""
+        """The own card a row writes (empty where its cell is blank) and its column (from 1), or None."""
         record = collision_records[pos]
         original = actual.get((record.member, record.number))
         columns = roles[record.member, original[0]].get("self_card", ()) if original and original[2] else ()
@@ -2782,7 +2776,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             return None
         [index] = columns
         text = _cell_literal(original[2][1][index]) if index < len(original[2][1]) else None
-        return (text.strip(), index + 1) if text and text.strip() else None
+        return None if text is None else (text.strip(), index + 1)
 
     pages, separate_books = {}, {}
 
@@ -2848,10 +2842,38 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                  + "，是同一账户流水在两张卡上各印一遍，只计一笔。")
             printed_twice.add((pos, peer_pos))
             return None
-        first = collision_records[min(pos, peer_pos)]
-        card_questions[later][f"{members[first.member]}:{first.number}:{SAME_FILE}"] = None
-        card_asked.update((pos, peer_pos))
+        ask_of_cards(pos, peer_pos)
         return "distinct", ({}, {}), []
+
+    def partly_written(present):
+        """Ask of two rows of one account that differ by their card and by a number or balance only one of them states:
+        both count, and nothing tells whether they are one posting."""
+        alike = defaultdict(dict)
+        for item, member, number, original in sorted(present, key=lambda entry: entry[0]["_source_row"]):
+            pos = item["_source_row"]
+            card = own_card(pos)
+            if card is None or pos in linked or collision_records[pos].verified:
+                continue
+            stated = importer._posting_key(item)
+            here = alike[file_of(member), item.get("self_account") or "", item.get("self_name") or "", stated[1:9], stated[10:]]
+            mine = stated[0], stated[9]
+            for (theirs, peer_card), (peer_pos, peer_member, other) in here.items():
+                if peer_card == card[0] or theirs == mine or any(
+                        left != right and left not in ("", None) and right not in ("", None) for left, right in zip(theirs, mine)):
+                    continue
+                mapped = frozenset().union(*roles[member, original[0]].values())
+                relation = (_unmapped_relation(item, original, other, mapped)
+                            if member == peer_member and original[0] == other[0] else
+                            _regions_relation(item, original, other, mapped,
+                                              frozenset().union(*roles[peer_member, other[0]].values())))
+                if relation is None or relation[0] == "one" or relation[0] in ("balance", "apart") and not relation[2]:
+                    ask_of_cards(pos, peer_pos)
+            here.setdefault((mine, card[0]), (pos, member, original))
+
+    def ask_of_cards(pos, peer_pos):
+        first = collision_records[min(pos, peer_pos)]
+        card_questions[max(pos, peer_pos)][f"{members[first.member]}:{first.number}:{SAME_FILE}"] = None
+        card_asked.update((pos, peer_pos))
 
     def settled(relation, pos, peer_pos):
         """A within-file relation with its balance question answered: None (one posting) or the fallback.
@@ -2861,6 +2883,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         """
         cards = own_card(pos), own_card(peer_pos)
         if (None not in cards and cards[0][0] != cards[1][0]
+                and (pos not in membership or membership[pos] != membership.get(peer_pos))
                 and file_of(collision_records[pos].member) == file_of(collision_records[peer_pos].member)):
             return two_cards(relation, pos, peer_pos, cards)
         if relation is not None and relation[0] == "one":
@@ -2898,9 +2921,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             record = collision_records[item["_source_row"]]
             member, number = record.member, record.number
             comparison.append((item,member,number,actual.get((member,number))))
-        membership, established, deferred = _card_sets(comparison, roles, plan, collision_records)
-        held.update(deferred & authorized)
-        decided.update(deferred & authorized)
+        membership, established = _card_sets(comparison, roles, plan, collision_records)
+        if len(present) > 1:
+            partly_written(present)
         # A misaligned line joined back on import (F23) carries a text rebuilt
         # from split cells: a row differing from it only in a text column
         # (摘要 货款，首付 beside 货款,首付) is neither the same row nor proof of

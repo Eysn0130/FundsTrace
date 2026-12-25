@@ -197,3 +197,26 @@ def test_the_question_outlives_the_source_that_asked_first(client, database, mak
     withdrawn = client.delete(f"/api/v1/cases/{case}/sources/{first[0]}/operation", params={"expected_batch_id": first[1]})
     assert withdrawn.status_code == 200, withdrawn.text
     assert (len(_found(database, case)[0]), *_found(database, case)[1:]) == (6, 0, 3)
+
+
+@carriers
+@pytest.mark.parametrize("known,expected", [("both", (1, 0, 0)), ("balance", (3, 0, 3)), ("number", (3, 0, 3))])
+def test_a_row_without_its_card_is_told_the_same_way(client, database, make_case, carrier, known, expected):
+    case = make_case("Synthetic blank card")
+    when, flag, amount, balance, number = LEDGER[1]
+    line = (when, flag, amount, balance if known != "number" else "", number if known != "balance" else "")
+    _put(client, case, [_row(card, *line, 日志号="") for card in ("", *CARDS)], carrier)
+    amounts, held, asked = _found(database, case)
+    assert (len(amounts), held, asked) == expected
+
+
+@carriers
+@pytest.mark.parametrize("missing", ["balance", "number"])
+@pytest.mark.parametrize("blank_first", [False, True])
+def test_a_print_that_alone_leaves_a_cell_blank_counts_and_is_asked(client, database, make_case, carrier, missing, blank_first):
+    case = make_case("Synthetic one blank cell")
+    when, flag, amount, balance, number = LEDGER[1]
+    rows = [_row(CARDS[0], *LEDGER[1], 日志号=""),
+            _row(CARDS[1], when, flag, amount, balance if missing != "balance" else "", number if missing != "number" else "", 日志号="")]
+    _put(client, case, rows[::-1] if blank_first else rows, carrier)
+    assert _found(database, case) == (["30.00", "30.00"], 0, 1)
