@@ -442,45 +442,74 @@ def _party_digits(heading):
     return min(found, default=None)
 
 
-def _written_party(case_id, row, header, line, own, *, source_row, incoming):
-    """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
-
-    Every column headed as the other end must say the same, nothing may say that it is the account itself, and the
-    case may not know the number otherwise: under another holder's name, disputed, or as the number of one of its own
-    ledgers, which would have to hold the other side (`_recorded_elsewhere`)."""
+def _party_cells(row, header, line, own, *, incoming):
+    """The unread columns of this row headed as its other end, as (index, heading, value); none where a column the
+    import does know writes a number of that end."""
     unread = [set(cell["fields"]) <= counterparty_numbers.FREE_TEXT for cell in line]
     if _open_peer(row, header, [{**cell, "present": False} if skip else cell for cell, skip in zip(line, unread)], own,
                   incoming=incoming):
-        return None  # A column the import does know writes a number of the other end.
-    way, end, mine = ("in", "payer", "payee") if incoming else ("out", "payee", "payer")
-    found, holders = {}, {name for name in (row.get("self_name"), row.get(mine + "_name")) if counterparty.given(name, name=True)}
+        return []
+    found = []
     for index, cell in enumerate(line):
         value = table_import._text(cell["value"]) if cell["present"] else ""
         heading = header[index]["value"] if index < len(header) else ""
-        if not unread[index] or not counterparty.given(value) or not _writes_party(heading, value, own):
-            continue
-        party = party_text.read(heading, value, way)
-        if not party:
-            return None
-        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), (heading, value))
-    if len(found) != 1:
-        return None
-    [((key, name), (heading, value))] = found.items()
+        if unread[index] and counterparty.given(value) and _writes_party(heading, value, own):
+            found.append((index, heading, value))
+    return found
+
+
+def _may_be_party(case_id, row, own, name, number, *, incoming):
+    """Whether nothing says that this name or number is the account itself, and the case does not know it otherwise:
+    a name must be a stranger's to every holder a ledger of the case writes, however spelled; a number may not stand
+    under another holder's name, be disputed or be one of the case's own ledgers. Such a ledger would have to hold the
+    other side (`_recorded_elsewhere`)."""
+    end, mine = ("payer", "payee") if incoming else ("payee", "payer")
     written = row.get(end + "_name")
     if name:
-        if not holders or any(own_name in name or not account_identity.names_apart({name}, {own_name}) for own_name in holders):
-            return None
+        held = ledger_navigation._once(("holder names", case_id), lambda: pair_books.holder_names(case_id))
+        given = lambda names: {held for held in names if counterparty.given(held, name=True)}
+        holders = given((row.get("self_name"), row.get(mine + "_name"), *held.get(row["self_account"], ())))
+        others = given(other for names in held.values() for other in names)
+        # A traditional spelling cannot be told from another name.
+        if not holders or any(not _simplified_only(text) for text in (name, *holders, *others)) or any(
+                not account_identity.strangers({name}, {other}) for other in holders | others):
+            return False
         if counterparty.given(written, name=True) and account_identity.names_apart({name}, {written}):
-            return None
-    if key:
-        number = party_text.read(heading, value, way).number
+            return False
+    if number:
+        key = account_keys.spelling_key(number)
         try:
             if (not counterparty_numbers.excludes_own(number, own()) or counterparty_numbers.disputed(case_id, {key})
                     or counterparty_numbers.reused(case_id, key, holder=name or (written or ""))
                     or counterparty_numbers.ledger_key(case_id, number)):
-                return None
+                return False
         except ValueError:
+            return False
+    return bool(name or number)
+
+
+def _simplified_only(text):
+    """Whether every character is one the simplified standard holds (GB 2312)."""
+    try:
+        return bool(unicodedata.normalize("NFKC", text).encode("gb2312"))
+    except UnicodeEncodeError:
+        return False
+
+
+def _written_party(case_id, row, header, line, own, *, source_row, incoming):
+    """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
+    Every column headed as the other end must say the same (`_may_be_party`)."""
+    found = {}
+    for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
+        party = party_text.read(heading, value, "in" if incoming else "out")
+        if not party:
             return None
+        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), (heading, value, party.number))
+    if len(found) != 1:
+        return None
+    [((key, name), (heading, value, number))] = found.items()
+    if not _may_be_party(case_id, row, own, name, number, incoming=incoming):
+        return None
     return (key, name), f"原第 {source_row} 行“{heading.strip()}”列写明对方：{value.strip()}。"
 
 
