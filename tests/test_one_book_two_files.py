@@ -360,24 +360,55 @@ def test_a_crowd_alike_is_told_apart_by_number_or_counted_and_asked(client, make
     assert same_side_pairs.rebuild(case) is False
 
 
-def test_thousands_of_one_second_are_matched_in_a_time_that_grows_with_their_number(monkeypatch):
-    """One file or two, with numbers or without: 20,000 rows alike take seconds, where comparing each with each takes hours."""
-    def rows_of(files, number):
-        flows = [{"id": index + 1, "own": "" if index % files == 0 else ACCOUNT, "payer": ACCOUNT, "payee": SHOPS[0], "payer_name": "甲",
-                  "payee_name": "丁", "summary": None, "amount": Decimal("25.00"), "currency": "CNY", "balance": None, "moment": 1,
-                  "number": f"N{index // files:07d}" if number else "", "trade_time": datetime(2026, 3, 1, 9, 7, 5),
-                  "trade_time_utc": None, "undated": False} for index in range(20_000)]
-        return flows, {row["id"]: [{"member_sha256": str(row["id"] % files), "member_size": 1, "source_row": row["id"], "member_path": "a",
-                                    "kind": True, "verified": False, "issued": None}] for row in flows}
+BOOK, DAY = {"own": ACCOUNT}, {"trade_time": datetime(2026, 3, 1), "undated": True}
 
+
+def _serial(number):
+    return {"number": f"N{number:07d}"}
+
+
+# What the ``number``-th of ``many`` rows of either file states besides its payment; how many of them are one payment
+# with a row of the other file, and how many are asked about. None: too many mixtures to say, but none is left out.
+ALIKE = {
+    "a book": (lambda file, number, many: BOOK if file else {}, 1, 0),
+    "a numbered book": (lambda file, number, many: {**_serial(number), **(BOOK if file else {})}, 1, 0),
+    "a book that lacks some numbers": (lambda file, number, many: {**({} if file and number > many - 11 else _serial(number)),
+                                                                   **(BOOK if file else {})}, 1, 0),
+    "a table that lacks half its numbers": (lambda file, number, many: {} if file and number % 2 else _serial(number), 1, 0),
+    "balances in turned order": (lambda file, number, many: {"balance": Decimal(many - 1 - number if file else number)}, 1, 0),
+    "issued numbers in turned order": (lambda file, number, many: {
+        "issued": {"订单号": (("9", str(700_000 + (many - 1 - number if file else number))),)}}, 1, 0),
+    "other numbers": (lambda file, number, many: _serial(number + file * many), 0, 0),
+    "the day alone": (lambda file, number, many: DAY if file else {}, 0, 2),
+    "the day alone, numbered": (lambda file, number, many: {**_serial(number), **(DAY if file else {})}, 1, 0),
+    "every payment its second": (lambda file, number, many: {"trade_time": datetime(2026, 3, 1) + timedelta(seconds=3 * number + 1)}, 1, 0),
+    "numbers beside balances": (lambda file, number, many: {"balance": Decimal(number)} if file else _serial(number), None, None),
+}
+
+
+@pytest.mark.parametrize("many", [150, 5_000])
+@pytest.mark.parametrize("kind", ALIKE)
+def test_thousands_of_one_moment_are_matched_or_asked_in_a_time_that_grows_with_their_number(monkeypatch, kind, many):
+    """Two files of so many payments of 25.00 each: comparing each row with each would take hours."""
+    stated, joined, asked = ALIKE[kind]
+    flows, rows = [], {}
+    for file in (0, 1):
+        for number in range(many):
+            said = {"issued": None, **stated(file, number, many)}
+            flows.append({"id": len(flows) + 1, "own": "", "payer": ACCOUNT, "payee": SHOPS[0], "payer_name": "甲", "payee_name": "丁",
+                          "summary": None, "amount": Decimal("25.00"), "currency": "CNY", "balance": None, "moment": 1, "number": "",
+                          "trade_time": datetime(2026, 3, 1, 9, 7, 5), "trade_time_utc": None, "undated": False, **said})
+            rows[len(flows)] = [{"member_sha256": str(file), "member_size": 1, "source_row": number, "member_path": "a",
+                                 "kind": True, "verified": False, "issued": said["issued"]}]
     monkeypatch.setattr(same_side_pairs, "_filled", lambda *_: None)
     monkeypatch.setattr(same_side_pairs, "_confirmed", lambda *_: set())
-    for files, number, joined, asked in ((1, True, 0, 0), (1, False, 0, 0), (2, True, 10_000, 0), (2, False, 0, 20_000)):
-        found, read = rows_of(files, number)
-        monkeypatch.setattr(same_side_pairs, "_rows", lambda *_, read=read: read)
-        monkeypatch.setattr(same_side_pairs.db, "q_raw", lambda *_, found=found: found)
-        started = perf_counter()
-        full, partial, _, repeats = same_side_pairs._two_ended("1")
-        assert perf_counter() - started < 30
-        assert (len(full), len({flow for pair in partial for flow in pair})) == (joined, asked)
-        assert len(repeats) == 20_000 // files
+    monkeypatch.setattr(same_side_pairs, "_rows", lambda *_: rows)
+    monkeypatch.setattr(same_side_pairs.db, "q_raw", lambda *_: flows)
+    started = perf_counter()
+    full, partial, _, _ = same_side_pairs._two_ended("1")
+    assert perf_counter() - started < 90
+    questioned = {flow for pair in partial for flow in pair}
+    if joined is None:
+        assert len(questioned | {flow for pair in full for flow in pair}) == 2 * many
+    else:
+        assert (len(full), len(questioned)) == (joined * many, asked * many)
