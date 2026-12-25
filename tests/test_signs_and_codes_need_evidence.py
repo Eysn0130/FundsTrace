@@ -4,9 +4,14 @@ A card's bill writes a purchase as plus and a refund as minus; a statement of a
 deposit writes them the other way. Which one a table is, its balances show, or
 the bank's own class of the postings, the whole cell. Where neither does, a row
 under a card's number is not counted and 2+1 is asked. A currency written as a
-bank's own number (001) counts as CNY only where the table proves it. Every
+bank's own number (001) counts as CNY only where the table proves it; elsewhere
+the row counts with its currency open as written, and is asked once for each
+writing (coordinator's ruling of 2026-12-24, 15:41Z and later: a row whose amount
+and way are proved is never left out for its currency). Every
 expected payment below is written by hand; every table is synthetic.
 """
+from hashlib import sha256
+import io
 import json
 
 import pytest
@@ -337,18 +342,20 @@ def coins(*rows):
 
 
 def test_a_banks_own_currency_number_counts_only_where_the_table_proves_it():
-    asked, paid = ("invalid_currency", "currency"), ("out", "5.00", "CNY", None)
+    paid = ("out", "5.00", "CNY", None)
+    asked, again = ("out", "5.00", "001", "currency"), ("out", "5.00", "001", None)
+    dollars = ("out", "5.00", "USD", None)
     # The name stands beside it, on one row for all.
     assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "001", "", ""))) == [paid, paid]
     # The balance runs on from a row in CNY.
     assert read(COINS[:-1], coins(("出", "5.00", "人民币", "90.00"), ("出", "5.00", "001", "85.00"))) == [paid, paid]
     # Nothing proves it, or something denies it.
-    assert read(COINS[:-1], coins(("出", "5.00", "001", ""), ("出", "5.00", "001", ""))) == [asked, asked]
-    assert read(COINS, coins(("出", "5.00", "001", "", "美元"), ("出", "5.00", "001", "", ""))) == [asked, asked]
-    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "001", "", "美元"))) == [asked, asked]
+    assert read(COINS[:-1], coins(("出", "5.00", "001", ""), ("出", "5.00", "001", ""))) == [asked, again]
+    assert read(COINS, coins(("出", "5.00", "001", "", "美元"), ("出", "5.00", "001", "", ""))) == [dollars, asked]
+    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "001", "", "美元"))) == [paid, dollars]
     assert read(COINS[:-1], coins(("出", "5.00", "美元", "90.00"), ("出", "5.00", "001", "85.00")))[1] == asked
     # Two numbers are two currencies.
-    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "014", "", ""))) == [asked, asked]
+    assert read(COINS, coins(("出", "5.00", "001", "", "人民币"), ("出", "5.00", "014", "", ""))) == [paid, ("out", "5.00", "014", "currency")]
 
 
 @pytest.mark.parametrize("word", ["元", "人民币户", "CNY钞", "156-人民币", "人民币(156)"])
@@ -356,9 +363,14 @@ def test_a_currency_cell_that_names_cny_in_other_words_is_cny(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", "CNY", None)]
 
 
-@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "日圆", "840", "人民币万元", "人民币千元", "人民币亿元", "人民币分", "人民币角", "CNY万",
+@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "日圆", "840"])
+def test_a_currency_cell_that_names_none_or_another_counts_open_and_is_asked(word):
+    assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", word, "currency")]
+
+
+@pytest.mark.parametrize("word", ["人民币万元", "人民币千元", "人民币亿元", "人民币分", "人民币角", "CNY万",
                                   "万元", "人民币 千", "人民币，万元"])
-def test_a_currency_cell_that_names_none_or_another_or_a_unit_is_asked(word):
+def test_a_currency_cell_that_states_a_unit_waits_and_is_asked(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("invalid_currency", "currency")]
 
 
@@ -375,11 +387,12 @@ def test_a_package_keeps_what_was_read_and_what_is_asked(client, make_case):
     view, _ = _import(client, case_id, "codes.csv", _csv(head, held))
     asked = [(item["disposition"], item["reason_code"], json.loads(item["details"]["amount_sign_question"])["field"])
              for row, item in sorted(_records(client, case_id, view).items()) if row > 1]
-    assert asked == [("unresolved", "invalid_currency", "currency"), ("non_transaction", "limit_change", "status")]
+    assert asked == [("imported", "transaction_valid", "currency"), ("non_transaction", "limit_change", "status")]
     assert _records(client, case_id, view)[3]["details"]["canonical_currency"] == "CNY"
     flows = _money_flows(client, case_id)
     assert {(payer == CARD, payee == CARD, amount) for payer, payee, amount in flows} == {
-        (True, False, "100.00"), (True, False, "50.00"), (False, True, "20.00")}
+        (True, False, "100.00"), (True, False, "50.00"), (False, True, "20.00"),
+        (False, False, "5.00")}  # Of another account, its currency open.
     _, restored = export_import(client, case_id)
     assert _money_flows(client, restored) == flows
 
@@ -450,6 +463,133 @@ def test_a_file_with_such_flags_is_booked_and_kept_by_its_package(client, make_c
     flows = _money_flows(client, case_id)
     assert {(payer == "SYN-OWN", payee == "SYN-OWN", amount) for payer, payee, amount in flows} == {(True, False, "5.00"), (False, True, "7.00")}
     assert _money_flows(client, export_import(client, case_id)[1]) == flows
+
+
+CODED = [*FLAGGED, "币种", "余额", "摘要", "交易状态"]
+
+
+def coded(own, *moves, coin="CNY", memo="", state="", start=0):
+    """An account that opens with code 1 and pays by 0, its balances closing."""
+    rows = moved(*moves, codes=("1", "0"), own=own, start=start)
+    return [[*row[:-1], coin, row[-1], memo if not place else "", state if not place else ""] for place, row in enumerate(rows)]
+
+
+def asked_of(*rows, head=CODED):
+    """(source row, field, whether the flag code is what is asked) of every question, and the rows that count."""
+    plan = table_import.parse(lines(head, *rows), suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    questions = [(record["source_row"], json.loads(text)) for record in plan["records"]
+                 if (text := record["details"].get("amount_sign_question"))]
+    assert not any(key.startswith("_") for record in plan["records"] for key in record["details"])
+    return [(row, question["field"], "另一个代码" in question["reason"]) for row, question in questions], plan["rows"]
+
+
+@pytest.mark.parametrize("coin", ["CNY", "SYN-UNREAD"])
+@pytest.mark.parametrize("up", [False, True])
+def test_a_code_no_balance_shows_counts_against_the_other_and_asks_once(coin, up):
+    """The rows of 0 close as paid; 1 only opens the accounts, so it is received, and one row asks for all of them."""
+    rows = [*coded("SYN-OWN", 800, -100, -200, -50, coin=coin), *coded("SYN-TWO", 300, -20, -30, coin=coin)]
+    questions, counted = asked_of(*(rows[::-1] if up else rows))
+    ways = [("out" if row["payer_account"] in {"SYN-OWN", "SYN-TWO"} else "in", str(row["amount"])) for row in counted]
+    expected = [("in", "800.00"), ("out", "100.00"), ("out", "200.00"), ("out", "50.00"), ("in", "300.00"), ("out", "20.00"), ("out", "30.00")]
+    assert ways == (expected[::-1] if up else expected)
+    # A row asks one thing: the first row of the unread currency asks about it, the next opening row about the code.
+    assert questions == ([(4 if up else 2, "direction", True)] if coin == "CNY" else
+                         [(2, "currency", False), (4 if up else 6, "direction", True)])
+
+
+def test_one_account_of_an_unread_currency_asks_about_the_code_and_the_currency():
+    """Its only opening row leaves the currency to the next row that writes it."""
+    questions, counted = asked_of(*coded("SYN-OWN", 800, -100, -200, -50, coin="SYN-UNREAD"))
+    assert questions == [(2, "direction", True), (3, "currency", False)] and len(counted) == 4
+
+
+@pytest.mark.parametrize("chosen,expected", [([2], [(2, "currency", False)]), ([2, 3], [(2, "direction", True), (3, "currency", False)])])
+def test_a_currency_is_left_only_to_a_row_the_chosen_scope_counts(chosen, expected):
+    """Of a source of which only some rows are authorized, the others are held and ask nothing."""
+    head, rows = [*FLAGGED, "币种", "余额"], [row[:7] for row in coded("SYN-OWN", 800, -100, -200, -50, coin="SYN-UNREAD")]
+    raw = "\n".join(",".join(row) for row in (head, *rows)).encode()
+    scope = {"rows": chosen, "sha": sha256(raw).hexdigest(), "extent": [len(rows) + 1, len(head)]}
+    plan = table_import.parse(raw, suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True,
+                              _ordinary_source_posting=True, _posting_selection=scope)
+    assert [record["source_row"] for record in plan["records"] if record["disposition"] == "accepted"] == chosen
+    asked = [(record["source_row"], json.loads(text)) for record in plan["records"] if (text := record["details"].get("amount_sign_question"))]
+    assert [(row, question["field"], "另一个代码" in question["reason"]) for row, question in asked] == expected
+
+
+@pytest.mark.parametrize("coins,state,failed,expected", [
+    (("SYN-X", "SYN-X", "CNY"), "", (6,), [(5, "currency", False), (7, "direction", True)]),
+    (("CNY", "CNY", "CNY"), "", (5, 6), [(7, "direction", True)]),
+    (("SYN-X", "CNY", "CNY"), "", (6,), [(5, "currency", False), (7, "direction", True)]),
+    (("SYN-X", "CNY", "CNY"), "", (5,), [(6, "direction", True)]),
+    # One status code on every row is one question; its row withheld, each row no balance proves asks for itself.
+    (("CNY", "CNY", "CNY"), "9", (5,), [(2, "status", False), (6, "direction", True)]),
+    (("CNY", "CNY", "CNY"), "9", (2,), [(row, "status", False) for row in (5, 6, 7)])])
+def test_a_row_a_note_withholds_asks_nothing_and_leaves_no_question_unasked(coins, state, failed, expected):
+    opened = [row for place, coin in enumerate(coins, 1) for row in coded(f"SYN-{place}", 800 + place, coin=coin)]
+    rows = [[*row[:7], state] for row in (*coded("SYN-OWN", -100, -200, -50, start=1000), *opened)]
+    notes = [[f"以上第{row}行交易失败", *[""] * 7] for row in failed]
+    plan = table_import.parse(lines([*FLAGGED, "币种", "余额", "交易状态"], *rows, *notes), suffix=".csv", _structure_reading=True,
+                              _auto_event_profile=True, _amount_sign=True, _ordinary_source_posting=True)
+    assert [record["source_row"] for record in plan["records"][:6] if record["disposition"] != "accepted"] == list(failed)
+    asked = [(record["source_row"], json.loads(text)) for record in plan["records"]
+             if record["disposition"] == "accepted" and (text := record["details"].get("amount_sign_question"))]
+    assert [(row, question["field"], "另一个代码" in question["reason"]) for row, question in asked] == expected
+
+
+@pytest.mark.parametrize("case", ["reversed", "pending", "held"])
+def test_a_first_row_that_cannot_ask_leaves_the_code_to_the_next(case):
+    first = coded("SYN-OWN", 800, -100, -200, memo={"held": "冻结"}.get(case, ""), state={"pending": "处理中"}.get(case, ""))
+    if case == "reversed":
+        first = [["2024-01-01 09:00:00", "SYN-OWN", "SYN-PEER", "1", "70.00", "CNY", "70.00", "", ""],
+                 ["2024-01-01 09:05:00", "SYN-OWN", "SYN-PEER", "0", "70.00", "CNY", "0.00", "冲正", ""],
+                 *coded("SYN-OWN", -100, -200, start=0)]
+    questions, _ = asked_of(*first, *coded("SYN-TWO", 300, -20, -30))
+    assert [row for row, _, of_code in questions if of_code] == [len(first) + 2]
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+def test_a_row_that_is_held_on_one_sheet_leaves_the_code_to_another_sheet(missing):
+    """The first sheet's opening row has no time or no own account, so it does not count and asks nothing."""
+    from openpyxl import Workbook
+    held = coded("SYN-OWN", 800, -100, -200)
+    held[0][missing] = ""
+    book, stored = Workbook(), io.BytesIO()
+    book.remove(book.active)
+    for name, rows in (("甲", held), ("乙", coded("SYN-TWO", 300, -20, -30))):
+        sheet = book.create_sheet(name)
+        for row in (CODED, *rows):
+            sheet.append(row)
+    book.save(stored)
+    plan = table_import.parse(io.BytesIO(stored.getvalue()), suffix=".xlsx", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    asked = [(record["member_path"][-1], record["source_row"]) for record in plan["records"]
+             if "另一个代码" in record["details"].get("amount_sign_question", "")]
+    assert asked == [("2", 2)]
+
+
+@pytest.mark.parametrize("last,expected", [
+    # The only row of a currency nobody can read asks about it, and leaves the code to the next.
+    ([coded("SYN-3", 800)], [(5, "currency", False), (6, "direction", True)]),
+    # With no other row to ask about the code either, the currency is asked: money of no known currency counts nowhere.
+    ([], [(5, "currency", False)])])
+def test_a_code_never_takes_the_place_of_a_currency_only_one_row_can_ask_about(last, expected):
+    paid = coded("SYN-OWN", -100, -200, -50, start=1000)
+    questions, counted = asked_of(*paid, *coded("SYN-TWO", 800, coin="SYN-UNREAD"), *(row for rows in last for row in rows))
+    assert questions == expected and len(counted) == 4 + len(last)
+
+
+def test_a_currency_another_row_turns_out_to_name_is_asked_where_it_is_left_open():
+    """The second row of the unread currency writes what was booked, so only the first leaves its currency open."""
+    head = [*CODED[:7], "入账金额", "入账币种"]
+    rows = [*coded("SYN-OWN", -100, -200, -50, start=1000), *coded("SYN-TWO", 800, coin="SYN-UNREAD"), *coded("SYN-3", 800, coin="SYN-UNREAD")]
+    booked = [["", ""]] * 4 + [["800.00", "CNY"]]
+    questions, counted = asked_of(*([*row[:7], *more] for row, more in zip(rows, booked)), head=head)
+    assert questions == [(5, "currency", False), (6, "direction", True)]
+    assert [row["currency"] for row in counted] == ["CNY", "CNY", "CNY", "SYN-UNREAD", "CNY"]
+
+
+def test_two_codes_the_balances_both_show_ask_nothing():
+    questions, counted = asked_of(*coded("SYN-OWN", 5, -3, -7, 9, start=100))
+    assert not questions and len(counted) == 4
 
 
 def test_two_codes_wait_where_the_balances_leave_a_choice_or_do_not_close():

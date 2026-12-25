@@ -87,6 +87,28 @@ def test_another_balance_is_never_the_book_balance(heading):
     assert check("balance", 5, head=head).reason == assessed.SHAPE
 
 
+@pytest.mark.parametrize("field, heading, value", [
+    ("time_part", "业务时刻", "101530"), ("trade_time", "业务日期", "2026-01-01"), ("currency", "资金币别代号", "156")])
+def test_one_code_throughout_the_column_names_no_time_and_no_currency(field, heading, value):
+    # A branch number reads as a clock, a status as a currency number and a filing date as the postings' date.
+    asked = {7, 1} if field == "trade_time" else {7}
+    result = assessed.verify(region(asked=asked, extra=[(heading, [value] * 3)]), field, 7, PROFILE)
+    assert (result.status, result.reason) == ("refuted", assessed.SHAPE)
+    assert assessed.verify(region(asked={7}, extra=[("资金币别代号", ["人民币"] * 3)]), "currency", 7, PROFILE).supported
+
+
+def test_a_currency_named_for_another_sum_is_refused():
+    wrong = region(asked={7}, extra=[("原币币别代号", ["USD"] * 3)])
+    assert assessed.verify(wrong, "currency", 7, PROFILE).reason == assessed.SHAPE
+    beside = region(asked={7, 8}, extra=[("资金币别代号", ["USD"] * 3), ("折人民币", ["70.00", "210.00", "38.50"])])
+    assert assessed.verify(beside, "currency", 7, PROFILE).reason == assessed.SHAPE
+
+
+def test_a_serial_number_is_never_told_by_its_column():
+    asked = region(asked={7}, extra=[("账务流水标识", ["N001", "N002", "N003"])])
+    assert not assessed.verify(asked, "trade_no", 7, PROFILE).supported
+
+
 def test_the_scope_digest_follows_every_competing_cell():
     first = check("summary", 6, extra=[("开户行名称", ["甲", "乙", "丙"])])
     later = check("summary", 6, extra=[("开户行名称", ["甲", "乙", "丁"])])

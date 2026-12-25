@@ -19,13 +19,7 @@ from test_uniform35_reference import row, workbook
 
 @pytest.fixture
 def trial_first_reading(monkeypatch):
-    """Read the whole route as before the user's ruling of 2026-12-24 (F84, F85).
-
-    Known defect, reported to the import line: a trial upload still reads its first
-    preview that way while its session records the current reading, so the commit
-    reads other rows than the preview showed. test_trial_preview_and_commit_agree
-    holds the defect; these tests keep the route's safeguards until it is fixed.
-    """
+    """Read the whole route as before the user's ruling of 2026-12-24 (F84, F85), for the safeguards of its sessions."""
     monkeypatch.setattr(table_structure_reading, "fixes_headings", lambda version: False)
 
 
@@ -41,7 +35,10 @@ _WRONG = {"choice": "SEPARATE", "transaction": "C7", "voucher": "C8"}
 
 def original(client, cid, raw=_PAYLOAD, name="synthetic.csv", *, earlier=False):
     """Preview an original; ``earlier``: as a session prepared before F84 and F85 (structure reading v11)."""
-    value = preview(client, cid, raw, name)
+    with pytest.MonkeyPatch.context() as before:
+        if earlier:
+            before.setattr(table_structure_reading, "fixes_headings", lambda version: False)
+        value = preview(client, cid, raw, name)
     if earlier:
         [session] = imports.db.q_raw("select request_json from import_sessions where import_id=?", [value["import_id"]])
         request = json.loads(session["request_json"])
@@ -893,11 +890,7 @@ def test_reference_tail_still_rejects_a_row_with_unrecognized_currency(client, m
     assert job["result"]["ok"] == 2
 
 
-@pytest.mark.parametrize("trial_route", [
-    False,
-    pytest.param(True, marks=pytest.mark.xfail(strict=True, reason=(
-        "试用入口首次预览仍按旧读法扣下编号不同的行，提交却按新读法入账；已报导入线，修好后去掉本标记"))),
-])
+@pytest.mark.parametrize("trial_route", [False, True])
 def test_trial_preview_and_commit_agree(client, make_case, monkeypatch, trial_route):
     """User ruling of 2026-12-24: a voucher number unlike the transaction number holds no row back."""
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,) if trial_route else None, raising=False)

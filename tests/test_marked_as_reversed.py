@@ -80,10 +80,10 @@ def test_its_reversal_may_stand_in_another_file(client, make_case, back):
         _row(2, B, "30.00", "进", "", *back[:1], text=back[1]), _row(4, C, "7.00", "出")])
     cid = make_case("已冲正跨文件")
     _import(client, cid, "a.csv", paid)
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 1
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1
     _import(client, cid, "b.csv", taken)
     assert sorted(flow[2] for flow in _money_flows(client, cid)) == ["10.00", "7.00"]
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 0
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == 0
 
 
 @pytest.mark.parametrize("heading,mark", [("是否撤销", "是"), ("撤销标志", "是"), ("冲正状态", "是"), ("冲销标志", "Y"), ("撤销状态", "撤销"),
@@ -101,7 +101,7 @@ def test_a_reversal_takes_back_the_marked_row_that_did_not_move(client, make_cas
     _import(client, cid, "a.csv", _csv(head, rows[:3]))
     _import(client, cid, "b.csv", _csv(head, rows[3:] + [_row(9, C, "8.00", "出")]))
     assert sorted(flow[2] for flow in _money_flows(client, cid)) == ["30.00", "7.00", "8.00"]
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 0
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == 0
 
 
 @pytest.mark.parametrize("day", [2, 20])
@@ -124,7 +124,7 @@ def test_a_file_without_the_column_says_nothing_of_its_payments(client, make_cas
     _import(client, cid, "b.csv", _csv(head[:width], [row[:width] for row in more]))
     _import(client, cid, "c.csv", _csv(HEADERS, [_row(6, B, "30.00", "进", "69.00", text="冲正")[:-1], _row(7, C, "2.00", "出", "67.00")[:-1]]))
     assert sorted(flow[2] for flow in _money_flows(client, cid)) == ["1.00", "2.00", "30.00"]
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == dots
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == dots
 
 
 def test_the_balance_of_the_day_on_every_row_does_not_say_that_a_row_did_not_move():
@@ -163,7 +163,7 @@ def test_the_balances_around_a_reversal_tell_which_row_it_takes_back(client, mak
     _import(client, cid, "a.csv", _csv(head, rows[:3]))
     _import(client, cid, "b.csv", _csv(head, rows[3:] + [_row(9, C, "8.00", "出")]))
     assert sorted(flow[2] for flow in _money_flows(client, cid)) == sorted(["8.00", *(row[3] for row, way in zip(rows, ways) if way)]), why
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == 0, why
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == 0, why
 
 
 def test_two_marked_rows_that_did_not_move_one_after_the_other():
@@ -207,4 +207,4 @@ def test_what_did_not_move_is_no_part_of_the_balance_around_a_reversal(client, m
     _import(client, cid, "a.csv", _csv(head, rows[:first]))
     _import(client, cid, "b.csv", _csv(head, rows[first:] + [_row(9, C, "8.00", "出", "", "1" if heading == "是否成功" else "")]))
     assert sorted(flow[2] for flow in _money_flows(client, cid)) == sorted(["8.00", *(row[3] for row, way in zip(rows, ways) if way)]), why
-    assert source_ledger.question_counts(int(cid))["possible_reversal"] == dots, why
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == dots, why

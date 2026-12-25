@@ -354,8 +354,10 @@ def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_chain_o
         assert records[4]["details"]["possible_reversal_reason"]
 
 
-def test_ruling6_a_direct_read_two_ended_negative_is_registered_for_the_decision_channel(client, make_case):
+def test_ruling6_a_direct_read_two_ended_negative_is_registered_for_the_decision_channel(client, make_case, monkeypatch):
+    from earlier_program import earlier_program
     from test_mirror_pending_groups import export_import
+    earlier_program(monkeypatch)  # v179; 原币金额 alone is an ordinary amount since table-structure-reading-v15.
     case_id = make_case("Ruling 6 direct read")
     content = ("交易时间,付款方账号,收款方账号,原币金额,货币名称\n"
                "2030-03-04 09:10:11,0000100000001,0000200000002,-100.00,人民币\n"

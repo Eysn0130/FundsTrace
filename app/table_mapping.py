@@ -10,9 +10,10 @@ import re
 # Ordinary own-ledger statements only. Full labels nominate a role, never a
 # substring, a mixed account/card, a query condition or a numbered alternative.
 # The reader must still verify the actual cells of this region.
+DEPOSIT_WITHDRAWAL = ("存取", "存/取", "存取标志", "存取标识", "存取方向")  # 存 received, 取 paid: v14 on.
 ORDINARY_ROLES = {
     "direction": ("出进标志", "借贷标志借借贷贷", "交易方向(D:借|C:贷)", "借贷方向“D”-借“C”-贷",
-                  "资金收付标志", "借贷方", "增减标志", "进出标识", "交易主体的出入账标识"),
+                  "资金收付标志", "借贷方", "增减标志", "进出标识", "交易主体的出入账标识", *DEPOSIT_WITHDRAWAL),
     "self_account": ("本人账号", "核算账号", "我行账户", "客户帐号", "开户账号"),
     "self_card": ("本人卡号",),
     "counter_account": ("对方帐户", "对方记账账号", "对方交易账号"),

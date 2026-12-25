@@ -21,7 +21,7 @@ journal kept what the bank states has no `stated` entry until it is read again.
 import json
 import re
 
-from app import account_keys, db, feedback_limits, table_structure_reading as structure, table_tiered_headers
+from app import account_keys, db, feedback_limits, source_ledger, table_structure_reading as structure, table_tiered_headers
 
 STEP, LEAST = 1000, 2000
 # Of the times that change from row to row, how many may run against the order of the list.
@@ -254,7 +254,7 @@ def _goes_on(case_id, end, last, sources):
                        exists (select 1 from flow_sources s join import_records r on r.case_id=s.case_id
                                and r.source_id=s.source_id and r.record_no=s.source_row
                                where s.case_id=f.case_id and s.flow_id=f.id and s.source_id=? and r.member_path=?) as known
-                from near left join flows f on f.case_id=? and f.id=near.flow_id
+                from near left join {source_ledger.settled_flows_sql(case_id, every=True)} f on f.case_id=? and f.id=near.flow_id
                 where near.source_row=(select {nearest}(source_row) from near)""",
                 [*bound, held["source_row"], end["self_account"], end["source_id"], end["member_path"], int(case_id)])
             if len(beside) == 1 and not beside[0]["known"] and beside[0]["trade_time"] is not None:
@@ -272,7 +272,7 @@ _ELSEWHERE = f"""own as (
         where s.case_id=? and s.source_id=? and r.member_path=?
     ), other as (
         select distinct f.id, s.source_id, r.member_path, f.trade_time, f.balance, f.self_account, {_MOVED} as moved
-        from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        from {{book}} f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
         join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
         where f.case_id=? and s.source_id in (select unnest(?::varchar[]))
           and f.id not in (select flow_id from own where flow_id is not null)
@@ -288,8 +288,9 @@ def _meets(case_id, end, last, sources):
     before, meets it; so does another original whose next posting is no further off than nearly all of this list's are."""
     after = end["listed"] == "forward"
     side, nearest = (">", "min") if after else ("<", "max")
+    book = source_ledger.settled_flows_sql(case_id, every=True)
     bound = [int(case_id), end["source_id"], end["member_path"], int(case_id), sources, end["self_account"], last["currency"]]
-    beside = [row for row in db.q_raw(f"""with {_ELSEWHERE}
+    beside = [row for row in db.q_raw(f"""with {_ELSEWHERE.replace("{book}", book)}
             select source_id, member_path, trade_time, balance, moved, self_account
             from other where trade_time {side}= ? and (trade_time=?
                 or trade_time=(select {nearest}(trade_time) from other where trade_time {side} ?))""",
@@ -306,7 +307,7 @@ def _meets(case_id, end, last, sources):
     members = {(row["source_id"], row["member_path"]) for row in unstated if row["source_id"] == end["source_id"]}
     if not members:
         return False
-    before = {(row["source_id"], row["member_path"]) for row in db.q_raw(f"""with {_ELSEWHERE}
+    before = {(row["source_id"], row["member_path"]) for row in db.q_raw(f"""with {_ELSEWHERE.replace("{book}", book)}
             select distinct source_id, member_path from other where trade_time {"<" if after else ">"} ?""",
             [*bound, last["trade_time"]])}
     return bool(members - before)
@@ -316,7 +317,7 @@ def _continued(case_id, end, sources):
     """(whether another member goes on from the last row, whether the nearest posting elsewhere meets it)."""
     if not end["elsewhere"] or end["flow"] is None or end["listed"] is None:
         return False, False
-    [last] = db.q_raw(f"select f.trade_time, f.balance, f.currency, {_MOVED} as moved from flows f where f.case_id=? and f.id=?",
+    [last] = db.q_raw(f"select f.trade_time, f.balance, f.currency, {_MOVED} as moved from {source_ledger.settled_flows_sql(case_id, every=True)} f where f.case_id=? and f.id=?",
                       [int(case_id), end["flow"]])
     if last["trade_time"] is None:
         return False, False

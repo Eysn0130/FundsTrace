@@ -827,6 +827,7 @@ def _explicit_metadata(case_id, flow_ids):
     # Even an empty list of matched registrations can make the planner
     # hash the whole journal, including its JSON. Resolve the keys first,
     # then read just those record numbers within each source.
+    from .source_ledger import settled_flows_sql
     marks = ",".join("?" for _ in flow_ids)
     query = f"""
         select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
@@ -834,7 +835,7 @@ def _explicit_metadata(case_id, flow_ids):
         from flow_sources fs
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
-        join (select case_id,id,self_account,currency from flows where case_id=? and id in ({marks})) f
+        join (select case_id,id,self_account,currency from {settled_flows_sql(case_id, every=True)} where case_id=? and id in ({marks})) f
           on f.case_id=fs.case_id and f.id=fs.flow_id
         left join (select case_id,flow_id,entity_id from resolved_endpoints
                    where case_id=? and role='self' and flow_id in ({marks})) o

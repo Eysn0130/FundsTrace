@@ -106,7 +106,7 @@ def test_a_day_order_decides_only_dates_the_column_leaves_open(path, member):
 
 @places
 def test_a_named_header_row_opens_a_table_no_rule_recognised(path, member):
-    head = tuple({"交易时间": "办理时点", "交易金额": "本次数额"}.get(name, name) for name in HEAD)
+    head = tuple({"交易时间": "办理时点", "交易金额": "账面金额"}.get(name, name) for name in HEAD)
     content = _table(head, (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1"))
     plan = _read(content, path=path)
     assert _questions(plan, member) == [{"header_row": None, "column_index": None, "field": None,
@@ -121,7 +121,7 @@ def test_a_named_header_row_opens_a_table_no_rule_recognised(path, member):
 
 @places
 def test_a_named_header_row_and_admitted_columns_read_the_table(path, member):
-    head = tuple({"交易时间": "本笔时间戳", "交易金额": "本次数额"}.get(name, name) for name in HEAD)
+    head = tuple({"交易时间": "本笔时间戳", "交易金额": "账面金额"}.get(name, name) for name in HEAD)
     content = _table(head, (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1"))
     plan = _read(content, path=path, header_rows={member: [1]}, model_columns={(member, 1): {
         "trade_time": (2, table_import.ADMITTED_COLUMN), "amount": (3, table_import.ADMITTED_COLUMN)}})
@@ -229,7 +229,7 @@ def test_an_order_another_region_disproves_is_refused():
     assert [day for _, day in _rows(plan, "table.csv")[1]] == ["2026-04-03", "2026-04-25"]
 
 
-UNREAD = tuple({"交易时间": "本笔时间戳", "交易金额": "本次数额"}.get(name, name) for name in NOTED)
+UNREAD = tuple({"交易时间": "本笔时间戳", "交易金额": "账面金额"}.get(name, name) for name in NOTED)
 CHOSEN = {"trade_time": (2, table_import.ADMITTED_COLUMN), "amount": (3, table_import.ADMITTED_COLUMN)}
 
 
