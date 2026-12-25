@@ -354,6 +354,7 @@ test('a file is called missing only when this answer says it was made, and it is
   for (const said of ['已生成 汇总.xlsx。', '已保存 报告.docx 和 汇总.xlsx。', '根据 招行.xlsx 已生成 汇总.xlsx。', '汇总.xlsx 已保存到本案文件夹。', '已生成名为“汇总.xlsx”的表格。', '已生成名为 汇总.xlsx 的 Excel 文件，存入本案文件夹。',
     '已把 流水.xlsx 转成 汇总.xlsx 并保存。', '已由程序生成 汇总.xlsx。']) assert.equal(missing(said), '汇总.xlsx', said);
   for (const name of ['数据报告.docx', '对比报告.docx', '工作报告.docx', '按月汇总.xlsx', '对比表.xlsx', '从业人员名单.xlsx']) assert.equal(missing(`已生成 ${name}。`), name);
+  assert.deepEqual(claims('对账单.xlsx 已生成。', [{ name: '账单.xlsx' }]).missing.map(one => one.name), ['对账单.xlsx']);
   for (const name of ['费用报告.docx', '核对报告.docx', '信用报告.docx']) assert.equal(missing(`${name} 已生成。`), name);
 });
 
