@@ -54,12 +54,15 @@ _COUNTS = {}
 
 
 def undecided_groups(case_id):
-    """Each currency's groups not decided yet, counted as the exported workbook's 待认定组数 is, for the whole case."""
-    from app import funds_projection, same_side_pairs
+    """Each currency's groups not decided yet, counted as the exported workbook's 待认定组数 is, for the whole
+    case, its rows whose registered question is open included: one each."""
+    from app import funds_projection, same_side_pairs, source_ledger
     counts = funds_projection.undecided_by_currency(
         case_id, [row["group_key"] for row in raw_query(
             "select group_key from mirror_groups where case_id=? and verdict is null", [case_id])],
         [group["group_key"] for group in same_side_pairs.undecided_groups(case_id)])
+    for currency, count in source_ledger.question_counts(source_ledger.open_questions(case_id)).items():
+        counts[currency] = counts.get(currency, 0) + count
     return [{"currency": currency, "count": count} for currency, count in sorted(counts.items())]
 
 

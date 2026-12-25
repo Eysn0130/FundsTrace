@@ -1105,8 +1105,9 @@ def test_an_evidence_archive_record_and_a_table_row_read_alike_in_either_order(c
     """Review of 6f70b3c, item 1: an evidence folder's archive record and C.csv's row.
 
     The same reference (SYN-E1, spelled SYN_E1 in C): one payment in either
-    order. C without a reference: two payments with a dot in either order,
-    and C's import note says so.
+    order. C without a reference: one as well. Both write both ends whole and
+    alike, the second, amount and currency too, and a cell one file leaves
+    out contradicts nothing (rulings of 2026-12-24; formerly two and a dot).
     """
     from test_folder_evidence import accepted
     from app import db
@@ -1122,11 +1123,8 @@ def test_an_evidence_archive_record_and_a_table_row_read_alike_in_either_order(c
     if variant == "same":
         assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
     else:
-        assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
-        if folder_first:
-            notes = " ".join(row["r"] or "" for row in db.q_raw(
-                "select json_extract_string(details_json,'$.reason') r from import_records where case_id=?", [case_id]))
-            assert "并待核" in notes and "不参与同侧待核" not in notes
+        folded = db.q_raw("select count(distinct flow_id)-count(distinct kept_id) n from same_side_folds where case_id=?", [case_id])[0]["n"]
+        assert (count - folded, same_side_pairs.undecided_count(case_id)) == (1, 0)
 
 
 def test_tables_archives_and_evidence_tables_meet_pending_pairs_by_one_rule():
@@ -1245,7 +1243,7 @@ def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_a
     """Review of 4720ea7, item 2: the source's own rule compares originals cell by cell; numbers alone
     prove nothing. Coordinator ruling 2026-12-04, item 1: whichever comes second, both rows are counted
     and pending beside each other (a dot), in either order; nothing is held in silence."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case()
     files = list(_by_original(kind, variant))
@@ -1265,7 +1263,8 @@ def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_a
     # of the coordinator's later ruling: the same number unproved, or a missing or possibly different
     # one, is a payment of its own with a dot (``unproved`` or ``possible``). On 27b3468 (1, 0, 1) for
     # "same" (the later row held, no dot) and (2, 0, 0) for "possible" (no dot); before that (1, 0, 1).
-    assert (count, same_side_pairs.undecided_count(case_id), held) == (2, 1, 0)
+    # Since posting-identity-v14 the bank rows, one transaction number and one balance in one second, are one.
+    assert (count, same_side_pairs.undecided_count(case_id), held) == ((2, 1, 0) if kind == "direct" else (1, 0, 0))
 
 
 @pytest.mark.parametrize("variant", ["same", "possible"])
@@ -1294,8 +1293,9 @@ def test_a_trial_table_row_and_a_table_row_alike_are_counted_and_pending_in_eith
         and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
     # Ruling 2026-12-04 (item 5): a possibly different number makes a payment of its own (formerly 1);
     # item 1 of the later ruling: so does the same number unproved, and both carry a dot (27b3468: (1, 0)
-    # for "same", (2, 0) for "possible").
-    assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
+    # for "same", (2, 0) for "possible"). Since posting-identity-v14 one transaction number and one balance in
+    # one second are one payment.
+    assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
 
 
 def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judgeable(client, database, make_case, monkeypatch):

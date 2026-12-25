@@ -1807,8 +1807,9 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
             if (source_profiles[source_id] in table_import.SOURCE_LEDGER_PROFILES
                     or source_profiles[source_id] in table_import.CSV_DIRECT_ORIGINAL_PROFILES):
                 detail_fields |= table_import.table_amount_sign.DETAILS_FIELDS
-                if (isinstance(details, dict) and table_import.table_amount_sign.QUESTION in details
-                        and not table_import.table_amount_sign.valid_question(details[table_import.table_amount_sign.QUESTION])):
+                sign = table_import.table_amount_sign
+                if isinstance(details, dict) and any(field in details and not sign.valid_question(details[field])
+                                                     for field in (sign.QUESTION, sign.PARTY_FIELD)):
                     _invalid("收付方向待决问题无效")
                 if (isinstance(details, dict) and table_import.table_amount_sign.POSTING_FIELD in details
                         and table_import.table_amount_sign.read_posting(details[table_import.table_amount_sign.POSTING_FIELD]) is None):
@@ -1844,7 +1845,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
                         table_import.table_amount_sign.POSTING_LIMIT if field == table_import.table_amount_sign.POSTING_FIELD else
-                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
+                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
             if source_ledger.OWN_CARD_FIELD in details:
@@ -2368,10 +2369,27 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 linked = current_facts.get((source_id, record["record_no"]))
                 actual = (linked,) if linked is not None else ()
             for flow in actual:
-                _table_cancellation_flow(details, flow, table_cancellations)
+                _table_cancellation_flow(details, flow, table_cancellations, _not_adopted(record))
 
 
-def _table_cancellation_flow(details, flow, policy):
+def _not_adopted(record):
+    """The facts a duplicate states and was not booked under (import_reprints.adopt), its own observation retained."""
+    details = record["details"]
+    if record["disposition"] != "duplicate" or "cancellation_role" in details:
+        return frozenset()
+    try:
+        basis = json.loads(details.get("table_structure_basis") or "{}")
+    except (TypeError, ValueError):
+        return frozenset()
+    support = basis.get("duplicate_support") if isinstance(basis, dict) else None
+    fields = support.get("not_adopted") if isinstance(support, dict) else None
+    if (not isinstance(fields, list) or not all(isinstance(field, str) for field in fields)
+            or not re.fullmatch(r"[0-9a-f]{64}", str(support.get("observed_sha256")))):
+        return frozenset()
+    return frozenset(fields) & {"trade_no", "self_account", "currency"}
+
+
+def _table_cancellation_flow(details, flow, policy, not_adopted=frozenset()):
     """Bind slim source evidence to an actual flow authorized by its record role.
 
     Without a retained flow the original digest remains a historical commitment;
@@ -2401,10 +2419,12 @@ def _table_cancellation_flow(details, flow, policy):
                            and (basis == "none" and not stated
                                 or basis == "legacy_voucher_fallback" and stated
                                 and details["cancellation_reference_sha256"] != policy.hash_value(stated)))
+    # A row that prints a posting stated already is booked under the facts of that posting. What it observed itself
+    # keeps its digests; it pairs nothing.
     if (details["cancellation_time"] != actual_time
             or details["cancellation_movement"] != "positive" and not signed_read
-            or details["cancellation_scope_sha256"] not in actual_scopes
-            or details["cancellation_reference_sha256"] != primary_reference and not unbound_placeholder):
+            or details["cancellation_scope_sha256"] not in actual_scopes and not {"self_account", "currency"} & not_adopted
+            or details["cancellation_reference_sha256"] != primary_reference and not unbound_placeholder and "trade_no" not in not_adopted):
         _invalid("自动表格成员观察与保留流水事实不一致")
     if "cancellation_amount" not in details:
         return

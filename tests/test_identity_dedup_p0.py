@@ -699,7 +699,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     request = json.loads(stored["request_json"])
     # F47 (2026-12-04) reads issued numbers by their role: duplicate reading version 5 (was 4).
     # F77 (2026-12-09): a placeholder transaction number states no number: version 7.
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 12
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 14
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -967,12 +967,13 @@ def test_rows_of_one_table_numbered_apart_under_one_transaction_number_are_one_p
     assert (first["ok"], first["rows_dup"], paid) == (2, 1, [(1, "100.00")])
 
 
-def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_is_pending(client, make_case):
-    """Another table's ordinal says nothing, but nor is that row a plain copy once its time is respelled."""
+def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_is_that_row(client, make_case):
+    """Another table's ordinal says nothing, and nor does the spelling of the time: the transaction number, the
+    balance and the second are the same (posting-identity-v14)."""
     row = lambda number, moment: [number, "SYN-P-A", "SYN A", "SYN-P-B", "SYN B", "借", "100.00", "900.00", moment,
                                   "BANK20261201001234", "CNY"]
     first, second, paid, dispositions = _paid_case(client, make_case, [row("1", MOMENT)], [row("3", SPACED)], ORDINAL_HEAD)
-    assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 0, ["unresolved"], [(1, "100.00")])
+    assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 1, ["duplicate"], [(1, "100.00")])
     first, second, paid, dispositions = _paid_case(client, make_case, [row("1", MOMENT)], [row("3", MOMENT)], ORDINAL_HEAD)
     assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 1, ["duplicate"], [(1, "100.00")])
 

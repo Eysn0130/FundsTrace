@@ -1072,11 +1072,18 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
         affected = set(same_side) | set(same_side.values())
         by_id = {r["id"]: r for r in records if r["id"] in affected}
         fields = ("self_account", "payer_account", "payee_account", "currency", "amount",
-                  "balance", "trade_time", "trade_time_utc")
+                  "balance", "trade_time", "trade_time_utc", "raw_self_account")
+
+        def listed(copy, kept):
+            # A table of payers and payees states the kept row once more and names no book of its own.
+            return (not copy["self_account"] and copy["balance"] in (None, kept["balance"])
+                    and all(copy[name] == kept[name] for name in fields if name not in ("self_account", "raw_self_account", "balance")))
+
         copies = {key for key, kept in same_side.items() if key in by_id and kept in by_id
                   and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)
-                  and all(by_id[key][name] == by_id[kept][name] or name in ("payer_account", "payee_account")
-                          and not (by_id[key][name] and by_id[kept][name]) for name in fields)}
+                  and (all(by_id[key][name] == by_id[kept][name] or name in ("payer_account", "payee_account")
+                           and not (by_id[key][name] and by_id[kept][name]) for name in fields)
+                       or listed(by_id[key], by_id[kept]))}
 
     def reach(row):
         stamp, flow_id = row["trade_time"], int(row["id"])

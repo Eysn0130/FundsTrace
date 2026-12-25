@@ -1,4 +1,8 @@
-"""A summary decision changes text, never the count of an unchanged payment."""
+"""A summary decision changes text, never the count of an unchanged payment.
+
+Since posting-identity-v14 a row of the same second, amount, side and ends is that payment whether or not either
+file had its summary read, and whatever the summary says (rulings of 2026-12-24): it is a repeat, not a question.
+"""
 import json
 from decimal import Decimal
 
@@ -74,13 +78,16 @@ def test_unadopted_summary_cannot_book_the_same_export_twice(
     assert "summary" not in view["mapping"]
     second = _complete(client, case, view)
     _assert_book(database, case, 4, "11.00")
-    assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (0, 0, 4)
+    assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (0, 4, 0)
     assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {
         "货款", "代发工资", "水电费", "交通费"}
     _, restored = export_import(client, case)
     _assert_book(database, restored, 4, "11.00")
     if not archive:
+        # The later export states each payment as well: they stay until it is withdrawn too.
         _withdraw(client, case, first)
+        _assert_book(database, case, 4, "11.00")
+        _withdraw(client, case, second)
         _assert_book(database, case, 0, None)
         again = _complete(client, case, _preview(client, case, later, carrier))
         assert again["ok"] == 4
@@ -119,7 +126,7 @@ def test_unadopted_first_cannot_gain_a_second_payment_when_manually_confirmed(
     assert _submit(client, case, view, suggestion).status_code == 422
     second = _submit(client, case, view, suggestion, confirmed_by_user=True).raise_for_status().json()
     result = _complete(client, case, second)
-    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 0, 4)
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
     _assert_book(database, case, 4, "11.00")
     assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {""}
 
@@ -141,7 +148,7 @@ def test_a_summary_adopted_unaided_cannot_book_an_earlier_import_again(
     _assert_book(database, case, 4, "11.00")
 
 
-def test_an_extra_occurrence_and_a_different_literal_do_not_use_the_same_old_flow_twice(
+def test_an_extra_occurrence_is_another_payment_and_a_different_summary_is_not(
         client, database, make_case, measured):
     case = make_case("SYN same ledger expansion")
     # No balances to attest a repeated print. One more identical physical
@@ -150,16 +157,17 @@ def test_an_extra_occurrence_and_a_different_literal_do_not_use_the_same_old_flo
                       for s in _ledger().decode().splitlines()) + "\n").encode()
     _adopt(client, case, raw)
     _, restored = export_import(client, case)
-    for cid, expanded in ((case, raw + raw.splitlines()[1] + b"\n"),
-                          (restored, raw.replace("货款".encode(), "薪资".encode()))):
+    for cid, expanded, more in ((case, raw + raw.splitlines()[1] + b"\n", 1),
+                                (restored, raw.replace("货款".encode(), "薪资".encode()), 0)):
         result = _complete(client, cid, preview(client, cid, expanded))
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (
-            1, 0, 4 if cid == case else 3)
-        _assert_book(database, cid, 5, "12.25")
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (more, 4, 0)
+        _assert_book(database, cid, 4 + more, "12.25" if more else "11.00")
 
 
-def test_an_independent_transaction_code_can_distinguish_a_reused_mapped_number(
+def test_an_independent_transaction_code_tells_no_posting_of_one_number_and_balance_apart(
         client, database, make_case, measured):
+    """Ruling of 2026-12-24 (07:50): own account, second, amount, side, transaction number and moving balance alike
+    are one posting, whatever another code beside them says."""
     case = make_case("SYN two numbers")
     lines = _data("交易流水号").decode().splitlines()
     raw = ("\n".join([lines[0] + ",交易唯一编码", *[f"{line},{n:06d}" for n, line in enumerate(lines[1:], 1)]])
@@ -168,8 +176,8 @@ def test_an_independent_transaction_code_can_distinguish_a_reused_mapped_number(
     _, restored = export_import(client, case)
     for cid in (case, restored):
         result = _complete(client, cid, preview(client, cid, raw.replace(b",000001", b",000101")))
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 0, 3)
-        _assert_book(database, cid, 5, "12.25")
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
+        _assert_book(database, cid, 4, "11.00")
 
 
 @pytest.mark.parametrize("same", [False, True])
@@ -241,15 +249,15 @@ def test_missing_number_spellings_cannot_hide_an_omitted_summary(
     else:
         _adopt(client, case, first)
     _, archived = export_import(client, case)
-    # Three equivalent absences and one real, independently stated number.
+    # Three equivalent absences, and a number only one file writes: the balance after each is one, so are they.
     for cid in (case, archived):
         view = preview(client, cid, with_numbers(["N/A", "", "/", "SYN-PAY-4"]))
         if reverse:
             [decision] = _offers(client, cid, view)
             view = _submit(client, cid, view, decision, confirmed_by_user=True).raise_for_status().json()
         result = _complete(client, cid, view)
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 0, 3)
-        _assert_book(database, cid, 5, "15.25")
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
+        _assert_book(database, cid, 4, "11.00")
 
 
 def _optional_row(heading, *, number_heading=None, number="", text="交通费", tail=""):
@@ -270,7 +278,7 @@ def _one_summary(client, case, data, *, manual=False, name="A.csv"):
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("archive", [False, True])
-def test_only_a_unique_unassigned_summary_can_match_another_description_heading(
+def test_a_summary_under_another_heading_is_the_same_payment(
         client, database, make_case, measured, reverse, archive):
     case = make_case("SYN heading replacement")
     chosen = _optional_row("业务附言")
@@ -283,7 +291,7 @@ def test_only_a_unique_unassigned_summary_can_match_another_description_heading(
         _, case = export_import(client, case)
     result = (_one_summary(client, case, chosen, manual=True) if reverse else
               _complete(client, case, preview(client, case, plain, "B.csv")))
-    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 0, 1)
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 1, 0)
     _assert_book(database, case, 1, "3.25")
     _, restored = export_import(client, case)
     _assert_book(database, restored, 1, "3.25")
@@ -294,13 +302,13 @@ def test_only_a_unique_unassigned_summary_can_match_another_description_heading(
     ("交易摘要信息,交易摘要信息", "交通费,交通费"),
     ("交易摘要信息", "薪资"), ("上笔交易摘要", "交通费"), ("经办机构", "交通费"),
 ])
-def test_competing_or_unrelated_columns_are_not_a_renamed_summary(
+def test_a_column_one_file_lacks_or_another_summary_is_no_other_payment(
         client, database, make_case, measured, heading, text):
     case = make_case("SYN ambiguous optional columns")
     _one_summary(client, case, _optional_row("业务附言"))
     later = _complete(client, case, preview(client, case, _optional_row(heading, text=text), "B.csv"))
-    assert (later["ok"], later["rows_dup"], later["table_summary"]["unresolved"]) == (1, 0, 0)
-    _assert_book(database, case, 2, "6.50")
+    assert (later["ok"], later["rows_dup"], later["table_summary"]["unresolved"]) == (0, 1, 0)
+    _assert_book(database, case, 1, "3.25")
 
 
 @pytest.mark.parametrize("reverse,empty,number_heading", [
@@ -403,11 +411,67 @@ def test_a_v8_package_without_the_unassigned_number_cannot_justify_folding(
         assert (n, total, [len(g) for g in questions]) == (2, "6.50", [1])
 
 
-def test_no_generic_pending_between_different_adopted_descriptions(client, make_case, measured):
+def test_a_number_only_one_file_writes_is_asked_whatever_the_summaries_say(client, make_case, measured):
+    """Another summary is no other payment (ruling of 2026-12-24): the pair is asked as one with one summary is."""
     from test_same_side_pending import _state
     case = make_case("SYN two declared descriptions")
     _one_summary(client, case, _optional_row("业务附言"))
     other = _optional_row("交易摘要信息", number_heading="交易唯一编码", number="200201", text="租金")
     _one_summary(client, case, other, manual=True, name="B.csv")
     count, amount, _, pending = _state(client, case)
-    assert (count, amount, pending) == (2, "6.50", [])
+    assert (count, amount, pending) == (2, "6.50", [[((("A.csv", 2),), (("B.csv", 2),))]])
+
+
+@pytest.mark.parametrize("carrier", ["uploads", "zip"])
+@pytest.mark.parametrize("texts", [("转账", "往来"), ("转账", ""), ("货款", "退款")])
+def test_the_two_sides_of_a_transfer_count_whatever_each_writes_for_its_text(client, database, make_case, carrier, texts):
+    """One number, second and amount, no balance: the payee's row was withheld when its 摘要 read otherwise."""
+    import io
+    import zipfile
+
+    case, ends = make_case("Synthetic two sides"), ("99870000011112345678", "99870000022287654321")
+
+    def book(own, peer, flag, text):
+        rows = [f"2052-08-{day:02d} 11:20:3{day % 9},{own},{'借' if day % 2 else '贷'},{100 + day * 7}.00,,9998{day:03d}{own[-4:]},Q{own[-3:]}{day:04d},转账"
+                for day in range(1, 28, 3)]
+        rows.append(f"2052-08-28 10:55:47,{own},{flag},2500.00,,{peer},M10022783107484751,{text}")
+        return "\n".join(["交易时间,本方账号,借贷标志,交易金额,账户余额,对方账号,流水号,摘要", *rows, ""]).encode()
+    files = [("a.csv", book(*ends, "借", texts[0])), ("b.csv", book(*ends[::-1], "贷", texts[1]))]
+    if carrier == "zip":
+        box = io.BytesIO()
+        with zipfile.ZipFile(box, "w") as archive:
+            for name, data in files:
+                archive.writestr(name, data)
+        files = [("both.zip", box.getvalue())]
+    for file in files:
+        _complete(client, case, preview(client, case, file[1], file[0]))
+    assert database.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [case]) == [{"n": 0}]
+    found = database.q_raw("select self_account own,summary from flows where case_id=? and amount=2500 order by own", [case])
+    assert [(row["own"], row["summary"] or "") for row in found] == list(zip(ends, texts))
+
+
+@pytest.mark.parametrize("heading,version,switch", [("摘要名称", 13, "summary_names"), ("文字摘要", 13, "summary_names"),
+                                                    ("摘要描述", 4, "summary_descriptions")])
+@pytest.mark.parametrize("numbered", [False, True])
+def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_left_unread(
+        client, database, make_case, monkeypatch, heading, version, switch, numbered):
+    """Review of 0b8ab7f1: three rows recorded without their text stood beside the same three of the longer export."""
+    from app import table_structure_reading
+    from app.services import imports, upgrade_reread
+
+    def export(count):
+        rows = [f"2030-04-{n:02d} 09:12:3{n},SYN-OWN,SYN-PEER,出,{10 + n}.00,人民币,转账" + (f",NO{n}" if numbered else "")
+                for n in range(1, count + 1)]
+        return "\n".join([f"交易时间,本方账号,对方账号,收付标志,交易金额,币种,{heading}" + (",交易流水号" if numbered else ""), *rows, ""]).encode()
+    case = make_case("Synthetic unread summary")
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, "summary_names", lambda: False)
+        old.setattr(table_structure_reading, switch, lambda: False)
+        old.setattr(table_structure_reading, "POLICY", f"table-structure-reading-v{version}")
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 53)
+        old.setitem(imports._READING_GATES, "table_structure", (version, table_structure_reading.REPREVIEW))
+        _complete(client, case, preview(client, case, export(3), "short.csv"))
+    assert database.q_raw("select count(*) n,max(coalesce(summary,'')) text from flows where case_id=?", [case]) == [{"n": 3, "text": ""}]
+    _complete(client, case, preview(client, case, export(5), "long.csv"))
+    assert database.q_raw("select count(*) n,sum(amount) total from effective_flows where case_id=?", [case]) == [
+        {"n": 5, "total": Decimal("65.00")}]
