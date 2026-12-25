@@ -237,6 +237,11 @@ def snapshot_table(name, sql, params=None):
     _read_state.tables[name] = (sql, list(params or []))
 
 
+def snapshot_macro(signature, sql):
+    """A table macro of this private read snapshot, found before the database's macro of the same name (``case_book``)."""
+    _read_state.connection.execute(f"create temp macro {signature} as table " + sql)
+
+
 def snapshot_tables():
     """What this thread's read snapshot keeps: ``{name: (sql, params)}``."""
     return _read_state.tables if in_read_snapshot() else {}
