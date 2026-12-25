@@ -1,7 +1,7 @@
 """Cell texts, amounts and times read by the Rust module against the Python code that defines them."""
 import ast
 from datetime import datetime
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext, ROUND_DOWN, ROUND_UP
 from itertools import islice
 import os
 from pathlib import Path
@@ -245,14 +245,22 @@ def test_exact_money(monkeypatch):
     for value in (*others, *decimals):
         alike("money_decimal", money, money.money_decimal, value, monkeypatch)
     assert sum(alike("money_decimal", money, money.money_decimal, text, monkeypatch) for text in texts) > 10_000
+    # The precision and rounding of the caller do not reach the result.
+    for context in (Context(prec=3), Context(prec=60, rounding=ROUND_UP), Context(prec=1, rounding=ROUND_DOWN, clamp=1)):
+        with localcontext(context):
+            for value in (*decimals, *texts[:200]):
+                alike("money_decimal", money, money.money_decimal, value, monkeypatch)
     kept = [Decimal(number).scaleb(-2) for number in range(-1200, 1200)]
     assert sum(alike("money_decimal", money, money.money_decimal, value, monkeypatch) for value in kept) == len(kept)
 
 
 def test_identifiers(monkeypatch):
+    class Written(str):
+        pass
+
     call = bank_posting_pairs._identifier
     rng = random.Random(17)
-    values = [None, 5, b"1", "", " ", "0", "0.0-_ 0", "000", "0001", " A1 ", "\x1cA1\t", "A\x001", "A\u200b1", "\u200bA1", "null", "NULL", "NaN", "n/a", "N/A",
+    values = [None, 5, b"1", Written(" A1 "), Written("0"), "", " ", "0", "0.0-_ 0", "000", "0001", " A1 ", "\x1cA1\t", "A\x001", "A\u200b1", "\u200bA1", "null", "NULL", "NaN", "n/a", "N/A",
               "Unknown", "unknown1", "未知", "不详", "无", "无1", "---", "...", "a", "é1", "１２３", "ﬀ", "K", "A" * 128, "A" * 129, " " + "A" * 128 + " ",
               "甲" * 128, "甲" * 129, "\ud800", *(value for value in written_in_the_tests() if isinstance(value, str)),
               *("".join(rng.choices("0a -_./\t甲é\x7f", k=rng.randrange(6))) for _ in range(20000)), *map(chr, range(0x110000))]
