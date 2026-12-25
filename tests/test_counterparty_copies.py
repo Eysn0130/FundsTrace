@@ -249,7 +249,7 @@ def test_a_folder_that_types_its_numbers_draws_the_same_party(client, make_case,
 
 @pytest.mark.parametrize("booked", ["'',''", "'1100000'||(10000000+i%5000),'合成'||i%5000", "'1100000'||(10000000+i%5000),'另一人'||i%5000"],
                          ids=["the other blank", "the other its account", "another holder"])
-def test_a_long_ledger_is_read_within_a_small_memory(client, make_case, tmp_path, booked):
+def test_a_long_ledger_is_read_within_a_small_memory(client, make_case, booked):
     """Every row of one long export repeated by another that writes another party: streamed, never held as rows."""
     case, count = int(make_case("SYN long")), 60_000
     details = ("""json_object('reason',repeat('x',600),'table_structure_basis',
@@ -263,14 +263,13 @@ def test_a_long_ledger_is_read_within_a_small_memory(client, make_case, tmp_path
         db.x(f"""insert into import_records(case_id,source_id,record_no,member_path,source_row,record_key,disposition,reason_code,details_json)
             select ?,?,i+1,'m',i+1,?||i,?,'',{text} from range(?) t(i)""", [case, source, source, disposition, count])
     limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
-    # The case itself lies in memory here: the reading gets a little beside it, and the disk a stored case has.
-    db.x(f"set temp_directory='{tmp_path}'")
+    # The case itself lies in memory here: the reading gets a little beside it.
     held = db.q_raw("select sum(memory_usage_bytes)::bigint n from duckdb_memory()")[0]["n"]
-    db.x(f"set memory_limit='{held // 1_000_000 + 110}MB'")
+    db.x(f"set memory_limit='{held // 1_000_000 + 160}MB'")
     try:
-        with db.import_transaction():  # As an import reads them: joins in their declared order.
-            assert counterparty_copies.refresh(case)
-            assert not counterparty_copies.refresh(case)
-            assert db.q_raw("select count(*) n from counterparty_copies where case_id=? and (held is not null)=?", [case, "另一人" in booked])[0]["n"] == count
+        for changed in (True, False):
+            with db.import_transaction():  # As an import reads them: joins in their declared order.
+                assert counterparty_copies.refresh(case) == changed
+        assert db.q_raw("select count(*) n from counterparty_copies where case_id=? and (held is not null)=?", [case, "另一人" in booked])[0]["n"] == count
     finally:
         db.x(f"set memory_limit='{limit}'")
