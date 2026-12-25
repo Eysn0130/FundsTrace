@@ -11,7 +11,7 @@ A row whose original settles its direction takes no answer, and one the original
 import json
 import threading
 
-from app import db, source_ledger, table_amount_sign
+from app import counterparty, db, source_ledger, table_amount_sign
 
 from . import import_column_decision, imports, upgrade_reread
 from .cases import ServiceError
@@ -82,6 +82,30 @@ def answer(case_id, source_id, answers):
         db.x("delete from import_upload_staging where import_id=?", [new_id])
     threading.Thread(target=imports._run, args=(new_id,), daemon=True, name=f"import-{new_id[:8]}").start()
     return {"import_id": new_id, "started": True, "case_id": str(case_id)}
+
+
+def draw(case_id, source_id, request):
+    """Put the rows just given a direction on every canvas that holds all the other records of their import, which
+    named them only as waiting (``open_rows``). A canvas the user chose some records for is left as chosen."""
+    places = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way}
+    if not places:
+        return
+    answered = {row["flow_id"] for row in db.q_raw("""select r.member_path,r.source_row,f.flow_id from import_records r
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[]))""",
+        [case_id, source_id, sorted({row for _, row in places})]) if (row["member_path"], int(row["source_row"])) in places}
+    shown = {row["id"] for row in db.q_raw(f"""select f.id from effective_visible_flows_among(?,
+          (select coalesce(list(flow_id),[]) from flow_sources where case_id=? and source_id=?)) f
+        where {counterparty.SQL_DRAWABLE}""", [case_id, case_id, source_id])}
+    given = shown & answered
+    others = shown - given
+    if not given or not others:
+        return
+    db.x("""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
+            select ?,g.flow_id,c.canvas_id from (select unnest(?::bigint[]) flow_id) g,
+              (select canvas_id from tracked_flows where case_id=? and flow_id in (select unnest(?::bigint[]))
+               group by canvas_id having count(distinct flow_id)=?) c""",
+         [case_id, sorted(given), case_id, sorted(others), len(others)])
 
 
 PAGE_SIZE = 50

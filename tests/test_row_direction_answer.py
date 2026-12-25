@@ -188,6 +188,25 @@ def test_open_rows_are_listed_with_their_amounts_until_they_are_answered(client,
         where t.case_id=?""", [case])[0]["n"] == 2
 
 
+def test_an_answered_row_is_drawn_where_the_rest_of_its_import_is(client, database, opened):
+    case = opened(table(line(2, "", "50.00"), line(3, "进", "70.00"), line(4, "进", "90.00")))
+    chosen = client.post("/api/canvases/save", json={"case_id": case, "name": "部分", "snapshot": {}}).json()["canvas_id"]
+    flows = [row["id"] for row in database.q_raw("select id from effective_flows where case_id=? order by id", [case])]
+    for canvas, ids in ((0, flows), (chosen, flows[:1])):
+        assert client.post("/api/track", json={"case_id": case, "canvas_id": canvas, "flow_ids": ids}).status_code == 200
+
+    def drawn():
+        return [[edge["total"] for edge in client.get("/api/graph", params={"case_id": case, "canvas_id": canvas}).json()["edges"]]
+                for canvas in (0, chosen)]
+
+    first = drawn()
+    settle(client, database, case, "in")
+    whole, part = first
+    assert [sum(map(float, edges)) for edges in drawn()] == [sum(map(float, whole)) + 50, sum(map(float, part))]
+    settle(client, database, case, None)
+    assert drawn() == first
+
+
 def test_a_row_answer_keeps_the_main_account_the_user_set(client, database, opened):
     case = opened(table(line(2, "", "50.00")))
     before = database.q_raw("select account,source from main_accounts where case_id=? order by account", [case])

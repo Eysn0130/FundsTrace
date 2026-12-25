@@ -10,7 +10,9 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | --- | --- | --- |
 | `GET /cases` | `with_counts=false` | `CaseList`；`with_counts=true` 时每案另有 `flow_count`、`account_count`、`undecided_groups`，大案首次读取需数秒，界面应先出列表再补数 |
 | `POST /cases` | `CaseCreate`，`name` | 201 `Case`；名称唯一冲突 409 |
-| `GET /cases/{case_id}/stats` | 无 | `CaseStats`，流水数、账户数、批次数、金额合计，`currency_counts`、`tmin/tmax/time_basis`、`undecided_groups` |
+| `GET /cases/{case_id}/stats` | 无 | `CaseStats`，流水数、账户数、批次数、金额合计，`currency_counts`、`tmin/tmax/time_basis`、`undecided_groups`、`undecided_rows`（收付方向未定的原行，按币种给条数和金额）、`answered_rows`（用户已指定方向的条数） |
+| `GET /cases/{case_id}/row-directions` | `page=1`，每页 50 | `RowDirectionPage`，收付方向未定或由用户指定的原行，未定的在前 |
+| `POST /cases/{case_id}/imports/{source_id}/row-directions` | `rows`，每项 `member_path`、`source_row`、`direction`（`in`、`out` 或 `null` 收回） | `CommitStarted`，`import_id` 是接替原登记的新导入，照普通导入轮询 |
 | `GET /cases/{case_id}/flows` | `account`、`kw`、`page=1`、`page_size=50`、`time_from/time_to`、`min_amount/max_amount`、`currency`、`sort=time_desc` | `FlowPage`，`items/total/page/page_size`，及筛选范围的 `cnt`、`amount_totals` |
 | `GET /cases/{case_id}/flows/{flow_id}/sources` | `page=1`、`page_size=50` | `FlowSourceList`，来源摘要、源行口径及首次／重复关联 |
 | `GET /cases/{case_id}/sources/{source_id}/file` | 无 | 本案已登记的原始上传文件；附件流，`Cache-Control: no-store` |

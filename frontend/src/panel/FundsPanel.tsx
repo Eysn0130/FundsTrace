@@ -68,6 +68,12 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const [importOpen, setImportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [directionsOpen, setDirectionsOpen] = useState(false);
+  const directionsLink = useRef<HTMLButtonElement>(null), directionsLeft = useRef(false);
+  // An answer reads the case again, so the control the dialog was opened from is a new one when it closes.
+  useEffect(() => {
+    if (directionsOpen) directionsLeft.current = true;
+    else if (directionsLeft.current && stats) { directionsLeft.current = false; directionsLink.current?.focus({ preventScroll: true }); }
+  }, [directionsOpen, stats]);
   const [historyImportId, setHistoryImportId] = useState<string | undefined>();
   const [resumeSession, setResumeSession] = useState<ImportSession | undefined>();
   const [returnToHistory, setReturnToHistory] = useState(false);
@@ -246,8 +252,8 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
           {coverage.length > 0 && <small>{coverage.join(' · ')}</small>}</div>
         {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong>
-          {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
-            收付待定{(stats.undecided_rows ?? []).map(item => ` ${count(item.count)} 条 ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0 条'}</button>}</div>}
+          {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
+            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}</div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
       </section>
