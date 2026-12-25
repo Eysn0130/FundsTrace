@@ -1028,11 +1028,24 @@ _SPACED_CODE = re.compile(r"(?<![A-Za-z])[A-Z]\s+[A-Z]\s+[A-Z](?![A-Za-z]|\s+[A-
 _INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
 
 
+# Everyday names of a currency, and those a person's name may hold (罗美金, 王瑞郎): before an account's word and at the
+# start of a word or behind one that says whose account it is, they are the usual name (对公美金账户交易明细).
+_OTHER_CURRENCY_NAMES = {
+    "美金": "美元", "美钞": "美元", "加元": "加拿大元", "加币": "加拿大元", "港纸": "港元", "英磅": "英镑", "欧罗": "欧元", "新币": "新加坡元",
+    "新加坡币": "新加坡元", "坡币": "新加坡元", "纽币": "新西兰元", "台币": "新台币", "韩元": "韩币", "泰币": "泰铢", "瑞郎": "瑞士法郎",
+    "葡币": "澳门元", "马币": "林吉特", "令吉": "林吉特", "卢布": "俄罗斯卢布", "卢比": "印度卢比"}
+_OTHER_CURRENCY_WORDS = re.compile(
+    r"(?:(?<![\u4e00-\u9fff])|(?<=对公)|(?<=对私)|(?<=公司)|(?<=单位)|(?<=企业)|(?<=集团)|(?<=个人)|(?<=银行)|(?<=支行)|(?<=分行)|(?<=本行)|(?<=活期)|(?<=定期))"
+    rf"(?:{'|'.join(sorted(_OTHER_CURRENCY_NAMES, key=len, reverse=True))})"
+    r"(?=\s*(?:一般|基本|专用)?(?:[账帐]户|[账帐]号|户(?!名)|存款|活期|定期|储蓄|现钞|现汇|卡(?!号)|交易|往来|流水|明细|对?[账帐]单))")
+
+
 def _closed_spaces(text):
     """A note text without the blanks and zero-width characters written inside a label, a currency name or its code, the
     other common words for the yen and the dollar written as the usual ones."""
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
     text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text).replace("美圆", "美元")
+    text = _OTHER_CURRENCY_WORDS.sub(lambda found: _OTHER_CURRENCY_NAMES[found[0]], text)
     if not re.search(r"\s", text):
         return text
     text = _SPACED_CHARACTERS.sub(lambda found: re.sub(r"\s+", "", found[0]), text)

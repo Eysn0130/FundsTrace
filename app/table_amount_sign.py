@@ -122,6 +122,7 @@ CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 OPPOSED_FLAG_REASON = "收付标志的字母与文字相反，余额核不出方向，先按文字计入"
+DEBT_REASON = "表头或说明提到贷款、欠款，看不出余额是存款还是欠款；全表先按存款余额的变动计入"
 OPPOSED_BALANCE_REASON = "收付标志的字母与文字相反，先按本行交易前后余额计入"
 KIND_REASON = "交易类型写的收付与金额正负号相反，已按正负号计入：负为付出、正为收入"
 REPAID_REASON = "本表只有还款是负数，可能是信用卡账单；原表没有写明，已按负为付出、正为收入计入"
@@ -482,8 +483,9 @@ def repayment_only(text):
 
 def card_ledger(cells):
     """Whether header or preamble cells mark a credit card or other liability ledger."""
+    from .table_structure_reading import exported_codes
     texts = [_stated(text) for text in cells if isinstance(text, str) and text]
-    if any(marker in text for text in texts for marker in CARD_MARKERS):
+    if any(marker in text for text in texts for marker in CARD_MARKERS) or exported_codes() and names_loan(cells):
         return True
     return (any(name in text for text in texts for name in CARD_LAST4)
             and any(name in text for text in texts for name in CARD_POSTING_DATE))
@@ -493,6 +495,23 @@ _CARD_TITLE = re.compile(
     r"(?:\d{4}年(?:\d{1,2}月)?|[^，,。；;：:]{0,12}(?:银行|信用社|农商行))?(?:个人|客户|持卡人|本人)?(?:信用卡|贷记卡)"
     r"(?:账户|帐户|人民币|个人|电子|本期|当期|历史|月度|消费|交易){0,3}(?:对账单|对帐单|账单|帐单|明细表?|流水|清单|记录){1,2}")
 _BRACKETED = re.compile(r"[（(\[【〔][^（）()\[\]【】〔〕]*[)）\]】〕]")
+
+
+_LOAN = r"(?:个人|公司|单位|对公|客户|住房|公积金|消费|经营性?|流动资金|固定资产|按揭|抵押|质押|担保|小额|信用|商业|短期|中期|长期){0,4}贷款"
+_LOAN_TITLE = re.compile(
+    rf"(?:\d{{4}}年(?:\d{{1,2}}月)?|[^，,。；;：:]{{0,12}}(?:银行|信用社|农商行))?{_LOAN}"
+    r"(?:账户|帐户|分户|人民币|电子|本期|历史|交易|往来){0,3}(?:对账单|对帐单|账单|帐单|明细账?|明细表?|流水|清单){1,2}")
+_LOAN_KIND = re.compile(rf"(?:本)?(?:账户|帐户|账号|产品|业务)(?:类型|类别|性质|种类|用途)[:：]?{_LOAN}(?:账?帐?户)?")
+
+
+def names_loan(cells):
+    """Whether a whole cell above the header titles the table as a loan's own account (贷款账户明细), or the account's
+    kind is written as one (账户类型：贷款账户, in one cell or two). A lender's name, the account a loan is repaid from
+    and what a loan's money paid title nothing."""
+    texts = ["".join(_BRACKETED.sub("", unicodedata.normalize("NFKC", text)).split()) if isinstance(text, str) else "" for text in cells]
+    return balance_kind(cells) == "owed" and any(
+        _LOAN_TITLE.fullmatch(text) or _LOAN_KIND.fullmatch(text) or _LOAN_KIND.fullmatch(text + after) and text and after
+        for text, after in zip(texts, [*texts[1:], ""]))
 
 
 def names_card(cells):
@@ -2564,6 +2583,26 @@ def _balance_meaning(ledger, moved):
     return shown or (heading if heading == "owed" else None), bool(shown)
 
 
+def _ask_of_debt(facts, final, fallback):
+    """Balances read as money held beside words of a debt (贷款, 欠款), with no flag or column to compare them with: the
+    first row they alone tell says so for its table, which the title does not call a loan's (names_loan)."""
+    tables = defaultdict(list)
+    for fact in facts:
+        tables[fact["path"], fact["header"]].append(fact)
+    for rows in tables.values():
+        if (not {"owed", "unclear"} & {fact.get("balance_kind") for fact in rows}
+                or any(fact.get("card_ledger") or fact["flag"] or fact["column"] for fact in rows)):
+            continue
+        for fact in sorted(rows, key=lambda fact: fact["row"]):
+            key = fact["path"], fact["row"]
+            found = final if key in final else fallback
+            kind, *told = found.get(key, ("",))
+            if kind == "direction" and told[1] in {RUNNING_BASIS, CODE_BASIS}:
+                if not told[3:] or not told[3]:
+                    found[key] = (kind, *told[:2], told[2] if told[2:] else False, DEBT_REASON)
+                break
+
+
 def _titled_debt(ledger, meaning):
     """Whether the table itself is titled a credit card's bill (names_card) and nothing shows money held. A card that
     a note beside a deposit names (信用卡自动还款), and 消费 or 还款 in a summary, title nothing."""
@@ -3828,6 +3867,9 @@ def decide(facts, unlocated, failed=()):
             result[key] = outcome
         return result
 
+    from .table_structure_reading import exported_codes
+    if exported_codes():
+        _ask_of_debt(as_written, final, fallback)
     outcomes = {**final, **fallback}
 
     def posting(fact):
