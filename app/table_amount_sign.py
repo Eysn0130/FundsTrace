@@ -1196,6 +1196,19 @@ def valid_question(value):
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))
 
 
+def open_facts(value):
+    """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts."""
+    try:
+        item = json.loads(value)
+        numbers = [Decimal(item[key]) for key in ("amount", "balance") if item[key] is not None and type(item[key]) is str]
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return None
+    if (set(item) != {"account", "currency", "amount", "balance"} or any(not (item[key] is None or isinstance(item[key], str)) for key in item)
+            or not all(number.is_finite() for number in numbers) or (item["amount"] or "0").startswith("-")):
+        return None
+    return item
+
+
 def _clock(fact):
     return datetime.fromisoformat(fact["time"])
 

@@ -1530,6 +1530,11 @@ def _large(case_id):
     return 2 * _record_count(case_id) > PACKAGE_SAFE_RECORDS
 
 
+def over_package_limit(case_id):
+    """Whether the case's journals, as they stand, are more than one package member holds."""
+    return _record_count(case_id) > PACKAGE_SAFE_RECORDS
+
+
 def _memory_failure(row):
     # The failed receipt survives the user's request to retry (state pending).
     return json.loads(row.get("summary_json") or "{}").get("error") in ("MemoryError", "OutOfMemoryException")

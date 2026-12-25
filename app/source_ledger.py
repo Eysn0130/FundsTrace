@@ -1578,7 +1578,7 @@ def _answered_rows(case_id):
 
 
 def _open_rows(case_id):
-    from .table_amount_sign import OPEN_ROW, QUESTION
+    from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
     asked = [item for item in open_questions(case_id) if item["field"] == "direction" and item["state"] == "pending"]
     if not asked:
         return []
@@ -1587,21 +1587,22 @@ def _open_rows(case_id):
             select r.source_id,r.record_no,r.member_path,r.source_row,s.filename,a.currency,
                 json_extract_string(r.details_json,'$.{QUESTION}') question,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
-                json_extract_string(json_extract_string(r.details_json,'$.{OPEN_ROW}'),'$.amount') amount,
-                json_extract_string(json_extract_string(r.details_json,'$.{OPEN_ROW}'),'$.account') stream
+                json_extract_string(r.details_json,'$.{OPEN_ROW}') facts
             from asked a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
             join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         )
         select * from rows order by filename,source_id,record_no""",
         [*([item[key] for item in asked] for key in ("source_id", "record_no", "currency")), case_id])
-    owners = _stream_owners(case_id, {row["stream"] for row in found} - {None})
+    # A row read before these facts were written, or whose facts do not read, is listed without an amount.
+    facts = [open_facts(row["facts"]) or {"amount": None, "account": None} for row in found]
+    owners = _stream_owners(case_id, {row["account"] for row in facts} - {None})
     items = []
-    for row in found:
+    for row, stated in zip(found, facts):
         question, clocks = json.loads(row["question"]), json.loads(row["clocks"] or "{}").get("values", ())
         times = {clock["wall_clock"] or clock["raw"] for clock in clocks if clock["role"] in ("transaction", "unspecified")}
         items.append({**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename", "currency")},
-                      "amount": None if row["amount"] is None else format(Decimal(row["amount"]), ".2f"),
-                      "account": owners.get(row["stream"]), "trade_time": times.pop() if len(times) == 1 else None,
+                      "amount": None if stated["amount"] is None else format(Decimal(stated["amount"]), ".2f"),
+                      "account": owners.get(stated["account"]), "trade_time": times.pop() if len(times) == 1 else None,
                       "note": question["reason"],
                       "summary": next((cell["raw"] for cell in question["cells"] if cell["role"] == "summary" and cell["raw"]), "")})
     return items

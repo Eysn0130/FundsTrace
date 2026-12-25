@@ -108,6 +108,29 @@ def draw(case_id, source_id, request):
          [case_id, sorted(given), case_id, sorted(others), len(others)])
 
 
+# What a registration wrote of its own. Verdicts and labels follow the original to the new one; the rest is derived again.
+_REGISTRATION = ("import_records", "import_members", "flow_sources", "import_identity_cells", "source_number_cells",
+                 "source_number_members", "source_number_unnamed", "evidence_sources", "import_source_operations", "import_sources")
+
+
+def forget_replaced(case_id, old_id, new_id):
+    """Inside the write that replaced ``old_id``: drop that registration where it only held an earlier answer, so that
+    answering again and again keeps the first reading of the original and the current one, not one journal per answer.
+    A case whose journals a package could not hold twice (``upgrade_reread.PACKAGE_SAFE_RECORDS``) keeps the current one."""
+    [old] = db.q_raw("select suffix,sha256,request_json from import_sessions where import_id=?", [old_id])
+    if not (json.loads(old["request_json"] or "{}").get(import_column_decision.ANSWERING)
+            or upgrade_reread.over_package_limit(case_id)):
+        return
+    for table in _REGISTRATION:
+        db.x(f"delete from {table} where case_id=? and source_id=?", [case_id, old_id])
+    db.x("delete from import_column_decisions where import_id=?", [old_id])
+    db.x("update import_intake_sessions set import_id=? where case_id=? and import_id=?", [new_id, case_id, old_id])
+    # Its copy of the original is deleted by its registration, never directly (imports.purge_deleted_case_uploads).
+    db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
+         [old_id, old["suffix"], old["sha256"], imports._now()])
+    db.x("delete from import_sessions where import_id=?", [old_id])
+
+
 PAGE_SIZE = 50
 
 

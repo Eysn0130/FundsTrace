@@ -1813,6 +1813,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     _invalid("收付方向待决问题无效")
                 if isinstance(details, dict) and sign.ANSWER in details and not sign.answered(details[sign.ANSWER]):
                     _invalid("用户指定的收付方向无效")
+                if isinstance(details, dict) and sign.OPEN_ROW in details and sign.open_facts(details[sign.OPEN_ROW]) is None:
+                    _invalid("收付方向未定的原行事实无效")
                 if (isinstance(details, dict) and table_import.table_amount_sign.POSTING_FIELD in details
                         and table_import.table_amount_sign.read_posting(details[table_import.table_amount_sign.POSTING_FIELD]) is None):
                     _invalid("冲正行所写的事实无效")

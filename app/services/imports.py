@@ -2592,7 +2592,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     # Failed parsing never creates a retained original.
     parsed, created, staged, reference_basis, member_isolation = None, False, False, None, None
     status_policy = table_import.TRANSACTION_STATUS_POLICY if surface == "v1" and intake_trial and not is_pdf else None
-    row_directions = import_column_decision.kept_rows(review_of or redo_probe_of)
+    # An interrupted import's own answers go before those of the import it replaces.
+    row_directions = import_column_decision.kept_rows(redo_probe_of or review_of)
     try:
         if cancelled.is_set():
             raise _PreviewCancelled()
@@ -3022,6 +3023,8 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_ready_evidence.require_revision(session, revision, renew=renew)
         request = json.loads(session.get("request_json") or "{}")
         request.pop(_ACCEPTED_REVISION, None)
+        # What the user confirms next is the preview, its rows' answers included, no longer those answers alone.
+        request.pop(import_column_decision.ANSWERING, None)
         if revision is None:
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
@@ -4229,6 +4232,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if request.get(import_column_decision.ANSWERING):
                 from . import import_row_direction_answer
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
+                import_row_direction_answer.forget_replaced(session["case_id"], request[REREAD_REPLACES_KEY], import_id)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
@@ -6283,6 +6287,8 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                                            for path, reading in confirmed.items()):
                 # The user confirmed more than this preview read.
                 raise ServiceError(409, PDF_INTERRUPTED, _errors[PDF_INTERRUPTED])
+            if import_column_decision.ANSWERING in frozen:
+                taken[import_column_decision.ANSWERING] = frozen[import_column_decision.ANSWERING]
             if replaced:
                 # A failed check rolls this temporary manifest back before
                 # deferred revocation runs. Match the original acceptance.

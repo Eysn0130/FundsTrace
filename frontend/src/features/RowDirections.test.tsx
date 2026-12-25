@@ -66,3 +66,18 @@ it('says why a direction was refused and reads the rows again',async()=>{
   expect((screen.getByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}) as HTMLSelectElement).value).toBe('');
   expect(settled).not.toHaveBeenCalled();
 });
+
+it('goes on with the rows that moved up when some of a page were answered, and keeps the focus on the control used',async()=>{
+  const own=client({rowDirections:vi.fn(async(page=1)=>({...listed(),page,total:60}))});
+  render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={vi.fn()} onClose={vi.fn()}/>);
+  const used=await screen.findByRole('combobox',{name:'合成.csv原始第 3 行收付方向'}) as HTMLSelectElement;
+  used.focus();
+  fireEvent.change(used,{target:{value:'in'}});
+  await waitFor(()=>expect(used.disabled).toBe(false));
+  expect(document.activeElement).toBe(used);
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  await waitFor(()=>expect(own.rowDirections).toHaveBeenLastCalledWith(1,expect.any(AbortSignal)));
+  expect(own.rowDirections).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  await waitFor(()=>expect(own.rowDirections).toHaveBeenLastCalledWith(2,expect.any(AbortSignal)));
+});

@@ -13,7 +13,7 @@ import openpyxl
 import pytest
 
 from app import source_ledger, table_import
-from app.services import upgrade_reread
+from app.services import imports, upgrade_reread
 from test_automatic_table_import import preview
 from test_cross_source_support import register
 from test_direction_values import reread, values
@@ -265,3 +265,75 @@ def test_a_stop_in_between_leaves_the_former_import_as_it_was(client, database, 
     assert (state(client, database, case), source(database, case)) == (before, old)
     settle(client, database, case, "in")
     assert state(client, database, case) == (sorted([*BASE, (False, "50.00")]), 0)
+
+
+class _Unstarted:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def start(self):
+        pass
+
+
+@pytest.mark.parametrize("first,then", [(None, "in"), ("out", "in"), ("out", None)])
+@pytest.mark.parametrize("updated", [False, True])
+def test_an_answer_the_program_stopped_on_is_given_at_the_next_start(client, database, opened, monkeypatch, updated, first, then):
+    case = opened(table(line(2, "", "50.00")))
+    if first:
+        settle(client, database, case, first)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(imports.threading, "Thread", _Unstarted)
+        started = ask(client, database, case, then)
+    assert started.status_code == 200, started.text
+    new = started.json()["import_id"]
+    [row] = database.q_raw("select request_json from import_sessions where import_id=?", [new])
+    request = json.loads(row["request_json"])
+    if updated:
+        request[imports._CODE_IDENTITY_KEY] = "another program"
+    database.x("update import_sessions set owner_token='previous process',request_json=? where import_id=?", [json.dumps(request), new])
+    imports.recover_interrupted()
+    job = waited(database, new)
+    assert (job["stage"], job["error_code"]) == ("done", None)
+    [item] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+    assert (item["source_row"], item["direction"]) == (3, then)
+
+
+def test_answering_again_and_again_keeps_the_first_reading_and_the_last(client, database, opened, monkeypatch):
+    case = opened(table(line(2, "", "50.00")))
+    origin = source(database, case)
+
+    def kept():
+        ids = {row["import_id"] for row in database.q_raw("select import_id from import_sessions where case_id=?", [case])}
+        for table_name in ("import_sources", "import_records", "import_source_operations"):
+            assert {row["source_id"] for row in database.q_raw(f"select distinct source_id from {table_name} where case_id=?", [case])} == ids
+        return ids
+
+    for way in ("in", "out", None, "in"):
+        settle(client, database, case, way)
+        assert kept() == {origin, source(database, case)}
+    package = client.get(f"/api/cases/{case}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    [item] = client.get(f"/api/v1/cases/{restored.json()['case_id']}/row-directions").json()["items"]
+    assert item["direction"] == "in"
+    # Where a package could not hold two journals, the current one alone stays.
+    monkeypatch.setattr(upgrade_reread, "PACKAGE_SAFE_RECORDS", 5)
+    settle(client, database, case, "out")
+    assert kept() == {source(database, case)}
+
+
+def test_a_package_whose_open_row_states_no_amount_is_refused(client, database, opened):
+    case = opened(table(line(2, "", "50.00")))
+    [row] = database.q_raw("""select source_id,record_no,details_json from import_records
+        where case_id=? and contains(details_json,'row_direction_open')""", [case])
+    details = json.loads(row["details_json"])
+    facts = json.loads(details["row_direction_open"])
+    for amount in ("not a number", "NaN", "-1.00", 50):
+        details["row_direction_open"] = json.dumps({**facts, "amount": amount})
+        database.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?",
+                   [json.dumps(details, ensure_ascii=False), case, row["source_id"], row["record_no"]])
+        package = client.get(f"/api/cases/{case}/export").content
+        assert client.post("/api/cases/import", files={"file": ("a.fundcase", package)}).status_code == 400
+        # Read in place, such a row waits with its amount unknown.
+        [listed] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+        assert (listed["amount"], listed["direction"]) == (None, None)

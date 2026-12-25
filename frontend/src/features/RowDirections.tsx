@@ -24,8 +24,16 @@ export async function settleRowDirection(client: FundsCaseClientV1, sourceId: st
 
 /** ``settled``: the direction shown comes from the whole column, so that there is no answer of the row to take back. */
 export function RowDirectionSelect({ value, place, disabled, settled = false, onChange }: { value: RowWay; place: string; disabled: boolean; settled?: boolean; onChange: (value: RowWay) => void }) {
-  return <select className="ft-row-direction" aria-label={`${place}收付方向`} value={value ?? ''} disabled={disabled}
-    onChange={event => onChange((event.target.value || null) as RowWay)}>
+  // The control that was used is disabled while its answer is written, and takes the focus back after it.
+  const control = useRef<HTMLSelectElement>(null), used = useRef(false);
+  useEffect(() => {
+    if (disabled || !used.current) return;
+    used.current = false;
+    const now = document.activeElement;
+    if (!now || now === document.body || now.contains(control.current)) control.current?.focus({ preventScroll: true });
+  }, [disabled]);
+  return <select ref={control} className="ft-row-direction" aria-label={`${place}收付方向`} value={value ?? ''} disabled={disabled}
+    onChange={event => { used.current = true; onChange((event.target.value || null) as RowWay); }}>
     {!(settled && value) && <option value="">待定</option>}<option value="in">收入</option><option value="out">支出</option>
   </select>;
 }
@@ -47,6 +55,9 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
     }).catch(reason => { if (!controller.signal.aborted) setError((reason as Error).message); });
     return () => { unlink(); controller.abort(); };
   }, [client, scopeSignal, page, reload]);
+  // Answered rows move behind those that wait: what follows them is then this same page, read again.
+  const answered = useRef(false);
+  const next = () => { if (answered.current) { answered.current = false; setReload(value => value + 1); } else setPage(page + 1); };
   async function choose(row: RowDirectionPage['items'][number], direction: RowWay) {
     const controller = writing.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
     setBusy(`${row.source_id}:${row.record_no}`); setError('');
@@ -55,6 +66,7 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
       // The other rows of that file now belong to the import that replaced it; every row keeps its place in the list.
       setData(current => current && { ...current, items: current.items.map(item => item.source_id !== row.source_id ? item
         : { ...item, source_id: job.import_id, direction: item.record_no === row.record_no ? direction : item.direction }) });
+      answered.current = true;
       onSettled();
     } catch (reason) {
       if (!controller.signal.aborted) { setError((reason as Error).message); setReload(value => value + 1); }
@@ -82,6 +94,6 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
       {data && !data.items.length && <div className="empty-state"><h3>没有收付待定的原行</h3></div>}
     </div>
     {pages > 1 && <div className="source-pagination"><button className="ft-text-button" disabled={page <= 1 || !!busy} onClick={() => setPage(page - 1)}>上一页</button><span>{page} / {pages}</span>
-      <button className="ft-text-button" disabled={page >= pages || !!busy} onClick={() => setPage(page + 1)}>下一页</button></div>}
+      <button className="ft-text-button" disabled={page >= pages || !!busy} onClick={next}>下一页</button></div>}
   </Modal>;
 }
