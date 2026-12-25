@@ -12608,7 +12608,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         base, factor, unit = _header_parts(headers[index], profile)
         chosen = {}
         if manual_mapping_evidence and field in table_financial.MONEY_FIELDS:
-            base, chosen = _chosen_money(headers[index], profile, currency=_currency_known(headers, index, candidates))
+            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")),
+                                          alone=_original_alone(headers, index, candidates))
         explicit = {"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "source_name": _text(headers[index]), "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", **chosen}
         if profile in TIME_ROLE_PROFILES and field in {"trade_time", "time_part"}:
             explicit["time_role"] = _source_time_role(base)
@@ -13260,25 +13261,39 @@ _NO_CURRENCY_WORDS = re.compile("[当當今每昨本][日]|[增参參追附外�
 _SCALED_YUAN = re.compile("[十百千万萬亿億]+[元圆圓]")
 
 
-def _currency_known(headers, index, candidates):
-    """Whether a chosen 原币 column needs no more word of its currency: a currency column says it, or nothing in the
-    heading row speaks of one and the sum is yuan as any other. 外币 says itself that it is not."""
-    return bool(candidates.get("currency")) or (
-        table_structure_reading.original_is_yuan_unless_stated() and not _FOREIGN_MONEY.search(_text(headers[index]))
-        and not any(place != index and (_CURRENCY_HEADING_LIKE.search(_text(header)) or re.search("[币幣汇匯]", _text(header)))
-                    for place, header in enumerate(headers)))
+# A heading that speaks of a rate or a conversion, whatever the sums beside it are called.
+_EXCHANGE = re.compile("汇率|匯率|汇价|匯價|外汇|外匯|钞汇|鈔匯|牌价|牌價|兑|兌|折|等值")
+# The same sum's own balance or half: 原币收入 beside 原币支出.
+_ORIGINAL_PART = re.compile("原[币幣](?:账户|交易|本次)?(?:余额|(?:收入|支出|转入|转出|借方|贷方|存入|取出)(?:发生额|金额|数额|额)?)")
 
 
-def _chosen_money(heading, profile, *, currency=False):
-    """``_chosen_money_parts`` as (base, the column's factor, unit and currency)."""
-    base, factor, unit = _chosen_money_parts(heading, profile, currency=currency)
+def _original_alone(headers, index, candidates):
+    """Whether nothing in the heading row but a bound currency column speaks of a currency, a conversion or another
+    sum: only then is a chosen 原币 column yuan where no currency is written, as any other sum."""
+    if not table_structure_reading.original_is_yuan_unless_stated():
+        return False
+    bound = {item["index"] for item in candidates.get("currency", ())}
+    for place, header in enumerate(headers):
+        text = _norm(_text(header))
+        if place == index or place in bound or _ORIGINAL_PART.fullmatch(text):
+            continue
+        if (_CURRENCY_HEADING_LIKE.search(text) or _EXCHANGE.search(text) or "币" in text or "幣" in text or other_sum(text)
+                or _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text))):
+            return False
+    return True
+
+
+def _chosen_money(heading, profile, *, currency=False, alone=False):
+    """``_chosen_money_parts`` as (base, the column's factor, unit and currency). ``currency``: a currency column is
+    bound; ``alone``: see ``_original_alone``."""
     text = unicodedata.normalize("NFKC", _text(heading))
+    named = _FOREIGN_MONEY if alone else _OTHER_CURRENCY  # 外币 says itself that it is not yuan
+    base, factor, unit = _chosen_money_parts(heading, profile, currency=currency or not named.search(text))
     foreign = _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text)) and not _CONVERTED.search(text)
     home = bool(_HOME_CURRENCY.search(text)) and not foreign
     item = {"factor": factor, "unit": unit, "unit_currency": "CNY" if home or unit in {"人民币元", "cny"} else ""}
-    if factor is not None and not home and (
-            _FOREIGN_MONEY if table_structure_reading.original_is_yuan_unless_stated() else _OTHER_CURRENCY).search(text):
-        item["currency_written"] = True  # 外币金额: only a currency the row writes says which
+    if factor is not None and not home and named.search(text):
+        item["currency_written"] = True  # only a currency the row writes says which
     return base, item
 
 
@@ -13287,7 +13302,7 @@ def _chosen_money_parts(heading, profile, *, currency=False):
 
     款项(美元), 美元款项, 款项(US$), 款项(千) and 款项百万元 say a currency or a unit as 交易金额(美元) does: one
     that is not read leaves no factor, so its rows are held and never counted in yuan. 外币 and 原币 name none: they
-    are held unless ``currency`` is known (``_currency_known``)."""
+    are held unless ``currency`` says that a column does, or that none is needed (``_original_alone``)."""
     base, factor, unit = _header_parts(heading, profile)
     if unit != "元/默认基础单位":
         return base, factor, unit
@@ -13412,7 +13427,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         base, factor, unit = _header_parts(headers[index], profile)
         chosen = {}
         if field in table_financial.MONEY_FIELDS:
-            base, chosen = _chosen_money(headers[index], profile, currency=_currency_known(headers, index, candidates))
+            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")),
+                                          alone=_original_alone(headers, index, candidates))
         candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
