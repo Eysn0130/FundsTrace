@@ -1100,6 +1100,31 @@ def names_apart(left, right):
     return bool(left and right) and not any(_may_be(ours, theirs) for ours in left for theirs in right)
 
 
+# A name that is no holder's: an account money waits in, or one masked or unread in part.
+# Or a bank's or a clearing house's own: what goes back, or is sent through one, is often booked under it.
+_NO_HOLDER = re.compile("清算|过渡|暂收|暂付|挂账|待处理|待划转|内部户|备付金|应付|应收|[某×●○□?？]"
+                        "|内部[账帐]|在途|归集|往[账帐]|来[账帐]|跨行|银行|支行|分行|营业部|信用社|信用合作|信用联社|农信|储蓄所|汇划|汇款|汇兑|退汇|退款|往来|专户"
+                        "|结算|网联|银联|支付|财付通")
+_HAN = re.compile("[一-鿿]")
+
+
+def _abridges(short, long):
+    """Whether `short` is `long` with characters left out, wherever they stood."""
+    rest = iter(long)
+    return all(character in rest for character in short)
+
+
+def strangers(left, right):
+    """Whether no name of one side can be the other's, however it was cut short, transcribed or left unsettled.
+    One wrong character cannot be told from another holder."""
+    if not names_apart(left, right) or any(
+            counterparty.is_placeholder(name, name=True) or _NO_HOLDER.search(name) for name in (*left, *right)):
+        return False
+    ours, theirs = ([holder(name)[0] for name in side] for side in (left, right))
+    return not any(_abridges(one, other) or _abridges(other, one) or sorted(one) == sorted(other)
+                   or bool(_HAN.search(one)) != bool(_HAN.search(other)) for one in ours for other in theirs)
+
+
 def _holder_conflict(names):
     """An overlap is not clearance. Even one key can state incompatible holders."""
     stated = {name for raw in names if counterparty.given(raw, name=True) and (name := holder(raw))[0]}

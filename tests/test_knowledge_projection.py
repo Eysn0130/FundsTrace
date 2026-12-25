@@ -49,7 +49,7 @@ def test_project_masks_a_title_that_asserts_an_unsupported_result(workspace):
     view["pages"][1]["title"] = "退款已到账"
     shown = review.project(view, root / HEAD)
     masked = next(p for p in shown["pages"] if p["id"] == "p-claim")
-    assert masked["masked"] and masked["title"].startswith("待核条目 ") and masked["slug"].startswith("review/")
+    assert masked["masked"] and masked["title"].startswith("待核：青禾试点退款补充登记") and masked["slug"].startswith("review/")
     assert "退款已到账" not in json.dumps(shown["graph"], ensure_ascii=False)
 
 

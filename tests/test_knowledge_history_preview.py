@@ -45,7 +45,7 @@ def test_held_title_and_link_follow_the_target_edition_across_branches(desk, req
 
     client, old = reopen(client, request)
     masked = row(old)["title"]
-    assert masked.startswith("待核条目 ") and row(old)["revision_held"]
+    assert masked.startswith("待核：合同001金额100元") and row(old)["revision_held"]
     assert old["history"][-1]["change"]["title"] == masked
     assert wrong not in str(old)
     assert old["view"]["graph"]["edges"] == [{"source": "claim", "target": "Topic"}]
