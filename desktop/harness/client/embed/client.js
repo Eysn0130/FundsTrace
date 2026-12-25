@@ -584,12 +584,14 @@ window.__ModuleLoader__.load({
               const folder = page !== 'terminal' ? null : await fetch('/__agent/outputs/terminal-folder', {method: 'POST'})
                 .then(response => response.ok ? response.json() : null).then(value => value?.folder ?? null, () => null);
               if (location.hash !== hash) return;
+              // Which case it would belong to is not certain: none is opened, and none of another case is shown.
+              if (page === 'terminal' && folder === null) throw Error('终端暂时无法打开');
               const terminals = page === 'terminal' ? (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).filter(record => record.kind === 'terminal') : [];
-              const open = terminals.find(record => folder === null || terminalFolders.get(record.id) === folder);
+              const open = terminals.find(record => terminalFolders.get(record.id) === folder);
               const url = page === 'browser' && typeof target.url === 'string' && /^https?:\/\//i.test(target.url) && target.url.length <= 2048 ? target.url : null;
               openingBrowser = url ? {url, href: new URL(url).href, n: target.n} : null;
               if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page, url ? {params: {url}} : undefined);
-              if (page === 'terminal' && !open && folder !== null && ctx.sidebarRight.active()?.kind === 'terminal') terminalFolders.set(ctx.sidebarRight.active().id, folder);
+              if (page === 'terminal' && !open && ctx.sidebarRight.active()?.kind === 'terminal') terminalFolders.set(ctx.sidebarRight.active().id, folder);
             }
             else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
             // Opening or focusing commits the active record synchronously.

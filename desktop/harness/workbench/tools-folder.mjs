@@ -1,5 +1,6 @@
 // The tools Host only. Its workspace belongs to no case, so that 浏览器 and 终端 stay when the case changes.
-// A terminal opened from a case starts in that case's own folder: Main names it, over this process's own pipe.
+// While a case is open, whatever asks for a folder without naming one gets that case's own: the terminals above all, and
+// upstream's @ files and skills of this Host. Main names it, over this process's own pipe, at every change of case.
 import {stat} from 'node:fs/promises';
 
 export const inject = ['workingDirectory'];

@@ -32,7 +32,7 @@ def test_a_difference_is_stated_with_both_numbers_and_where_each_stands(ask, fil
     _, said = looked(ask, question)
     line = next(one for one in said.splitlines() if one.startswith("- 资料"))
     assert "资料《资料1.docx》写的是 CNY 600.00" in line and "流水里 合成戊咨询 付给" in line and "CNY 8,000.00（1 笔）" in line
-    assert "比资料多 CNY 7,400.00，**两数不相等**" in line and said.startswith("**资料与流水对照**")
+    assert "**数字不同**，是不是同一笔请看原文" in line and said.startswith("**资料与流水对照**")
     # Each with its source: the passage, and the record with its place in the original.
     assert "> 答：合成戊咨询说付了 600.00 元。" in said and "ftrow:" in said and "2026-01-28 11:11:11" in said
     assert "退过一次" not in line and "| 合成丁 |" not in said
@@ -43,7 +43,7 @@ def test_a_match_is_stated_too(ask, filed):  # noqa: F811
     _, said = looked(ask, "询问笔录里说合成丁退回多少钱？流水里能查到吗？")
     line = next(one for one in said.splitlines() if one.startswith("- 资料"))
     # The answer leaves out whom he paid: the numbers are the same, and whether the payment is, is for the person to say.
-    assert "写的是 CNY 8,000.00" in line and "数字相同，是不是同一笔请看原文" in line and "**两数相等**" not in line
+    assert "写的是 CNY 8,000.00" in line and "数字相同，是不是同一笔请看原文" in line
     assert "日期不同" not in line and "USD 700.00" in line
     assert "> 问：合成丁是否退回过款项？\n>\n> 答：退过一次，金额是 8,000.00 元" in said
     assert "合成戊咨询" not in said.split("**资料《")[0] and "金额等于 600" not in said
@@ -59,27 +59,27 @@ def test_the_day_may_differ_where_the_amount_does_not(ask, filed):  # noqa: F811
 def test_a_value_missing_on_either_side_is_said(ask, filed, answer, said):  # noqa: F811
     filed(["询问笔录\n问：合成丙物流退过钱吗？\n答：" + answer])
     shown = looked(ask, "合成丙物流说退了多少钱？流水里实际是多少？", {"payer": "合成丙物流"})[1]
-    assert said in shown and "**两数相等**" not in shown and "**两数不相等**" not in shown
+    assert said in shown and "数字相同" not in shown and "数字不同" not in shown
 
 
 def test_one_of_several_payments_may_be_the_one_meant(ask, filed):  # noqa: F811
     filed(["询问笔录\n问：合成甲付给合成丙物流多少钱？\n答：付了 990.00 元。"])
     said = looked(ask, "笔录里说合成甲付给合成丙物流多少钱？流水里实际多少？")[1]
-    assert "**两数不相等**" in said and "其中有 1 笔正好是这个数（2026-03-01 10:10:10）" in said
+    assert "**数字不同**" in said and "其中有 1 笔正好是这个数（2026-03-01 10:10:10）" in said
 
 
 def test_two_papers_that_differ_are_both_given(ask, filed):  # noqa: F811
     filed(RECORD, ["情况说明\n合成戊咨询付给合成甲 8,000.00 元。"])
     said = looked(ask, "合成戊咨询说付给合成甲多少钱？流水里实际是多少？")[1]
     assert "资料1.docx》写的是 CNY 600.00" in said and "资料2.docx》写的是 CNY 8,000.00" in said
-    assert said.count("**两数不相等**") == 1 and said.count("**两数相等**") == 1
+    assert said.count("**数字不同**") == 1 and said.count("数字相同") == 1
 
 
 def test_the_sides_of_a_contract_are_read_by_their_names(ask, filed):  # noqa: F811
     filed(["借款合同\n出借人（甲方）：合成甲　　借款人（乙方）：合成丁\n第一条 甲方向乙方出借人民币 9,000.00 元。\n逾期的，每日支付违约金 20.00 元。"])
     said = looked(ask, "借款合同写的借款是多少，合成甲实际付给合成丁多少钱？")[1]
     line = next(one for one in said.splitlines() if one.startswith("- 资料"))
-    assert "9,000.00" in line and "合成甲 付给 合成丁" in line and "少 CNY 1,000.00，**两数不相等**" in line and "20.00" not in line
+    assert "9,000.00" in line and "合成甲 付给 合成丁" in line and "**数字不同**" in line and "20.00" not in line
 
 
 def test_what_a_paper_says_is_answered_without_payments_nobody_asked_for(ask, filed):  # noqa: F811
@@ -185,13 +185,13 @@ def test_what_a_passage_says_was_paid(text, told):
 def test_what_is_no_plain_statement_gets_no_verdict(ask, filed, answer, wanted):  # noqa: F811
     filed(["询问笔录\n问：后来呢？\n答：" + answer])
     against = looked(ask, "笔录里说合成丁退了多少钱？流水里实际是多少？")[0].facts.against
-    assert wanted in against and "两数相等" not in against and "两数不相等" not in against
+    assert wanted in against and "数字相同" not in against and "数字不同" not in against
 
 
 def test_a_scanned_paper_gets_no_verdict(ask, filed):  # noqa: F811
     filed(["询问笔录\n问：退过吗？\n答：合成丁退给合成甲 600.00 元。"], scans=True)
     against = looked(ask, "笔录里说合成丁退了多少钱？流水里实际是多少？")[0].facts.against
-    assert "图像识别稿" in against and "600.00" in against and "两数" not in against
+    assert "图像识别稿" in against and "600.00" in against and "数字相同" not in against and "数字不同" not in against
 
 
 def test_an_amount_in_a_comment_or_a_hidden_cell_gets_no_verdict(ask, filed):  # noqa: F811
@@ -202,7 +202,7 @@ def test_an_amount_in_a_comment_or_a_hidden_cell_gets_no_verdict(ask, filed):  #
     for rows, open_ in (([{"text": said}], False), ([{"text": said, "aside": "remark"}], True), ([{"text": said, "veiled": [[7, len(said)]]}], True)):
         document["locations"] = rows
         against = looked(ask, asks)[0].facts.against
-        assert ("批注或隐藏" in against, "两数不相等" in against) == (open_, not open_)
+        assert ("批注或隐藏" in against, "数字不同" in against) == (open_, not open_)
 
 
 def test_payments_of_a_party_the_question_names_are_kept_and_others_are_told_of(ask, filed):  # noqa: F811
@@ -237,7 +237,7 @@ def test_common_plain_statements_are_read(text):
 def test_who_is_named_on_a_receipt_is_heard(ask, filed):  # noqa: F811
     filed(["收条\n今收到合成丁 8,000.00 元。\n收款人：钱某"])
     against = looked(ask, "收条里说合成丁付了多少钱？流水里实际是多少？")[0].facts.against
-    assert "8,000.00" in against and "**两数" not in against
+    assert "8,000.00" in against and "数字相同" not in against and "数字不同" not in against
 
 
 @pytest.mark.parametrize("text", ["乙某" + "先后" * 40 + "某", "乙某" + "需要" * 40 + "某", "乙某" + "通过本人的银行卡转账" * 40 + "某", "大概共计一共" * 60 + "某 8,000.00 元", "乙某" + "转账" * 100, "乙某" + "2026-03-01 8,000.00 " * 40])
@@ -287,15 +287,18 @@ PAID = "合成丁付给合成甲 8,000.00 元。"
     ("情况说明\n合成丁付给合成甲 8,000.00 元（大写：玖仟元整）。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
     ("情况说明\n合成丁 2026 年 1 月付给合成甲 8,000.00 元。", "资料里写合成丁付给合成甲多少钱？流水里实际是多少？"),
     ("情况说明\n" + PAID, "资料里写合成丁 1 月付给合成甲多少钱？流水里 1 月实际付了多少？")])
-def test_equal_is_said_only_where_one_clause_says_it_all(ask, filed, paper, question):  # noqa: F811
-    filed([paper])
-    said = looked(ask, question)[0].facts.against
-    assert "8,000.00" in said and "**两数相等**" not in said, said
+def test_the_same_number_is_never_called_the_same_payment(ask, filed, paper, question):  # noqa: F811
+    for one in (paper, paper.replace("8,000.00", "600.00")):
+        filed([one])
+        said = looked(ask, question)[0].facts.against
+        assert ("8,000.00" if one == paper else "600.00") in said and "相等**" not in said and "比资料" not in said, said
+        assert "请看原文" in said or "没有判断" in said, said
 
 
-def test_a_plain_statement_that_names_both_is_equal(ask, filed):  # noqa: F811
+@pytest.mark.parametrize("when", ["2026-03-19", "2026/3/19", "20260319", "当天", "春节", "案发前", "上周", "每月"])
+def test_totals_of_all_time_are_not_set_against_a_time_asked_for(ask, filed, when):  # noqa: F811
     filed(["情况说明\n" + PAID])
-    assert "**两数相等**" in looked(ask, "资料里写合成丁付给合成甲多少钱？流水里实际是多少？")[0].facts.against
+    assert "没有按时间筛选" in looked(ask, f"资料里写合成丁{when}付给合成甲多少钱？流水里实际是多少？")[0].facts.against
 
 
 @pytest.mark.parametrize("question, only", [
@@ -308,3 +311,23 @@ def test_work_on_a_file_is_told_from_the_books_as_a_file(ask, question, only):  
     said = canvas_answer.answer(asked.facts, "已保存。合计 1.00 元。", True)
     assert ("付款方" in said or "对方" in said.split("已保存")[0]) is not only
     assert not only or "没有列出，可以单独再问" in said
+
+
+@pytest.mark.parametrize("question, only", [
+    ("把大额的合并成一个 Excel", False), ("把 3 月的合并成一个 Excel 文件", False), ("把每个人的改成 Excel", False), ("把老李的合并到一个 Excel", False),
+    ("合并这两个 PDF", True), ("把这两个 PDF 合并成一个 PDF", True), ("把附件压缩", True)])
+def test_the_file_that_is_made_is_not_the_one_changed(ask, question, only):  # noqa: F811
+    asked = ask()
+    asked.facts.question = question
+    assert canvas_claims.file_work(asked.facts) is only
+
+
+def test_the_most_of_a_contract_is_no_matter_of_the_books(ask, filed):  # noqa: F811
+    for question in ("合同里最早的签订日期是哪天？", "违约金最多是多少？", "合同里设备押金最大是多少？"):
+        assert not canvas_claims.asks_books(question)
+    asked = ask()
+    asked.facts.parties = {"合成丁"}
+    asked.facts.documents = ["**资料《合同》**\n> 设备押金 3,000.00 元"]
+    for question, left_out in (("合同里设备押金是多少？", True), ("合同里设备押金是多少？合成丁最早哪一天？", False), ("合同里设备押金是多少？最大的对家是谁？", False), ("合同里设备押金最大是多少？", True)):
+        asked.facts.question = question
+        assert bool(canvas_claims.unasked(asked.facts, "**查到的流水**")) is left_out, question

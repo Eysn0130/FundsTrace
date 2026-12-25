@@ -290,21 +290,33 @@ test('a terminal opens in the folder of the case that is open, and in the tools\
   const { createGateway } = await import('../harness/workbench/gateway.mjs');
   const api = await backend({ current: [{ id: 1, created_at: 'a' }, { id: 2, created_at: 'b' }] });
   const named = [];
-  let heard = true;
+  let heard = true, held = null;
   const startHost = async ({ role, caseKey }) => ({ port: 1, peer: 'x', exited: new Promise(() => {}), stop: async () => {},
-    ...(role === 'tools' ? { work: '/tools', openIn: async folder => { named.push(folder); return heard; } } : { work: '/' + caseKey }) });
+    ...(role === 'tools' ? { work: '/tools', openIn: async folder => { named.push(folder); await held; return heard; } } : { work: '/' + caseKey }) });
   const gateway = await createGateway({ backendOrigin: api.origin, bootstrap: 't', startHost });
   const ask = async () => (await fetch(gateway.origin + '/__agent/outputs/terminal-folder', { method: 'POST', headers: gateway.headersFor(1) })).json();
   try {
     await gateway.openTools(1);
     assert.deepEqual(await ask(), { folder: '' });
     await gateway.open(1, '1');
-    assert.deepEqual(await ask(), { folder: '/1-a' });
+    assert.deepEqual(await ask(), { folder: 'case:1-a' });
+    // Told at the change itself, for a terminal that is started without asking.
     await gateway.open(1, '2');
-    assert.deepEqual(await ask(), { folder: '/2-b' });
+    assert.deepEqual(named.slice(-2), [null, '/2-b']);
+    assert.deepEqual(await ask(), { folder: 'case:2-b' });
     heard = false;
     assert.deepEqual(await ask(), { folder: null });
-    assert.deepEqual(named, [null, '/1-a', '/2-b', '/2-b']);
+    heard = true;
+    // The case changes while the answer is on its way: it belongs to neither.
+    let let_go; held = new Promise(resolve => { let_go = resolve; });
+    const asked = ask();
+    while (named.at(-1) !== '/2-b' || named.length < 9) await new Promise(resolve => setTimeout(resolve, 5));
+    const opening = gateway.open(1, '1');
+    let_go(); held = null;
+    await opening;
+    assert.deepEqual(await asked, { folder: null });
+    gateway.close(1);
+    assert.equal(named.at(-1), null);
   } finally { await gateway.dispose(); await api.close(); }
 });
 
