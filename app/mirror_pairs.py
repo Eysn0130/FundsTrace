@@ -2679,7 +2679,7 @@ def _pending_candidates(case_id, used, classes=None):
             ), beside as (
                 select unnest(?::varchar[]) card,unnest(?::varchar[]) account
             ), under as (
-                -- Of those, the accounts whose ledger holds an opposite record, one that names nobody (v49) included.
+                -- Of those, the accounts whose ledger holds an opposite record, and those one that names nobody met (``unnamed``).
                 select u.id,u.account from (
                     select l.*,s.account from loose l join beside s on s.card={evidence_resolution.sql_key('l.raw_counter')}
                     where s.account<>l.counter
@@ -2688,13 +2688,27 @@ def _pending_candidates(case_id, used, classes=None):
                     or exists (select 1 from base o where o.paying<>u.paying and o.amount=u.amount and o.currency=u.currency
                         and o.payer_account=case when u.paying then u.payer_account else u.account end
                         and o.payee_account=case when u.paying then u.account else u.payee_account end)
+            ), fits as (
+                select l.id,n.account from loose l join named n on n.own_name=l.counter_name
+                union select id,account from digits
+                -- A spelling of the same digits that does not join (split at other
+                -- places, or under another name) may still be the account (F15).
+                union select l.id,m.account from loose l
+                    join account_spelling_matches m on m.case_id=? and m.raw=l.raw_counter
+                -- A card kept apart from an account (disputed_cards), or written on the own rows of another.
+                union select id,account from under
             ), contested as (
-                -- The ledger of the account it is read as holds an opposite record too: it may be either's, so it
-                -- waits with both (``ambiguous``) and is taken from neither.
-                select u.id,unnest([u.account,l.counter]) account from under u join loose l on l.id=u.id
-                where l.counter in (select account from own) and (l.id in (select partner from unnamed)
-                    or exists (select 1 from base o where o.paying<>l.paying and o.payer_account=l.payer_account
-                        and o.payee_account=l.payee_account and o.amount=l.amount and o.currency=l.currency))
+                -- Such a payment more than one account answers, the one it is read as or another it may be: it waits
+                -- with all of them (``ambiguous``) and is taken from none.
+                select l.id,n.account from loose l
+                    join (from fits union select id,counter from loose where counter in (select account from own)) n on n.id=l.id
+                where l.id in (select id from under)
+                  and (l.counter not in (select account from own) or n.account=l.counter or (l.id,n.account) in (select (id,account) from under))
+                  and ((l.id,n.account) in (select (partner,own) from unnamed)
+                    or exists (select 1 from base o where o.paying<>l.paying and o.amount=l.amount and o.currency=l.currency
+                        and o.payer_account=case when l.paying then l.payer_account else n.account end
+                        and o.payee_account=case when l.paying then n.account else l.payee_account end))
+                qualify count(*) over (partition by l.id)>1
             ), ambiguous as (
                 select id from digits group by id having count(distinct account)>1
                 union select id from contested
@@ -2705,15 +2719,7 @@ def _pending_candidates(case_id, used, classes=None):
                     and case when l.paying then o.payer_account=l.payer_account and o.payee_account=d.account
                              else o.payee_account=l.payee_account and o.payer_account=d.account end
                 where l.id in (select id from ambiguous)
-            ), fits as (
-                select l.id,n.account from loose l join named n on n.own_name=l.counter_name
-                union select id,account from digits
-                -- A spelling of the same digits that does not join (split at other
-                -- places, or under another name) may still be the account (F15).
-                union select l.id,m.account from loose l
-                    join account_spelling_matches m on m.case_id=? and m.raw=l.raw_counter
-                -- A card kept apart from an account (disputed_cards), or written on the own rows of another.
-                union select id,account from under
+                union select partner,id from unnamed where partner in (select id from ambiguous)
             ), linked as (
                 select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
                 where (l.counter not in (select account from own) or (l.id,n.account) in (select (id,account) from under))
@@ -2790,7 +2796,7 @@ def _unnamed_partners(case_id, source, params):
             from near union all select n.* replace(d.account as other) from near n join kept_apart d on d.card=n.other
         ) select b.id,o.id partner,o.own account,b.own from near b
             join met o on o.other=b.own and o.paying<>b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
-        where b.other='' and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers, *(card for card, _ in disputed)],
+        where b.other='' and o.own<>b.own and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers, *(card for card, _ in disputed)],
                             [card for card, _ in disputed], [account for _, account in disputed], TOLERANCE // timedelta(microseconds=1)])
     if not met:
         return [], [], [], []
