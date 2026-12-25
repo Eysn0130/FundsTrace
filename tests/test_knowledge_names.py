@@ -66,8 +66,9 @@ def test_a_line_broken_by_the_page_width_is_no_end_of_a_name():
     ["今 收 到 林 合 成 交 来 借 款"], ["今收到借款人林合\n成交来借款 100.00 元。"], ["今收到借款人林合\r\n成交来借款 100.00 元。"],
     ["双方经过充分协商一致同意于本日由出借人向借款人林合  \n成交付借款人民币壹拾贰万元整，双方确认。\n开户行 ICBC 账号 6222000000000000 2026-03-05 10:11:12"],
     ["双方经过充分协商一致同意于本日由出借人向借款人林合", "成交付借款人民币壹拾贰万元整，双方确认以上内容无误。"], ["今收到林合𠮷交来借款"],
-    ["兹有借款人：林合\n成因资金周转向出借人\n借款人民币五万元整。"], ["兹有借款人：林合\n成向出借人借款\n人民币五万元整。"], ["付款人：林合\n成\n事由：借款"], ["借款人：林合□来款"], ["借款人：林合·买提"], ["今收到林合 成交来借款"], ["林合现已归还，林合说将付款"]],
-    ids=["spaced", "narrow", "crlf", "mixed widths", "page end", "rare character", "narrow label", "narrow label 2", "one character", "unread sign", "dot", "gap", "verb"])
+    ["兹有借款人：林合\n成因资金周转向出借人\n借款人民币五万元整。"], ["兹有借款人：林合\n成向出借人借款\n人民币五万元整。"], ["付款人：林合\n成\n事由：借款"], ["付款人：林合\n成联系电话：无"],
+    ["中国工商银行个人客户账户交易明细清单\n日期 金额 户名\n2025-03-05 5000.00 林合\n成\n2025-03-06 5000.00 周测\n试"], ["借款人：林合□来款"], ["借款人：林合·买提"], ["今收到林合 成交来借款"], ["林合现已归还，林合说将付款"]],
+    ids=["spaced", "narrow", "crlf", "mixed widths", "page end", "rare character", "narrow label", "narrow label 2", "one character", "narrow label 3", "wrapped cell", "unread sign", "dot", "gap", "verb"])
 def test_layout_proves_no_name(texts):
     assert not Names({"a": texts}).whole("林合")
 
@@ -189,7 +190,8 @@ def test_columns_and_aligned_signatures_show_complete_names():
 @pytest.mark.parametrize("text", [
     "2025-03-05 贷 林合成 工商银行江北支行 5,000.00", "2025-03-05 5,000.00 工商银行江北支行 林合成\n2025-03-06 6,000.00 建设银行江北支行 周测试",
     "收条\n今收到周测试交来借款。\n收款人（签字）：林合成\n2025年3月5日", "2025-03-05 10:11:12 林合成\n好的，收到了，明天我去银行把钱转给你，请注意查收",
-    "1 男 林合成 员工"], ids=["after a sign", "last column", "signature and date", "chat", "roster"])
+    "1 男 林合成 员工", "借款人姓名：林合成\n借款金额：50000元\n借款日期：2025-03-05", "付款人户名：林合成\n付款方式：微信转账\n交易金额：5000.00元",
+    "收款人：林合成\n付款金额：5000元", "20250305 5,000.00 林合成\n20250306 6,000.00 周测试"], ids=["after a sign", "last column", "signature and date", "chat", "roster", "form", "slip", "amount", "compact date"])
 def test_ordinary_rows_show_where_a_name_ends(text):
     assert Names({"a": [text]}).whole("林合成")
 
