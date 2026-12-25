@@ -23,8 +23,8 @@ AMOUNTS = ("100.25", "22.50", "3.00", "48.10", "7.77")
 def opened(monkeypatch):
     def install(*fields, least_rows=3):
         monkeypatch.setattr(calibration, "RULE_PATHS", calibration._rule_table(*(calibration.RulePath(
-            "import", import_assessed.CLAIM, import_verified.path(field), import_assessed.RULE_VERSION,
-            300, 0, least_rows, "0" * 64) for field in fields)))
+            "import", import_assessed.CLAIM, path, import_assessed.RULE_VERSION,
+            300, 0, least_rows, "0" * 64) for field in fields for path in import_verified.paths(field))))
     install(*import_verified.FIELDS)
     return install
 
@@ -101,7 +101,8 @@ KNOWN = {"交易日期": "trade_time", "本方账号": "self_account", "对方�
 
 
 def settle(text, *fields, decided=KNOWN, least=3):
-    found = import_verified.settle(told(text, decided=decided), fields, PROFILE, dict.fromkeys(import_verified.FIELDS, least))
+    found = import_verified.settle(told(text, decided=decided), fields, PROFILE, {
+        path: least for field in import_verified.FIELDS for path in import_verified.paths(field)})
     return import_verified.columns(found)
 
 

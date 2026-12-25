@@ -7,7 +7,7 @@ name: Model runtime (Windows and macOS)
 # toy GGUF. No product weights, no case data.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     paths:
       - app/services/model_runtime.py
       - app/services/agent_model.py

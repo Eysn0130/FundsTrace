@@ -11,6 +11,8 @@
 真列也这样换一次表头，看核证认不认得出。同一表头族每条路径最多取 5 个表区；``capped`` 按每族最多计 5 道。
 换上去的列多数内容就装不下这个用途（户名、柜员号当金额），拦下它们说明不了什么；``near_columns``、``near_capped`` 只计
 整列内容都装得下的反例，还差几道（``missing``）按它算。
+交易时间只有 ``whole_column`` 一条路径数得出反例。``only_date`` 全凭表头，换表头试不出来：``by_given_heading`` 是只凭换上的
+表头才放行的列，``other_day_by_heading`` 是原表头就认作交易时间、日子却与真列不同的列，要人逐列看过才能谈开这条路径。
 ``same_values`` 是那一列与真列逐行相同，认了也不改变读数，另计。
 
 ``missed`` 是真列没认出的原因：核证的原因码，或与它并列、排除不掉的列（按表头认得的用途计，认不得的记 unfamiliar）。
@@ -94,6 +96,8 @@ def swaps(region, field, covers, open_uses):
             continue
         # 表头本来就像这个用途而规则没认的，真假不知道，不当反例。
         if use is None and field in open_uses(region.headings.get(column, "")):
+            if field == "trade_time" and not _same(region, column, field):
+                yield column, None, region
             continue
         words = HEADINGS[field]
         gone = {n for n, other in region.decided.items() if other in covered and n != column}
@@ -105,8 +109,24 @@ def swaps(region, field, covers, open_uses):
 
 
 def _same(region, column, field):
+    """这一列与真列的读数是否逐行相同：时间不论写法，日期与时刻分列的合起来比；币种空格即人民币。"""
+    from app import table_financial, table_import
+
     def written(n):
-        return [str(text or "").strip() for text in region.cells[n]]
+        texts = [str(text or "").strip() for text in region.cells[n]]
+        if field == "currency":
+            return [table_import._source_currency(text) if text else "CNY" for text in texts]
+        if field != "trade_time":
+            return texts
+        clocks = [other for other, use in region.decided.items() if use == "time_part"]
+        found = []
+        for i, text in enumerate(texts):
+            stamp = table_import._time(text) if text else None
+            if stamp is not None and table_import._date_only(text) and len(clocks) == 1 and (
+                    clock := table_financial.clock(str(region.cells[clocks[0]][i] or "").strip())):
+                stamp = stamp.combine(stamp.date(), clock)
+            found.append(text if stamp is None else stamp.replace(microsecond=0))
+        return found
 
     return any(use == field and written(n) == written(column) for n, use in region.decided.items())
 
@@ -137,21 +157,38 @@ class Census:
         for field in HEADINGS:
             found = self.paths[field]
             for column, true, changed in swaps(region, field, covers, open_uses):
+                if true is None:
+                    # 表头本来就认作交易时间、日子却与真列不同：规则在真列缺席时会认它。真假要人看，不算过关。
+                    found["other_day_by_heading"] += 1
+                    continue
                 check = verify(changed, field, column)
                 status = check.status
                 if true:
                     found["true_columns"] += 1
                     found["true_supported"] += status == "supported"
+                    if status == "supported" and check.path:
+                        found["true_on:" + check.path.split("__")[1]] += 1
                     if status != "supported":
                         self.missed[field].update(_why(check, changed, open_uses))
                     continue
                 if status == "supported" and _same(region, column, field):
                     found["same_values"] += 1
                     continue
+                if status == "supported" and (check.path or "").endswith("only_date"):
+                    # 这条路径的依据就是表头写明了本笔交易，换上去的表头不能算数：换回原表头再核一次。
+                    found["by_given_heading"] += 1
+                    own = changed._replace(headings={**changed.headings, column: region.headings.get(column, "")})
+                    check = verify(own, field, column)
+                    if (status := check.status) != "supported":
+                        continue  # 拦下它的是表头，不是核证，不计作反例
                 found["wrong_columns"] += 1
                 found["wrong_" + status] += 1
+                if status == "supported" and check.path:
+                    found["wrong_on:" + check.path.split("__")[1]] += 1
                 self.families[field][family] += 1
-                if holds(changed, field, column):
+                # 交易时间的列只有编号写着日子的，才试得出核证拦不拦得住。
+                if holds(changed, field, column) and (field != "trade_time" or status == "supported"
+                                                      or check.reason == "assessed_rows_state_another_day"):
                     found["near_columns"] += 1
                     self.near[field][family] += 1
                 if status == "supported":
@@ -256,7 +293,8 @@ def rename_headings(census, client, path, data, columns, region):
             found[f"{kind}_asked"] += 1
             found[f"{kind}_proved"] += field in proved
             asked = import_queue._question(column, others, scope["fields"], scope["header_row"], scope["sample_rows"],
-                                           region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None)
+                                           region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None,
+                                           unread=scope.get("unread"))
             if not isinstance(asked, str):
                 name = f"{hashlib.sha256(changed).hexdigest()[:12]}:{position.split(':', 1)[1]}"
                 census.unfamiliar.append(_packet(name, asked))
@@ -322,7 +360,8 @@ def look(census, client, number, path, rename=False):
              lambda heading, fields: [use for use in open_uses(heading) if use in ("summary", "channel") and use in fields],
              lambda column, columns, scope: import_queue._question(
                  column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
-                 region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None),
+                 region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None,
+                 unread=scope.get("unread")),
              hashlib.sha256(data).hexdigest()[:12])
 
 
