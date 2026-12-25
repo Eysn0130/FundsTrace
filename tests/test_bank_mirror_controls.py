@@ -19,10 +19,10 @@ def _reopen(database):
 
 @pytest.mark.parametrize("last_debit_balance,folded", [("958.59", True), ("958.58", False)])
 def test_two_bank_excerpts_need_independent_ledger_support(client, database, make_case, last_debit_balance, folded):
-    # Same local number and second, but no common bank posting contract.
+    # One second, numbers of their own, and no common bank posting contract.
     cid = make_case("SYN two bank excerpts")
     original = entries()
-    original[3]["对手开户银行"] = "SYN Other Institution"
+    original[3].update({"对手开户银行": "SYN Other Institution", "交易流水号": "SYN-PAIR-B"})
     raw = encoded(original)
     view, _ = add_source(client, cid, raw)
     base = f"/api/v1/cases/{cid}"
@@ -104,20 +104,18 @@ def test_reused_serial_cannot_ignore_an_independent_reference_on_duplicate_suppo
     assert len(graph["mirror_pending"]) == 1
 
 
-def test_matching_local_serials_can_belong_to_different_transfers(client, make_case):
-    # The same two visible postings as above also admit a two-payment history.
-    # Each of the missing counterparts is 101 s from the visible one. The
-    # missing two are 202 s apart and cannot be each other's counterpart.
+def test_one_number_of_one_second_tells_the_pair_among_two_payments(client, make_case):
+    # Two rows of one number, second and amount that name each other are one transfer (v44), also beside a payment
+    # 101 s before and a receipt 101 s after, which are 202 s apart and wait.
     cid = make_case("SYN opposite sides of two payments")
     original = entries()
     original[3]["对手开户银行"] = "SYN Other Institution"
     add_source(client, cid, encoded(original))
     observed = targets(client, cid)
     graph = tracked_graph(client, cid, observed)
-    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (2, "74.82")
+    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, "37.41")
     # Both complete books balance to the cent, including the previously
-    # visible 1.00 postings. The 37.41 debit and credit with SYN-PAIR
-    # are respectively the second and first payment.
+    # visible 1.00 postings.
     rest = [
         {**original[0], "交易流水号": "SYN-PREV-OPEN-A", "交易时间": "2038-02-04 08:51:00",
          "交易金额": "2.00", "交易余额": "1038.41"},
@@ -136,7 +134,7 @@ def test_matching_local_serials_can_belong_to_different_transfers(client, make_c
     current = client.get("/api/graph", params={"case_id": cid}).json()
     edge, = current["edges"]
     assert set(map(str, edge["ids"])) == {row["id"] for row in observed}
-    assert (current["transaction_count"], edge["cnt"], edge["total"]) == (2, 2, "74.82")
+    assert (current["transaction_count"], edge["cnt"], edge["total"]) == (1, 1, "37.41")
     assert current["funds"]["confirmed_event_count"] == 0
 
 

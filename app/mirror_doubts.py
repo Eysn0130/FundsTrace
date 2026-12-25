@@ -19,18 +19,22 @@ from . import account_identity, account_keys, counterparty, db, mirror_pairs, mi
 BACK_REACH = timedelta(days=31)
 
 
-def doubted(case_id, pairs, classes):
-    """The payer record IDs of the pairs (payer row, payee row) these rows speak against."""
+def doubted(case_id, groups, classes):
+    """The payer record IDs of the groups [(payer row, payee row)] these rows speak against. A group is one pair, or
+    pairs whose receipts could be exchanged: what speaks against one of them speaks against all."""
+    pairs = [pair for group in groups for pair in group]
     if not pairs:
         return set()
     books, names, joint = _books(case_id, pairs, classes)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair})
     found = set()
-    for payer, payee in pairs:
-        around = _Around(*({**row, "clock": mirror_pairs._clock(row)} for row in (payer, payee)), books, names, joint)
-        if (around.third_book() or around.out_of_step() or around.older_return() or around.paid_again()
-                or around.other_card() or around.beside_ends(extents)):
-            found.add(payer["id"])
+    for group in groups:
+        clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
+        around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
+                          (min(clocks), max(clocks))) for pair in group)
+        if any(one.third_book() or one.out_of_step() or one.older_return() or one.paid_again()
+               or one.other_card() or one.beside_ends(extents) for one in around):
+            found.update(payer["id"] for payer, _ in group)
     return found
 
 
@@ -91,10 +95,10 @@ def _meet(row, other):
 class _Around:
     """The rows of the pair's amount and currency in its two books, and in others that name one of the two."""
 
-    def __init__(self, payer, payee, books, names, joint):
+    def __init__(self, payer, payee, books, names, joint, span):
         self.payer, self.payee, self.names = payer, payee, names
         self.ends = payer["self_account"], payee["self_account"]
-        self.low, self.high = sorted((payer["clock"], payee["clock"]))
+        self.low, self.high = span  # of every record of the pair's group
         keys = [(account, payer["amount"], payer["currency"], payer["basis"]) for account in self.ends]
         self.every = [self._once(books[key]) if key in joint else books.get(key, []) for key in keys]
 

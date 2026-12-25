@@ -211,6 +211,21 @@ def test_a_run_of_rows_printed_again_reads_as_its_first():
     assert [read[row + len(body) * n][1] for n in range(3) for row in (42, 43)] == [OUT, BACK] * 3
 
 
+@pytest.mark.parametrize("flag", ["出", "进"])
+@pytest.mark.parametrize("first", [False, True])
+def test_a_reversal_of_the_same_amount_beside_it_moved_as_its_pair_did(first, flag):
+    """The two rows of a reversal went out and came back, in that order: they leave no second way to read the rest."""
+    def paid(clock, number):
+        return _back(clock, balance="80.00", number=LONG + number)
+    reversal = [paid("09:01:00", "3"), _back("09:01:30", flag=flag, number=LONG + "4", text="冲正")]
+    if first:
+        rows, came_back = [*reversal, paid("09:02:00", "5"), _back("09:02:40", number=LONG + "6")], {3: OUT, 4: BACK}
+    else:
+        rows, came_back = [PAID, _back(), *reversal], {1: OUT, 2: BACK}
+    pairs, flows, _ = _read(100, *rows, after=100)
+    assert pairs == ({1: 2, 2: 1} if first else {3: 4, 4: 3}) and flows == came_back
+
+
 # ------------------------------------------------------------------ the flag stands
 
 def _paying(level, count=40):
@@ -512,3 +527,121 @@ def test_a_reversal_whose_original_was_left_out_takes_back_no_other_row():
             _row("11:00:40", B, "20.00", "出", "70.00", "", "冲正")]
     pairs, flows, _ = _read(100, *rows, after=70)
     assert not pairs and flows[1] == BACK
+
+
+# ------------------------------------------------------------------ rows that write no direction
+
+def _unsaid(rows, after, pads=None, change=None, unlocated=()):
+    """{which of the rows that write no direction: how they moved, or None}"""
+    before = _pads(100) if pads is None else pads
+    facts = _facts([*before, *rows, *_tail(after)])
+    if change:
+        change(facts)
+    read = (table_amount_sign.decide(facts, set(unlocated)) or {}).get("direction", {})
+    return {n: (read.get(("table.csv", len(before) + 1 + n)) or (None, None))[1] for n, row in enumerate(rows, 1) if not row[4]}
+
+
+# Two rows of one moment that the table prints the other way round: 20.00 came in, then 5.00 went out.
+TURNED = [_row("09:00:00", C, "5.00", "", "115.00"), _row("09:00:00", B, "20.00", "", "120.00")]
+
+
+@pytest.mark.parametrize("why,rows,after,expected", [
+    ("printed in the order they moved", TURNED[::-1], 115, {1: "in", 2: "out"}),
+    ("printed the other way round", TURNED, 115, {1: "out", 2: "in"}),
+    ("after a row that moved nothing", [_row("08:30:00", D, "0.00", "", "100.00"), *TURNED], 115, {1: None, 2: "out", 3: "in"}),
+    ("printed twice", [*TURNED, _row("10:00:00", D, "1.00", "出", "114.00"), *TURNED, _row("10:00:00", D, "1.00", "出", "114.00")],
+     114, {1: "out", 2: "in", 4: "out", 5: "in"}),
+    ("two places for it, one way", [_row("09:00:00", D, "5.00", "进", "100.00"), _row("09:00:00", B, "5.00", "", "95.00"),
+                                    _row("09:00:00", C, "40.00", "", "135.00"), _row("09:00:00", D, "5.00", "出", "95.00")],
+     135, {2: "out", 3: "in"}),
+    ("after a payment that was reversed", [
+        _row("08:00:00", B, "7.00", "出", "93.00", "SYN-9"), _row("08:30:00", B, "7.00", "出", "100.00", "SYN-9", "冲正"), *TURNED],
+     115, {3: "out", 4: "in"}),
+])
+def test_a_row_without_a_direction_has_the_one_its_place_in_the_ledger_gives(why, rows, after, expected):
+    assert _unsaid(rows, after) == expected, why
+
+
+def _all(**cells):
+    return lambda facts: [fact.update(cells) for fact in facts]
+
+
+@pytest.mark.parametrize("why,rows,after,options,expected", [
+    ("nothing before it", [_row("2030-04-01 09:00:00", C, "5.00", "", "100.00")], None, {"pads": []}, {1: None}),
+    ("nothing after it", [_row("09:01:00", C, "20.00", "", "140.00"), _row("09:01:00", B, "20.00", "进", "120.00")], None, {}, {1: None}),
+    ("a ledger with many rows missing", [*(_row(f"0{n}:00:00", D, "7.00", "出", f"{300 + 40 * n}.00") for n in range(1, 7)),
+                                         _row("08:00:00", D, "1.00", "出", "100.00"), *TURNED], 115, {}, {8: "out", 9: None}),
+    ("a posting missing beside it", [_row("09:00:00", B, "40.00", "", "55.00"), _row("09:00:00", C, "5.00", "", "95.00")], 75, {}, {1: "out", 2: None}),
+    ("the money owed on a card", TURNED, 115, {"change": _all(card_ledger=True)}, {1: "in", 2: None}),
+    ("a row of no known account", [*TURNED, _row("11:00:00", D, "40.00", "进", "", own="")], 115, {}, {1: "out", 2: None}),
+    ("a row that could not be read", TURNED, 115, {"unlocated": {("table.csv", 1)}}, {1: None, 2: None}),
+    ("a minus its words speak against", [TURNED[0], _row("09:00:00", B, "-20.00", "", "120.00", text="退款")], 115, {},
+     {1: "out", 2: "negative_amount"}),
+    # What the code means stays open. The balances of the first three rows say how each moved (100 + 3 = 103,
+    # 103 - 3 = 100, 120 - 5 = 115), whatever their code; the last one stands where no row before it leaves 100.
+    ("a code used both ways", [_row("08:10:00", D, "3.00", "", "103.00"), _row("08:20:00", D, "3.00", "", "100.00"), *TURNED], 115,
+     {"change": lambda facts: [fact.update(code="7") for fact in facts if not fact["flag"]]},
+     {1: "in", 2: "out", 3: "out", 4: None}),
+])
+def test_a_row_without_a_direction_waits_where_the_ledger_has_no_one_place_for_it(why, rows, after, options, expected):
+    assert _unsaid(rows, after, **options) == expected, why
+
+
+def test_a_print_of_a_reversed_row_is_not_read_apart_from_its_copy():
+    """The second print is one row of a pair: the pair stands, and the first print is read as before."""
+    rows = [*TURNED, _row("10:00:00", D, "1.00", "出", "114.00", LONG + "3")]
+    rows[0] = _row("09:00:00", C, "5.00", "", "115.00", LONG + "1")
+    pairs, flows, _ = _read(100, *rows, *rows, _row("11:00:00", C, "5.00", "进", "119.00", LONG + "1", "冲正"), after=119)
+    assert pairs == {4: 7, 7: 4} and 4 not in flows and flows[2] == flows[5] == BACK
+
+
+@pytest.mark.parametrize("flags", [0, 1, 3])
+def test_a_debt_that_hardly_writes_a_direction_is_not_read_as_money_held(flags):
+    """5.00 paid, then 20.00 repaid, printed the other way round. The few flags all run against the balances."""
+    def owed(rows):
+        return [[*row[:4], "", f"{1000 - Decimal(row[5]):.2f}", *row[6:]] for row in rows]
+    pads = owed([[row[0].replace("2030-05", f"2029-{month:02d}"), *row[1:]] for month in range(1, 9) for row in _pads(100)])
+    for n in range(flags):
+        pads[10 + 7 * n][4] = "进" if n % 2 else "出"
+    facts = _facts([*pads, *owed(TURNED), *owed(_tail(115))])
+    read = (table_amount_sign.decide(facts, set()) or {}).get("direction", {})
+    assert read.get(("table.csv", len(pads) + 3), ("question",))[0] == "question"    # the 20.00
+
+
+def test_no_row_without_a_direction_is_read_against_how_it_moved():
+    """Whole ledgers, many rows of one moment, printed in any order."""
+    rnd, read = random.Random(4), 0
+    for _ in range(40):
+        level, rows, true = 100, [], []
+        for moment in range(4):
+            group = []
+            for _ in range(rnd.choice((1, 2, 2, 3))):
+                amount, way = rnd.choice((5, 20, 20, 40)), rnd.choice(("进", "出"))
+                level += amount if way == "进" else -amount
+                group.append((_row(f"09:0{moment}:00", B, f"{amount}.00", way if rnd.random() < .4 else "", f"{level}.00"), way))
+            rnd.shuffle(group)
+            rows += [row for row, _ in group]
+            true += [way for _, way in group]
+        for n, way in _unsaid(rows, level).items():
+            assert way in (None, {"进": "in", "出": "out"}[true[n - 1]]), rows
+            read += way is not None
+    assert read > 100
+
+
+def test_a_ledger_whose_flags_are_in_doubt_tells_no_blank_row():
+    """More flags than not against the balances of a debt: two rows of one moment, printed the other way round, wait."""
+    balance, rows = 1000, []
+    for day, (way, amount) in enumerate([("出", 10), ("出", 20), ("进", 30), ("出", 50), ("进", 20)] * 4):
+        balance += -amount if way == "进" else amount
+        written = way if day % 10 >= 6 else {"进": "出", "出": "进"}[way]
+        rows.append(_row(f"2030-05-{1 + day:02d} 09:00:00", B, f"{amount}.00", written, f"{balance}.00", f"SYN-{day}"))
+    first, second = balance + 5, balance + 5 - 40
+    rows += [_row("2030-05-21 09:00:00", B, "40.00", "", f"{second}.00", "SYN-40"),
+             _row("2030-05-21 09:00:00", B, "5.00", "", f"{first}.00", "SYN-5")]
+    for day in range(3):
+        second += day + 1
+        rows.append(_row(f"2030-05-{22 + day:02d} 09:00:00", B, f"{day + 1}.00", "进", f"{second}.00", f"SYN-9{day}"))
+    facts = _facts(rows)
+    assert [verdict for _, _, verdict, _ in table_amount_sign.flagged_books(facts)] == ["question"]
+    outcome = table_amount_sign.decide(facts, set())["direction"].get(("table.csv", 23))
+    assert outcome is None or outcome[0] == "question"

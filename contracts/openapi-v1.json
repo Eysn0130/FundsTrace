@@ -1789,7 +1789,7 @@
       },
       "DecisionStatus": {
         "additionalProperties": false,
-        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order; `ended` the same-pair\ngroups and trace steps whose attempt ended without an answer. A client\nmatches positions to the groups and steps the graph gives now and ignores\nthe rest (a key changes with its members or canvas). Import cells are in\nthe import's column decisions (`questions`). `listing` is true while the\ncase's same-pair and trace questions are being listed: `busy` is then true\nand `pending` may not name them yet, so read again shortly. `waiting` says what the pending\nwork waits for: \"conversation\" (the foreground conversation has the review\nmodel), \"write\" (a large write holds the models' memory), or null when it is\nbeing worked on or nothing is pending.",
+        "description": "Polled while background decisions run. A changed analysis revision means\nthe case's graph should be reloaded; `pending` lists the original positions\nstill being decided (queued or running), in order; `ended` the same-pair\ngroups and trace steps whose attempt ended without an answer. A client\nmatches positions to the groups and steps the graph gives now and ignores\nthe rest (a key changes with its members or canvas). Import cells are in\nthe import's column decisions (`questions`). `listing` is true while the\ncase's same-pair and trace questions are being listed: `busy` is then true\nand `pending` may not name them yet, so read again shortly. No domain lists its\nquestions by itself in this release, so it stays false. `waiting` says what the pending\nwork waits for: \"conversation\" (the foreground conversation has the review\nmodel), \"write\" (a large write holds the models' memory), or null when it is\nbeing worked on or nothing is pending.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -4970,6 +4970,42 @@
           "reason"
         ],
         "title": "ImportMemberFailure",
+        "type": "object"
+      },
+      "ImportMemberRepeat": {
+        "additionalProperties": false,
+        "description": "A table whose bytes this case had already imported: it adds no flow.",
+        "properties": {
+          "archive": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_member": {
+            "title": "Source Member",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "filename",
+          "source_member"
+        ],
+        "title": "ImportMemberRepeat",
         "type": "object"
       },
       "ImportMemberResult": {
@@ -8837,6 +8873,7 @@
               "same_day",
               "three_day",
               "mutual",
+              "serial",
               "card"
             ],
             "title": "Rule",
@@ -12272,7 +12309,8 @@
             "enum": [
               "possible",
               "related",
-              "unproved"
+              "unproved",
+              "shared"
             ],
             "title": "Relation",
             "type": "string"
@@ -12846,6 +12884,13 @@
             },
             "title": "Member Names",
             "type": "object"
+          },
+          "member_repeats": {
+            "items": {
+              "$ref": "#/components/schemas/ImportMemberRepeat"
+            },
+            "title": "Member Repeats",
+            "type": "array"
           },
           "members": {
             "items": {

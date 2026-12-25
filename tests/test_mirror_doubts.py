@@ -1,4 +1,4 @@
-"""What the case's other rows say against a payment and a receipt of one amount being one transfer (v36).
+"""What the case's other rows say against a payment and a receipt of one amount being one transfer (v39).
 
 A pays B 43 at 10:00:00 and B books 43 from A five seconds later. Each case adds rows that show the two may be of
 different transfers, and the pair waits; the last ones add business that shows nothing of the kind, and it folds.
@@ -232,4 +232,4 @@ def test_another_payment_judged_one_is_read_once_through_the_record_that_names_t
     payer, payee = ours[2], [row for row in rows if row["self_account"] == B][-1]
     classes = mirror_pairs._Classes(cid)
     classes.kept, classes.members = {named["id"]: blank["id"]}, {blank["id"]: {named["id"], blank["id"]}}
-    assert mirror_doubts.doubted(cid, [(payer, payee)], classes) == ({payer["id"]} if doubted else set())
+    assert mirror_doubts.doubted(cid, [[(payer, payee)]], classes) == ({payer["id"]} if doubted else set())

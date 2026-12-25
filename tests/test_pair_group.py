@@ -39,8 +39,10 @@ def _books(client, make_case, mode="linked"):
     if mode in {"forced", "forced-empty", "ambiguous", "rule"}:
         if mode not in {"forced", "forced-empty"}:
             paid[0][-1] = received[0][-1] = ""
-        paid.append(row("10:02:10" if mode != "ambiguous" else "10:00:55", A, B, "借", 43, 914, "SN-P010"))
-        received.append(row("10:02:25" if mode != "ambiguous" else "10:01:05", B, A, "贷", 43, 586, "SN-R011"))
+        # By the rule alone, over an hour later: closer, each receipt might be the other payment's, delayed (v42).
+        later = {"ambiguous": ("10:00:55", "10:01:05"), "rule": ("12:17:10", "12:17:25")}.get(mode, ("10:02:10", "10:02:25"))
+        paid.append(row(later[0], A, B, "借", 43, 914, "SN-P010"))
+        received.append(row(later[1], B, A, "贷", 43, 586, "SN-R011"))
     if mode == "conflict":
         received[0][-1] = "本次付款行交易流水号 SN-P999"
     if mode == "bare":
@@ -53,9 +55,9 @@ def _books(client, make_case, mode="linked"):
         received[0][0] += "+08:00"
     if mode not in {"bare", "isolated"}:
         paid = [row("09:00:00", A, Z, "借", 1, 1000), *paid,
-                row("11:00:00", A, Z, "贷", 1, 1001 - len(paid) * 43)]
+                row("13:00:00", A, Z, "贷", 1, 1001 - len(paid) * 43)]
         received = [row("09:00:00", B, Z, "贷", 1, 500), *received,
-                    row("11:00:00", B, Z, "贷", 1, 501 + len(received) * 43)]
+                    row("13:00:00", B, Z, "贷", 1, 501 + len(received) * 43)]
     if mode == "extended":
         paid[0][0] = "2041-02-01 09:00:00"
         received[-1][0] = "2041-04-01 11:00:00"

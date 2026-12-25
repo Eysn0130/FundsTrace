@@ -534,6 +534,23 @@ def import_transaction(*, single_thread=False):
                     c.execute("set threads=?", [threads])
 
 
+def case_transaction(case_id):
+    """The transaction of an operation that may rebuild a whole case's projections (mirror_pairs.rebuild).
+
+    On four threads, and with the join order left to the planner, the joins behind
+    ``case_effective_flows`` build the case's rows several times over: a case of 1.5 million
+    records needs more than 2 GiB for one statement, and about 0.7 GiB as an import runs it.
+    A case too large for the budget in force therefore runs as an import does; any other keeps
+    the interactive policy. Entered inside the headroom the operation borrows (``case_headroom``).
+    """
+    if getattr(_transaction_state, "depth", 0) or in_read_snapshot():
+        return transaction()
+    from .services.upgrade_reread import serial_write
+    with _lock:
+        limit = _active_headroom[0] if _active_headroom is not None else _current_limit(con())
+    return import_transaction(single_thread=True) if serial_write(case_id, limit) else transaction()
+
+
 @contextmanager
 def single_thread_transaction():
     """One atomic operation whose queries run on one DuckDB thread.
@@ -984,6 +1001,12 @@ create table if not exists mirror_pairs (
     peer_id bigint not null, rule varchar not null,
     primary key (case_id,flow_id)
 );
+-- Records folded by count alone (rule mutual_group): as many payments as receipts, which is whose unknown.
+-- Derived with mirror_pairs, never packaged.
+create table if not exists mirror_fold_groups (
+    case_id integer not null, flow_id bigint not null, group_key varchar not null,
+    primary key (case_id, flow_id)
+);
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );
@@ -1144,6 +1167,13 @@ create table if not exists same_side_group_pairs (
     case_id integer not null, group_key varchar not null, left_id bigint not null, right_id bigint not null,
     relation varchar not null, judged varchar,
     primary key (case_id, left_id, right_id)
+);
+-- Reversals whose original is in another file (case_reversals.py), derived on every import and withdrawal.
+create table if not exists case_reversals (
+    -- A row whose way is still asked may have no flow, so source_id and record_no name it.
+    case_id integer not null, source_id varchar not null, record_no bigint not null, flow_id bigint,
+    role varchar not null, paired boolean not null, partner_source varchar not null, partner_record bigint not null,
+    primary key (case_id, source_id, record_no)
 );
 create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
@@ -1515,22 +1545,26 @@ def con():
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
                 source_ledger.install_source_views(candidate)
-                def source_effective_sql(case=None, rows="flows", *, cancellations=True):
+                def source_effective_sql(case=None, rows="flows", *, cancellations=True, paired=False):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
                     every lookup started from that case's rows (the same rows as filtering the whole);
                     ``rows``: the relation of the records wanted, when not all of them (scoped_flows).
 
                     Without ``cancellations``, those of a case holding no import record of the disposition
                     'cancelled'. Every cancelled flow below is derived from one (a02_roots, table_cancel_proofs
-                    and feedback_proofs all start there): such a case has none, and need not look."""
+                    and feedback_proofs all start there): such a case has none, and need not look.
+                    ``paired``: with the rows of a pair that stands in two files (case_reversals)."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    across = "" if paired else """anti join (select case_id,flow_id from case_reversals
+                      where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id"""
                     nonfinancial = f"""nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join {rows} f
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
                     select f.* from {rows} f
-                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id"""
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    {across}"""
                     chosen = f"where f.case_id={case}" if case is not None else ""
                     if not cancellations:
                         return f"with {nonfinancial} {chosen}"
@@ -1632,6 +1666,9 @@ def con():
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {chosen}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
+                # balances, though they leave the totals.
+                candidate.execute("create or replace view source_ledger_flows as " + source_effective_sql(paired=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, source_effective_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
@@ -1754,14 +1791,16 @@ def con():
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
-                candidate.execute(f"""create or replace view ledger_key_flows as
-                    with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account),
-                      {payer_key} payer_account,{payee_key} payee_account,{self_key} self_account,
-                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
-                    from source_effective_flows f
-                    {endpoint_joins}
-                    {key_joins}""")
+                # ledger_book_flows: the same of every row that stands in a ledger's balances.
+                for keyed, kept in (("ledger_key_flows", "source_effective_flows"), ("ledger_book_flows", "source_ledger_flows")):
+                    candidate.execute(f"""create or replace view {keyed} as
+                        with aliases as materialized (select * from card_account_aliases)
+                        select f.* exclude(payer_account,payee_account,self_account),
+                          {payer_key} payer_account,{payee_key} payee_account,{self_key} self_account,
+                          f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                        from {kept} f
+                        {endpoint_joins}
+                        {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.

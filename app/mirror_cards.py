@@ -1,4 +1,4 @@
-"""Transfers whose one book names the other's card where the other book is of an account (``card``, v40).
+"""Transfers whose one book names the other's card where the other book is of an account (``card``, v47).
 
 A pays B, and A's book writes B's card. The two rows then stand on two relations, and either book counts the
 transfer. What ties the card to B's book is a row of that book that prints it, or the account table of the case.
@@ -203,6 +203,10 @@ def _paying(row):
     return row["self_account"] == row["payer_account"]
 
 
+def _relation(row):
+    return row["payer_account"], row["payee_account"], row["amount"], row["currency"]
+
+
 class _Step:
     """The open rows of one case's cards, and which payment may be which receipt."""
 
@@ -358,11 +362,23 @@ class _Step:
                                       account_claims=self.classes.ledger_claims[1])
         # A card says less than an account: either book known to lack such a row speaks against the pair.
         against |= {payer["id"] for (payer, _), lacking in zip(found, broken) if any(lacking)}
+        # A run of one amount at regular intervals may stand one off throughout, as in any rule of two minutes.
+        against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation, set(), self.dated, self.classes)
         found = self._less_lone([pair for pair in found if pair[0]["id"] not in against])
         taken = {row["id"] for pair in found for row in pair}
         waiting = [(payer, payee) for payer, payee, kind in self.edges
                    if kind in ("card", "weak") and taken.isdisjoint((payer["id"], payee["id"]))]
         return found, waiting + self._late(taken.union(row["id"] for pair in waiting for row in pair))
+
+    def _relations(self, read):
+        """{relation of a read pair: the open rows that may stand on it, read on it}."""
+        wanted, rows = {_relation(payer) for payer, _ in read}, defaultdict(list)
+        for row in self.rows:
+            for account in row["may"]:
+                ends = (row["self_account"], account) if _paying(row) else (account, row["self_account"])
+                if (key := (*ends, row["amount"], row["currency"])) in wanted:
+                    rows[key].append({**row, "payer_account": ends[0], "payee_account": ends[1]})
+        return rows
 
     def _late(self, done):
         """[(payment, receipt)] of the rows left that name each other's books and stand further apart than two minutes,

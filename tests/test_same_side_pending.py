@@ -746,7 +746,8 @@ def _rewritten(content, table, select):
                 with open(after, "rb") as stream:
                     data = stream.read()
             archive.writestr(item.filename, data)
-    return target.getvalue()
+    from package_formats import resealed
+    return resealed(target.getvalue())
 
 
 NULLABLE = {"source_number_cells": ("source_row", "header_row", "header_width", "column_index", "heading", "literal"),
@@ -1322,7 +1323,7 @@ def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judge
     # F47 (same-side policy v7) adds "related" (a related number naming another row's own number, the
     # other facts matching in part), v8 "unproved" (a special source's row it cannot prove a copy of,
     # coordinator ruling 2026-12-04 item 1); "historical" stays gone.
-    assert (set(same_side_pairs.RELATIONS) == {"possible", "related", "unproved"}
+    assert (set(same_side_pairs.RELATIONS) == {"possible", "related", "unproved", "shared"}
             and "旧版导入时各自成笔" not in same_side_pairs.note(1))
     view, receipt = _upload(client, case_id, "T.zip", out.getvalue())
     assert (receipt["ok"], receipt["rows_dup"]) == (0, 2)

@@ -260,6 +260,20 @@ def test_orphan_without_any_proved_header_keeps_original_and_no_column_roles(cli
     assert [(c["column"], c["value"], c["fields"]) for c in review["items"][1]["original"]][3] == (4, "301", [])
 
 
+def test_a_balance_whose_unit_no_second_row_proves_stays_open_and_the_amount_counts(client, make_case):
+    case = make_case()
+    view = preview(client, case, workbook([
+        ("交易日期", "本方账号", "对方账号", "交易金额(分)", DECLARED, "币种", "余额", "说明"),
+        ("2026-01-01", "SYN-OWN", "SYN-PEER", "101", "X1", "CNY", "99", "")]), "one.xlsx")
+    assert facts(view["preview"]) == [("2026-01-01 00:00:00", "SYN-PEER", "SYN-OWN", "1.01", None, "CNY")]
+    assert complete(client, case, view)["result"]["ok"] == 1
+    record = journal(client, case, view)["worksheets/0001", 2]
+    assert "余额留空，原格保留可查" in record["details"]["balance_reading"]
+    kept = ok(client.get(import_url(case, view) + "/review", params={"member_path": "worksheets/0001"}))["items"]
+    assert next(cell["value"] for row in kept if row["source_row"] == 2
+                for cell in row["original"] if cell["column"] == 7) == "99"
+
+
 def test_mixed_direction_cold_replay_coordinates_package_and_withdrawal(database, make_case, tmp_path):
     flat = ("交易日期", "本方账号", "对方账号", "交易金额(分)", DECLARED, "币种", "余额", "说明")
     tier_up = ("入账", "对方", "本方", "账面余额", "本笔发生额", "交易", "结算", "收付")
@@ -273,14 +287,17 @@ def test_mixed_direction_cold_replay_coordinates_package_and_withdrawal(database
         (*flat[:4], "收付标志", *flat[5:]),
         ("2026-01-09", "SYN-NO", "SYN-PEER", "501", "X1", "CNY", "3", ""),
         flat, ("2026-01-10", "SYN-AGAIN", "SYN-PEER", "606", "X1", "CNY", "9", ""),
+        ("2026-01-12", "SYN-AGAIN", "SYN-PEER", "100", "X1", "CNY", "10", ""),
     ], extra=[("交易", "付款方", "收款方", "本笔发生额", "账面余额"),
               ("年月日", "账户标识", "账户标识", "分", "元"),
               ("2026-01-11", "SYN-S2-PAY", "SYN-S2-REC", "705", "50")])
+    # The amounts are in 分 and 余额 names no unit: the two rows of SYN-AGAIN prove the column in yuan.
     expected = [
         ("2026-01-01 00:00:00", "SYN-PEER", "SYN-OWN", "1.01", "99.00", "CNY"),
         ("2026-01-07 00:00:00", "SYN-T-OWN", "SYN-T-PEER", "3.01", "200.00", "USD"),
         ("2026-01-10 00:00:00", "SYN-PEER", "SYN-AGAIN", "6.06", "9.00", "CNY"),
         ("2026-01-11 00:00:00", "SYN-S2-PAY", "SYN-S2-REC", "7.05", "50.00", "CNY"),
+        ("2026-01-12 00:00:00", "SYN-PEER", "SYN-AGAIN", "1.00", "10.00", "CNY"),
     ]
     case, other = make_case("Synthetic mixed workbook"), make_case("Synthetic other case")
     url = case_url(case)
@@ -301,7 +318,7 @@ def test_mixed_direction_cold_replay_coordinates_package_and_withdrawal(database
         assert repreview["preview"] == view["preview"]
         import_preview_cache.discard()
         job = complete(client, case, repreview)
-        assert job["stage"] == "done" and job["result"]["ok"] == 4, job
+        assert job["stage"] == "done" and job["result"]["ok"] == 5, job
         rows = ok(client.get(url + "/flows"))["items"]
         assert facts(rows) == expected
         records = journal(client, case, view)

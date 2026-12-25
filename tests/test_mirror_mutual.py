@@ -1,4 +1,4 @@
-"""Two books that write each other: their only payment and receipt of an amount are one transfer (``mutual``, v36).
+"""Two books that write each other: their only payment and receipt of an amount are one transfer (``mutual``, v39).
 
 A pays 43 to B on 15 March. Every case states what was booked, and how many of the 43 are counted. Only the books in
 ``whole`` write balances, so no older rule can fold the pair.
@@ -73,8 +73,6 @@ def test_the_only_payment_and_receipt_are_one_transfer(client, make_case, ours, 
     ([P], [R, ("2041-03-02 10:00:00", A, 43)]),
     # As many of each, and one of them far from its own.
     ([P, ("2041-03-20 10:00:00", B, -43)], [R, ("2041-03-20 10:02:01", A, 43)]),
-    # Either receipt may follow either payment.
-    ([P, ("10:01:00", B, -43)], [R, ("10:01:05", A, 43)]),
     # A row of the amount whose other end is blank, masked, or bears the peer's name under another number.
     ([P, ("2041-03-17 10:00:00", "", -43)], [R]),
     ([P], [R, ("2041-03-17 10:00:00", "", 43)]),
@@ -156,17 +154,134 @@ def _chain(client, make_case, count, gap, lag, whole, cut, blank=False):
 def test_books_cut_at_either_end_of_a_chain_do_not_lose_a_transfer(client, make_case, count, gap, lag, whole):
     """Each payment stands beside the receipt of another. One book is whole around the first pairs, the other around
     the last."""
-    rules = _rules(_chain(client, make_case, count, gap, lag, whole, True))
-    assert mirror_mutual.RULE not in rules
-    # Where both books are whole around the two minutes themselves, the older rule asks no more of them.
-    assert rules == ([] if lag < gap or len(whole) < 2 else ["120s"] * count)
+    assert _rules(_chain(client, make_case, count, gap, lag, whole, True)) == []
 
 
-@pytest.mark.parametrize("gap,lag,folded", [(130, 100, 6), (170, 60, 6), (86400, 5, 6), (172800, 5, 6), (110, 5, 0)])
+DAY = 86400
+
+
+def _spaced(client, make_case, clocks, shifted, early=0, booked=None, minute=False, more=(), bare=()):
+    """A paid 43 at each of ``clocks`` (hours). Shifted: B booked each at the time of the next; A's book begins after the
+    first and B's ends before the last. Else B booked each at once, and each book covers only the hour before the first and
+    after the last, so that neither is known to be whole. ``early``: seconds B's clock is ahead.
+    ``booked``: the hours B writes instead; ``minute``: B writes no seconds; ``more``: moves of A's book and of B's;
+    ``bare``: the book and the place in it of the one of these that states only its day."""
+    from datetime import datetime, timedelta
+
+    at = lambda hours, seconds=0: str(datetime(2041, 3, 15, 10) + timedelta(hours=hours, seconds=seconds))  # noqa: E731
+    cid = make_case("Synthetic spaced transfers")
+    shown = clocks[1:] if shifted else clocks
+    ours, theirs = [(at(clock), B, -43) for clock in shown], [
+        (at(clock, 0 if booked else 5 - early), A, 43) for clock in booked or shown]
+    for moves, others in zip((ours, theirs), more):
+        moves += others
+    near = 22 if bare else 1 / 3  # a record that states only its day needs rows of the days beside it
+    ends = {A: {"first": at(shown[0] - near)}, B: {"last": at(shown[-1] + near)}} if shifted else dict.fromkeys(
+        (A, B), {"first": at(shown[0] - 1), "last": at(shown[-1] + 1)})
+    for own, moves in ((A, ours), (B, theirs)):
+        rows = _ledger(own, moves, True, **ends[own])
+        if bare and own == bare[0]:
+            row = [row for row in rows if row[6] == "43.00"][bare[1]]
+            row[0] = row[0][:10]
+        if minute and own == B:
+            rows = [[row[0][:-3], *row[1:]] for row in rows]
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+    return cid
+
+
+MINUTE = 1 / 60
+
+
+@pytest.mark.parametrize("clocks,booked", [
+    # Paid within two minutes ahead of a daily booking; one of a daily payment a minute off, over a weekend; booked on
+    # Mondays, Wednesdays and Fridays.
+    ([0, 24 - 2 * MINUTE, 48, 72 - 2 * MINUTE, 96, 120], [24, 48, 72, 96, 120]),
+    ([0, 24, 48 + MINUTE, 120, 144], None), ([0, 48, 96, 168, 216], None)])
+def test_payments_near_one_booking_time_may_each_hold_the_receipt_before(client, make_case, clocks, booked):
+    assert _rules(_spaced(client, make_case, clocks, True, booked=booked)) == []
+
+
+def _days(client, make_case, days, dated, whole=()):
+    """Both books write 43 from A to B on each of ``days``. ``dated``: the books that write no time of day; ``whole``: those that reach
+    far past both ends, not to the next day only."""
+    cid = make_case("Synthetic daily transfers")
+    for own, peer, sign in ((A, B, -43), (B, A, 43)):
+        ends = {} if own in whole else {
+            "first": f"2041-03-{days[0] - 1:02} 09:00:00", "last": f"2041-03-{days[-1] + 1:02} 09:00:00"}
+        rows = _ledger(own, [(f"2041-03-{day:02} 10:00:00", peer, sign) for day in days], True, **ends)
+        if own in dated:
+            rows = [[row[0][:10], *row[1:]] for row in rows]
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+    return cid
+
+
+@pytest.mark.parametrize("dated", [(B,), (A,), (A, B)])
+@pytest.mark.parametrize("days,whole,folded", [
+    ([12, 13, 14, 15], (), 0), ([12, 14], (), 0), ([12, 14, 16], (A,), 3), ([12, 14, 16], (B,), 3),
+    ([12], (), 1), ([12, 17, 22], (), 3)])
+def test_same_day_pairs_of_one_stretch_fold_where_one_book_is_whole(client, make_case, days, whole, folded, dated):
+    """Booked a day late, with the first payment and the last receipt missing, the books would read just the same."""
+    assert _rules(_days(client, make_case, days, dated, whole)) == ["same_day"] * folded
+
+
+@pytest.mark.parametrize("days", [(0, 1, 2), (0, 2, 4, 7)])
+def test_a_booking_time_written_to_the_minute_leaves_a_minute_more(client, make_case, days):
+    """Paid 115 seconds before a booking at ten sharp and 50 seconds after the next, though booked as that very minute."""
+    late = [day * 24 + (50 if number % 2 == 0 else -115) / 3600 for number, day in enumerate(days)]
+    cid = _spaced(client, make_case, late, True, booked=[day * 24 + 50 / 3600 for day in days[1:]], minute=True)
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("clocks,own,place", [
+    ([.3, 24.3, 48.3, 72.3], A, 1), ([0, 26.4, 52.8, 79.2], B, 2), ([0, 26.4, 52.8, 79.2], A, 0)])
+def test_one_record_without_a_time_does_not_make_the_payments_irregular(client, make_case, clocks, own, place):
+    """Each booked at the time of the next payment, a day or 26.4 hours later; one record states only its day."""
+    assert _rules(_spaced(client, make_case, clocks, True, bare=(own, place))) == []
+
+
+def test_a_receipt_written_to_the_minute_is_not_earlier_than_its_payment(client, make_case):
+    assert _rules(_spaced(client, make_case, [30 / 3600, 4.62, 7.3], False, minute=True)) == ["120s"] * 3
+
+
+def test_a_lone_payment_and_a_lone_receipt_in_the_stretch_change_no_count(client, make_case):
+    """Two pairs 30 hours apart, a payment B's book lacks and a receipt A's lacks: four transfers either way."""
+    more = [("2041-03-17 05:10:00", B, -43)], [("2041-03-17 13:30:00", A, 43)]
+    assert _rules(_spaced(client, make_case, [0, 30.41], False, more=more)) == ["120s"] * 2
+
+
+@pytest.mark.parametrize("clocks,early,folded", [
+    # One interval; the shortest and its multiples, as over a weekend; two at whole hours, or within one.
+    ([0, 24, 48, 72], 0, 0), ([0, 1, 2, 3], 0, 0), ([0, 24, 48, 120, 144], 0, 0), ([0, 24, 48], 0, 0), ([0, .7, 1.4], 0, 0),
+    # Told by nothing but the clocks' order: a receipt a few seconds before its payment.
+    ([0, 4.62, 9.24], 9, 0),
+    # The known limit: two alone, as far apart as nothing but the lag explains.
+    ([0, 4.62, 9.24], 0, 2)])
+def test_payments_one_interval_apart_may_each_hold_the_receipt_before(client, make_case, clocks, early, folded):
+    assert _rules(_spaced(client, make_case, clocks, True, early)) == ["120s"] * folded
+
+
+@pytest.mark.parametrize("clocks,folded", [
+    # No lag puts every receipt within seconds of the next payment.
+    ([0, 4.62, 7.3], 3), ([0, 30.41], 2),
+    # One lag does, and neither book is whole.
+    ([0, 24, 48], 0), ([0, 24], 0),
+    # Alone, or farther apart than one transfer is booked.
+    ([0], 1), ([0, 96, 192], 3)])
+def test_irregular_payments_with_their_receipts_fold_though_no_book_is_whole(client, make_case, clocks, folded):
+    assert _rules(_spaced(client, make_case, clocks, False)) == ["120s"] * folded
+
+
+def test_regular_payments_in_whole_books_fold(client, make_case):
+    assert _rules(_chain(client, make_case, 6, DAY, 5, (A, B), False)) == ["120s"] * 6
+
+
+@pytest.mark.parametrize("gap,lag,rule", [
+    (130, 100, mirror_mutual.RULE), (170, 60, mirror_mutual.RULE), (86400, 5, mirror_mutual.RULE),
+    (172800, 5, mirror_mutual.RULE), (110, 5, mirror_mutual.GROUP_RULE)])
 @pytest.mark.parametrize("whole", [(A,), (B,)])
-def test_a_chain_one_book_is_whole_around_folds(client, make_case, gap, lag, folded, whole):
-    """Unless the clocks let a payment exchange its receipt (110 seconds apart)."""
-    assert _rules(_chain(client, make_case, 6, gap, lag, whole, False)) == [mirror_mutual.RULE] * folded
+def test_a_chain_one_book_is_whole_around_folds(client, make_case, gap, lag, rule, whole):
+    """As a group where the clocks let a payment exchange its receipt (110 seconds apart)."""
+    assert _rules(_chain(client, make_case, 6, gap, lag, whole, False)) == [rule] * 6
 
 
 EARLY = [("2041-03-12 09:00:00", OTHER, -43), ("2041-03-12 09:00:00", C, 43)]

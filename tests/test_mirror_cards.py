@@ -152,6 +152,16 @@ def test_without_the_other_book_the_card_is_a_card_again(client, make_case):
     assert not db.q_raw("select 1 from mirror_card_ends where case_id=?", [cid])
 
 
+def test_a_run_that_may_stand_one_off_waits(client, make_case):
+    """A payment a day and a receipt just after each: every receipt may be the one of the day before, and no balance says
+    otherwise."""
+    days = [f"2041-03-{day:02d} 10:00:0" for day in (10, 11, 12)]
+    cid = _case(client, make_case, _book(A, CA, *((day + "0", *PAID[1:]) for day in days)),
+                _book(B, "", *((day + "2", *GOT[1:]) for day in days)), SEVERAL)
+    rules, count, waiting = _state(client, cid)
+    assert (rules, count) == ([], 6) and waiting
+
+
 # Review of 28090c2b.
 
 def test_a_payment_the_balances_show_missing_keeps_the_pair_waiting(client, make_case):

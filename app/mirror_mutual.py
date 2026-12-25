@@ -3,7 +3,7 @@
 Two account books that each write the other's account, one amount paid out here and received there within
 TOLERANCE, are one transfer when nothing else in either book could be its counterpart: over REACH either side as
 many payments as receipts stand between the two, each within TOLERANCE of its own in turn and of no other's
-(``mirror_pairs._only_matching``); neither book moves this amount the same way with its other end blank, unclear
+(``mirror_pairs._exchangeable``); neither book moves this amount the same way with its other end blank, unclear
 or named as the peer; and what went back is booked by both alike.
 
 Two different transfers would look the same only if the payer's book lacked this receipt's payment and the payee's
@@ -12,6 +12,10 @@ book this payment's receipt. So the payer's book must be proved by its balances 
 balances, but not balances that prove a gap; and no other row of the case may speak against the pair
 (``mirror_doubts``). Of several pairs that could have each other's receipts, folded or not, it is one book that is
 whole around them all. No remark is read, and a pair a user told apart is never folded.
+
+Where the clocks let several payments exchange their receipts (v41), each is still one transfer with one of them:
+as many of each stand there, and the one book is whole around them all. They fold together under a code of their
+own (``mutual_group``). How many they are is then known, never which receipt is whose.
 """
 from __future__ import annotations
 
@@ -21,12 +25,13 @@ from datetime import datetime, timedelta
 
 from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
 
-RULE = "mutual"
+RULE, GROUP_RULE = "mutual", "mutual_group"
 REACH = timedelta(days=15)
 
 
 def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
-    """[(payer row, payee row)] of the open records this rule proves one transfer.
+    """[[(payer row, payee row)]] of the open records this rule proves one transfer each: a list of one pair, or of
+    the pairs whose receipts could be exchanged, put side by side in the order of their clocks.
 
     ``settled``: {record: its counterpart} of what a user or another rule decided; ``apart``: the pairs told
     apart; ``withheld``: records whose balances already speak against their pair."""
@@ -56,9 +61,12 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
             found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
     claims = {"account_claims": classes.ledger_claims[1]}
     doubted = mirror_doubts.doubted(case_id, found, classes)
-    found = [pair for pair in found if pair[0]["id"] not in doubted]
-    found = [pair for pair, lacking in zip(found, mirror_pairs._broken(case_id, found, dated, classes.unposted, **claims)) if not any(lacking)]
-    left = {payer["id"] for payer, _ in found}
+    found = [group for group in found if group[0][0]["id"] not in doubted]
+    pairs = [pair for group in found for pair in group]
+    broken = {payer["id"] for (payer, _), lacking in
+              zip(pairs, mirror_pairs._broken(case_id, pairs, dated, classes.unposted, **claims)) if any(lacking)}
+    found = [group for group in found if not any(payer["id"] in broken for payer, _ in group)]
+    left = {payer["id"] for group in found for payer, _ in group}
     beside = [pair for number, pair in around.items() if number not in left]
     return mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
 
@@ -146,7 +154,7 @@ class _Relation:
         if any(row["clock"] is None for rows in (*self.sides, *self.back, self.others) for row in rows):
             return []
         clocks = [[row["clock"] for row in rows] for rows in self.sides]
-        found = []
+        found = {}
         for payment in self.sides[0]:
             if payment["id"] in settled:
                 continue
@@ -154,18 +162,19 @@ class _Relation:
             near = lambda rows: [row for row in rows if low <= row["clock"] <= high]
             paid, got = (rows[bisect_left(stamps, low):bisect_right(stamps, high)]
                          for rows, stamps in zip(self.sides, clocks))
-            if len(paid) != len(got) or near(self.others):
+            if len(paid) != len(got) or 2 * len(paid) > mirror_pairs.GROUP_LIMIT or near(self.others):
                 continue
             pairs, back = list(zip(paid, got)), list(map(near, self.back))
             if (len(back[0]) != len(back[1]) or not all(map(self._meet, *back)) or not all(
-                        self._stands(*pair, settled, apart, marked, references) for pair in pairs)
-                    or not mirror_pairs._only_matching(pairs, self.reach)):
+                        self._stands(*pair, settled, apart, marked, references) for pair in pairs)):
                 continue
-            [receipt] = [other for row, other in pairs if row["id"] == payment["id"]]
-            if receipt["id"] not in settled and serials.against(payment, receipt, "120s") is None:
-                found.append((payment, receipt))
-                around.update((row["id"], (row, other)) for row, other in pairs)
-        return found
+            known = [n for n, pair in enumerate(pairs) if settled.keys() & {row["id"] for row in pair}]
+            group = [pairs[n] for n in mirror_pairs._exchangeable(pairs, self.reach, apart, known, paid.index(payment))]
+            around.update((row["id"], (row, other)) for row, other in pairs)
+            if all(serials.against(*pair, "120s") is None for pair in group):
+                found.setdefault(tuple(row["id"] for pair in group for row in pair), (group, []))[1].append(payment)
+        # Each payment reads the days around itself: a group stands where all of its own read the same one.
+        return [group for group, read in found.values() if len(read) == len(group)]
 
     def _meet(self, row, other):
         return (row["basis"] == other["basis"] and row["id"] not in self.dated and other["id"] not in self.dated

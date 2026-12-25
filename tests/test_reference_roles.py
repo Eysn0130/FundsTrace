@@ -82,21 +82,35 @@ def test_public_reference_roles_keep_source_and_atomic_support_lifecycle(client,
         assert stats['amount_totals'] == ([{'currency': 'CNY', 'amount': '12.34'}] if index == 0 else [])
 
 
+@pytest.mark.parametrize('heading', ['交易流水号', '凭证号', '交易账号'])
+def test_a_second_number_or_own_account_column_marks_the_row_and_the_payment_counts(client, make_case, heading):
+    """Neither changes the money or its way (F84, F85, ruling of 2026-12-24): the first column is read, the own
+    account's other number is marked, and both cells stay in evidence."""
+    cid = make_case('Synthetic second column')
+    view = preview(client, cid, payload(extra=((heading, '000SYN-OTHER'),)))
+    assert (view['table_summary']['accepted'], view['table_summary']['unresolved']) == (1, 0)
+    job = (complete_current if heading == '交易账号' else complete)(client, cid, view)
+    assert job['stage'] == 'done'
+    page = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': 'observations'}).json()
+    [flow] = page['items']
+    assert (flow['trade_no'], flow['amount'], flow['currency']) == ('SYN-PRIMARY', '12.34', 'CNY')
+    assert (flow.get('raw_payer_account') or flow['payer_account']) == '000SYN-A'
+    [record] = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()['items']
+    marks = json.loads(record['details'].get('identity_conflict', '[]'))
+    assert [(mark['heading'], mark['kind']) for mark in marks] == (
+        [('交易账号', 'differs')] if heading == '交易账号' else [])
+
+
 @pytest.mark.parametrize('extra,changes', [
-    ((('交易流水号', 'SYN-OTHER'),), {}),
-    ((('凭证号', 'SYN-OTHER'),), {}),
     ((('交易金额', '99.99'),), {}),
     ((('收付标志', '入'),), {}),
-    ((('交易账号', '000SYN-OTHER'),), {}),
 ])
-def test_true_same_role_money_direction_and_identity_conflicts_remain_unresolved(client, make_case, extra, changes):
+def test_true_same_role_money_and_direction_conflicts_remain_unresolved(client, make_case, extra, changes):
     cid = make_case('Synthetic true conflicts')
     view = preview(client, cid, payload(extra=extra, changes=changes))
     assert view['table_summary']['accepted'] == 0
     assert view['table_summary']['unresolved'] == 1
-    # Two own-account columns are read by the typed endpoint version, whose
-    # commit names the current preview revision.
-    job = (complete_current if extra[0][0] == '交易账号' else complete)(client, cid, view)
+    job = complete(client, cid, view)
     assert job['stage'] == 'done'
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
     examples = view['table_summary']['unresolved_examples']

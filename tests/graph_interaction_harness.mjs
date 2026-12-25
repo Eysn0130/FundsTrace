@@ -2297,7 +2297,10 @@ for(const kind of ['bend','label'])for(const terminal of ['released-button','blu
     const coordinates=f.coords(),initial=plainGraph({bends:f.state.edgeBendPos,ratios:f.state.edgeLabelPos});
     const anchor=graph.getCanvasByPoint(195,100),event={item:edge,clientX:anchor.x,clientY:anchor.y,button:0,preventDefault(){}};
     if(kind==='label')event.target={get:name=>name==='name'?'text-shape':undefined};
-    graph.emit('edge:mousedown',event);f.event('mousemove',{clientX:anchor.x+14,clientY:anchor.y+11,buttons:1});
+    const focused=[];f.h.element('#graphContainer').focus=options=>focused.push(options?.preventScroll);
+    graph.emit('edge:mousedown',event);
+    assert.deepEqual(focused,[true],'the keyboard follows the hand, so that undo needs no further click');
+    f.event('mousemove',{clientX:anchor.x+14,clientY:anchor.y+11,buttons:1});
     if(terminal==='released-button')f.event('mousemove',{clientX:anchor.x+40,clientY:anchor.y+50,buttons:0});else f.event('blur');
     await Promise.resolve();
     const completed=plainGraph({bends:f.state.edgeBendPos,ratios:f.state.edgeLabelPos});
