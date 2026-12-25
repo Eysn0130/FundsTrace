@@ -116,8 +116,8 @@ def _original(case_id, record):
             or error or amount is None or amount.copy_abs() != Decimal(record.amount)
             or transaction_time.clock(book["row"]) != record.time
             or book["row"]["self_account"] != evidence_trace._own_number(record)
-            or not record.currency or book["source_currency"] != record.currency
-            or table_import._written_currency(values, columns) != record.currency
+            or not record.currency or source_ledger.currency_of(book) != record.currency
+            or table_import._written_currency(values, columns) != book["source_currency"]
             or table_import._written_direction(values, columns) != record.way
             or not any(c["fields"] in (["self_account"], ["self_card"]) and c["present"]
                        and table_import._text(c["value"]) == book["row"]["self_account"] for c in cells)):

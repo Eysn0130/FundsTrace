@@ -215,7 +215,7 @@ def _turned_posting(row, loc, booked, line, columns):
 
 def _split_amount_matches(header, line, columns, ledger, amount):
     """Corroborate the frozen posting using both physical amount cells and its independent marker."""
-    if (len(line) != len(header) or not ledger["source_currency"]
+    if (len(line) != len(header) or not source_ledger.currency_of(ledger)
             or ledger["reported_status"] not in {"unknown", "source_reported_success"}):
         return False
     movement = "income_amt" if ledger["direction"] == "in" else "expense_amt"
@@ -282,7 +282,7 @@ def _confirmed_money(case_id, first, last, header, region, columns):
         return
     # Another physical heading can compete even when the user selected
     # only one and both columns happen to contain the very same values.
-    fields = {"currency", "balance"} | ({"amount"} if columns.get("amount") else {"income_amt", "expense_amt"})
+    fields = {"balance"} | (columns.keys() & {"currency"}) | ({"amount"} if columns.get("amount") else {"income_amt", "expense_amt"})
     if financial.intersection(columns) != fields or any(table_import._unbound_currency_columns(names, columns)):
         return
     for index, name in enumerate(names):
@@ -308,9 +308,9 @@ def _confirmed_money(case_id, first, last, header, region, columns):
 
 def _own_only_layout(first, header, region, columns):
     """Admit only fully identified own-ledger columns, with no possible second endpoint."""
-    required = {"trade_time", "self_account", "direction", "currency", "balance"}
+    required = {"trade_time", "self_account", "direction", "balance"}
     required.update({"amount"} if "amount" in columns else {"income_amt", "expense_amt"})
-    if (not required <= columns.keys() <= required | {"self_name", "summary", "trade_no", "transaction_type"}
+    if (not required <= columns.keys() <= required | {"currency", "self_name", "summary", "trade_no", "transaction_type"}
             or len(columns) != len(header) or any(len(items) != 1 for items in columns.values())
             or len({items[0]["index"] for items in columns.values()}) != len(header)
             or any(not cell["present"] or cell["kind"] != "text" for cell in header)):
@@ -327,7 +327,7 @@ def _own_only_posting(row, locator, ledger, line, columns):
     peer = "payer" if ledger["direction"] == "in" else "payee"
     if (any(row.get(peer + "_" + key) or ledger["row"][peer + "_" + key] or row.get("source_counter_" + key)
             for key in ("account", "name", "bank"))
-            or row.get(peer + "_card") or not ledger["source_currency"]
+            or row.get(peer + "_card") or not source_ledger.currency_of(ledger)
             or ledger["reported_status"] not in {"unknown", "source_reported_success"}
             or len(line) != len(columns) or locator["time_evidence_limited"]
             or not table_time_formats.validate_source_time_evidence(locator["time_evidence"])):
@@ -335,9 +335,11 @@ def _own_only_posting(row, locator, ledger, line, columns):
     values = {}
     for field, [column] in columns.items():
         cell = line[column["index"]]
+        if field == "currency" and not cell["present"]:
+            continue  # A blank cell says CNY, as no column does.
         if (not cell["present"] or cell["kind"] not in {"text", "number"} or cell["fields"] != [field]
                 or cell.get("header_row") != ledger["header_scope"]
-                or column.get("unit_currency") and column["unit_currency"] != ledger["source_currency"]):
+                or column.get("unit_currency") and column["unit_currency"] != source_ledger.currency_of(ledger)):
             return False
         values[field] = table_import._text(cell["value"])
     times = json.loads(locator["time_evidence"])["values"]
@@ -351,7 +353,7 @@ def _own_only_posting(row, locator, ledger, line, columns):
             and table_import._time(stamp["wall_clock"]) == row["trade_time"]
             and transaction_time.clock({"trade_time_utc": stamp["utc"]}) == row["trade_time_utc"]
             and values["self_account"] == row["raw_self_account"] and values["direction"] == ledger["source_direction"]
-            and table_import._source_currency(values["currency"]) == ledger["source_currency"])
+            and (table_import._source_currency(values["currency"]) if values.get("currency") else "") == ledger["source_currency"])
 
 
 def _open_peer(row, header, line, own, *, incoming):
@@ -554,7 +556,7 @@ def _book(case_id, revision, rows, locators):
         # matching calculated balance may not stand in for the physical cells.
         current = columns
         if confirmed:
-            if (len(line) != len(header) or not raw["source_currency"]
+            if (len(line) != len(header) or not source_ledger.currency_of(raw)
                     or raw["reported_status"] not in {"unknown", "source_reported_success"}):
                 return
             for field in confirmed:
@@ -565,7 +567,7 @@ def _book(case_id, revision, rows, locators):
             values = [cell["value"] for cell in line]
             current, issues = table_import._financial_candidates(values, columns)
             if (issues or table_import._written_currency(values, current) != raw["source_currency"]
-                    or any(c.get("unit_currency") and c["unit_currency"] != raw["source_currency"]
+                    or any(c.get("unit_currency") and c["unit_currency"] != source_ledger.currency_of(raw)
                            for field in table_financial.MONEY_FIELDS for c in current.get(field, ()))):
                 return
         if split and not _split_amount_matches(header, line, current, raw, row["amount"]):

@@ -82,6 +82,14 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     return encoded
 
 
+def currency_of(evidence):
+    """The posting's currency: as its original writes it, else the CNY that a table without a currency column or a
+    blank cell counts in (the maintainer's rule). "" where the original writes one nobody could read."""
+    from . import table_import
+    kept = evidence["row"]["currency"] if evidence["kind"] == "financial" else ""
+    return evidence["source_currency"] or (kept if kept in table_import._ISO_CURRENCIES else "")
+
+
 def own_card(account, card):
     """The own card of a row that keeps no snapshot, such as one whose income and expense stand in two columns.
 
@@ -945,7 +953,7 @@ def _records(case_id, ids):
         for row in rows:
             evidence = row["evidence"]
             if (evidence["direction"] != "unknown" and evidence["kind"] != "context"
-                    and evidence["source_currency"] and evidence["row"]["balance"] is not None
+                    and currency_of(evidence) and evidence["row"]["balance"] is not None
                     and evidence["row"]["trade_time"] and evidence["balance_before"] is None):
                 targets.append(row)
             if row["disposition"] == "cancelled" and row["reason_code"] == "matched_cancellation":
@@ -978,7 +986,7 @@ def _balance_change(target, group, *, unlocated=False):
               "basis": None, "reason": None, "source_id": target["source_id"], "previous_source_row": None}
     if e["direction"] == "unknown":
         return {**result, "reason": "direction_unknown"}
-    if not e["source_currency"]:
+    if not currency_of(e):
         return {**result, "reason": "currency_unknown"}
     if row["balance"] is None:
         return {**result, "reason": "balance_missing"}

@@ -51,14 +51,14 @@ def _metadata(case_id, ids):
 
 
 def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
-    """Read currency gaps from active source links, including historical tables."""
-    from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS, UNBOUND_CURRENCY_BASIS
+    """Records whose original writes a currency nobody could read, from active source links.
+
+    A table without a currency column and a blank currency cell say CNY (the maintainer's rule): no gap."""
+    from .table_import import UNBOUND_CURRENCY_BASIS
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
     if zoned:
         start, end = (transaction_time.utc_bound(value) for value in (start, end))
-    # Historical ordinary tables may retain a CNY default without registering
-    # identity evidence. The operation and journal determine live support.
     # An unqualified midnight can represent a date-only posting after start.
     scan_start = start.replace(second=0, microsecond=0) if has_window else None
     # The account's records first, then their own links and journal rows: joining the case's
@@ -88,14 +88,13 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
         join records r on r.source_id=fs.source_id and r.record_no=fs.source_row
         left join import_source_operations op on op.case_id=? and op.source_id=r.source_id
         where op.active is distinct from false and r.disposition in ('imported','duplicate')
-          and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?,?)""",
+          and json_extract_string(r.details_json,'$.currency_basis') in (?,?)""",
         [case_id, account, case_id, account,
          case_id, list(ids), has_window, zoned, scan_start, end, has_window and not zoned, start, case_id, case_id, case_id,
-         "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS,
-         UNBOUND_CURRENCY_BASIS])
+         "来源币种未明确，按原始记录保留", UNBOUND_CURRENCY_BASIS])
     if not has_window or not gaps:
         return gaps
-    # A stored CNY fallback can also compete with a non-CNY ledger. Read
+    # Such a record can also compete with another currency's ledger. Read
     # precision from its own original, before filtering to the requested book.
     minutes = time_precision.whole_minutes(case_id, {int(g["id"]): g["stamp"] for g in gaps})
     selected = set(map(str, ids))
