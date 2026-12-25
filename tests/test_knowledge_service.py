@@ -9,6 +9,7 @@ import time
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
+from original_fixtures import overwrite
 
 from app import paths as app_paths
 from app.services import knowledge as knowledge_package
@@ -1120,9 +1121,9 @@ def test_panel_worksheet_locator_survives_restart_only_with_verified_case_and_so
                       {"citation": locator + "a"}, {"seq": True}, {"page_binding": None}):
             assert client.post(P + "/source", json={**source, **patch}).status_code == 409
         original = reopened.root / head / "originals" / doc["sha256"]
-        original.write_bytes(b"changed")
+        overwrite(original, b"changed")
         assert client.post(P + "/source", json=source).status_code == 409
-        original.write_bytes(data.getvalue())
+        overwrite(original, data.getvalue())
         monkeypatch.setattr(library, "verify_candidate", lambda *args, **kw: None)
         assert client.post(P + "/rollback", json=source).json()["seq"] == 2
         assert client.post(P + "/restore", json={**source, "seq": 2}).json()["seq"] == 3

@@ -1,5 +1,5 @@
 // Windows only: node window.mjs <agent-guard.exe>. The app's Electron keeps its window's storage in a stamped folder:
-// written while the stamp is applied, read back after a restart, and the folder still opens to nothing else.
+// written while the stamp is applied, read back after a restart.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +13,8 @@ if (process.versions.electron) {
   const { exe, userData, turn } = JSON.parse(process.env.GUARD_WINDOW);
   app.setPath('userData', userData);
   app.on('window-all-closed', () => {});
-  await app.whenReady();
+  // Not awaited here: Electron is ready only once this module has loaded.
+  app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false });
   await window.loadFile(path.join(path.dirname(fileURLToPath(import.meta.url)), 'window.html'));
   const guard = dataGuard({ exe, userData, dataDir: path.join(userData, 'data-v2'), scratch: path.join(userData, 't') });
@@ -26,6 +27,7 @@ if (process.versions.electron) {
   await new Promise(resolve => setTimeout(resolve, 1500));
   fs.writeFileSync(path.join(userData, 'result-' + turn + '.json'), JSON.stringify({ before, after: await page('stored()') }));
   app.quit();
+  }).catch(error => { console.error(error); app.exit(1); });
 } else {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.APPDATA, 'FundsTraceWindow'))), userData = path.join(root, 'FundsTrace');
   for (const name of ['data-v2', 't']) fs.mkdirSync(path.join(userData, name), { recursive: true });

@@ -15,6 +15,7 @@ import pytest
 
 from app import analysis_snapshot
 from app.services import imports, trace_review
+from original_fixtures import overwrite
 from test_import_integrity import complete, flows, sources, upload_for_profile
 
 CONTENT = ("交易流水号,交易时间,付款方账号,收款方账号,金额\n"
@@ -120,7 +121,7 @@ def test_legacy_csv_row_without_its_original_keeps_only_the_position(client, mak
     preview = upload_for_profile(client, cid, CONTENT, "legacy-v4", monkeypatch)
     complete(client, cid, preview)
     flow = next(row for row in flows(client, cid) if row["trade_no"] == "SYN-R9-1")
-    imports._path(preview["import_id"], ".csv").write_bytes(CONTENT.encode().replace(b"12.34", b"99.99"))
+    overwrite(imports._path(preview["import_id"], ".csv"), CONTENT.encode().replace(b"12.34", b"99.99"))
     result = reviewed_original(client, cid, flow["id"])
     located, = result["originals"]
     assert (located["source_row"], located["cells"], located["download_url"]) == (2, [], None)

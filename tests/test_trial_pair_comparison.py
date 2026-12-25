@@ -7,6 +7,7 @@ import pytest
 from app import table_import, table_source_roles
 from app.services import imports, trace_review
 from earlier_program import earlier_program
+from original_fixtures import overwrite
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_reported_endpoint_refresh import complete_ready
@@ -933,7 +934,7 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
     if variant == "expanded_limit":
         monkeypatch.setattr(table_import, "MAX_LAYOUT_XLSX_BYTES", 1)
     if variant == "changed_source":
-        imports._path(source, ".xlsx").write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+        overwrite(imports._path(source, ".xlsx"), bytes([raw[0] ^ 1]) + raw[1:])
 
     with analysis_snapshot.case_read_snapshot(case):
         original = trial_pair_comparison.read_registered_feedback_table(case, source)

@@ -626,7 +626,10 @@ else {
             const { dataGuard } = await import(pathToFileURL(adapter).href);
             guard = dataGuard({ exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData, dataDir: await fs.realpath(dataDir),
               scratch: folder, empty: require('./scratch.cjs').emptyScratch, speech: path.join(userData, 'agent-workbench-settings', 'speech-to-text') });
-            await guard.openScratch();
+            // Held up by something on the computer, it must not hold up the app.
+            let late;
+            await Promise.race([guard.openScratch(), new Promise((_, reject) => { late = setTimeout(() => reject(Error('The data guard does not answer')), 30000); })])
+              .finally(() => clearTimeout(late));
             config.env = { ...config.env, TEMP: folder, TMP: folder };
             scratch = folder;
           } catch (error) {
@@ -800,7 +803,7 @@ else {
           // An open that gave way to a newer request is no failure: it answers null and logs nothing.
           return agentGateway.open(event.sender.id, caseId).catch(error => {
             if (error?.message === 'Superseded') return null;
-            console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动');
+            console.error('[agent-workbench] open failed:', error?.message); throw Error(error?.code === 'too_many_cases' ? '打开的案件过多，请先关闭一个案件窗口' : '隔离会话未能启动');
           });
         });
         ipcMain.on('fundstrace:agent-canvas', (event, selection) => {

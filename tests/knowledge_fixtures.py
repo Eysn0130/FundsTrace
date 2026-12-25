@@ -2,6 +2,7 @@
 from hashlib import sha256
 
 import pytest
+from original_fixtures import overwrite
 
 from app.services.knowledge import engine, evidence, materials
 
@@ -73,7 +74,7 @@ def edition(root, head):
 
 def damage_original(original, mode):
     if mode.endswith("_changed"):
-        original.write_bytes(b"changed")
+        overwrite(original, b"changed")
     else:
         original.unlink()
 

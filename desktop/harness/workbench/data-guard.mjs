@@ -80,7 +80,11 @@ export function dataGuard({exe, userData, dataDir, scratch, empty = async () => 
       const slot = await take();
       let left;
       // A folder that could not be closed keeps its slot for good: no other case's Host may open it.
-      const leave = () => left ??= (async () => { await stamp([[own, home], ...await shared()]); slots.push(slot); })();
+      const leave = () => left ??= (async () => {
+        const close = async () => stamp([[own, home], ...await shared()]);
+        await close().catch(close);
+        slots.push(slot);
+      })();
       try { await stamp([[own + ';host=' + slot.on, home], ...await shared()]); }
       catch (error) { await leave().catch(() => {}); throw refused(error); }
       return {wrap: wrap([...app, ...slot.off]), leave};
@@ -98,7 +102,7 @@ export function dataGuard({exe, userData, dataDir, scratch, empty = async () => 
 
 function guardCall(exe) {
   return (args, input = '') => new Promise((resolve, reject) => {
-    const child = execFile(exe, args, {windowsHide: true, maxBuffer: 1024 * 1024},
+    const child = execFile(exe, args, {windowsHide: true, maxBuffer: 1024 * 1024, timeout: args[0] === 'stamp' ? 0 : 30000},
       (error, stdout, stderr) => error ? reject(Error(String(stderr || error.message).trim())) : resolve(stdout));
     child.stdin.on('error', () => {});
     child.stdin.end(input);

@@ -64,6 +64,7 @@ jobs:
           npm ci --prefix desktop --no-audit --no-fund
           node desktop/agent-guard/tests/window.mjs desktop/agent-guard/target/release/agent-guard.exe
       - name: Every way in, as an administrator
+        if: '!cancelled()'
         run: node desktop/agent-guard/tests/attack.mjs desktop/agent-guard/target/release/agent-guard.exe desktop/harness/workbench/data-guard.mjs 0 desktop/harness/runtime/node_modules/@deepseek-ai/dsh-sandbox-windows-acl/lib/runner.js
       - name: Every way in, as a standard user
         if: '!cancelled()'

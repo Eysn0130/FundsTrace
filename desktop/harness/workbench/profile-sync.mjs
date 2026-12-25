@@ -13,7 +13,7 @@
 // links are not possible), so nothing is downloaded twice and files put there by hand work without a network.
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {copyFile, link, lstat, mkdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {copyFile, link, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
 const SYNCED = 'profile-synced.json';
@@ -54,7 +54,7 @@ const onlySwitch = row => row.text.split('\n').filter(line => line.trim()).every
  * settings changed themselves meanwhile stays as the settings have it.
  */
 export function mergePatch(base, current, settings, keptOff = []) {
-  const was = switches(base), now = switches(current), has = switches(settings);
+  const was = typeof base === 'string' ? switches(base) : base, now = switches(current), has = switches(settings);
   const target = items(settings);
   let changed = false;
   for (const id of new Set([...was.keys(), ...now.keys()])) {
@@ -93,11 +93,19 @@ export function mergeBundles(base, current, settings, shipped) {
   return JSON.stringify(manifest, undefined, 2) + '\n';
 }
 
+// A case home is the Agent's to write: a file it turned into a link is not read, and the record, which the Agent can
+// read, names switches only and never holds the text itself.
+const own = async (home, ...names) => {
+  const file = path.join(home, ...names), real = await realpath(file).catch(absent);
+  if (real !== null && real !== path.join(await realpath(home), ...names)) throw Error('Not a file of this case: ' + names.at(-1));
+  return real === null ? null : text(file);
+};
+const recorded = (patch, bundles) => JSON.stringify({switches: [...switches(patch)].map(([id, value]) => [id, value ?? null]), bundles});
+
 /** Remember what this case's profile was when it was last in step with the settings (right after the copy). */
 export async function markSynced(home) {
-  const profile = path.join(home, 'dsh', 'profiles', 'web');
-  const patch = await text(path.join(profile, 'cordis.patch.yml')), manifest = await text(path.join(profile, 'package.json'));
-  await replace(path.join(home, SYNCED), JSON.stringify({patch: patch ?? '', bundles: manifest === null ? [] : bundlesOf(JSON.parse(manifest))}));
+  const patch = await own(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), manifest = await own(home, 'dsh', 'profiles', 'web', 'package.json');
+  await replace(path.join(home, SYNCED), recorded(patch ?? '', manifest === null ? [] : bundlesOf(JSON.parse(manifest))));
 }
 /**
  * Put what the case changed into the settings profile. `shipped(name)`: the bundle is part of the reviewed runtime.
@@ -105,20 +113,21 @@ export async function markSynced(home) {
  * using the profile. Returns whether the settings changed. A case never in step (no record) carries nothing.
  */
 export async function carryBack({home, settings, shipped, keptOff, valid, quiet = work => work()}) {
-  const record = await text(path.join(home, SYNCED)).then(value => value && JSON.parse(value), () => null);
-  if (!record || typeof record.patch !== 'string' || !Array.isArray(record.bundles)) return false;
-  const profile = path.join(home, 'dsh', 'profiles', 'web');
-  const patch = await text(path.join(profile, 'cordis.patch.yml')), manifest = await text(path.join(profile, 'package.json'));
+  const record = await own(home, SYNCED).then(value => value && JSON.parse(value), () => null);
+  if (!record || !Array.isArray(record.switches) || !Array.isArray(record.bundles)) return false;
+  const patch = await own(home, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), manifest = await own(home, 'dsh', 'profiles', 'web', 'package.json');
   if (patch === null || manifest === null) return false;
   let bundles;
   try { bundles = bundlesOf(JSON.parse(manifest)); } catch { return false; }
-  if (patch === record.patch && JSON.stringify(bundles) === JSON.stringify(record.bundles)) return false;
+  const now = recorded(patch, bundles);
+  if (now === JSON.stringify({switches: record.switches, bundles: record.bundles})) return false;
+  const base = new Map(record.switches.map(([id, value]) => [id, value ?? undefined]));
   let wrote = false;
   await quiet(async () => {
     const patchFile = path.join(settings, 'cordis.patch.yml'), manifestFile = path.join(settings, 'package.json');
     const [settingsPatch, settingsManifest] = [await text(patchFile), await text(manifestFile)];
     if (settingsManifest === null) return;
-    const nextPatch = mergePatch(record.patch, patch, settingsPatch ?? '', keptOff);
+    const nextPatch = mergePatch(base, patch, settingsPatch ?? '', keptOff);
     // Settings with packages of their own take no bundle: a Host would refuse the two together (host.mjs).
     const packages = Object.keys(JSON.parse(settingsManifest).dependencies ?? {}).length > 0
       || await lstat(path.join(settings, 'node_modules')).then(() => true, () => false);
@@ -129,7 +138,7 @@ export async function carryBack({home, settings, shipped, keptOff, valid, quiet 
     if (nextManifest !== null) { await replace(manifestFile, nextManifest); wrote = true; }
   });
   // In step again whether or not anything was taken: the same difference is not offered twice.
-  await replace(path.join(home, SYNCED), JSON.stringify({patch, bundles}));
+  await replace(path.join(home, SYNCED), now);
   return wrote;
 }
 

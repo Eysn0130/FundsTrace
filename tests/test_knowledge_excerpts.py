@@ -9,6 +9,7 @@ from openpyxl import Workbook
 from app.services.knowledge import evidence, excerpts
 
 from knowledge_fixtures import document
+from original_fixtures import overwrite
 
 QUESTION = "合同 QH-HT-93 的价款是多少？"
 HEAD = "# 设备服务合同\n\n合同编号：QH-HT-93\n甲方：林合成\n\n"
@@ -151,7 +152,7 @@ def test_one_missing_number_of_two_keeps_the_plain_notice(tmp_path):
 
 def test_a_changed_original_is_not_quoted(tmp_path):
     doc = document(tmp_path, 1, "合同.md", (HEAD + TOTAL).encode())
-    (tmp_path / "originals" / doc["sha256"]).write_bytes(b"changed")
+    overwrite(tmp_path / "originals" / doc["sha256"], b"changed")
     assert excerpts.collect(tmp_path, [doc], QUESTION) is None
 
 

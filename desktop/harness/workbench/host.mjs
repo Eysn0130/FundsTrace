@@ -27,7 +27,7 @@ export function killTree(pid, run = execFile) {
 
 // A case home is the Agent's to write: a link it left under this name is replaced, never followed.
 async function writeFresh(file, content) {
-  await rm(file, {force: true});
+  await rm(file, {force: true, recursive: true});
   await writeFile(file, content, {mode: 0o600, flag: 'wx'});
 }
 

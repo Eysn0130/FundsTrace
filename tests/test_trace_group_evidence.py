@@ -6,6 +6,7 @@ import pytest
 from app import db
 from app.services import trace_group_evidence
 from app.services.trace_group_evidence import _joint_share
+from original_fixtures import overwrite
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_graph_owner_lifecycle import table_bytes
@@ -57,7 +58,7 @@ def test_v69_uniform35_reviews_the_observed_own_side_without_inventing_a_peer(cl
                "source_flow_ids": [credit], "target_flow_ids": [debit]}
     if scenario == "changed_original":
         source_id, _, raw = jobs[0]
-        imports._path(source_id, ".xlsx").write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+        overwrite(imports._path(source_id, ".xlsx"), bytes([raw[0] ^ 1]) + raw[1:])
     response = client.post(base + "/review-model-trial", json=current)
     if scenario != "proved":
         assert (response.status_code, response.json()["error"]["code"]) == (422, "assistance_wrong_ledger_direction"), response.text
