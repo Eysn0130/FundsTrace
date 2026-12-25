@@ -129,12 +129,71 @@ def _unread(rows):
 
 
 @pytest.mark.parametrize("change,more", [
-    (_written_late, lambda rows: []), (_unread, lambda rows: []),
+    (_written_late, lambda rows: []),
     # A second export writes one row again, to the minute.
     (lambda rows: rows, lambda rows: [[row[0][:16], *row[1:]] for row in rows if row[6] == "5.00"]),
 ])
 def test_books_that_lack_nothing_are_not_read_as_broken(client, make_case, change, more):
     assert _rules(_pair_case(client, make_case, change, more)) == ["120s"]
+
+
+@pytest.mark.parametrize("balance", [None, "", "5000.00"])
+def test_a_row_of_no_known_currency_hides_no_gap(client, make_case, balance):
+    """A lacks this receipt's payment, B this payment's receipt. The 6.00 closes the gap it stands in, or by its balance none."""
+    cid = make_case("Synthetic gaps beside a currency nobody knows")
+    for own, moves in ((A, [*FEE, ("2041-03-14 10:00:00", C, 1), ("09:44:00", B, -43, LOST), ("09:50:00", C, 1), P]),
+                       (B, [R, ("10:09:00", C, 1), ("10:20:00", A, 43, LOST), ("10:30:00", C, 1), *AFTER])):
+        rows = _unread(_ledger(own, moves, True))
+        register(client, cid, book(f"{own}.csv", rows if balance is None else [
+            [*row[:7], balance, *row[8:]] if row[8] == "未知币" else row for row in rows], head=HEAD))
+    assert _rules(cid) == [] and mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
+
+
+SAME = {"serial": "SYNSERIAL0001"}
+
+
+@pytest.mark.parametrize("serial", [False, True])
+@pytest.mark.parametrize("near", [True, False])
+@pytest.mark.parametrize("amounts", [(20, 23), (43,)])
+def test_a_row_of_no_known_currency_away_from_the_gap_does_not_close_it(client, make_case, serial, near, amounts):
+    """Both books go to and fro between two balances. Elsewhere stand rows that make the very step the gap lacks."""
+    cid, more = make_case("Synthetic steps away from the gap"), SAME if serial else {}
+    ours = [("2041-03-13 07:00:00", C, -43), ("2041-03-14 10:00:00", C, 43), ("09:44:00", B, -43, LOST), ("09:50:00", C, 43), (*P, more)]
+    theirs = [("10:00:00", A, 43, more) if serial else R, ("10:09:00", C, -43), ("10:20:00", A, 43, LOST), ("10:30:00", C, -43), ("2041-03-17 11:00:00", C, 43)]
+    for own, moves, day, sign in ((A, ours, "03-13" if near else "03-01", -1), (B, theirs, "03-17" if near else "04-01", 1)):
+        rows, balance = _ledger(own, moves, True), 999
+        for hour, amount in enumerate(amounts, 12):
+            balance += sign * amount
+            rows.append([f"2041-{day} {hour}:00:00", own, NAMES[own], C, NAMES[C], "贷" if sign > 0 else "借",
+                         f"{amount}.00", f"{balance}.00", "未知币", "", "转账", ""])
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+    assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("serial", [False, True])
+@pytest.mark.parametrize("cell", [None, 1, 7])
+def test_a_row_of_no_known_currency_that_shows_a_gap_is_not_left_out(client, make_case, serial, cell):
+    """Each book lacks a 43 that a 20 and a 23 beside it make up for; its 6 closes the gap it stands in.
+    The two may also leave their account (1) or their balance (7) empty."""
+    cid, more, unread = make_case("Synthetic gap shown by other rows"), SAME if serial else {}, {"currency": "未知币"}
+    ours = [("2041-03-14 09:00:00", C, 1), ("2041-03-14 10:00:00", C, -6, unread), ("2041-03-14 11:00:00", C, 1), ("09:30:00", C, 20, unread),
+            ("09:32:00", C, 23, unread), ("09:44:00", B, -43, LOST), ("09:50:00", C, 1), (*P, more)]
+    theirs = [("10:00:00", A, 43, more) if serial else R, ("10:10:00", C, 1), ("10:20:00", A, 43, LOST), ("10:30:00", C, -20, unread),
+              ("10:32:00", C, -23, unread), ("10:40:00", C, 1), ("2041-03-16 10:00:00", C, -6, unread), ("2041-03-16 11:00:00", C, 1)]
+    for own, moves in ((A, ours), (B, theirs)):
+        register(client, cid, book(f"{own}.csv", [
+            [*row[:cell], "", *row[cell + 1:]] if cell and row[6] in ("20.00", "23.00") else row for row in _ledger(own, moves, True)], head=HEAD))
+    assert _rules(cid) == [] and mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
+
+
+@pytest.mark.parametrize("serial", [False, True])
+def test_a_currency_nobody_knows_never_makes_a_book_whole(client, make_case, serial):
+    """The contract: such a row may be the very one a ledger of some currency lacks. Its balance may close the gap, but
+    a row beside it, without a balance or an account, may show another to be missing, so the pair waits."""
+    cid, more = make_case("Synthetic whole ledgers but for a currency"), SAME if serial else {}
+    for own, moves in ((A, [*FEE, *NEAR, (*P, more)]), (B, [*AFTER, *NEAR, ("10:00:00", A, 43, more) if serial else R])):
+        register(client, cid, book(f"{own}.csv", _unread(_ledger(own, moves, True)), head=HEAD))
+    assert _rules(cid) == [] and mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
 
 
 @pytest.mark.parametrize("extra", [(), (("2041-03-13 09:00:00", C, 2, {"twice": True}),), (("2041-03-13 09:00:00", C, 2, {"blank": True}),)])
