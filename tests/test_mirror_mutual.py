@@ -519,6 +519,22 @@ def test_two_books_that_agree_do_not_outweigh_the_accounts_own(client, make_case
     assert _rules(cid) == []
 
 
+@pytest.mark.parametrize("named,again", [("张三丰", 43), ("张三丰", 8), ("合成乙", 43)])
+def test_a_copy_of_a_payment_does_not_vouch_for_its_name(client, make_case, monkeypatch, named, again):
+    # A table of payers and payees, with no book of its own, lists one of A's payments once more.
+    monkeypatch.setitem(NAMES, B, "")
+    strange = {"name": "张三丰", "serial": "SYN-P-1"}
+    more = ("2041-03-12 10:00:00", B, -8, {"name": "张三丰", "serial": "SYN-P-2"})
+    cid = _case(client, make_case, [("10:00:00", B, -43, strange), more], [R])
+    register(client, cid, book("d.csv", _ledger(OTHER, [("2041-03-12 10:00:00", B, -5, {"name": "合成乙"})]), head=HEAD))
+    assert _rules(cid) == []
+    stamp, serial = ("2041-03-15 10:00:00", "SYN-P-1") if again == 43 else ("2041-03-12 10:00:00", "SYN-P-2")
+    register(client, cid, ("list.csv", ("交易时间,付款账号,付款户名,收款账号,收款户名,交易金额,币种,交易流水号\n"
+        f"{stamp},{A},合成甲,{B},{named},{again}.00,CNY,{serial}\n").encode()))
+    assert mirror_pairs._Classes(cid).kept  # the list is read as a copy
+    assert _rules(cid) == []
+
+
 def _folded_books(cid):
     rows = db.q_raw("""select distinct a.self_account one,b.self_account other from mirror_pairs m
         join flows a on a.id=m.flow_id join flows b on b.id=m.kept_id where m.case_id=? and m.flow_id<>m.kept_id""", [cid])

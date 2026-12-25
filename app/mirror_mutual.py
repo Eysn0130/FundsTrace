@@ -91,15 +91,18 @@ def _strange(case_id, groups, references, dated, classes):
     if not accounts:
         return set()
     named, apart = defaultdict(lambda: defaultdict(set)), defaultdict(set)
-    for row in db.q_raw(f"""with f as materialized (
-                select id,self_account,payer_account,payee_account,trim(payer_name) payer_name,trim(payee_name) payee_name
-                from {db.case_flows(case_id)} where case_id=?)
-            select distinct payer_account account,self_account book,payer_name as written,
-                id in (select unnest(?::bigint[])) asked from f
-                where payer_account in (select unnest(?::varchar[])) and payer_name<>''
-            union select distinct payee_account,self_account,payee_name,id in (select unnest(?::bigint[])) from f
-                where payee_account in (select unnest(?::varchar[])) and payee_name<>''""",
-                        [case_id, ids, accounts, ids, accounts]):
+    # Another copy of a payment speaks for the book it was kept from, not for a book of its own.
+    flows = db.case_flows(case_id)
+    books = {row["id"]: row["self_account"] for row in db.q_raw(
+        f"select id,self_account from {flows} where case_id=? and id in (select unnest(?::bigint[])) and self_account<>''",
+        [case_id, sorted(set(classes.kept.values()))])}
+    copies = {flow_id: books[kept] for flow_id, kept in classes.kept.items() if flow_id != kept and kept in books}
+    side = """select distinct f.{0}_account account,coalesce(c.book,f.self_account) book,trim(f.{0}_name) as written,
+                f.id in (select unnest(?::bigint[])) asked
+            from {1} f left join (select unnest(?::bigint[]) id,unnest(?::varchar[]) book) c on c.id=f.id
+            where f.case_id=? and f.{0}_account in (select unnest(?::varchar[])) and trim(f.{0}_name)<>''"""
+    given = [ids, list(copies), list(copies.values()), case_id, accounts]
+    for row in (row for end in ("payer", "payee") for row in db.q_raw(side.format(end, flows), given)):
         if counterparty.is_placeholder(row["written"], name=True):
             continue
         named[row["account"]][row["book"]].add(row["written"])
