@@ -2032,6 +2032,8 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         locator = next((item for item in locators if (item["source_id"], item["member_path"], item["source_row"])
                         == (citation["source_id"], citation["member_path"], citation["source_row"])),
                        locators[0] if locators else None)
+        if locator and not locator["ledger_evidence"] and locator["direction_basis"] == table_amount_sign.BOOK_BASIS:
+            locator = _turned_locator(row, locator, _original_layout(case_id, locator)[0])
         scope = _citation_scope(locator) if locator else None
         if not scope:
             return outcome("insufficient", "counterparty_role_unproven")

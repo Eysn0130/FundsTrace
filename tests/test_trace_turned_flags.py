@@ -34,7 +34,7 @@ def _case(client, make_case, *, wrong, step=_STEP, dates=False):
     for number, (way, other, amount, text) in enumerate([*_BEFORE, *step]):
         balance += Decimal(amount) if way == "in" else -Decimal(amount)
         stamp = datetime(2030, 2, 1, 9) + timedelta(days=30 * number)
-        rows.append([stamp if dates else f"{stamp:%Y-%m-%d %H:%M:%S}", A, other, amount, FLAG[OTHER[way] if wrong else way], f"{balance:.2f}", "CNY", text])
+        rows.append([stamp if dates == "date" else int(f"{stamp:%Y%m%d%H%M%S}") if dates else f"{stamp:%Y-%m-%d %H:%M:%S}", A, other, amount, FLAG[OTHER[way] if wrong else way], f"{balance:.2f}", "CNY", text])
     cid = make_case(f"SYN turned flags {wrong}")
     if dates:
         imported(client, cid, _workbook(rows), "turned.xlsx")
@@ -72,8 +72,10 @@ def test_a_row_that_says_it_is_a_reversal_leaves_the_step_open_either_way(client
     assert _range(client, cid, ids[(B, A, "100.03")]) is None
 
 
-def test_date_cells_of_a_workbook_are_read_as_the_import_read_them(client, make_case):
-    cid, ids = _case(client, make_case, wrong=True, dates=True)
+@pytest.mark.parametrize("dates", ["date", "number"])
+def test_time_cells_of_a_workbook_are_read_as_the_import_read_them(client, make_case, dates):
+    """A date cell, or a time written as one plain number (20300731090000)."""
+    cid, ids = _case(client, make_case, wrong=True, dates=dates)
     assert _bases(cid) == {"source_flag_reversed_by_balances"}
     trace(client, cid, ids[(B, A, "100.03")])
     assert _range(client, cid, ids[(B, A, "100.03")]) == ("0.00", "50.03")
@@ -107,12 +109,14 @@ def turned(client, make_case, monkeypatch):
 
 @pytest.mark.parametrize("heading,value", [
     ("收付标志", None), ("收付标志", ""), ("收付标志", "转账"), ("交易币种", "USD"), ("本方账号", B), ("交易金额", "-20.01"),
-    ("交易时间", "2030-02-02 09:00:00")])
+    ("交易时间", "2030-02-02 09:00:00"), ("交易时间", "20300202"), ("交易时间", "0.5")])
 def test_a_cell_that_says_otherwise_refuses_the_posting(turned, heading, value):
     check, calls = turned
     for row, loc, booked, line, columns in calls:
         # Without a value: the flag written as it was booked, so that nothing was turned.
         line[HEADERS.index(heading)]["value"] = value if value is not None else FLAG[booked["direction"]]
+        if value and value.replace(".", "").isdigit() and heading == "交易时间":
+            line[HEADERS.index(heading)]["kind"] = "number"
         assert not check(row, loc, booked, line, columns)
 
 
