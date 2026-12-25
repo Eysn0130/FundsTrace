@@ -162,9 +162,14 @@ def test_a_counterparty_with_no_account_cell_is_keyed_by_its_card(client, make_c
     assert flows["50.00"]["payee_account"] == CNT_CARD
 
 
-def test_a_masked_counterparty_account_never_yields_to_the_card(client, make_case):
+def test_a_masked_counterparty_account_gives_way_to_the_card_written_whole(client, make_case):
+    """F85: the number written whole beside a masked one names the counterparty; the masked cell stays on its row."""
+    from app import db
     flows = _p1(client, make_case, "6230********0101")
-    assert flows["50.00"]["payee_account"] != CNT_CARD
+    assert flows["50.00"]["payee_account"] == CNT_CARD
+    assert flows["100.00"]["payee_account"] == CNT_ACCOUNT
+    cells = db.q_raw("select account_value, card_value from import_identity_cells where side='counter' order by record_no desc limit 1")
+    assert (cells[0]["account_value"], cells[0]["card_value"]) == ("6230********0101", CNT_CARD)
 
 
 def _cells(client, case, view=None):

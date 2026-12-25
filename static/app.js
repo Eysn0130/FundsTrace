@@ -31,6 +31,7 @@ window.FundsCanvasMemory = Object.freeze({ last: rememberedCanvas, remember: rem
 let linkedCanvas = false;
 let cancelGraphImageExport = null;
 let exportWorkspace = null;
+window.FundsRecordLocate = locateFlowRecord;
 let caseWorkspace = null;
 let dataToolsWorkspace = null;
 let mainAccountsWorkspace = null;
@@ -7556,6 +7557,20 @@ function mirrorDotNodeHits(nodes, edges, pending) {
     marked.set(node.account, lines.set(line.label, hits));
   }
   return marked;
+}
+
+/* A place in an original named in an Agent answer (canvas_flows `ftrow:`). Called in the Agent frame's capture phase:
+ * the link is claimed before anything loads, and opens that record as the canvas itself does. */
+function locateFlowRecord(caseId, event) {
+  const link = event.target?.closest?.('a[href^="ftrow:"]');
+  if (!link) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  const [, id] = /^ftrow:([1-9]\d{0,18})$/.exec(link.getAttribute('href')) || [];
+  if (!id || !event.isTrusted || event.button !== 0 || String(state.caseId) !== caseId) return;
+  const context = caseContext();
+  openDirectionQuestion(id).then(() => String(state.ctx?.flowId) === id && !state.ctx.closed && !!state.ctx.data, () => false).then(opened => {
+    if (!opened && isCurrentCase(context, false)) toast('没能打开这笔原始记录，可能流水已撤回或画布还在载入，请稍后再点', 'warn');
+  });
 }
 
 function mergeDotHits(...maps) {

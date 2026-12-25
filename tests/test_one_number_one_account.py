@@ -201,9 +201,9 @@ def test_a_card_of_one_account_is_that_account_whatever_bank_text(client, make_c
         tx = (head + "\n" + "".join(f"2026-01-0{turn + 2} 10:00:00,{RIGHT},丙,{card},甲,{bank},借,10.25,CNY\n"
                                     for turn, bank in enumerate(banks))).encode()
     else:
-        tx = table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": card, "对手开户银行": bank,
+        tx = table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "对手户名": "甲", "交易对手账卡号": card, "对手开户银行": bank,
                                                   "交易流水号": f"SYN-T{turn}"}) for turn, bank in enumerate(banks)])
-    accepted(client, cid, [("tx.csv", tx), ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    accepted(client, cid, [("tx.csv", tx), ("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})]))])
     assert _facts(client, cid)[3] == [(RIGHT, OWN, 3, "30.75")]
 
 
@@ -272,8 +272,8 @@ def test_a_card_that_heads_its_own_ledger_is_still_its_accounts(client, database
 
     cid, card = make_case("SYN both " + bank), "6222000000000099"
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
-        "交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T1"})])),
-        ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+        "交易卡号": "", "交易账号": RIGHT, "对手户名": "甲", "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T1"})])),
+        ("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})]))])
     _folder(client, cid, _event("own.csv", card, "甲", "Synthetic bank", LEFT, "乙", "样例银行", "借", "3.00", ",,,", "09 10:00:00"))
     assert _facts(client, cid)[3] == sorted([(OWN, LEFT, 1, "3.00"), (RIGHT, OWN, 1, "10.25")])
 
@@ -370,9 +370,9 @@ def test_marks_of_a_subaccount_and_of_a_card_now_read_as_its_account(client, dat
     with monkeypatch.context() as earlier:
         earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
         accepted(client, cid, [
-            ("tx.csv", table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": other, "对手开户银行": bank,
+            ("tx.csv", table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "对手户名": "甲", "交易对手账卡号": other, "对手开户银行": bank,
                                                             "交易流水号": f"SYN-{bank}{other}"}) for bank in banks for other in (child, card)])),
-            ("accounts.csv", table("account", [account(number=OWN, card=card)])),
+            ("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})])),
             ("sub.csv", table("subaccount", [{"银行名称": bank, "开户账号": "6222000000000115", "子账户账号": child} for bank in banks]))], scope_bank=None)
         for number, title in ((child, "SYN-CHILD"), (card, "SYN-CARD")):
             nodes = [row["entity_id"] for row in database.q_raw(
@@ -432,7 +432,7 @@ def test_a_card_opposite_its_own_account_is_that_account(client, database, make_
             transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": card, "对手开户银行": bank, "对手户名": "", "交易流水号": "SYN-T2"})]
     files = [("tx.csv", table("transaction", rows))]
     if registered:
-        files.append(("accounts.csv", table("account", [account(number=OWN, card=card)])))
+        files.append(("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})])))
     accepted(client, cid, files)
     nodes, _, totals, edges = _facts(client, cid)
     assert edges == [(OWN, LEFT, 1, "10.25")] and nodes == sorted([OWN, LEFT])

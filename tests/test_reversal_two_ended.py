@@ -60,7 +60,7 @@ def test_without_the_word_both_rows_count(client, make_case):
     assert not paired and len(flows) == 4 and not any("reversal_role" in record["details"] for record in records.values())
 
 
-@pytest.mark.parametrize("status,clock", [("失败", "09:00:00"), ("成功", "09:77:00")])
+@pytest.mark.parametrize("status,clock", [("失败", "09:00:00"), ("成功", "2030-13-01 09:00:00")])
 @pytest.mark.parametrize("number,text", [("SYN-LONG-7", "冲正"), ("SYN-LONG-5", "冲正 原交易流水号：SYN-LONG-7")])
 def test_the_second_try_that_went_through_counts(client, make_case, number, text, status, clock):
     # The first try failed, or its row waits for its time to be read: its 冲正 takes back no other payment.
@@ -69,6 +69,15 @@ def test_the_second_try_that_went_through_counts(client, make_case, number, text
     paired, _, records = _read(client, make_case, rows, [*HEADERS, "交易状态"])
     assert not paired and records[4]["disposition"] == "imported"
     assert "possible_reversal_pair" in records[5]["details"] and "reversal_role" not in records[4]["details"]
+
+
+@pytest.mark.parametrize("number,text", [("SYN-LONG-7", "冲正"), ("SYN-LONG-5", "冲正 原交易流水号：SYN-LONG-7")])
+def test_a_first_try_read_by_its_date_is_taken_back_by_its_own_number(client, make_case, number, text):
+    """09:77 keeps the row on its date (ruling of 2026-12-24), so its 冲正 finds it; the second try still counts."""
+    rows = _rows(("09:77:00", *PAID[1:]), ("09:10:00", A, B, "20.00", "SYN-LONG-8", "转账"), ("09:20:00", B, A, "20.00", number, text))
+    paired, flows, records = _read(client, make_case, rows, HEADERS)
+    assert paired == {3, 5} and records[4]["disposition"] == "imported" and "reversal_role" not in records[4]["details"]
+    assert [flow for flow in flows if flow[2] == "20.00"] == [(A, B, "20.00")]
 
 
 def test_a_reversal_with_a_number_takes_its_own_before_one_without(client, make_case):
