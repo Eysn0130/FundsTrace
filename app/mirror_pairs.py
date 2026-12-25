@@ -100,7 +100,8 @@ from .table_import import _ISO_CURRENCIES
 # A row counted in a currency nobody knows may be one a ledger lacks (_unposted_rows).
 # v50: a payment to a card and the receipt in the book of the card's account are one transfer when they are each
 # other's only one (mirror_cards).
-POLICY = "ledger-mirror-pairs-v50"
+# v51: two records neither of which names an account wait together when both write one bank number.
+POLICY = "ledger-mirror-pairs-v51"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2621,7 +2622,7 @@ def _pending_candidates(case_id, used, classes=None):
     A record that names no other account at all (v49) meets an opposite record that names its account, of its amount
     and currency within TOLERANCE of it, in the ledger of that record (``unnamed_partners``, their IDs and ledgers;
     _with_unnamed joins them). A name it states for the other party must be that ledger's own, unless the two
-    records write one serial."""
+    records write one serial. Where neither names an account, one bank serial on both is what makes them meet (v51)."""
     # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
@@ -2836,6 +2837,22 @@ def _unnamed_partners(case_id, source, params, beside):
         where b.other='' and o.own<>b.own and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers, *(card for card, _ in disputed)],
                             [row["card"] for row in beside], [card for card, _ in disputed], [account for _, account in disputed],
                             [row["card"] for row in beside], [row["account"] for row in beside], TOLERANCE // timedelta(microseconds=1)])
+    # Two records neither of which names an account meet only by one bank number (v51): each is then the other's. The
+    # number says that they may be one transfer, never that they are.
+    met += [{"id": one, "partner": other, "account": theirs, "own": ours} for row in db.q_raw(f"""
+            with bare as materialized (
+                select id,self_account own,self_account=payer_account paying,amount,currency,trim(trade_no) number,
+                    trade_time_utc is not null utc,epoch_us(coalesce(trade_time_utc,trade_time)) clock
+                from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
+                  and self_account<>'' and self_account in (payer_account,payee_account) and trim(coalesce(trade_no,''))<>''
+                  and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''
+                  and coalesce(case when self_account=payer_account then raw_payee_account else raw_payer_account end,'')=''
+            ) select p.id payer,r.id payee,p.own payer_book,r.own payee_book,p.number from bare p join bare r on r.number=p.number
+                and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc and p.paying and not r.paying and r.own<>p.own
+                and abs(r.clock-p.clock)<=?""", [*params, case_id, TOLERANCE // timedelta(microseconds=1)])
+            if _evident_serial(row["number"])
+            for one, other, theirs, ours in ((row["payer"], row["payee"], row["payee_book"], row["payer_book"]),
+                                             (row["payee"], row["payer"], row["payer_book"], row["payee_book"]))]
     if not met:
         return [], [], [], []
     rows = {row["id"]: row for row in db.q_raw(f"""select id,trim(coalesce(trade_no,'')) number,

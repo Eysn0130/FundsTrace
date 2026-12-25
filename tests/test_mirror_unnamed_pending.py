@@ -71,11 +71,41 @@ def test_the_two_records_wait_together_until_answered(client, make_case, ours, t
     ([BEFORE, PAID, AFTER], [_blank(GOT, _8="USD"), SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(PAID, _1=B, _2=NAMES[B]), SPENT]),  # Both pay.
     ([BEFORE, PAID, AFTER], [_blank(GOT, "合成别人", **LATER), SPENT]),  # Another's name, another number.
-    ([BEFORE, _blank(PAID), AFTER], [_blank(GOT), SPENT]),  # Nothing names either.
+    ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, **LATER), SPENT]),  # Nothing names either, and two numbers.
+    ([BEFORE, _blank(PAID, _9="00005"), AFTER], [_blank(GOT, _9="00005"), SPENT]),  # A row counter is no bank number.
+    ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _0="2041-03-15 10:02:01"), SPENT]),
+    ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _6="43.01"), SPENT]),
+    ([BEFORE, _blank(PAID), AFTER], [_blank(PAID, _1=B, _2=NAMES[B]), SPENT]),  # Both pay, by one number.
 ])
 def test_records_that_do_not_meet_ask_nothing(client, make_case, ours, theirs):
     cid = _case(client, make_case, ours, theirs)
     assert _rules(cid) == [] and _groups(cid) == []
+
+
+@pytest.mark.parametrize("answer", [None, "same", "separate"])
+def test_two_that_name_nobody_wait_by_one_bank_number(client, make_case, answer):
+    cid = _case(client, make_case, [BEFORE, _blank(PAID), AFTER], [_blank(GOT), SPENT])
+    pair = _flows(cid)
+    assert _rules(cid) == [] and _groups(cid) == [pair]
+    flows = lambda: client.get(f"/api/v1/cases/{cid}/stats").json()["flows"]
+    line = lambda graph: [(edge["cnt"], edge["total"]) for edge in graph["edges"] if (edge["source"], edge["target"]) == (A, B)]
+    before, graph = flows(), track_all(client, cid)
+    [group] = graph["mirror_pending"]
+    assert sorted(map(int, group["member_ids"])) == pair
+    # Nothing says who paid whom until the two are judged one.
+    assert line(graph) == []
+    if answer:
+        assert decide(client, cid, group, answer).status_code == 200
+        graph = track_all(client, cid)
+        assert not graph["mirror_pending"] and flows() == before - (answer == "same")
+        assert line(graph) == ([(1, "43.00")] if answer == "same" else [])
+
+
+def test_one_number_in_three_books_that_name_nobody_pairs_none(client, make_case):
+    cid = _case(client, make_case, [BEFORE, _blank(PAID), AFTER], [_blank(GOT), SPENT], [_blank(_row(C, A, 1, balance="43.00"))])
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
+    [facts] = db.q_raw("select facts_json from mirror_groups where case_id=?", [cid])
+    assert '"pair_count": 0' in facts["facts_json"]
 
 
 def test_one_that_two_ledgers_name_waits_with_both_and_is_paired_with_none(client, make_case):
