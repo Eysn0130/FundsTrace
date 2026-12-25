@@ -30,7 +30,7 @@ def _asked(plan):
 
 @pytest.mark.parametrize("cell,code", [
     ("瑞郎", "CHF"), ("港纸", "HKD"), ("加币", "CAD"), ("台币", "TWD"), ("日币", "JPY"), ("日圆", "JPY"), ("美钞", "USD"), ("美圆", "USD"), ("欧罗", "EUR"),
-    ("新币", "SGD"), ("马币", "MYR"), ("葡币", "MOP"), ("泰币", "THB"), ("卢布", "RUB"), ("美元现钞", "USD"), ("美金户", "USD"), ("港币活期", "HKD")])
+    ("新币", "SGD"), ("新元", "SGD"), ("马币", "MYR"), ("葡币", "MOP"), ("泰币", "THB"), ("卢布", "RUB"), ("美元现钞", "USD"), ("美金户", "USD"), ("港币活期", "HKD")])
 def test_a_currency_cell_reads_the_everyday_name(cell, code):
     plan = _plan(",币种", [cell])
     assert _currencies(plan) == [code] * 2 and not _asked(plan)
@@ -206,3 +206,28 @@ def test_a_table_with_a_processing_date_alone_says_why_its_rows_wait():
     text = HEAD.replace("交易时间", "处理日期") + "\n2041-01-01,001123450001,合成甲,009123450002,合成乙,收,10.00,110.00\n"
     plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
     assert [record["reason_code"] for record in plan["records"]] == ["missing_time"]
+
+
+@pytest.mark.parametrize("name", ["韩元庆账户", "王小美元", "美元户张三"])
+def test_the_heading_of_the_amount_settles_a_doubtful_name(name):
+    text = _HEADED.format("人民币") + f"2041-01-01 09:01:30,001123450001,{name},009123450002,合成乙,收,10.00\n"
+    plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    assert _currencies(plan) == ["CNY"] and not _asked(plan)
+
+
+def test_the_heading_of_the_amount_against_the_account_s_currency_waits():
+    text = _HEADED.format("人民币") + "2041-01-01 09:01:30,001123450001,张三美元账户,009123450002,合成乙,收,10.00\n"
+    plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    assert not plan["rows"] and "照常计入" not in json.dumps(_details(plan), ensure_ascii=False)
+
+
+_HEADED = "交易时间,账号,账户名称,对方账号,对方户名,收付标志,交易金额({})\n"
+
+
+def test_each_account_left_open_is_asked_about():
+    head = "交易时间,账号,账户名称,对方账号,对方户名,收付标志,交易金额\n"
+    text = head + "".join(f"2041-01-01 09:0{n}:30,00112345000{account},{name},009123450002,合成乙,收,10.00\n" for n, (account, name) in enumerate(
+        ((1, "韩元庆账户"), (2, "港元支票户口"), (1, "韩元庆账户"), (2, "港元支票户口"))))
+    plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    assert _currencies(plan) == ["币种待定"] * 4
+    assert [any("question" in key for key in details) for details in _details(plan)] == [True, True, False, False]

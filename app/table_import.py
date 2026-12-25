@@ -1045,7 +1045,7 @@ _INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
 # Everyday names of a currency, and those a person's name may hold (罗美金, 王瑞郎): before an account's word and at the
 # start of a word or behind one that says whose account it is, they are the usual name (对公美金账户交易明细).
 _OTHER_CURRENCY_NAMES = {
-    "美金": "美元", "美钞": "美元", "加元": "加拿大元", "加币": "加拿大元", "港纸": "港元", "英磅": "英镑", "欧罗": "欧元", "新币": "新加坡元",
+    "美金": "美元", "美钞": "美元", "加元": "加拿大元", "加币": "加拿大元", "港纸": "港元", "英磅": "英镑", "欧罗": "欧元", "新币": "新加坡元", "新元": "新加坡元",
     "新加坡币": "新加坡元", "坡币": "新加坡元", "纽币": "新西兰元", "台币": "新台币", "韩元": "韩币", "泰币": "泰铢", "瑞郎": "瑞士法郎",
     "葡币": "澳门元", "马币": "林吉特", "令吉": "林吉特", "卢布": "俄罗斯卢布", "卢比": "印度卢比"}
 _CURRENCY_OF_AN_ACCOUNT = (
@@ -8148,10 +8148,10 @@ _ACCOUNT_WORDS = re.compile(
     r"|对公|对私|往来|经常|项目|验资|监管|托管|借记|信用|整存整取|零存整取|存折|存单|工资|已?冻结|正常|NRA|FTN|FTE|OSA|ACCOUNT|A/C|[账帐][户号]|[户卡]|[\s\d()\[\]【】\-_/])+", re.I)
 _ACCOUNT_BEGINS = re.compile(
     r"[\s)\]】]*(?:(?:一般|基本|专用|对公|对私|个人|单位|现[汇钞]|[钞汇]|离岸|在岸|境[内外]|资本金?|经常|项目|待\w{1,4}?|放款|出口\w{1,4}?|外债|贷款|理财|监管|托管|验资|信用|借记|非?居民|[A-Z]{3})*"
-    r"(?:活期|定期|通知存款|储蓄|往来|存款|整存|零存|保证金|结算(?!公司|中心)|专户|存折|存单|[账帐][户号]|户口|一本通|current|account)|[户卡]\s*(?=[^\u4e00-\u9fffA-Za-z0-9]))", re.I)
+    r"(?:活期|定期|通知存款|储蓄|往来|存款|整存|零存|保证金|结算(?!公司|中心|服务)|专户|存折|存单|[账帐][户号]|户口|一本通|current|account)|[户卡]\s*(?=[^\u4e00-\u9fffA-Za-z0-9]))", re.I)
 _ACCOUNT_TERM = re.compile(
-    "[账帐][户号]|户口|[户卡]\\W*$|活期|定期|定活|存款|存单|存折|储蓄|保证金|资本金|待核查|贷款|融资|专户|借记|一本通|NRA|FT[NE]|OSA|现[汇钞]|account", re.I)
-_NO_ACCOUNT_BEHIND = re.compile("(?:公司|商行|商店|店|厂|中心|集团|学院|协会|商会|酒店|超市|经营部|工作室|合作社|事务所|贸易|科技)[)\\]】]?$")
+    "[账帐][户号]|户口|[户卡]\\W*$|活期|定期|定活|存款|存单|存折|储蓄|保证金|资本金|待核查|贷款|融资|信用卡|存放|通知|专户|借记|一本通|NRA|FT[NE]|OSA|现[汇钞]|account", re.I)
+_NO_ACCOUNT_BEHIND = re.compile("(?:公司|商行|商店|店|厂|中心|集团|学院|协会|商会|酒店|超市|经营部|服务部|工作室|合作社|事务所|贸易|科技)[)\\]】]?$")
 _NAMED_IN_ACCOUNT = []
 _SOME_FOREIGN = "外币"  # foreign money, which is not said; "" is a name that may hold a currency's by chance
 
@@ -8326,7 +8326,8 @@ def _told_currency(row, candidates, headers, cache, stated, rows):
         return {**candidates, "currency": [*bound, {
             **item, "source_component": one or _FLAG_WITHOUT_CURRENCY, "unread": not one, "opposed": True}]}, account_told
     return {**candidates, "currency": [*bound, {
-        **item, "source_component": one or _FLAG_WITHOUT_CURRENCY, **({"told": True} if one else {"unread": True, "told_open": True})}]}, account_told
+        **item, "source_component": one or _FLAG_WITHOUT_CURRENCY, **({"told": True} if one else {
+            "unread": True, "told_open": texts[0][1], "doubt": open_ or not sure})}]}, account_told
 
 
 def _codes_stated(rows):
@@ -10968,7 +10969,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     currency = currencies[0] if currencies else open_currency or ("CNY" if default_cny or blank_cny else "")
     # A money cell written with an RMB or CNY mark states CNY like such a heading (F8).
     unit_currencies = {candidate.get("unit_currency") or "CNY" for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if _text(_value(row, candidate)) and (candidate.get("unit_currency") or _written_cny(_value(row, candidate)))}
-    if open_currency and len(unit_currencies) == 1 and not any(item.get("refuted_code") or item.get("unread") for item in currency_candidates) and _nameable(
+    if open_currency and len(unit_currencies) == 1 and not any(item.get("refuted_code") or item.get("unread") and not item.get("doubt") for item in currency_candidates) and _nameable(
             open_currency, min(unit_currencies)):
         # The money column says which currency the code stands for.
         [currency], open_currency = unit_currencies, ""
@@ -11142,7 +11143,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
             "original_number": table_amount_sign.original_number(words), "waits": (state or doubt) if doubt else ""}
     if issues:
-        if notes.get("currency_basis", "").startswith(OPEN_CURRENCY_BASIS):
+        if notes.get("currency_basis", "").startswith((OPEN_CURRENCY_BASIS, TOLD_OPEN_CURRENCY_BASIS[:5])):
             notes["currency_basis"] = UNBOUND_CURRENCY_BASIS  # The row waits: nothing says that it counts.
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
@@ -11164,7 +11165,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if open_currency and (of_code or not doubt and not asked):
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
-        notes[OPEN_CURRENCY] = open_currency
+        # Each account whose name leaves its currency open is asked about.
+        notes[OPEN_CURRENCY] = " ".join((open_currency, *(item["told_open"] for item in currency_candidates if item.get("told_open"))))
     if open_code:
         notes[OPEN_STATUS] = table_amount_sign.question(
             {"counted", "not_counted"}, _question_cells(row, candidates, status_places), table_status.UNKNOWN_REASON, field="status")
