@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v15).
+"""Ordinary statement structures read by rule (table-structure-reading-v16).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -117,8 +117,8 @@ import re
 import unicodedata
 
 
-VERSION = 15
-POLICY = "table-structure-reading-v15"
+VERSION = 16
+POLICY = "table-structure-reading-v16"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -149,16 +149,19 @@ PLAN_FLAG = "_table_structure_read"
 # code 001 cell by cell, the unexplained status I or A and the flags I and O (F91).
 # It gives a currency column beside 原币金额 to 原币金额 (F92) and looks once more for the
 # heading row of a table that writes its date or its amounts in other words (F93).
+# v16 reads the balance under headings that name it by themselves (importer.PLAIN_SYNONYMS:
+# 本次余额, 结存余额), where nothing else in the row names one.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 15))
+_REPLAYED = tuple(range(2, 16))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
-            "table-structure-reading-v13", "table-structure-reading-v14", POLICY)
+            "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15",
+            POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -259,6 +262,11 @@ def near_headings():
     return _since(15)
 
 
+def plain_headings():
+    """Balances named by the heading itself (importer.PLAIN_SYNONYMS)."""
+    return _since(16)
+
+
 def fixed_headings():
     """F84 and F85 (user ruling of 2026-12-24), read from v12 on, closed bank layouts included."""
     return _FIXED.get()
@@ -266,7 +274,7 @@ def fixed_headings():
 
 def dashed_stamps():
     """Whether 2020-01-02-03.04.05.123456 is read (F91); a replay of an earlier version leaves it out."""
-    return _ACTIVE.get() not in _REPLAYED
+    return not _ACTIVE.get() or _since(15)
 
 
 def fixes_headings(version):

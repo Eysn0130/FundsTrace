@@ -410,6 +410,9 @@ def test_a_committed_preview_has_no_readable_answers(client, make_case, models):
 
 # Keep two pending physical questions even when identity questions are off.
 TWO_COLUMNS = NO_DIRECTION.replace("账号,对方".encode(), "账号,另列,对方账号,对方户名".encode())
+# Both open columns hold what a direction may look like: each is asked about.
+for _party, _flag in ((b"SYN-B", "收"), (b"SYN-C", "付"), (b"SYN-D", "收")):
+    TWO_COLUMNS = TWO_COLUMNS.replace(_party, _flag.encode())
 TWO_COLUMNS = b"\n".join(line + b",SYN-C,SYN-N" if line and i else line
                          for i, line in enumerate(TWO_COLUMNS.split(b"\n")))
 
@@ -538,27 +541,27 @@ def test_an_account_answer_whose_column_does_not_look_like_an_account_is_not_off
     case = make_case()
     view = preview(client, case, NO_DIRECTION.replace("账号,对方".encode(), "账号,往来方编号".encode()))
     assert import_queue.settle(client.app, 10)
-    # Three written rows cannot tell the shape: the answer is not staged.
-    assert attempts(case)["c5"] == ("undecided", import_queue.SHAPE_UNTOLD)
+    # None of the written cells is an account: that use is not offered.
+    assert attempts(case)["c5"] == ("undecided", "first_abstained")
     assert attempts(case)["c3"] == ("suggested", None)
     assert {item["field"] for item in staged(client, case, view).json()["decisions"]} == {"direction"}
     shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
              for item in staged(client, case, view).json()["questions"]}
-    assert shown["C5"] == ("undecided", "answer_shape_undecidable", "undecidable")
+    assert shown["C5"] == ("undecided", "first_abstained", "unfinished")
+    assert not [text for _, text in models[0] if asked_column(text) == "C5" and COUNTER_ACCOUNT in text]
 
 
 @pytest.mark.usefixtures("historical_identity_questions")
-def test_an_account_answer_whose_column_has_another_shape_is_not_offered_and_can_be_improved(client, make_case, models):
+def test_an_account_answer_whose_column_has_another_shape_was_never_an_option(client, make_case, models):
     _, rule = models
     rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
     rows = "".join(f"2026-01-01 10:{n:02d}:00,{n}.00,J,SYN-A,SYN-{n}\n" for n in range(1, 9))
     case = make_case()
     view = preview(client, case, ("交易时间,交易金额,标记,账号,往来方编号\n" + rows).encode())
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["c5"] == ("undecided", import_queue.SHAPE_VETO)
-    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
-             for item in staged(client, case, view).json()["questions"]}
-    assert shown["C5"] == ("undecided", "answer_shape_mismatch", "improvable")
+    assert attempts(case)["c5"] == ("undecided", "first_abstained")
+    assert not [text for _, text in models[0] if asked_column(text) == "C5" and COUNTER_ACCOUNT in text]
+    assert not staged(client, case, view).json()["decisions"]
 
 
 @pytest.mark.usefixtures("historical_identity_questions")
@@ -655,7 +658,7 @@ def test_wide_preview_asks_every_open_column_and_never_adopts_new(client, make_c
     headers = ["交易时间", "交易金额", "账号", *[f"附项{i}" for i in range(4, 48)], " 标记 "]
     lines = [",".join(headers)]
     for n, marker in enumerate(("收", "付", "收"), 1):
-        lines.append(",".join([f"2026-01-01 10:00:0{n}", "11.00", "SYN-A", *[" 00077 "] * 44, marker]))
+        lines.append(",".join([f"2026-01-01 10:00:0{n}", "11.00", "SYN-A", *[" 收 "] * 44, marker]))
     cid = make_case()
     view = preview(client, cid, ("\n".join(lines) + "\n").encode())
     assert import_queue.settle(client.app, 25)
@@ -666,7 +669,7 @@ def test_wide_preview_asks_every_open_column_and_never_adopts_new(client, make_c
     last = [json.loads(text) for _, text in seen if asked_column(text) == "C48"]
     assert len(last) == 2 and last[0] == last[1]
     assert '待判 R1C48表头=" 标记 " 样值 R2C48="收"' in last[0]["state"]
-    assert 'R2C47=" 00077 "' in last[0]["state"]
+    assert 'R2C47=" 收 "' in last[0]["state"]
     assert attempts(cid) == {**{f"c{n}": ("undecided", "new_column_suggested") for n in range(4, 48)},
                              "c48": ("suggested", None), "counter_account": ("undecided", "field_rule_only"),
                              "counter_name": ("undecided", "field_rule_only")}

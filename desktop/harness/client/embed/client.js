@@ -766,6 +766,16 @@ window.__ModuleLoader__.load({
           openCurrent();
         }
 
+        // Main reports a page that was refused or not found. Upstream already has the words and the button to the system
+        // browser for a failed frame; Chromium never raises that event by itself.
+        window.FundsWebPageFailed = index => {
+          const web = [...document.querySelectorAll('iframe[data-sidebar-browser-frame]')].find(el => el.contentWindow === window[index]);
+          // A frame that was just opened still has its own empty document; the report was about the one before it.
+          if (!web || web.contentDocument) return;
+          web.style.visibility = 'hidden';
+          web.dispatchEvent(new Event('error'));
+        };
+
         window.FundsHarnessEmbed = Object.freeze({
           annotationDraft(id) {
             return current && id === current && binding(id) ? annotations : null;
