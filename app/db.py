@@ -932,6 +932,17 @@ create table if not exists account_partial_matches (
     case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
     primary key (case_id, flow_id, raw, account)
 );
+-- The account one record's counterparty card is read as, on that record alone, where the other ledger's row proves
+-- them one transfer (mirror_cards), and the rows that may be one transfer but wait. alone: each other's only one.
+-- Derived with mirror_pairs, never packaged.
+create table if not exists mirror_card_ends (
+    case_id integer not null, flow_id bigint not null, role varchar not null, account varchar not null,
+    basis varchar not null, primary key (case_id, flow_id, role)
+);
+create table if not exists mirror_card_doubts (
+    case_id integer not null, flow_id bigint not null, peer_id bigint not null, account varchar not null,
+    alone boolean not null, primary key (case_id, flow_id, peer_id)
+);
 -- Identifiers the originals prove to be one ledger (account_identity,
 -- ledger-identity-v1). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
@@ -1479,14 +1490,14 @@ def con():
                 # joins can exhaust the import transaction's memory.
                 # The three account keys of a record, read by the typed endpoints, the card map, the
                 # partial numbers and the spellings. effective_flows and ledger_key_flows share them.
-                account_keys_sql = f"""case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
+                payer_key = f"""case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
-                        else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end payer_account,
-                      case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
+                        else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end"""
+                payee_key = f"""case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
                           or f.payee_account = f.payer_account and not {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payee_account')} then ''
-                        else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end payee_account,
-                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account"""
+                        else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end"""
+                self_key = "coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account)"
                 endpoint_joins = """left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
                     left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
                     left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'"""
@@ -1505,10 +1516,12 @@ def con():
                       and qa.card=coalesce(qp.account,qs.account,f.payee_account)
                     left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
                       and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                # effective_flows also reads a card the other ledger's row proves to be its account's, on that record
+                # alone (mirror_cards). ledger_key_flows does not: what it decides comes before the mirror pairs.
                 effective_projection = f"""
                     with aliases as materialized (select * from card_account_aliases)
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      {account_keys_sql},
+                      coalesce(pm.account,{payer_key}) payer_account,coalesce(qm.account,{payee_key}) payee_account,{self_key} self_account,
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
@@ -1534,7 +1547,9 @@ def con():
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
-                    {key_joins}"""
+                    {key_joins}
+                    left join mirror_card_ends pm on pm.case_id=f.case_id and pm.flow_id=f.id and pm.role='payer'
+                    left join mirror_card_ends qm on qm.case_id=f.case_id and qm.flow_id=f.id and qm.role='payee'"""
                 # A record between two numbers of one account is one posting of it (own_transfers).
                 from . import own_transfers
                 effective_projection = own_transfers.sql_projection(effective_projection)
@@ -1544,7 +1559,7 @@ def con():
                 candidate.execute(f"""create or replace view ledger_key_flows as
                     with aliases as materialized (select * from card_account_aliases)
                     select f.* exclude(payer_account,payee_account,self_account),
-                      {account_keys_sql},
+                      {payer_key} payer_account,{payee_key} payee_account,{self_key} self_account,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
                     from source_effective_flows f
                     {endpoint_joins}

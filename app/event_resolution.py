@@ -251,7 +251,9 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
     """
-    from . import account_identity, account_keys, mirror_pairs, same_side_pairs
+    from . import account_identity, account_keys, mirror_cards, mirror_pairs, same_side_pairs
+    # What the last rebuild read a card as is found again below; nothing before that may rest on it.
+    mirror_cards.clear(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
     # Which keys are one ledger: stored only and read by nothing yet, so it is read after this

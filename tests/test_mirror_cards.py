@@ -1,0 +1,152 @@
+"""One book names the other's card, the other names an account: one transfer, counted once (``card``).
+
+A pays B. A's book writes B's card, and B's book prints the account, with or without that card. Every number is synthetic.
+"""
+import pytest
+
+from app import db, mirror_pairs
+from test_folder_evidence import accepted, account, table, transaction
+
+A, B, D, SHOP = "7000000000000101", "7000000000000202", "7000000000000303", "7000000000000909"
+CA, CB, CB2 = "6222000011110001", "6222000011110002", "6222000011110003"
+NAMES = {A: "合成甲", B: "合成乙", D: "合成乙", SHOP: "合成丁"}
+PAID = ("10:00:00", "出", CB, "300.00")
+GOT = ("10:00:02", "进", A, "300.00")
+
+
+def _book(own, card, *moves):
+    """A fixed bank table: (time, flag, counterparty, amount, *changes) a row, and business of its own long before and after."""
+    rows = []
+    moves = ("2041-02-10 09:00:00", "进", SHOP, "1.00"), *moves, ("2041-04-20 09:00:00", "进", SHOP, "1.00")
+    for number, (clock, flag, peer, amount, *more) in enumerate(moves):
+        row = {"交易账号": own, "交易卡号": card, "交易时间": clock if len(clock) > 8 else f"2041-03-15 {clock}", "收付标志": flag,
+               "交易对手账卡号": peer, "对手户名": "", "对手开户银行": "", "交易金额": amount, "交易余额": "",
+               "交易流水号": f"SYN{own[-3:]}{number}"}
+        rows.append(transaction(**{**row, **(more[0] if more else {})}))
+    return f"syn/流水{own[-3:]}{card[-1:]}.csv", table("transaction", rows)
+
+
+def _holders(*rows):
+    """The account table: (account, card, name)."""
+    return "syn/账户.csv", table("account", [account(number, card, bank="", **{"账户开户名称": name}) for number, card, name in rows])
+
+
+def _case(client, make_case, *members):
+    cid = make_case("SYN card and account")
+    for member in members:
+        accepted(client, cid, [member], scope_bank=None)
+    return cid
+
+
+def _state(client, cid):
+    """(rule of each folded pair, records counted but for the books' own business, groups waiting)."""
+    rules = [row["rule"] for row in db.q_raw("select rule from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])]
+    waiting = db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [cid])[0]["n"]
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    [other] = db.q_raw("select count(*) n from effective_flows where case_id=? and amount=1", [cid])
+    return rules, stats["funds"]["count"]["upper"] - other["n"], waiting
+
+
+SEVERAL = _holders((B, CB, "合成乙"), (D, CB, "合成乙"))
+OTHERS = _holders((D, CB, "合成戊"))
+
+
+@pytest.mark.parametrize("members", [
+    # The receipt's own row prints the card.
+    [_book(A, CA, PAID), _book(B, CB, GOT)],
+    # The account table gives the card two accounts, and one of them has the receipt.
+    [_book(A, CA, PAID), _book(B, "", GOT), SEVERAL],
+    # The other one's book is here too, and has none.
+    [_book(A, CA, PAID), _book(B, "", GOT), _book(D, ""), SEVERAL],
+    # Each writes the other's card.
+    [_book(A, CA, PAID), _book(B, CB, ("10:00:02", "进", CA, "300.00"))],
+    # The receipt names the card, the payment the account.
+    [_book(A, CA, ("10:00:00", "出", B, "300.00")), _book(B, CB, ("10:00:02", "进", CA, "300.00"))],
+    # The table agrees with the row, and the names are one person's.
+    [_book(A, CA, (*PAID, {"对手户名": "合成乙"})), _book(B, CB, (*GOT, {"对手户名": "合成甲"})), _holders((A, CA, "合成甲"), (B, CB, "合成乙"))],
+])
+def test_the_card_paid_is_the_account_whose_book_has_the_receipt(client, make_case, members):
+    cid = _case(client, make_case, *members)
+    assert _state(client, cid) == (["card"], 1, 0)
+    [kept] = db.q_raw("""select payer_account,payee_account from effective_flows f where case_id=? and amount=300
+        and id in (select kept_id from mirror_pairs where case_id=f.case_id)""", [cid])
+    owns = {row["raw_self_account"]: row["self_account"] for row in db.q_raw(
+        "select distinct raw_self_account,self_account from effective_flows where case_id=?", [cid])}
+    assert (kept["payer_account"], kept["payee_account"]) == (owns[A], owns[B])
+
+
+def test_payments_two_minutes_apart_pair_each_with_its_own_receipt(client, make_case):
+    cid = _case(client, make_case, _book(A, CA, PAID, ("10:05:00", *PAID[1:])), _book(B, CB, GOT, ("10:05:02", *GOT[1:])))
+    assert _state(client, cid) == (["card", "card"], 2, 0)
+
+
+@pytest.mark.parametrize("members,count", [
+    # The account table gives the card to somebody else.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), OTHERS], 2),
+    # The payment names a person who is not the receipt's.
+    ([_book(A, CA, (*PAID, {"对手户名": "合成戊己"})), _book(B, CB, (*GOT, {"对手户名": "合成甲"})),
+      _holders((A, CA, "合成甲"), (B, CB, "张三丰"))], 2),
+    # Two payments could be the one receipt's, or two receipts the one payment's.
+    ([_book(A, CA, PAID, ("10:00:30", *PAID[1:])), _book(B, CB, GOT)], 3),
+    ([_book(A, CA, PAID), _book(B, "", GOT), _book(D, "", GOT), SEVERAL], 3),
+    # Each card has another holder whose book is not here: two transfers may just have met.
+    ([_book(A, "", PAID), _book(B, "", ("10:00:02", "进", CA, "300.00")),
+      _holders((B, CB, "合成乙"), (D, CB, "合成乙"), (A, CA, "合成甲"), (SHOP, CA, "合成甲"))], 2),
+    # The receipt's row prints another card of the account.
+    ([_book(A, CA, PAID), _book(B, CB2, GOT), SEVERAL], 2),
+    # A payment to nobody named may be the receipt's.
+    ([_book(A, CA, PAID, ("10:00:10", "出", "", "300.00")), _book(B, CB, GOT)], 3),
+    # No time of day is written.
+    ([_book(A, CA, ("2041-03-15", *PAID[1:])), _book(B, CB, ("2041-03-15", *GOT[1:]))], 2),
+    # A lone payment to the card minutes later.
+    ([_book(A, CA, PAID, ("10:06:00", *PAID[1:])), _book(B, CB, GOT)], 3),
+    # The receipt names a card nobody explains.
+    ([_book(A, CA, PAID), _book(B, CB, ("10:00:02", "进", CB2, "300.00"))], 2),
+], ids=["another-holder", "two-names", "two-payments", "two-receipts", "both-uncertain", "another-card", "blank", "dates", "lone", "unknown"])
+def test_what_is_not_certain_waits_and_is_counted_as_written(client, make_case, members, count):
+    cid = _case(client, make_case, *members)
+    assert _state(client, cid) == ([], count, 1)
+
+
+def test_only_this_payment_is_read_as_the_account(client, make_case):
+    """Another payment to the same card, with no receipt, stays with the card."""
+    cid = _case(client, make_case, _book(A, CA, PAID, ("2041-03-25 10:00:00", "出", CB, "70.00")), _book(B, CB, GOT))
+    assert _state(client, cid) == (["card"], 2, 0)
+    ends = {row["amount"]: row["payee_account"] for row in db.q_raw(
+        "select cast(amount as int) amount,payee_account from effective_flows where case_id=? and self_account=payer_account", [cid])}
+    assert ends[300] != ends[70]
+
+
+def _answer(client, cid, verdict):
+    [group] = db.q_raw("select group_key from mirror_groups where case_id=?", [cid])
+    members = [row["flow_id"] for row in db.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])]
+    from app import analysis_snapshot
+    return mirror_pairs.decide(cid, group["group_key"], members, verdict, analysis_snapshot.revision(cid))
+
+
+@pytest.mark.parametrize("verdict,after", [("same", (["decided_same"], 1, 0)), ("separate", ([], 2, 0))])
+def test_the_user_answers_a_waiting_card_pair(client, make_case, verdict, after):
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, CB, GOT), OTHERS)
+    _answer(client, cid, verdict)
+    assert _state(client, cid) == after
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert _state(client, cid) == after
+
+
+def test_a_fold_the_user_undoes_stays_two(client, make_case):
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, CB, GOT))
+    ids = [row["flow_id"] for row in db.q_raw("select flow_id from mirror_pairs where case_id=?", [cid])]
+    [rule] = mirror_pairs.rule_groups(cid, ids)
+    from app import analysis_snapshot
+    mirror_pairs.decide(cid, rule["group_key"], ids, "separate", analysis_snapshot.revision(cid))
+    assert _state(client, cid) == ([], 2, 0)
+
+
+def test_without_the_other_book_the_card_is_a_card_again(client, make_case):
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, CB, GOT))
+    [batch] = db.q_raw("select distinct batch_id from flows where case_id=? and self_account like '%202%'", [cid])
+    client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid})
+    left = db.q_raw("select count(*) n from flows where case_id=? and amount=300", [cid])[0]["n"]
+    assert (left, _state(client, cid)[:2]) == (1, ([], 1))
+    assert not db.q_raw("select 1 from mirror_card_ends where case_id=?", [cid])

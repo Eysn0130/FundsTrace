@@ -47,7 +47,7 @@ def _fill(case_id, seed):
     """A case whose stored rows meet in every way the views read them, whatever an import would write."""
     pick = random.Random(seed)
     ids = list(range(case_id * 1000, case_id * 1000 + 300))
-    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials", "moves")}
+    rows = {name: [] for name in ("flows", "ledger", "endpoints", "cards", "partials", "moves", "card ends")}
     for flow in ids:
         own = pick.choice([*OWN, *SPELLED, *CARDS[:2], "", None])
         payer, payee = pick.choice(WRITTEN), pick.choice(WRITTEN)
@@ -68,6 +68,7 @@ def _fill(case_id, seed):
                 rows["cards"] += [[case_id, flow, role, number, card] for card in _stated_cards(number, pick, typed)]
         rows["partials"] += [[case_id, flow, number, pick.choice([*OWN, *CARDS, *OTHERS]), "t"]
                              for number in sorted({payer, payee, own} & set(PARTIAL)) if pick.random() < .7]
+        rows["card ends"] += [[case_id, flow, role, pick.choice([*OWN, *ENTITIES]), "t"] for role in ("payer", "payee") if pick.random() < .1]
         if payer and payer == payee and pick.random() < .8:
             rows["moves"].append([case_id, flow, pick.choice(["in", "out", "unknown"]), pick.random() < .8])
     rows["spellings"] = [[case_id, raw, account] for raw, account in SPELLED.items()]
@@ -77,7 +78,7 @@ def _fill(case_id, seed):
                        "payee_account,payee_bank,amount,balance,currency,summary,self_account,self_name)",
               "ledger": "source_ledger_index(case_id,flow_id,counter_account,counter_name,counter_bank)",
               "endpoints": "resolved_endpoints", "cards": "flow_source_cards", "partials": "account_partials",
-              "spellings": "account_spellings", "decided": "mirror_card_aliases", "entities": "resolution_entities"}
+              "spellings": "account_spellings", "decided": "mirror_card_aliases", "card ends": "mirror_card_ends", "entities": "resolution_entities"}
     if _moves_kept():
         tables["moves"] = "own_transfers"
     with db.transaction() as con:
@@ -174,7 +175,7 @@ def test_an_account_holding_most_of_the_case_is_read_from_the_whole_case(make_ca
 
 
 KNOWN = {"account_partials", "account_spellings", "batches", "flow_source_cards", "flow_sources", "flows", "import_members",
-         "import_records", "import_source_operations", "import_sources", "mirror_card_aliases", "resolution_entities",
+         "import_records", "import_source_operations", "import_sources", "mirror_card_aliases", "mirror_card_ends", "resolution_entities",
          "resolved_endpoints", "source_ledger_index"}
 
 
