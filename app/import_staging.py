@@ -530,8 +530,11 @@ class PlanStore:
             scratch.plan_limit_changed = True
 
     @contextmanager
-    def preview_holds(self, plan, stats, hold_key):
-        """Discard only the preview's posting holds, after its response has detached.
+    def preview_holds(self, plan, stats):
+        """Discard what the preview's overlap check wrote, after its response has detached.
+
+        Holds, notes and the postings a row joins are one binding's answers: the
+        commit compares the rows with the case again and writes its own.
 
         Prior history changes stay in the file and fail the original seal. The
         rollback journal is memory-only. Avoid spilling modified pages: even
@@ -547,7 +550,7 @@ class PlanStore:
         before, counts, original_stats = plan.copy(), self._counts.copy(), stats.copy()
         yield
         self.flush()
-        if self._preview_left is not None and plan.get(hold_key):
+        if self._preview_left is not None:
             self._con.rollback()
             # No decoded case-bound record or live alias may supply a cached read.
             self._live = weakref.WeakValueDictionary()
