@@ -15651,6 +15651,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
+    balances_aside = {}  # by table and header row: whether the balance column feeds no chain
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags = [], set(), set(), {}, {}, {}, {}
     asked_states = set()  # Members whose unexplained status codes were asked about.
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
@@ -16950,6 +16951,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             value = result.get(field)
                             observation["row"][field] = value.isoformat(sep=" ") if isinstance(value, dt.datetime) else value
                     parsed_details["source_ledger_evidence"] = json.dumps(observation, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if sign_reading and candidates.get("balance"):
+                    region = sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0
+                    if region not in balances_aside:
+                        balances_aside[region] = not _chain_columns(candidates, headers)
+                    if balances_aside[region]:
+                        parsed_details[table_amount_sign.BALANCE_ASIDE_FIELD] = "true"
                 details.update(parsed_details)
                 if profile in TIME_ROLE_PROFILES:
                     values, limited, shown = [], False, False
