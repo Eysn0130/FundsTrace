@@ -2631,7 +2631,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     # Rows of two files may print one posting under other facts, and so may one table read twice.
     shared = import_reprints.shared(plan, incoming, by_position, file_of) if container or evidence else []
-    restated = import_reprints.restated(plan, incoming, by_position, file_of)
+    moved = set()
+    restated = import_reprints.restated(plan, incoming, by_position, file_of, moved)
     sheets = import_reprints.sheets(plan, incoming, file_of)
     if not twice and not collisions and not similar and not shared and not restated and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
@@ -2906,7 +2907,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart)
     prints.update(twice)
-    moved = set()
     prints.update(import_reprints.told_twice(
         plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart))
     prints.update(import_reprints.between_sheets(plan, sheets, by_position, numbers_of, prints.keys() | barred, booked_apart))
@@ -3034,7 +3034,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
         ``("one", columns)`` (M1) is one posting; the later row's explanation
         names the cells that differ. Rows of one number that the balances around
-        them prove two payments (``moved``) are two, and the user is asked.
+        them prove two payments, or that the amount also came back under their number (``moved``), are two, and
+        the user is asked.
         """
         cards = own_card(pos), own_card(peer_pos)
         two = (None not in cards and cards[0][0] != cards[1][0]
@@ -3625,6 +3626,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     if relation is None:
                         one.union(pos, peer["_source_row"])
                         if (pos, peer["_source_row"]) in printed_twice:
+                            continue
+                        # One number of their own makes them one, however many columns hold their notes.
+                        if not compare_originals and original and other and states_own_number(
+                                item.get("trade_no"), numbers_of(pos) or {}, _trade_heading(item, original, mapped)):
                             continue
                 if relation is not None and relation[0] == "apart":
                     # Two physical rows of one file, no number and no balance

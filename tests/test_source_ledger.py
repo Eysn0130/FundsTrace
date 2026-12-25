@@ -57,11 +57,13 @@ def test_current_negative_ledger_can_witness_a_proved_chain_without_hiding_chang
     from test_table_cancellations import source
     cid = make_case("SYN current source ledger cancellation chain")
     original, package = source(chain_rows(), path="table.csv")
+    # The rows of SYN-INDEPENDENT write the first account's holder, second, amount, balance and number: one ledger under
+    # two numbers, counted once (1.00 + 10.00 + 20.00).
     add_source(client, cid, original, "source.csv")
-    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "42.00"
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "31.00"
     _, proof = add_source(client, cid, package, "proof.zip")
     assert proof["result"]["table_summary"]["cancelled"] == 6
-    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "2.00"
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "1.00"
     _, repeated = add_source(client, cid, package, "proof.zip")
     assert repeated["result"]["table_summary"]["cancelled"] == 6
     page = client.get(f"/api/v1/cases/{cid}/flows").json()

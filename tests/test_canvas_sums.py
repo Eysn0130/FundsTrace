@@ -720,14 +720,15 @@ def test_two_own_accounts_that_each_have_only_what_they_paid(client, make_case):
 
 
 def test_the_same_two_payments_in_two_places_are_marked(client, make_case):
-    """Not settled to be one payment each, they stand as written, and that they may be the same is said."""
+    """Only one table writes a number, so nothing settles them to be one payment each: they stand as written, and that
+    they may be the same is said."""
     from test_card_ledger_direction import _csv, _import
     cid = load(client, make_case, [(LIN, "2026-02-05 10:00:00", LIN, B, "500.00", "CNY"), (LIN, "2026-02-09 10:00:00", B, LIN, "500.00", "CNY")])
     try:
         assert "可能重复" not in asker(cid)(by="同额往返")
         case_database.release(cid)
-        _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
-            ["2026-02-05 10:00:30", *LIN, *B, "500.00", "CNY"], ["2026-02-09 10:00:30", *B, *LIN, "500.00", "CNY"]]))
+        _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种", "交易流水号"], [
+            ["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY", "SYN-1"], ["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY", "SYN-2"]]))
         text = asker(cid)(by="同额往返")
         assert "有 4 对。" in text and text.count("可能重复") == 4, text
     finally:

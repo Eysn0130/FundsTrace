@@ -176,7 +176,7 @@ def test_conflicting_historical_manual_facts_revoke_pair_and_remain_a_gap(client
 
 @pytest.mark.parametrize("profile,expected_gaps,expected_flows", [
     ("funds-trace-table-v5", 2, 2),
-    ("funds-trace-table-v6", 3, 2),
+    ("funds-trace-table-v6", 2, 2),
     ("funds-trace-table-v7", 2, 2),
 ])
 def test_manual_conflict_after_v3_is_disclosed_without_hiding_competing_facts(
@@ -188,14 +188,9 @@ def test_manual_conflict_after_v3_is_disclosed_without_hiding_competing_facts(
         frozen.setattr(imports, "TABLE_PROFILE", profile)
         manual = manual_preview(client, cid, payload, "商户名称")
     assert complete(client, cid, manual)["stage"] == "done"
-    # None adds a second interpretation of that payment (v5 once did, as a third flow). v7 reads the witness as the
-    # registered row again; the older two leave it waiting.
+    # Every version reads the witness as the registered row again; v5 once added it as a third flow.
     witness = report(client, cid, manual)["items"][0]
-    if profile == "funds-trace-table-v7":
-        assert witness["disposition"] == "duplicate" and witness["flow_id"] is not None
-    else:
-        assert_second_interpretation_pending(witness, (
-            import_posting_overlap.BASIS if profile == "funds-trace-table-v5" else table_import.HISTORY_CONFLICT_BASIS))
+    assert witness["disposition"] == "duplicate" and witness["flow_id"] is not None
     assert count(database, "flows", cid) == expected_flows
     assert count(database, "effective_flows", cid) == count(database, "flows", cid)
     current = coverage(client, cid)

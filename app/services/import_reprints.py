@@ -351,9 +351,10 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
     return {pos: (posting_prints._root(links, pos), notes[pos]) for pos in links}
 
 
-def restated(plan, incoming, by_position, file_of):
+def restated(plan, incoming, by_position, file_of, paid_back=None):
     """``[[position]]``: rows of one file that write one own account, second, amount, side and transaction number.
-    A number that the amount also moved back under within the second may have paid it twice."""
+    A number that the amount also moved back under within the second may have paid it twice: ``paid_back`` takes
+    those rows where the file lists the two sides unequally often, so that no list printed twice explains them."""
     found = defaultdict(list)
     for key, group in incoming.items():
         for row in group:
@@ -362,9 +363,15 @@ def restated(plan, incoming, by_position, file_of):
     files = defaultdict(list)
     for group, positions in found.items():
         moment, account, side, number = group
-        back = (moment, account, "payee" if side == "payer" else "payer", number) in found
-        for pos in positions if len(positions) > 1 and not back else ():
-            files[file_of(plan["records"][pos - 1]["member_path"]), group].append(pos)
+        back = found.get((moment, account, "payee" if side == "payer" else "payer", number), ())
+        if len(positions) < 2:
+            continue
+        where = lambda pos: file_of(plan["records"][pos - 1]["member_path"])
+        if back and paid_back is not None:
+            here, there = Counter(map(where, positions)), Counter(map(where, back))
+            paid_back.update(pos for pos in positions if here[where(pos)] > max(there[where(pos)], 1))
+        for pos in positions if not back else ():
+            files[where(pos), group].append(pos)
     return [positions for positions in files.values() if len(positions) > 1]
 
 

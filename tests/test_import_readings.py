@@ -282,7 +282,9 @@ def test_rows_that_need_the_user_once_read_hold_the_upload(client, make_case, un
     case = make_case()
     assert complete(client, case, preview(client, case, table("合成", n=10)), ready=True)["result"]["ok"] == 10
     view = preview(client, case, table("另一种写法", unit_open), filename="再传.csv")
-    assert view["table_summary"]["accepted"] == 14 and view["automatic"] is False
+    # The ten rows booked before are those payments again under another note: accepted, and no second time counted.
+    summary = view["table_summary"]
+    assert (summary["accepted"], summary["duplicate"], view["automatic"]) == (24, 10, False), summary
 
 
 def test_a_reading_named_twice_is_refused(client, make_case, monkeypatch):

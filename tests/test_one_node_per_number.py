@@ -194,6 +194,20 @@ def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, d
     # One moment to the second, one balance after it: the print without the number is the numbered row's own.
     assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
+    # Without the numbered print the other two state what they state alone.
+    [source] = database.q_raw("select source_id from import_sources where case_id=? and filename='a.csv'", [cid])
+    [batch] = database.q_raw("select batch_id from import_source_operations where case_id=? and source_id=?", [cid, source["source_id"]])
+    client.delete(f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
+                  params={"expected_batch_id": str(batch["batch_id"])}).raise_for_status()
+    alone = make_case(f"SYN asked and named {order} alone")
+    _register(client, alone, (A, CARD))
+    _plain(client, alone, "b.csv", PAYER, B)
+    steps = [None, lambda: register(client, alone, ("again.csv", unnumbered)),
+             lambda: _plain(client, alone, "card.csv", PAYEE, "", CARD, serial="7001")]
+    for place in order:
+        if place:
+            steps[place]()
+    assert _facts(client, database, cid)[:2] == _facts(client, database, alone)[:2]
 
 
 def test_an_unnumbered_print_and_the_card_print_count_the_payment_once(client, database, make_case):
