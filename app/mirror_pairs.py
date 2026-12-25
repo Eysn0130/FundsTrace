@@ -102,7 +102,7 @@ from .table_import import _ISO_CURRENCIES
 # other's only one (mirror_cards).
 # v51: an unknown card is asked about whichever row names it; an answer a later ledger contradicts is asked again; no
 # written currency is CNY; a card only the account table ties to a holder is not read past another person's name.
-POLICY = "ledger-mirror-pairs-v51"
+POLICY = "ledger-mirror-pairs-v52"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2653,7 +2653,7 @@ def _pending_candidates(case_id, used, classes=None):
             ), base as materialized (
                 select e.id,{payer} payer_account,{payee} payee_account,e.self_account=e.payer_account paying,e.amount,e.currency,
                     case when e.self_account=e.payer_account then e.raw_payee_account else e.raw_payer_account end raw_counter,
-                    trim(case when e.self_account=e.payer_account then e.payee_name else e.payer_name end) counter_name
+                    {counterparty.sql_unmarked('case when e.self_account=e.payer_account then e.payee_name else e.payer_name end')} counter_name
                 from {source} e left join (select flow_id,min(account) account from mirror_card_doubts where case_id=?
                     group by flow_id) d on d.flow_id=e.id
                 where e.case_id=? and e.amount>0 and e.currency in {_CURRENCIES_SQL}
@@ -2782,7 +2782,7 @@ def _pending_candidates(case_id, used, classes=None):
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
               or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
               or b.id in (select id from unnamed) or b.id in (select partner from unnamed)""",
-            [*map(list, unnamed), *params, case_id, case_id, case_id, [row["account"] for row in ledgers], [row["own_name"] for row in ledgers],
+            [*map(list, unnamed), *params, case_id, case_id, case_id, [row["account"] for row in ledgers], [counterparty.unmarked(row["own_name"]) for row in ledgers],
              case_id, case_id, case_id, [row["card"] for row in beside], [row["account"] for row in beside], case_id])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
@@ -2847,13 +2847,13 @@ def _unnamed_partners(case_id, source, params, beside):
             select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                 and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))""",
         [*params, case_id, sorted({pair[end] for pair in met for end in ("id", "partner")})])}
-    names = {(row["account"], row["own_name"]) for row in db.q_raw(
+    names = {(row["account"], counterparty.unmarked(row["own_name"])) for row in db.q_raw(
         f"""select distinct self_account account,trim(self_name) own_name from {source}
             where case_id=? and self_account in (select unnest(?::varchar[]))""",
         [*params, case_id, sorted({pair["account"] for pair in met})])}
     kept = sorted((pair["id"], pair["partner"], pair["account"], pair["own"]) for pair in met
                   if pair["id"] in rows and pair["partner"] in rows and (
-                      not (peer := rows[pair["id"]]["peer"]) or (pair["account"], peer) in names
+                      not (peer := rows[pair["id"]]["peer"]) or (pair["account"], counterparty.unmarked(peer)) in names
                       or rows[pair["id"]]["number"] and rows[pair["id"]]["number"] == rows[pair["partner"]]["number"]))
     return tuple(map(list, zip(*kept))) if kept else ([], [], [], [])
 

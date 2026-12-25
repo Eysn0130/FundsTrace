@@ -269,6 +269,10 @@ def install_source_views(connection):
         account_column integer,account_value varchar,card_column integer,card_value varchar,
         joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
         primary key(case_id,source_id,record_no,side))""")
+    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards):
+    # the cells above do not travel with a case package.
+    connection.execute("""create table if not exists restored_own_cards (
+        case_id integer not null,account varchar not null,card varchar not null,primary key(case_id,account,card))""")
     # A counterparty account and card written on the same row, per flow: read
     # through the flows that stand, so a withdrawn source leaves nothing behind.
     # Co-occurrence only: nothing here binds the two numbers.

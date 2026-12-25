@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v3``).
+"""Which identifiers name one ledger (``ledger-identity-v4``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -28,6 +28,7 @@ from collections import Counter
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
 from decimal import Decimal
+from functools import lru_cache
 from itertools import combinations, islice, product
 import json
 from operator import ge
@@ -42,7 +43,7 @@ from . import balance_chain, counterparty
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
-POLICY = "ledger-identity-v3"
+POLICY = "ledger-identity-v4"
 
 
 class Bar(NamedTuple):
@@ -352,7 +353,16 @@ def _posting_order(rows):
 
 
 def _serial(leg):
-    return (leg.serial or "").strip()
+    return _numbered(leg.serial or "")
+
+
+@lru_cache(maxsize=65536)
+def _numbered(text):
+    """What a serial cell states, "" where it holds no number: a cell without a digit ("网银转账", "无") or of zeros
+    alone. Two exports that write one word there have not written one number, nor two that write two words two."""
+    text = text.strip()
+    digits = {unicodedata.digit(character, None) for character in text if character.isdigit()}
+    return text if digits - {0} or digits and any(character.isalpha() for character in text) else ""
 
 
 def _plain(serial):
@@ -1238,7 +1248,7 @@ def posted_apart(posted, left, right):
 
 def _leg(row, minutes):
     stamp = row["trade_time_utc"] or row["trade_time"]
-    return Leg(row["serial"] or None, balance_chain.clock(stamp, row["trade_time_utc"] is not None),
+    return Leg(_numbered(row["serial"]) or None, balance_chain.clock(stamp, row["trade_time_utc"] is not None),
                row["dir"], row["amount"], row["balance"], row["currency"],
                row["counter"] if counterparty.given(row["counter"]) else "", row["id"] not in minutes)
 
@@ -1299,7 +1309,7 @@ def _coinciding(case_id):
         cells = {}
         for cell in row["written"] or ():
             cells.setdefault(cell["k"], set()).add(
-                (cell["serial"], cell["counter"] if counterparty.given(cell["counter"]) else ""))
+                (_numbered(cell["serial"]), cell["counter"] if counterparty.given(cell["counter"]) else ""))
         for left, right in combinations(row["ks"], 2):
             if not cells or _compatible(cells[left], cells[right]):
                 pairs[(left, right)] += row["shared"]
@@ -1317,7 +1327,7 @@ def _coinciding(case_id):
         cells = {}
         for cell in row["written"]:
             cells.setdefault(cell["k"], ({}, {}))[cell["blank"]][
-                cell["serial"], cell["counter"] if counterparty.given(cell["counter"]) else ""] = True
+                _numbered(cell["serial"]), cell["counter"] if counterparty.given(cell["counter"]) else ""] = True
         if len(cells) > PAIR_FAN:
             continue
         for left, right in combinations(sorted(cells), 2):
@@ -1513,7 +1523,7 @@ def _taken_back(case_id):
             continue
         # Without a flag the way a sign reads is the table's, which the row does not say.
         way = 0 if posting["flag"] is None else 1 if sign._read({**posting, "column": None}, {}) == "in" else -1
-        leg = Leg(posting["number"].strip() or None, balance_chain.clock(datetime.fromisoformat(posting["time"])), way,
+        leg = Leg(_numbered(posting["number"]) or None, balance_chain.clock(datetime.fromisoformat(posting["time"])), way,
                   Decimal(posting["amount"]), None if posting["balance"] is None else Decimal(posting["balance"]),
                   posting["currency"] or "CNY", posting["counter"] if counterparty.given(posting["counter"]) else "")
         printed.setdefault(posting["own"], {}).setdefault((row["source_id"], row["member_path"]), Counter())[leg] += 1
