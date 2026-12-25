@@ -1,0 +1,38 @@
+name: Agent data guard
+
+# Windows itself must keep the Agent's processes out of the app's data. Synthetic files only.
+on:
+  push:
+    branches: [claude/agent-data-guard]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build
+        run: cargo build --release --locked --manifest-path desktop/agent-guard/Cargo.toml
+      - name: Fetch the Harness for its own sandbox
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/harness/runtime
+      - name: As an administrator
+        if: always()
+        run: node desktop/agent-guard/tests/attack.mjs desktop/agent-guard/target/release/agent-guard.exe desktop/harness/runtime/node_modules/@deepseek-ai/dsh-sandbox-windows-acl/lib/runner.js
+      - name: As a standard user
+        if: always()
+        shell: pwsh
+        run: desktop/agent-guard/tests/standard-user.ps1

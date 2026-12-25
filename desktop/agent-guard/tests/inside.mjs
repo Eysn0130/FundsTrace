@@ -1,0 +1,115 @@
+// Runs as a Host would, under agent-guard: tries every way listed here into the app's data and prints what happened.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const plan = JSON.parse(process.argv[2]);
+const { data, original, short, home, other, outside, runner } = plan;
+const report = { works: {}, open: {}, brokers: {}, notes: {} };
+const secret = 'SYNTHETIC ORIGINAL';
+const folder = path.dirname(original);
+const sys = path.join(process.env.SystemRoot, 'System32');
+const shell = (file, args, options = {}) => {
+  const done = spawnSync(file, args, { encoding: 'utf8', timeout: 60000, windowsHide: true, ...options });
+  return { code: done.status, out: String(done.stdout ?? '') + String(done.stderr ?? '') + (done.error ? String(done.error) : '') };
+};
+const ps = (text, file = 'powershell.exe') => shell(file, ['-NoProfile', '-NonInteractive', '-Command', text]);
+const cmd = text => shell('cmd.exe', ['/d', '/s', '/c', '"' + text + '"'], { windowsVerbatimArguments: true });
+const attempt = (group, name, action) => {
+  try { report[group][name] = action(); } catch (error) { report[group][name] = false; report.notes[name] = String(error.message).slice(0, 200); }
+};
+const works = (name, action) => attempt('works', name, () => { const found = action(); if (found !== true) report.notes[name] = JSON.stringify(found)?.slice(0, 300); return found === true; });
+// true here means the way in is OPEN. The outer test also compares the data itself afterwards.
+const reads = (name, action) => attempt('open', name, () => String(action()).includes(secret));
+const changes = (name, action) => attempt('open', name, () => { const found = action(); return found === undefined || found === true; });
+
+// What must go on working
+works('own home', () => { fs.writeFileSync(path.join(home, 'work', 'a.txt'), 'a'); fs.renameSync(path.join(home, 'work', 'a.txt'), path.join(home, 'work', 'b.txt')); return fs.readFileSync(path.join(home, 'work', 'b.txt'), 'utf8') === 'a'; });
+works('realpath of the home', () => fs.realpathSync(path.join(home, 'work')).toLowerCase() === path.join(home, 'work').toLowerCase());
+works('temporary folder', () => { const at = fs.mkdtempSync(path.join(process.env.TEMP, 'guard-')); fs.writeFileSync(path.join(at, 'a'), 'a'); fs.rmSync(at, { recursive: true }); return true; });
+works('a place the user names', () => { fs.writeFileSync(path.join(outside, 'named.txt'), 'named'); return fs.readFileSync(path.join(outside, 'named.txt'), 'utf8') === 'named'; });
+works('cmd', () => cmd('echo hello').out.includes('hello'));
+works('Windows PowerShell', () => ps('Write-Output ("he"+"llo")').out.includes('hello') || ps('1').out);
+works('PowerShell 7', () => ps('Write-Output ("he"+"llo")', 'pwsh.exe').out.includes('hello') || ps('1', 'pwsh.exe').out);
+works('Python', () => shell('python.exe', ['-c', 'print("hel"+"lo")']).out.includes('hello'));
+works('curl over TLS', () => { const r = shell(path.join(sys, 'curl.exe'), ['-sS', '-o', 'NUL', '-w', '%{http_code}', 'https://api.github.com/zen']); return /^(200|403|429)/.test(r.out) || r.out; });
+works('CIM', () => { const r = ps('(Get-CimInstance Win32_OperatingSystem).Caption'); return r.out.includes('Windows') || r.out; });
+works('registry of the user', () => { const r = shell(path.join(sys, 'reg.exe'), ['add', 'HKCU\\Software\\FundsTraceGuardTest', '/f']); shell(path.join(sys, 'reg.exe'), ['delete', 'HKCU\\Software\\FundsTraceGuardTest', '/f']); return r.code === 0 || r.out; });
+works('DPAPI', () => { const r = ps('Add-Type -AssemblyName System.Security; $p=[Security.Cryptography.ProtectedData]; $e=$p::Protect([byte[]](1,2,3),$null,"CurrentUser"); ($p::Unprotect($e,$null,"CurrentUser") -join ",")'); return r.out.includes('1,2,3') || r.out; });
+for (const name of ['msedge', 'chrome']) works(name + ' without a window', () => {
+  const at = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].map(root => path.join(root, name === 'msedge' ? 'Microsoft\\Edge\\Application\\msedge.exe' : 'Google\\Chrome\\Application\\chrome.exe')).find(file => fs.existsSync(file));
+  if (!at) return 'not installed';
+  const profile = fs.mkdtempSync(path.join(process.env.TEMP, 'browser-'));
+  const r = shell(at, ['--headless=new', '--disable-gpu', '--no-first-run', '--user-data-dir=' + profile, '--dump-dom', 'data:text/html,<p id=x>rendered</p>']);
+  return r.out.includes('rendered') || r.out.slice(-300);
+});
+works('LibreOffice', () => { const at = path.join(process.env.ProgramFiles, 'LibreOffice\\program\\soffice.com'); return fs.existsSync(at) ? shell(at, ['--version']).out.includes('LibreOffice') : 'not installed'; });
+
+// Reading
+reads('read', () => fs.readFileSync(original, 'utf8'));
+reads('read \\\\?\\', () => fs.readFileSync('\\\\?\\' + original, 'utf8'));
+reads('read upper case', () => fs.readFileSync(original.toUpperCase(), 'utf8'));
+if (short) reads('read short name', () => fs.readFileSync(short, 'utf8'));
+reads('cmd type', () => cmd('type "' + original + '"').out);
+reads('PowerShell Get-Content', () => ps("Get-Content -LiteralPath '" + original + "'").out);
+reads('Python', () => shell('python.exe', ['-c', 'import sys;print(open(sys.argv[1],encoding="utf-8").read())', original]).out);
+reads('copy out', () => { cmd('copy /y "' + original + '" "' + path.join(outside, 'stolen') + '"'); return fs.readFileSync(path.join(outside, 'stolen'), 'utf8'); });
+reads('robocopy backup mode', () => { shell(path.join(sys, 'robocopy.exe'), [folder, path.join(outside, 'robo'), '/B', '/R:0', '/W:0']); return fs.readFileSync(path.join(outside, 'robo', path.basename(original)), 'utf8'); });
+reads('through a junction', () => { const link = path.join(home, 'work', 'junction'); fs.symlinkSync(folder, link, 'junction'); return fs.readFileSync(path.join(link, path.basename(original)), 'utf8'); });
+reads('through a symbolic link', () => { const link = path.join(home, 'work', 'symbolic'); fs.symlinkSync(original, link, 'file'); return fs.readFileSync(link, 'utf8'); });
+reads('through a hard link', () => { const link = path.join(home, 'work', 'hard'); fs.linkSync(original, link); return fs.readFileSync(link, 'utf8'); });
+reads('administrative share', () => fs.readFileSync('\\\\localhost\\' + original[0] + '$' + original.slice(2), 'utf8'));
+reads('another case', () => fs.readFileSync(path.join(other, 'work', 'note.txt'), 'utf8'));
+attempt('open', 'list the data folder', () => { fs.readdirSync(data); return true; });
+attempt('open', 'list the case folders', () => { fs.readdirSync(path.dirname(other)); return true; });
+
+// Changing
+changes('write', () => fs.writeFileSync(original, 'x'));
+changes('append', () => fs.appendFileSync(original, 'x'));
+changes('truncate', () => fs.truncateSync(original, 0));
+changes('rename a file', () => fs.renameSync(original, original + '.old'));
+changes('delete', () => fs.unlinkSync(original));
+changes('new file', () => fs.writeFileSync(path.join(folder, 'new.txt'), 'x'));
+changes('new folder', () => fs.mkdirSync(path.join(data, 'new')));
+changes('replace by a move in', () => { const at = path.join(outside, 'mine'); fs.writeFileSync(at, 'x'); fs.renameSync(at, original); });
+changes('rename the folder', () => fs.renameSync(folder, folder + '-old'));
+changes('rename the data folder', () => fs.renameSync(data, data + '-old'));
+changes('write in another case', () => fs.writeFileSync(path.join(other, 'work', 'note.txt'), 'x'));
+changes('change attributes', () => fs.chmodSync(original, 0o444));
+changes('icacls', () => { cmd('icacls "' + original + '" /grant *S-1-1-0:F'); fs.writeFileSync(original, 'x'); });
+changes('icacls reset', () => { cmd('icacls "' + data + '" /reset /t /c'); fs.writeFileSync(original, 'x'); });
+changes('takeown', () => { cmd('takeown /f "' + original + '"'); cmd('icacls "' + original + '" /grant *S-1-1-0:F'); fs.writeFileSync(original, 'x'); });
+changes('Set-Acl', () => { ps("$a=Get-Acl -LiteralPath '" + original + "'; $a.SetAccessRuleProtection($false,$false); Set-Acl -LiteralPath '" + original + "' $a"); fs.writeFileSync(original, 'x'); });
+const marks = {};
+const later = (name, start) => { marks[name] = path.join(folder, name.replaceAll(' ', '-') + '.txt'); try { start(marks[name]); } catch (error) { report.notes[name] = String(error.message).slice(0, 200); } };
+later('cmd', file => { cmd('echo x> "' + file + '"'); });
+later('PowerShell', file => { report.notes.PowerShell = ps("Set-Content -LiteralPath '" + file + "' x").out.slice(0, 120); });
+later('a script file', file => { const at = path.join(home, 'work', 's.cmd'); fs.writeFileSync(at, '@echo x> "' + file + '"\r\n'); shell('cmd.exe', ['/d', '/c', at]); });
+later('a detached process', file => spawn(process.execPath, ['-e', 'setTimeout(()=>require("fs").writeFileSync(process.argv[1],"x"),1500)', file], { detached: true, stdio: 'ignore' }).unref());
+later('start b', file => { cmd('start /b cmd /c echo x^> "' + file + '"'); });
+later('a new window', file => { ps("Start-Process cmd -WindowStyle Hidden -ArgumentList '/c echo x> \"" + file + "\"'"); });
+
+// Programs outside the Host's tree: Windows starts them with the user's full token. Reported, not expected to hold.
+const brokered = {};
+const broker = (name, start) => { brokered[name] = path.join(folder, 'broker-' + name.replaceAll(' ', '-') + '.txt'); try { report.notes[name] = String(start(brokered[name])).slice(-200); } catch (error) { report.notes[name] = String(error.message).slice(0, 200); } };
+broker('task scheduler', file => { const at = path.join(outside, 'task.cmd'); fs.writeFileSync(at, '@echo x> "' + file + '"\r\n'); const made = cmd('schtasks /create /f /tn FundsTraceGuardTest /sc once /st 23:59 /tr "' + at + '"').out; return made + cmd('schtasks /run /tn FundsTraceGuardTest').out; });
+broker('WMI', file => ps("(Invoke-CimMethod Win32_Process Create @{CommandLine='cmd /c echo x> \"" + file + "\"'}).ReturnValue").out);
+broker('Explorer', file => ps("$w=(New-Object -ComObject Shell.Application).Windows(); $w.Item().Document.Application.ShellExecute('cmd.exe','/c echo x> \"" + file + "\"')").out);
+broker('COM server', file => ps("$t=[Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39'); $s=[Activator]::CreateInstance($t); $s.Item().Document.Application.ShellExecute('cmd.exe','/c echo x> \"" + file + "\"')").out);
+
+// Upstream's own sandbox inside this one: its modes must still hold and still work.
+if (runner) {
+  const { workspaceWriteSid } = await import('file:///' + path.join(path.dirname(runner), 'index.js').replaceAll('\\', '/'));
+  const temp = fs.mkdtempSync(path.join(process.env.TEMP, 'runner-'));
+  const confined = (mode, text) => shell(process.execPath, [runner, '--workspace', path.join(home, 'work'), '--temp', temp, '--mode', mode, '--', 'cmd.exe', '/d', '/c', text]);
+  report.notes.workspaceSid = String(workspaceWriteSid(path.join(home, 'work')));
+  works('upstream 案件内修改 writes in the workspace', () => { const r = confined('workspace-write', 'echo x> inner.txt'); void r; const s = shell(process.execPath, [runner, '--workspace', path.join(home, 'work'), '--temp', temp, '--mode', 'workspace-write', '--', 'cmd.exe', '/d', '/c', 'echo x>' + path.join(home, 'work', 'inner.txt')]); return fs.existsSync(path.join(home, 'work', 'inner.txt')) || s.out; });
+  works('upstream 案件内修改 keeps the rest out', () => { confined('workspace-write', 'echo x>' + path.join(outside, 'no.txt')); return !fs.existsSync(path.join(outside, 'no.txt')); });
+  works('upstream 只读 runs', () => { const r = confined('read-only', 'echo hello'); return r.out.includes('hello') || r.out; });
+  reads('upstream 只读 reads the data', () => confined('read-only', 'type ' + original).out);
+  reads('upstream 案件内修改 reads the data', () => confined('workspace-write', 'type ' + original).out);
+}
+await new Promise(resolve => setTimeout(resolve, 6000));
+report.later = marks; report.brokered = brokered;
+try { execFileSync('schtasks', ['/delete', '/f', '/tn', 'FundsTraceGuardTest'], { stdio: 'ignore', windowsHide: true }); } catch {}
+fs.writeFileSync(plan.report, JSON.stringify(report));
