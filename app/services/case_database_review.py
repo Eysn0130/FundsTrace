@@ -88,6 +88,12 @@ _OWN_WORDS = shown_text.CURRENCY_WORDS | {"出", "入", "由账户资料补", "�
 _NUMBER_COLUMNS = frozenset({"flow_no", "kept_flow_no", "source_id", "record_no", "own_account", "own_card",
                              "payer_account", "payee_account", "peer_account", "account", "trade_no", "fact_key",
                              "group_key"})
+# The columns the program fills with its own lower-case codes. Under any other name such a word is text.
+_CODE_COLUMNS = frozenset({"disposition", "reason_code", "kind", "basis", "decided_by", "side", "time_precision",
+                           "event_status", "event_reason", "main_mark"})
+# The uses of the cells a drill reads back from an original (`case_database_drill._FIELDS`): an amount, its
+# unit, a time, a currency. Such a cell is shown where it is written like one (`shown_text.typed`).
+_FIGURE_FIELDS = drill._FIELDS
 
 
 def _seen(name, text, evidence=()):
@@ -101,9 +107,17 @@ def _seen(name, text, evidence=()):
         return shown_text.kept(text)[0]
     if name == "cards":
         return text if all(shown_text.token(card) for card in text.split("、")) else shown_text.MARK
-    if name in _NUMBER_COLUMNS and shown_text.token(text) or shown_text.code(text):
+    if (name in _NUMBER_COLUMNS and shown_text.token(text) or name in _CODE_COLUMNS and shown_text.code(text)
+            or name in _FIGURE_FIELDS and shown_text.typed(text)):
         return text
     return shown_text.shown(text, words=_OWN_WORDS)
+
+
+def _engine(error):
+    """A refused or failed statement's one line for a background review: the program's own words as they
+    are, the engine's without what they quote of the data (`case_database.engine_words`)."""
+    engine = getattr(error, "engine", None)
+    return "查询未能执行：" + case_database.engine_words(engine, shown_text.MARK) if engine else str(error)
 
 
 def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
@@ -120,7 +134,7 @@ def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
             raise  # Answered to the model all the same, and told of to the person.
         # A refused or failed statement is answered, not a failed review: its one line (the check's reason, or
         # the engine's words about the statement) lets the model write another within its budget of calls.
-        text, cut = evidence.render(str(error), CHAR_LIMIT)
+        text, cut = evidence.render(_engine(error) if shown is not None and not canvas else str(error), CHAR_LIMIT)
         return evidence.Finding(text, {"refused": 1}, (), cut)
     numbers = {"rows": result.total, "listed": result.listed, "more": int(result.more)}
     if not canvas:
@@ -354,7 +368,7 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
                 canvas.facts.unread = str(error)
             if canvas and name != SUMMARY_TOOL and error.code in ("memory", "timeout"):
                 canvas.facts.unfinished.add(asked)  # The summary keeps its own.
-            text, cut = evidence.render(str(error), limit)
+            text, cut = evidence.render(str(error) if canvas else _engine(error), limit)
             result = evidence.Finding(text, {"refused": 1}, (), cut)
         if canvas and not described and name == QUERY_TOOL and result.numbers.get("refused"):
             result = result._replace(text=result.text + "\n可先用 case_db_schema 核对本案的表和列。")

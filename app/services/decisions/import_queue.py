@@ -25,7 +25,7 @@ import zlib
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_options, import_proofs, investigate, registry, review
-from . import procedures
+from . import procedures, shown_text
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -618,10 +618,12 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, a
         if len(text) > import_columns.MAX_MATERIAL_CHARS:
             raise evidence.Unavailable("outside_limits")
         places = tuple((member, row, column) for row in (header, *rows))
-        # A cell with words the question does not need is named, not shown: it is no original content read.
+        # A cell with words the question does not need is named, not shown, and so is one left out for a
+        # sentence about the review: neither is original content read.
         kept_back = 0 if asked is None else import_columns.withheld(item, asked)
+        heading_held = asked is not None and item.heading is not None and shown_text.kept(item.heading)[1] > 0
         written = sum(value is not None and bool(str(value).strip()) for value in item.values)
-        kind = (evidence.OriginalCells if len(item.values) == len(rows) and written > kept_back
+        kind = (evidence.OriginalCells if len(item.values) == len(rows) and written > kept_back - heading_held
                 else evidence.Finding)
         # Cite every requested location, including an absent header, but
         # never count an absent cell as delivered original content.
@@ -682,6 +684,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             from . import evidence_import
             current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
                            procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+        # What a model is shown of a cell decides its answer: the rule's version is part of what was asked.
+        current["shown_text"] = shown_text.VERSION
         return Evidence(current, asked.sha256)
 
     # The answer column's shape, judged when the answer

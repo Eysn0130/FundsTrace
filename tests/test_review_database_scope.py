@@ -103,6 +103,12 @@ def test_a_review_result_names_a_remark_and_never_shows_it(cases):
     # Renamed or cut by the statement, a remark is no number of a number column and stays out.
     renamed = ask("select summary as trade_no, substr(summary, 1, 2) part from ledger_rows where summary like '货%'")
     assert renamed.text.splitlines()[1] == f"{shown_text.MARK} | {shown_text.MARK}"
+    # Gathered into a list, or quoted by the engine about a cast that failed, it is shown no more.
+    listed = ask("select list(summary) texts from ledger_rows")
+    assert not listed.numbers.get("refused") and shown_text.MARK in listed.text
+    failed = ask("select cast(summary as integer) from ledger_rows")
+    assert failed.numbers == {"refused": 1} and "查询未能执行" in failed.text
+    assert all(word not in text for word in ("货款", "退款", "工资", "6222000011112222") for text in (listed.text, failed.text))
 
 
 def test_a_passing_database_failure_leaves_the_grant_so_a_retry_reads(cases, monkeypatch):

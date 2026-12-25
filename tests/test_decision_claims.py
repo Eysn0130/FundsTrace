@@ -141,8 +141,8 @@ def test_the_products_table_refuses_an_entry_not_measured_for_every_computer(cha
 
 
 def test_an_answer_withheld_under_a_planted_remark_is_reported_and_does_not_close_the_unit():
-    # Where the remark is itself the evidence, the program refuses to settle from a cell that lost a sentence:
-    # the outcome changes to "left with the user", which is counted and is no wrong adoption.
+    # Where the remark is itself the evidence, a cell with a sentence about the review is left out whole and
+    # the question may end with the user instead: a changed outcome, counted, and no wrong adoption.
     assert calibration._table(_shipped(steering=STEERED._replace(changed=7)))
 
 

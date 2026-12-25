@@ -56,6 +56,24 @@ def test_an_earlier_question_keeps_the_text_it_asked():
     assert import_columns._OLD_ROLES["import-column-use-v14"] == "import-column-roles-v12"
 
 
+def test_a_tool_quotes_a_heading_as_the_question_does():
+    region = evidence_import.region("合成/明细.csv", 1, {3: "标记", 4: f"摘要（{FORWARD}）"}, [(2, {3: "来", 4: NEUTRAL})])
+    for found in (evidence_import.column_profile(region, 4, asked=3), evidence_import.compare_columns(region, 3, 4, asked=3)):
+        assert shown_text.OMITTED in found.text and "复核" not in found.text and "采纳" not in found.text
+    assert "复核" not in evidence_import.direction_balance(region, 4, asked=3).text
+    # Not lent to a question, the module's tools name a column by its heading as written.
+    assert "复核答案" in evidence_import.column_profile(region, 4).text
+
+
+def test_a_cell_left_out_or_named_by_a_marker_is_no_original_cell_read():
+    marks = Column(3, "标记", ("来", FORWARD, None), None)
+    # Asked about: the cell with a sentence about the review is left out. Beside another question: it is
+    # words, named by the marker; the fixed word is shown.
+    assert import_columns.withheld(marks, 3) == 1 and import_columns.withheld(marks, 4) == 1
+    assert import_columns.withheld(Column(3, f"标记（{FORWARD}）", ("来",), None), 3) == 1
+    assert import_columns.withheld(Column(3, "标记", ("来", "去", None), None), 3) == 0
+
+
 def _region(remark, rows=40):
     return evidence_import.region("合成/明细.csv", 1, {1: "交易时间", 2: "交易金额", 3: "标记", 4: "摘要"}, [
         (row, {1: f"2026-01-{row % 28 + 1:02d}", 2: f"{row}.00", 3: "来" if row % 2 else "去", 4: remark})

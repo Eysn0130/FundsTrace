@@ -151,11 +151,14 @@ def shown_value(value, decided, asked):
 
 
 def withheld(item, asked):
-    """How many of a column's sample cells a question about column `asked` does not show as written."""
+    """How many of a column's cells (its sample cells and its heading) a question about column `asked` does
+    not show as written: a cell named by a marker, and in the asked column a cell left out for a sentence
+    about the review. None of them is original content read."""
+    held = shown_text.kept(item.heading)[1] > 0 if item.heading is not None else False
     if item.column == asked:
-        return 0
-    return sum(shown_value(value, item.decided, False) in (shown_text.MARK, shown_text.UNREAD)
-               for value in item.values)
+        return held + sum(value is not None and shown_text.kept(value)[1] > 0 for value in item.values)
+    return held + sum(shown_value(value, item.decided, False) in (shown_text.MARK, shown_text.UNREAD)
+                      for value in item.values)
 
 
 def column_line(item, role, header_row, sample_rows, *, asked=None):

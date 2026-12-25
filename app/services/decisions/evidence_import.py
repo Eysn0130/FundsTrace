@@ -188,8 +188,13 @@ def _told(region, column, text, asked):
         shown_text.MARK, shown_text.UNREAD, json.dumps(shown_text.OMITTED, ensure_ascii=False))
 
 
-def _name(region, column):
-    heading = re.sub(r"\s+", " ", str(region.headings.get(column) or "")).strip()
+def _name(region, column, asked=None):
+    """A column by its number and heading. Lent to a question (`asked`), the heading is quoted as the first
+    packet quotes it: never a sentence that talks about the review."""
+    heading = str(region.headings.get(column) or "")
+    if asked is not None:
+        heading = shown_text.kept(heading)[0]
+    heading = re.sub(r"\s+", " ", heading).strip()
     if len(heading) > _HEADING_CHARS:
         heading = heading[:_HEADING_CHARS] + "…"
     return f"列{column}「{heading}」"
@@ -268,7 +273,7 @@ def column_profile(region, column, *, asked=None):
     common = sorted(lengths, key=lambda length: (-lengths[length], length))[:3]
     other = digit_only - sum(lengths[length] for length in common)
     spread = "、".join(f"{length}位{lengths[length]}" for length in common) + (f"、其它{other}" if other else "")
-    head = (f"{_name(region, column)}共{total}行：非空{written}"
+    head = (f"{_name(region, column, asked)}共{total}行：非空{written}"
             + (f"（数值格{numeric}）" if numeric else "") + f"，纯数字{digit_only}"
             + (f"（{spread}）" if digit_only else "") + f"，不同值{len(seen)}"
             + (f"，15至19位校验位合格{card_valid}/{card_like}" if card_like else ""))
@@ -287,8 +292,9 @@ def column_profile(region, column, *, asked=None):
     return result(text, numbers, cited, cut)
 
 
-def compare_columns(region, left, right):
-    """Row by row, how two columns of the region agree."""
+def compare_columns(region, left, right, *, asked=None):
+    """Row by row, how two columns of the region agree. No cell is shown; the headings are quoted as `_name`
+    quotes them to a question about column `asked`."""
     left, right = _column(region, left), _column(region, right)
     if left == right:
         raise ArgumentError("column 与 other 须是两个不同的列号。")
@@ -307,7 +313,7 @@ def compare_columns(region, left, right):
         else:
             differ += 1
             first_differ = row if first_differ is None else first_differ
-    text = (f"{_name(region, left)}对{_name(region, right)}共{len(region.rows)}行：相同{same}"
+    text = (f"{_name(region, left, asked)}对{_name(region, right, asked)}共{len(region.rows)}行：相同{same}"
             + (f"（其中仅写法不同{loose}，如空格、全半角、分隔符）" if loose else "")
             + f"，不同{differ}，仅列{left}有值{only_left}，仅列{right}有值{only_right}，都空{empty}"
             + (f"；首个不同在第{first_differ}行" if first_differ is not None else "") + "。")
@@ -468,7 +474,7 @@ def direction_balance(region, column, *, asked=None):
     values = sorted(table, key=lambda value: (-sum(table[value].values()), first[value]))
     proven = sum(1 for row in region.rows if region.steps.get(row) not in (None, CONFLICT))
     against = sum(1 for row in region.rows if region.steps.get(row) == CONFLICT)
-    head = (f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
+    head = (f"{_name(region, column, asked)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
             + ("" if proven == region.timed else "，未按时刻定序" if not region.timed
                else f"，其中{proven - region.timed}行未按时刻定序")
             + (f"；另{against}行余额与规则已定方向相反或为余额断点，不计" if against else "")
@@ -899,7 +905,7 @@ def _run(name, *, read_region=None, asked=None):
         if name == "column_profile":
             return column_profile(bound, target["column"], asked=asked)
         if name == "compare_columns":
-            return compare_columns(bound, target["column"], target["other"])
+            return compare_columns(bound, target["column"], target["other"], asked=asked)
         if name == "declarations":
             return declarations(bound)
         return direction_balance(bound, target["column"], asked=asked)
@@ -1027,6 +1033,8 @@ class RegionRows:
                     # Too large for the memory it may take, or the engine failed: this lookup is unavailable.
                     raise Unavailable("memory" if isinstance(error, duckdb.OutOfMemoryException) else "io") from None
                 raise
+            finally:
+                self._shown = {}  # Needed only while the cells are put in.
             snap = case_database.Snapshot(int(binding["case_id"]), str(binding["preview_revision"]), "memory",
                                           connection, None, reserved, {ROWS_TABLE: len(region.rows)}, 0.0)
             self._built = (region, snap)
