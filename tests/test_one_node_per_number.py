@@ -341,14 +341,14 @@ def test_the_bank_beside_a_card_takes_none_from_its_account(client, database, ma
 
 
 def test_the_bank_of_an_own_ledger_printed_by_card_is_not_the_counterpartys_to_say(client, database, make_case):
-    """Texts that differ are not chosen between, whichever number the own ledger prints."""
+    """The own ledger states its bank, whichever number it prints; what another ledger writes beside it takes that away no more."""
     cid = make_case("SYN bank of a card's ledger")
     accepted(client, cid, [("accounts.csv", table("account", [{**account(number=A, card=CARD), "银行名称": ""}]))], scope_bank="")
     _bank(client, cid, "a.csv", PAYEE, "", CARD)
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
         "交易账号": B, "交易卡号": "", "交易时间": "2026-01-06 10:00:00", "收付标志": "出", "交易金额": "500.00", "交易余额": "5.00",
         "交易对手账卡号": A, "对手户名": "甲", "对手开户银行": "合成另一银行", "交易流水号": "SYN-1"})]))])
-    assert database.q_raw("select bank from resolution_entities where case_id=? and entity_id=?", [cid, A]) == [{"bank": ""}]
+    assert database.q_raw("select bank from resolution_entities where case_id=? and entity_id=?", [cid, A]) == [{"bank": "Synthetic bank"}]
 
 
 @pytest.mark.parametrize("form", FORMS)

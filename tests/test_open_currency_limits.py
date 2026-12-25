@@ -275,7 +275,7 @@ def test_one_posting_under_two_numbers_counts_once_when_nobody_reads_its_currenc
 def test_a_ledger_printed_again_under_the_card_counts_once_beside_an_unread_currency(client, database, make_case, order):
     cid, card = make_case("账号与卡各印"), "6222000000000107"
     books = {"o": [_posting(OWN, "SYN-UNREAD")], "c": [_posting(OWN, "CNY")], "d": [_posting(card, "CNY")]}
-    accepted(client, cid, [("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    accepted(client, cid, [("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "合成甲"})]))])
     for name in order:
         register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
     stats = client.get("/api/stats", params={"case_id": cid}).json()
