@@ -634,6 +634,7 @@ else {
             console.error('[data-guard]', error?.message);
             guard = { protect: async () => { throw Object.assign(Error('The data guard is missing'), { code: 'data_unprotected' }); } };
           }
+          if (quitting || primary.isDestroyed()) return;
         }
         knowledgeInstalled = Boolean(config.knowledge?.knowledgeEngine);
         knowledgeDataDir = dataDir;
