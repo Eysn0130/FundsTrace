@@ -111,6 +111,12 @@ def _back(rows, *numbers):
     return [(read[n][1], bool(read[n][2].get("possible_reversal_pair"))) for n in numbers]
 
 
+def _asked(rows, *numbers):
+    """The way each of the rows counts, and whether 2+1 is asked for its direction."""
+    read = _read(rows)
+    return [(read[n][1], '"field":"direction"' in read[n][2].get("amount_sign_question", "").replace(" ", "")) for n in numbers]
+
+
 PLAIN = [_row(1, C, "3.00", "出"), _row(2, C, "4.00", "出")]
 
 
@@ -127,8 +133,10 @@ PLAIN = [_row(1, C, "3.00", "出"), _row(2, C, "4.00", "出")]
         _row(1, C, "1.00", "出", "120.00"), _row(2, B, "20.00", "出", "100.00"), _row(3, B, "-20.00", "出"),
         _row(4, C, "1.00", "出", "99.00"), _row(5, C, "2.00", "进", "101.00"), _row(6, C, "1.00", "出", "100.00")], (3,)),
 ])
-def test_a_minus_between_balances_that_do_not_show_it_taken_back_waits(why, rows, minus):
-    assert _back(rows, *minus) == [(None, False)] * len(minus), why
+def test_a_minus_between_balances_that_do_not_show_it_taken_back_counts_as_paid_and_asks(why, rows, minus):
+    """What nothing decides counts by its flag, with a question (2026-12-25): no 出 is left out for its minus."""
+    assert _back(rows, *minus) == [("out", False)] * len(minus), why
+    assert _asked(rows, *minus) == [("out", True)] * len(minus), why
 
 
 def test_a_table_printed_again_reads_a_minus_once():
@@ -143,7 +151,7 @@ def test_a_table_printed_again_reads_a_minus_once():
 def test_a_table_that_turns_to_writing_payments_with_a_minus_takes_none_back():
     rent = [_row(f"2030-{month:02d}-01 09:00:00", B, "30.00" if month < 7 else "-30.00", "出") for month in range(1, 11)]
     others = [_row(f"2030-{month:02d}-05 09:00:00", C, f"{month}.00", "出") for month in (1, 2, 3)]
-    assert _back([*rent, *others], 7, 8, 9, 10) == [(None, False)] * 4
+    assert _asked([*rent, *others], 7, 8, 9, 10) == [("out", True)] * 4
     # A payment written without one afterwards: the table did not turn.
     assert _back([*rent, *others, _row("2030-11-05 09:00:00", C, "5.00", "出")], 7, 8, 9, 10) == [("in", True)] * 4
 
@@ -172,7 +180,8 @@ def test_a_row_of_a_reversal_is_not_taken_back(why, like):
 @pytest.mark.parametrize("refund", [_row(5, B, "20.00", "进", text="退款"), _row(5, B, "-20.00", "出", text="退款")])
 def test_a_payment_a_refund_gave_back_is_not_taken_back_again(refund):
     paid, minus = _row(4, B, "20.00", "出"), _row(6, B, "-20.00", "出")
-    assert _back([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 5, 6) == [("in", False), (None, False)]
+    assert _back([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 5, 6) == [("in", False), ("out", False)]
+    assert _asked([*PLAIN, _row(3, C, "5.00", "出"), paid, refund, minus], 6) == [("out", True)]
     # Another payment like it is still there to be taken back.
     read = _read([*PLAIN, _row(3, B, "20.00", "出"), paid, refund, minus])
     assert read[6][1] == "in" and read[6][2]["possible_reversal_pair"] == "4"
@@ -182,7 +191,7 @@ def test_a_payment_a_refund_gave_back_is_not_taken_back_again(refund):
     ("the balances show it paid", [_row(1, C, "1.00", "出", "100.00"), _row(2, B, "20.00", "出", "80.00"),
                                    _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "59.00")], "out"),
     ("the balances show that nothing moved", [_row(1, C, "1.00", "出", "100.00"), _row(2, B, "20.00", "出", "80.00"),
-                                              _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "79.00")], None),
+                                              _row(3, B, "-20.00", "出"), _row(4, C, "1.00", "出", "79.00")], "out"),
     ("the table writes payments with a minus", [_row(1, C, "-1.00", "出"), _row(2, C, "-3.00", "出"), _row(3, C, "-5.00", "出"),
                                                 _row(4, B, "20.00", "出"), _row(5, B, "-20.00", "出")], "out"),
     ("nothing speaks against it", [*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出")], "in"),
@@ -194,7 +203,7 @@ def test_the_word_refund_never_changes_how_a_minus_moved(why, rows, expected):
         worded[place - 1][-1] = text
         way, marks = _read(worded)[place][1:3]
         assert way == expected, (why, text)
-        # Beside a word that says so nothing is left to ask. (A second -20.00 after one payment of 20.00 waits where
+        # Beside a word that says so nothing is left to ask. (A second -20.00 after one payment of 20.00 asks where
         # the first is a refund and is read as paid where it is not: the refund took the only like row.)
         assert bool(marks.get("possible_reversal_pair")) == (expected == "in" and text == "转账"), (why, text)
 
@@ -211,11 +220,11 @@ def test_the_balances_still_tell_of_a_minus_after_a_refund():
 
 
 def test_a_waiting_row_beside_it_tells_nothing_of_a_minus():
-    # 进 -10 waits: read as its flag it would leave the balances a payment of 10 for the row before it.
+    # 进 -10 contradicts itself and waits: read as its flag it would leave the balances a payment of 10 for the row before it.
     rows = [_row(1, C, "1.00", "出", "120.00"), _row(2, B, "10.00", "出", "110.00"), _row(3, C, "1.00", "出", "109.00"),
             _row(4, B, "-10.00", "出"), _row(5, "", "-10.00", "进", "109.00"), _row(6, C, "2.00", "进", "111.00"),
             _row(7, C, "1.00", "出", "110.00")]
-    assert _back(rows, 4, 5) == [(None, False)] * 2
+    assert _asked(rows, 4, 5) == [("out", True), (None, True)]
 
 
 def test_a_reversal_with_its_original_gives_no_other_payment_back():
@@ -261,14 +270,16 @@ def test_a_bank_feedback_minus_does_not_take_back_what_a_reversal_did(client, ma
         assert ("SYN-COUNTER", "SYN-OWN", "10.00") not in _raw_flows(client, case_id), carrier
 
 
-@pytest.mark.parametrize("status,minus", [("", "accepted"), ("处理中", "unresolved")])
-def test_a_minus_waits_where_nobody_knows_that_the_payment_went_through(status, minus):
-    """A blank status is no record (2026-12-24): that payment went through."""
+@pytest.mark.parametrize("status,way", [("", "in"), ("处理中", "out")])
+def test_a_minus_takes_nothing_back_where_nobody_knows_that_the_payment_went_through(status, way):
+    """A blank status is no record (2026-12-24): that payment went through. Else the minus counts by its flag, and asks."""
     from app import table_import
     rows = [[*row, "成功"] for row in (*PLAIN, _row(3, B, "20.00", "出"), _row(4, B, "-20.00", "出"))]
     rows[2][-1] = status
     plan = table_import.parse(_csv([*HEADERS, "交易是否成功"], rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
-    assert [record["disposition"] for record in plan["records"]] == ["accepted", "accepted", "accepted", minus]
+    assert [record["disposition"] for record in plan["records"]] == ["accepted"] * 4
+    assert ("in" if plan["rows"][3]["payee_account"] == A else "out") == way
+    assert ("amount_sign_question" in plan["records"][3]["details"]) == (way == "out")
 
 
 def test_a_row_taken_back_is_dotted_and_counted_in_exports_and_survives_a_case_package(client, make_case):

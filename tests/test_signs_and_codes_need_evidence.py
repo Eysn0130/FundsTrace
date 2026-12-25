@@ -807,3 +807,30 @@ def test_a_column_of_minuses_is_explained_by_no_gap_and_by_no_other_rows_class(n
     assert asking(printed(PLAIN, [row[:5] for row in rows], newest)) == [0]
     card = bill(("", "-8000.00"), ("转入", "-30.00"), ("", "-12.50"))
     assert asking(printed(BILL, card, newest)) == [0]
+
+
+TITLED = ["交易时间", "卡号", "商户名称", "交易金额", "摘要"]
+
+
+def titled(head, rows):
+    """[(way, whether its direction is asked)] of each row of a table titled a credit card's bill."""
+    raw = "\n".join([",".join(["信用卡账单（合成）", *[""] * (len(head) - 1)]), *map(",".join, [head, *rows]), ""]).encode()
+    plan = table_import.parse(raw, suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    flows = {row["_source_row"]: "in" if row["payee_account"] == CARD else "out" for row in plan["rows"]}
+    return [(flows.get(record["record_no"]), "amount_sign_question" in record["details"]) for record in plan["records"]
+            if record["disposition"] != "auxiliary"]
+
+
+@NEWEST
+def test_a_bill_read_by_its_summaries_alone_counts_and_asks_once(newest):
+    def bill_of(*more):
+        rows = [[f"2024-01-0{day} 10:00:00", CARD, SHOP, amount, words] for day, (amount, words) in enumerate(
+            (("100.00", "消费"), ("50.00", "消费"), ("-120.00", "还款"), ("8.00", "")), 1)]
+        return [[*row, *cells] for row, cells in zip(rows, zip(*more))] if more else rows
+    ways = ["out", "out", "in", "out"]
+    for more, heads, asks in (((), [], [0]), ((["1100.00", "1150.00", "1030.00", "1038.00"],), ["余额"], []),
+                              ((["消费", "消费", "退货", "消费"],), ["交易类型"], [])):
+        rows = bill_of(*more)
+        found = titled([*TITLED, *heads], rows[::-1] if newest else rows)
+        found = found[::-1] if newest else found
+        assert [way for way, _ in found] == ways and [place for place, (_, asked) in enumerate(found) if asked] == asks, heads
