@@ -1408,6 +1408,7 @@ def test_trial_coded_bank_csv_keeps_signs_exact_and_leaves_reversal_unpaired(cli
     assert [((row["payer_account"], row["payee_account"]), row["amount"], row["currency"]) for row in old["preview"]] == [
         (("SYN-PEER", "000SYN-CARD"), "25.13", "CNY"), (("000SYN-CARD", "SYN-PEER"), "4.25", "CNY"), (("000SYN-CARD", ""), "1.25", "CNY"),
         (("SYN-PEER", "000SYN-CARD"), "7.00", "CNY"), (("000SYN-CARD", "SYN-PEER"), "2.00", "USD")]
+    assert old["preview"][2]["summary"] == "转账冲正"
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     view = preview(client, case, payload)
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (2, 3)
@@ -1443,6 +1444,25 @@ def test_trial_coded_bank_csv_keeps_signs_exact_and_leaves_reversal_unpaired(cli
     assert client.get(f"/api/v1/cases/{case}/sources/{view['import_id']}/file").content == payload
 
 
+@pytest.mark.parametrize("heading", [None, (17, "文字摘要"), (16, "交易摘要")], ids=["摘要名称", "文字摘要", "交易摘要"])
+def test_a_reversal_in_any_summary_column_of_a_coded_bank_csv_is_read(client, database, make_case, heading):
+    """Review of 5647c49f: the pair was two ordinary payments when 冲正 stood in 摘要名称 or 文字摘要."""
+    case = make_case("Synthetic coded reversal")
+    payload = coded_bank_csv([("C:贷", "25.13", "100.13", "人民币", "10", "", "SYN-PEER"),
+                              ("C:贷", "1.25", "101.38", "人民币", "10", "转账", "SYN-PEER"),
+                              ("C:贷", "-1.25", "100.13", "人民币", "10", "转账冲正", "SYN-PEER")]).decode("gbk")
+    if heading:
+        rows = [line.split(",") for line in payload.splitlines()]
+        for row in rows[1:]:
+            row[16 if heading[0] == 17 else 48], row[15] = row[15], ""
+        payload = "\r\n".join(map(",".join, rows)) + "\r\n"
+    from test_folder_evidence import complete as confirmed
+    receipt = confirmed(client, case, preview(client, case, payload.encode("gbk")), ready=True)
+    assert receipt["stage"] == "done", receipt
+    assert [format(row["amount"], ".2f") for row in database.q_raw(
+        "select amount from effective_flows where case_id=?", [case])] == ["25.13"]
+
+
 def test_trial_coded_bank_csv_reads_two_blank_currency_cells_as_cny(client, make_case, monkeypatch):
     # Both coded currency cells blank: CNY (maintainer rule 2026-12-02). One
     # stated cell still has to read as the CNY pair 10／人民币.
@@ -1471,6 +1491,8 @@ def test_trial_coded_bank_csv_does_not_grant_roles_to_a_similar_header(client, m
     view = preview(client, case, payload)
     assert (view["table_summary"]["profile"], view["table_summary"]["accepted"]) == ("funds-trace-table-v69", 1)
     assert view["mapping"].get("balance") is None and view["preview"][0]["balance"] is None
+    assert [view["preview"][0][key] for key in ("payer_account", "payee_account", "amount", "currency")] == [
+        "000SYN-CARD", "SYN-PEER", "4.25", "CNY"]
 
 
 def test_trial_coded_bank_csv_keeps_layout_review_for_a_competing_owner(client, make_case, monkeypatch):
@@ -1487,7 +1509,8 @@ def test_trial_coded_bank_csv_keeps_layout_review_for_a_competing_owner(client, 
     view = preview(client, case, output.getvalue().encode("gbk"))
     assert view["table_summary"]["profile"] == "funds-trace-table-v98"
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}  # Two own columns that differ hold no row (F84).
-    assert [row["payee_account"] or row["payer_account"] for row in view["preview"]][:1] == ["000SYN-ACCOUNT"]
+    assert [row["payee_account"] or row["payer_account"] for row in view["preview"]] == ["000SYN-ACCOUNT", "SYN-PEER"]
+    assert view["preview"][1]["payer_account"] == "000SYN-ACCOUNT"
 
 
 def _precision_clock_source(*, currency=True, minute_heading="交易时间", cases=None, account_first=False):

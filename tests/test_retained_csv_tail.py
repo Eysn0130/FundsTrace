@@ -279,9 +279,9 @@ def test_optional_metadata_terminal_suffix_can_post_without_padding(client, data
 @pytest.mark.parametrize(("tail", "variant", "keep"),[
     (("IP地址","MAC地址"),"shifted",0),
     (("IP地址","MAC地址"),"shifted_network",0),
-    (("交易发生地",""),"bad_currency",2),
+    (("交易发生地",""),"bad_currency",3),
 ])
-def test_optional_tail_keeps_unknown_metadata_shifts_and_bad_currency_pending(client, make_case, monkeypatch, tail, variant, keep):
+def test_optional_tail_keeps_unknown_metadata_shifts_and_counts_a_bad_currency(client, make_case, monkeypatch, tail, variant, keep):
     from app import table_import
 
     enable_trial(client, monkeypatch)
@@ -292,7 +292,8 @@ def test_optional_tail_keeps_unknown_metadata_shifts_and_bad_currency_pending(cl
         assert view["table_summary"]["profile"]==table_import.CSV_TAIL_SOURCE_PROFILE
     else:
         assert view["table_summary"]["profile"]==table_import.CSV_TAIL_METADATA_PROFILE
-        assert view["table_summary"]["reason_counts"]["invalid_currency"]==1
+        # Ruling of 2026-12-24: a row whose amount and way are stated counts, its currency open.
+        assert "invalid_currency" not in view["table_summary"]["reason_counts"]
     assert view["stats"]["accepted"]==keep
 
 
@@ -326,7 +327,8 @@ def test_optional_tail_preserves_named_party_on_the_verified_side(
     raw = content.getvalue().encode()
     ready = preview(client, case, raw)
     assert ready["table_summary"]["profile"] == table_import.CSV_TAIL_METADATA_PROFILE
-    assert ready["table_summary"]["reason_counts"].get("conflicting_field", 0) == int(generic_counterparty)
+    # Ruling of 2026-12-24: two counterparty columns that disagree do not withhold the payment.
+    assert "conflicting_field" not in ready["table_summary"]["reason_counts"]
     root = f"/api/v1/cases/{case}"
     source_id = ready["import_id"]
     job = f"{root}/imports/{source_id}"
@@ -334,7 +336,7 @@ def test_optional_tail_preserves_named_party_on_the_verified_side(
                     "ready_revision": ready["layout_review"]["revision"]}
     assert client.post(job + "/commit", json=confirmation).status_code == 200
     receipt = poll(client, case, source_id)["result"]
-    expected_count = 2 if generic_counterparty else 3
+    expected_count = 3
     assert receipt["ok"] == expected_count
     with database._lock:
         database._con.close()
@@ -349,7 +351,7 @@ def test_optional_tail_preserves_named_party_on_the_verified_side(
     if generic_counterparty:
         review = client.get(job + "/review", params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()
         [conflict] = [row for row in review["items"] if row["source_row"] == 4]
-        assert conflict["disposition"] == "unresolved" and conflict["flow_id"] is None
+        assert conflict["disposition"] == "imported" and "identity_conflict" in conflict["details"]
         assert [cell["value"] for cell in conflict["original"]] == rows[-1]
 
 

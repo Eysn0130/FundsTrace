@@ -114,7 +114,7 @@ PLAN_FLAG = "_table_structure_read"
 # column left blank in every row from what is stated above it (F88). Each statement of a
 # sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
 # v14 counts a row whose currency nobody can read, that currency open as written, and names
-# a party by the card written whole beside its masked account.
+# a party by the card written whole beside its masked account; 摘要名称 and 文字摘要 are summaries.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
@@ -229,7 +229,13 @@ def own_identity_headings():
     return _since(6)
 
 
+def summary_names():
+    return _since(14)
+
+
 SUMMARY_DESCRIPTION = "摘要描述"
+# Summary columns of a bank's coded export, read from v14 on beside its 交易摘要: a 冲正 may stand in any one of them.
+SUMMARY_NAMES = frozenset(("摘要名称", "文字摘要"))
 
 
 def description_column(entry):

@@ -96,7 +96,11 @@ def _joined_back(values, head, sheet, number, merged_column):
 
 
 def _text_only_difference(row, prior):
-    """Whether two rows differ, but only in their summary or channel text."""
+    """Whether two rows of one side differ, but only in their summary or channel text. The payer's own record and
+    the payee's are two records of the transfer, whatever each writes for its text: neither waits for the other."""
+    sides = _own_side(row), _own_side(prior)
+    if None not in sides and sides[0] != sides[1]:
+        return False
     texts = {"summary": "", "channel": ""}
     return (importer._row_key(row, default_currency="CNY") != importer._row_key(prior, default_currency="CNY")
             and importer._row_key({**row, **texts}, default_currency="CNY")
@@ -934,7 +938,8 @@ def optional_summary_heading(heading):
             and name not in table._CONTRACT_ALIASES.get("summary", ())
             and name not in table._FINANCIAL_ALIASES.get("summary", ())
             and table._READING_FIELDS.get(name) != "summary"
-            and name != table.table_structure_reading.SUMMARY_DESCRIPTION)
+            and name != table.table_structure_reading.SUMMARY_DESCRIPTION
+            and name not in table.table_structure_reading.SUMMARY_NAMES)
 
 
 @lru_cache(maxsize=512)

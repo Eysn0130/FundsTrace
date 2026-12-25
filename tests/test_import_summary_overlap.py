@@ -411,3 +411,31 @@ def test_no_generic_pending_between_different_adopted_descriptions(client, make_
     _one_summary(client, case, other, manual=True, name="B.csv")
     count, amount, _, pending = _state(client, case)
     assert (count, amount, pending) == (2, "6.50", [])
+
+
+@pytest.mark.parametrize("carrier", ["uploads", "zip"])
+@pytest.mark.parametrize("texts", [("转账", "往来"), ("转账", ""), ("货款", "退款")])
+def test_the_two_sides_of_a_transfer_count_whatever_each_writes_for_its_text(client, database, make_case, carrier, texts):
+    """One number, second and amount, no balance: the payee's row was withheld when its 摘要 read otherwise."""
+    import io
+    import zipfile
+
+    case, ends = make_case("Synthetic two sides"), ("99870000011112345678", "99870000022287654321")
+
+    def book(own, peer, flag, text):
+        rows = [f"2052-08-{day:02d} 11:20:3{day % 9},{own},{'借' if day % 2 else '贷'},{100 + day * 7}.00,,9998{day:03d}{own[-4:]},Q{own[-3:]}{day:04d},转账"
+                for day in range(1, 28, 3)]
+        rows.append(f"2052-08-28 10:55:47,{own},{flag},2500.00,,{peer},M10022783107484751,{text}")
+        return "\n".join(["交易时间,本方账号,借贷标志,交易金额,账户余额,对方账号,流水号,摘要", *rows, ""]).encode()
+    files = [("a.csv", book(*ends, "借", texts[0])), ("b.csv", book(*ends[::-1], "贷", texts[1]))]
+    if carrier == "zip":
+        box = io.BytesIO()
+        with zipfile.ZipFile(box, "w") as archive:
+            for name, data in files:
+                archive.writestr(name, data)
+        files = [("both.zip", box.getvalue())]
+    for file in files:
+        _complete(client, case, preview(client, case, file[1], file[0]))
+    assert database.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [case]) == [{"n": 0}]
+    found = database.q_raw("select self_account own,summary from flows where case_id=? and amount=2500 order by own", [case])
+    assert [(row["own"], row["summary"] or "") for row in found] == list(zip(ends, texts))
