@@ -266,7 +266,9 @@ from .cases import ServiceError
 #  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
 #      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
 #      more column count once; where every copy was held one of them counts.
-REREAD_GENERATION = 59
+#  60  a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
+#      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
+REREAD_GENERATION = 60
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program

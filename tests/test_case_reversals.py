@@ -64,8 +64,9 @@ def test_the_original_imported_later_ends_the_question_and_its_withdrawal_asks_a
     assert ("0000SYNB", "0000SYNA", "300.00") in _money_flows(client, cid) and _dots(client, cid) == 1
 
 
-def _pack(kind, files):
+def _pack(kind, files, heads=None):
     """(name, bytes) of one upload that holds ``files``: members of an archive, or sheets of a workbook."""
+    heads = heads or dict.fromkeys(files, HEAD)
     import io
     import zipfile
     held = io.BytesIO()
@@ -75,13 +76,13 @@ def _pack(kind, files):
         book.remove(book.active)
         for name, rows in files.items():
             sheet = book.create_sheet(name)
-            for row in (HEAD, *rows):
+            for row in (heads[name], *rows):
                 sheet.append(row)
         book.save(held)
     else:
         with zipfile.ZipFile(held, "w") as archive:
             for name, rows in files.items():
-                archive.writestr(f"{name}月/{name}.csv", _csv(HEAD, rows))
+                archive.writestr(f"{name}月/{name}.csv", _csv(heads[name], rows))
     return f"pack.{kind}", held.getvalue()
 
 
@@ -110,6 +111,39 @@ def test_files_of_one_upload_pair_as_uploads_of_their_own_do(client, make_case, 
         cid = make_case("一次上传 " + "".join(order))
         _import(client, cid, *_pack(kind, {name: files[name] for name in order}))
         assert _counted(client, cid) == expected, order
+
+
+@pytest.mark.parametrize("kind", ["zip", "xlsx"])
+@pytest.mark.parametrize("headings,left", [
+    (("存款账户余额", "余额", "余额"), 1), (("余额", "存款账户余额", "存款账户余额"), 3),
+    (("余额", "存款账户余额", "余额"), 3), (("余额", "余额", "余额"), 1)])
+def test_each_file_of_an_upload_is_asked_for_its_own_balance_heading(client, make_case, kind, headings, left):
+    """A 冲账 is proved by the balance alone: whether that is a running balance is said by the file's own heading,
+    not by that of the first file of the archive. A restored case, too, reads it so."""
+    other = _row("01-03 10:00:00", "进", "7.00", "7.00", "0000SYNE", "转账", "M1", own="0000SYND")
+    files = {"0": [other], "a": [PAID], "b": [[*BACK[:9], "冲账", "N4"]]}
+    heads = {name: [heading if cell == "余额" else cell for cell in HEAD] for name, heading in zip(files, headings)}
+    apart = make_case("分次上传 表头")
+    for name, rows in files.items():
+        _import(client, apart, f"{name}.csv", _csv(heads[name], rows))
+    expected = _counted(client, apart)
+    assert len(expected[0]) == left
+    cid = make_case("一次上传 表头")
+    _import(client, cid, *_pack(kind, files, heads))
+    assert _counted(client, cid) == expected
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)}).json()["case_id"]
+    assert _counted(client, restored) == expected
+
+
+def test_a_payment_that_may_stand_twice_in_an_archive_is_asked_before_it_is_taken(client, make_case):
+    """Two files of one archive print a payment that may be one or two: no reversal takes either until that is said."""
+    plain = lambda row, number="": [*row[:7], "", *row[8:10], number]
+    files = {"a": [plain(PAID)], "c": [[*plain(PAID, "77001")[:9], "购货", "77001"]], "b": [plain(BACK)]}
+    apart, cid = make_case("分次上传 待核"), make_case("一次上传 待核")
+    _load(client, apart, **files)
+    _import(client, cid, *_pack("zip", files))
+    assert _counted(client, cid) == _counted(client, apart) and len(_money_flows(client, cid)) == 3
 
 
 def test_a_pair_within_one_archive_names_its_file_and_ends_with_the_archive(client, make_case):

@@ -22,7 +22,7 @@ payment that went through, as in one file (``table_amount_sign._never_moved``), 
 """
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
@@ -181,6 +181,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('p')})
             select s.flow_id,r.source_id,r.record_no,r.member_path,r.source_row,r.disposition,r.reason_code,
                 contains(r.details_json,'"{sign.BOOK_KIND_FIELD}":"{sign.LIABILITY_BOOK}"') owed,
+                contains(r.details_json,'"{sign.BALANCE_ASIDE_FIELD}"') aside,
                 contains(r.details_json,'\\"field\\":\\"status\\"') asked,
                 case when r.disposition='unresolved' then json_extract_string(r.details_json,'$.source_ledger_evidence') end evidence
             from import_records r join links s on s.source_id=r.source_id and s.source_row=r.record_no
@@ -190,15 +191,11 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             links[row["flow_id"]].append(row)
     prints = {(row["source_id"], row["member_path"]): (row["sha256"], row["size_bytes"]) for row in db.q_raw(
         "select source_id,member_path,sha256,size_bytes from import_members where case_id=?", [case_id])}
-    mappings = {row["source_id"]: row["mapping_json"] for row in db.q_raw(
-        "select source_id,mapping_json from import_sources where case_id=?", [case_id])}
-    eligible = {}
-
-    def chained(mapping):
-        if mapping not in eligible:
-            heading = balance_chain._balance_heading(mapping)
-            eligible[mapping] = heading is None or balance_chain.eligible_heading(heading)
-        return eligible[mapping]
+    # An upload of several tables keeps the headings of one of them: there the rows of the others speak for their own.
+    several = {source for source, count in Counter(source for source, _ in prints).items() if count > 1}
+    eligible = {row["source_id"]: row["source_id"] in several or (heading := balance_chain._balance_heading(row["mapping_json"])) is None
+                or balance_chain.eligible_heading(heading) for row in db.q_raw(
+                    "select source_id,mapping_json from import_sources where case_id=?", [case_id])}
     said = {(row["source_id"], row["record_no"]): row for row in alone}
     books, classes, met = defaultdict(list), defaultdict(list), set()
     for flow_id in flows:
@@ -226,7 +223,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                         sources={_file(link) for link in rows}, own=own,
                         told={_file(row) for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
-                        chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
+                        chain_balance=eligible[balanced["source_id"]] and not balanced["aside"], owed=any(link["owed"] for link in rows),
                         reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                         reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
                         original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
