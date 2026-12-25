@@ -93,10 +93,11 @@ def _history(monkeypatch, decisions, kept):
 def _open(decisions, named):
     """What ``decide`` writes for an answer taken back."""
     opens, again = mirror_pairs._taken_back("", named, {flow_id: "payer" if flow_id < 10 else "payee" for flow_id in named})
-    added = [("open", sides) for sides, _ in opens]
-    added += [(fact[0], {flow_id: sides[flow_id] for flow_id in pair}) for pair, fact, sides in again]
-    for verdict, sides in added:
-        decisions[f"d{len(decisions)}"] = {"seq": len(decisions), "verdict": verdict, "actor": "user", "sides": sides}
+    added = [("open", sides, key) for sides, key in opens]
+    added += [(fact[0], {flow_id: sides[flow_id] for flow_id in pair}, fact[1]) for pair, fact, sides in again]
+    for verdict, sides, key in added:
+        decisions[f"d{len(decisions)}"] = {"seq": len(decisions), "verdict": verdict, "actor": "user", "sides": sides,
+                                           "supersedes": key}
     return opens
 
 
@@ -126,6 +127,9 @@ def test_only_the_answer_taken_back_goes_whatever_was_answered_before(monkeypatc
         after = shown()
         assert after == {other: verdict for other, verdict in before.items() if other != pair}
         assert pair not in carried() and (carried() == after or not whole)
+        # Each answer that stands has one decision, and none that was replaced is read for it.
+        replaced = {item.get("supersedes") for item in decisions.values()}
+        assert not replaced & {key for _, key in mirror_pairs._standing_facts("")[0].values()}
         assert mirror_pairs.reopened("", [pair]) == {pair} and not _open(decisions, sorted(pair))
         seen += 1
     assert seen > 2500

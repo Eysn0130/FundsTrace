@@ -279,9 +279,10 @@ def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, requi
             return
         if len(members) == 2 and mirror_pairs.reopened(case_id, [group.rows]):
             return unavailable(_REOPENED)
-        classes = mirror_pairs._Classes(case_id)
+        silent = facts.get("unnamed") == "no_number"
+        classes = mirror_pairs._Classes(case_id) if silent or len(members) > 2 else None
         # What either print of a payment writes counts for it.
-        if facts.get("unnamed") == "no_number" and not db.q_raw("""select 1 from flows where case_id=?
+        if silent and not db.q_raw("""select 1 from flows where case_id=?
                 and id in (select unnest(?::bigint[])) and trim(coalesce(
                     case when self_account=payer_account then payee_name else payer_name end,''))<>'' limit 1""",
                 [case_id, [copy for flow_id in group.rows for copy in classes.of(flow_id)]]):
@@ -313,12 +314,14 @@ def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, requi
             if found and not found["judged"]:
                 options[alias] = f"{side} #{index}，原第 {entry['source_row']} 行"
                 targets[alias] = pair
-        for pair in mirror_pairs.reopened(case_id, targets.values(), classes) if len(members) > 2 else ():
+        taken_back = mirror_pairs.reopened(case_id, targets.values(), classes) if len(members) > 2 else ()
+        for pair in taken_back:
             alias = next(alias for alias, target in targets.items() if set(target) == pair)
             del options[alias], targets[alias]
         if not targets:
             # In the background the position must end with a reason, or it would be asked for ever.
-            return unavailable("pair_shape_unsupported") if owner is None else None
+            return (unavailable(_REOPENED) if taken_back else
+                    unavailable("pair_shape_unsupported") if owner is None else None)
         dossier, rows, asked = None, (), None
         if MODEL_PATH:
             choices, _ = card_queue._offer("", options)

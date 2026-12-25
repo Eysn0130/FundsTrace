@@ -4311,7 +4311,8 @@ def _taken_back(case_id, stated, members):
     ``kept`` lists ``(pair, fact, sides)`` to be stated again, each on its own and in this order: the other
     pairs those decisions spoke about, so that no decision remains that still says, for one part, what was
     taken back (a package carries decisions whole), and every later answer about one of these payments, so
-    that the order the answers were given in stays."""
+    that the order the answers were given in stays. A decision with a record that is withdrawn now is not split
+    for that record: should the record return, a package carries the decision whole again."""
     facts, rows, decisions = _standing(case_id)
     classes = _Classes(case_id)
     sides = {copy: members[flow_id] for flow_id in stated for copy in classes.of(flow_id)}
@@ -4345,9 +4346,16 @@ def _taken_back(case_id, stated, members):
                 first[flow_id] = min(order[pair], first.get(flow_id, order[pair]))
         later = {pair for pair in facts.keys() - taken - kept
                  if any(first.get(classes.rep(flow_id), order[pair]) < order[pair] for flow_id in pair)}
+        # A decision stated again in part is replaced whole: each answer has one decision that stands.
+        again = {facts[pair][1] for pair in kept | later}
+        later |= {pair for pair in facts.keys() - taken - kept if facts[pair][1] in again}
         if not later:
             break
         kept |= later
+    # The first of them names every record of the payments, each further one those of the answer it takes back.
+    opens = [(prints if number == 0 or prints is not sides else
+              {flow_id: side for flow_id, side in prints.items() if flow_id in decisions[key]["sides"]}, key)
+             for number, (prints, key) in enumerate(opens)]
     return sorted(opens, key=lambda item: (decisions[item[1]]["seq"], sorted(item[0]))), [
         (pair, facts[pair], decisions[facts[pair][1]]["sides"])
         for pair in sorted(kept, key=lambda pair: (order[pair], sorted(pair)))]
@@ -5505,13 +5513,13 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                     sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
                 [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
+        origins = _sources(case_id, {flow_id for pair, _, _ in kept_answers for flow_id in pair})
         for offset, (pair, (_, kept_id), sides) in enumerate(kept_answers, seq + len(stated)):
             again = uuid4().hex
             db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
                     created_at_utc,supersedes) select case_id,?,?,verdict,actor,score_same,basis_json,policy,?,?
                     from mirror_decisions where case_id=? and decision_id=?""",
-                 [again, offset, now, kept_id if any(kept_id == key for _, key in opens) else None, case_id, kept_id])
-            origins = _sources(case_id, pair)
+                 [again, offset, now, kept_id, case_id, kept_id])
             db.executemany("""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
                     sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
                 [(case_id, again, flow_id, sides[flow_id], *source)
