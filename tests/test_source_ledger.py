@@ -415,6 +415,28 @@ def test_a_zero_row_without_a_currency_leaves_its_account_readable_as_one_in_rmb
     assert [amount for amount, _ in answers[1][2]] == ["1000", "0"]
 
 
+@pytest.mark.parametrize("above", ["", "币种：美元"])
+def test_a_table_that_states_a_foreign_currency_leaves_the_balances_of_its_zero_rows_unanswered(client, make_case, above):
+    """The import asks the currency of the rows that move money; a zero row beside them is no more in RMB than they are."""
+    cid = make_case(f"SYN zero rows of a table {above}")
+    zero = {"收付标志": "出", "交易对手账卡号": "", "交易流水号": "", "凭证号": "", "交易类型": "柜台"}
+    table = list(csv.reader(io.StringIO(changed_payload([
+        (0, {**zero, "交易金额": "0.00", "交易余额": "100.00"}), (1, {"交易金额": "40.00", "交易余额": "60.00", "交易类型": "转账"}),
+        (2, {"交易余额": "60.00"})]).decode("utf-8-sig"))))
+    at = table[0].index("交易币种")
+    table = [row[:at] + row[at + 1:] for row in table]
+    out = io.StringIO()
+    csv.writer(out).writerows(([[above, *[""] * (len(table[0]) - 1)]] if above else []) + table)
+    add_source(client, cid, out.getvalue().encode("utf-8-sig"))
+    rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    changes = [row["source_ledger"]["balance_change"] for row in rows if row["amount"] == "0.00"]
+    assert len(changes) == 2
+    if above:
+        assert {change["reason"] for change in changes} == {"currency_unknown"}
+    else:
+        assert "currency_unknown" not in {change["reason"] for change in changes}
+
+
 def test_withdrawn_nonpositive_journal_stays_portable_and_does_not_restore_money(client, make_case):
     cid = make_case("SYN withdrawn source history")
     view, job = add_source(client, cid, payload())
