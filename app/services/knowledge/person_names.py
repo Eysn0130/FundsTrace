@@ -72,9 +72,20 @@ _FIELD = re.compile(rf"[{_HAN}（）()]{{1,12}}[：:]|身份|证件|联系|电�
 _NEXT = re.compile(
     rf"{_ROLE}(?:（[^（）]{{0,12}}）|\([^()]{{0,12}}\))?\s*[：:]|(?:{_ROLE}|本人|对方|借款|付款|收款|还款|交易|转账|汇款|合同|签订|签署|出生|出具|银行|开户)?"
     r"(?:姓名|户名|身份证|证件|联系(?:电话|方式)|电话|手机|地址|住址|地点|户籍|账号|账户|卡号|开户|银行|行名|日期|时间|金额|方式|编号|利率|期限|用途|"
-    r"事由|性别|民族|职务|单位|关系|备注|摘要|附言|大写|小写|合计|签字|签名|盖章)|\d{4}\s?[-/.年]")
-# A row of a statement.
+    r"事由|性别|民族|职务|单位|关系|备注|摘要|附言|大写|小写|合计|签字|签名|盖章)"
+    rf"[{_HAN}]{{0,2}}(?:[：:（(\s\d]|$)|\d{{4}}\s?[-/.年]")
+# A row of a statement, and what closes a table.
 _ROW = re.compile(r"\d[\d年月日/.:-]*\s")
+_CLOSING = re.compile(r"合\s?计|总\s?计|小\s?计|本页|第\s?\d+\s?页|共\s?\d+|打印|制表|备注|说明")
+
+
+def _next_row(line, after):
+    # The rest of a row that wraps in several cells has fewer cells than the row, or begins unlike it.
+    if not _ROW.match(after):
+        return _CLOSING.match(after)
+    first, second = line.split(), after.split()
+    return (len(second) >= len(first) and len(second[0]) * 2 > len(first[0])
+            and re.sub(r"\d+", "0", first[0]) == re.sub(r"\d+", "0", second[0]))
 
 
 def _alone(line, after):
@@ -98,7 +109,7 @@ def flowing(texts, *, headings=False):
             continue  # one figure on two lines
         if headings:
             ends = not (full and wide) or _FIELD.match(after)
-        elif _ROW.match(line) and _ROW.match(after) and re.search(rf"\s(?:{_NAME.pattern})$", line):
+        elif _ROW.match(line) and _next_row(line, after) and re.search(rf"\s(?:{_NAME.pattern})$", line):
             ends = True
         elif wide:
             ends = not full and (not after or _alone(line, after))
