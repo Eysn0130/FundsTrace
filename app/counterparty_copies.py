@@ -36,7 +36,7 @@ OTHER_NUMBERS = """create or replace view counterparty_other_numbers as
 def card_of(identity_rows):
     """``{CARD: card}`` of one row's identity cells (``table_import.identity_cell_rows``) that write a card for the other party."""
     for side, _, account, _, card, _, _, _, key_from, _ in identity_rows:
-        if side == "counter" and counterparty.given(card) and (key_from == "card" or key_from == "account" and account != card):
+        if side == "counter" and counterparty.given(card) and len(card) <= CARD_LENGTH and (key_from == "card" or key_from == "account" and account != card):
             return {CARD: card}
     return {}
 
@@ -51,13 +51,18 @@ def filled(rows):
 
 # In a record's journal: the card its row writes for the other party, beside the account or in its place (imports).
 CARD = "counter_card"
+# No number is longer.
+CARD_LENGTH = 64
+_SIGNS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-="
 
 
 def _number(cell):
     """The SQL twin of ``_written``: without separators and a currency's suffix."""
     from .account_keys import CURRENCY_CODES
-    plain = f"regexp_replace(translate(trim({cell}),'０１２３４５６７８９','0123456789'),'[\\s''-]','','g')"
-    return f"regexp_replace({plain},'^([0-9]{{8,}})(?i:{'|'.join(sorted(CURRENCY_CODES))})[0-9]$','\\1')"
+    wide = "".join(chr(ord(sign) + 0xFEE0) for sign in _SIGNS)
+    plain = f"regexp_replace(translate({cell},'{wide}','{_SIGNS}'),'[\\s\\p{{Z}}\\p{{Cc}}\\p{{Cf}}''=\"-]','','g')"
+    whole = f"case when regexp_full_match({plain},'[0-9]{{4,}}([.][0-9]+){{2,}}') then replace({plain},'.','') else {plain} end"
+    return f"regexp_replace({whole},'^([0-9]{{8,}})(?i:{'|'.join(sorted(CURRENCY_CODES))})[0-9]$','\\1')"
 
 
 def refresh(case_id):
@@ -185,9 +190,12 @@ def _case(con, case_id):
     name for the numbers that stand beside another one, and null where one of them is an own account of the case."""
     # A card is an account's, and the account one of a ledger's.
     con.execute(f"""create or replace temp table _party_linked as
-        select {_number('a.card')} number,coalesce(l.ledger,a.account) key from (select card,account from card_account_aliases where case_id=$case) a
-            left join standing_ledger_identities l on l.case_id=$case and l.member=a.account
-        union select {_number('member')},ledger from standing_ledger_identities where case_id=$case""", {"case": case_id})
+        select number,min(key) key from (
+            select {_number('a.card')} number,{_number('coalesce(l.ledger,a.account)')} key from (select card,account from card_account_aliases where case_id=$case) a
+                left join standing_ledger_identities l on l.case_id=$case and l.member=a.account
+            union select {_number('member')},{_number('ledger')} from standing_ledger_identities where case_id=$case)
+        -- A number read as two accounts is neither's.
+        group by number having count(distinct key)=1""", {"case": case_id})
     linked = dict(con.execute("select number,key from _party_linked").fetchall())
     # Every number the case reads as one of these accounts, theirs included.
     con.execute(f"""create or replace temp table _party_numbers as

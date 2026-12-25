@@ -1835,7 +1835,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 detail_fields |= {"evidence_family", "family_member_sha256"}
             if source_profiles[source_id] in event_resolution.PROFILES:
                 detail_fields |= {event_resolution.DETAIL_FIELD, event_resolution.LEDGER_FIELD}
-            if disposition in ("imported", "duplicate"):
+            if disposition in ("imported", "duplicate", "removed"):  # A withdrawn row keeps its journal.
                 detail_fields |= {counterparty_copies.CARD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (

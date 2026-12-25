@@ -148,6 +148,7 @@ def test_the_party_named_by_a_copy_proves_no_pair_by_itself(client, make_case):
 
 
 CARD_HEAD = [*HEAD[:2], "对方账号", "对方卡号", *HEAD[3:]]
+X, LINKED = "6214000000000009", "6230000000000008"
 ACCOUNT, CARD = "110000000000303", "6217000000000303"
 
 
@@ -207,6 +208,31 @@ def test_a_restored_case_reads_the_same_party(client, make_case, prints):
     assert party(case)[0] == prints[0][1][1][2] and party(restored(client, case)) == party(case)
 
 
+def test_a_case_a_file_was_withdrawn_from_restores(client, make_case):
+    case = int(make_case("SYN withdrawn package"))
+    receipts = [load(client, case, upload) for upload in carried("csv", [cards(ACCOUNT, CARD), cards("", CARD), cards("", "8" * 1100, number="SYN-90")])]
+    _withdraw(client, case, receipts[1])
+    ends = {row["payee_account"][:20] for row in db.q_raw("select payee_account from effective_flows where case_id=? and amount=50", [restored(client, case)])}
+    assert ends == {ACCOUNT, "8" * 20}
+
+
+@pytest.mark.parametrize("written", [C, C + "CNY1", C + "ＣＮＹ１", "6222 0000 0000 0303", "6222\u00a00000\u30000000\u200b0303", "６２２２００００００００0303",
+                                     "6222.0000.0000.0303", '="' + C + '"', "'" + C, "SYN-A1"])
+def test_a_number_is_compared_alike_in_both_languages(written):
+    [row] = db.q_raw(f"select {counterparty_copies._number('n')} n from (select ?::varchar n)", [written])
+    assert row["n"] == counterparty_copies._written(written)
+
+
+def test_a_card_and_its_account_with_a_currencys_suffix_are_one_party(client, make_case):
+    head = [*HEAD[:2], "本方卡号", *HEAD[2:]]
+    ledger = head, [["2026-03-05 09:00:00", C + "CNY1", X, "", "", "7.00", "支", "CNY", "SYN-501", "93.00"]]
+    case = int(make_case("SYN suffix"))
+    for upload in carried("csv", [print_of("C"), print_of("another number"), ledger]):
+        load(client, case, upload)
+    [row] = db.q_raw("select payee_account from effective_flows where case_id=? and amount=50", [case])
+    assert row["payee_account"] and not counterparty_copies.held_flows(case)
+
+
 def test_the_flow_list_finds_the_payment_by_either_number(client, make_case):
     case = int(make_case("SYN list"))
     for upload in carried("csv", [cards(ACCOUNT, ""), cards("", CARD)]):
@@ -217,8 +243,6 @@ def test_the_flow_list_finds_the_payment_by_either_number(client, make_case):
     # An edge lists what is drawn on it.
     assert client.get("/api/flows", params={"case_id": case, "counter": CARD, "counter_exact": True}).json()["total"] == 0
 
-
-X, LINKED = "6214000000000009", "6230000000000008"
 
 
 @pytest.mark.parametrize("prints,linked,named,expected", [
