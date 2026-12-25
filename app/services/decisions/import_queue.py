@@ -25,7 +25,7 @@ import zlib
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_options, import_proofs, investigate, registry, review
-from . import procedures
+from . import procedures, shown_text
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -570,8 +570,9 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
                                           unread={field: unread[field] for field in fields if field in (unread or {})})
 
 
-def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False):
-    """Return omitted first-packet samples or one selected ledger cell of an open column."""
+def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, asked=None):
+    """Return omitted first-packet samples or one selected ledger cell of an open column. `asked` is the column
+    the question is about: only its cells are text the question needs (`import_columns.column_line`)."""
     from .. import import_ready_evidence, imports
     from . import evidence, evidence_import
 
@@ -615,15 +616,20 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False):
         if not item or _private_identity(item.heading) or tuple(physical_rows) != rows:
             raise evidence.Unavailable("stale")
         check(binding)
-        text = import_columns.column_line(item, "参照", header, rows)
+        text = import_columns.column_line(item, "参照", header, rows, asked=asked)
         if len(text) > import_columns.MAX_MATERIAL_CHARS:
             raise evidence.Unavailable("outside_limits")
         places = tuple((member, row, column) for row in (header, *rows))
-        kind = (evidence.OriginalCells if len(item.values) == len(rows)
-                and any(value is not None and str(value).strip() for value in item.values) else evidence.Finding)
+        # A cell with words the question does not need is named, not shown, and so is one left out for a
+        # sentence about the review: neither is original content read.
+        kept_back = 0 if asked is None else import_columns.withheld(item, asked)
+        heading_held = asked is not None and item.heading is not None and shown_text.kept(item.heading)[1] > 0
+        written = sum(value is not None and bool(str(value).strip()) for value in item.values)
+        kind = (evidence.OriginalCells if len(item.values) == len(rows) and written > kept_back - heading_held
+                else evidence.Finding)
         # Cite every requested location, including an absent header, but
         # never count an absent cell as delivered original content.
-        present = sum(v is not None for v in (item.heading, *item.values))
+        present = sum(v is not None for v in (item.heading, *item.values)) - kept_back
         return kind(text, {"sample_rows": len(rows), "present_cells": present}, places, False)
 
     return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read, description, schema)
@@ -680,6 +686,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             from . import evidence_import
             current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
                            procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+        # What a model is shown of a cell decides its answer: the rule's version is part of what was asked.
+        current["shown_text"] = shown_text.VERSION
         return Evidence(current, asked.sha256)
 
     # The answer column's shape, judged when the answer
@@ -772,31 +780,41 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 check_grant(binding)
                 return region
 
-            tools = {name: tool._replace(run=evidence_import._run(name, read_region=read_region))
+            tools = {name: tool._replace(run=evidence_import._run(name, read_region=read_region, asked=target_column))
                      for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
             if target["region_last_row"] > max(scope["sample_rows"], default=target["header_row"]):
-                tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, scope["sample_rows"])
+                tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, scope["sample_rows"],
+                                                    asked=target_column)
                 schemas["column_cell"] = tools["column_cell"].target_schema
             if omitted := asked.review_columns - asked.shown_columns:
-                tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, scope["sample_rows"], omitted=True)
+                tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, scope["sample_rows"],
+                                                       omitted=True, asked=target_column)
                 schemas["column_samples"] = tools["column_samples"].target_schema
+            # The same columns the tools above may read, as one read-only table: the review can count and filter
+            # the region's rows itself. Under the same grant, and gone with the investigation.
+            rows = evidence_import.RegionRows(asked.review_columns, withheld=_private_identity, asked=target_column)
+            tools[evidence_import.QUERY_TOOL] = rows.tool(read_region)
+            schemas[evidence_import.QUERY_TOOL] = tools[evidence_import.QUERY_TOOL].target_schema
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)
                 omitted = sorted(asked.review_columns - asked.shown_columns)
                 context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
-                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
+                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n"
+                           + rows.brief())
                 result = investigate.agent(provider, decision, asked.text, asked.question,
                                            asked.options, tools, schemas, target, active,
                                            require_confidence=reviews_calibrated, supplement=context + procedure,
                                            witness=lambda finding: evidence_import.shows_column(
-                                               finding, target, target_column))
+                                               finding, target, target_column),
+                                           abstain=(import_columns.ABSTAIN,))
             except procedures.ProcedureMismatch:
                 return unavailable("procedure_mismatch")
             except wire.InvalidTools:
                 return unavailable("tool_schema_invalid")
             finally:
                 investigating = False
+                rows.close()
             if not active():
                 return "stale"
             reason = result.reason

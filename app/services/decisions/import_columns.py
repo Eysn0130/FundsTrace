@@ -10,6 +10,7 @@ import re
 from typing import NamedTuple
 
 from ..desktop_model_trial import first_answers
+from . import shown_text
 from . import gates
 from .queue import OVER_BUDGET, Decision
 
@@ -22,10 +23,10 @@ EXPANDED_COLUMN_VERSION = "import-column-use-v4"
 PROGRESS_COLUMN_VERSION = "import-column-use-v5"
 IDENTITY_COLUMN_VERSION = "import-column-use-v6"
 QUALIFIED_COLUMN_VERSION = "import-column-use-v7"
-COLUMN_VERSION = "import-column-use-v14"
+COLUMN_VERSION = "import-column-use-v15"
 TIED = "reserved_tie"
 # Same column packet, different question when some regional choices are ruled out.
-SCOPED_QUESTION_VERSION = "import-column-roles-v12"
+SCOPED_QUESTION_VERSION = "import-column-roles-v13"
 # Historical question digests remain checkable without granting a current measurement.
 _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               EXPANDED_COLUMN_VERSION: "import-column-roles-v2",
@@ -37,7 +38,17 @@ _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               "import-column-use-v10": "import-column-roles-v8",
               "import-column-use-v11": "import-column-roles-v9",
               "import-column-use-v12": "import-column-roles-v10",
-              "import-column-use-v13": "import-column-roles-v11"}
+              "import-column-use-v13": "import-column-roles-v11",
+              "import-column-use-v14": "import-column-roles-v12"}
+# Questions that carry the wording of the amount as it is asked now.
+_ENTRY_AMOUNT = frozenset({"import-column-use-v13", "import-column-use-v14"})
+# Uses whose cells the rules read themselves, with the longest word such a cell may be (a way, a currency;
+# an amount or a time is never a word). A cell of a column the rules gave one of them is shown where it
+# reads as that use (`shown_text.shown`).
+_READ_AS = {"trade_time": 0, "time_part": 0, "amount": 0, "income_amt": 0, "expense_amt": 0, "balance": 0,
+            "direction": 12, "currency": 12}
+# The fixed words of a way or a currency say nothing else, in whichever column they stand.
+_FIXED_WORDS = shown_text.WAY_WORDS | shown_text.CURRENCY_WORDS
 PRIOR_COLUMN_VERSIONS = frozenset(_OLD_ROLES)
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
@@ -125,22 +136,56 @@ class ColumnMaterial(NamedTuple):
     review_columns: frozenset
 
 
-def column_line(item, role, header_row, sample_rows):
-    """Render the same physical cells in the first packet and a budget follow-up."""
+def shown_value(value, decided, asked):
+    """One cell as a question shows it (`shown_text`): the asked column's as quoted data, without a sentence
+    that talks about the review; another column's only where it cannot carry words, or reads as the use the
+    rules gave its column."""
+    if asked:
+        return shown_text.as_data(value).text
+    if decided in _READ_AS:
+        from . import import_options
+
+        return shown_text.cell(value, words=_FIXED_WORDS, reads=lambda text: import_options.reads(decided, text),
+                               word_chars=_READ_AS[decided])
+    return shown_text.cell(value, words=_FIXED_WORDS)
+
+
+def withheld(item, asked):
+    """How many of a column's cells (its sample cells and its heading) a question about column `asked` does
+    not show as written: a cell named by a marker, and in the asked column a cell left out for a sentence
+    about the review. None of them is original content read."""
+    held = shown_text.kept(item.heading)[1] > 0 if item.heading is not None else False
+    if item.column == asked:
+        return held + sum(value is not None and shown_text.kept(value)[1] > 0 for value in item.values)
+    return held + sum(shown_value(value, item.decided, False) in (shown_text.MARK, shown_text.UNREAD)
+                      for value in item.values)
+
+
+def column_line(item, role, header_row, sample_rows, *, asked=None):
+    """Render the same physical cells in the first packet and a budget follow-up. `asked` is the column the
+    question is about: its cells and every heading are quoted as data, another column's cells are shown by
+    `shown_value`. Without it (a question of an earlier version) every cell is quoted as written."""
     number = item.column
-    heading = json.dumps(item.heading, ensure_ascii=False)
-    values = " ".join(f"R{row}C{number}={json.dumps(value, ensure_ascii=False)}"
-                      for row, value in zip(sample_rows, item.values))
+    if asked is None:
+        heading = json.dumps(item.heading, ensure_ascii=False)
+        cells = [json.dumps(value, ensure_ascii=False) for value in item.values]
+    else:
+        heading = shown_text.as_data(item.heading).text
+        cells = [shown_value(value, item.decided, number == asked) for value in item.values]
+    values = " ".join(f"R{row}C{number}={value}" for row, value in zip(sample_rows, cells))
     return f"{role} R{header_row}C{number}表头={heading} 样值 {values}"
 
 
-def unread_line(column, field, unread):
-    """Where the whole target column cannot be read as an offered use, with the first such cells as written."""
+def unread_line(column, field, unread, *, quoted=False):
+    """Where the whole target column cannot be read as an offered use, with the first such cells as written
+    (`quoted`: as data, without a sentence that talks about the review)."""
     line = f"整列核对：第{column}列有值{unread.written}格，其中{unread.cells}格读不成{field}"
     # A long number may be somebody's account: its place is stated, not its digits.
     return line + "，如 " + " ".join(
         f"R{row}C{column}" + ("" if len(value) > _VALUE_CHARS or re.search(r"\d(?:[\s-]?\d){7,}", value)
-                              else f"={json.dumps(value, ensure_ascii=False)}") for row, value in unread.examples)
+                              else "=" + (shown_text.as_data(value).text if quoted
+                                          else json.dumps(value, ensure_ascii=False)))
+        for row, value in unread.examples)
 
 
 def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None,
@@ -153,8 +198,10 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     target column that cannot be read as an offered use.
     """
     targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS
-    if version in _OLD_ROLES and version != "import-column-use-v13":
+    if version in _OLD_ROLES and version not in _ENTRY_AMOUNT:
         targets = {**targets, "amount": _EARLIER_AMOUNT}
+    # From v15 a cell is shown by `shown_text`; an earlier question keeps every cell as it was asked.
+    guarded = version not in (FIVE_FIELD_VERSION, *_OLD_ROLES)
     by_column = {item.column: item for item in columns}
     if (len(by_column) != len(columns) or column not in by_column or type(column) is not int
             or any(type(n) is not int or n <= 0 for n in by_column)
@@ -178,7 +225,10 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     if progress:
         intro += ("规则已按原表头定位标为已定的列。并列候选仍待核，不能改派。"
                   "待判原列尚无唯一用途，只核它与剩余选项的对应。样值不能证明整列。")
-    notes = [unread_line(column, field, unread[field]) for field in options if field in (unread or {})]
+    if guarded:
+        intro += shown_text.PREFACE + f"其他列与本题无关的文字格不展示，记作{shown_text.MARK}。"
+    notes = [unread_line(column, field, unread[field], quoted=guarded)
+             for field in options if field in (unread or {})]
     remaining = (MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
                  - sum(len(note) + 1 for note in notes))
     lines = {}
@@ -189,7 +239,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
             role = "并列候选"
         elif progress and item.decided == "remembered":
             role = "记忆待确认"
-        line = column_line(item, role, header_row, sample_rows)
+        line = column_line(item, role, header_row, sample_rows, asked=column if guarded else None)
         if progress and item.decided in COLUMN_TARGETS:
             line += " 规则定位=" + targets[item.decided]
         if len(line) + 1 > remaining:

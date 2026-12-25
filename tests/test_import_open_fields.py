@@ -48,9 +48,10 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     assert sorted(asked_column(text) for _, text in seen) == sorted(list(choices) * 2)
     for _, text in seen:
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == {choices[asked_column(text)], "NEW", "NONE"}
-        assert "无关附项" in text and "合成说明一" in text
+        # Every heading is in every question; a column's own text only in the question about that column.
+        assert "无关附项" in text and ("合成说明一" in text) == (asked_column(text) == "C7")
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
-               and d["gate"]["material_version"] == "import-column-use-v14" for d in decisions)
+               and d["gate"]["material_version"] == "import-column-use-v15" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": decisions[0]["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
@@ -97,7 +98,8 @@ def test_notes_about_other_subjects_stay_open_and_preserve_competing_originals(c
     assert {(d["column"], d["field"], d["admission"]) for d in decisions} == {
         (12, "summary", "confirm_required"), (13, "summary", "confirm_required")}
     assert sorted(asked_column(text) for _, text in seen) == ["C12", "C12", "C13", "C13"]
-    assert all("上一笔交易摘要" in text and "货款" in text and "客户附言" in text for _, text in seen)
+    # The competing columns are there with their headings; their remarks are named, not shown.
+    assert all("上一笔交易摘要" in text and "客户附言" in text and "货款" not in text for _, text in seen)
     state = staged(client, case, view).raise_for_status().json()
     assert state["pending"] == 0 and view["column_questions"] == len(state["questions"]) == 7
     assert {q["column"] for q in state["questions"] if q["state"] == "undecided"
