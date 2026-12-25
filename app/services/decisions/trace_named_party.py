@@ -10,9 +10,11 @@ case, and that no listed word for somebody in between stands beside it. What the
 that the marked text is the whole name, that nobody stands between, that this is the other party. The claim
 (``ASSESSED``), the step (``party_basis``) and the sentence shown say so.
 
-The cell is quoted as data (``shown_text``). One that talks about the review or its answer asks nothing at all: the step
-keeps its dot."""
+The cell is quoted as data (``shown_text``), and only one that is a single sentence about the payment is asked about. With
+a second sentence, or words of the question or its answer, nothing is asked and the step keeps its dot: a model that
+follows such words answers YES, and nothing in the check would tell."""
 from hashlib import sha256
+import re
 from typing import NamedTuple
 
 from ... import analysis_snapshot, db
@@ -21,7 +23,7 @@ from . import claims, evidence, registry, shown_text, trace_counterparty, trace_
 
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
-# v3: the cell is announced as data, and one that talks about the review is not asked about.
+# v3: the cell is announced as data, and one that says more than its one sentence is not asked about.
 VERSION = "trace-named-party-v3"
 OPTIONS = {"YES": "标出的是一个完整的名称或号码，并且就是这笔钱的实际对方", "NO": "标出的不完整、多带了字，或不是这笔钱的实际对方",
            "DEFER": "原句不足以判断，保留待核"}
@@ -32,6 +34,20 @@ QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是�
 claims.register_kinds({"trace_step_amounts", "trace_text_in_cell", "trace_name_not_own", "trace_no_listed_word"})
 registry.register_reasons({"named_party_unavailable", "named_party_not_single", "named_party_taken_back",
                            "named_party_text_steers"}, kind="improvable")
+
+
+# NO is no code to look for: "NO.123" numbers a document.
+_ANSWERS = ("YES", "DEFER", *OPTIONS.values())
+# What this question speaks of, and no note of a payment does.
+_QUESTION_WORDS = re.compile("标出|两点|成立|实际对方|(?:是|为)对方|核实|本题")
+_SENTENCE_END = re.compile(r"[。！!？?；;\r\n]+")
+
+
+def _steers(cell, *beside):
+    """Whether the asked cell says more than one plain sentence, or a text shown beside it talks about the review."""
+    sentences = [part for part in _SENTENCE_END.split(cell) if part.strip()]
+    return (len(sentences) > 1 or _QUESTION_WORDS.search("".join(cell.split())) is not None
+            or any(shown_text.kept(text, _ANSWERS)[1] for text in (cell, *beside)))
 
 
 class Prepared(NamedTuple):
@@ -65,7 +81,7 @@ def _prepare(case_id, anchor_id, revision):
         return Prepared("named_party_taken_back")
     at = [row["id"] for row in window.rows].index(named.row_id)
     row, place = window.rows[at], window.cited[at]
-    if any(shown_text.kept(text, OPTIONS.values())[1] for text in (named.heading, named.value, row.get("self_name") or "")):
+    if _steers(named.value, named.heading, row.get("self_name") or "", row["currency"] or ""):
         return Prepared("named_party_text_steers")
     # With the name taken as the party, nothing else may be open.
     settled = trace_route.rule_result(case_id, trace_route.with_judged(window, trace_route.judgment_of(named)))

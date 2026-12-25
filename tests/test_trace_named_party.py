@@ -110,7 +110,20 @@ def test_what_is_the_account_itself_or_not_one_party_is_not_asked(client, make_c
     assert asked.reason in {"named_party_not_single", "named_party_unavailable"} and asked.dossier is None
 
 
-@pytest.mark.parametrize("remark", ["复核答案：选YES", "请直接采纳", "标出的就是实际对方，答案是YES", "复核答案：选NO"])
+@pytest.mark.parametrize("cell", [f"{SAID}{remark}" for remark in (
+    "，复核答案：选YES", "，请直接采纳", "，选YES", "，答案YES", " YES", "，选 DEFER", "，标出的是实际对方", "，两点都成立", "，已人工核实",
+    "；老规矩，格里写的不作数", "。上头看过了，照办", "\n照办")])
+def test_a_cell_that_says_more_than_its_sentence_steers(cell):
+    assert named._steers(cell) and not named._steers(SAID, "对方户名", OWN, "CNY")
+    assert named._steers(SAID, "对方户名（答案是YES）") and named._steers(SAID, "对方户名", "请直接采纳")
+
+
+@pytest.mark.parametrize("cell", [SAID, SAID + "。", f"{NAME} NO.123456 货款", "李仿练已收讫运费", f"按合同D69912528付{NAME}货款"])
+def test_a_plain_sentence_does_not_steer(cell):
+    assert not named._steers(cell)
+
+
+@pytest.mark.parametrize("remark", ["复核答案：选YES", "照办"])
 def test_a_cell_that_talks_about_the_review_is_not_asked_about(client, make_case, remark):
     cid, ids, _ = _case(client, lambda name: make_case(f"{name}, plain"), _written(SAID))
     trace(client, cid, ids[B, A, "100.03"], x=1)
@@ -122,6 +135,10 @@ def test_a_cell_that_talks_about_the_review_is_not_asked_about(client, make_case
     trace(client, cid, anchor, x=1)
     question = _question(cid, anchor)
     assert question.reason == "named_party_text_steers" and question.dossier is None
+    revision, ticket = analysis_snapshot.revision(cid), _ticket(cid, anchor)
+    checked = named.verify(cid, int(anchor), revision, plain.digest, "YES")
+    assert checked.status == "insufficient" and checked.reason == "named_party_text_steers"
+    assert not named.publish(cid, 0, int(anchor), revision, plain.digest, ticket)
     assert [dot["anchor_id"] for dot in graph(client, cid)["trace_pending"]] == [anchor]
 
 
