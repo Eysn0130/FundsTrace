@@ -23,6 +23,7 @@ def _cut(value):
     (SAID, [("company", NAME)]), ("李仿练已收讫运费", [("person", "李仿练")]), ("孙试样（个人），订单H78969194", [("person", "孙试样")]),
     (f"按合同D69912528付{NAME}货款", [("company", NAME)]), (f"{NAME}转交{OTHER}货款", [("company", NAME), ("company", OTHER)]),
     ("赵验测转交孙设练运费", [("person", "赵验测"), ("person", "孙设练")]), (f"{NAME} {C} 货款", [("company", NAME), ("number", C)]),
+    *((f"货款{verb}{NAME}", [("company", NAME)]) for verb in ("交予", "付予", "转予", "支付予", "汇往", "付于")), ("货款交予李仿练", [("person", "李仿练")]),
     ("付货款", []), ("订单H78969194", []), ("", [])])
 def test_every_name_a_sentence_writes_is_cut_out_whole(value, found):
     assert _cut(value) == found
