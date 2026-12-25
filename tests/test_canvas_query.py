@@ -276,3 +276,44 @@ def test_dsh_canvas_lifecycle(tmp_path, name):
     subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), f"desktop/harness/tests/canvas-{name}.mjs"],
                    check=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
                    "FT_HARNESS_STAGE": str(Path(os.environ["FT_HARNESS_STAGE"]).resolve())})
+
+
+def test_a_question_is_registered_and_answered_beside_a_long_write(books, desktop, client, database):
+    """An upgrade re-read writes one case for minutes. The questions on another wait for none of it."""
+    import threading
+    scope, _ = books
+    owner = binding(client, scope)
+    writing, written, done = threading.Event(), threading.Event(), []
+
+    def write():
+        with database.import_transaction():
+            writing.set()
+            assert written.wait(120)
+
+    def ask():
+        grant = register(desktop, owner)
+        done.append("registered")
+        assert len(send(desktop, {"method": "inference", "grant": grant})["ticket"]) == 64
+        done.append("inference")
+        assert "source_records" in call(desktop, grant, "schema")
+        assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
+        done.append("queried")
+        assert "| SYN-A | SYN-B | CNY |" in call(desktop, grant, "summary", payer="本方")
+        assert located(desktop, grant)
+        done.append("original")
+        assert send(desktop, {"method": "verify", "grant": grant}) == {"current": True}
+        assert "SYN-A" in call(desktop, grant, "answer", text="[[R1]]")
+        done.append("answered")
+
+    writer, reader = threading.Thread(target=write), threading.Thread(target=ask, daemon=True)
+    writer.start()
+    try:
+        assert writing.wait(30)
+        reader.start()
+        reader.join(60)
+        beside = [*done]
+    finally:
+        written.set()
+        writer.join()
+        reader.join(60)
+    assert beside == ["registered", "inference", "queried", "original", "answered"]

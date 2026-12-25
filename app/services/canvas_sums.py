@@ -318,8 +318,10 @@ def edges(snap, where="true", params=(), label=None):
 
 def drawn(snap, canvas_id):
     """The records the canvas holds now. What a canvas holds is no part of the case's revision."""
-    return {row["flow_id"] for row in db.q_raw(
-        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [snap.case_id, canvas_id])}
+    from . import case_database
+    with case_database.committed(snap.case_id):
+        return {row["flow_id"] for row in db.q_raw(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [snap.case_id, canvas_id])}
 
 
 def undecided(snap, payments):

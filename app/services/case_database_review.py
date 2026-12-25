@@ -237,15 +237,16 @@ def _bound(scope, active, permitted, *, canvas):
         if revoked or not active():
             revoked = True
             raise evidence.Unavailable("stale")
-        try:
-            analysis_snapshot.revision(case_id, revision)
-        except HTTPException:
-            revoked = True
-            raise evidence.Unavailable("stale") from None
-        if canvas and expected["canvas_id"] and not db.q_raw(
-                "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
-            revoked = True
-            raise evidence.Unavailable("stale")
+        with case_database.committed(case_id):
+            try:
+                analysis_snapshot.revision(case_id, revision)
+            except HTTPException:
+                revoked = True
+                raise evidence.Unavailable("stale") from None
+            if canvas and expected["canvas_id"] and not db.q_raw(
+                    "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
+                revoked = True
+                raise evidence.Unavailable("stale")
 
     def read(binding, target, name):
         nonlocal described, revoked

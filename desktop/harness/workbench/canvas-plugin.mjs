@@ -15,6 +15,7 @@ const names = ['case_db_summary', 'case_db_drill', 'case_library_search', 'case_
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const late = Symbol('late');
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
+const notReady = '后台正在核对流水，这一问还没有查账。请稍后再问一次。';
 const guidance = '问题提到合同、协议、笔录，用 case_library_search 查原文。'
   + '问金额、笔数、谁最多、来往、流水号和原件，用 case_db_summary 填条件，结论由程序算好并直接显示给用户。'
   + '没说哪个账户就按本案全部本方账户查，不要反问。条件表达不了时，先用 case_db_schema 再用 case_db_query。'
@@ -37,9 +38,10 @@ export function installTransport() {
       try {
         const rpc = JSON.parse(init.body);
         const generation = window.FundsQueryRequest?.(rpc.method, rpc.payload.args.request);
-        if (Number.isSafeInteger(generation) && generation > 0) {
+        // Null: this conversation's own, but the page has no canvas to lend yet. Main then says so to the Host.
+        if (generation === null || Number.isSafeInteger(generation) && generation > 0) {
           const headers = new Headers(init.headers);
-          headers.set('x-ft-canvas-generation', String(generation));
+          headers.set('x-ft-canvas-generation', String(generation ?? 0));
           return fetch(url, {...init, headers});
         }
       } catch { /* No registration on an unrecognized client request. */ }
@@ -63,6 +65,9 @@ export async function apply(ctx) {
 export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition, isAgentLoopRequest, undici}) {
   const attempt = new AsyncLocalStorage();
   const tasks = new Map(), sessions = new Map(), undelivered = new Map();
+  // Questions that asked for the case's tools and could not have them, by request or queue item, and the turns they are in.
+  const refused = new Set(), unanswered = new Map();
+  const asked = new Map();  // Each conversation's last question, for a turn that is tried again without words.
   const withdrawn = new WeakMap(), settling = new WeakSet(), interrupted = new WeakMap();
   const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
   const matches = (task, message) => task.messageId === message.id && task.requestId === message.source.rpcId;
@@ -88,6 +93,12 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   function receive(message) {
     const {type, id} = message ?? {};
     if (type === 'ftdb.route') relay = message.address;
+    if (type === 'ftdb.refuse') {
+      const {sessionId, requestId, itemId} = message;
+      refused.add(JSON.stringify([sessionId, requestId ?? null, itemId ?? null]));
+      if (refused.size > 256) refused.delete(refused.values().next().value);
+      return send({type:'ftdb.refused', id});
+    }
     if (type === 'ftdb.offer') {
       const {tools, address} = message;
       if (tasks.has(id) || relay !== address || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1$/.test(address)
@@ -184,10 +195,15 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (previous?.proposed) return;
     end(previous);
     const task = queued(agent, message);
+    if (task) unanswered.delete(sessionId);
+    else if (refused.has(JSON.stringify([sessionId, message.source.rpcId ?? null, null]))
+        || refused.has(JSON.stringify([sessionId, null, message.id]))) unanswered.set(sessionId, turn);
     if (!task || message.source.principal || !local(agent.model.current())) return end(task);
     sessions.set(sessionId, task);
     // The conditions of a query are held to the person's own words.
-    const question = message.content.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 2000);
+    const question = message.source.kind === 'retry' ? asked.get(sessionId) ?? ''
+      : message.content.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 2000);
+    asked.set(sessionId, question);
     // `other`: more than the books is asked for or done, and the model's own words belong to the answer.
     Object.assign(task, {turn, question, proposed:true, other:message.content.some(b => b.type !== 'text')});
     try {
@@ -324,6 +340,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     }
     if (event.type !== 'turn/end') return;
     const {turn, reason} = event.data;
+    if (unanswered.get(session.id) === turn) unanswered.delete(session.id);
     const wake = interrupted.get(session);
     if (wake) {
       const cause = reason.kind === 'aborted' ? reason.reason : null;
@@ -332,6 +349,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       else interrupted.delete(session);
     }
     if (!task || task.agent.session !== session || task.turn !== turn) return;
+    // The model failed on a question that is still good. It stays in the conversation, for the person's 重试 carries no words.
+    if (reason.kind === 'error' && current(task) && undelivered.get(session.id) === task) undelivered.delete(session.id);
     // DSH restores an unopened claim to the head before turn/end. Detach
     // its tools, keeping the same revocable registration and deadline.
     if (!task.step && !task.routed && task.agent.inbox.nextTurn.some(m => matches(task, m)))
@@ -340,6 +359,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   });
   ctx.on('agent/disposed', ({agent}) => {
     if (undelivered.get(agent.session.id)?.agent === agent) undelivered.delete(agent.session.id);
+    unanswered.delete(agent.session.id);
+    asked.delete(agent.session.id);
     for (const task of tasks.values()) if (task.sessionId === agent.session.id) end(task);
   });
   // Headers permit the route before pi-ai sends the body. Only content
@@ -452,7 +473,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   // Separate from tool calls: failure to get an optional ticket must not
   // withdraw a tool, authorize a delivery, or stall the loop on lost IPC.
   async function requestTicket(task, signal) {
-    const waiting = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+    const waiting = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
     const pending = task.inference = {...Promise.withResolvers(), call:randomUUID()};
     const cancel = () => pending.resolve(null);
     waiting.addEventListener('abort', cancel, {once:true});
@@ -578,4 +599,14 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   });
   protectHistory(ctx, {local, unavailable, current:id => sessions.get(id),
     verify:(task, signal) => exchange(task, 'ftdb.verify', undefined, signal)});
+  // Said by the program in place of an answer. Neither the model nor a tool is asked.
+  ctx.on('llm/stream', (request, next) => {
+    if (!unanswered.has(request.sessionId) || sessions.has(request.sessionId) || request.purpose || !local(request)) return next();
+    return (async function* () {
+      yield {type:'block-start', index:0, blockType:'text'};
+      yield {type:'text-delta', index:0, text:notReady};
+      yield {type:'block-end', index:0, block:{type:'text', text:notReady}};
+      yield {type:'finish', reason:{kind:'stop'}};
+    })();
+  }, {prepend:true});
 }
