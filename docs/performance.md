@@ -643,6 +643,10 @@ npm --prefix desktop test
 - 对拍：`FUNDS_TRACE_NATIVE=1 .venv/bin/python -m pytest tests/test_native_cells.py`。逐个字符、测试文件里写过的每一种文本、各读法版本和约十万段随机写法，值、类型和写法全部相同。
 - 未验证：真件和 Windows 安装包上的对照。
 
+## 2026-12-25：金额核对和银行流水号改用 Rust
+
+`money_decimal` 和 `_identifier` 对每笔流水都要跑，常见写法改由 [Rust 模块](../native/README.md)办理，单次由 3.8、2.2 和 4.4 微秒降到 0.7、0.3 和 0.3 微秒（金额文字、数据库金额、流水号）。3 万行合成银行流水的收付两边核对（`bank_posting_pairs.project`），同一进程交替两轮：Python 12.3、12.8 秒，Rust 9.5、11.5 秒，得出的事件与归属摘要相同。测量时机器上还有别的任务。未验证：真件和 Windows 安装包。
+
 ## 2026-12-24：读取 XLSX 改用 Rust
 
 XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍定义每个值。表里没写范围时，openpyxl 打开文件还会为查范围把整张表多读一遍，用 Rust 时改在读行时一并核对。
