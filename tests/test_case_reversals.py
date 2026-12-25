@@ -64,6 +64,68 @@ def test_the_original_imported_later_ends_the_question_and_its_withdrawal_asks_a
     assert ("0000SYNB", "0000SYNA", "300.00") in _money_flows(client, cid) and _dots(client, cid) == 1
 
 
+def _pack(kind, files):
+    """(name, bytes) of one upload that holds ``files``: members of an archive, or sheets of a workbook."""
+    import io
+    import zipfile
+    held = io.BytesIO()
+    if kind == "xlsx":
+        import openpyxl
+        book = openpyxl.Workbook()
+        book.remove(book.active)
+        for name, rows in files.items():
+            sheet = book.create_sheet(name)
+            for row in (HEAD, *rows):
+                sheet.append(row)
+        book.save(held)
+    else:
+        with zipfile.ZipFile(held, "w") as archive:
+            for name, rows in files.items():
+                archive.writestr(f"{name}月/{name}.csv", _csv(HEAD, rows))
+    return f"pack.{kind}", held.getvalue()
+
+
+def _counted(client, cid):
+    """What the case counts and what it asks, whichever way its files came in."""
+    return _money_flows(client, cid), _dots(client, cid), source_ledger.reversal_counts(int(cid))["possible_reversal"]
+
+
+@pytest.mark.parametrize("kind", ["zip", "xlsx"])
+@pytest.mark.parametrize("case,left,dots", [
+    ("proved", LEFT, 0), ("repeated", LEFT, 0), ("no original", None, 1), ("another amount", None, 1)])
+def test_files_of_one_upload_pair_as_uploads_of_their_own_do(client, make_case, kind, case, left, dots):
+    """2026-12-25: the payment and its reversal in two files of one archive, or on two sheets of one workbook."""
+    files = {"a": [*BEFORE, PAID], "b": [BACK, *AFTER]}
+    if case == "repeated":
+        files["w"] = WHOLE
+    elif case == "no original":
+        files["a"] = BEFORE
+    elif case == "another amount":
+        files["a"] = [*BEFORE, _row("01-10 10:00:00", "出", "301.00", "18199.00", B, "转账", "N3")]
+    apart = make_case("分次上传")
+    _load(client, apart, **files)
+    expected = _counted(client, apart)
+    assert expected[1] == dots and (left is None or expected[0] == left)
+    for order in (list(files), list(files)[::-1]):
+        cid = make_case("一次上传 " + "".join(order))
+        _import(client, cid, *_pack(kind, {name: files[name] for name in order}))
+        assert _counted(client, cid) == expected, order
+
+
+def test_a_pair_within_one_archive_names_its_file_and_ends_with_the_archive(client, make_case):
+    from app.services import imports
+    cid = make_case("包内冲正")
+    _import(client, cid, *_pack("zip", {"a": [*BEFORE, PAID], "b": [BACK, *AFTER]}))
+    pairs = db.q_raw("select flow_id from case_reversals where case_id=? and paired", [int(cid)])
+    notes = sorted(source_ledger.direction_question_note(int(cid), row["flow_id"]) for row in pairs)
+    assert ["《pack.zip》内《a月/a.csv》第 4 行" in notes[0], "《pack.zip》内《b月/b.csv》第 2 行" in notes[1]] == [True, True], notes
+    batch = db.q_raw("select distinct batch_id from flows where case_id=?", [int(cid)])[0]["batch_id"]
+    _load(client, cid, b=[BACK, *AFTER])
+    assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
+    imports.withdraw_batch(int(cid), batch)
+    assert ("0000SYNB", "0000SYNA", "300.00") in _money_flows(client, cid) and _dots(client, cid) == 1
+
+
 @pytest.mark.parametrize("order", list(itertools.permutations(("a", "b", "w"))))
 def test_two_exports_of_one_ledger_hold_one_pair(client, make_case, order):
     cid, files = make_case("两份导出"), {"a": [*BEFORE, PAID], "b": [BACK, *AFTER], "w": WHOLE}
