@@ -212,6 +212,7 @@ from .cases import ServiceError
 #      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
 #      A row whose income and expense stand in two columns keeps the own card written beside
 #      its own account (source_ledger.OWN_CARD_FIELD), which its case then reads on that account.
+#      A number with a character no reader sees keeps its typed evidence (evidence_resolution.number_text).
 REREAD_GENERATION = 48
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

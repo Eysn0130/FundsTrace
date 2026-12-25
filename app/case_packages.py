@@ -1974,7 +1974,7 @@ def _table_journals(check, paths):
                                     or item["card"]):
                                 _invalid("中性对方声明与来源观察不一致")
                             continue
-                        if (item["account"] or item["card"]) != (original.get(side + "_account") or ""):
+                        if (item["account"] or item["card"]) != evidence_resolution.number_text(original.get(side + "_account") or ""):
                             _invalid("身份声明与保留流水端点不一致")
             # Auxiliary members can carry no money contract. Validate any
             # contract they do carry; table members keep the full requirement.

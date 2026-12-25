@@ -32,8 +32,15 @@ _DECORATION = re.compile(r"[\s\-']")
 _KEY = re.compile(r"[0-9A-Za-z]*[0-9][0-9A-Za-z]*")
 
 
+def visible(value):
+    """``value`` without the characters no reader sees: zero-width ones, byte order and direction marks, controls."""
+    if value.isprintable():
+        return value
+    return "".join(character for character in value if unicodedata.category(character) not in ("Cc", "Cf"))
+
+
 def _unwrapped(value):
-    text = unicodedata.normalize("NFKC", value).strip()
+    text = visible(unicodedata.normalize("NFKC", value)).strip()
     wrapped = _WRAPPED.match(text)
     return (wrapped.group(1) if wrapped else text).strip().strip("'")
 
@@ -54,6 +61,20 @@ def full_number(value):
     """The digits of a whole account number however it is split, else ``value`` as written."""
     key = spelling_key(value)
     return key if key is not None and _whole_digits(key) else value
+
+
+# A bank may write the ledger of one currency as the account's number, the currency's code and a digit.
+CURRENCY_CODES = frozenset(("CNY RMB CNH USD HKD EUR JPY GBP AUD CAD SGD NZD CHF KRW THB MYR MOP TWD RUB INR BRL ZAR AED SAR SEK "
+                            "NOK DKK PLN CZK HUF TRY IDR PHP VND MXN ILS").split())
+_CURRENCY_LEDGER = re.compile(r"([0-9]{%d,})([A-Z]{3})[0-9]" % FULL_DIGITS)
+
+
+@lru_cache(maxsize=65536)
+def currency_ledger(value):
+    """``(number, account number)`` of a number written with a currency's code and a digit behind it, else None."""
+    key = (spelling_key(value) or "").upper()
+    found = _CURRENCY_LEDGER.fullmatch(key)
+    return (key, found[1]) if found and found[2] in CURRENCY_CODES else None
 
 
 def _whole_digits(key):
