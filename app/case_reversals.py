@@ -75,8 +75,15 @@ def rebuild(case_id):
     if not accounts:
         return False
     found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
-    for book in facts.values():
-        found.update(_pairs(book))
+    taken = {}
+    books = [_pairs(facts[book]) for book in sorted(facts)]
+    for certain in (True, False):
+        for book in books:
+            # A posting listed under two own numbers stands in both books: what one book paired pairs with nothing else.
+            pairs = {row: value for row, value in book.items() if value[1] == certain
+                     and all(taken.get(flow_id, value[4]) == value[4] for flow_id in value[4])}
+            found.update(pairs)
+            taken.update((flow_id, value[4]) for value in pairs.values() for flow_id in value[4])
     if not found:
         return False
     # Whether a payment stands once or twice is still asked: until it is answered no reversal takes one of the two.
@@ -134,12 +141,20 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
     # (冲正 on one of the two alone) is written of it.
     again = {} if book == "flows" else {row["flow_id"]: row["kept_id"] for row in db.q_raw(
         f"select flow_id,kept_id from ({open_currency_twins_sql(int(case_id))}) where flow_id<>kept_id")}
+    # A posting printed under another number of its holder, or by a table without an own column, goes whole.
+    members = defaultdict(set)
+    for flow_id, kept_id in folds.items():
+        members[kept_id] |= {flow_id, kept_id}
+    own = {row["id"] for row in db.q_raw("""select id from flows where case_id=? and id in (select unnest(?::bigint[]))
+            and self_account in (select unnest(?::varchar[]))""", [case_id, sorted(set().union(*members.values())), raws])} if members else set()
+    beside = sorted(set().union(*(flow_ids for flow_ids in members.values() if flow_ids & own)) - own)
     flows = {row["id"]: row for row in db.q_raw(f"""select id,trade_time,trade_time_utc,amount,balance,currency,trade_no,summary,
                 self_account own,payer_account,payee_account,payer_name,payee_name
-            from {book} where case_id=? and self_account in (select unnest(?::varchar[])) and trade_time is not null and amount<>0""",
-            [case_id, raws])}
+            from {book} where case_id=? and (self_account in (select unnest(?::varchar[])) or id in (select unnest(?::bigint[])))
+              and trade_time is not null and amount<>0""", [case_id, raws, beside])}
     counted = {row["id"] for row in db.q_raw(
-        f"select id from {db.case_source_flows(case_id)} where self_account in (select unnest(?::varchar[]))", [raws])}
+        f"select id from {db.case_source_flows(case_id)} where self_account in (select unnest(?::varchar[])) or id in (select unnest(?::bigint[]))",
+        [raws, beside])}
     cards = {row["flow_id"]: row["card"] for row in db.q_raw("""select flow_id,min(own_card) card from flow_source_cards
         where case_id=? and flow_id in (select unnest(?::bigint[])) group by flow_id having count(distinct own_card)=1""",
         [case_id, sorted(flows)])}
@@ -180,33 +195,32 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
     for members in classes.values():
         rows = sorted((link for flow_id in members for link in links[flow_id]),
                       key=lambda link: (*prints[link["source_id"], link["member_path"]], link["source_row"], link["member_path"]))
-        first = rows[0]
-        flow = flows[first["flow_id"]]
-        own = keys.get(flow["own"], flow["own"])
-        fact = _of_flow(flow, first, keys) if own in accounts else None
-        if fact is None:
-            continue
-        met |= {(link["source_id"], link["record_no"]) for link in rows}
-        # A copy that leaves its balance or number blank says nothing against one that writes it.
-        balanced = next((link for link in rows if flows[link["flow_id"]]["balance"] is not None), first)
-        if fact["balance"] is None and flows[balanced["flow_id"]]["balance"] is not None:
-            fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
-        fact["number"] = fact["number"] or next((flows[link["flow_id"]]["trade_no"] for link in rows
-                                                 if flows[link["flow_id"]]["trade_no"]), "")
-        words = [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]
-        if words:
-            # As the row writes it: a minus counted by its flag is a plus among the flows.
-            fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
-        fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
-                    sources={link["source_id"] for link in rows}, own=own,
-                    told={row["source_id"] for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
-                    chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
-                    reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
-                    reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
-                    original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
-        # Whether every print of it went through is asked: it may not be what a reversal takes back.
-        fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
-        books[own, fact["currency"]].append(fact)
+        for own in sorted({keys.get(number, number) for flow_id in members if (number := flows[flow_id]["own"])} & accounts):
+            first = next(link for link in rows if keys.get(number := flows[link["flow_id"]]["own"], number) == own)
+            fact = _of_flow(flows[first["flow_id"]], first, keys)
+            if fact is None:
+                continue
+            met |= {(link["source_id"], link["record_no"]) for link in rows}
+            # A copy that leaves its balance or number blank says nothing against one that writes it.
+            balanced = next((link for link in rows if flows[link["flow_id"]]["balance"] is not None), first)
+            if fact["balance"] is None and flows[balanced["flow_id"]]["balance"] is not None:
+                fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
+            fact["number"] = fact["number"] or next((flows[link["flow_id"]]["trade_no"] for link in rows
+                                                     if flows[link["flow_id"]]["trade_no"]), "")
+            words = [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]
+            if words:
+                # As the row writes it: a minus counted by its flag is a plus among the flows.
+                fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
+            fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
+                        sources={link["source_id"] for link in rows}, own=own,
+                        told={row["source_id"] for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
+                        chain_balance=chained(mappings[balanced["source_id"]]), owed=any(link["owed"] for link in rows),
+                        reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
+                        reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
+                        original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
+            # Whether every print of it went through is asked: it may not be what a reversal takes back.
+            fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
+            books[own, fact["currency"]].append(fact)
     for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
         if own in accounts and row["time"] and row["amount"]:

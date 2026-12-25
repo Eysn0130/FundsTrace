@@ -1051,7 +1051,7 @@ create table if not exists account_partial_matches (
     primary key (case_id, flow_id, raw, account)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v2). Each member is read as the ledger key of its class and
+-- ledger-identity-v3). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -1723,7 +1723,7 @@ def con():
                         where s.policy='{account_identity.POLICY}'""")
                 # Keys that two exports prove one ledger are that ledger for every reader of
                 # effective_flows. A record of the ledger that names another of its numbers as the
-                # counterparty names no counterparty: the ledger did not pay itself. A record
+                # counterparty is a move inside it (own_transfers): one posting, no counterparty. A record
                 # counted with another as one leg of the ledger has the ends that record states,
                 # so one posting has one pair of ends (the cells as written stay in raw_*).
                 # The bank a record writes is its own; only where it writes none does its account's entry give it.
@@ -1757,9 +1757,12 @@ def con():
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
                     {key_joins}), stated as (
+                    -- The way of a record between two numbers of one ledger is read from its own ends.
                     select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
                       coalesce(lf.payee,k.payee_account) as payee_account),
-                      lf.payer is not null restated_
+                      lf.payer is not null restated_,
+                      k.payer_account is not distinct from k.self_account payer_is_self_,
+                      k.payee_account is not distinct from k.self_account payee_is_self_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
                       and lf.held is null and lf.payer is not null), joined as (
                     -- Whether the two ends are one ledger is settled once, and only where a ledger joins
@@ -1767,23 +1770,22 @@ def con():
                     -- query of a case none of whose keys is joined (test_closed_side_adversarial).
                     select k.*,coalesce(lp.ledger,k.payer_account) ledger_payer_,
                       coalesce(lq.ledger,k.payee_account) ledger_payee_,coalesce(ls.ledger,k.self_account) ledger_self_,
-                      (lp.ledger is not null or lq.ledger is not null)
-                        and coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
-                        and k.payer_account<>k.payee_account one_ledger_,
-                      k.payee_account is not distinct from k.self_account payee_is_self_
+                      k._moved is null and (lp.ledger is not null or lq.ledger is not null)
+                        and coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account) one_ledger_
                     from stated k
                     left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
                     left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
                     left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
-                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payee_is_self_,restated_) replace(
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_,restated_) replace(
+                      ledger_payer_ as payer_account,ledger_payee_ as payee_account,ledger_self_ as self_account,
                       -- A leg whose other print names another party is no move inside the account (own_transfers).
-                      case when restated_ and coalesce(ledger_payer_,'')<>'' and coalesce(ledger_payee_,'')<>''
-                        and ledger_payer_<>ledger_payee_ then null else _moved end as _moved,
-                      case when one_ledger_ and payee_is_self_ then '' else ledger_payer_ end as payer_account,
-                      case when one_ledger_ and not payee_is_self_ then '' else ledger_payee_ end as payee_account,
-                      ledger_self_ as self_account)
+                      case when one_ledger_ is not true then case when restated_ and coalesce(ledger_payer_,'')<>''
+                          and coalesce(ledger_payee_,'')<>'' and ledger_payer_<>ledger_payee_ then null else _moved end
+                        when payer_is_self_ and not payee_is_self_ then 'out'
+                        when payee_is_self_ and not payer_is_self_ then 'in' else 'unknown' end as _moved,
+                      _own or one_ledger_ as _own)
                     from joined j"""
-                # A record between two numbers of one account is one posting of it (own_transfers).
+                # A record between two numbers of one account, or of one ledger, is one posting of it (own_transfers).
                 from . import own_transfers
                 effective_projection = own_transfers.sql_projection(effective_projection)
                 # The keys alone, for a reader that needs no number to show (account_identity): the card

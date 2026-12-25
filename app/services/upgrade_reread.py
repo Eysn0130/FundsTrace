@@ -263,13 +263,16 @@ from .cases import ServiceError
 #      nothing else in the row names the item; a ledger whose time or amount is headed in
 #      words no rule knows is shown with that column open instead of not at all, and counts
 #      nothing until it is decided; an original the reading before could read is read alike.
-REREAD_GENERATION = 58
+#  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
+#      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
+#      more column count once; where every copy was held one of them counts.
+REREAD_GENERATION = 59
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {58: "4a10cf6d0428b748fa2d29b3e8f116fb"}
+READINGS_PINNED = {59: "467e3d72cc768d40662b49d08a65ae78"}
 
 
 def readings_digest():

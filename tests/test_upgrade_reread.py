@@ -593,10 +593,19 @@ def test_a_stop_inside_the_reread_write_leaves_the_case_as_it_was(tmp_path):
 def test_overlap_with_another_source_is_held_as_a_fresh_upload_would_hold_it(client, database, make_case, monkeypatch):
     import io
     import threading
+    from app.services import import_posting_overlap
     from app.services.import_posting_overlap import HOLD
     from test_cross_source_support import base_rows, csv_carrier, register, workbook_carrier
     rows = base_rows()
-    rows[2]["传票号"] = "PUBLIC-2"  # the number repeated in another column: the row stays pending
+    settle = import_posting_overlap.held_rows
+
+    def undecided(case, plan, *args, **kwargs):
+        # A row whose numbers and balance are those of a registered one is that row (posting-identity-v14). Where the
+        # overlap check leaves one open, it is held: here the first that meets another source.
+        held = settle(case, plan, *args, **kwargs)
+        return held | {1} if plan.get("_card_existing_postings", {}).pop(1, None) is not None else held
+
+    monkeypatch.setattr(import_posting_overlap, "held_rows", undecided)
     cid = make_case("Synthetic case with two carriers")
     register(client, cid, csv_carrier(rows))
     name, blob = workbook_carrier(rows)

@@ -1086,13 +1086,13 @@ def _bind_same_bytes(case_id, plan, rows, stats, excluded=(), reviewed=False):
     _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
 
 
-def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
+def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=(), *, settling=False):
     # The history is read through a cursor on the shared connection, drained under the writers' lock.
     with db._lock:
-        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded)
+        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded, settling=settling)
 
 
-def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=()):
+def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=(), *, settling=False):
     """Compare direct physical identities when archive-v4 has assessed them.
 
     Aggregate history once per identity. A plain CSV bridge does not make two
@@ -1100,6 +1100,7 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
     A withdrawn source no longer holds a row, its held rows (invalid currency,
     ambiguous region header) included: withdraw, then upload again. A legacy
     source without an operation record keeps holding (active_support_sql).
+    ``settling``: see ``_same_original_row``.
     """
     from app.table_cancellation_links import active_support_sql
     if not rows:
@@ -1112,6 +1113,9 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
         return
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     def signature(row, default_currency=""):
+        if settling:
+            movement = _own_movement(row)
+            return repr(movement if movement[4] else _reading_facts(row))
         return (importer._row_key(row, default_currency=default_currency),
                 row.get("self_account") or "", row.get("self_name") or "")
     header_profiles = (table_archive.HEADER_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.SOURCE_CONTRACT_PROFILE, table_archive.SOURCE_TEXT_PROFILE, table_archive.BANK31_VARIANT_PROFILE, table_archive.SOURCE_LEDGER_PROFILE, table_archive.POSTING_PAIR_PROFILE, table_archive.AUXILIARY_SCOPE_PROFILE, table_archive.NATIVE_OBSERVATION_PROFILE, table_archive.UNORIENTED_PROFILE, table_archive.NATIVE31_PROFILE, table_archive.SOURCE_OBSERVATION_PROFILE, table_archive.AUXILIARY_ROWS_PROFILE, *table_archive.BANK_SOURCE_CSV_PROFILES)
@@ -1374,7 +1378,7 @@ def _adopt_recorded_reading(record, row, recorded, extra, *, policy=None):
     return True
 
 
-def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
+def _bind_occurrence_history(case_id, plan, rows, stats, excluded=(), *, settling=False):
     """The same physical occurrence read again with other facts is not a second payment.
 
     Review of 9874ead (high): a directory or evidence import keys its rows by
@@ -1384,7 +1388,7 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
     other facts is held as conflicting_field, as the single-file route holds
     a new interpretation of its row (_bind_table_history). ``excluded``:
     registered sources an upgrade re-read is about to replace; their rows
-    are not met (upgrade_reread).
+    are not met (upgrade_reread). ``settling``: see ``_same_original_row``.
     """
     if not rows or plan["profile"] not in evidence_resolution.OCCURRENCE_PROFILES:
         return
@@ -1424,25 +1428,46 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
             for path, position, scope, *values in batch:
                 stored = dict(zip(fields, values))
                 key = evidence_resolution.occurrence_key(paths[path], position), scope or ""
-                registered.setdefault(key, set()).add(
-                    (importer._row_key(stored), stored["self_account"] or "", stored["self_name"] or ""))
+                registered.setdefault(key, []).append(stored)
     if not registered:
         return
     conflicting = set()
     for row in rows:
         facts = registered.get((row.get("_occurrence_key"), row.get("_occurrence_scope") or ""))
-        if facts is not None and (importer._row_key(row, default_currency="CNY"), row.get("self_account") or "",
-                                  row.get("self_name") or "") not in facts:
+        if facts is not None and not any(
+                _same_original_row(stored, row) if settling else
+                importer._row_key(stored) == importer._row_key(row, default_currency="CNY")
+                and all((stored[field] or "") == (row.get(field) or "") for field in ("self_account", "self_name"))
+                for stored in facts):
             conflicting.add(row["_source_row"])
     conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
-def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
+def _own_movement(row):
+    """What a row moves on its own account: time, amount, currency, account and side."""
+    own = row.get("self_account") or ""
+    return *_reading_facts(row)[:4], own, bool(own) and row.get("payer_account") == own
+
+
+def _same_original_row(stored, row):
+    """Whether two readings of one physical row state one movement of money of one own account.
+
+    The row is then the posting it was registered as, whatever else its columns were read as (ruling of
+    2026-12-24): ``held_rows`` books it under those facts. The other end may be another as well: a flow that two
+    files state keeps the end of the first. A history check that comes before it (``settling``) leaves such a row
+    to it, and the check after it holds what it could not settle.
+    """
+    mine, theirs = _own_movement(row), _own_movement(stored)
+    return mine == theirs and (bool(mine[4]) or _reading_facts(stored) == _reading_facts(row))
+
+
+def _bind_table_history(case_id, plan, rows, stats, matched, excluded=(), *, settling=False):
     """A new interpretation of the same physical row is not a second payment.
 
     Preserve v5-to-v5 advanced mappings. A role-aware assessment on either side
     requires exact historical facts; an old ready session cannot duplicate one.
+    ``settling``: see ``_same_original_row``.
     """
     if not rows:
         return
@@ -1452,7 +1477,7 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
         return
     members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
     wanted = ",".join("(?,?)" for _ in members)
-    fields = table_import.STORED_FLOW_FIELDS
+    fields = (*table_import.STORED_FLOW_FIELDS, "self_account")
     role_profiles = sorted(table_import.ROLE_PROFILES)
     roles = ",".join("?" for _ in role_profiles)
     cursor = db.con().execute(f"""
@@ -1478,8 +1503,9 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
     conflicting = store.mapping() if store is not None else set()
     while batch:
         for path, position, *facts in batch:
-            row = requested.get((path, position))
-            if row is not None and importer._row_key(dict(zip(fields, facts))) != importer._row_key(row, default_currency="CNY"):
+            row, stored = requested.get((path, position)), dict(zip(fields, facts))
+            if row is not None and importer._row_key(stored) != importer._row_key(row, default_currency="CNY") and not (
+                    settling and _same_original_row(stored, row)):
                 conflicting.add(row["_source_row"])
         batch = cursor.fetchmany(1024)
     conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
@@ -1677,6 +1703,11 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                          for number, code in plan.get(import_posting_overlap.HOLD_REASONS, {}).items() if number in holds}
                 _table_history_conflicts(plan, rows, stats, holds, basis=import_posting_overlap.BASIS, reason=reason,
                                          named=named)
+            if matched:
+                _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
+                _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+                if plan["profile"] in table_import.SUPPORTED_PROFILES:
+                    _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources)
             for number,note in plan.get("_card_conflict_notes",{}).items():
                 if number in holds:
                     details=plan["records"][number-1]["details"]
@@ -1750,13 +1781,14 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         # its own remedy (withdraw the old source), ahead of the generic hold.
         _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
         _bind_same_bytes(case_id, plan, rows, stats, excluded_sources, reviewed)
-        _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
+        settling = plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES
+        _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources, settling=settling)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
-        _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+        _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources, settling=settling)
     # After the case's own history: the copy it registered stands, wherever it lies in the archive.
     _bind_repeated_members(case_id, plan, rows, stats, excluded_sources, reviewed)
     if plan["profile"] in table_import.SUPPORTED_PROFILES:
-        _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources)
+        _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources, settling=True)
         return matched
     if not matched or plan["profile"] not in table_archive.CANCELLATION_PROFILES or not plan.get("cancelled_rows"):
         return matched

@@ -145,22 +145,21 @@ def test_a_posting_one_export_writes_in_full_is_shown_as_that_export_writes_it(c
 
 
 def test_exports_that_coincide_without_being_joined_are_marked_on_both_nodes(client, make_case):
-    """Thirty rows alike without serials are too few for the rule: two nodes, every record counted where it is written,
+    """Ten rows alike without serials are too few for the rule: two nodes, every record counted where it is written,
     and each node says which other number may be the same ledger and how many records coincide."""
     cid = make_case("readers short")
-    _two_exports(client, cid, _busy(30), serial=False)
+    _two_exports(client, cid, _busy(10), serial=False)
     canvas = _canvas(client, cid)
-    assert {ACCOUNT, CARD} <= set(canvas["nodes"]) and _totals(client, cid)[0]["upper"] == 60
-    assert canvas["marks"] == {ACCOUNT: {"accounts": [{"account": CARD, "records": 30}], "legs": 0},
-                               CARD: {"accounts": [{"account": ACCOUNT, "records": 30}], "legs": 0}}
+    assert {ACCOUNT, CARD} <= set(canvas["nodes"]) and _totals(client, cid)[0]["upper"] == 20
+    assert canvas["marks"] == {ACCOUNT: {"accounts": [{"account": CARD, "records": 10}], "legs": 0},
+                               CARD: {"accounts": [{"account": ACCOUNT, "records": 10}], "legs": 0}}
     nodes = {node["account"]: node for node in client.get("/api/graph", params={"case_id": cid}).json()["nodes"]}
-    assert any("30 笔逐笔相同" in sentence and CARD in sentence for sentence in nodes[ACCOUNT]["identity_basis"])
+    assert any("10 笔逐笔相同" in sentence and CARD in sentence for sentence in nodes[ACCOUNT]["identity_basis"])
 
 
-def test_a_repeated_leg_that_is_held_is_marked_on_its_node_and_counts_as_written(client, make_case):
-    """The last row of the ledger is printed twice under each number, with two counterparties, and nothing
-    follows to show one posting: the two rows count as in one export alone, the other number's two are the
-    same two, and the node says so and lists all four records."""
+def test_a_leg_printed_twice_under_each_number_leaves_nothing_open(client, make_case):
+    """The last row of the ledger is printed twice under each number, with two counterparties: its number and the
+    balance after it are one (posting-identity-v14), so it counts once and no node is marked."""
     from test_ledger_identity import THIRD
     cid = make_case("readers held")
     rows = _busy(140)
@@ -171,10 +170,10 @@ def test_a_repeated_leg_that_is_held_is_marked_on_its_node_and_counts_as_written
     register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
     canvas = _canvas(client, cid)
     # One table writes both numbers in its account column: the ledger is named by the lower.
-    assert ACCOUNT not in canvas["nodes"] and canvas["marks"] == {CARD: {"accounts": [], "legs": 1}}
-    assert _totals(client, cid)[0]["upper"] == 139 + 2
+    assert ACCOUNT not in canvas["nodes"] and canvas["marks"] == {}
+    assert _totals(client, cid)[0]["upper"] == 140
     review = client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": CARD}).json()
-    assert review["total"] == 1 and [len(group["ids"]) for group in review["groups"]] == [4]
+    assert review["total"] == 0
 
 
 def test_a_posting_that_names_another_number_of_its_ledger_names_no_counterparty(client, make_case):
@@ -261,11 +260,12 @@ def test_the_export_counts_as_the_canvas(client, make_case):
 def test_the_records_behind_a_mark_are_listed_in_pairs(client, make_case):
     """Read only: the records two nodes state alike, a pair a leg, and the held repeats of a ledger."""
     cid = make_case("readers repeats")
-    _two_exports(client, cid, _busy(30), serial=False)
+    # Without numbers, fewer balances than prove one account (ruling of 2026-12-24): two nodes.
+    _two_exports(client, cid, _busy(10), serial=False)
     _canvas(client, cid)
     listed = client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": ACCOUNT, "other": CARD,
-                                                              "limit": 10}).json()
-    assert listed["total"] == 30 and len(listed["pairs"]) == 10
+                                                              "limit": 4}).json()
+    assert listed["total"] == 10 and len(listed["pairs"]) == 4
     mine, theirs = listed["pairs"][0]
     rows = {row["id"]: row for row in db.q_raw("select id,self_account,amount,balance,trade_time from flows "
                                                "where id in (?,?)", [int(mine[0]), int(theirs[0])])}
