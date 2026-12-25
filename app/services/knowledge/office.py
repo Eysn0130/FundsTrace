@@ -4,13 +4,17 @@ Nothing disappears silently: text is yielded as (where, text), and whatever cann
 `Unread` with its place. A place is a physical position in the file, never a guess about the printed page.
 """
 from io import BytesIO
+from itertools import groupby
 import posixpath
 import re
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
 
-GAP = {"公式": "〔公式〕", "特殊符号": "〔符号〕"}
+GAP = {"公式": "〔公式〕", "特殊符号": "〔符号〕", "域": "〔域〕"}
+# Why a passage stands apart. APART is no current text: it is neither indexed nor used for or against a statement.
+# HIDDEN and REMARK are indexed, and an answer that rests on them alone shows the original with its place instead.
+APART, HIDDEN, REMARK = "apart", "hidden", "remark"
 _MEASURE = {"图片": "张", "音视频": "段"}
 # The check boxes and ticks that forms write in a symbol font. Any other symbol is reported.
 _SYMBOLS = {"wingdings": {0x6F: "☐", 0x71: "☐", 0xA8: "☐", 0xFB: "✗", 0xFC: "✓", 0xFD: "☒", 0xFE: "☑"},
@@ -93,7 +97,8 @@ class Package:
             name = self.names.get(path.lower())
             root = None
             if name is not None:
-                parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+                parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, remove_comments=True,
+                                         remove_pis=True)
                 root = etree.fromstring(self.zip.read(name), parser)
                 if root.getroottree().docinfo.internalDTD is not None:
                     raise ValueError("Unexpected document markup")
@@ -149,7 +154,10 @@ def drawn(body, missing=None):
     def walk(node):
         for item in node:
             name = local(item)
-            if name == "t":
+            if name == "r" and (child(item, "rPr") is not None) and child(item, "rPr").get("strike", "noStrike") != "noStrike":
+                if text := "".join(walk(item)):
+                    yield f"（带删除线：{text}）"
+            elif name == "t":
                 yield item.text or ""
             elif name == "br":
                 yield "\n"
@@ -169,13 +177,27 @@ def drawn(body, missing=None):
 
 # -- Word
 
+# What a run's state means for the current text. The strongest of nested states counts.
+_STATES = {"": "", "插入": "修订中插入、尚未接受的文字", "划去": "带删除线的文字", "隐藏": "隐藏文字",
+           "移走": "修订中移到别处的文字", "删除": "修订中已删除的文字"}
+_RANK = {state: n for n, state in enumerate(_STATES)}
+_MARKS = {"del": "删除", "moveFrom": "移走", "ins": "插入", "moveTo": "插入"}
+# Fields that show nothing, or only the page they stand on.
+_SILENT = re.compile(r"\s*(?:PAGE|NUMPAGES|SECTION|SECTIONPAGES|XE|TC|TA|RD|SET|ASK|ADVANCE|PRINT|SEQ\b.*\\h|FORMTEXT)\b", re.I)
+
+
+def stronger(state, name):
+    """The state inside an element of this name."""
+    return max(state, _MARKS.get(name, ""), key=_RANK.get)
+
+
 class Word:
     def __init__(self, data, unread):
         self.package, self.unread = Package(data), unread
         self.main, self.root = self.package.main()
         self.part = self.main
         self.boxes, self.box, self.art = [], 0, 0
-        self.fields = []
+        self.fields, self.under = [], None
         self.anchors = {"footnote": {}, "endnote": {}, "comment": {}}
         self.asides = []  # (where, kind, text) of hidden text and tracked changes
         self._levels = self._numbering()
@@ -221,25 +243,31 @@ class Word:
             yield from self.notes(kind, name)
         # Last, so that no line which is not part of the current text stands above one that is.
         for number, (where, kind, text) in enumerate(self.asides, 1):
-            lead = {"隐藏": "隐藏文字", "插入": "修订中插入、尚未接受的文字", "删除": "修订中已删除的文字"}[kind]
-            yield f"{kind} {number}（{compact(where)}）", f"{lead}：{text}"
+            yield (f"{kind} {number}（{compact(where)}）", f"{_STATES[kind]}：{text}", HIDDEN if kind == "隐藏" else APART)
         self.package.leftovers(self.unread)
 
     def story(self, place, node, *, main=False, part=None, state=""):
         """One text flow and then the text boxes anchored in it."""
         self.part, self.fields = part or self.main, []
         yield from self.blocks(place, node, main=main, state=state)
+        self.unclosed()
         while self.boxes:
             where, content, state = self.boxes.pop(0)
             self.box += 1
-            self.fields = []
             label = f"文本框 {self.box}（{compact(where)}）"
-            if isinstance(content, str) and state:
+            if isinstance(content, str) and state not in ("", "插入"):
                 self.asides.append((label, state, content))
             elif isinstance(content, str):
                 yield label, content
             else:
                 yield from self.blocks(label, content, state=state)
+                self.unclosed()
+
+    def unclosed(self):
+        """Words inside a field that never ends are no result of it, but they do not disappear."""
+        if self.fields and self.fields[0].get("lost") and self.fields[0]["code"] is not None:
+            self.unread.add("域", compact(self.fields[0]["lost"]))
+        self.fields = []
 
     def margins(self, body):
         """Headers and footers that Word shows. The others are only named."""
@@ -254,6 +282,7 @@ class Word:
                 if part and shown.get(use):
                     active.setdefault(part, (kind, use))
         numbers = {}
+        # Headers first.
         for part, (kind, use) in sorted(active.items(), key=lambda row: row[1][0], reverse=True):
             root = self.package.xml(part)
             if root is not None:
@@ -273,10 +302,16 @@ class Word:
                     if attr(row, "type", "normal") == "normal"} if root is not None else {}
             order = [key for key in self.anchors[kind] if key in rows]
             for number, key in enumerate([*order, *(key for key in rows if key not in order)], 1):
-                detail = [compact(self.anchors[kind].get(key, "无引用位置"))]
+                where, state = self.anchors[kind].get(key, ("无引用位置", ""))
+                detail = [compact(where)]
                 if author := re.sub(r"\s+", " ", attr(rows[key], "author") or "").strip():
                     detail.append(author[:40])
-                yield from self.story(f"{name} {number}（{'，'.join(detail)}）", rows[key], part=part)
+                label = f"{name} {number}（{'，'.join(detail)}）"
+                if kind == "comment":
+                    for passage in self.story(label, rows[key], part=part):
+                        yield (*passage, REMARK)
+                else:
+                    yield from self.story(label, rows[key], part=part, state=state)
 
     def blocks(self, place, node, *, main=False, state=""):
         counts = {"p": 0, "tbl": 0}
@@ -299,12 +334,8 @@ class Word:
                     self.unread.add("嵌入的文档", place)
                 elif name in ("oMathPara", "oMath"):
                     self.unread.add("公式", place)
-                elif name in ("del", "moveFrom"):
-                    yield from walk(item, "删除")
-                elif name in ("ins", "moveTo"):
-                    yield from walk(item, state or "插入")
-                elif name in ("sdt", "sdtContent", "customXml", "smartTag"):
-                    yield from walk(item, state)
+                elif name in ("sdt", "sdtContent", "customXml", "smartTag", *_MARKS):
+                    yield from walk(item, stronger(state, name))
         yield from walk(node, state)
 
     def table(self, label, node, state):
@@ -313,15 +344,16 @@ class Word:
                 name = local(item)
                 if name == wanted:
                     yield item, state
-                elif name in ("sdt", "sdtContent", "customXml", "ins", "del", "moveTo", "moveFrom"):
-                    yield from inside(item, wanted, {"del": "删除", "moveFrom": "删除", "ins": state or "插入",
-                                                     "moveTo": state or "插入"}.get(name, state))
+                elif name in ("sdt", "sdtContent", "customXml", *_MARKS):
+                    yield from inside(item, wanted, stronger(state, name))
 
         above, nested = {}, []
         for number, (row, changed) in enumerate(inside(node, "tr", state), 1):
             properties = child(row, "trPr")
-            changed = "删除" if child(properties, "del") is not None else (
-                changed or ("插入" if child(properties, "ins") is not None else ""))
+            for mark in children(properties, "del", "ins"):
+                changed = stronger(changed, local(mark))
+            if on(child(properties, "hidden")):
+                changed = max(changed, "隐藏", key=_RANK.get)
             before = child(properties, "gridBefore")
             column = 1 + int(attr(before, "val") or 0 if before is not None else 0)
             cells = {}
@@ -363,37 +395,61 @@ class Word:
                 elif name in ("oMathPara", "oMath"):
                     self.unread.add("公式", where)
                 elif name != "tcPr":
-                    walk(item, {"del": "删除", "moveFrom": "删除", "ins": state or "插入",
-                                "moveTo": state or "插入"}.get(name, state))
+                    walk(item, stronger(state, name))
         walk(node, state)
         return "\n".join(lines).strip("\n")
 
+    def styled(self, properties, name):
+        """Whether a character property is on, by the run or paragraph itself or by its styles."""
+        seen = set()
+        while properties is not None:
+            if (own := child(properties, name)) is not None:
+                return on(own)
+            style = child(properties, "rStyle")
+            key = attr(style, "val") if style is not None else None
+            if key in seen or key not in self.styles:
+                return False
+            seen.add(key)
+            properties = self._inherited(key)
+        return False
+
+    def _inherited(self, key):
+        """The character properties of a style, or of the nearest style below it that has any."""
+        seen = set()
+        while key in self.styles and key not in seen:
+            seen.add(key)
+            if (found := child(self.styles[key], "rPr")) is not None and len(found):
+                if child(found, "vanish") is not None or child(found, "strike") is not None or child(found, "dstrike") is not None:
+                    return found
+            base = child(self.styles[key], "basedOn")
+            key = attr(base, "val") if base is not None else None
+        return None
+
     def paragraph(self, node, where, state=""):
-        """The current text. Hidden, inserted and deleted words are kept apart as asides."""
-        if "code" in self.fields:
-            self.fields = []  # a field code does not run on into another paragraph
-        found = {"": [], "插入": [], "删除": [], "隐藏": []}
+        """The current text. Hidden, struck, inserted and deleted words are kept apart as asides."""
+        if any(field["code"] is not None for field in self.fields):
+            self.unclosed()  # a field code does not run on into another paragraph
+        found = [("", "")]  # (state, text) in the order of the page
+        style = child(node, "pPr", "pStyle")
+        self.under = self._inherited(attr(style, "val")) if style is not None else None
         self.inline(node, where, state, found, "")
-        text = "".join(found[""])
-        for kind in ("隐藏", "插入", "删除"):
-            if (words := "".join(found[kind])).strip():
-                self.asides.append((where, kind, words.strip()))
-        if text.strip() and self._numbered(child(node, "pPr")):
+        text = "".join(words for kind, words in found if kind in ("", "插入"))
+        # A change is one piece only while nothing else stands between: two deleted amounts are not one number.
+        for kind, group in groupby(found, key=lambda row: row[0]):
+            if kind and (words := "".join(words for _, words in group).strip()):
+                self.asides.append((where, kind, words))
+        if self._numbered(child(node, "pPr")):
             self.unread.add("自动编号", compact(where))
         return text if text.strip() else ""
 
     def inline(self, node, where, state, found, font):
         def say(text):
-            if "code" not in self.fields:
-                kind = state.lstrip("*")
-                if kind != "删除" and state.startswith("*"):
-                    found["隐藏"].append(text)
-                elif kind == "删除":
-                    found["删除"].append(text)
-                else:
-                    found[""].append(text)
-                    if kind:
-                        found[kind].append(text)
+            if text and self.fields and any(field["code"] is not None for field in self.fields):
+                self.fields[0]["lost"] = where
+            elif text:
+                found.append((state, text))
+                for field in self.fields:
+                    field["said"] = True
 
         def symbol(code, font):
             known = _SYMBOLS.get(font.lower(), {}).get(code & 0xFF)
@@ -413,39 +469,66 @@ class Word:
                 say("-")
             elif name == "sym":
                 say(symbol(int(attr(item, "char") or "0", 16), attr(item, "font") or ""))
-            elif name in ("pPr", "rPr", "sdtPr", "sdtEndPr", "instrText", "delInstrText", "rubyPr", "tblPr"):
+            elif name in ("pPr", "rPr", "sdtPr", "sdtEndPr", "rubyPr", "tblPr"):
                 continue
+            elif name in ("instrText", "delInstrText"):
+                if self.fields and self.fields[-1]["code"] is not None:
+                    self.fields[-1]["code"] += item.text or ""
             elif name == "r":
                 properties = child(item, "rPr")
                 fonts = child(properties, "rFonts")
-                hidden = on(child(properties, "vanish"))
-                self.inline(item, where, "*" + state if hidden and not state.startswith("*") else state, found,
+
+                def shown(name):
+                    given = properties is not None and (child(properties, name) is not None or child(properties, "rStyle") is not None)
+                    return self.styled(properties if given else self.under, name)
+
+                inner = state
+                if shown("strike") or shown("dstrike"):
+                    inner = max(inner, "划去", key=_RANK.get)
+                if shown("vanish"):
+                    inner = max(inner, "隐藏", key=_RANK.get)
+                self.inline(item, where, inner, found,
                             (attr(fonts, "ascii") or attr(fonts, "hAnsi") or "") if fonts is not None else "")
-            elif name in ("del", "moveFrom"):
-                self.inline(item, where, "删除", found, font)
-            elif name in ("ins", "moveTo"):
-                self.inline(item, where, state or "插入", found, font)
+            elif name in _MARKS:
+                self.inline(item, where, stronger(state, name), found, font)
             elif name == "fldChar":
+                # `code` is text while the field's instruction is read and None from its result on.
                 kind = attr(item, "fldCharType")
                 if kind == "begin":
-                    if (data := child(item, "ffData")) is not None:
-                        say(self.form(data))
-                    self.fields.append("code")
+                    data = child(item, "ffData")
+                    self.fields.append({"code": "", "name": "", "said": False, "form": self.form(data) if data is not None else ""})
                 elif kind == "separate" and self.fields:
-                    self.fields[-1] = "result"
+                    self.fields[-1].update(name=self.fields[-1]["code"] or "", code=None)
                 elif kind == "end" and self.fields:
-                    self.fields.pop()
+                    field = self.fields.pop()
+                    code = field["name"] if field["code"] is None else field["code"]
+                    if field["said"]:
+                        continue
+                    if field["form"]:
+                        say(field["form"])
+                    elif not _SILENT.match(code):
+                        # Word works this field out when it opens the file, and what it shows is not stored.
+                        self.unread.add("域", compact(where))
+                        say(GAP["域"])
+            elif name == "fldSimple":
+                before = len(found)
+                self.inline(item, where, state, found, font)
+                if len(found) == before and not _SILENT.match(attr(item, "instr") or ""):
+                    self.unread.add("域", compact(where))
+                    say(GAP["域"])
             elif name in ("footnoteReference", "endnoteReference", "commentReference", "commentRangeStart"):
                 kind = name.replace("Reference", "").replace("RangeStart", "")
-                self.anchors[kind].setdefault(attr(item, "id"), where)
+                known = self.anchors[kind].get(attr(item, "id"))
+                if known is None or _RANK[state] < _RANK[known[1]]:
+                    self.anchors[kind][attr(item, "id")] = where, state
             elif name == "AlternateContent":
                 if (branch := alternative(item)) is not None:
                     self.inline(branch, where, state, found, font)
             elif name == "txbxContent":
-                self.boxes.append((where, item, state.lstrip("*")))
+                self.boxes.append((where, item, state))
             elif name == "textpath":
                 if (words := attr(item, "string") or "").strip():
-                    self.boxes.append((where, words, state.lstrip("*")))
+                    self.boxes.append((where, words, state))
             elif name in ("oMath", "oMathPara"):
                 self.unread.add("公式", compact(where))
                 say(GAP["公式"])
@@ -460,7 +543,7 @@ class Word:
             elif name == "relIds":
                 words = diagram(self.package, self.part, item)
                 if words:
-                    self.boxes.append((where, words, state.lstrip("*")))
+                    self.boxes.append((where, words, state))
                 elif words is None:
                     self.unread.add("SmartArt 图形", compact(where))
             elif name == "rt":
@@ -507,8 +590,9 @@ class Slides:
             root = self.package.xml(part) if part else None
             if root is None:
                 raise ValueError("Missing slide")
-            page = f"第 {number} 页" + ("（隐藏）" if root.get("show") in ("0", "false") else "")
-            yield from self.slide(page, part, root)
+            hidden = root.get("show") in ("0", "false")
+            for where, text, *aside in self.slide(f"第 {number} 页" + ("（隐藏）" if hidden else ""), part, root):
+                yield (where, text, *(aside or [HIDDEN] * hidden))
             if root.get("showMasterSp") not in ("0", "false"):
                 for layout in self.package.linked(part, "slideLayout"):
                     shared.setdefault(layout, ("版式", []))[1].append(number)
@@ -538,7 +622,7 @@ class Slides:
                     child(row, "text").text or "" if child(row, "text") is not None else "")
                 if text.strip():
                     number += 1
-                    yield f"{page} · 批注 {number}", text
+                    yield f"{page} · 批注 {number}", text, REMARK
 
     def shapes(self, place, part, root, *, fixed=False, notes=False):
         texts, hidden, tables, graphics = [], [], [], []
@@ -560,7 +644,7 @@ class Slides:
                 veiled_here = veiled or named is not None and named.get("hidden") in ("1", "true")
                 holder = child(own, "nvPr", "ph")
                 kind = holder.get("type", "obj") if holder is not None else None
-                if kind in ("sldNum", "sldImg") or fixed and kind or notes and kind not in (None, "body", "obj"):
+                if kind == "sldImg" or fixed and kind:
                     continue
                 if name == "grpSp":
                     walk(item, veiled_here)
@@ -585,21 +669,25 @@ class Slides:
                 else:
                     if any(True for _ in item.iter("{*}blip")):
                         missing("图片")
-                    if (body := child(item, "txBody")) is not None and (text := drawn(body, missing)).strip():
+                    if (body := child(item, "txBody")) is not None and (text := drawn(body, missing)).strip() and not (
+                            kind == "sldNum" and text.strip().isdigit()):
                         (hidden if veiled_here else texts).append(text)
 
         top = child(root, "cSld")
+        if child(top, "spTree") is None:
+            return
         if any(True for _ in top.iterfind("{*}bg//{*}blip")) and not notes:
             missing("图片")
         walk(child(top, "spTree"), False)
         if texts:
             yield place, "\n\n".join(texts)
         for number, (node, veiled) in enumerate(tables, 1):
-            yield from self.table(f"{place} · {'隐藏的' if veiled else ''}表 {number}", node, missing)
+            for row in self.table(f"{place} · {'隐藏的' if veiled else ''}表 {number}", node, missing):
+                yield (*row, *[HIDDEN] * veiled)
         for number, text in enumerate(graphics, 1):
             yield f"{place} · SmartArt {number}", text
         if hidden:
-            yield f"{place} · 隐藏对象", "\n\n".join(hidden)
+            yield f"{place} · 隐藏对象", "\n\n".join(hidden), HIDDEN
 
     @staticmethod
     def table(label, node, missing):

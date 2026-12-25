@@ -101,7 +101,7 @@ function Worksheet({blocks,query,inspect,focus}){
           <thead><tr><th scope="col">行</th>{letters.map(l=><th scope="col" key={l}>{l}</th>)}
           {inspect&&<th scope="col">摘录</th>}</tr></thead>
           <tbody>{rows.map(({row,fields,index})=><tr key={index}>
-            <th scope="row">{index}</th>
+            <th scope="row">{index}{/（隐藏/.test(row.where)&&<small>{/（隐藏[^（）]*）$/.exec(row.where)?.[0].slice(1,-1)}</small>}</th>
             {letters.map(l=>{
               const cell=fields.get(l)
               return <td key={l} title={l+index+(cell?.stored?' · 存储值 '+cell.stored:'')}>

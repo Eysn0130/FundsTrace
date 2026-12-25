@@ -9,12 +9,12 @@ from typing import NamedTuple
 from . import amount_binding
 from .amount_binding import (CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, RESERVATION, WHEN, period,
                              same_subject, subjects, visible_text)
-from .materials import FORMULA, read_original, reread
+from .materials import FORMULA, read_original, reread, without
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 TECH = re.compile(r"(?i)[（(]?\s*(?:(?:knowledge(?:_base)?[_ ]?id|chunk[_ ]?id|(?:知识(?:库)?|分块|文档)\s*ID)"
                   r"\s*[:=：]\s*)?[\x60]?" + UUID + r"[\x60]?\s*[)）]?")
-_EXT = r"\.(?:docx|xlsx|md|txt|pdf|csv|png|jpe?g)"
+_EXT = r"\.(?:docx|xlsx|pptx|md|txt|pdf|csv|png|jpe?g)"
 _QUOTED = r'[《「『“"\x60〈]([^》」』”"\x60〉\n\r]{1,180}' + _EXT + r')[》」』”"\x60〉]'
 _BARE = r"[\w.-]{1,180}" + _EXT + r"(?: · \d{2} of \d{2}\.md)?"
 
@@ -786,13 +786,15 @@ def _verified_records(folder, pairs, names, requested, question, answer):
     physical, common = {}, {}
     for doc in {d["id"]: d for d, _ in pairs}.values():
         spans = []
-        blocks = reread(folder, doc, spans=spans)
+        # Deleted words say nothing either way. A remark or a hidden row can contradict a fact but not prove it.
+        blocks = without(reread(folder, doc, spans=spans), "apart")
         whole = Records.read(block["text"] for block in blocks)
+        proof = without(blocks, "hidden", "remark")
         for part, locations in zip(doc.get("parts") or [doc], spans, strict=True):
             physical[part["id"]] = whole
             if part["id"] in requested:
-                records = whole if len(spans) == 1 else Records.read(
-                    blocks[i]["text"][start:end] for i, start, end in locations)
+                records = whole if len(spans) == 1 and proof == blocks else Records.read(
+                    proof[i]["text"][start:end] for i, start, end in locations)
                 common[part["id"]] = records.common(retrieved[part["id"]])
     common = names.bind_question(question, common)
     question = names.pattern.sub(" ", question)
@@ -1559,7 +1561,10 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         if diagnostics is not None:
             diagnostics["guard_reason"] = reason
         return message, refs, True
-    pairs = matched_chunks(documents, proof)
+    stored = matched_chunks(documents, proof)
+    documents = [{**doc, "locations": without(doc["locations"], "apart")} if doc.get("locations") else doc for doc in documents]
+    reading = {doc["id"]: doc for doc in documents}
+    pairs = [(reading[doc["id"]], chunk) for doc, chunk in stored]
     names = SourceNames(documents)
     retrieved_parts = {c.get("knowledge_id", d["id"]) for d, c in pairs}
     original_question = question
@@ -1604,7 +1609,7 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         if not found or any(target and not any(same_subject(target, ref) for ref in found)
                             for target in (owners or asked for owners in arrivals)):
             return hold("payment_not_proven", "检索到的材料无法证明实际到账，请核对收款方银行回单。", refs)
-    issue = _verified_records(folder, pairs, names, requested, original_question, answer)
+    issue = _verified_records(folder, stored, names, requested, original_question, answer)
     if issue == "amount":
         return hold("amount_from_other_source", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
     # A number the answer added is not a conflict about the asked record's own number.
@@ -1615,7 +1620,8 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
     if _amount_scope_risk(plain, pairs):
         return hold("amount_scope", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
-    if _statement_risk(plain, pairs, question):
+    open_ = [({**d, "locations": without(d["locations"], "hidden", "remark")} if d.get("locations") else d, c) for d, c in pairs]
+    if _statement_risk(plain, pairs, question) or open_ != pairs and _statement_risk(plain, open_, question):
         return hold("statement", "这一点不采用模型的说法，请以原文为准。", refs)
     display, _ = names.display(answer, set(refs))
     return display, refs, False
@@ -1639,7 +1645,7 @@ def source_positions(pairs, question):
             continue
         if doc["id"] in found or not any(target.matches(s) for s in amount_binding.subjects(chunk["content"])):
             continue
-        positions = [(i, start, end) for i, row in enumerate(doc.get("locations", []))
+        positions = [(i, start, end) for i, row in enumerate(without(doc.get("locations", []), "apart"))
                      for start, end, s in amount_binding.mentions(row["text"]) if target.matches(s)]
         if len(positions) != 1:
             continue

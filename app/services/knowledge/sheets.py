@@ -8,7 +8,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
 import re
 
 from .materials import FORMULA
-from .office import Package, alternative, attr, child, children, diagram, drawn, local
+from .office import HIDDEN, REMARK, Package, alternative, attr, child, children, diagram, drawn, local
 
 MAX_SHEETS, MAX_ROWS, MAX_COLUMNS = 12, 500, 100
 # Excel keeps 15 significant digits. A longer number was already cut when the file was saved.
@@ -31,7 +31,7 @@ _BUILTIN = {0: "General", 1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00", 9: "0%",
 _SYSTEM_CURRENCY = {5: "#,##0;-#,##0", 6: "#,##0;-#,##0", 7: "#,##0.00;-#,##0.00", 8: "#,##0.00;-#,##0.00",
                     42: "#,##0;-#,##0", 44: "#,##0.00;-#,##0.00"}
 _TOKEN = re.compile(r'"(?P<quoted>[^"]*)"|\\(?P<escaped>.)|_.|\*.|\[(?P<bracket>[^\]]*)\]|(?P<general>General|G/通用格式)|'
-                    r"(?P<half>AM/PM|A/P|上午/下午)|(?P<power>E[+-])|(?P<date>y+|m+|d+|h+|s+(?:\.0+)?|e+|aaaa?)|"
+                    r"(?P<half>AM/PM|A/P|上午/下午)|(?P<power>E[+-])|(?P<date>y+|m+|d+|h+|s+(?:\.0+)?|e+|aaaa?|g+|b+)|"
                     r"(?P<digit>[0#?])|(?P<mark>[.,%@/])|(?P<plain>.)", re.I | re.S)
 _COLOUR = re.compile(r"(?:black|blue|cyan|green|magenta|red|white|yellow|colou?r ?\d+|黑色|蓝色|青色|绿色|洋红|红色|白色|黄色|颜色 ?\d+)", re.I)
 
@@ -47,8 +47,12 @@ def _sections(code):
 
 def _tokens(section):
     """[(kind, text)], or None for a section with a part this reader does not reproduce."""
-    if re.search(r"\[\$[^\]]*-(?!0?409\])\w+\]", section) and re.search(r"m{3}|d{3}", section, re.I):
+    if re.search(r"\[\$[^\]]*-(?!0?409\]|0?804\])\w+\]", section) and re.search(r"m{3}|d{3}", section, re.I):
         return None  # month and weekday names in another language
+    if re.search(r"-0?804\]", section):
+        if re.search(r"m{3}", section, re.I):
+            return None
+        section = re.sub(r"d{3,}", lambda m: "aaaa" if len(m[0]) > 3 else '"周"aaa', section, flags=re.I)
     result = []
     for hit in _TOKEN.finditer(section):
         kind, text = hit.lastgroup, hit[hit.lastgroup] if hit.lastgroup else ""
@@ -77,6 +81,8 @@ def plain(value):
 def _number(value, tokens, *, signed):
     """(text, whether the text states the whole value)."""
     kinds = [kind for kind, _ in tokens]
+    if tokens == [("mark", "@")]:
+        return plain(value), True
     if "power" in kinds or ("mark", "/") in tokens or ("mark", "@") in tokens:
         return None
     if "general" in kinds:
@@ -139,6 +145,10 @@ def _date(serial, tokens, mac):
     if moment is None or any(kind in ("digit", "general", "power") for kind, _ in tokens):
         return None
     half = any(kind == "half" for kind, _ in tokens)
+    if serial < 1 and not mac and any(kind == "date" and word.lower()[0] in "yedag" for kind, word in tokens):
+        return None  # Excel shows 1900/1/0 for an empty value, which is no date
+    if any(kind == "date" and word.lower()[0] in "gb" for kind, word in tokens):
+        return None  # another calendar
     units = [(i, word.lower()[0], word.lower()) for i, (kind, word) in enumerate(tokens) if kind in ("date", "elapsed")]
     minutes = {i for n, (i, unit, word) in enumerate(units) if unit == "m" and len(word) < 3 and (
         n and units[n - 1][1] in "hs" or n + 1 < len(units) and units[n + 1][1] == "s")}
@@ -227,7 +237,7 @@ def display(lexical, code, *, mac=False, currency=True):
     if dated:
         result = _date(value, tokens, mac)
         moment = _moment(value, mac)
-        stored = plain(value) if moment is None else (
+        stored = plain(value) if moment is None or result is None and value < 1 else (
             iso(moment) if value >= 1 else iso(moment)[11:]) if "elapsed" not in {k for k, _ in tokens} else plain(value)
         if moment is not None and moment.time() == datetime.time() and value >= 1:
             stored = stored[:10]
@@ -235,6 +245,10 @@ def display(lexical, code, *, mac=False, currency=True):
         result = _number(value, tokens, signed=not pick) if tokens is not None else None
         stored = plain(value)
     if result is None:
+        bare = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]|General|E[+-]', "", parts[pick], flags=re.I)
+        moment = _moment(value, mac) if value >= 1 and re.search("[ymdhs]", bare, re.I) else None
+        if moment is not None:
+            stored = iso(moment, timed=moment.time() != datetime.time())
         return stored + "（存储值，未还原显示格式）"
     text, complete = result[0].strip(), result[1]
     if not text or not complete:
@@ -258,8 +272,11 @@ def _text(node):
             if local(item) == "t":
                 yield item.text or ""
             elif local(item) == "r":
-                yield from walk(item)
-    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), "".join(walk(node))).replace("\r\n", "\n").replace("\r", "\n")
+                mark = child(item, "rPr", "strike")
+                struck = mark is not None and mark.get("val", "1") not in ("0", "false")
+                yield from ("（带删除线：", *walk(item), "）") if struck else walk(item)
+    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), "".join(walk(node))).encode(
+        "utf-16", "surrogatepass").decode("utf-16", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _letters(column):
@@ -294,6 +311,10 @@ class Workbook:
         styles = self._first("styles")
         named = {int(row.get("numFmtId")): row.get("formatCode", "") for row in children(child(styles, "numFmts"), "numFmt")}
         self.formats = [self._format(int(row.get("numFmtId") or 0), named) for row in children(child(styles, "cellXfs"), "xf")]
+        struck = [child(font, "strike") is not None and child(font, "strike").get("val", "1") not in ("0", "false")
+                  for font in children(child(styles, "fonts"), "font")]
+        self.struck = {i for i, row in enumerate(children(child(styles, "cellXfs"), "xf"))
+                       if int(row.get("fontId") or 0) < len(struck) and struck[int(row.get("fontId") or 0)]}
 
     def _first(self, kind):
         part = next(iter(self.package.linked(self.main, kind)), None)
@@ -313,6 +334,7 @@ class Workbook:
         listed = children(child(self.root, "sheets"), "sheet")
         if len(listed) > MAX_SHEETS:
             raise ValueError("Too many sheets")
+        used = set()
         for sheet in listed:
             title = sheet.get("name", "")
             kind, part = links.get(attr(sheet, "id"), ("", None))
@@ -320,10 +342,14 @@ class Workbook:
             if kind != "worksheet" or root is None:
                 self.unread.add("图表工作表" if kind == "chartsheet" else "特殊工作表", title)
                 continue
-            if sheet.get("state") in ("hidden", "veryHidden"):
+            if hidden := sheet.get("state") in ("hidden", "veryHidden"):
                 title += "（隐藏工作表）"
-            yield from self.rows(title, root, cell_rows)
-            yield from self.around(title, part, root)
+            while title in used:
+                title += "′"
+            used.add(title)
+            for passages in (self.rows(title, root, cell_rows), self.around(title, part, root)):
+                for where, text, *aside in passages:
+                    yield (where, text, *(aside or [HIDDEN] * hidden))
         self.package.leftovers(self.unread)
 
     def rows(self, title, root, cell_rows):
@@ -356,9 +382,17 @@ class Workbook:
                 where = f"{title} · 第 {number} 行" + (f"（{'，'.join(hidden)}）" if hidden else "")
                 if cell_rows is not None:
                     cell_rows[where] = cells
-                yield where, " | ".join(f"{cell['coordinate']}　{cell['value']}" for cell in cells)
+                yield (where, " | ".join(f"{cell['coordinate']}　{cell['value']}" for cell in cells), *[HIDDEN] * bool(hidden))
 
     def value(self, cell, where):
+        """One cell that breaks the rules of the format is named, and the others are read."""
+        try:
+            return self._value(cell, where)
+        except (ValueError, LookupError, TypeError):
+            self.unread.add("无法识别的单元格", where)
+            return "（未读出：单元格内容无法识别）", None
+
+    def _value(self, cell, where):
         """(text, exact stored number), or (None, None) for an empty cell."""
         kind, node, formula = cell.get("t", "n"), child(cell, "v"), child(cell, "f")
         raw = node.text if node is not None else None
@@ -386,7 +420,7 @@ class Workbook:
         elif kind in ("str", "e"):
             text, stored = raw, None
         elif kind == "b":
-            text, stored = {"1": "TRUE", "0": "FALSE"}[raw.strip()], None
+            text, stored = {"1": "TRUE", "0": "FALSE", "true": "TRUE", "false": "FALSE"}[raw.strip()], None
         elif kind == "d":
             text, stored = raw, raw
         else:
@@ -397,6 +431,8 @@ class Workbook:
                 return lost("数值单元格", str(error))
         if not text.strip():
             return None, None
+        if int(cell.get("s") or 0) in self.struck:
+            mark += "（带删除线）"
         return (labelled(text, code) if kind in ("s", "str", "inlineStr") else text) + mark, stored
 
     def around(self, title, part, root):
@@ -409,7 +445,7 @@ class Workbook:
                 threaded.add(row.get("ref"))
                 text = child(row, "text")
                 if text is not None and (text.text or "").strip():
-                    yield self._remark(title, row.get("ref"), people.get(row.get("personId")), n), text.text
+                    yield self._remark(title, row.get("ref"), people.get(row.get("personId")), n), text.text, REMARK
         for path in self.package.linked(part, "comments"):
             notes = self.package.xml(path)
             authors = [row.text or "" for row in children(child(notes, "authors"), "author")]
@@ -418,16 +454,17 @@ class Workbook:
                 if row.get("ref") in threaded or child(row, "text") is None or not (text := _text(child(row, "text"))).strip():
                     continue
                 author = int(row.get("authorId") or 0)
-                yield self._remark(title, row.get("ref"), authors[author] if author < len(authors) else ""), text
+                yield self._remark(title, row.get("ref"), authors[author] if author < len(authors) else ""), text, REMARK
         number = 0
         for path in self.package.linked(part, "drawing"):
             drawing = self.package.xml(path)
             for anchor in drawing if drawing is not None else ():
                 corner = child(anchor, "from")
                 cell = f"{_letters(int(child(corner, 'col').text) + 1)}{int(child(corner, 'row').text) + 1}" if corner is not None else ""
-                for text in self.shapes(anchor, path, f"{title} {cell}".strip()):
+                for text, *aside in self.shapes(anchor, path, f"{title} {cell}".strip()):
                     number += 1
-                    yield f"{title} · 文本框 {number}" + (f"（{cell} 处）" if cell else ""), text
+                    note = "，".join([f"{cell} 处"] * bool(cell) + ["隐藏"] * bool(aside))
+                    yield (f"{title} · 文本框 {number}" + (f"（{note}）" if note else ""), text, *aside)
         for kind, name in (("oleObject", "嵌入对象"), ("package", "嵌入对象"), ("ctrlProp", "控件"), ("image", "图片")):
             self.unread.add(name, title, len(self.package.linked(part, kind)))
         for block in children(root, "headerFooter"):
@@ -461,23 +498,30 @@ class Workbook:
         words = re.sub(r"&(.)", "", re.sub("&&", "", text))
         return re.sub(r"&(.)", lambda m: filled.get(m[1], "&" if m[1] == "&" else ""), text).strip() if words.strip() else ""
 
-    def shapes(self, node, part, where):
+    def shapes(self, node, part, where, aside=()):
+        """(text,) of each shape, with HIDDEN after it for one that is switched off."""
         for item in node:
             name = local(item)
+            own = next((x for x in item if local(x).startswith("nv")), None)
+            if (named := child(own, "cNvPr")) is not None and named.get("hidden") in ("1", "true"):
+                aside_ = (HIDDEN,)
+            else:
+                aside_ = aside
             if name == "AlternateContent":
                 if (branch := alternative(item)) is not None:
-                    yield from self.shapes(branch, part, where)
+                    yield from self.shapes(branch, part, where, aside)
             elif name == "grpSp":
-                yield from self.shapes(item, part, where)
+                yield from self.shapes(item, part, where, aside_)
             elif name == "pic":
                 self.unread.add("图片", where)
             elif name == "contentPart":
                 self.unread.add("墨迹", where)
             elif name == "graphicFrame":
-                for inner in child(item, "graphic", "graphicData"):
+                data = child(item, "graphic", "graphicData")
+                for inner in data if data is not None else ():
                     words = diagram(self.package, part, inner) if local(inner) == "relIds" else None
                     if words:
-                        yield words
+                        yield (words, *aside_)
                     elif words is None:
                         self.unread.add("图表" if local(inner) == "chart" else "图形", where)
             elif name == "sp":
@@ -485,4 +529,4 @@ class Workbook:
                     self.unread.add("图片", where)
                 body = child(item, "txBody")
                 if body is not None and (text := drawn(body, lambda kind: self.unread.add(kind, where))).strip():
-                    yield text
+                    yield (text, *aside_)

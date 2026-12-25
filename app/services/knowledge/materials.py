@@ -68,6 +68,16 @@ def _common(ch):
         return ch in "€—·～"
 
 
+def current(block):
+    """Whether a passage is indexed. Deleted, moved and struck words are kept for the reader of the original alone."""
+    return block.get("aside") != "apart"
+
+
+def without(blocks, *kinds):
+    """The same passages at the same positions, those of these kinds without their words."""
+    return [{**block, "text": ""} if block.get("aside") in kinds else block for block in blocks]
+
+
 def tabular(name, where):
     """Whether a passage is one row of a worksheet or of a table in a document."""
     suffix = Path(name).suffix.lower()
@@ -263,16 +273,18 @@ def prepare(name, data, *, with_cells=False, scans=None, reader=READER, unread=N
     size = 0
     if scans is None:
         scans = {}
-    for label, text in sections(name, data, cell_rows=rows if with_cells else None, scans=scans,
+    for label, text, *aside in sections(name, data, cell_rows=rows if with_cells else None, scans=scans,
                                 reader=reader, unread=unread):
         size += len(text) + len(label) + 5
         if size > TEXT_LIMIT + 30:
             raise ValueError("Source exceeds trial context")
         entry = {"where":label, "text":text}
+        if aside:
+            entry["aside"] = aside[0]
         if label in rows:
             entry["cells"] = rows[label]
         items.append(entry)
-    if not items or not any(item["text"].strip() for item in items):
+    if not any(item["text"].strip() for item in items if current(item)):
         raise ValueError("No readable source")
     suffix = Path(name).suffix.lower()
     if suffix in PLAIN:
@@ -283,7 +295,7 @@ def prepare(name, data, *, with_cells=False, scans=None, reader=READER, unread=N
         except UnicodeDecodeError:
             data = plain_text(data).encode()  # the engine reads UTF-8 alone
         return (name + ".txt" if suffix == ".csv" else name), data, items
-    md = "\n\n".join(f"## {s['where']}\n\n{s['text']}" for s in items)
+    md = "\n\n".join(f"## {s['where']}\n\n{s['text']}" for s in items if current(s))
     return name + ".md", md.encode(), items
 
 
@@ -292,11 +304,13 @@ def carriers(name, data, *, scans=None, with_cells=False, spans=None, reader=REA
     engine, raw, blocks = prepare(name, data, scans=scans, with_cells=with_cells, reader=reader, unread=unread)
     if len(raw) <= 9000 and len(raw.decode("utf-8-sig")) <= 3500:
         if spans is not None:
-            spans.append([(i,0,len(row["text"])) for i,row in enumerate(blocks)])
-        return [(engine, raw, [*range(len(blocks))])], blocks
+            spans.append([(i,0,len(row["text"])) for i,row in enumerate(blocks) if current(row)])
+        return [(engine, raw, [i for i,row in enumerate(blocks) if current(row)])], blocks
     parts = []
     lines, positions, bounds = [], [], []
     for index, block in enumerate(blocks):
+        if not current(block):
+            continue
         prefix = "## " + block["where"] + "\n\n"
         remaining = block["text"]
         offset = 0
@@ -354,7 +368,7 @@ def reread(folder, item, *, with_cells=False, spans=None):
             spans.append([(i,0,len(row["text"])) for i,row in enumerate(blocks)])
         if sha256(buf).hexdigest() != item.get("engine_sha256", item["sha256"]):
             raise ValueError("Changed source projection")
-    frozen = [{"where": x["where"], "text": x["text"]} for x in blocks]
+    frozen = [{k: x[k] for k in ("where", "text", "aside") if k in x} for x in blocks]
     if item.get("locations") and frozen != item["locations"]:
         raise ValueError("Changed source locations")
     return blocks

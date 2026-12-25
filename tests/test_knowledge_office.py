@@ -94,27 +94,107 @@ def test_word_changes_keep_the_current_text_whole_and_the_deleted_apart():
     found, unread = read("修订.docx", word(CHANGED + f"<w:del>{p('')}</w:del>" + '<w:p><w:del><w:r><w:delText>整段 7.00 元</w:delText></w:r></w:del></w:p>'
                                          + '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>看不见的 8.00 元</w:t></w:r></w:p>'))
     assert found == {"正文 · 第 1 段": "合同 QH-RV-11 金额由 3,002.00 元确定",
-                     "插入 1（正文 第 1 段）": "修订中插入、尚未接受的文字：3,002.00",
-                     "删除 2（正文 第 1 段）": "修订中已删除的文字：3,001.00",
+                     "删除 1（正文 第 1 段）": "修订中已删除的文字：3,001.00",
+                     "插入 2（正文 第 1 段）": "修订中插入、尚未接受的文字：3,002.00",
                      "删除 3（正文 第 3 段）": "修订中已删除的文字：整段 7.00 元",
                      "隐藏 4（正文 第 4 段）": "隐藏文字：看不见的 8.00 元"} and not unread
 
 
-@pytest.mark.parametrize("row", [False, True])
-def test_a_deleted_amount_is_never_the_current_one(tmp_path, row):
-    gone, now = "合同 QH-RV-12 的合同金额为人民币 3,001.00 元。", "合同 QH-RV-12 的合同金额为人民币 3,002.00 元。"
-    if row:
-        cell = lambda *t: "".join(f"<w:tc>{x}</w:tc>" for x in t)
-        body = ("<w:tbl><w:tr>" + cell(p("合同编号"), p("合同金额")) + "</w:tr><w:tr><w:trPr><w:del/></w:trPr>"
-                + cell(p("QH-RV-12"), p("3,001.00 元")) + "</w:tr><w:tr>" + cell(p("QH-RV-12"), p("3,002.00 元")) + "</w:tr></w:tbl>")
-    else:
-        body = p(now) + f"<w:p><w:del><w:r><w:delText>{gone}</w:delText></w:r></w:del></w:p>"
-    doc = document(tmp_path, 1, "合同.docx", word(body))
-    text = [b["text"] for b in doc["locations"]]
-    assert all("已删除" in t for t in text if "3,001.00" in t) and any("3,001.00" in t for t in text)
+def _held(folder, name, data, claim, question="合同 QH-RV-12 的金额是多少？"):
+    doc = document(folder, 1, name, data)
     reply = [json.dumps(f'<chunk chunk_id="{c["id"]}" chunk_index="0"><content>{c["content"]}</content></chunk>') for c in doc["chunks"]]
-    for claim in (gone, "合同 QH-RV-12 的合同金额为 3,001.00 元。"):
-        assert evidence.verified_answer(tmp_path, [doc], reply, "合同 QH-RV-12 的金额是多少？", claim)[2]
+    return evidence.verified_answer(folder, [doc], reply, question, claim)[2]
+
+
+GONE, NOW = "合同 QH-RV-12 的合同金额为人民币 3,001.00 元。", "合同 QH-RV-12 的合同金额为人民币 3,002.00 元。"
+
+
+def run(text, properties="", tag="t"):
+    return f"<w:r><w:rPr>{properties}</w:rPr><w:{tag}>{text}</w:{tag}></w:r>"
+
+
+@pytest.mark.parametrize("gone", [
+    f"<w:p><w:del>{run(GONE, tag='delText')}</w:del></w:p>",
+    f"<w:p><w:del>{run('第一条说明。' + GONE, tag='delText')}</w:del></w:p>",
+    f"<w:p><w:del><w:r><w:delText>说明</w:delText><w:br/><w:delText>{GONE}</w:delText></w:r></w:del></w:p>",
+    f"<w:tbl><w:tr><w:trPr><w:del/></w:trPr><w:tc>{p('说明')}{p(GONE)}</w:tc></w:tr></w:tbl>",
+    f"<w:p><w:moveFrom>{run(GONE)}</w:moveFrom></w:p>", f"<w:p>{run(GONE, '<w:strike/>')}</w:p>",
+], ids=["sentence", "several", "break", "row", "moved", "struck"])
+def test_deleted_words_neither_prove_nor_contradict(tmp_path, gone):
+    alone = word(p("合同 QH-RV-12 正文。") + gone)
+    assert "3,001.00" not in materials.prepare("合同.docx", alone)[1].decode()
+    shown = [b["text"] for b in materials.prepare("合同.docx", alone)[2] if "3,001.00" in b["text"]]
+    assert shown and all(re.match("修订中|带删除线", text) for text in shown)
+    assert _held(tmp_path, "合同.docx", alone, GONE)
+    both = word(p(NOW) + gone)
+    assert not _held(tmp_path, "合同.docx", both, NOW) and _held(tmp_path, "合同.docx", both, GONE)
+
+
+def test_two_changes_in_one_paragraph_are_two_amounts():
+    change = lambda old, new: f"<w:del>{run(old[:1], tag='delText')}{run(old[1:], tag='delText')}</w:del><w:ins>{run(new)}</w:ins>"
+    found, _ = read("修订.docx", word(f"<w:p>{run('首付')}{change('100', '150')}{run('元，尾款')}{change('200', '250')}{run('元')}</w:p>"))
+    assert list(found.values()) == ["首付150元，尾款250元", "修订中已删除的文字：100", "修订中插入、尚未接受的文字：150",
+                                    "修订中已删除的文字：200", "修订中插入、尚未接受的文字：250"]
+
+
+STYLES = ('<w:style w:type="character" w:styleId="H"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="H2">'
+          '<w:basedOn w:val="H"/></w:style><w:style w:type="paragraph" w:styleId="P"><w:rPr><w:vanish/></w:rPr></w:style>')
+
+
+@pytest.mark.parametrize("inner", [
+    f"<w:p>{run(GONE, '<w:vanish/>')}</w:p>", f"<w:p>{run(GONE, '<w:rStyle w:val=' + chr(34) + 'H2' + chr(34) + '/>')}</w:p>",
+    f'<w:p><w:pPr><w:pStyle w:val="P"/></w:pPr>{run(GONE)}</w:p>',
+    f"<w:tbl><w:tr><w:trPr><w:hidden/></w:trPr><w:tc>{p(GONE)}</w:tc></w:tr></w:tbl>",
+    "<w:p>" + BOX.format(p(GONE)).replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>", 1) + "</w:p>",
+], ids=["run", "style", "paragraph", "row", "box"])
+def test_hidden_words_are_marked_and_prove_nothing_alone(tmp_path, inner):
+    data = word(p("合同 QH-RV-12 正文。") + inner, [("styles", "styles", STYLES)], [("s", "styles", "styles")])
+    found, _ = read("合同.docx", data)
+    assert [where[:2] for where, text in found.items() if "3,001.00" in text] == ["隐藏"]
+    assert "3,001.00" in materials.prepare("合同.docx", data)[1].decode()
+    assert _held(tmp_path, "合同.docx", data, GONE)
+
+
+def test_a_remark_can_contradict_but_not_prove(tmp_path):
+    def paper(body):
+        return word(body, [("comments", "comments", f'<w:comment w:id="0">{p(GONE)}</w:comment>')], [("c", "comments", "comments")])
+    mark = '<w:r><w:commentReference w:id="0"/></w:r>'
+    assert _held(tmp_path, "合同.docx", paper(p("合同 QH-RV-12 正文。", mark)), GONE)
+    assert _held(tmp_path, "合同.docx", paper(p(NOW, mark)), GONE)
+
+
+@pytest.mark.parametrize("state", ["hidden row", "hidden column", "hidden sheet"])
+def test_a_hidden_worksheet_amount_is_shown_with_its_place_instead_of_answered(tmp_path, state):
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet["A1"] = GONE
+    visible = BytesIO()
+    workbook.save(visible)
+    assert not _held(tmp_path, "台账.xlsx", visible.getvalue(), GONE)
+    if state == "hidden sheet":
+        workbook.create_sheet("空")
+        workbook.active = 1
+        sheet.sheet_state = "hidden"
+    elif state == "hidden row":
+        sheet.row_dimensions[1].hidden = True
+    else:
+        sheet.column_dimensions["A"].hidden = True
+    out = BytesIO()
+    workbook.save(out)
+    assert "隐藏" in materials.prepare("台账.xlsx", out.getvalue())[2][0]["where"]
+    assert _held(tmp_path, "台账.xlsx", out.getvalue(), GONE)
+
+
+def test_a_field_without_a_stored_result_leaves_a_mark():
+    char = lambda kind: f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+    code = lambda text: f"<w:r><w:instrText>{text}</w:instrText></w:r>"
+    circled = r"eq \o\ac(○,1)"
+    body = (f"<w:p>{run('编号')}{char('begin')}{code(circled)}{char('end')}{run('元')}</w:p>"
+            f"<w:p>{run('第')}{char('begin')}{code('PAGE')}{char('end')}{run('页')}</w:p>"
+            f"<w:p>{run('未关')}{char('begin')}{run('5.00 元')}</w:p>" + p("后文"))
+    found, unread = read("域.docx", word(body))
+    assert list(found.values()) == ["编号〔域〕元", "第页", "未关", "后文"]
+    assert unread == ["域 2 处（正文 第 1 段、正文 第 3 段）"]
 
 
 def test_word_symbols_fields_and_what_cannot_be_read():
@@ -167,7 +247,9 @@ ACCOUNTING = '_ "¥"* #,##0.00_ ;_ "¥"* -#,##0.00_ ;_ "¥"* "-"??_ ;_ @_ '
     ("-1250.5", "#,##0.00;(#,##0.00)", "(1,250.50)（存储值 -1250.5）"), ("-1250.5", "#,##0.00;[Red]#,##0.00", "1,250.50（存储值 -1250.5）"),
     ("1250000", "#,##0,", "1,250（存储值 1250000）"), ("125.5", '0.00"万元"', "125.50万元"), ("12", '"2026-"000', "2026-012（存储值 12）"),
     ("872", "000000", "000872"), ("1.2505E3", "General", "1250.5"), ("99.5", ";;;", "（存储值 99.5）"),
-    ("1.5", "# ?/?", "1.5（存储值，未还原显示格式）"), ("1250.5", "0.00E+00", "1250.5（存储值，未还原显示格式）"),
+    ("1.5", "# ?/?", "1.5（存储值，未还原显示格式）"), ("0", "yyyy/m/d", "0（存储值，未还原显示格式）"), ("0.5", "yyyy/m/d h:mm", "0.5（存储值，未还原显示格式）"),
+    ("46086", '[$-804]yyyy"年"m"月"d"日" dddd', "2026年3月5日 星期四"), ("46086", "[$-411]ggge", "2026-03-05（存储值，未还原显示格式）"),
+    ("46086", "@", "46086"), ("1250.5", "0.00E+00", "1250.5（存储值，未还原显示格式）"),
     ("1250", "[DBNum2]General", "1250（存储值，未还原显示格式）"), ("60", "yyyy/m/d", "60（存储值，未还原显示格式）"),
     ("1234567.891", "#,##0.###", "1,234,567.891"), ("5", "#,##0.##", "5."), ("0.5", "#.00", ".50"),
 ])
@@ -204,7 +286,7 @@ def test_one_unusual_cell_does_not_refuse_the_workbook():
             '<row r="4"><c r="A4"><v>6.2220212345678901E+18</v></c><c r="D4"><v>8</v></c><c r="E4" s="2"><v>5</v></c></row></sheetData>')
     cells = {}
     unread = []
-    for where, text in materials.sections("账.xlsx", book(rows, formats=['"¥"#,##0.00', 44]), cell_rows=cells, unread=unread):
+    for where, text, *_ in materials.sections("账.xlsx", book(rows, formats=['"¥"#,##0.00', 44]), cell_rows=cells, unread=unread):
         cells[where] = text, cells[where]
     assert {where: text for where, (text, _) in cells.items()} == {
         "表1 · 第 1 行": "A1　金额 | B1　¥1,250.50",
@@ -213,6 +295,17 @@ def test_one_unusual_cell_does_not_refuse_the_workbook():
         "表1 · 第 4 行（隐藏列 D）": "A4　（未读出：数字超过 15 位，文件没有保存末位） | D4　8 | E4　5.00（币种未写明）"}
     assert cells["表1 · 第 1 行"][1][1] == {"coordinate": "B1", "value": "¥1,250.50", "stored": "1250.5"}
     assert unread == ["公式单元格 1 处（表1 B2）", "数值单元格 1 处（表1 A4）"]
+
+
+def test_a_broken_cell_or_shape_is_named_and_the_rest_read():
+    rows = ('<sheetData><row r="1"><c r="A1" s="99"><v>1</v></c><c r="B1" t="s"><v>7</v></c><c r="C1" t="b"><v>true</v></c>'
+            '<c r="D1"><v>12<!-- x -->50</v></c><c r="E1" t="inlineStr"><is><r><rPr><strike/></rPr><t>5,000</t></r><r><t>6,000</t></r></is></c></row></sheetData>')
+    drawing = '<x:wsDr xmlns:x="u:x"><x:twoCellAnchor><x:graphicFrame/></x:twoCellAnchor></x:wsDr>'
+    found, unread = read("账.xlsx", book(rows, parts={"xl/drawings/d.xml": drawing},
+                                        links={"xl/worksheets/sheet1.xml": [("d", "drawing", "../drawings/d.xml")]}))
+    lost = "（未读出：单元格内容无法识别）"
+    assert found == {"表1 · 第 1 行": f"A1　{lost} | B1　{lost} | C1　TRUE | D1　1250 | E1　（带删除线：5,000）6,000"}
+    assert unread == ["无法识别的单元格 2 处（表1 A1、表1 B1）"]
 
 
 def test_a_placeholder_result_is_not_read_as_an_amount():
@@ -324,9 +417,24 @@ def test_pdf_notes_and_form_fields_are_read_and_pictures_named(tmp_path):
                  "<</Type/Annot/Subtype/Widget/FT/Btn/T(paid)/V/Yes/AS/Yes/Rect[10 80 20 90]/P 3 0 R/AP<</N<</Yes 4 0 R/Off 4 0 R>>>>>>",
                  page % ""])
     found, unread = read("表单.pdf", data)
-    assert found == {"第 1 页": "Amount 1.00", "第 2 页": "Amount 1.00", "第 1 页 · 表单": "amount：3,001.00\npaid：☑", "第 1 页 · 批注 1": "Note 2,001.00"}
+    assert found == {"第 1 页": "Amount 1.00", "第 2 页": "Amount 1.00", "第 1 页 · 表单": "amount：3,001.00\npaid：☑", "第 1 页 · 文本框 1": "Note 2,001.00"}
     assert unread == ["图片 2 张（第 1 页、第 2 页）"]
     assert [materials.page_number(where) for where in found] == [1, 2, 1, 1]
+
+
+def test_pdf_choices_say_what_the_page_shows_and_the_rest_is_named():
+    widget = "<</Type/Annot/Subtype/Widget/Rect[10 50 90 70]/P 3 0 R/DA(/F1 9 Tf)%s>>"
+    note = "<</Type/Annot/Subtype/%s/Rect[10 10 90 40]%s>>"
+    rows = [widget % "/FT/Ch/Ff 131072/T(cur)/Opt[[(1)(CNY)][(2)(USD)]]/V(1)", widget % "/FT/Ch/Ff 2097152/T(items)/Opt[(A)(B)(C)]/V[(A)(B)]/I[0 1]",
+            widget % "/FT/Tx/T(secret)/V(9.00)/F 2", widget % "/FT/Sig/T(sign)/V<</Type/Sig>>",
+            note % ("StrikeOut", "/QuadPoints[10 40 90 40 10 10 90 10]"), note % ("Ink", "/Contents(Ink 8.00)/InkList[[1 1 2 2]]"), note % ("FileAttachment", "")]
+    refs = " ".join(f"{n} 0 R" for n in range(6, 6 + len(rows)))
+    data = _pdf([f"<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[{refs}]/DR<</Font<</F1 5 0 R>>>>>>>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+                 f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R/Annots[{refs}]>>",
+                 "<</Length 41>>stream\nBT /F1 12 Tf 20 700 Td (Amount 1.00) Tj ET\nendstream", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", *rows])
+    found, unread = read("表单.pdf", data)
+    assert found == {"第 1 页": "Amount 1.00", "第 1 页 · 表单": "cur：CNY\nitems：A、B", "第 1 页 · 批注 1": "Ink 8.00"}
+    assert unread == ["隐藏的表单项 1 处（第 1 页）", "签名 1 处（第 1 页）", "删除线 1 处（第 1 页）", "附件 1 处（第 1 页）"]
 
 
 def test_the_file_row_names_what_was_not_read():

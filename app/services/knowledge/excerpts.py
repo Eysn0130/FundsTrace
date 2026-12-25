@@ -219,6 +219,10 @@ def units(name, blocks):
         if suffix not in PLAIN:
             close()
             group = None
+            if block.get("aside") == "apart":
+                # Its first words say that it is no current text, so it is never quoted in part.
+                result.append(Row(index, 0, len(text), _join(text), text))
+                continue
             for start, part in _paragraphs(text):
                 for row in _sentences(index, start, part):
                     result.append(row)

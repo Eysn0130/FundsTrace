@@ -7,7 +7,7 @@ import re
 from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
-from .materials import left_unread, reread
+from .materials import current, left_unread, reread
 from .reversals import left_out
 from .wiki_links import rewrite
 
@@ -249,19 +249,20 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                     blocks.append(row)
                 else:
                     blocks.append({"where":f"{row['where']} · 第 {start+1} 至 {end} 字",
-                                   "text":row["text"][start:end]})
+                                   "text":row["text"][start:end],
+                                   **({"aside":row["aside"]} if row.get("aside") else {})})
             result.append((doc["name"],blocks))
         return result
 
     def body(items):
         # A "本次登记" reference may not bridge physical blocks or originals.
-        return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
+        return "\n\n".join(b["text"] for name, blocks in items for b in blocks if not b.get("aside"))
 
     def also(text, shown, keys):
         """What the same originals say against `text`, cited part or not, unless `shown` has it already."""
         found = []
         for key in keys:
-            blocks = tuple((row["where"], row["text"]) for row in by_id[key]["locations"])
+            blocks = tuple((row["where"], row["text"]) for row in by_id[key]["locations"] if current(row))
             for record, where, sentence in left_out(text, blocks):
                 if sentence.rstrip("。；;") not in shown:
                     source = "　".join(filter(None, (record, by_id[key]["name"], where)))
@@ -274,10 +275,11 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             "> " + item.replace("\n\n", "\n>\n> ") for item in found[:5]) + more
 
     @cache
-    def records(key):
+    def records(key, proof=False):
         doc, spans, _ = docs[key]
         blocks = by_id[doc["id"]]["locations"]
-        return Records.read(blocks[i]["text"][start:end] for i, start, end in spans)
+        return Records.read(blocks[i]["text"][start:end] for i, start, end in spans
+                            if not (proof and blocks[i].get("aside")))
 
     def page_evidence(p):
         # Preserve the original engine part ids before replacing them with
@@ -296,6 +298,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 complete.append(physical)
                 if key not in cited_parts:
                     continue
+                physical = records(key, True)
                 if chunks:
                     used = [c["content"] for c in doc["chunks"]
                             if c["id"] in chunks and c.get("knowledge_id", doc_id) == key]
