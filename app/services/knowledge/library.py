@@ -11,7 +11,7 @@ import re
 
 from . import paths
 from .evidence import check_citations
-from .materials import carriers, reread, save_original, read_original
+from .materials import READER, carriers, reread, save_original, read_original
 from .review import StoredRevision, folded_slug, page_base, project
 from .engine import WeKnora, read, write, port
 
@@ -295,10 +295,11 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         known.add(digest)
         # Finish parsing the entire batch before the first call to a model.
         scans = dict((transcripts or {}).get(digest, {}))
-        plan, blocks = carriers(name, data, scans=scans)
+        unread = []
+        plan, blocks = carriers(name, data, scans=scans, unread=unread)
         if transcripts is not None and scans != transcripts.get(digest, {}):
             raise ValueError("Scan was not previewed")
-        batch.append((name, data, digest, plan, blocks, scans))
+        batch.append((name, data, digest, plan, blocks, scans, {"reader": READER, "unread": unread}))
     recompile = None
     if compile_id:
         recompile = next((d for d in docs if d["id"]==compile_id and d.get("index_only")), None)
@@ -306,10 +307,11 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
             raise ValueError("Stale deferred document")
         data = read_original(root / old, recompile)
         scans = dict(recompile.get("scans", {}))
-        plan, blocks = carriers(recompile["name"], data, scans=scans)
+        plan, blocks = carriers(recompile["name"], data, scans=scans, reader=recompile.get("reader", 1))
         if len(plan) != len(recompile["parts"]):
             raise ValueError("Changed source sections")
-        batch.append((recompile["name"], data, recompile["sha256"], plan, blocks, scans))
+        batch.append((recompile["name"], data, recompile["sha256"], plan, blocks, scans,
+                      {k: recompile[k] for k in ("reader", "unread") if k in recompile}))
     if not batch:
         raise ValueError("Missing sources")
     require_capacity(root, old, sum(len(item[1]) for item in batch))
@@ -322,7 +324,7 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         if index_only:
             set_wiki_mode(store, False)
         progress("ready", prior=len(docs))
-        for name, data, digest, plan, blocks, scans in batch:
+        for name, data, digest, plan, blocks, scans, reading in batch:
             save_original(folder, digest, data)
             pieces, collected = [], []
             for index, (engine_name, engine_data, positions) in enumerate(plan, 1):
@@ -350,7 +352,8 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
             progress("chunks", count=len(collected))
             item = {"id": pieces[0]["id"], "name": name, "sha256": digest, "bytes": len(data),
                     "engine_name": pieces[0]["engine_name"], "engine_sha256": pieces[0]["engine_sha256"],
-                    "locations": blocks, "parts": pieces, "chunks": collected, "scans": scans, "index_only":index_only}
+                    "locations": blocks, "parts": pieces, "chunks": collected, "scans": scans, "index_only":index_only,
+                    **reading}
             if recompile:
                 docs[docs.index(recompile)] = item
             else:
