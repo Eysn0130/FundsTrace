@@ -555,4 +555,4 @@ def test_a_reversal_that_may_be_of_another_row_waits_in_two_files_as_in_one(clie
     for at, part in enumerate([table] if parts == 1 else [table[:2], table[2:]]):
         _import(client, cid, f"{at}.csv", _csv(head, part))
     assert len(_money_flows(client, cid)) == left, why
-    assert left == 1 or sum(source_ledger.question_counts(int(cid))[name] for name in ("possible_reversal",)) == 1, why
+    assert left == 1 or source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1, why

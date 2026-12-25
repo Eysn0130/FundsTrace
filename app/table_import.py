@@ -1053,11 +1053,11 @@ def _heading_lines(rows):
         for cell in row or ():
             if isinstance(cell, str) and cell:
                 cell = _closed_spaces(cell)
-                if remark and not re.search("[:：=]", cell) and not _TABLE_STATEMENT.search(cell):
+                if remark and not re.search("[:：=]", cell) and not _remark_of_the_table(cell):
                     cell = ""
                 remark = bool(_REMARK_LABEL.fullmatch(cell))
                 cell = _without_guidance(_REMARK_PART.sub(
-                    lambda found: found[0] if _TABLE_STATEMENT.search(found[0]) else " ", cell))
+                    lambda found: found[0] if _remark_of_the_table(found[0]) else " ", cell))
             else:
                 remark = False
             cells.append(cell)
@@ -1076,6 +1076,13 @@ _REMARK_PART = re.compile(rf"{_REMARK_WORDS}\s*[:：=].*?(?=[\s;；,，、][^\s;
 _TABLE_STATEMENT = re.compile(r"以上|以下|本[表页户]|本(?:对账|账|清)单|本明细|本流水|本账[户号]|单位|[均皆]为|币[种别](?:为|是)|金额(?:为|是)"
                               r"|(?:账户|交易|流水|往来|存款)明细|交易流水|对账单|账单")
 _GUIDANCE = []
+
+
+def _remark_of_the_table(text):
+    """Whether a remark standing outside the transactions speaks of the table or its account: it states a currency
+    and nothing else (备注：美元账户, 备注：币种：美元), or says so in words; 备注：购汇美元 does not."""
+    words = _simplified(_REMARK_LABEL.sub("", unicodedata.normalize("NFKC", text), count=1)).strip()
+    return bool(_TABLE_STATEMENT.search(text) or _states_only_currency(words) or re.fullmatch(_foreign_currency_alternatives(), words))
 
 
 def _without_guidance(text):
@@ -6037,7 +6044,8 @@ def _cut_cells(rows, start, last, candidates, *, ended, note=False):
         length, fits only here where it did not."""
         for step in range(1, 1 + width - len(row)):
             if all(row_kinds[at] in {other[at + step] for other in entry_kinds} or at == column and _NUMBER_HEADING.search(rows[start][at + step])
-                   for at in range(column, len(row))):
+                   # A blank cell under a column every record fills shows a cell lost, not that none moved.
+                   for at in range(column, len(row)) if at == column or row_kinds[at] != "blank"):
                 lengths, right = ({len(other[at].strip()) for other in entries} for at in (column, column + step))
                 if (size := len(row[column].strip())) in right or size not in lengths:
                     return True
@@ -7785,6 +7793,20 @@ def _speaks_of(text):
     return _FLAG_SPEAKS_OF.get(text) or _FLAG_SPEAKS_OF.get(re.sub("(?:现汇|现钞|[钞汇户])$", "", text))
 
 
+def _nameable(text, code):
+    """Whether another place of the row may name the currency of a cell nobody can read: the cell writes no scale
+    (人民币万元) and speaks of no other currency (840, 韩元)."""
+    cell = unicodedata.normalize("NFKC", text).strip()
+    if not cell.isdecimal() and _SCALE_IN_CURRENCY.search(cell):
+        return False
+    bare = _source_currency(re.sub("(?:现汇|现钞|[钞汇户])$", "", cell))
+    return (_speaks_of(cell) or (bare if bare in _ISO_CURRENCIES else None)) in (None, code)
+
+
+def _all_nameable(row, candidates, code):
+    return all(_nameable(text, code) for item in candidates["currency"] if (text := _text(_value(row, item))) and not _no_entry(text))
+
+
 def _flag_currency_candidates(row, candidates, headers, cache, foreign):
     """This row's candidates, the currency its flag writes (贷-美元) added like a currency cell's.
 
@@ -7803,16 +7825,16 @@ def _flag_currency_candidates(row, candidates, headers, cache, foreign):
              if (text := _text(_value(row, item))) and not _no_entry(text)}
     if bound and bound == {currency for _, currency in found}:
         return candidates  # The row's own currency column says the same.
-    if found and bound and not bound & _ISO_CURRENCIES:
+    if table_structure_reading.open_currencies() and found and bound and not bound & _ISO_CURRENCIES:
         # Nobody can read the row's own currency cell (01): the flag names it, where nothing beside names another.
         named = {currency for _, currency in found} | {item["named_currency"] for item in candidates["currency"] if item.get("named_currency")}
-        if len(named) == 1 and named <= _ISO_CURRENCIES:
+        if len(named) == 1 and named <= _ISO_CURRENCIES and _all_nameable(row, candidates, min(named)):
             return {**candidates, "currency": [{**item, "named_currency": min(named)} for item in candidates["currency"]]}
     unbound = [_text(row[column - 1]) for column, _ in _unbound_currency_cells(row, headers, candidates, cache, deselected=True)]
     beside = [text for text in unbound if text and not _no_entry(text)]
     # A foreign currency nobody can read, beside one that is named: 外汇 is any but yuan, and 韩元 is KRW, not USD.
     others = {_source_currency(text) for text in beside} | {text for _, text in found if text not in unread} | bound
-    if others & _ISO_CURRENCIES and unread and "CNY" not in others and all(
+    if table_structure_reading.open_currencies() and others & _ISO_CURRENCIES and unread and "CNY" not in others and all(
             (said := _speaks_of(text)) is None or said in others for text in unread):
         found, unread = [(item, text) for item, text in found if text not in unread], set()
         if not found and not beside:
@@ -9208,7 +9230,7 @@ def _named_candidates(candidates, row, headers, cache):
         return candidates
     named = {_source_currency(text) for column, _ in _unbound_currency_cells(row, headers, candidates, cache, deselected=True)
              if column <= len(row) and (text := _text(row[column - 1])) and not _no_entry(text)}
-    if len(named) != 1 or not named <= _ISO_CURRENCIES:
+    if len(named) != 1 or not named <= _ISO_CURRENCIES or not _all_nameable(row, candidates, min(named)):
         return candidates
     return {**candidates, "currency": [{**item, "named_currency": min(named)} for item in candidates["currency"]]}
 
@@ -9295,6 +9317,8 @@ def _open_currency(row, currency_candidates, named):
               and (item.get("unread") or _source_currency(text) not in _ISO_CURRENCIES)]
     if not unread or any(not (cell := unicodedata.normalize("NFKC", text).strip()).isdecimal() and _SCALE_IN_CURRENCY.search(cell)
                          for text in texts):
+        return None
+    if named and not all(_nameable(text, named[0]) for text in unread):
         return None
     return "" if named else " ".join(unread[0].upper().split())[:40]
 
@@ -10440,7 +10464,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     currency = currencies[0] if currencies else open_currency or ("CNY" if default_cny or blank_cny else "")
     # A money cell written with an RMB or CNY mark states CNY like such a heading (F8).
     unit_currencies = {candidate.get("unit_currency") or "CNY" for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if _text(_value(row, candidate)) and (candidate.get("unit_currency") or _written_cny(_value(row, candidate)))}
-    if open_currency and len(unit_currencies) == 1 and not any(item.get("refuted_code") or item.get("unread") for item in currency_candidates):
+    if open_currency and len(unit_currencies) == 1 and not any(item.get("refuted_code") or item.get("unread") for item in currency_candidates) and _nameable(
+            open_currency, min(unit_currencies)):
         # The money column says which currency the code stands for.
         [currency], open_currency = unit_currencies, ""
         notes["currency_basis"] = MONEY_NAMES_CURRENCY_BASIS
@@ -10823,7 +10848,7 @@ def _booked_amount(row, headers, candidates, declared=None, unread="", accounts=
     # booked currency takes it too, and the third value says it was blank.
     column = currencies[0] if currencies else account[0] if len(account) == 1 else None
     raw = _text(row[column]) if column is not None and column < len(row) else ""
-    if raw and _no_entry(raw):
+    if raw and _no_entry(raw) and table_structure_reading.open_currencies():
         raw = ""
     elsewhere = () if raw or currencies else elsewhere
     if len(elsewhere) > 1:
@@ -15429,6 +15454,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     asked_states = set()  # Members whose unexplained status codes were asked about.
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
+    asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
     failed_facts, two_ended, idle_numbers, row_ends = [], [], set(), {}
     # The closed members of a frozen archive reading: their adapter decides their money.
@@ -16470,7 +16496,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 elif (block_currency and in_block and result is not None and result["currency"] != block_currency
                       # Which of two amounts was read, and in which currency, was told by the pair itself.
                       and not paired
-                      and not (table_structure_reading.exported_codes() and (parsed_details.get("currency_basis") or "").startswith(OPEN_CURRENCY_BASIS))
+                      and not (table_structure_reading.exported_codes() and (parsed_details.get("currency_basis") or "").startswith(
+                          (OPEN_CURRENCY_BASIS, FLAG_CURRENCY_BASIS)))
                       and not (sign_reading and _booked_amount(row, headers, row_candidates, declared_account_currency))):
                     # Two foreign currencies contradict each other alike; a card's booked currency is told apart below.
                     question = currency_questions.get(block_line)
@@ -16482,6 +16509,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if open_currency:
                     # The table has no currency column and names a foreign currency elsewhere: the row counts, in no
                     # currency, and the line that names it is asked about once.
+                    named_there = question or currency_reason
                     result = {**result, "currency": ""}
                     parsed_details.update(currency_basis=UNBOUND_CURRENCY_BASIS, reason=currency_reason.replace("金额待核", "本行照常计入，币种待定"),
                                           flow_sha256=flow_digest(result),
@@ -16577,6 +16605,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         result = {**result, "amount": amount_value, "currency": currency_value}
                         parsed_details["flow_sha256"] = flow_digest(result)
                     parsed_details.pop("source_ledger_evidence", None)
+                if (open_currency and result is not None and table_structure_reading.exported_codes()
+                        and named_there not in asked_lines and table_amount_sign.QUESTION not in parsed_details):
+                    asked_lines.add(named_there)
+                    parsed_details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                        {"cny", "other"}, _question_cells(row, row_candidates, currency=True), parsed_details["reason"], field="currency")
                 if (profile in BANK_FEEDBACK39_WORKBOOK_PROFILES and result is not None
                         and not _bank39_reported_endpoints(row, row_candidates, result)):
                     result, disposition, reason = None, "unresolved", "missing_identity"

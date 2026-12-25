@@ -1434,3 +1434,19 @@ def test_a_new_counterparty_account_in_its_place_is_taken_from_a_cut_row(table, 
     # The account's cell itself missing, all to its right has moved: nothing of the row is booked.
     record, row = read_last([*last[:place - 1], *last[place:width]])
     assert row is None and record["disposition"] == "unresolved"
+
+
+@pytest.mark.parametrize("tail", ["90415183035502084,,", "13948293509,,", "90415183035502084,,货款"])
+def test_a_blank_cell_does_not_show_that_no_number_moved(tail):
+    """The last row lost the counterparty's blank cell: the serial number stands in its place, a blank one in that of a
+    name every row writes. The payment counts, the number is nobody's."""
+    head = "交易时间,本方账号,收付标志,交易金额,余额,对方账号,流水号,对方户名,摘要"
+    phone = tail.startswith("139")
+    serials = ["13912345678", "13812345678", "13712345678"] if phone else ["90415183035502081", "90415183035502082", "90415183035502083"]
+    rows = [f"2024-01-0{day} 10:00:00,6222020200011234567,进,10.00,{1000 + 10 * (day - 1)}.00,{peer},{serial},合成甲,货款"
+            for day, (peer, serial) in enumerate(zip(("6217000010001234567", "", "6217000010001234567"), serials), 1)]
+    text = "\n".join([head, *rows, f"2024-01-04 10:00:00,6222020200011234567,进,59.00,1079.00,{tail}"]) + "\n"
+    plan = table_import.parse(text.encode(), suffix=".csv", _structure_reading=True, _amount_sign=True, _auto_event_profile=True,
+                              _retain_physical_csv=True, _ordinary_source_posting=True)
+    assert [str(row["amount"]) for row in plan["rows"]] == ["10.00", "10.00", "10.00", "59.00"]
+    assert plan["rows"][-1]["payer_account"] == "" and "对方账号" in plan["records"][-1]["details"]["table_structure_basis"]

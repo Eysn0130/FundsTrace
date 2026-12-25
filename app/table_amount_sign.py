@@ -708,14 +708,20 @@ _FLAG_OWN_CURRENCY = re.compile(
 _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（）<>《》\[\]【】+\s]+")
 
 
-@lru_cache(4096)
 def compound_flag(value):
+    from . import table_structure_reading
+    return _compound_flag(value, table_structure_reading.open_currencies())
+
+
+@lru_cache(4096)
+def _compound_flag(value, joined):
     """What each part of a flag of several parts writes out (借-人民币, C-贷-CNY, 贷-冲正, 借:转账); None for one part.
 
     currencies: every currency a part names, None among them for one that is foreign and not read (韩元, US$), whose
     writing is ``unread``.
     direction and mark (as marked() reads it): None unless every part is known and none contradicts another, so
-    借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances."""
+    借-待定, 借-未冲正, 贷-冲正:N and C-借-USD leave the direction to the balances. ``joined``: a word of direction
+    is read off the currency it is written onto (840借), since table-structure-reading-v14."""
     from .table_import import _CURRENCY, _ISO_CURRENCIES, _format_text_names_other_currency, _simplified
     names = {**dict.fromkeys(_ISO_CURRENCIES), **_CURRENCY}
     text = _simplified(unicodedata.normalize("NFKC", value or "")).strip().upper()
@@ -752,8 +758,8 @@ def compound_flag(value):
             currencies.add(None)
             unread.append(bare(part))
             name = bare(part)
-            known &= bool(_FLAG_FOREIGN.fullmatch(name))  # No more than the currency: 韩元, US$; not 韩元未付.
-            if name != part and (side := flag_word(part.replace(name, "", 1).lower(), beside=False)):
+            known &= bool(_FLAG_FOREIGN.fullmatch(name if joined else part))  # No more than the currency: 韩元, US$; not 韩元未付.
+            if joined and name != part and (side := flag_word(part.replace(name, "", 1).lower(), beside=False)):
                 sides.add(side)  # 借日币, 840借
         elif part not in _FLAG_BESIDE:
             known = False  # Neither a word above nor a bank's own code.
