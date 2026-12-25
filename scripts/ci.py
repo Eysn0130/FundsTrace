@@ -21,6 +21,7 @@ AWAIT_TRAIN = (
     "本 PR 的自身检查已通过。全量 Python 测试随集成车次（train/ 分支）或 full-ci 标签运行，"
     "之前 PR required 保持等待，不能合并。"
 )
+INTO_TRAIN = "本 PR 的自身检查已通过，可按复核结论并入车次分支。全量 Python 测试由该车次合入 main 前运行。"
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
 PYTHON_SHARDS = 32
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
@@ -264,7 +265,8 @@ def main(argv=None):
             complete = check_gate(json.loads(os.environ.get("CI_NEEDS", ""))) and args.base_ref == "main"
             if complete != (args.check_name == REQUIRED_CHECK):
                 raise ValueError(f"{args.check_name!r} is the wrong name for this result")
-            print("CI gate passed" if complete else f"::notice title=等待集成车次::{AWAIT_TRAIN}")
+            waiting = AWAIT_TRAIN if args.base_ref == "main" else INTO_TRAIN
+            print("CI gate passed" if complete else f"::notice title=等待集成车次::{waiting}")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"CI {args.command} failed: {error}", file=sys.stderr)
         return 1
