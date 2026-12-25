@@ -4,7 +4,7 @@ name: Rust module
 # returns, and loads from the packaged backend. Synthetic inputs only.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     paths:
       - native/**
       - app/native.py

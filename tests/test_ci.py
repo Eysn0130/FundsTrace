@@ -469,11 +469,11 @@ class AwaitTrainTests(unittest.TestCase):
             needs["affected"] = {"result": "success"}
         return needs
 
-    def gate(self, needs, name):
+    def gate(self, needs, name, base="main"):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, {"CI_NEEDS": json.dumps(needs)}), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
-            return ci.main(["gate", "--check-name", name]), stdout.getvalue(), stderr.getvalue()
+            return ci.main(["gate", "--check-name", name, "--base-ref", base]), stdout.getvalue(), stderr.getvalue()
 
     def test_python_change_without_full_run_passes_its_own_checks_but_not_the_required_one(self):
         for others in ((), ("react",), ("desktop",), ("react", "desktop")):
@@ -489,6 +489,14 @@ class AwaitTrainTests(unittest.TestCase):
         for needs in (needs_for("python"), needs_for("react"), self.light("react"), self.light()):
             self.assertEqual(self.gate(needs, "PR required")[0], 0)
             self.assertEqual(self.gate(needs, self.waiting_name())[0], 1)
+
+    def test_a_pr_into_a_train_branch_never_reports_the_required_check(self):
+        for needs in (needs_for("python"), self.light("python"), needs_for("react"), self.light("desktop"), self.light()):
+            self.assertEqual(self.gate(needs, "PR required", "train/113-next")[0], 1)
+            self.assertEqual(self.gate(needs, self.waiting_name(), "train/113-next")[0], 0)
+        broken = self.light("python")
+        broken["affected"]["result"] = "failure"
+        self.assertEqual(self.gate(broken, self.waiting_name(), "train/113-next")[0], 1)
 
     def test_every_light_job_must_succeed_while_waiting(self):
         for job in ("affected", "upgrade", "react", "desktop"):
@@ -518,8 +526,9 @@ class AwaitTrainTests(unittest.TestCase):
     def waiting_name(self):
         """The workflow's other name, with the exact condition under which it is used."""
         workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
-        names = re.findall(r"^ +(?:name|CHECK_NAME): \$\{\{ needs\.plan\.outputs\.python == 'true' && "
-                           r"needs\.plan\.outputs\.full == 'false' && '([^']+)' \|\| 'PR required' \}\}$",
+        names = re.findall(r"^ +(?:name|CHECK_NAME): \$\{\{ \(github\.base_ref != 'main' \|\| "
+                           r"needs\.plan\.outputs\.python == 'true' && "
+                           r"needs\.plan\.outputs\.full == 'false'\) && '([^']+)' \|\| 'PR required' \}\}$",
                            workflow, re.MULTILINE)
         self.assertEqual(len(names), 2)  # The job's name and the name the gate verifies.
         self.assertEqual(names[0], names[1])
@@ -534,9 +543,10 @@ class AwaitTrainTests(unittest.TestCase):
 
     def test_workflow_runs_python_only_on_trains_or_full_ci(self):
         workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [main, 'train/**']", workflow)
         self.assertIn("types: [opened, synchronize, reopened, labeled]", workflow)
-        self.assertIn("FULL: ${{ startsWith(github.head_ref, 'train/') || "
-                      "contains(github.event.pull_request.labels.*.name, 'full-ci') }}", workflow)
+        self.assertIn("FULL: ${{ github.base_ref == 'main' && (startsWith(github.head_ref, 'train/') || "
+                      "contains(github.event.pull_request.labels.*.name, 'full-ci')) }}", workflow)
         self.assertIn('--full "$FULL"', workflow)
         self.assertIn("full: ${{ steps.plan.outputs.full }}", workflow)
         self.assertIn("if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'", workflow)
@@ -553,7 +563,8 @@ class AwaitTrainTests(unittest.TestCase):
         required = workflow.split("  required:\n", 1)[1]
         self.assertIn("if: ${{ always() }}", required)
         self.assertIn(f"needs: [{', '.join(ci.JOBS)}]", required)
-        self.assertIn('gate --check-name "$CHECK_NAME"', required)
+        self.assertIn("BASE_REF: ${{ github.base_ref }}", required)
+        self.assertIn('gate --check-name "$CHECK_NAME" --base-ref "$BASE_REF"', required)
 
 
 class CommandTests(unittest.TestCase):
@@ -576,7 +587,7 @@ class CommandTests(unittest.TestCase):
         for raw, expected in ((json.dumps(needs_for()), 0), ("not json", 1), ("{}", 1), ("", 1)):
             with self.subTest(raw=raw), patch.dict(os.environ, {"CI_NEEDS": raw}):
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                    self.assertEqual(ci.main(["gate", "--check-name", "PR required"]), expected)
+                    self.assertEqual(ci.main(["gate", "--check-name", "PR required", "--base-ref", "main"]), expected)
 
 
 if __name__ == "__main__":
