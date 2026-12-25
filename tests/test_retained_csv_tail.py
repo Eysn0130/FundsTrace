@@ -1,6 +1,7 @@
 """Normal API custody of CSVs with physically absent final cells."""
 import csv
 import io
+import re
 
 import pytest
 
@@ -8,6 +9,14 @@ from app import table_structure_reading
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_reported_endpoint_refresh import poll
+
+
+@pytest.fixture(autouse=True)
+def earlier_reading(request, monkeypatch):
+    """The profiles of a retained tail are what sessions read before table-structure-reading-v15 hold. Since then the
+    desktop's entry counts the full rows as the ordinary one does and holds the short record alone (F91)."""
+    if not re.match("test_(?:ordinary_entry|today)", request.node.name):
+        monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
 
 
 def source(width=37, *, variant=None):
@@ -125,6 +134,21 @@ def test_suspect_ragged_csv_is_not_admitted_by_tail_source_route(client, make_ca
     assert result.status_code == 400
     assert result.json()["error"]["code"] == "invalid_table_file"
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+
+
+@pytest.mark.parametrize("variant,counted,held", [
+    ("middle_short", [2, 4], [3, 5]), ("nonblank_suffix", [2, 3, 4], [5]), ("typed_shift", [2, 3, 4], [5]), ("wide_record", [2, 4], [3, 5]),
+    ("new_header", [2, 3], [5]), ("known_lost_role", [2, 3, 4], [5])])
+def test_today_a_ragged_record_waits_alone_whatever_the_entry(client, make_case, monkeypatch, variant, counted, held):
+    """The desktop with its models reads as the ordinary entry does: one record's width keeps no other from counting."""
+    raw, _ = source(variant=variant)
+    for trial in (False, True):
+        if trial:
+            enable_trial(client, monkeypatch)
+        view = preview(client, make_case(f"SYN {variant} {trial}"), raw)
+        assert (view["table_summary"]["profile"], view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (
+            "funds-trace-table-v69", len(counted), len(held))
+        assert view["table_summary"]["reason_counts"]["row_width"] == len(held)
 
 
 def test_ordinary_entry_keeps_a_short_tail_as_source_only_and_trial_does_not_take_over_a_valid_csv(

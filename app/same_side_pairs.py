@@ -54,6 +54,7 @@ import json
 import re
 
 from . import counterparty, db, importer, table_import
+from .principal_ledger import KNOWN_CURRENCIES
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
@@ -720,18 +721,27 @@ def _two_numbers(case_id):
     """
     from . import table_structure_reading, time_precision
     from .services import import_reprints
+    from .source_ledger import open_currency_twins_sql
+    # One table writes one currency for all numbers of the posting, though another original names it for one alone
+    # (``open_currency_twins_sql``): its rows are compared by the cell as written, a print not counted for the one kept.
+    book = _book(case_id)
+    prints, written = ("", "a.currency") if book == "flows" else (f"""
+            join (select f.id flow_id,coalesce(t.kept_id,f.id) kept_id,f.currency written from flows f
+                  left join ({open_currency_twins_sql(int(case_id))}) t on t.case_id=f.case_id and t.flow_id=f.id
+                  where f.case_id={int(case_id)}) p on p.kept_id=a.id""", "p.written")
+    printed = "p.flow_id" if prints else "a.id"
     found = db.q_raw(f"""
             with legs as materialized (
               select f.id,f.self_account own,coalesce(l.ledger,f.self_account) book,trim(coalesce(f.self_name,'')) holder,f.currency,f.amount,
                      f.payer_account=f.self_account paid,f.trade_time_utc is not null utc,coalesce(f.trade_time_utc,f.trade_time) moment,
                      f.balance,f.trade_time,coalesce(trim(f.trade_no),'') number,
                      coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
-              from {_book(case_id)} f left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
+              from {book} f left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
               where f.case_id=? and coalesce(f.self_account,'')<>'' and f.amount<>0 and f.trade_time is not null
                 and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
                 and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), alike as materialized (
-              select * from legs window slot as (partition by moment,utc,amount,currency,paid)
+              select * from legs window slot as (partition by moment,utc,amount,{"currency," if book == "flows" else ""}paid)
               qualify min(book) over slot<>max(book) over slot
             ), placed as (
               select distinct a.* replace(coalesce(case when contains(r.details_json,'{import_reprints.OWN_NAME}') then
@@ -740,13 +750,14 @@ def _two_numbers(case_id):
                        coalesce(case when contains(r.details_json,'{import_reprints.OWN_NUMBER}') then
                        trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
                                                 '$.duplicate_support.{import_reprints.OWN_NUMBER}')) end,a.number) as number),
-                     r.source_id,r.member_path from alike a join flow_sources fs on fs.case_id=? and fs.flow_id=a.id
+                     r.source_id,r.member_path,{written} written from alike a{prints}
+              join flow_sources fs on fs.case_id=? and fs.flow_id={printed}
               join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
               join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
               where r.disposition in ('imported','duplicate')
             )
-            select * from placed window held as (partition by source_id,member_path,moment,utc,amount,currency,paid),
-              one as (partition by source_id,member_path,moment,utc,amount,currency,paid,holder)
+            select * from placed window held as (partition by source_id,member_path,moment,utc,amount,written,paid),
+              one as (partition by source_id,member_path,moment,utc,amount,written,paid,holder)
             qualify min(book) over one<>max(book) over one or min(holder) over held='' and min(book) over held<>max(book) over held""",
                       [case_id, case_id, case_id])
     if not found:
@@ -755,7 +766,7 @@ def _two_numbers(case_id):
     _filled(case_id, legs.values())
     rows, confirmed = _rows(case_id, sorted(legs)), _confirmed(case_id, legs)
     minutes = time_precision.whole_minutes(case_id, {flow_id: row["trade_time"] for flow_id, row in legs.items()})
-    slots, written = defaultdict(dict), defaultdict(dict)
+    slots, lines_of = defaultdict(dict), defaultdict(dict)
     for place in found:
         # The number as this table writes it, whichever file booked the posting.
         row = legs[flow_id := place["id"]]
@@ -769,16 +780,16 @@ def _two_numbers(case_id):
         row["reading"], row["digits"] = reading, number.lstrip("0") if number.isdecimal() else reading
         row["left"] = row["balance"] or None
         row["clocked"] = (row["utc"] or row["trade_time"].time() != time.min) and flow_id not in minutes
-        slot = place["source_id"], place["member_path"], row["moment"], row["utc"], row["amount"], row["currency"], row["paid"]
+        slot = place["source_id"], place["member_path"], row["moment"], row["utc"], row["amount"], place["written"], row["paid"]
         held = slots[slot]
-        if flow_id not in written[slot] or row["number"] < written[slot][flow_id]["number"]:
-            written[slot][flow_id] = row
+        if flow_id not in lines_of[slot] or row["number"] < lines_of[slot][flow_id]["number"]:
+            lines_of[slot][flow_id] = row
         # The holder as this table writes it, whichever file booked the posting.
         held[flow_id] = max(held.get(flow_id, ""), place["holder"])
     if not slots:
         return set(), set(), {}
     order = {flow_id: (_stable(rows[flow_id]), flow_id) for flow_id in set().union(*slots.values())}
-    slots = sorted(((flows, written[slot]) for slot, flows in slots.items()), key=lambda entry: sorted(map(order.get, entry[0])))
+    slots = sorted(((flows, lines_of[slot]) for slot, flows in slots.items()), key=lambda entry: sorted(map(order.get, entry[0])))
     joined = _Classes()
     for flows, lines in slots:
         sure = defaultdict(lambda: defaultdict(list))
@@ -1340,9 +1351,13 @@ def _groups(case_id):
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in (*link_rows.items(), *half_rows.items(), *dated_rows.items(), *listed_rows.items(), *carded_rows.items()):
         rows.setdefault(flow_id, found)
+    book, unread = _book(case_id), set()
+    if book != "flows":
+        unread = {row["id"] for row in db.q_raw(f"""select id from {book} where case_id=? and id in (select unnest(?::bigint[]))
+            and upper(trim(coalesce(currency,''))) not in (select unnest(?::varchar[]))""", [case_id, sorted(rows), list(KNOWN_CURRENCIES)])}
     for flow_id, found in rows.items():
         for row in found:
-            row["lesser"] = flow_id in undated or flow_id in repeats
+            row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats
             row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
             row["known"] = flow_id in known
     groups = []
@@ -1771,7 +1786,7 @@ def _printed_again(case_id, asked):
             select f.*,f.self_account is not distinct from f.payer_account pays,
                 case when f.self_account is not distinct from f.payer_account then f.payee_account else f.payer_account end other,
                 trim(case when f.self_account is not distinct from f.payer_account then f.payee_name else f.payer_name end) called
-            from flows f where f.case_id=$case and coalesce(f.self_account,'')<>'' and f.trade_time is not null and f.balance is not null
+            from {_book(case_id)} f where f.case_id=$case and coalesce(f.self_account,'')<>'' and f.trade_time is not null and f.balance is not null
               and trim(coalesce(f.trade_no,''))<>'' and not {blank('f.trade_no')}),
         numbered as materialized (
             select f.id,f.trade_time,f.trade_time_utc,f.amount,f.currency,f.balance,trim(f.trade_no) trade_no,f.pays,
@@ -1942,7 +1957,7 @@ def rebuild(case_id):
         for root, found in roots.items():
             if len(found) > 1:
                 # The kept record by its original rows, never by import order (ruling on 4e3a1a2): the one with a
-                # time, or with an own account, where the other export writes none.
+                # currency, a time, or an own account, where the other export writes none.
                 kept = min(found, key=lambda flow_id: (rows[flow_id][0]["lesser"], _stable(rows[flow_id]), flow_id))
                 folds += [(flow_id, kept) for flow_id in found]
         if not group["relation"] and not group["links"]:

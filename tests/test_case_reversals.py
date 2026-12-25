@@ -280,6 +280,41 @@ def test_a_reversal_another_file_prints_without_its_wording(client, make_case, o
     assert ("0000SYNA", "0000SYNB", "300.00") not in flows and len(flows) == 2 + counted
 
 
+def _changed(row, **cells):
+    return [cells.get(name, value) for name, value in zip(HEAD, row)]
+
+
+def _dated(rows, **cells):
+    return [_changed([row[0][:10], *row[1:]], **cells) for row in rows]
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
+@pytest.mark.parametrize("case,counted,dots", [
+    # A day alone does not say that the rows are one, though all else they write agrees: asked, not passed over.
+    ("days, no number", 1, 1), ("day beside a clock", 1, 1), ("a clock beside the day", 1, 1),
+    # The four that prove it are written alike, and the bank writes the other party in another way.
+    ("another account", 0, 0), ("another name", 0, 0)])
+def test_a_reversal_without_its_wording_beside_a_day_or_another_party(client, make_case, order, case, counted, dots):
+    cid, said, bare = make_case(case), [*BEFORE, PAID, BACK], [*BEFORE, PAID, _changed(BACK, 摘要="")]
+    files = {"days, no number": (_dated(said, 交易流水号=""), _dated(bare, 交易流水号="")),
+             "day beside a clock": (_dated(said), bare), "a clock beside the day": (said, _dated(bare)),
+             "another account": (said, [*bare[:3], _changed(bare[3], 对方账号=C)]),
+             "another name": (said, [*bare[:3], _changed(bare[3], 对方账号="", 对方户名="某清算户")])}[case]
+    _load(client, cid, **{name: files[name == "bare"] for name in order})
+    flows = _money_flows(client, cid)
+    assert [flow[2] for flow in flows].count("300.00") == counted and _dots(client, cid) == dots
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("whole", "part"))))
+@pytest.mark.parametrize("unread", ["whole", "part"])
+def test_a_payment_taken_back_in_a_file_whose_currency_nobody_can_read(client, make_case, order, unread):
+    """The pair stands in one file, its payment again in another; one of the two writes a currency no rule knows."""
+    cid, files = make_case("币种认不出"), {"whole": [*BEFORE, PAID, BACK], "part": [*BEFORE, PAID]}
+    files[unread] = [_changed(row, 币种="SYN-UNREAD") for row in files[unread]]
+    _load(client, cid, **{name: files[name] for name in order})
+    assert "300.00" not in [flow[2] for flow in _money_flows(client, cid)] and _dots(client, cid) == 0
+
+
 def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
     from app import analysis_snapshot, same_side_pairs
     from app.services import case_database

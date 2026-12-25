@@ -22,6 +22,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
+from .principal_ledger import KNOWN_CURRENCIES
 from .source_ledger import open_currency_twins_sql, settled_flows_sql
 from .table_cancellation_links import active_support_sql
 
@@ -230,6 +231,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
                 sources={row["source_id"]}, told={row["source_id"]}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
+    _name_currencies(books)
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
     owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
     for book, facts in books.items():
@@ -237,6 +239,37 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             for fact in facts:
                 fact["owed"] = True
     return books
+
+
+def _name_currencies(books):
+    """Move a pair kept out whose currency nobody can read, or a row of one, to the currency the other original names.
+
+    ``open_currency_twins_sql`` does so for the rows that are flows, on the same terms: one moment, amount, balance and
+    way, a transaction number or a clock, and one currency alone among those who name it."""
+    unread = [key for key in books if key[1] not in KNOWN_CURRENCIES]
+    if not unread:
+        return
+    told = defaultdict(list)
+    for (own, currency), facts in books.items():
+        for fact in facts:
+            if fact["balance"] is not None:
+                told[own, fact["time"], fact["amount"], fact["balance"]].append((currency, fact))
+
+    def named(own, fact):
+        return {currency for currency, other in told.get((own, fact["time"], fact["amount"], fact["balance"]), ())
+                if currency in KNOWN_CURRENCIES and (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]
+                and sign._read(fact, {}) == sign._read(other, {}) and (
+                    fact["number"] == other["number"] and (fact["number"] or not fact["midnight"])
+                    or bool(fact["number"]) != bool(other["number"]) and not fact["midnight"])}
+
+    for own, currency in unread:
+        facts = books.pop((own, currency))
+        said = {fact["record"]: named(own, fact) for fact in facts}
+        for fact in facts:
+            # The two rows of a pair stand in one currency, whichever of them the other original prints.
+            found = said[fact["record"]] | (said.get(fact["partner"], set()) if fact["kept"] else set())
+            found = found.pop() if len(found) == 1 else currency
+            books[own, found].append({**fact, "currency": found})
 
 
 def _position(row):
@@ -304,7 +337,7 @@ def _pairs(facts):
                         continue
                 elif not _alike(posting, fact) or _same_posting(posting, fact) != certain:
                     continue
-                if not certain and dated and not fact["reversal"]:
+                if not certain and dated and not fact["reversal"] and not (unworded and _same_posting(posting, fact)):
                     continue  # A day alone says too little for a question. A reversal, though, looks for no other original.
                 gone.add(id(fact))
                 files |= fact["sources"]
@@ -382,8 +415,9 @@ def _alike(first, second):
 def _unworded(reversal, original, fact):
     """Whether a row that does not say 冲正 may be this reversal, printed by a file without its wording: nothing both
     write differs, and it moves the money back the way the original moved it."""
-    return (_printed_whole(reversal, fact) or original is not None and sign._read(original, {}) != sign._read(fact, {})) and (
-        sign._one_party(reversal, fact) and all(not reversal[key] or not fact[key] or reversal[key] == fact[key] for key in ("number", "balance", "sub")))
+    return (_printed_whole(reversal, fact) or original is not None and sign._read(original, {}) != sign._read(fact, {})
+            and sign._one_party(reversal, fact)) and all(
+        not reversal[key] or not fact[key] or reversal[key] == fact[key] for key in ("number", "balance", "sub"))
 
 
 def _printed_whole(reversal, fact):
@@ -447,5 +481,5 @@ def note(case_id, flow_id):
                 "两条都保留原行，不计入统计和画布。")
     if not row["reason_code"] or row["reason_code"] not in (sign.PAIRED, "matched_cancellation"):
         return f"本行可能冲正《{row['filename']}》第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
-    return (f"《{row['filename']}》第 {row['source_row']} 行的时间、金额、对方与本行相同，在那份文件里已配成一对冲正；"
-            "余额和流水号还不足以证明是同一笔，本行照常计入，待判定。")
+    return (f"《{row['filename']}》第 {row['source_row']} 行与本行时间对得上、金额相同，在那份文件里已配成一对冲正；"
+            "时间、余额和流水号还不足以证明是同一笔，本行照常计入，待判定。")
