@@ -55,8 +55,8 @@ for _ in range(2000):
         break
     time.sleep(.005)
 print(json.dumps({'stage':job['stage'],'ok':job['result']['ok'] if job['result'] else None}))
-db._con.close()
-db._con=None
+# As the application's shutdown does: the background reading ends before the database closes.
+db.close()
 '''
 
 # A restart with no user action: the application starts and the import record is only read.
@@ -87,8 +87,8 @@ counts={table:db.q(f'select count(*) n from {table}')[0]['n'] for table in ('flo
 amounts=sorted(row['amount'] for row in db.q_raw('select cast(amount as varchar) amount from flows'))
 print(json.dumps({'stage':job['stage'],'error_code':job.get('error_code'),'ok':job['result']['ok'] if job.get('result') else None,
                   'attempt':item['attempt'],'resumed':item.get('resumed_after_restart'),'counts':counts,'amounts':amounts}))
-db._con.close()
-db._con=None
+# As the application's shutdown does: the background reading ends before the database closes.
+db.close()
 '''
 
 
@@ -119,6 +119,40 @@ def test_a_commit_killed_mid_write_completes_on_the_next_start_exactly_once(tmp_
     again = run(RESTART, runtime, tmp_path, crash=False)
     assert again.returncode == 0, again.stdout + again.stderr
     assert json.loads(again.stdout)["counts"] == {"flows": 3, "batches": 1, "flow_sources": 3, "import_sources": 1}
+
+
+# The program closes while a long statement of the import runs; the host ends the process that does not
+# finish closing in its time.
+CLOSED = IMPORT.split("if os.environ['CRASH']=='1':")[0] + r"""
+import threading
+writing=threading.Event()
+real_insert=db.insert_dataframe
+def slow_insert(*args):
+    real_insert(*args)
+    writing.set()
+    db.q_raw('select count(*) n from range(100000000000) t(i) where i%7=3')
+db.insert_dataframe=slow_insert
+imports.commit(str(cid),preview['import_id'],CommitRequest(mode=preview['mode'],mapping=preview['mapping'],mark_accounts=[]))
+assert writing.wait(30)
+closing=threading.Thread(target=db.close,args=(0.05,),daemon=True)
+closing.start()
+closing.join(2)
+os._exit(79)
+"""
+
+
+def test_an_import_the_program_closed_over_is_redone_on_the_next_start(tmp_path):
+    """Closing never ends the statement of an import: ended, it reported a failure, which no start redoes
+    (review of 2026-12-24)."""
+    runtime = tmp_path / "关闭 重启"
+    closed = run(CLOSED, runtime, tmp_path, crash=False)
+    assert closed.returncode == 79, closed.stdout + closed.stderr
+    restarted = run(RESTART, runtime, tmp_path, crash=False)
+    assert restarted.returncode == 0, restarted.stdout + restarted.stderr
+    left = json.loads(restarted.stdout)
+    assert (left["stage"], left["attempt"], left["resumed"]) == ("done", 2, True)
+    assert left["counts"] == {"flows": 3, "batches": 1, "flow_sources": 3, "import_sources": 1}
+    assert left["amounts"] == ["0.67", "123.45", "88.00"]
 
 
 # A start after an update, stopped inside the redo: right after its preview of
@@ -183,8 +217,7 @@ print(json.dumps({'listed':listed,'sessions':[row['import_id'] for row in db.q_r
                   'queued':db.q_raw('select count(*) n from import_file_gc')[0]['n'],
                   'staged':db.q_raw('select count(*) n from import_upload_staging')[0]['n'],
                   'flows':db.q_raw('select count(*) n from flows')[0]['n'],'batches':db.q_raw('select count(*) n from batches')[0]['n']}))
-db._con.close()
-db._con=None
+db.close()
 """
 
 

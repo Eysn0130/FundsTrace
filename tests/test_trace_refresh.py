@@ -91,10 +91,14 @@ def test_automatic_drawing_that_failed_is_completed_on_opening_as_if_it_had_not(
     def broken(*args, **kwargs):
         raise RuntimeError("synthetic failure")
     monkeypatch.setattr(tracing, "between_mains", broken)
+    # The next import has the background take up what the first owes; this process ends before it gets there.
+    background = tracing.refresh_later
+    monkeypatch.setattr(tracing, "refresh_later", lambda case_id: None)
     cid = main_chain(client, make_case, "SYN chain failed")
     monkeypatch.setattr(tracing, "between_mains", working)
     # The import stands; the drawing it owes is shown as waiting.
     assert (graph(client, cid)["trace_stale"], canvas(client, database, cid)) == (True, ([], []))
+    monkeypatch.setattr(tracing, "refresh_later", background)
     tracing.refresh_all()                                  # the next start
     assert graph(client, cid)["trace_stale"] is False
     assert canvas(client, database, cid) == expected
@@ -142,7 +146,8 @@ def test_a_step_with_nothing_after_it_says_so_in_its_review(client, make_case):
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"})
     assert review.status_code == 200, review.text
     assert review.json()["review"]["trace_steps"] == [{"direction": "target", "status": "none", "rule": None,
-                                                       "basis": "no_record_after"}]
+                                                       "basis": "no_record_after",
+                                                       "ledger_end": {"state": "seen", "at": "2026-06-13 09:00:00"}}]
 
 
 # Re-review of 7a1bee5 ---------------------------------------------------------
@@ -472,6 +477,7 @@ def test_a_withdrawal_that_takes_an_automatic_step_off_says_so(client, database,
     anchor = rows_by(client, cid)[(A, B, "100.00")]
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"}).json()
     assert review["review"]["trace_steps"] == [{"direction": "target", "status": "none", "rule": None, "basis": "no_record_after",
+                                                "ledger_end": {"state": "seen", "at": "2026-06-24 09:00:00"},
                                                 "origin": "auto", "withdrawn": "destination_withdrawn"}]
 
 

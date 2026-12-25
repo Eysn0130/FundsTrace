@@ -107,7 +107,7 @@ def test_staged_ordinary_members_preserve_every_plan_field(database, profile):
 @pytest.mark.parametrize("profile", ORDINARY_PROFILES)
 def test_ordinary_member_releases_consumed_csv_cells(monkeypatch, profile):
     decode, interpret = table_import._csv, table_import._interpret_candidates
-    matrices, consumed = [], []
+    matrices, released = [], []
 
     def decoded(*args, **options):
         sheets = decode(*args, **options)
@@ -115,14 +115,16 @@ def test_ordinary_member_releases_consumed_csv_cells(monkeypatch, profile):
         return sheets
 
     def interpreted(*args, **options):
-        consumed.append(all(row is None for row in matrices[-1][:len(consumed) + 1]))
+        released.append([row is None for row in matrices[-1]])
         return interpret(*args, **options)
 
     monkeypatch.setattr(table_import, "_csv", decoded)
     monkeypatch.setattr(table_import, "_interpret_candidates", interpreted)
     plan = table_archive.parse(io.BytesIO(archive([("source.csv", csv_bytes([HEAD, *ROWS]))])), profile=profile)
     try:
-        assert consumed == [True, True]
+        # The row being read stays until the next one, and the header for good: the units and merged cells of the
+        # rows below it are found from it. Every transaction row already read is released.
+        assert released == [[False, False, False], [False, True, False]]
         assert len(plan["rows"]) == 2 and plan["rows"][0]["amount"] == Decimal(ROWS[0][3])
     finally:
         close_plan(plan)

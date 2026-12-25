@@ -75,9 +75,13 @@ def conflict_sql(source="s", record="r"):
     )"""
 
 
-def ctes(*, scoped=False, case=None):
+def ctes(*, scoped=False, case=None, copies=None):
     """CTEs for WITH RECURSIVE; scoped=True consumes one case-id parameter, ``case`` names a SQL
     expression of the case instead (a table macro's parameter).
+
+    ``copies`` names a relation of ``sha256``: only the proofs of these member files are read, enough
+    for the links of any ordinary CSV holding one of them. A shared link stands on a proof of the file
+    with its own digest, and witness links stay within one member of the proof source.
 
     Start with v4 proof members, then join only their direct physical positions.
     Recursive invalidation follows witness links within that proof source.
@@ -94,6 +98,7 @@ def ctes(*, scoped=False, case=None):
          if field in casts else
          f"coalesce(h.ledger_{field},'')=coalesce(json_extract_string(coalesce(r.expected_ledger,h.history_ledger),'$.row.{field}'),'')")
         for field in FLOW_FIELDS)
+    among = f"and m.sha256 in (select sha256 from {copies})" if copies is not None else ""
     return f"""
     a02_roots as materialized (
       select o.case_id,o.source_id proof_source_id,o.record_no original_no,o.member_path,m.sha256,
@@ -105,7 +110,7 @@ def ctes(*, scoped=False, case=None):
       join import_members m on m.case_id=o.case_id and m.source_id=o.source_id and m.member_path=o.member_path
       where p.row_kind='table_record' and p.parser_version in ({_profiles(table_archive.CANCELLATION_PROFILES - {table_archive.CANCELLATION_PROFILE})}) {scope}
         and o.disposition='cancelled' and o.reason_code='matched_cancellation'
-        and {active_support_sql('p')}
+        and {active_support_sql('p')} {among}
         and json_extract_string(try_cast(o.details_json as json),'$.cancellation_policy')='table-paired-cancellation-v1'
         and json_extract_string(try_cast(o.details_json as json),'$.cancellation_role')='original'
     ), a02_cancellation_candidates as materialized (

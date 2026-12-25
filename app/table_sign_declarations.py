@@ -68,8 +68,11 @@ def compile_sources(layouts, *, guard_scope_limits=False, scoped_legs=False):
     claims, limits = [], {}
     invalid = False
     for layout in layouts:
+        spoken = layout.get("payment_words", lambda *_: False)
         for position, row in enumerate(layout["rows"], 1):
             for column, raw in enumerate(row, 1):
+                if (looks_like(raw) or limits_scope(raw)) and spoken(position, column):
+                    continue  # A transaction's own words set no sign (user ruling of 2026-12-24).
                 if (guard_scope_limits or scoped_legs) and limits_scope(raw):
                     limits.setdefault(layout["member"], []).append((position, column, raw))
                 if not looks_like(raw):

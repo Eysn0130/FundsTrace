@@ -11,6 +11,7 @@ from app import table_import, table_archive
 from app.services import imports
 from app.import_coverage import import_coverage
 from app.services import cases
+from earlier_program import earlier_program
 from funds_assertions import unresolved_funds
 from test_archive_profile_upgrade import frozen_preview
 from test_automatic_table_import import preview
@@ -285,13 +286,15 @@ def test_known_excluded_count_does_not_change_old_and_new_history_marker_scopes(
 
 @pytest.mark.parametrize("diagnosis", ["missing-time", "compound-negative", "role", "financial", "future-profile"])
 def test_known_excluded_still_runs_all_unrelated_financial_role_and_rule_diagnostics(
-        client, database, make_case, diagnosis):
+        client, database, make_case, monkeypatch, diagnosis):
     cid = make_case("Synthetic stats known count does not bypass diagnoses")
     shared_pair(client, cid)
     if diagnosis == "role":
         from test_table_source_role_parser import encoded as identity_bytes
         # The established source-role fixture makes two candidates for the
-        # same card disagree, rather than relying on a mixed A/B layout.
+        # same card disagree, rather than relying on a mixed A/B layout. Such
+        # a row counts and is marked since 2026-12-24; a case read before keeps
+        # the row it held.
         payload = identity_bytes(
             ["date", "本方账号", "本方卡号", "交易卡号", "direction", "amount"],
             [["2026-01-01", "SYN-OWN", "SYN-CARD-A", "SYN-CARD-B", "out", "1.23"]])
@@ -306,8 +309,11 @@ def test_known_excluded_still_runs_all_unrelated_financial_role_and_rule_diagnos
         date = "2026-03-01" if diagnosis == "future-profile" else ("" if diagnosis == "missing-time" else "not-a-time")
         amount = "-2.00" if diagnosis == "compound-negative" else "2.00"
         payload = f"date,payer_account,payee_account,amount\n{date},SYN-BAD-A,SYN-BAD-B,{amount}\n".encode()
-    view = preview(client, cid, payload, "diagnostic.csv")
-    done(client, cid, view)
+    with monkeypatch.context() as prior:
+        if diagnosis == "role":
+            earlier_program(prior)
+        view = preview(client, cid, payload, "diagnostic.csv")
+        done(client, cid, view)
     record = source_records(client, cid, view["import_id"])[0]
     if diagnosis == "future-profile":
         assert record["disposition"] == "imported"

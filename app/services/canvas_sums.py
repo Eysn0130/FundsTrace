@@ -13,8 +13,8 @@ import re
 import unicodedata
 
 from .. import account_keys, counterparty, db, funds_projection
+from ..evidence_resolution import _whole_number  # 8888 may be anyone's.
 
-FULL = "[0-9]{10,}"  # A whole number, as account_keys reads one. 8888 may be anyone's.
 TABLES = {
     # The two ends the canvas draws each record between.
     "flow_sides": "create table flow_sides (flow_no bigint not null primary key, payer_key varchar, payee_key varchar, decided boolean not null)",
@@ -22,14 +22,16 @@ TABLES = {
     "parties": """create table parties (key varchar not null primary key, party varchar not null, label varchar not null,
         account varchar, own boolean not null, several boolean not null)""",
     # The names records write for an end, as written and ('' for a placeholder) as read. What one record leaves out
-    # they tell (`known`) of a whole `number`, which is one account, and of any other end that has one name only.
+    # they tell (`known`) of a `whole` number, which is one account, and of any other end that has one name only.
     # `other` is a name plainly not the one the account is called by.
     "party_names": """create table party_names (key varchar not null, written varchar not null, name varchar not null, number varchar,
-        known boolean not null, records bigint not null, own boolean not null, other boolean not null)""",
+        whole boolean not null, known boolean not null, records bigint not null, own boolean not null, other boolean not null)""",
     # Of an account the asked person's name is written with, whose the records of each other name are (`ask`).
     "asked_names": """create table asked_names (asked varchar not null, key varchar not null, written varchar not null, name varchar not null,
         state varchar not null, label varchar not null)""",
     "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
+    # Ends without an account in records of no one's ledger, by a name that may be the own side's: the account may be its or not.
+    "own_alike": "create table own_alike (key varchar not null)",
 }
 
 # Whether a side is the ledger's own account, and the name the record gives it: the holder's, where it is.
@@ -57,6 +59,7 @@ ROWS = f"""create table sided_rows as with named as (
         left join parties a on a.key=s.payer_key left join parties b on b.key=s.payee_key)
     select n.*, strftime(n."time",'%Y-%m') "month",
     case when payer_own and payee_own then '内' when payer_own then '出' when payee_own then '入'
+        when payer_key in (select key from own_alike) or payee_key in (select key from own_alike) then '名'
         when payer_key is not null or payee_key is not null then '外' end kind,
     case when payer_key is not null or payee_key is not null then one_payer end payer_label,
     case when payer_key is not null or payee_key is not null then one_payee end payee_label,
@@ -82,9 +85,13 @@ def load(connection, insert, registered):
     seen = [(key, number, name if counterparty.given(name, name=True) else "", own, count, name) for key, number, name, own, count in
             connection.execute(f"select *,count(*) from ({sides}) group by all order by all").fetchall()]
     parties, names, numbers = _parties(seen, registered)
+    nameless = {row[0] for row in connection.execute("""select distinct unnest([payer_key,payee_key]) key from flow_sides join ledger_rows using(flow_no)
+        where way is null""").fetchall() if row[0] and row[0].startswith(counterparty.LEAF_PREFIX)}
+    held = {name for _, _, name, own, *_ in seen if own and name} if nameless else ()
+    alike = sorted({key for key, _, name, *_ in seen if key in nameless and name and any(_same(name, one) for one in held)})
     for table, columns, rows in (("parties", ["key", "party", "label", "account", "own", "several"], parties),
-                                 ("party_names", ["key", "written", "name", "number", "known", "records", "own", "other"], names),
-                                 ("party_numbers", ["party", "number"], numbers)):
+                                 ("party_names", ["key", "written", "name", "number", "whole", "known", "records", "own", "other"], names),
+                                 ("party_numbers", ["party", "number"], numbers), ("own_alike", ["key"], alike)):
         for start in range(0, len(rows), 8192):
             insert(connection, table, pd.DataFrame(rows[start:start + 8192], columns=columns, dtype=object))
     connection.execute(ROWS)
@@ -94,18 +101,17 @@ def load(connection, insert, registered):
 
 
 # Whether a name as written is the one asked for: all of it where the case has it, else a part.
-LIKE = ("case when exists(select 1 from party_names where known and lower(name)=lower(?)) then lower(trim(coalesce({0},'')))=lower(?) "
+LIKE = ("case when exists(select 1 from party_names where lower(name)=lower(?)) then lower(trim(coalesce({0},'')))=lower(?) "
         "else contains(lower(coalesce({0},'')),lower(?)) end")
 
 
 def _whole(key, numbers):
     """The whole number an end stands for, or None: one account, whoever its records name. An account under another
     (`fte_`) is keyed by no number, and goes by the only whole one its records write."""
-    written = {number for number in (re.sub(r"[\s-]", "", number) for number in numbers) if re.fullmatch(FULL, number)}
-    number = account_keys.spelling_key(key) or ""
-    if not re.fullmatch(FULL, number):
-        number = written.pop() if key.startswith("fte_") and len(written) == 1 else ""
-    return number if re.fullmatch(FULL, number) else None
+    if _whole_number(key):
+        return account_keys.spelling_key(key)
+    written = {account_keys.spelling_key(number) for number in numbers if _whole_number(number)}
+    return written.pop() if key.startswith("fte_") and len(written) == 1 else None
 
 
 # How a business of so few characters ends that no person's name does.
@@ -139,29 +145,36 @@ def _same(one, other):
 def ask(connection, person):
     """Sort the other names written for the accounts this person's name is written with (`asked_names`): 'named' as
     asked, 'same' where it may be the same person, 'other' where it is plainly another, and 'unsure' where it may be
-    either. An own account is its holder's: what fits that name is no one else's. A number the case holds for two
-    accounts stays two: what the second has under other names is never the asked person's, and is told of."""
+    either; 'short' is every other name on a number that is short or masked, and so no one's in particular. An own
+    account is its holder's: what fits that name is no one else's. A number the case holds for two accounts stays two:
+    what the second has under other names is never the asked person's, and is told of."""
     if connection.execute("select 1 from asked_names where asked=? limit 1", [person]).fetchone():
         return
     accounts = defaultdict(lambda: defaultdict(list))
     if _plain(person).strip("*"):
-        for number, key, *row in connection.execute(f"""select n.number,n.key,n.written,n.name,n.name<>'' and {LIKE.format('n.name')},
+        for whole, number, key, known, *row in connection.execute(f"""select n.whole,coalesce(n.number,n.key),n.key,n.known,n.written,n.name,n.name<>'' and {LIKE.format('n.name')},
                     p.own,p.label,n.records from party_names n join parties p using(key)
-                where n.number in (select number from party_names where name<>'' and {LIKE.format('name')}) order by all""", [person] * 6).fetchall():
-            accounts[number][key].append(row)
+                where (n.whole,coalesce(n.number,n.key)) in (select whole,coalesce(number,key) from party_names where name<>'' and {LIKE.format('name')}) order by all""", [person] * 6).fetchall():
+            accounts[whole, number][key].append((*row, known))
     rows = [(person, "", "", "", "none", "")]
-    for keys in accounts.values():
+    for (whole, _), keys in accounts.items():
         asked = {name for written in keys.values() for _, name, named, *_ in written if named}
         for key, written in keys.items():
+            if not whole:
+                # The one name of such an end stands for the records that write none, not for those that write another.
+                only = any(named and known for _, _, named, *_, known in written)
+                rows += [(person, key, as_written, name, "named" if named or only and not name else "short", "")
+                         for as_written, name, named, *_ in written]
+                continue
             mine = [name for _, name, named, *_ in written if named]
             fits = {name: any(_same(name, one) for one in mine or asked) for _, name, named, *_ in written if not named}
             # Two full names that both fit 钱* are not both that person.
             full = [name for name, fit in fits.items() if fit and name and "*" not in _plain(name)]
             others = {name for name, fit in fits.items() if not fit} | {name for name in full if not all(_same(name, one) for one in full)}
-            _, _, _, own, called, _ = written[0]
+            _, _, _, own, called, *_ = written[0]
             found = any(_same(called, one) for one in mine)
             states, counts = {}, Counter()
-            for _, name, named, _, _, records in written:
+            for _, name, named, _, _, records, _ in written:
                 if named:
                     states[name] = "named"
                 elif not fits[name]:
@@ -216,7 +229,7 @@ def _parties(seen, registered):
             if re.fullmatch(r"[0-9A-Za-z-]+", number):
                 written[number][name].add(key)
     for number, names in written.items():
-        if len(names.keys() - {""}) < 2 and re.fullmatch(FULL, number):
+        if len(names.keys() - {""}) < 2 and _whole_number(number):
             join(set().union(*names.values()))
         else:
             for name, keys in names.items():
@@ -253,8 +266,12 @@ def _parties(seen, registered):
         several = len(names) > 1 and not (group["own"] and not whole) and not all(_same(label, name) for name in names)
         for key in sorted(group["keys"]):
             parties.append((key, party, label, account, group["own"], several))
-            known += [(key, *pair, whole[key], True, count, pair[1] in group["own_names"], bool(names) and not _same(pair[1], label)) for pair, count in sorted(alone[key].items())] if key in whole else [
-                (key, name, name, None, len(names) == 1, 0, group["own"], False) for name in (names if len(names) == 1 else sorted({name for _, name in alone[key]} - {""}))]
+            only = len(names) == 1
+            # The one name of an end that has only one stands for it wherever it is written.
+            pairs = dict.fromkeys([*alone[key], *((name, name) for name in names if only and key not in whole)])
+            number = whole.get(key) or (None if key.startswith(counterparty.LEAF_PREFIX) else min(numbered[key] - {""}, default=None))
+            known += [(key, *pair, number, key in whole, key in whole or only and pair[1] in ("", *names), alone[key][pair], pair[1] in group["own_names"],
+                       key in whole and bool(names) and not _same(pair[1], label)) for pair in sorted(pairs)]
         numbers += [(party, number) for number in sorted(group["numbers"])]
     return parties, known, numbers
 

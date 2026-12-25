@@ -1013,16 +1013,18 @@ class ImportModelMapping(ContractModel):
 
 
 class ImportColumnReading(ContractModel):
-    """A money unit or a day/month order this import read a column by where the original leaves it open."""
-    reading: Literal["unit", "day_order"]
+    """A money unit or a day/month order this import read a column by, or the heading row it read a table by
+    (no column, no value), where the original leaves it open."""
+    reading: Literal["unit", "day_order", "header_row"]
     member_path: str
     header_row: int
-    column: int
-    value: str
+    column: int | None
+    value: str | None
     decided_by: Literal["rule"]
     proof_kind: str
     proof_version: str
     receipt_id: str
+    basis: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportResult(ContractModel):
@@ -1350,8 +1352,9 @@ class SameSidePairCandidate(ContractModel):
     # related number naming the other's own number while the other facts
     # match only in part ("related", F47); the same numbers on rows of two files
     # that a source read through its originals does not prove one row
-    # ("unproved", ruling 2026-12-04 item 1).
-    relation: Literal["possible", "related", "unproved"]
+    # ("unproved", ruling 2026-12-04 item 1); numbers that differ, one of them
+    # written on other payments too or a voucher's, and no balance ("shared").
+    relation: Literal["possible", "related", "unproved", "shared"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None
@@ -1740,7 +1743,8 @@ class DecisionStatus(ContractModel):
     the rest (a key changes with its members or canvas). Import cells are in
     the import's column decisions (`questions`). `listing` is true while the
     case's same-pair and trace questions are being listed: `busy` is then true
-    and `pending` may not name them yet, so read again shortly. `waiting` says what the pending
+    and `pending` may not name them yet, so read again shortly. No domain lists its
+    questions by itself in this release, so it stays false. `waiting` says what the pending
     work waits for: "conversation" (the foreground conversation has the review
     model), "write" (a large write holds the models' memory), or null when it is
     being worked on or nothing is pending."""

@@ -1281,6 +1281,30 @@ test('money kept until the next payment is stated beside the clues and assigns n
   }
 });
 
+test('a step with nothing after it says how far the ledger goes, and concludes nothing where it may not be whole', async () => {
+  const at = '2026-10-19 11:00:00';
+  for (const [direction, ledger_end, said] of [
+    ['target', { state: 'seen', at }, '截至账本末笔 2026-10-19 11:00:00，未见转出。'],
+    ['source', { state: 'seen', at }, '自账本首笔 2026-10-19 11:00:00 起，未见更早的转入。'],
+    ['target', { state: 'seen', at, mixed: true }, '截至账本同币种末笔 2026-10-19 11:00:00，未见同币种转出。'],
+    ['source', { state: 'seen', at, mixed: true }, '自账本同币种首笔 2026-10-19 11:00:00 起，未见更早的同币种转入。'],
+    ['source', { state: 'elsewhere' }, '对方账本另记有本方转入，来源无法判定。'],
+    ['target', { state: 'held' }, '账本另有待核流水，去向无法判定。'],
+    ['target', { state: 'cut' }, '账本流水可能不全，去向无法判定。'],
+    ['source', { state: 'cut' }, '账本流水可能不全，来源无法判定。'],
+  ]) {
+    const h = harness(), data = result();
+    data.suggestions.targets = [];
+    data.suggestions.sources = [];
+    data.review.trace_steps = [{ direction, status: 'none', rule: null,
+      basis: direction === 'target' ? 'no_record_after' : 'no_record_before', ledger_end }];
+    await opened(h, data);
+    const text = h.element('ctxSuggest').textContent;
+    assert.ok(text.includes(said), text);
+    assert.equal(/未见/.test(text), /未见/.test(said));
+  }
+});
+
 test('one refuted original does not erase an independent contribution to another recipient', async () => {
   const h = harness(), data = result();
   data.suggestions.targets = [

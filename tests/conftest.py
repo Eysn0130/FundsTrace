@@ -63,6 +63,9 @@ def _reset_first_screen():
     # must not hold a later test's redo back for the full limit.
     from app.services import imports
     imports._activity.update(page=None, expected=False, done=set())
+    # Nor does the user of an earlier test hold back a later test's upgrade re-read.
+    from app import foreground
+    foreground.reset()
 
 
 @pytest.fixture
@@ -78,10 +81,14 @@ def former_amount_sign_reading(monkeypatch):
 def database(tmp_path, monkeypatch):
     """One database per test, with no checkpoint thread sharing a closed handle."""
     _reset_first_screen()
+    # A re-read starts at once after a test's own requests; the pauses have tests of their own.
+    from app import foreground
+    monkeypatch.setattr(foreground, "AFTER_WRITE", 0.0)
+    monkeypatch.setattr(foreground, "AFTER_IMPORT", 0.0)
     with db._lock:
         if db._con is not None:
             db._con.close()
-        db._con = None
+        db._con, db._closed = None, False
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         monkeypatch.setattr(db, "DATA_DIR", data_dir)
@@ -164,3 +171,26 @@ def pytest_sessionfinish(session, exitstatus):
             db._con.close()
             db._con = None
     _sandbox.cleanup()
+
+
+@pytest.fixture(params=[1, 0], ids=["account alone", "case whole"])
+def read_from(request, monkeypatch):
+    """An account's records are read alone, or with the whole case where it holds much of it: the answers are the same."""
+    from app import scoped_flows
+    monkeypatch.setattr(scoped_flows, "LARGEST_SHARE", request.param)
+
+
+@pytest.fixture
+def records_read_alone(database):
+    """Every record read by its ID alone counts as reading the whole case counts it: asked when called, and after the test.
+
+    The proofs of cancellation are read for the records asked for only (scoped_flows, db.source_effective_sql)."""
+    def check():
+        for view in ("effective_flows", "effective_visible_flows"):
+            whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
+            flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
+            alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
+            assert alone == whole, view
+
+    yield check
+    check()

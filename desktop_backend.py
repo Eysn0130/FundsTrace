@@ -223,6 +223,54 @@ def main():
     bootstrap = read_bootstrap(sys.stdin)
     protocol_output = sys.stdout
     sys.stdout = sys.stderr
+    server = port = runtime = None
+    lost = False
+
+    def report(value):
+        # A closed channel means the host is gone: stop instead of
+        # serving on as an orphan that holds the database.
+        nonlocal lost
+        try:
+            print(json.dumps(value), file=protocol_output, flush=True)
+            return True
+        except (OSError, ValueError):
+            lost = True
+            if server is not None:
+                server.should_exit = True
+            return False
+
+    def supervise():
+        # Preparing an upgraded case library can outlast the host's stall timer. Report progress (no values) from
+        # here until the server is serving, whichever step opens the library first. A start that fails ends the
+        # main thread, and with it these reports: the host then sees the process exit.
+        reported = time.monotonic()
+        while server is None or not (server.started or server.should_exit):
+            time.sleep(0.025)
+            if not threading.main_thread().is_alive():
+                return
+            if time.monotonic() - reported >= STARTING_REPORT_SECONDS:
+                reported = time.monotonic()
+                if not report({"protocol": PROTOCOL, "starting": True}):
+                    return
+        if not server.started:
+            return
+        # Application diagnostics belong to stderr; the bootstrap channel
+        # never contains session tokens or business values.
+        if not report({"protocol": PROTOCOL, "port": port}):
+            return
+        try:
+            for _ in sys.stdin:
+                break
+        finally:
+            # The host waits only seconds for this process before it gives
+            # up on an update: end the models first, failing their requests.
+            try:
+                if runtime is not None:
+                    runtime.close()
+            finally:
+                server.should_exit = True
+
+    threading.Thread(target=supervise, daemon=True, name="desktop-parent").start()
     directory = Path(bootstrap["dataDir"]).resolve()
     os.environ["FUND_DATA_DIR"] = str(directory)
     os.environ["MPLCONFIGDIR"] = str(directory / ".cache" / "matplotlib")
@@ -235,7 +283,6 @@ def main():
     from app.services import imports as import_service
     # An import redone at start writes after this window's first screen (P6).
     import_service.expect_first_screen()
-    runtime = None
     if "modelRuntime" in bootstrap:
         from app.services import model_runtime
 
@@ -330,49 +377,11 @@ def main():
         wrapped = DesktopBoundary(app, bootstrap["token"], port)
         server = uvicorn.Server(uvicorn.Config(wrapped, log_level="error", access_log=False,
                                               ws="none", lifespan="on", timeout_graceful_shutdown=10))
-
-        def report(value):
-            # A closed channel means the host is gone: stop instead of
-            # serving on as an orphan that holds the database.
-            try:
-                print(json.dumps(value), file=protocol_output, flush=True)
-                return True
-            except (OSError, ValueError):
-                server.should_exit = True
-                return False
-
-        def supervise():
-            # Preparing an upgraded case library can outlast the host's stall
-            # timer; report progress (no values) until the server is serving.
-            reported = time.monotonic()
-            while not server.started and not server.should_exit:
-                time.sleep(0.025)
-                if time.monotonic() - reported >= STARTING_REPORT_SECONDS:
-                    reported = time.monotonic()
-                    if not report({"protocol": PROTOCOL, "starting": True}):
-                        return
-            if not server.started:
-                return
-            # Application diagnostics belong to stderr; the bootstrap channel
-            # never contains session tokens or business values.
-            if not report({"protocol": PROTOCOL, "port": port}):
-                return
-            try:
-                for _ in sys.stdin:
-                    break
-            finally:
-                # The host waits only seconds for this process before it gives
-                # up on an update: end the models first, failing their requests.
-                try:
-                    if runtime is not None:
-                        runtime.close()
-                finally:
-                    server.should_exit = True
-
-        threading.Thread(target=supervise, daemon=True, name="desktop-parent").start()
         try:
-            server.run(sockets=[listener])
+            if not lost:
+                server.run(sockets=[listener])
         finally:
+            server.should_exit = True  # a failed start is not reported as starting while it closes
             if knowledge is not None:
                 # Its workers use the model forwarder below: end them first.
                 knowledge.close()
@@ -380,10 +389,7 @@ def main():
                 from app.services import agent_model
                 agent_model.close(app)
                 runtime.close()
-            with db._lock:
-                if db._con is not None:
-                    db._con.close()
-                    db._con = None
+            db.close()
 
 
 def knowledge_child(argv):
