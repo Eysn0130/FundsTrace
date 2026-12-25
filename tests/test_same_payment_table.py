@@ -35,6 +35,7 @@ def but(entry, **changes):
 PAY, BACK, NEXT = row(), row(balance="1000.00", side="进"), row("10:00:30", "50.00", "850.00", "2")
 BEFORE = row("09:59:00", "7.00", "1000.00", "0")
 NAMELESS, STRANGER = {"other": ("", "")}, {"other": (THIRD, "合成丁")}
+OTHER_9 = row("11:00:00", "7.00", "893.00", "9")
 BARE = but(PAY, number="", balance="")
 LONG = "货" * 70, "款" * 70
 
@@ -59,15 +60,22 @@ TABLE = {
     "2 the balance moved twice": ([[but(BEFORE, balance="1100.00"), but(PAY, paid="1"), but(PAY, paid="2"), NEXT], [but(PAY, paid="2")]], 4, 0),
     "2 a return in the other file only": ([[PAY, PAY], [PAY, BACK]], 2, 0),
     "2 between three files": ([[but(PAY, number="1")], [unnumbered(PAY)], [but(PAY, number="9")]], 2, 0),
+    "2 between three files, two balances": ([[but(PAY, balance="")], [PAY], [but(PAY, balance="800.00")]], 2, 0),
+    "2 a number column one file leaves blank": ([[but(PAY, paid="1"), but(NEXT, paid="2")], [PAY, NEXT]], 2, 0),
+    "2 two payments, a return and a blank": ([[PAY, BACK], [but(PAY, paid="1", note="货款"), BACK], [but(PAY, paid="2", note="往来"), BACK]], 3, 0),
+    "3 a number column one file leaves blank": ([[but(PAY, paid="1", balance="")], [but(PAY, balance="")]], 1, 0),
     "3 a number without a balance": ([[PAY, NEXT], [but(PAY, balance="")]], 2, 0),
     "4 a balance without a number": ([[PAY, NEXT], [unnumbered(PAY), unnumbered(NEXT)]], 2, 0),
     "4 an account written in groups": ([[PAY, NEXT], [but(PAY, number="", own="groups")]], 2, 0),
     "4 the card of the account": ([[but(PAY, card=OWN_CARD), but(NEXT, card=OWN_CARD)], [but(PAY, number="", own=OWN_CARD)]], 2, 0),
     "4 zero": ([[row("09:00:00", balance="100.00", side="进", number="5"), row(balance="0.00")], [row(balance="0.00", number="")]], 3, 1),
     "4 a balance that never moves": ([[PAY, but(NEXT, balance="900.00")], [unnumbered(PAY)]], 3, 1),
-    "4 one number beside two payments": ([[but(PAY, number="9"), row("11:00:00", "7.00", "893.00", "9")],
+    "4 one number beside two payments": ([[but(PAY, number="9"), OTHER_9],
                                           [but(PAY, number="1"), row("11:00:00", "7.00", "893.00", "2")]], 2, 0),
     "4 between three files": ([[unnumbered(PAY)], [but(PAY, number="", **NAMELESS)], [but(PAY, number="", **STRANGER)]], 2, 0),
+    "4 a repeated number between three files": ([[but(PAY, number="9"), OTHER_9], [but(PAY, number="1")], [but(PAY, number="2")]], 3, 0),
+    "4 a repeated number and a blank": ([[but(PAY, number="9"), OTHER_9], [unnumbered(PAY)], [but(PAY, number="2")]], 2, 0),
+    "4 a number column one file leaves blank": ([[but(PAY, number="", paid="1")], [unnumbered(PAY)]], 1, 0),
     "4 the day alone": ([dated(PAY, NEXT), dated(unnumbered(PAY), unnumbered(NEXT))], 2, 0),
     "4 the day alone, returned within it": ([dated(BEFORE, PAY), dated(*map(unnumbered, (BACK, PAY, NEXT)))], 5, 1),
     "4 the day alone, returned in parts": ([dated(BEFORE, PAY), dated(*map(unnumbered, (
@@ -77,10 +85,13 @@ TABLE = {
     "6 alike without a balance": ([[BARE, BARE]], 2, 1),
     "6 alike without a balance, the day alone": ([dated(BARE, BARE)], 2, 1),
     "7 nothing written differs": ([[BARE], [BARE]], 1, 0, 2, 1),
+    "7 the day alone, returned within it": ([dated(unnumbered(PAY)), dated(*map(unnumbered, (BACK, PAY, NEXT)))], 3, 0, 4, 1),
+    "7 a masked name": ([[but(BARE, other=("", name))] for name in ("合*", "合成乙", "合某丙")], 2, 0, 3, 2),
     "7 the fuller file": ([[BARE, BARE], [BARE]], 2, 1, 3, 3),
-    "7 between three files": ([[BARE], [but(BARE, **NAMELESS)], [but(BARE, **STRANGER)]], 2, 0, 3, 1),
+    "7 between three files": ([[BARE], [but(BARE, **NAMELESS)], [but(BARE, **STRANGER)]], 2, 0, 3, 2),
     "9 two summaries": ([[but(BARE, note="货款")], [but(BARE, note="转账")]], 2, 1),
     "9 between three files": ([[but(BARE, note="货款")], [BARE], [but(BARE, note="转账")]], 2, 1, 3, 3),
+    "9 a shorter summary": ([[but(BARE, note=note)] for note in ("货款", "货款；二", "货款；三")], 2, 1, 3, 3),
     "9 two long summaries": ([[but(BARE, note=LONG[0])], [BARE], [but(BARE, note=LONG[1])]], 2, 1, 3, 3),
     "10 one row states neither": ([[PAY], [BARE]], 2, 1),
     "10 a number and a balance": ([[unnumbered(PAY)], [but(PAY, balance="")]], 2, 1),
@@ -116,6 +127,9 @@ def _hand_in(client, case, carrier, files):
         for name, table in files:
             _import(client, case, name, _csv(*table))
         return
+    if carrier == "one, then a zip":
+        _hand_in(client, case, "files", files[:1])
+        carrier, files = "zip", files[1:]
     held = BytesIO()
     if carrier == "zip":
         with ZipFile(held, "w") as archive:
@@ -160,12 +174,22 @@ PLAIN = [name for name, (files, *_) in TABLE.items() if len(files) < 3]
 THREE = [name for name in TABLE if name not in PLAIN]
 
 
-@pytest.mark.parametrize("carrier", ["files", "zip", "folder", "workbook"])
-@pytest.mark.parametrize("names,order", [
-    *((PLAIN, order) for order in permutations(range(2))), *((THREE, order) for order in permutations(range(3)))],
-    ids=lambda value: "".join(map(str, value)) if isinstance(value, tuple) else f"{len(value)} situations")
-def test_every_carrier_and_order_answers_by_the_table(client, make_case, carrier, names, order):
+@pytest.mark.parametrize("names,order,carrier", [
+    *((PLAIN, order, carrier) for order in permutations(range(2)) for carrier in ("files", "zip", "folder", "workbook")),
+    *((THREE, order, carrier) for order in permutations(range(3)) for carrier in ("files", "zip", "one, then a zip", "workbook"))],
+    ids=lambda value: "".join(map(str, value)) if isinstance(value, tuple) else value if isinstance(value, str) else f"{len(value)} situations")
+def test_every_carrier_and_order_answers_by_the_table(client, make_case, names, order, carrier):
     case, files = make_case(f"SYN table {carrier}"), _files(names)
     _hand_in(client, case, carrier, [files[at] for at in order])
     found, wanted = _state(case, names), _expected(names, carrier)
     assert {name: found[name] for name in names if found[name] != wanted[name]} == {}
+
+
+def test_a_return_that_only_a_later_file_shows_does_not_part_two_rows_joined_before_it(client, make_case, monkeypatch):
+    # Known limit (docs/import-lifecycle.md): listed first, the return tells the two numbers to be two payments.
+    late = "2 two payments, the return in a file of its own"
+    monkeypatch.setitem(TABLE, late, ([[but(PAY, paid="1")], [but(PAY, paid="2")], [BACK]], 3, 0))
+    for order, counted in (((2, 0, 1), 3), ((0, 1, 2), 2)):
+        case, files = make_case(f"SYN late {order}"), _files([late])
+        _hand_in(client, case, "files", [files[at] for at in order])
+        assert _state(case, [late]) == {late: (counted, 0)}

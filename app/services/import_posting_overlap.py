@@ -665,7 +665,8 @@ class _UntellingNumbers:
     def _member(self, row):
         return self._records[row["_source_row"] - 1]["member_path"]
 
-    def _repeats(self, number):
+    def repeats(self, number):
+        """Whether this upload writes the number beside different postings."""
         if self._incoming is None:
             first, self._incoming = {}, set()
             for row in self._rows:
@@ -673,18 +674,20 @@ class _UntellingNumbers:
                     self._incoming.add(trade)
         return number in self._incoming
 
-    def _repeated(self, source, number):
+    def repeated(self, source, number):
+        """Whether a registered source does."""
         from . import import_reprints
         if source not in self._registered:
             self._registered[source] = {row[0] for row in db.con().execute("""
-                select coalesce(case when contains(r.details_json,?) then json_extract_string(json_extract_string(
-                    r.details_json,'$.table_structure_basis'),?) end,v.trade_no) number
+                select coalesce(json_extract_string(said.support,?),json_extract_string(said.support,?),v.trade_no) number
                 from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
-                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
-                where f.case_id=? and f.source_id=? and coalesce(v.trade_no,'')<>'' group by number
-                having count(distinct hash(coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
+                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row,
+                lateral (select case when contains(r.details_json,'duplicate_support') then json_extract(json_extract_string(
+                    r.details_json,'$.table_structure_basis'),'$.duplicate_support') end support) said
+                where f.case_id=? and f.source_id=? group by number
+                having number<>'' and count(distinct hash(coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
                     coalesce(v.payer_account,''),coalesce(v.payee_account,'')))>1""",
-                [import_reprints.OWN_NUMBER, f"$.duplicate_support.{import_reprints.OWN_NUMBER}", self._case, source]).fetchall()}
+                [f"$.{import_reprints.OWN_NUMBER}", f"$.{import_reprints.ALSO_STATES}.trade_no", self._case, source]).fetchall()}
         return number in self._registered[source]
 
     def _voucher(self, place, row, original):
@@ -717,7 +720,7 @@ class _UntellingNumbers:
             return False
         vouchers = self._voucher(row["_source_row"], row, original), self._voucher(place, prior, other)
         return (None not in vouchers and vouchers[0] != vouchers[1]
-                or self._repeats(here) or self._repeated(place[0], there))
+                or self.repeats(here) or self.repeated(place[0], there))
 
 
 def _alternate(left, right):
@@ -2922,7 +2925,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         compared = {key: [row for row in group if row["_source_row"] not in circled] for key, group in compared.items()}
         moved.clear()
         restated = import_reprints.restated(plan, compared, by_position, moved)
-    prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart)
+    prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart, excluded)
     prints.update(circled)
     prints.update(twice)
     prints.update(import_reprints.told_twice(
@@ -2937,7 +2940,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, untelling)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if pos in moved or kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
@@ -3040,7 +3043,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     def stand_alone(pos, peer_pos):
         """Count a row on its own beside a row of another card (``booked_apart``), and ask where nothing tells them apart."""
-        why = booked_apart(pos, peer_pos)
+        why = booked_apart(pos, peer_pos) if peer_pos is not None else None
         if why == "books":
             card_notes[pos] = "同一账户的两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"
         elif why == "partial":
@@ -4379,17 +4382,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     for found in alike.values():
         for pos in found if len(found) > 1 else ():
             plan["records"][pos - 1]["details"][ALIKE_ROWS] = str(collision_records[found[0]].number)
-    # Two sheets of one workbook that nothing proves to print one posting: rows of the same ends are asked by their facts.
-    sheet_questions = {pos: f"{members[collision_records[peer].member]}:{collision_records[peer].number}:{SAME_FILE}"
-                       for pos, peer in unproved_sheets.items() if pos not in prints and peer not in held and peer not in prints
-                       and _key(by_position[pos]) != _key(by_position[peer])}
+    # Two sheets of one workbook that nothing proves to print one posting: rows of the same facts are asked by them.
+    sheet_questions = {pos: asked for pos, peers in unproved_sheets.items() if pos not in prints and (asked := [
+        f"{members[collision_records[peer].member]}:{collision_records[peer].number}:{SAME_FILE}" for peer in peers
+        if peer not in held and peer not in prints and not import_reprints.same_facts(by_position[pos], by_position[peer])])}
     for pos in sorted((number_questions.keys() | card_questions.keys() | sheet_questions.keys()) - held - copied_rows):
         # A row met again asks as well: the source that asked first may be withdrawn.
         if pos not in card_questions and pos not in sheet_questions and (pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {})):
             continue
         details = plan["records"][pos - 1]["details"]
         details[NUMBER_QUESTION] = " ".join([
-            *card_questions.get(pos, ()), *filter(None, [sheet_questions.get(pos)]), *number_questions.get(pos, ())][:NUMBER_QUESTION_LIMIT])
+            *card_questions.get(pos, ()), *sheet_questions.get(pos, ()), *number_questions.get(pos, ())][:NUMBER_QUESTION_LIMIT])
         for text in [CARD_QUESTION_REASON] * (pos in card_questions and pos not in moved) + [
                 SHEET_QUESTION_REASON] * (pos in sheet_questions) + [NUMBER_QUESTION_REASON] * (pos in number_questions):
             if text not in details.get("reason", ""):

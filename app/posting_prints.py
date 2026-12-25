@@ -351,6 +351,44 @@ def _masked(left, right):
                for mask, name in ((left, right), (right, left)))
 
 
+def joined(rows):
+    """What the rows told to be one posting write between them: what the first leaves blank, as the others that say it
+    say it."""
+    first, *others = rows
+    said, empty = dict(first), (None, "", ())
+    for field in ("number", "digits", "account", "name", "balance"):
+        if said[field] in empty:
+            values = {row[field] for row in others if row[field] not in empty}
+            if len(values) == 1:
+                [said[field]] = values
+    said["texts"] = tuple(text or next(filter(None, (row["texts"][at] for row in others)), "") for at, text in enumerate(first["texts"]))
+    return said
+
+
+def agree_all(row, rows):
+    """``agree`` of a row and a posting that several rows state: with all of them, and with what they say together.
+
+    One of them may prove the row that posting. None that writes otherwise may stand in the way: a cell the first
+    of them leaves blank, a shorter summary or a masked name would else join two rows that differ.
+    """
+    if len(rows) == 1:
+        return agree(row, rows[0])
+    every = [joined(rows), *rows]
+    if any(row["digits"] and one["digits"] and row["digits"] != one["digits"]
+           or None not in (row["balance"], one["balance"]) and row["balance"] != one["balance"] for one in every):
+        return None
+    reasons = [agree(row, one) for one in every]
+    for proof in ("posting", "number", "balance"):
+        if proof in reasons:
+            if proof != "posting" and any(
+                    row["account"] and one["account"] and row["account"] != one["account"]
+                    or not (row["account"] and one["account"]) and row["name"] and one["name"] and row["name"] != one["name"]
+                    and not _masked(row["name"], one["name"]) for one in every):
+                return None
+            return proof
+    return None if None in reasons else "text" if "text" in reasons else "blank"
+
+
 # In front of a summary kept as the digests of its parts: too long to keep, and still told from another one.
 DIGESTED = "sha256:"
 

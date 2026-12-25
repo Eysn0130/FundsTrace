@@ -625,6 +625,7 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
     - 同一张表里有几行每格都相同，没有流水号，也没有余额的，照每行计入并待核（2026-12-25 裁定）：可能是一行印了两遍，也可能是两笔。有一格不同的（如行序号、柜员代码），照计，不待核。这一点在导入时记在这些行的 `alike_rows` 上。
     - 已知限制：没有流水号和余额的三份，一份没写摘要、两份摘要不同，没写摘要的随其中一份归为一笔；撤回那一份后，剩下两笔仍各计一笔并待核。三份里一份没写流水号、另两份号码不同的同样办理。三份里一份没写对方、另两份对方不同的，撤回后剩下两笔各计一笔，但不出题：没写对方的那笔仍登记着撤回那份写的对方。
     - Known limit: where the file imported first leaves the counterparty blank and a later copy names it, the payment is one, and the counts and totals of the statistics do not depend on the order. The canvas does: it has no counterparty to draw the payment to, so its lines leave out that payment and its amount, without a note.
+    - Known limit: what an import joined stays joined. Two rows joined by a balance alone, or by a number and a balance beside two different issued numbers, are not parted by a file imported later that shows the balance of the account never moving, or the amount coming back within the time they write. The payment then counts once and is not asked. With that file imported earlier, or together with them, the two count and are asked as the [decision table](money-contract.md) says.
     - Known limit: a single row with neither number nor balance, printed by two files of which one has no summary column, counts once and raises no question, even where no other row supports that the two files are one ledger.
     - Known limit: the word for a reversal that only one of two files writes beside one number does not make a second payment.
     - 已知限制：先导入的一份流水号、余额都写，后两份各只写一样并已随它归为一笔的，撤回先导入的那份后仍是一笔；只导入后两份时照计两笔并出题。
