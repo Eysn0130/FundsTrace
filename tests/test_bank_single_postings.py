@@ -497,8 +497,9 @@ def _confirmed(database, cid):
         and f.id=m.flow_id where m.case_id=? and m.status='confirmed'""", [cid])}
 
 
-def test_the_receipt_in_a_book_of_the_card_keeps_both_from_standing_alone(client, database, make_case):
-    cid = _shared_card(client, make_case)
+@pytest.mark.parametrize("other", ["SYN-SINGLE-A", CARD], ids=["names the payer", "writes its own card"])
+def test_the_receipt_in_a_book_of_the_card_keeps_both_from_standing_alone(client, database, make_case, other):
+    cid = _shared_card(client, make_case, other=other)
     assert not {"SYN-SINGLE-1", "SYN-THEIRS"} & _confirmed(database, cid)
     assert (database.q_raw("select rule from mirror_pairs where case_id=?", [cid])
             or len(database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])) == 2)

@@ -6,6 +6,7 @@ import pytest
 
 from app import db, mirror_pairs
 from test_folder_evidence import accepted, account, table, transaction
+from test_mirror_pending_groups import export_import
 
 A, B, D, SHOP = "7000000000000101", "7000000000000202", "7000000000000303", "7000000000000909"
 CA, CB, CB2 = "6222000011110001", "6222000011110002", "6222000011110003"
@@ -261,11 +262,13 @@ def test_an_answer_stands_when_what_tied_the_card_is_withdrawn(client, make_case
 
 # One card of two accounts: either book writes, as the other end, the card it prints itself.
 
-def _own_card(own, flag, *, balances=True, first=False, name="合成戊"):
+def _own_card(own, flag, *, balances=True, first=False, name="合成戊", then=0, kind=""):
+    """``then``: how much its next balance is out; ``kind``: the bank's own kind of the transfer."""
     moved = 1000 + (300 if flag == "进" else -300)
     around = [("2041-03-14 09:00:00", "进", SHOP, "1.00", 1000), ("10:00:00", flag, CB, "300.00", moved),
-              ("2041-03-16 09:00:00", "进", SHOP, "1.00", moved + 1)]
-    path, content = _book(own, CB, *((*move, {"交易余额": f"{left}.00" if balances else "", "对手户名": name if move[2] == CB else ""})
+              ("2041-03-16 09:00:00", "进", SHOP, "1.00", moved + 1 + then)]
+    path, content = _book(own, CB, *((*move, {"交易余额": f"{left}.00" if balances else "", "对手户名": name if move[2] == CB else "",
+                                               "交易类型": kind if move[2] == CB else ""})
                                      for *move, left in around))
     if first:  # The book begins with the transfer.
         lines = content.splitlines(True)
@@ -281,7 +284,10 @@ REGISTERED = _holders((A, CB, ""))
     ({}, {"first": True}, (["card"], 1, 0)),
     ({}, {"balances": False}, ([], 2, 1)),
     ({"balances": False}, {"first": True}, ([], 2, 1)),
-], ids=["both-chain", "one-begins", "one-without-balances", "no-chain"])
+    ({}, {"first": True, "then": 7700}, ([], 2, 1)),
+    ({"first": True, "then": 7700}, {}, ([], 2, 1)),
+    ({"kind": "现金取款"}, {"kind": "现金存款"}, ([], 2, 1)),
+], ids=["both-chain", "one-begins", "one-without-balances", "no-chain", "receipt-begins-broken", "payment-begins-broken", "cash"])
 def test_a_transfer_between_two_accounts_of_one_card_folds_where_the_books_show_it(client, make_case, payer, payee, after):
     cid = _case(client, make_case, _own_card(A, "出", **payer), _own_card(B, "进", **payee), REGISTERED)
     assert _state(client, cid) == after
@@ -299,6 +305,26 @@ def test_the_user_answers_a_transfer_between_two_accounts_of_one_card(client, ma
     with db.transaction():
         mirror_pairs.rebuild(cid)
     assert _state(client, cid) == after
+
+
+@pytest.mark.parametrize("balances,answer,after", [
+    (True, None, (["card"], 1, 0)), (False, None, ([], 2, 1)), (False, "same", (["decided_same"], 1, 0))], ids=["folded", "waiting", "answered"])
+def test_a_restored_case_reads_one_card_as_the_case_did(client, make_case, balances, answer, after):
+    cid = _case(client, make_case, _own_card(A, "出"), _own_card(B, "进", balances=balances), REGISTERED)
+    if answer:
+        _answer(client, cid, answer)
+    assert _state(client, cid) == after
+    _, restored = export_import(client, cid)
+    assert _state(client, restored) == after
+
+
+@pytest.mark.parametrize("moves", [
+    [("10:00:00", "出"), ("10:00:00", "进"), ("10:00:00", "进")], [("2041-03-15", "出"), ("2041-03-15", "进")]], ids=["three", "date-only"])
+def test_what_is_no_lone_pair_at_one_moment_is_not_read_as_inside_the_account(client, make_case, moves):
+    book = _book(A, CB, *((clock, flag, CB, "300.00", {"对手户名": "合成戊"}) for clock, flag in moves))
+    cid = _case(client, make_case, book, REGISTERED)
+    assert _state(client, cid) == ([], len(moves), 0)
+    assert {row["own_transfer"] for row in db.q_raw("select own_transfer from effective_flows where case_id=? and amount=300", [cid])} == {None}
 
 
 @pytest.mark.parametrize("holder,own", [("", True), ("张三丰", False)], ids=["unknown", "another-holder"])

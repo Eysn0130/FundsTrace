@@ -165,7 +165,8 @@ def _find(connection, case_id=None):
         _by_balance(connection)
     if connection.execute("select 1 from _own_moves limit 1").fetchone():
         # The names of each record, the way it is settled to have gone.
-        connection.execute("""create or replace temp table _own_settled as
+        far = "trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,''))"
+        connection.execute(f"""create or replace temp table _own_settled as
             with ways as (
                 select case_id,flow_id,case when count(distinct direction)=1 then min(direction) end direction
                 from _own_ways group by case_id,flow_id
@@ -183,12 +184,15 @@ def _find(connection, case_id=None):
                 from stated m left join judged j on j.case_id=m.case_id and j.flow_id=m.flow_id
             )
                 select m.case_id,m.flow_id,m.account,coalesce(m.direction,'unknown') direction,f.summary,f.channel,
-                    -- An equal move of the account the other way at that moment, whose cell bears the same name.
-                    count(*) over twin=2 and count(distinct m.direction) over twin=2 twinned,
-                    trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')) other_name
+                    -- An equal move of the account the other way at that moment of the day, whose cell bears the same name,
+                    -- and no third under its own number then, of this account or another.
+                    count(distinct coalesce(j.kept_id,m.flow_id)) over twin=2 and count(distinct m.direction) over twin=2
+                        and count(distinct m.account) over twin=1 and count(distinct {far}) over twin=1
+                        and f.trade_time::time<>time '00:00:00' twinned,
+                    {far} other_name
                 from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id
-                window twin as (partition by m.case_id,m.account,f.amount,f.currency,f.trade_time,
-                    trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')))""")
+                left join same_side_folds j on j.case_id=m.case_id and j.flow_id=m.flow_id
+                window twin as (partition by m.case_id,f.amount,f.currency,f.trade_time)""")
         # The names the case's records give each of these accounts: that there are any, and those a record above bears.
         connection.execute(f"""create or replace temp table _own_holders as
             select distinct n.case_id,n.said.account account,m.other_name as name from (
