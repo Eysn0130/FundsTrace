@@ -391,13 +391,28 @@ def test_real_semantic_conflicts_do_not_gain_normal_ledger_admission(client, mak
     assert records[0]["disposition"] == "unresolved"
 
 
-def test_unknown_currency_is_not_defaulted_and_duplicate_voucher_does_not_pair(client, make_case):
+def test_a_blank_currency_stays_blank_on_the_row_and_duplicate_voucher_does_not_pair(client, make_case):
     cid = make_case("SYN source currency and voucher")
     add_source(client, cid, changed_payload([(1, {"交易币种": "", "交易流水号": "SYN-WITNESS", "摘要说明": "冲正"})]))
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     negative = next(row for row in rows if row["amount"] == "-5.00")
     assert negative["currency"] == "" and negative["source_ledger"]["economic_effect"] == "unknown"
-    assert negative["source_ledger"]["balance_change"]["reason"] == "currency_unknown"
+    # A blank currency is RMB (the maintainer's rule), so its balance is compared with that of the row before it.
+    change = negative["source_ledger"]["balance_change"]
+    assert (change["status"], change["before"], change["difference"]) == ("observed", "100.00", "5.00")
+
+
+def test_a_zero_row_without_a_currency_leaves_its_account_readable_as_one_in_rmb(client, make_case):
+    from datetime import datetime
+    from app import principal_ledger
+    answers = []
+    for written in ("CNY", ""):
+        cid = make_case(f"SYN zero row currency {written}")
+        add_source(client, cid, changed_payload([(2, {"交易币种": written})], selected=[0, 2]))
+        read = principal_ledger.read(cid, "000A", "CNY", datetime(2037, 2, 3), datetime(2037, 2, 4))
+        answers.append((read["status"], read["reasons"], [(str(row["amount"]), str(row["balance"])) for row in read["rows"]]))
+    assert answers[0] == answers[1] and "currency_evidence_unknown" not in answers[1][1]
+    assert [amount for amount, _ in answers[1][2]] == ["1000", "0"]
 
 
 def test_withdrawn_nonpositive_journal_stays_portable_and_does_not_restore_money(client, make_case):

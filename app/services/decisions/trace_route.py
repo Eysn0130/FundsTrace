@@ -565,6 +565,8 @@ def _book(case_id, revision, rows, locators):
                 return
             for field in confirmed:
                 cell = line[columns[field][0]["index"]]
+                if field == "currency" and not cell["present"]:
+                    continue
                 if (not cell["present"] or cell["kind"] not in {"text", "number"}
                         or cell.get("header_row") != raw["header_scope"] or cell["fields"] != [field]):
                     return
