@@ -41,6 +41,15 @@ test('the carried text survives any characters, and other text stays as it is', 
   for (const text of ['', '####', '合成', undefined]) assert.equal(fullText(text), text);
 });
 
+test('tag characters that came with the file are never taken for a full text', async () => {
+  const {settleSheets, fullText} = await load();
+  const tags = text => [...text].map(ch => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join('');
+  const flag = '🏴' + tags('gbeng') + '\u{e007f}';
+  const cells = ['备注' + tags('%'), '100.00' + tags('999.00'), flag].map((m, r) => at(r, 0, {v: m, m, ct: {t: 's'}}));
+  settleSheets([sheet(cells)], measure);
+  assert.deepEqual(cells.map(({v}) => fullText(v.m)), ['备注', '100.00', flag]);
+});
+
 test('a number that fits its column in Excel widens the column instead', async () => {
   const {settleSheets} = await load();
   const cells = [at(0, 0, number(12345.678, '12,345.678'))], config = {};
