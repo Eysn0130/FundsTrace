@@ -1171,14 +1171,14 @@ def known_parties(case_id):
     rows = set(blank) - _settled_rows(case_id) | set(told)
     if not rows:
         return {}
-    known = [sorted((account or "", sorted(name or "" for name in names)) for account, names in pair_books.holder_names(case_id).items()),
+    known = [sorted(str(sorted(link.items())) for link in counterparty_numbers._aliases(case_id)), sorted((account or "", sorted(name or "" for name in names)) for account, names in pair_books.holder_names(case_id).items()),
              *(sorted(map(str, (tuple(row.values()) for row in db.q_raw(sql, [case_id])))) for sql in (
-                 "select card,account from card_account_aliases where case_id=?",
                  "select card,accounts from card_account_conflicts where case_id=?",
                  "select raw from account_spelling_matches where case_id=?",
                  "select endpoint_card from resolved_endpoints where case_id=? and card_state='conflict'",
                  "select member,ledger from ledger_identities where case_id=?",
                  "select member from standing_ledger_identities where case_id=?"))]
+    known = sha256(card_queue._json(known).encode()).hexdigest()
     holders = {number: sorted(counterparty_numbers._holders(case_id, number)) for number in set(told.values()) - {""}}
     return {key: sha256(card_queue._json([known, holders.get(told.get(key, ""), [])]).encode()).hexdigest() for key in rows}
 

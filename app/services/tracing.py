@@ -203,7 +203,7 @@ def judged(case_id, canvas_id, anchor_id, flow_ids):
                  [case_id, ids])
     sides = {"target": [row["id"] for row in added if row["payer_account"] and row["payer_account"] == anchor[0]["payee_account"]],
              "source": [row["id"] for row in added if row["payee_account"] and row["payee_account"] == anchor[0]["payer_account"]]}
-    same = sorted(_fold_mates(case_id, [anchor_id]))
+    same = sorted(_same_payment(case_id, [anchor_id]))
     for direction, chosen in sides.items():
         open_question = (anchor_id, direction) in _judgments(case_id, [anchor_id]) or db.q(
             "select 1 from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
@@ -241,7 +241,7 @@ def _judge(case_id, anchor_id, direction, chosen):
     """Keep the user's judgment of one step, bound to the original rows, in place of an earlier one. The anchor chosen
     alone says that no record shows where its money went, or came from. It replaces what was answered at any record of the
     payment. Returns the steps at other anchors that stood on a judged party of this one."""
-    same = sorted(_fold_mates(case_id, [anchor_id]))
+    same = sorted(_same_payment(case_id, [anchor_id]))
     identities = _identities(case_id, [anchor_id, *chosen])
     beside = {step for step in _refuse_parties(case_id, same, direction) if step[1] not in same}
     db.x("delete from trace_judgments where case_id=? and anchor_id in (select unnest(?::bigint[])) and direction=?", [case_id, same, direction])
@@ -341,7 +341,7 @@ def answer(case_id, canvas_id, anchor_id, direction, flow_ids, mark):
     What an answer draws is the step's own, so it leaves the canvas with the answer. It names records, never amounts.
     Returns whether there was a step to answer."""
     anchor_id = _asked_at(case_id, canvas_id, anchor_id, direction)
-    same = sorted(_fold_mates(case_id, [anchor_id]))
+    same = sorted(_same_payment(case_id, [anchor_id]))
     ends = {row["id"]: row for row in db.q_raw("select id,payer_account,payee_account from effective_flows_among(?,?)", [case_id, same])}
     anchor, given = ends.get(anchor_id), _judgments(case_id, [anchor_id]).get((anchor_id, direction))
     # The step stands at this record, or at another of the payment, on any canvas.
@@ -496,27 +496,32 @@ def carry(case_id):
 def _judgments(case_id, anchor_ids):
     """The judgments of these anchors by ``(anchor, direction)``: ``{"state", "chosen", "anchor"}``.
 
-    An answer belongs to the payment, whichever of its records (``_fold_mates``) it was given at (``anchor``): each of
-    them reads the same one, the last given where records judged apart were counted as one later.
+    An answer belongs to the payment, whichever of its records (``_same_payment``) it was given at (``anchor``): each of
+    them reads the same one. Records answered apart and known as one payment only later sleep where the answers differ.
     A judgment sleeps once marked so, or when its anchor or a chosen record is
     gone or no longer the row it named; nothing here wakes it."""
     anchor_ids = sorted({int(anchor) for anchor in anchor_ids})
     if not anchor_ids or not db.q_raw("select 1 from trace_judgments where case_id=? limit 1", [case_id]):
         return {}
     given = {}
-    for row in db.q("""with asked as (select unnest(?::bigint[]) id), same as (select id,id mate from asked
-              union select a.flow_id,m.flow_id from fact_fold_members a join fact_fold_members m
+    for row in db.q(f"""with asked as (select unnest(?::bigint[]) id), same as (select id,id mate from asked
+              union select a.flow_id,m.flow_id from {ledger_navigation.SAME_PAYMENT} a join {ledger_navigation.SAME_PAYMENT} m
                 on m.case_id=a.case_id and m.kept_id=a.kept_id where a.case_id=? and a.flow_id in (select id from asked))
             select s.id,j.anchor_id,j.direction,j.chosen_id,j.anchor_identity,j.chosen_identity,j.state,j.judged_at
             from same s join trace_judgments j on j.case_id=? and j.anchor_id=s.mate order by s.id,j.anchor_id,j.direction,j.chosen_id""",
                     [anchor_ids, case_id, case_id]):
         given.setdefault((row["id"], row["direction"]), {}).setdefault(row["anchor_id"], []).append(row)
-    result = {}
-    for row in [row for (asked, _), answers in given.items() for row in max(
-            answers.items(), key=lambda item: (max(row["judged_at"] for row in item[1]), item[0] == asked, item[0]))[1]]:
-        entry = result.setdefault((row["id"], row["direction"]), {"state": "active", "chosen": [], "anchor": row["anchor_id"]})
+    result, rows = {}, []
+    for (asked, direction), answers in given.items():
         # The anchor chosen says that no record shows it.
-        entry["chosen"].append(row["id"] if row["chosen_id"] == row["anchor_id"] else row["chosen_id"])
+        said = {anchor: sorted(asked if row["chosen_id"] == anchor else row["chosen_id"] for row in kept)
+                for anchor, kept in answers.items()}
+        last = max(answers, key=lambda anchor: (max(row["judged_at"] for row in answers[anchor]), anchor == asked, anchor))
+        result[asked, direction] = {"state": "active" if all(one == said[last] for one in said.values()) else "dormant",
+                                    "chosen": said[last], "anchor": last}
+        rows += answers[last]
+    for row in rows:
+        entry = result[row["id"], row["direction"]]
         try:
             holds = (row["state"] == "active" and _holds(case_id, row["anchor_id"], json.loads(row["anchor_identity"]))
                      and _holds(case_id, row["chosen_id"], json.loads(row["chosen_identity"])))
@@ -622,6 +627,15 @@ def restored(case_id, canvas_id, flow_ids):
     if back:
         db.x(f"delete {where}", key)
     return back
+
+
+def _same_payment(case_id, ids):
+    """The records and every record known to be the same payment as one of them. Payments and receipts only equal in
+    number (``ledger_navigation.GROUPED``) are not told apart: an answer about one says nothing of another."""
+    ids = sorted(set(map(int, ids)))
+    return set(ids) | {row["flow_id"] for row in db.q_raw(f"""select m.flow_id from {ledger_navigation.SAME_PAYMENT} a
+        join {ledger_navigation.SAME_PAYMENT} m on m.case_id=a.case_id and m.kept_id=a.kept_id
+        where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
 
 
 def _fold_mates(case_id, ids):
@@ -1983,6 +1997,7 @@ def _reachable(case_id, requests, changed, gone):
     judged = {(row["anchor_id"], row["direction"]) for row in db.q(
         "select anchor_id,direction from trace_judgments where case_id=? and chosen_id in (select unnest(?::bigint[]))",
         [case_id, sorted(gone)])} if gone else set()
+    judged |= {(mate, direction) for anchor, direction in judged for mate in _same_payment(case_id, [anchor])}
     routed = {(row["canvas_id"], row["anchor_id"], "target") for row in _routed(case_id)} if requests else set()
     reading = ledger_navigation.PROOF_WINDOW + 1
     ledgers, found, beyond = {}, [], []

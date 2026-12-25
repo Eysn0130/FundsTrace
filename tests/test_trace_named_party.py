@@ -157,7 +157,14 @@ def test_a_judgment_taken_back_goes_from_a_copied_canvas_too_and_does_not_return
 
 def test_a_judgment_taken_back_travels_with_the_case(client, make_case):
     from test_destination_verification import restore
+    import io
+    import zipfile
     cid, _, _, anchor, _ = _judged(client, make_case)
+    package = client.get(f"/api/cases/{cid}/export").content
+    assert not any("refusals" in name for name in zipfile.ZipFile(io.BytesIO(package)).namelist())
+    restored = restore(client, package)
+    assert not db.q_raw("select 1 from trace_party_refusals where case_id=?", [restored])
+    client.delete(f"/api/cases/{restored}").raise_for_status()
     _answer(client, cid, anchor, "open")
     kept = lambda case: db.q_raw("select cell,identity from trace_party_refusals where case_id=? order by all", [case])
     restored = restore(client, client.get(f"/api/cases/{cid}/export").content)

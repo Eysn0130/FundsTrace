@@ -334,7 +334,7 @@ def export_package(case_id):
                     continue
                 if table in UNNAMED_PKG_COLS and not has_unnamed:
                     continue
-                if table in TRACE_PKG_COLS and not verifications:
+                if table in TRACE_PKG_COLS and (not verifications or table not in traced):
                     continue
                 path = Path(tmp) / f"{table}.parquet"
                 if table in TRACE_PKG_COLS:
