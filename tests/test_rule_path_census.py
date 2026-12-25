@@ -67,6 +67,7 @@ def test_a_real_table_with_an_unknown_heading_is_opened_and_asked_with_its_truth
     import openpyxl
 
     book = _book(tmp_path / "合成三.csv")
+    book.write_text(book.read_text(encoding="utf-8").replace("柜员号", "交易流水号"), encoding="utf-8")
     workbook = openpyxl.Workbook()
     for line in book.read_text(encoding="utf-8").splitlines():
         workbook.active.append(line.split(","))
@@ -78,7 +79,7 @@ def test_a_real_table_with_an_unknown_heading_is_opened_and_asked_with_its_truth
     for number, path in enumerate((book, tmp_path / "合成三.xlsx", packed), 1):
         census.look(found, client, number, path, rename=True)
     renamed = found.report()["renamed"]
-    # 金额由余额逐行接上的规则认出，不必问；日期照题作答，由编号里写着的同一天旁证。压缩包不改写。日期与时刻分成两列的，日期列仍是唯一的一列。
+    # 金额由余额逐行接上的规则认出，不必问；日期照题作答，由流水号里写着的同一天旁证。压缩包不改写。日期与时刻分成两列的，日期列仍是唯一的一列。
     assert renamed["amount"] == {"tables": 2, "not_reworded": 1, "opened": 2, "read_by_rule": 2}
     assert (renamed["trade_time"]["read_by_rule"], renamed["trade_time"]["true_proved"]) == (0, 2)
     assert {row["truth"] for row in found.truth.values()} == {"trade_time"}
@@ -93,7 +94,7 @@ def test_why_a_real_column_was_missed_and_a_file_was_not_read_is_told_in_codes(c
     text = _book(tmp_path / "合成四.csv").read_text(encoding="utf-8").splitlines()
     broken = tmp_path / "合成五.csv"
     broken.write_text("\n".join(text[:9] + text[12:]) + "\n", encoding="utf-8")
-    beside = _book(tmp_path / "合成六.csv", extra="往来登记日")
+    beside = _book(tmp_path / "合成六.csv", extra="往来日")
     # 另一列写着同样的日子，表头又没写明是什么，两列分不开。
     beside.write_text("\n".join(line.replace("往来款", line[:10]) for line in beside.read_text(encoding="utf-8").splitlines()) + "\n",
                       encoding="utf-8")
