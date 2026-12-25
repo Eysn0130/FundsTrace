@@ -13206,8 +13206,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             sign_off, sign_receipt = of_the_sheet(table_amount_sign.perspective_note), of_the_sheet(table_status.receipt_material)
         layout = None
         kept_notes = note_rows.setdefault(sheet["path"], {})
-        titles = []
         sheet_transactions = note_transactions.setdefault(sheet["path"], set())
+        titles = {}  # Lines alone in a first column of names, until a header (a heading line) or a payment (a name) follows.
+
+        def settle_titles():
+            if titles and document["header_rows"] and document["header_rows"][-1] > max(titles):
+                kept = sorted({**kept_notes, **titles}.items())
+                kept_notes.clear()
+                kept_notes.update(kept)
+            titles.clear()
         forced = (withhold_sheets or {}).get(sheet["path"])
         yen_forced = (withhold_yen or {}).get(sheet["path"])
         sections = confirmed_sections.get(sheet["path"], {})
@@ -14434,6 +14441,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if result is not None:
                 result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
                 plan["rows"].append(result)
+                settle_titles()
                 sheet_transactions.add(index)
             elif (index - 1 in kept_notes and interpreted
                   and not any("index" in item for item in row_candidates.get("currency", ()))
@@ -14451,23 +14459,25 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # when held (conflicting field, foreign currency, a region
                 # boundary the reader did not interpret): never a currency note.
                 # An account row (开户日期, 余额 elsewhere) is not.
+                settle_titles()
                 sheet_transactions.add(index)
             elif _note_row(row) is not None or index - 1 in kept_notes:
                 told = _currency_line(row, layout[1].others, headers, not any(
                     at > section for at in sheet_transactions)) if layout is not None and layout[0] == section else None
                 if told == "line":
                     kept_notes[index] = list(row)
-                elif told == "words" and _cell_present(row[0]):
-                    titles.append(index)
                 elif (told is None or _labels_currency(kept_notes.get(index - 1), row)) and (
                         index - 1 in kept_notes or _note_row(stated) is not None):
                     kept_notes[index] = list(stated)
+                if layout is not None and layout[0] == section and [at for at, cell in enumerate(row or ()) if _cell_present(cell)] == [0] and (
+                        kept_notes.get(index) != list(row) and _note_row(row) is not None):
+                    # 美元账户 below a payment goes on from a name, or heads the part whose header comes next (人民币 above,
+                    # dollars below), over blank lines and lines of its account and period.
+                    titles[index] = list(row)
+            elif line == PAYMENT:
+                settle_titles()
             member_count += 1
-        for index in titles:
-            # Right above the next header, over a blank line too, it is that part's heading line (人民币 above, 美元账户 below).
-            following = next((at for at in range(index + 1, len(raw_rows) + 1) if any(map(_cell_present, raw_rows[at - 1] or ()))), None)
-            if following in document["header_rows"]:
-                kept_notes[index] = list(raw_rows[index - 1])
+        settle_titles()
         if len(document["header_rows"]) > 1:
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
                 if pending.get("reason_code") == "query_name_unverified":

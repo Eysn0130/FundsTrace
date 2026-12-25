@@ -13,12 +13,15 @@ it. Without either, a note that uses a foreign currency name as a currency
 (美元账户交易明细, not 户名：张福林 or 李福林账户) or whose currency label
 cannot be read as CNY withholds the default.
 """
+import io
 import time
+import zipfile
 
 import pytest
 
 from app import table_import
 from test_cross_source_support import funds, register
+from test_transaction_status_rules import _import
 
 HEAD = "交易时间,付款账号,收款账号,交易金额"
 ROW = "2026-01-02 10:00:00,SYN-PAYER-0001,SYN-PAYEE-0002,12.34"
@@ -759,18 +762,45 @@ def test_a_currency_line_in_a_first_column_of_names(line, at, booked):
 
 
 @pytest.mark.parametrize("first", ["户名", "账户名称", "开户行", "交易时间"])
-@pytest.mark.parametrize("words", ["美元账户", "（美元）"])
-@pytest.mark.parametrize("blank", [0, 1, 2], ids=["no blank line", "blank below", "blank around"])
-def test_a_currency_line_above_the_next_header_is_that_parts_heading(first, words, blank):
+@pytest.mark.parametrize("words", ["美元账户", "（美元）", "美元账户交易明细", "中国银行美元账户", "美元现汇账户"])
+@pytest.mark.parametrize("between", [[], [""], ["账号：SYN-OWN-0002"], ["", "查询期间：2026-01-01至2026-01-31"]],
+                         ids=["next line", "blank below", "account below", "period below"])
+def test_a_currency_line_above_the_next_header_is_that_parts_heading(first, words, between):
+    assert _parts(first, [words, *between]) == []
+
+
+@pytest.mark.parametrize("first", ["户名", "开户行"])
+def test_a_name_that_goes_on_below_a_payment_is_no_heading_though_the_header_comes_again(first):
+    assert _parts(first, [], names=["美元账户"]) == ["CNY"] * 4
+
+
+def _part_rows(first, lines, names=()):
+    """Two payments, ``names`` between them, ``lines`` alone in the first column, the header again, two payments."""
     head = [first, *(name for name in ("交易时间", "本方账号", "对方账号", "收付标志", "交易金额") if name != first)]
     def paid(day):
         cells = {"交易时间": f"2026-01-0{day} 10:00:00", "本方账号": "SYN-OWN-0001", "对方账号": "SYN-OTHER-0003", "收付标志": "出", "交易金额": "1.03"}
         return [cells.get(name, "合成支行") for name in head]
-    empty = [""] * len(head)
-    rows = [head, paid(1), paid(2), *[empty] * (blank == 2), [words, *empty[1:]], *[empty] * (blank > 0), head, paid(3), paid(4)]
-    plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
-                              _structure_reading=True)
-    assert plan["rows"] == []
+    alone = lambda words: [words, *[""] * (len(head) - 1)]
+    return [head, paid(1), *map(alone, names), paid(2), *map(alone, lines), head, paid(3), paid(4)]
+
+
+def _parts(first, lines, names=()):
+    plan = table_import.parse(_encode(_part_rows(first, lines, names), ".csv"), suffix=".csv", _ordinary_source_posting=True,
+                              _amount_sign=True, _structure_reading=True)
+    return [row["currency"] for row in plan["rows"]]
+
+
+@pytest.mark.parametrize("lines,names,booked", [(["美元账户"], [], 1), (["美元账户", "账号：SYN-OWN-0002"], [], 1), ([], ["美元账户"], 5)])
+def test_an_archive_reads_the_heading_of_a_part_as_a_file_does(client, make_case, lines, names, booked):
+    """Its rows are let go as they are read."""
+    cid = make_case("Synthetic archive of parts")
+    other = [[*LEDGER_HEAD.split(","), "币种"], [*_ledger_row("2026-02-02 10:00:00", "2.05", "98.97").split(","), "人民币"]]
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr("a.csv", _encode(_part_rows("户名", lines, names), ".csv"))
+        archive.writestr("b.csv", _encode(other, ".csv"))
+    _import(client, cid, "parts.zip", raw.getvalue())
+    assert funds(client, cid)[0] == booked
 
 
 def test_a_bank_cell_below_a_yuan_subtotal_changes_no_other_row():
