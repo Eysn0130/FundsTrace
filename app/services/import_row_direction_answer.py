@@ -1,0 +1,90 @@
+"""The user's in or out for single rows whose direction their original leaves open.
+
+Such a row is imported with its question (``table_amount_sign.QUESTION``) and counts nowhere. An answer is
+kept with the import (``import_column_decision.ROWS``) and read with its original: the retained file is read
+again as it was, every other choice of its import unchanged, and replaces that registration in one write
+(``imports.REREAD_REPLACES_KEY``), so that canvases, verdicts and the row's place in its original follow. The
+row's journal then holds the answer (``table_amount_sign.ANSWER``) in place of the question, and a new answer
+or none replaces it the same way. A row whose original settles its direction takes no answer, and one the
+original comes to settle, as under a later reading, goes by the original.
+"""
+import json
+import threading
+
+from app import db, table_amount_sign
+
+from . import import_column_decision, imports, upgrade_reread
+from .cases import ServiceError
+
+
+def _open_rows(case_id, source_id, places):
+    """{(member, source row): its answer or None} of the rows among ``places`` that take one."""
+    found = {}
+    for row in db.q_raw("""select member_path,source_row,disposition,details_json from import_records
+            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))
+              and (contains(details_json,?) or contains(details_json,?))""",
+                        [case_id, source_id, sorted({row for _, row in places}),
+                         f'"{table_amount_sign.QUESTION}"', f'"{table_amount_sign.ANSWER}"']):
+        details, place = json.loads(row["details_json"]), (row["member_path"], int(row["source_row"]))
+        if given := table_amount_sign.answered(details.get(table_amount_sign.ANSWER)):
+            found[place] = given
+        elif row["disposition"] == "unresolved" and table_amount_sign.valid_question(details.get(table_amount_sign.QUESTION)):
+            if json.loads(details[table_amount_sign.QUESTION])["field"] == "direction":
+                found[place] = None
+    return found
+
+
+def _original(case_id, source_id):
+    rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
+        on o.case_id=s.case_id and o.source_id=s.import_id and o.active
+        where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""", [case_id, source_id])
+    if not rows:
+        raise ServiceError(404, "row_direction_source_missing", "这份导入已撤回或已更新，或原件未留存，请重新打开导入记录")
+    request = json.loads(rows[0]["request_json"] or "{}")
+    if db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
+                   and json_extract_string(request_json,'$.' || ?)=?""", [case_id, imports.REREAD_REPLACES_KEY, source_id]):
+        raise ServiceError(409, "row_direction_in_progress", "这份文件正在重新入账，请稍候")
+    if (request.get(imports.GENERATION_KEY, 0) < upgrade_reread.REREAD_GENERATION or imports._pending_readings(request)
+            or any(row["import_id"] == source_id for row in upgrade_reread._eligible(case_id))):
+        raise ServiceError(409, "row_direction_reread_first", "这份原件要先按新版本重读，再指定收付方向")
+    return rows[0], request
+
+
+def answer(case_id, source_id, answers):
+    """Give rows of one import a direction, or take it back; returns the import that replaces it, started."""
+    given = {(item["member_path"], item["source_row"]): item["direction"] for item in answers}
+    if len(given) != len(answers):
+        raise ServiceError(422, "row_direction_invalid", "同一原行只能指定一个收付方向")
+    with db.transaction():
+        old, _ = _original(case_id, source_id)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = _original(case_id, source_id)
+        before = _open_rows(case_id, source_id, given)
+        if len(before) != len(given):
+            raise ServiceError(409, "row_direction_settled", "所选原行的收付方向已由原件认定，或不在这份导入中，请刷新后核对")
+        changed = {place: way for place, way in given.items() if way != before[place]}
+        if not changed:
+            raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")
+        kept = {(item["member_path"], item["source_row"]): item["direction"]
+                for item in request.get(import_column_decision.ROWS, ())}
+        kept = {place: way for place, way in {**kept, **changed}.items() if way}
+        for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
+                    imports._RESUMED_UPDATED, import_column_decision.ROWS):
+            request.pop(key, None)
+        if kept:
+            request[import_column_decision.ROWS] = [
+                {"member_path": path, "source_row": row, "direction": way} for (path, row), way in sorted(kept.items())]
+        now = imports._now()
+        request.update({imports.REREAD_REPLACES_KEY: source_id, imports._CODE_IDENTITY_KEY: imports.code_identity(),
+                        imports._COMMITTED_AT_KEY: now.isoformat(), import_column_decision.ANSWERING: [
+                            [path, row, changed[path, row]] for path, row in sorted(changed)]})
+        imports.require_replacement({**old, "import_id": new_id}, request, bind=True)
+        db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,mode,mapping_json,
+                  columns_json,request_json,stage,attempt,owner_token,created_at,updated_at,source_state)
+                values (?,?,?,?,?,?,?,?,?,?,?,'parsing',1,?,?,?,'retained')""",
+             [new_id, *(old[key] for key in ("case_id", "surface", "filename", "suffix", "sha256", "size_bytes", "mode",
+                                             "mapping_json", "columns_json")),
+              imports._json(request), imports.OWNER_TOKEN, now, now])
+        db.x("delete from import_upload_staging where import_id=?", [new_id])
+    threading.Thread(target=imports._run, args=(new_id,), daemon=True, name=f"import-{new_id[:8]}").start()
+    return {"import_id": new_id, "started": True, "case_id": str(case_id)}

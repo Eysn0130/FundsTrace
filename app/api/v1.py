@@ -17,7 +17,7 @@ from app.services import assistance, cases, imports, import_intake_queue, import
 from app import diagnostics, evidence_resolution, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
-                     CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
+                     CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest, RowDirectionsRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
@@ -717,6 +717,16 @@ async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApp
     if not result["committed"]:
         _ask_columns(request, result["preview"])
     return result
+
+
+@router.post("/cases/{case_id}/imports/{source_id}/row-directions", response_model=CommitStarted,
+             operation_id="v1_answer_row_directions")
+def answer_row_directions(case_id: CaseId, source_id: ImportId, body: RowDirectionsRequest):
+    """Say in or out for rows whose direction the original leaves open. The import that replaces this one is followed as any."""
+    from app.services import import_row_direction_answer
+
+    cases.require_case(case_id)
+    return import_row_direction_answer.answer(int(case_id), source_id, [row.model_dump() for row in body.rows])
 
 
 @router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")

@@ -961,6 +961,17 @@ class DirectionValues(ContractModel):
     values: dict[Annotated[str, Field(min_length=1, max_length=32)], Literal["in", "out"]] = Field(min_length=1, max_length=24)
 
 
+class RowDirection(ContractModel):
+    """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    direction: Literal["in", "out"] | None
+
+
+class RowDirectionsRequest(ContractModel):
+    rows: list[RowDirection] = Field(min_length=1, max_length=256)
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
