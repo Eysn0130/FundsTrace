@@ -18,14 +18,16 @@ import re
 import unicodedata
 from typing import Mapping, NamedTuple
 
-from . import evidence
+from . import evidence, shown_text
 from .evidence import Finding, Tool, Unavailable, render
 
 # v3: rows of one ledger at one instant numbered in the order their sources state (or marked of unknown order).
 # v4: each listed record carries its handle (@source.record) so the review may name it.
 # v5: original cells of two records side by side, the other end's cells and ledger, and same-amount rows outside
 # the group; a list the dossier already carries is no longer lent to the review (`REVIEW_TOOLS`).
-VERSION = "evidence-pair-v5"
+# v6: a remark, a name or a file's name is shown only to a question that is about it, and then as quoted data
+# (`shown_text`); an account or a serial is shown where it is one written number.
+VERSION = "evidence-pair-v6"
 LIST = 1_500
 SHORT = 300
 MAX_ITEMS = 12
@@ -90,6 +92,30 @@ def _show(value):
     return json.dumps(text, ensure_ascii=False)
 
 
+def _number(value):
+    """An account, a card or a serial as a model is shown it: one written number, never words and never one
+    of the question's own options (`shown_text.about`)."""
+    return _show(value) if shown_text.token(value, shown_text.options()) else shown_text.MARK
+
+
+def _words(value, use):
+    """A registered text (a remark, a name) as a model is shown it: quoted as data where the question being
+    answered is about that use (`shown_text.about`), else only where it cannot carry words."""
+    if use in shown_text.evidence():
+        return shown_text.as_data(value, options=shown_text.options(), limit=_VALUE_CHARS).text
+    return _show(value) if shown_text.loose(value, shown_text.options()) == str(value) else shown_text.MARK
+
+
+def _heading(value):
+    """A heading cell as it is quoted: the statement's own text, never a sentence about the review."""
+    return _show(shown_text.kept(value, shown_text.options())[0])
+
+
+def _place(value):
+    """A file's or a sheet's name: shown only where it cannot carry words."""
+    return _show(value) if shown_text.loose(value, shown_text.options()) == str(value) else shown_text.MARK
+
+
 def _span(record):
     """The time range the original actually writes, on the record's comparison clock."""
     stamp = record.time
@@ -128,8 +154,8 @@ def _line(record):
     """One record in a list: its handle, when, which way, amount, balance, serial and summary as written."""
     return (f"{record.handle + ' ' if record.handle else ''}{_when(record)} {_WAY[record.way]}{record.amount}{record.currency}"
             + (f" 余额{record.balance}" if record.balance is not None else "")
-            + (f" 流水号{_show(record.trade_no)}" if record.trade_no else "")
-            + (f" 摘要{_show(record.summary)}" if record.summary else ""))
+            + (f" 流水号{_number(record.trade_no)}" if record.trade_no else "")
+            + (f" 摘要{_words(record.summary, 'summary')}" if record.summary else ""))
 
 
 _TIED = {"stated": "（同刻，原件写明先后）", "open": "（同刻，先后不定）", "": ""}
@@ -169,13 +195,13 @@ def group_list(group):
     for record in records:
         accounts.setdefault(record.side, {}).setdefault(record.account, None)
     head = (f"待判组{len(records)}笔：" + "，".join(
-        f"{_SIDE[side]}{'、'.join(_show(account) for account in accounts[side])}{sides[side]}笔"
+        f"{_SIDE[side]}{'、'.join(_number(account) for account in accounts[side])}{sides[side]}笔"
         for side in ("payer", "payee", None) if sides[side])
         + ("（时间有带时区与不带时区两种，编号不代表两种之间的先后）" if len({item.utc for item in records}) > 1 else "")
         + "。")
     several = {side for side, found in accounts.items() if len(found) > 1}
     parts = [f"{'；' if index else ''}#{index + 1}{_SIDE[record.side]}"
-             + (_show(record.account) if record.side in several else "")
+             + (_number(record.account) if record.side in several else "")
              + f" {_line(record)}{_tie(records, index)}"
              for index, record in enumerate(records)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
@@ -340,15 +366,20 @@ def compare_numbers(group, record, other):
               f"仅#{record if usable[0] else other}有可比的流水号" if not all(usable) else
               "流水号相同" + short if serials[0] == serials[1] else "流水号不同")
     head = f"#{record}与#{other}号码比对：{serial}；"
-    parts = ([f"共同号码{len(shared)}个：" + "、".join(f"{_show(token)}（{ours[token]}／{theirs[token]}）"
+
+    def listed(token):
+        # A number cut from a remark has a digit; a run of letters alone is a word and is not shown.
+        return _number(token) if any(char.isdigit() for char in token) else shown_text.MARK
+
+    parts = ([f"共同号码{len(shared)}个：" + "、".join(f"{listed(token)}（{ours[token]}／{theirs[token]}）"
                                                     for token in shared)] if shared else ["没有共同号码"])
     if dated:
         parts.append(f"；形似日期的相同数字串{len(dated)}个（可能是日期，也可能是以日期开头的号码）："
-                     + "、".join(f"{_show(token)}（{kinds[token]}）" for token in dated))
-    parts += [f"；同前缀同长不同值：{_show(a)}（#{record}{ours[a]}）／{_show(b)}（#{other}{theirs[b]}）"
+                     + "、".join(f"{listed(token)}（{kinds[token]}）" for token in dated))
+    parts += [f"；同前缀同长不同值：{listed(a)}（#{record}{ours[a]}）／{listed(b)}（#{other}{theirs[b]}）"
               for a, b in differ]
-    parts += [f"；仅#{record}有{_show(token)}（{ours[token]}）" for token in only_left]
-    parts += [f"；仅#{other}有{_show(token)}（{theirs[token]}）" for token in only_right]
+    parts += [f"；仅#{record}有{listed(token)}（{ours[token]}）" for token in only_left]
+    parts += [f"；仅#{other}有{listed(token)}（{theirs[token]}）" for token in only_right]
     text, cut, _shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""), SHORT)
     numbers = {"shared": len(shared), "same_shape_differ": len(differ), "only_record": len(only_left),
                "only_other": len(only_right), "shared_datelike": len(dated),
@@ -757,8 +788,36 @@ _ON_ORIGINALS = {"compare_cells": compare_cells, "counterpart_cells": counterpar
                  "same_amount_rivals": same_amount_rivals}
 
 
+# The binding key that names the registered uses whose text the question is about (the memo form: summary,
+# remark and the names). A question that names none is shown no text.
+EVIDENCE_KEY = "evidence_text"
+
+
+def evidence_uses(binding):
+    """The uses a binding names under `EVIDENCE_KEY`, checked as a dossier checks them
+    (`evidence_dossier.text_uses`): registered text uses only."""
+    from .evidence_dossier import text_uses
+
+    uses = binding.get(EVIDENCE_KEY, ()) if isinstance(binding, Mapping) else ()
+    try:
+        return text_uses(uses) if isinstance(uses, (list, tuple)) else text_uses(None)
+    except ValueError:
+        raise Unavailable("binding_invalid") from None
+
+
+def option_codes(binding):
+    """The codes a question's answer may name, as far as its binding tells them: one per record (R1…), which
+    no shown cell may spell. The abstention is an answer word already (`shown_text`)."""
+    members = binding.get("member_ids", ()) if isinstance(binding, Mapping) else ()
+    return tuple(_name(index) for index in range(len(members) if isinstance(members, (list, tuple)) else 0))
+
+
 def _run(name):
     def run(binding, target):
+        with shown_text.about(evidence_uses(binding), option_codes(binding)):
+            return read(binding, target)
+
+    def read(binding, target):
         if name == "interval_closure":
             from ... import db
             with db.read_lock():
@@ -789,7 +848,7 @@ TOOLS = {name: Tool(SHORT if name in ("compare_numbers", "interval_closure") els
 
 # --- the question's dossier and what its final answer may name ---
 
-DOSSIER = "pair-dossier-v1"
+DOSSIER = "pair-dossier-v2"
 PROCEDURE = "pair-correspondence"
 
 
@@ -807,14 +866,19 @@ def competition(group, anchor):
     return rivals
 
 
-def dossier(case_id, group, anchor, options):
-    """(the dossier, its `evidence_dossier.Row`s) of a group read now. Codes R1… are the tools' record numbers."""
+def dossier(case_id, group, anchor, options, evidence=()):
+    """(the dossier, its `evidence_dossier.Row`s) of a group read now. Codes R1… are the tools' record numbers.
+    `evidence` names the registered uses whose text the question is about (none: no remark or name is shown);
+    the anchor's names are compared with those of every record on the other side by the program."""
     from . import evidence_dossier
 
     records = group.records
     found = evidence_dossier.rows(case_id, records, [_name(index) for index in range(len(records))],
                                   [_SIDE[item.side] for item in records])
-    return (evidence_dossier.build(DOSSIER, {"锚点": _name(anchor), "编号": "工具返回中的#n即Rn"}, found, competition(group, anchor), options),
+    side = records[anchor].side
+    names = [(_name(anchor), _name(index)) for index, item in enumerate(records) if item.side != side]
+    return (evidence_dossier.build(DOSSIER, {"锚点": _name(anchor), "编号": "工具返回中的#n即Rn"}, found,
+                                   competition(group, anchor), options, evidence=evidence, names=names),
             found)
 
 
