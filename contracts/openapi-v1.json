@@ -8874,7 +8874,8 @@
               "same_day",
               "three_day",
               "mutual",
-              "serial"
+              "serial",
+              "card"
             ],
             "title": "Rule",
             "type": "string"
