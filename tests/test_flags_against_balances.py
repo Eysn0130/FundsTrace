@@ -191,11 +191,13 @@ def test_a_deposit_with_few_balances_is_read_by_them(client, make_case, wrong):
 
 @pytest.mark.parametrize("words", ["退款", "转账", ""])
 def test_a_refund_in_a_short_debt_is_not_read_as_a_deposits(client, make_case, words):
-    """No title, two rows against: the flags stand, but 出 -10.00 lowers the debt and is money back, whatever its summary."""
+    """No title, two rows against: the flags stand, but 出 -10.00 lowers the debt and is money back, whatever its
+    summary. It counts so, and asks (2026-12-25)."""
     rows = _book(A, [("out", "20.00", "转账"), ("out", "35.00", "转账"), ("out", "7.00", "转账"), ("in", "10.00", words)],
                  start="100.00", owed=True)
     case_id, records = _read(client, make_case, _signed(rows, [3]))
-    assert (A, B, "10.00") not in _money_flows(client, case_id) and 5 in _undecided(records)
+    flows = _money_flows(client, case_id)
+    assert (B, A, "10.00") in flows and (A, B, "10.00") not in flows and 5 in _asked(records) and not _undecided(records)
 
 
 def test_a_stretch_written_wrong_in_a_long_right_ledger_is_asked_row_by_row(client, make_case):

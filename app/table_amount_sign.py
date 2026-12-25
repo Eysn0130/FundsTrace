@@ -2911,7 +2911,10 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
                 elif ways <= {"in"} and set(alike) == {"in"} and alike["in"] >= 2 and not minus_is_out and moved.get(fact["row"]) != {"out"}:
                     direction = "in", PEER_BASIS
             if received_back is not None and fact["flag"] == "out" and verdict != "question":
-                seen = next((way for way in ({proved[key]} - {None}, ways, moved.get(fact["row"], set())) if len(way) == 1), None)
+                told = moved.get(fact["row"], set())
+                # In what may be a debt, the balances tell the opposite of what they would of money held.
+                shown_ways = [set(map(_turned, told))] if key in contrary else [{proved[key]} - {None}, ways, told]
+                seen = next((way for way in shown_ways if len(way) == 1), None)
                 if seen == {"in"} or seen is None and likely[bool(fact["held"])]:
                     received_back.add(key)
             outcomes[key] = (("direction", *direction) if direction else
