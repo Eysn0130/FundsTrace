@@ -76,7 +76,6 @@ def test_the_two_records_wait_together_until_answered(client, make_case, ours, t
     ([BEFORE, PAID, AFTER], [_blank(PAID, _1=B, _2=NAMES[B]), SPENT]),  # Both pay.
     ([BEFORE, PAID, AFTER], [_blank(GOT, "合成别人", **LATER), SPENT]),  # Another's name, another number.
     ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, **LATER), SPENT]),  # Nothing names either, and two numbers.
-    ([BEFORE, _blank(PAID, _9="00005"), AFTER], [_blank(GOT, _9="00005"), SPENT]),  # A row counter is no bank number.
     ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _0="2041-03-15 10:02:01"), SPENT]),
     ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _6="43.01"), SPENT]),
     ([BEFORE, _blank(PAID), AFTER], [_blank(PAID, _1=B, _2=NAMES[B]), SPENT]),  # Both pay, by one number.
@@ -126,6 +125,35 @@ def test_two_that_name_a_third_account_wait_by_a_number_each_book_writes_once(cl
     cid = _case(client, make_case, ours, theirs)
     assert _rules(cid) == [] and _groups(cid) == [_flows(cid)] * groups
     assert len(track_all(client, cid)["mirror_pending"]) == groups
+
+
+@pytest.mark.parametrize("ours,theirs,stated", [
+    (PAID[9], PAID[9], "same_number"),
+    ("网银转账", "网银转账", "no_number"),  # A word that a bank writes on every row is no number.
+    ("00005", "00005", "no_number"),  # Nor is a row counter.
+    ("", "", "no_number"),
+    (PAID[9], "", "no_number"),
+])
+def test_the_question_says_whether_two_that_name_nobody_share_a_number(client, make_case, ours, theirs, stated):
+    cid = _case(client, make_case, [BEFORE, _blank(PAID, _9=ours), AFTER], [_blank(GOT, _9=theirs), SPENT])
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
+    [group] = track_all(client, cid)["mirror_pending"]
+    assert group["facts"]["unnamed"] == stated
+
+
+@pytest.mark.parametrize("payee,payer,groups", [
+    (NAMES[B], NAMES[A], 1),  # Each writes the other's holder, and each bank a number of its own.
+    (NAMES[B], "", 0), ("", NAMES[A], 0), (NAMES[B], "合成别人", 0), ("合成别人", "合成别人", 0),
+])
+def test_two_that_write_only_each_others_names_wait_together(client, make_case, payee, payer, groups):
+    cid = _case(client, make_case, [BEFORE, _blank(PAID, payee), AFTER], [_blank(GOT, payer, _9="SYN-Z105"), SPENT])
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)] * groups
+    assert len(track_all(client, cid)["mirror_pending"]) == groups
+
+
+def test_a_word_in_the_number_cell_never_joins_records_that_name_a_third_account(client, make_case):
+    cid = _case(client, make_case, [BEFORE, _names(PAID, THIRD, _9="网银转账"), AFTER], [_names(GOT, THIRD, _9="网银转账"), SPENT])
+    assert _rules(cid) == [] and _groups(cid) == []
 
 
 def test_one_number_in_three_books_that_name_nobody_pairs_none(client, make_case):

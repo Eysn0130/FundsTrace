@@ -7683,7 +7683,9 @@ function mirrorGroupBasis(group) {
   const conflicts = [facts.reciprocal_balance_gaps && '两侧余额均有缺口，可能缺少同额流水，请核对凭证',
     facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
-    facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
+    facts.unnamed === 'no_number' && '两侧都没写对方账号，也没有流水号',
+    facts.unnamed === 'same_number' && '两侧都没写对方账号，流水号相同',
+    facts.ambiguous_accounts && (facts.unnamed ? '没写对方账号的记录可能对应几条，不折叠也不配对' : '号码可能对应多个本方账户，不折叠也不配对'),
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
     facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
@@ -7721,7 +7723,7 @@ function mirrorSameUnavailable(group) {
 
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
-  if (group.facts?.ambiguous_accounts) return '号码可能对应多个本方账户，不给建议配对，请在下方逐对认定';
+  if (group.facts?.ambiguous_accounts) return `${group.facts.unnamed ? '没写对方账号的记录可能对应几条' : '号码可能对应多个本方账户'}，不给建议配对，请在下方逐对认定`;
   if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
   return group.facts?.reference_conflict
     ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
