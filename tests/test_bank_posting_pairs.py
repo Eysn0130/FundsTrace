@@ -280,7 +280,7 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
               or row["balance"] == ("962.59" if selection == "debit" else "2037.41")]
     if selection == "with-known-event":
         known = [transaction(own, **{"付款账号": "SYN-C", "收款账号": "SYN-D", "交易金额": "11.13",
-                    "跨账簿事件参考号": "SYN-KNOWN-EVENT", "交易流水号": "SYN-KNOWN-" + own})
+                    "跨账簿事件参考号": "SYN-KNOWN-EVENT1", "交易流水号": "SYN-KNOWN-" + own})
                  for own in ("SYN-C", "SYN-D")]
         accepted(client, cid, [("known.csv", csv_rows(known))], scope_bank=None)
         extra = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "kw": "SYN-KNOWN-"}).json()["items"]
