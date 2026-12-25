@@ -63,7 +63,7 @@ from decimal import Decimal, localcontext
 from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 import hashlib
-from itertools import accumulate
+from itertools import accumulate, islice
 import json
 import re
 import unicodedata
@@ -3864,12 +3864,16 @@ def _waiting_group(left_rows, right_rows, dated, judged, references, orders, key
     return group
 
 
-def _meetings(case_id, classes, settled):
+def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
     """[(payment, receipt, by number)]: opposite records of two ledgers, of one amount and currency within TOLERANCE, that
     no account ties together (v51). They meet by one bank number, whomever they name: a bank also writes its clearing
     account beside it. A record that names somebody needs a number its book writes once on that side: a code comes back.
     Two that write no account meet without a number too, and with two different ones when each writes the name of the
-    other's holder: every bank has numbers of its own. All of this says that they may be one transfer, never that they are."""
+    other's holder: every bank has numbers of its own. All of this says that they may be one transfer, never that they are.
+
+    Thousands of equal rows in one second meet each other, all with all. They make one question, so of the meetings
+    without a number only as many pairs are listed as join the same records (_joining). ``busy``: payments that meet
+    by a number alone. ``apart``: pairs told apart."""
     source, params = mirror_relations.comparison_source(classes.books, case_id)
     window = TOLERANCE // timedelta(microseconds=1)
     copies = {flow_id: kept for flow_id, kept in classes.kept.items() if flow_id != kept}
@@ -3892,55 +3896,134 @@ def _meetings(case_id, classes, settled):
             -- As _printed_number reads it, which has the last word: no digit, or a short count, is no number.
             select * exclude(written,bare),bool_and(bare) over (partition by posting) bare,case when regexp_matches(written,'[0-9]') and not regexp_full_match(written,'[0-9]{{1,5}}')
                     then written else '' end number,
-                count(distinct posting) over (partition by own,paying,written)=1 once
-            from read
-        ), paid as (select *,clock//{window} slot from posted where paying and (bare or once and number<>'')
-        ), received as (
+                min(posting) over uses=max(posting) over uses once
+            from read window uses as (partition by own,paying,written)
+        ), moments as materialized (
+            select distinct own,paying,amount,currency,utc,clock from posted where bare
+        ), around as (
             -- Neighbouring windows as a key: a common amount must not meet every row that has it.
-            select unnest([clock//{window}-1,clock//{window},clock//{window}+1]) slot,*
-            from posted where not paying and (bare or once and number<>'')
-        ) select distinct p.id payer,r.id payee,p.own payer_book,r.own payee_book,p.number,r.number other_number,
-            p.bare and r.bare bare,p.once and r.once once,p.peer payer_writes,r.peer payee_writes,p.own_name payer_name,r.own_name payee_name
-        from paid p join received r on r.slot=p.slot and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc
-        where r.own<>p.own and abs(r.clock-p.clock)<={window}
-          and (p.bare and r.bare or p.once and r.once and p.number<>'' and p.number=r.number)""",
+            select unnest([clock//{window}-1,clock//{window},clock//{window}+1]) slot,* from moments where not paying
+        ), beside as materialized (
+            select p.own payer_own,r.own payee_own,p.clock payer_clock,r.clock payee_clock,p.amount,p.currency,p.utc
+            from moments p join around r on r.slot=p.clock//{window} and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc
+            where p.paying and r.own<>p.own and abs(r.clock-p.clock)<={window}
+        ), met as (
+            select payer_own own,true paying,amount,currency,utc,payer_clock clock from beside
+            union select payee_own,false,amount,currency,utc,payee_clock from beside
+        ), numbered as (
+            select p.id,p.posting,r.id other,r.posting other_posting,p.number,r.number other_number from posted p join posted r
+                on r.number=p.number and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc
+            where p.paying and not r.paying and p.once and r.once and p.number<>'' and r.own<>p.own and abs(r.clock-p.clock)<={window}
+        ) select id,posting,null other,null other_posting,own,paying,amount,currency,utc,clock,number,null other_number,peer,own_name
+            from posted where posting in (select posting from posted join met using(own,paying,amount,currency,utc,clock) where bare)
+        union all select id,posting,other,other_posting,null,null,null,null,null,null,number,other_number,null,null from numbered""",
         [list(copies), list(copies.values()), *params, case_id])
     if not found:
         return []
-    ids = sorted({row[end] for row in found for end in ("payer", "payee")})
+    ids = sorted({row[end] for row in found for end in ("id", "other")} - {None})
     fixed = {row["id"] for row in db.q_raw("""select flow_id id from event_members where case_id=?
         and flow_id in (select unnest(?::bigint[]))
         and (status='confirmed' or status='conflict' and reason<>'conflicting_event_facts')""", [case_id, ids])}
     dated = _precision(case_id, _candidate_rows(case_id, source, params, ids))
-    fixed = {classes.rep(flow_id) for flow_id in fixed | dated | classes.reversals[0] | classes.reversals[1]}
-    pairs = {}
+    fixed = {classes.rep(flow_id) for flow_id in fixed | dated | classes.reversals[0] | classes.reversals[1]} | set(settled)
+    pairs, payments = {}, {}
     for row in found:
-        ends = classes.rep(row["payer"]), classes.rep(row["payee"])
-        if fixed.intersection(ends) or settled.intersection(ends) or ends[0] == ends[1]:
-            continue
-        numbers = _printed_number(row["number"]), _printed_number(row["other_number"])
-        equal = numbers[0] is not None and numbers[0] == numbers[1]
-        same = equal and row["once"]
-        # A name it writes must be the other holder's, unless one number says more.
-        named = [writes == name for writes, name in ((row["payer_writes"], row["payee_name"]), (row["payee_writes"], row["payer_name"]))
-                 if writes]
-        if same or row["bare"] and all(named) and (equal or None in numbers or len(named) == 2):
-            pairs[ends] = pairs.get(ends, False) or same
+        number = _printed_number(row["number"])
+        if row["other"] is not None:
+            ends = row["posting"], row["other_posting"]
+            if number is not None and number == _printed_number(row["other_number"]) and not fixed.intersection(ends) and ends[0] != ends[1]:
+                pairs[ends] = True
+        elif row["posting"] not in fixed and row["posting"] not in busy:
+            # What any print of a payment writes counts for the payment.
+            seen = payments.setdefault(row["posting"], (row["own"], row["paying"], set(), set(), set(), set()))
+            for values, value in zip(seen[2:], ((row["amount"], row["currency"], row["utc"], row["clock"]), row["peer"], row["own_name"], number)):
+                if value not in ("", None) or values is seen[4]:
+                    values.add(value)
+    for payer, payee in _joining(payments, window, {frozenset(map(classes.rep, pair)) for pair in apart}):
+        pairs.setdefault((payer, payee), False)
     return [(*ends, same) for ends, same in sorted(pairs.items())]
+
+
+def _joining(payments, window, apart):
+    """Pairs of the payments and receipts that write no account and may meet (_meetings), enough of them to join every
+    record with those it meets, directly or through others: rows that write the same are looked at once.
+
+    ``payments``: ``{payment: (book, paying, moments, names written, holder's names, numbers)}``. A name written must be
+    the other holder's. Then two numbers must be one, or one side writes none, or both sides write the name."""
+    alike = defaultdict(lambda: defaultdict(list))
+    for payment in sorted(payments):
+        own, paying, moments, names, holders, numbers = payments[payment]
+        alike[own, paying, frozenset(moments), frozenset(names), frozenset(holders)][frozenset(numbers)].append(payment)
+    kinds, near = {}, defaultdict(set)
+    for kind, by_numbers in alike.items():
+        shared = defaultdict(list)
+        for numbers, members in by_numbers.items():
+            for number in numbers:
+                shared[number].extend(members)
+        kinds[kind] = {None: by_numbers.get(frozenset(), []), **shared,
+                       True: [member for numbers, members in by_numbers.items() if numbers for member in members]}
+        kinds[kind][False] = kinds[kind][None] + kinds[kind][True]
+        if not kind[1]:
+            for amount, currency, utc, clock in kind[2]:
+                near[amount, currency, utc, clock // window].add(kind)
+    partners = defaultdict(set)
+    for one, other in map(sorted, (pair for pair in apart if len(pair) == 2)):
+        partners[one].add(other)
+        partners[other].add(one)
+    joined = set()
+
+    def meet(left, right):
+        payers, payees = kinds[left[0]][left[1]], kinds[right[0]][right[1]]
+        if not payers or not payees:
+            return
+        receipts = set(payees) if any(payer in partners for payer in payers) else ()
+        if any(not partners[payer].isdisjoint(receipts) for payer in payers if payer in partners):
+            # Some of these are told apart: every pair, or enough others to go around them.
+            if len(payers) * len(payees) <= GROUP_LIMIT ** 2:
+                yield from ((payer, payee) for payer in payers for payee in payees)
+                return
+            for payer in payers:
+                yield from islice(((payer, payee) for payee in payees if payee not in partners.get(payer, ())), 3)
+            for payee in payees:
+                yield from islice(((payer, payee) for payer in payers if payer not in partners.get(payee, ())), 3)
+            return
+        yield payers[0], payees[0]
+        for side, pairs in ((left, ((payer, payees[0]) for payer in payers)), (right, ((payers[0], payee) for payee in payees))):
+            if side not in joined:
+                joined.add(side)
+                yield from pairs
+
+    for kind in kinds:
+        own, paying, moments, names, holders = kind
+        if not paying:
+            continue
+        others = {other for amount, currency, utc, clock in moments for slot in (-1, 0, 1)
+                  for other in near.get((amount, currency, utc, clock // window + slot), ())
+                  if other[0] != own and any(at[:3] == (amount, currency, utc) and abs(at[3] - clock) <= window for at in other[2])}
+        for other in sorted(others, key=repr):
+            if any(name != holder for name in names for holder in other[4]) or any(name != holder for name in other[3] for holder in holders):
+                continue
+            if names and other[3]:
+                yield from meet((kind, False), (other, False))
+                continue
+            yield from meet((kind, None), (other, False))
+            yield from meet((kind, True), (other, None))
+            for number in kinds[kind].keys() & kinds[other].keys() - {None, True, False}:
+                yield from meet((kind, number), (other, number))
 
 
 def _with_meetings(case_id, classes, settled, apart, groups):
     """The groups, and those of the records that only _meetings brings together. It runs last, over the records that
     no rule folded, so nothing it finds takes a fold or a relation away. A record waits in one group: one that already
     waits brings the other into it, unpaired, when a number ties them; without a number it keeps the question it has."""
-    met = _meetings(case_id, classes, settled)
-    if not met:
-        return groups
-    apart = classes.expand(apart)
     place = {flow_id: index for index, group in enumerate(groups) for flow_id in group["members"]}
     asked = {flow_id for flow_id, index in place.items() if groups[index]["verdict"] != "separate"}
     # A group may hold another record of the payment than the one kept (_Classes.distinct).
     waits = {classes.rep(flow_id): flow_id for flow_id in sorted(place, key=lambda flow_id: (flow_id in asked, flow_id))}
+    met = _meetings(case_id, classes, settled, {payment for payment, flow_id in waits.items() if flow_id in asked}, apart)
+    if not met:
+        return groups
+    apart = classes.expand(apart)
     met = [(waits.get(payer, payer), waits.get(payee, payee), number) for payer, payee, number in met]
     told = [(payer, payee) for payer, payee, _ in met if frozenset((payer, payee)) in apart]
     links = [(payer, payee) for payer, payee, number in met if frozenset((payer, payee)) not in apart

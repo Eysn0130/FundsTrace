@@ -3,6 +3,8 @@
 A pays B 43 at 10:00:00. One ledger writes the other's account; the other leaves the cell empty. Counted apart in
 silence, the transfer would be two with nothing to say so.
 """
+import random
+
 import pytest
 
 from app import db, mirror_pairs
@@ -379,3 +381,55 @@ def test_a_time_window_marks_only_the_records_it_counts(client, make_case, scope
     day = PAID[0][:10]
     assert set(waiting(start=f"{day} 00:00:00", end=f"{day} 23:59:59")) == {payer, payee}
     assert set(waiting(start=f"{day} 00:00:00", end=PAID[0])) == {payer}
+
+
+def _meets(one, other, window):
+    """Whether a payment and a receipt that write no account may be one, each pair looked at by itself."""
+    (own, _, moments, names, holders, numbers), (book, _, others, written, holder, noted) = one, other
+    return (own != book and any(left[:3] == right[:3] and abs(left[3] - right[3]) <= window for left in moments for right in others)
+            and all(name == held for name in names for held in holder) and all(name == held for name in written for held in holders)
+            and bool(numbers & noted or not numbers or not noted or names and written))
+
+
+def test_the_pairs_listed_join_the_records_that_all_pairs_join():
+    """Equal rows are looked at once: the questions are those that every pair, compared with every other, would give."""
+    draw = random.Random(20261226)
+    for size in [3, 5, 8, 14] * 400 + [260] * 4:
+        books, payments, large = ["甲", "乙", "丙"], {}, size > 100
+        for payment in range(size):
+            own = draw.choice(books[:2] if large else books)
+            payments[payment] = (own, own == "甲" if large else draw.random() < 0.5,
+                                 {(draw.choice([1, 1, 2]), "CNY", False, draw.choice([0, 0, 3, 11, 13, 25]))
+                                  for _ in range(draw.choice([1, 1, 1, 2]))},
+                                 set(draw.sample(books, draw.choice([0, 0, 1]))), {own},
+                                 set(draw.sample(["N1", "N2", "N3"], draw.choice([0, 0, 1, 1, 2]))))
+        true = {(one, other) for one in payments for other in payments
+                if payments[one][1] and not payments[other][1] and _meets(payments[one], payments[other], 10)}
+        apart = {frozenset(pair) for pair in draw.sample(sorted(true), min(len(true), draw.choice([0, 0, 1, 2])))}
+        listed = set(mirror_pairs._joining(payments, 10, apart))
+        assert listed <= true and (large or {pair for pair in true if frozenset(pair) in apart} <= listed)
+
+        def questions(pairs):
+            joined = mirror_pairs._Union(payments)
+            for one, other in pairs:
+                if frozenset((one, other)) not in apart:
+                    joined.union(one, other)
+            found = {}
+            for payment in payments:
+                found.setdefault(joined.find(payment), set()).add(payment)
+            return {frozenset(members) for members in found.values()}
+
+        assert questions(listed) == questions(true)
+
+
+@pytest.mark.parametrize("named,numbered", [(False, False), (True, True)])
+def test_many_equal_rows_in_one_second_make_one_question(client, make_case, monkeypatch, named, numbered):
+    """400 equal payments and 400 equal receipts: each meets each, and only as many pairs are listed as join them."""
+    listed, meetings = [], mirror_pairs._meetings
+    monkeypatch.setattr(mirror_pairs, "_meetings", lambda *args: listed.append(meetings(*args)) or listed[-1])
+    ours, theirs = ([_blank(_row(own, other, sign, balance=f"{start + sign * 43 * (n + 1)}.00",
+                                 number=f"SYN-{sign}-{1000 + n}" if numbered else ""), NAMES[other] if named else "")
+                     for n in range(400)] for own, other, sign, start in ((A, B, -1, 10**6), (B, A, 1, 0)))
+    cid = _case(client, make_case, ours, theirs)
+    assert db.q_raw("select count(*) n from mirror_group_members where case_id=? group by group_key", [cid]) == [{"n": 800}]
+    assert len(listed[-1]) < 800
