@@ -26,11 +26,10 @@ def test_ledger_keys_and_a_calculation_never_prove_an_original_value(cases):
     schemas = {name: t.target_schema for name, t in tools.items()}
     lent = {t.name: t for t in investigate.as_review_tools(tools, schemas, scope)}
     query = lent[review.QUERY_TOOL].run
-    _, missed = query({"sql": SQL})
-    assert missed["numbers"] == {"refused": 1} and not missed["cited"]
+    # The task names the tables (`review.BRIEF`): the first query is answered without a schema call before it.
+    text, report = query({"sql": SQL})
     schema, _ = lent[review.SCHEMA_TOOL].run({})
     assert "ledger_rows" in schema and "pairs_known" in schema
-    text, report = query({"sql": SQL})
     assert "999000.01" in text and not report["cited"]
     assert report["numbers"]["listed"] == 3 and report["numbers"]["rows"] == 3
     assert SQL not in json.dumps(report) and '999000' not in json.dumps(report)

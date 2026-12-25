@@ -38,7 +38,8 @@ from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 
 
 # v12: an active investigation retains its exact read grant across a rule commit.
-VERSION = "evidence-import-v12"
+# v13: the granted columns of the region can be queried with a read-only SELECT (`RegionRows`).
+VERSION = "evidence-import-v13"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
@@ -883,3 +884,114 @@ def _target_schema(name):
 
 
 TOOLS = {name: Tool(SHORT, _run(name), DESCRIPTIONS[name], _target_schema(name)) for name in _TARGETS}
+
+
+# --- the region's granted columns as one read-only table ----------------------------------------------------
+
+# The tool the other domains' reviews query the case with, here over this region alone: the preview's rows are
+# not in the case yet, so there is no case table to read.
+QUERY_TOOL = "case_db_query"
+ROWS_TABLE = "import_rows"
+QUERY_ROWS, QUERY_CHARS = 50, 1500
+# The most memory the table and a query on it may take beside the models.
+_ROWS_MEMORY = 512 * 1024 ** 2
+_ROWS_BATCH = 8192
+_QUERY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["sql"],
+                 "properties": {"sql": {"type": "string", "minLength": 1, "maxLength": 2000}}}
+_NEXT_ROWS = "\n下一页：同一条 SQL 按 src_row 排序，末尾加 LIMIT 50 OFFSET {listed}。"
+
+
+class RegionRows:
+    """The columns one investigation was granted, of its region's ledger rows, as a table a SELECT can read.
+
+    Built on the first query from the same region every other tool reads (the grant and the preview revision are
+    checked by `read_region` on every call), in a database of its own in memory: no file, nothing of the case,
+    no other region and no column outside the grant. It is locked like a case snapshot (one thread, a memory
+    limit, no access outside it, settings frozen) and read through the case tools' own statement check, which
+    admits one SELECT over this one table. A result only locates: it cites no cell, and an answer still stands
+    on the column tools. `close` ends it with the investigation.
+    """
+
+    def __init__(self, columns):
+        self.columns = tuple(sorted({int(column) for column in columns}))
+        self._lock = threading.Lock()
+        self._built = None  # (the region it was built from, its snapshot)
+
+    def brief(self):
+        """What the task says of the table, so that the first query need not ask for it."""
+        listed = "、".join(f"c{column}" for column in self.columns)
+        return (f"本表区的流水行可用 {QUERY_TOOL} 查：表 {ROWS_TABLE}，每行流水一行，src_row 是原件物理行号，"
+                f"{listed} 是同号列的原格文字（都是文字，比较数值先 try_cast）。只读 SELECT，至多返回 {QUERY_ROWS} 行，"
+                "结果只供定位，结论仍须用列工具回查整列。\n")
+
+    def tool(self, read_region):
+        def run(binding, target):
+            from .. import case_database
+
+            region = read_region(binding)
+            snap = self._table(binding, region)
+            try:
+                result = case_database.query(
+                    snap, target["sql"], row_limit=QUERY_ROWS, leads_only=True, tables=(ROWS_TABLE,),
+                    char_limit=QUERY_CHARS - len(_NEXT_ROWS.format(listed=case_database.COUNT_LIMIT)))
+            except case_database.QueryError as error:
+                if error.code in ("snapshot_closed", "io"):
+                    raise Unavailable(error.code) from None
+                # A refused or failed statement is answered: its one line lets the model write another.
+                text, cut = render(str(error), QUERY_CHARS)
+                return Finding(text, {"refused": 1}, (), cut)
+            text = result.text
+            if 0 < result.listed < result.total:
+                text += _NEXT_ROWS.format(listed=result.listed)
+            return Finding(text, {"rows": result.total, "listed": result.listed, "more": int(result.more)}, (),
+                           result.truncated)
+
+        return Tool(QUERY_CHARS, run,
+                    f"用只读 SELECT 查本表区的流水行（表 {ROWS_TABLE}，列见题面），至多返回 {QUERY_ROWS} 行。"
+                    "查错可改，没列完按结果末尾的写法取下一页。只供定位。", _QUERY_SCHEMA, ("sql",))
+
+    def _table(self, binding, region):
+        import duckdb
+
+        from ... import duckdb_engine
+        from .. import case_database
+
+        with self._lock:
+            if self._built is not None and self._built[0] is region:
+                return self._built[1]
+            self._close()
+            columns = [column for column in self.columns if column in region.cells]
+            connection = duckdb_engine.connect()
+            try:
+                case_database._bound(connection, min(case_database._memory_budget(), _ROWS_MEMORY))
+                connection.execute(f"create table {ROWS_TABLE} (src_row bigint not null"
+                                   + "".join(f", c{column} varchar" for column in columns) + ")")
+                import pandas as pd
+                for start in range(0, len(region.rows), _ROWS_BATCH):
+                    stop = start + _ROWS_BATCH
+                    case_database._insert(connection, ROWS_TABLE, pd.DataFrame(
+                        {"src_row": region.rows[start:stop],
+                         **{f"c{column}": region.cells[column][start:stop] for column in columns}}, dtype=object))
+                reserved = frozenset(name.lower() for (name,) in connection.execute(
+                    "select view_name from duckdb_views() union select table_name from duckdb_tables()"
+                ).fetchall()) | case_database.REGISTERED
+                case_database._lock(connection)
+            except BaseException as error:
+                connection.close()
+                if isinstance(error, duckdb.Error):
+                    # Too large for the memory it may take, or the engine failed: this lookup is unavailable.
+                    raise Unavailable("memory" if isinstance(error, duckdb.OutOfMemoryException) else "io") from None
+                raise
+            snap = case_database.Snapshot(int(binding["case_id"]), str(binding["preview_revision"]), "memory",
+                                          connection, None, reserved, {ROWS_TABLE: len(region.rows)}, 0.0)
+            self._built = (region, snap)
+            return snap
+
+    def _close(self):
+        if self._built is not None:
+            self._built[1].close()
+            self._built = None
+
+    def close(self):
+        with self._lock:
+            self._close()

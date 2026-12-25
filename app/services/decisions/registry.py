@@ -93,10 +93,11 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
 
 
 def _review_outcome(domain, outcome, reason, counts):
-    # A missing procedure never reached investigation. A failed tool alone
-    # is not enough to reopen a trace verdict or a completed refusal.
-    if (outcome == "undecided" and reason == "investigation_tool_failed"
-            and (domain == "import" or domain == "trace" and counts.get("review_stage_procedure_mismatch") == 1)):
+    # A tool that failed, or a procedure that was missing, says nothing about the question: in every domain the
+    # attempt is unfinished and is asked again, never settled as if the originals could not tell. The gate has
+    # by then tried a passing failure again and gone on without an optional tool
+    # (`official_review_gateway._run`); a model's own refusal has another reason and stays settled.
+    if outcome == "undecided" and reason == "investigation_tool_failed":
         return "failed"
     return outcome
 

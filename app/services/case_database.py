@@ -860,13 +860,14 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
 
 
 @contextmanager
-def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
-    """One serialized read, including any trusted grouping over the checked selection."""
+def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
+    """One serialized read, including any trusted grouping over the checked selection. `tables` are the only
+    ones the statement may read: the case's own, or those of another locked connection built like a snapshot."""
     with snap.lock:
         if snap.closed or snap.closing:
             raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。")
         try:
-            checked = check.check(snap.connection, sql, TABLES, snap.reserved)
+            checked = check.check(snap.connection, sql, tables, snap.reserved)
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
         snap.stopped = stopped = threading.Event()
@@ -908,10 +909,10 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
 
 
 def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False):
+          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES):
     """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result.
     With `guard_totals`, a total mixing currencies or counting a payment twice is refused."""
-    with checked_read(snap, sql, timeout) as checked:
+    with checked_read(snap, sql, timeout, tables) as checked:
         if guard_totals:
             currencies, folded = snap.connection.execute(
                 """select list(distinct coalesce(currency,'') order by coalesce(currency,'')),
@@ -930,7 +931,8 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
                 kept += batch[:row_limit - len(kept)]
             total += len(batch)
         more = total > COUNT_LIMIT
-        known = _known_records(snap.connection, columns, kept)
+        # Only the case's own tables hold registered records a row can name.
+        known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
     clue = leads_only or known is None
     text, listed, truncated = _render(columns, kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
                                       cell_limit=cell_limit, keyed=known is not None, clue=clue)

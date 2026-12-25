@@ -37,9 +37,11 @@ def test_rows_past_the_row_limit_are_counted_not_listed(cases):
     # The character limit lists fewer than the row limit; the records cited are those the listed rows name.
     assert finding.numbers["rows"] == 81 and finding.numbers["listed"] <= review.ROW_LIMIT and finding.truncated
     assert len(finding.text) <= review.CHAR_LIMIT
-    named = {line[1:line.index("]")] for line in finding.text.splitlines()[1:-1]}
+    named = {line[1:line.index("]")] for line in finding.text.splitlines()[1:-2]}
     assert {f"{s}:{r}" for s, r in finding.cited} == named and len(finding.cited) == len(named)
-    assert finding.text.endswith(f"共 81 行，已列 {finding.numbers['listed']} 行。")
+    # The result itself says how to ask for the rows it did not list.
+    assert finding.text.endswith(f"共 81 行，已列 {finding.numbers['listed']} 行。\n下一页：同一条 SQL 按唯一键排序，"
+                                 f"末尾加 LIMIT 50 OFFSET {finding.numbers['listed']}。")
 
 
 @pytest.mark.parametrize("sql", [
@@ -127,3 +129,16 @@ def test_a_record_listed_twice_is_cited_once_in_order_of_first_appearance(cases)
     assert finding.numbers["listed"] == 9 and len(finding.cited) == 3
     lines = finding.text.splitlines()[1:-1]
     assert [line.split("]")[0] + "]" for line in lines[::3]] == [f"[{s}:{r}]" for s, r in finding.cited]
+
+
+def test_the_tables_named_in_the_task_are_the_case_tables_and_their_columns():
+    # A name in the brief the schema does not have would send the model's first query wrong.
+    lines = review.BRIEF.splitlines()[1:-1]
+    assert [line.split(" ")[0] for line in lines] == ["ledger_rows", "pairs_known", "pending_members", "accounts",
+                                                      "source_records"]
+    import re
+    for line in lines:
+        table = line.split(" ")[0]
+        named = set(re.findall(r"[a-z_]{3,}", line.split("：", 1)[1]))
+        assert named and named <= set(case_database.DESCRIPTIONS[table][1]), (table, named)
+    assert len(review.BRIEF) < review.SCHEMA_LIMIT // 5

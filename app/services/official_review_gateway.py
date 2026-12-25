@@ -6,9 +6,10 @@ from http.client import HTTPConnection, HTTPException, IncompleteRead
 from http.server import BaseHTTPRequestHandler
 import hmac
 import json
+import math
 import re
 import secrets
-from time import monotonic
+from time import monotonic, sleep
 from threading import Lock, Thread, Timer
 
 from . import desktop_model_trial as models, official_review_wire as wire, review_isolation_win as isolation
@@ -70,6 +71,21 @@ class _VersionRejected(ValueError):
 _CLIENT_RESERVE = 4096
 # Tokens the chat template and the tool definition add around the counted texts.
 _TEMPLATE_ALLOWANCE = 512
+# What another call may bring into the window, where the lent tools name no limit of their own: the characters
+# of a result, the tokens of the call itself, and the fewest tokens a character is counted as (measured on the
+# review model: prose and tool definitions .3 to .6, rows of numbers .7 to .85).
+_RESULT_CHARACTERS = 1500
+_CALL_TOKENS = 64
+_TOKENS_PER_CHARACTER = .5
+# A tool's own failure that may pass by itself: tried again after these pauses (seconds) before it counts. An
+# attempt that itself took longer than `_RETRY_WITHIN` is not tried again: a case too large to read into memory
+# fails the same way after the same minute.
+_TEMPORARY = frozenset({"busy", "memory", "io", "snapshot_closed", "source_unreadable", "source_unavailable",
+                        "knowledge_unavailable"})
+_RETRY_PAUSES = (.5, 2.0)
+_RETRY_WITHIN = 10.0
+# A failure that ends the review whatever the tool: the question itself is no longer the one that was asked.
+_REVOKED = frozenset({"stale", "binding_invalid"})
 
 
 class _ReviewExchange:
@@ -89,10 +105,25 @@ class _ReviewExchange:
         self.verdict_refusal = None
         self.verdict_deduped = 0
         self.comment_dropped = False
-        # Lent tools' calls refused for their arguments (answered with one fixed line, one more try allowed);
-        # the open call's refusal line while it waits for the host to run it. A refused call spends no budget.
+        # Lent tools' calls refused for their arguments (answered with one fixed line; `wire.CORRECTIONS_IN_A_ROW`
+        # and `wire.CORRECTIONS` say how often); the open call's refusal line while it waits for the host to run
+        # it. A refused call spends no budget.
         self.tool_refused = 0
+        self.refused_in_a_row = 0
         self.call_refusal = None
+        # Results the window could not take (answered with one fixed line; the tools are withdrawn next), and
+        # optional tools that could not answer (told so in one line; the review goes on without them).
+        self.tool_withheld = 0
+        self.tool_unavailable = 0
+        self.unavailable = set()
+        # Calls already answered with their result, by tool and arguments, and how often one was asked again:
+        # the same call brings the same bytes, so it is answered with one line and not run or delivered twice.
+        self.delivered = {}
+        self.tool_repeated = 0
+        self.window_full = False
+        # The conversation as the model server last counted it: tokens and the characters they stand for.
+        self.window_tokens = None
+        self.window_characters = None
         # Unless the calling domain grants otherwise, the total number of reads and
         # tool calls is the number of registered pages and lent tools plus one.
         if tool_budget is None:
@@ -301,6 +332,10 @@ class _ReviewExchange:
                 withdrawn = "budget"
             elif self._short_of_time():
                 withdrawn = "time"
+            elif self._short_of_room():
+                withdrawn = "window"
+            elif self.tool_repeated >= wire.REPEATS:
+                withdrawn = "repeat"
         body, result = self._ask(raw, approved, withdrawn)
         # Text while tools are still offered: retry an unreadable proposal or
         # an early hand-in once, under the answer schema. The host sees only
@@ -322,20 +357,20 @@ class _ReviewExchange:
         self._check_active()
         if isinstance(result, wire.WitnessCall):
             if withdrawn:
-                self._refuse("tool_budget_exceeded" if withdrawn in ("budget", "time") else "native_stream_rejected",
-                             "No tool is offered on the final turn")
+                self._refuse("tool_budget_exceeded" if withdrawn in ("budget", "time", "window", "repeat")
+                             else "native_stream_rejected", "No tool is offered on the final turn")
             refused = None
             if result.target is not None:
                 # A product tool: lent to this review, and a target it was lent for.
                 tool = self.product.get(result.name)
                 if tool is None:
                     self._refuse("native_stream_rejected", "Review tool this review did not lend")
-                # Arguments outside the lent schema are answered with one fixed line and may come once more; a
-                # final answer's are read when it runs and answered the same way.
+                # Arguments outside the lent schema are answered with one fixed line and may be corrected, a
+                # limited number of times; a final answer's are read when it runs and answered the same way.
                 refused = None if tool is self.submit else wire.refusal(result.target, tool.input_schema)
-                if refused is not None and self.tool_refused:
+                if refused is not None and not self._may_correct():
                     self.tool_refused += 1
-                    self._refuse("tool_arguments_invalid", "Review tool arguments refused twice")
+                    self._refuse("tool_arguments_invalid", "Review tool arguments refused too often")
             else:
                 if self.pages and result.name != self.tool:
                     self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
@@ -398,6 +433,9 @@ class _ReviewExchange:
                  "forwarded_bytes": len(forwarded), "added_fields": added}
         if turn is not None:
             entry["cache_prompt"] = turn.reuse
+        if self.window_tokens is not None:
+            # What the model server counted of this turn's text: how full the window really is.
+            entry["window_tokens"] = self.window_tokens
         if withdrawn:
             entry.update(tools_withdrawn=True, withdrawn_because=withdrawn)
         if withdrawn == "early_answer":
@@ -462,9 +500,29 @@ class _ReviewExchange:
     def paths(self):
         """The receipt's fields on how the review went, available whether or not it ended with an answer."""
         return {"tool_refused": self.tool_refused, "verdict_refused": self.verdict_refused,
+                "tool_withheld": self.tool_withheld, "tool_unavailable": self.tool_unavailable,
+                "tool_repeated": self.tool_repeated,
                 "final_round_constrained": bool(self.tools) and self.answer_constrained,
                 "native_turns": [{"withdrawn_because": entry["withdrawn_because"]} if "withdrawn_because" in entry
                                  else {} for entry in self.requests]}
+
+    def _may_correct(self):
+        """Whether one more call with wrong arguments is still answered with its correction line."""
+        return self.refused_in_a_row < wire.CORRECTIONS_IN_A_ROW and self.tool_refused < wire.CORRECTIONS
+
+    def _short_of_room(self):
+        """With lent tools, after a result: the window cannot take the smallest result another call may bring
+        and still leave the final answer its share. The model then gets what it read and must answer."""
+        if self.window_full:
+            return True
+        if self.window_tokens is None:
+            return False  # Nothing was counted: a review outside the decision queues keeps its own limits.
+        limits = [getattr(tool, "limit", None) or _RESULT_CHARACTERS for tool in self.tools if tool is not self.submit]
+        if not limits:
+            return False
+        rate = max(self.window_tokens / max(self.window_characters, 1), _TOKENS_PER_CHARACTER)
+        needed = math.ceil(min(limits) * rate) + _CALL_TOKENS + wire.FINAL_ANSWER_TOKENS
+        return wire.CONTEXT - _TEMPLATE_ALLOWANCE - self.window_tokens < needed
 
     def _spent(self):
         """Only page reads and evidence runs spend the budget. Submissions have their own limit."""
@@ -612,7 +670,9 @@ class _ReviewExchange:
         self._refuse("tool_failed", "Review tool answered outside its shape")
 
     def _run(self, tool):
-        """Run the lent tool for the open call, once. Its failure ends the review: nothing is made up."""
+        """Run the lent tool for the open call. A failure that may pass is tried again; an optional tool that
+        still cannot answer is told of in one line and the review goes on; any other failure ends the review:
+        nothing is made up."""
         if self.call is None or self.read_attempted or len(self.requests) != len(self.rounds) + 1:
             raise ValueError("No matching native tool call")
         self.read_attempted = True
@@ -621,22 +681,41 @@ class _ReviewExchange:
             return self._submit()
         if self.call_refusal is not None:
             return self._refused_call(tool, self.call_refusal)
+        if tool.name in self.unavailable:
+            # Told once already: it is not run again in this review.
+            return self._unavailable_call(tool, None, 0.0)
+        asked = (tool.name, json.dumps(self.call.target, ensure_ascii=False, sort_keys=True))
+        if asked in self.delivered:
+            return self._repeated_call(tool, self.delivered[asked])
         started = monotonic()
-        try:
-            outcome = tool.run(dict(self.call.target))
-        except Exception as error:  # A domain tool's own failure, of any kind, is this review's tool failure.
-            if getattr(error, "code", None) == "target_invalid":
-                # The domain's refusal of a target the schema admits (a record not seen yet, a cell without a
-                # number): answered like arguments outside the schema, with the domain's own line on what to send.
-                line = error.args[1] if len(error.args) > 1 and type(error.args[1]) is str else ""
-                if self.tool_refused:
-                    self.tool_refused += 1
-                    self._refuse("tool_arguments_invalid", "Review tool arguments refused twice")
-                return self._refused_call(tool, line[:_REFUSAL_LINE] or "参数不合工具说明。", fitted=True)
-            # The domain's fixed failure code, when it gives one; never its message.
-            code = getattr(error, "code", None)
-            self.tool_failure = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
-            self._refuse("tool_failed", "Review tool failed")
+        pauses = iter(_RETRY_PAUSES)
+        while True:
+            tried = monotonic()
+            try:
+                outcome = tool.run(dict(self.call.target))
+                break
+            except Exception as error:  # A domain tool's own failure, of any kind, is this review's tool failure.
+                if getattr(error, "code", None) == "target_invalid":
+                    # The domain's refusal of a target the schema admits (a record not seen yet, a cell without a
+                    # number): answered like arguments outside the schema, with the domain's own line on what to send.
+                    line = error.args[1] if len(error.args) > 1 and type(error.args[1]) is str else ""
+                    if not self._may_correct():
+                        self.tool_refused += 1
+                        self._refuse("tool_arguments_invalid", "Review tool arguments refused too often")
+                    return self._refused_call(tool, line[:_REFUSAL_LINE] or "参数不合工具说明。", fitted=True)
+                # The domain's fixed failure code, when it gives one; never its message.
+                code = getattr(error, "code", None)
+                code = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
+            pause = next(pauses, None) if code in _TEMPORARY and monotonic() - tried <= _RETRY_WITHIN else None
+            if pause is None or self.provider.deadline - monotonic() <= pause:
+                if getattr(tool, "optional", False) and code not in _REVOKED:
+                    return self._unavailable_call(tool, code, round(monotonic() - started, 3))
+                self.tool_failure = code
+                self._refuse("tool_failed", "Review tool failed")
+            # The question must still be the one asked, before the pause and after it.
+            self._check_active()
+            sleep(pause)
+            self._check_active()
         seconds = round(monotonic() - started, 3)
         if type(outcome) not in (tuple, list) or len(outcome) != 2:
             self._run_shape_failure()
@@ -654,12 +733,14 @@ class _ReviewExchange:
             self._run_shape_failure()
         if type(text) is not str or not text or len(summary_text.encode()) > 1024:
             self._run_shape_failure()
+        self.refused_in_a_row = 0
+        if len(data) > 64 * 1024 or not self._fit_result(text):
+            # Never cut: the result stays out whole, the model is told so and answers on what it has.
+            return self._withheld_result(tool, data, seconds)
         with self._socket_guard:
             if not self.closed:
                 self.tools_executed += 1
-        if len(data) > 64 * 1024:
-            self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
-        self._fit_witness(text)
+        self.delivered[asked] = len(self.rounds) + 1
         self.tool_receipt = {"tool": tool.name, "target": wire.recorded_target(tool, self.call.target),
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "result_chars": len(text),
@@ -668,20 +749,71 @@ class _ReviewExchange:
                              "sequence": len(self.rounds) + 1}
         return text
 
+    def _repeated_call(self, tool, earlier):
+        """A call this review already has the result of: a tool gives the same bytes for the same arguments, so
+        it is not run and its result not delivered a second time. The call still spends the budget."""
+        self.tool_repeated += 1
+        self.refused_in_a_row = 0
+        text = (f"{tool.name} 用同样的参数已在第 {earlier} 次调用查过，结果同前，不再重复。"
+                "请换参数、改用其他工具，或按已取得的证据作答。")
+        return self._answered(tool, text, wire.recorded_target(tool, self.call.target),
+                              {"repeated": True, "of": earlier}, 0.0)
+
+    def _fit_result(self, text):
+        """Whether the window takes a lent tool's result and still leaves the final answer its share. Refuses
+        nothing: a result that does not fit is answered by `_withheld_result`."""
+        self._check_active()
+        self.witness = text
+        counted = self.estimate(probe=True)
+        fitted = counted is not False and self.measure(
+            counted, reserve=wire.FINAL_ANSWER_TOKENS - models._PREDICT, probe=True)
+        self._check_active()
+        return fitted
+
+    def _answered(self, tool, text, target, summary, seconds):
+        """The gate's own line in place of a result, with its receipt. The line must fit: it is the last thing
+        this review reads before it answers, or one line among those it may still read."""
+        data = text.encode()
+        self._fit_witness(text)
+        self.tool_receipt = {"tool": tool.name, "target": target,
+                             "call_id_sha256": _digest(self.call.call_id.encode()),
+                             "result_sha256": _digest(data), "result_chars": len(text),
+                             "summary": summary, "seconds": seconds, "sequence": len(self.rounds) + 1}
+        return text
+
+    def _withheld_result(self, tool, data, seconds):
+        """A result the window cannot take: it is not delivered and not cut. The tools are withdrawn on the
+        next turn (`_short_of_room`)."""
+        self.tool_withheld += 1
+        self.window_full = True
+        text = f"{tool.name} 的结果放不进剩余篇幅，未送达。工具已收回，请按已取得的证据作答；证据不足时选待核项。"
+        return self._answered(tool, text, wire.recorded_target(tool, self.call.target),
+                              {"withheld": True, "withheld_bytes": len(data)}, seconds)
+
+    def _unavailable_call(self, tool, code, seconds):
+        """An optional tool that cannot answer now: said in one line, never passed off as an empty result. The
+        tool is not run again in this review, and a review told so too often ends as a failed tool."""
+        self.tool_unavailable += 1
+        if self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
+            self.tool_failure = code or "unavailable"
+            self._refuse("tool_failed", "Review tool unavailable too often")
+        self.unavailable.add(tool.name)
+        self.refused_in_a_row = 0
+        text = (f"{tool.name} 现在不可用，这一步没有查成，不等于没有查到。不要再调用它；"
+                "请改用其他工具，或按已取得的证据作答。")
+        return self._answered(tool, text, wire.recorded_target(tool, self.call.target),
+                              {"unavailable": True, **({"code": code} if code else {})}, seconds)
+
     def _refused_call(self, tool, line, *, fitted=False):
         """Answer a lent tool's call refused for its arguments with one fixed line: which argument breaks which
         rule, never what was sent. Its receipt keeps the arguments' shape (as given, when they fit the schema)."""
         self.tool_refused += 1
-        text = f"{tool.name} 未执行：{line}请按工具说明改正后再调用一次；再不合规本次复核即结束。"
-        data = text.encode()
-        self._fit_witness(text)
+        self.refused_in_a_row += 1
+        text = (f"{tool.name} 未执行：{line}请按工具说明改正后再调用；"
+                f"连续{wire.CORRECTIONS_IN_A_ROW + 1}次或累计{wire.CORRECTIONS + 1}次不合规，本次复核即结束。")
         target = (wire.recorded_target(tool, self.call.target) if fitted
                   else {"refused_shape": wire.argument_shape(self.call.target, tool.input_schema)})
-        self.tool_receipt = {"tool": tool.name, "target": target,
-                             "call_id_sha256": _digest(self.call.call_id.encode()),
-                             "result_sha256": _digest(data), "result_chars": len(text),
-                             "summary": {"refused": True}, "seconds": 0.0, "sequence": len(self.rounds) + 1}
-        return text
+        return self._answered(tool, text, target, {"refused": True}, 0.0)
 
     def _submit(self):
         """The final-answer call: accepted once, refused (and answered with its fixed code text) once more at
@@ -714,8 +846,9 @@ class _ReviewExchange:
                              "seconds": 0.0, "sequence": len(self.rounds) + 1}
         return text
 
-    def estimate(self):
-        """Check the host's character budget locally and return the text the tokenizer must count.
+    def estimate(self, *, probe=False):
+        """Check the host's character budget locally and return the text the tokenizer must count. With
+        `probe`, a text past the budget returns False and refuses nothing.
 
         A host that declares a context window gives two limits. Its model client
         estimates the conversation from character counts (the prompt, the tool
@@ -742,25 +875,35 @@ class _ReviewExchange:
                                      wire.offered_tools(wire.CHAT, self.pages, self.tools, name=name)])]
         estimate = sum(-(-len(text.encode("utf-16-le")) // 7) for text in (*texts, *offered))
         if estimate > window - models._PREDICT - _CLIENT_RESERVE:
+            if probe:
+                return False
             self._refuse(stage, "Review text exceeds the conversation allowance of its host")
         # The template allowance covers one witness tool; lent tools' definitions are counted themselves.
         counted = texts + offered if self.tools else texts
         return "\n".join(counted)
 
-    def measure(self, text):
+    def measure(self, text, *, reserve=0, probe=False):
+        """Count `text` on the model server and set the turn's answer allowance. `reserve` keeps that many more
+        tokens free. With `probe`, a text that does not fit returns False and refuses nothing."""
         if text is None:
-            return
+            return True
         stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
         tokens = self.provider._request(models._RECHECK, "/tokenize", {
             "content": text, "add_special": False, "parse_special": False},
             sending=self._sending).get("tokens")
-        if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > wire.CONTEXT:
+        if type(tokens) is not list:
+            self._refuse(stage, "Review text could not be counted")
+        if len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE + reserve > wire.CONTEXT:
+            if probe:
+                return False
             self._refuse(stage, "Review text exceeds the model's context")
+        self.window_tokens, self.window_characters = len(tokens), len(text)
         budget = min(wire.CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE, wire.ANSWER_LIMIT)
         if self.thinking:
             self.thinking_budget = budget
         elif self.provider.decision and self.provider.protocol == wire.CHAT:
             self.answer_budget = budget
+        return True
 
     def receipt(self, result):
         self.before_request()
@@ -795,6 +938,9 @@ class _ReviewExchange:
         if self.tools:
             proof["tools_lent"] = [tool.name for tool in self.tools]
             proof["tool_refused"] = self.tool_refused
+            proof["tool_withheld"] = self.tool_withheld
+            proof["tool_unavailable"] = self.tool_unavailable
+            proof["tool_repeated"] = self.tool_repeated
             proof["tools_executed"] = self.tools_executed
             proof["tools_forwarded"] = self.tools_forwarded
             # Plain investigations also lose their tools on the final, schema-constrained turn.

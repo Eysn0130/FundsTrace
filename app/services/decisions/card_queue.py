@@ -88,14 +88,35 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
     # already checked the call sequence and executed/forwarded totals.
     cited = False
-    if reads and result.terminal_matched and result.partial == (len(reads), len(reads)):
-        calls = [call for call in provider.official_review_receipt["tool_calls"]
-                 if call["tool"] != official_review_wire.SUBMIT and not call["summary"].get("refused")]
-        cited = ([(c["tool"], c.get("result_sha256")) for c in calls] == [(n, d) for n, d, _ in reads]
-                 and any(places for _, _, places in reads))
+    if reads and result.terminal_matched:
+        delivered = _delivered(provider.official_review_receipt["tool_calls"], reads)
+        cited = (delivered is not None and result.partial == (len(delivered), len(delivered))
+                 and any(places for _, _, places in delivered))
         if cited and inquiry is not None:
-            cited = inquiry.cites_original(result.verdict, reads)
+            cited = inquiry.cites_original(result.verdict, delivered)
     return result._replace(paths={**(result.paths or {}), **counts}), cited
+
+
+def _delivered(calls, reads):
+    """The tool runs of this card whose results the reviewer read, in order, or None when the host's transcript
+    and the runs do not match. A call answered with the gate's own line brought no evidence: refused for its
+    arguments, repeated, or of an optional tool that could not answer (none of these ran to a result), or
+    withheld from a full window (it ran, and its result was not delivered)."""
+    runs, delivered = iter(reads), []
+    for call in calls:
+        summary = call["summary"]
+        if call["tool"] == official_review_wire.SUBMIT or any(
+                summary.get(mark) is True for mark in ("refused", "repeated", "unavailable")):
+            continue
+        run = next(runs, None)
+        if run is None:
+            return None
+        if summary.get("withheld") is True:
+            continue
+        if (call["tool"], call.get("result_sha256")) != run[:2]:
+            return None
+        delivered.append(run)
+    return delivered if next(runs, None) is None else None
 
 
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, unit=None,

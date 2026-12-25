@@ -84,11 +84,12 @@ def _script(provider, case, blind, answer, *, mixed=False, page="投资收益"):
     provider.host = provider
     provider.available = lambda: None
     provider.status = lambda: {"state": "ready", "review": {"state": "ready"}}
-    provider.offered = []
+    provider.offered, provider.asked = [], []
 
     def decide(prompt, *args, **kwargs):
         tools = kwargs.get("tools", ())
         provider.offered.append([t.name for t in tools])
+        provider.asked.append(prompt)
         if not tools:
             return {"choice": blind}
         assert args[-1]["case_id"] == int(case)
@@ -260,7 +261,8 @@ def _bind(service, case, n, scope="case"):
 
 
 @pytest.mark.parametrize("change", ["general", "other", "closed", "marker"])
-def test_unauthorized_library_is_unfinished_not_empty(client, make_case, runtime, published, change):
+def test_unauthorized_library_is_told_of_and_the_review_goes_on_without_it(client, make_case, runtime, published,
+                                                                          change):
     case = make_case()
     service = published(case)
     if change == "general":
@@ -272,8 +274,15 @@ def test_unauthorized_library_is_unfinished_not_empty(client, make_case, runtime
     else:
         library.write(service.root / "case.json", {"case_id": str(case), "created_at": "old"})
     provider = _import(client, runtime, case)
-    assert provider.offered == [[]]  # only the blind vote
-    assert direction_attempt(case)[1] == "investigation_tool_failed"
+    # The blind vote, then the investigation with the column tools and no library tool: the library is never
+    # read, the model is told it could not be (never that it holds nothing), and the receipt counts it.
+    assert provider.offered[0] == [] and len(provider.offered) == 2
+    assert provider.offered[1] and not set(provider.offered[1]) & {"knowledge_search", "wiki_page"}
+    assert "本案知识库现在读不了" in provider.asked[1] and "不等于资料里没有" in provider.asked[1]
+    assert "本案知识库" not in provider.asked[0]
+    [row] = [row for row in db.q_raw("select reason, counts_json from model_attempts where case_id=?", [case])
+             if json.loads(row["counts_json"]).get("review_asked")]
+    assert row["reason"] != "investigation_tool_failed" and json.loads(row["counts_json"])["review_library_unread"] == 1
 
 
 @pytest.mark.parametrize("change", ["edition", "case_back", "task"])

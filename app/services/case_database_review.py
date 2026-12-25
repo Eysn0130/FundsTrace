@@ -13,15 +13,29 @@ SCHEMA_TOOL = "case_db_schema"
 QUERY_TOOL = "case_db_query"
 SUMMARY_TOOL = "case_db_summary"
 DRILL_TOOL = "case_db_drill"
+NAMES = frozenset({SCHEMA_TOOL, QUERY_TOOL, SUMMARY_TOOL, DRILL_TOOL})
 # The tools as a review meets them: their columns, groups, limits and texts. Part of the reviewer's name
 # (decisions.review.REVIEW_VERSION), so a change of any of them is measured anew.
-VERSION = "case-tools-v2"
+# v3: the task lists the tables (`BRIEF`), so a query needs no schema call first; a result that is not listed
+# whole says how to ask for the next page.
+VERSION = "case-tools-v3"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
 SQL_LIMIT = 2000
 # The schema lists every column with one sentence each: longer than a query's result.
 SCHEMA_LIMIT = 4000
 CANVAS_SCHEMA_LIMIT = 5000
+
+# What a review's task says of the case tables, so that the model can query at once: the tables and the columns
+# a question about one payment or one ledger needs, about a tenth of what `case_db_schema` returns. Every name
+# here is a column of `case_database.DESCRIPTIONS` (held by a test).
+BRIEF = """本案数据库的表（登记值，不是原格文字，只供定位）：
+ledger_rows 每笔生效流水一行：flow_no、source_id、record_no、file、sheet、src_row、time、amount、balance、currency、way（出、入）、own_account、own_name、peer_account、peer_name、payer_account、payee_account、summary、trade_no、fact_key（同键只计一次）。
+pairs_known 已认定的同笔：flow_no 并入 kept_flow_no，另有 kind、basis、decided_by。
+pending_members 待核组成员：flow_no、kind、group_key、side。
+accounts 本方账户：account、name、cards、records。
+source_records 每个登记位置一行：source_id、record_no、flow_no、disposition、reason_code。
+查询结果至多 50 行。没列完时按唯一键排序，再加 LIMIT 50 OFFSET 已列行数，取下一页。全部的列和说明在 case_db_schema，可以不查。"""
 
 _NO_ARGUMENTS = {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
 _QUERY = {"type": "object", "additionalProperties": False, "required": ["sql"],
@@ -67,8 +81,8 @@ def _query(binding, target):
 def _query_result(snap, target, *, bound=False, canvas=False):
     try:
         result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
-                                     char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT, leads_only=bound,
-                                     guard_totals=bool(canvas))
+                                     char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT - _NEXT_PAGE_ROOM,
+                                     leads_only=bound, guard_totals=bool(canvas))
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
             raise evidence.Unavailable(error.code) from None
@@ -79,6 +93,9 @@ def _query_result(snap, target, *, bound=False, canvas=False):
         text, cut = evidence.render(str(error), CHAR_LIMIT)
         return evidence.Finding(text, {"refused": 1}, (), cut)
     numbers = {"rows": result.total, "listed": result.listed, "more": int(result.more)}
+    if not canvas and 0 < result.listed < result.total:
+        # Said with the result itself: the note in the full schema is no longer read first.
+        result.text += _NEXT_PAGE.format(listed=result.listed)
     if canvas:
         canvas.queried(snap, result.columns, result.rows)
         # No row, or the one row a count and a total give over none.
@@ -87,6 +104,10 @@ def _query_result(snap, target, *, bound=False, canvas=False):
         case_database.record(snap.case_id, digest_text=result.digest, tables=result.tables, rows=result.listed, outcome="ok")
     return evidence.Finding(result.text, numbers, result.cited, result.truncated)
 
+
+# How a review asks for the rows a result did not list, and the room kept for saying so.
+_NEXT_PAGE = "\n下一页：同一条 SQL 按唯一键排序，末尾加 LIMIT 50 OFFSET {listed}。"
+_NEXT_PAGE_ROOM = len(_NEXT_PAGE.format(listed=100_000))
 
 TOOLS = {
     SCHEMA_TOOL: evidence.Tool(SCHEMA_LIMIT, _schema, "列出本案数据库的表和列（登记值，不是原格文字）。",
@@ -257,9 +278,8 @@ def _bound(scope, active, permitted, *, canvas):
     def read(binding, target, name):
         nonlocal described, revoked
         current(binding)
-        # A follow-up question on the canvas has the tables in its own conversation already.
-        if name != SCHEMA_TOOL and not described and not canvas:
-            return evidence.Finding("请先用 case_db_schema 核对本案可查的表和列。", {"refused": 1}, (), False)
+        # A follow-up question on the canvas has the tables in its own conversation already, and a review has
+        # them in its task (`BRIEF`): neither is refused for not having read the schema first.
         try:
             snap = _snapshot(case_id, canvas.facts if canvas else None)
         except case_database.QueryError as error:
@@ -316,10 +336,11 @@ def _bound(scope, active, permitted, *, canvas):
     return {
         SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(
             limit=CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT, run=lambda b, t: read(b, t, SCHEMA_TOOL),
-            **({"description": "只在要自己写 SQL 时用，列出表和列。查金额、笔数、来往、流水号和原件直接用 case_db_summary。"} if canvas else {})),
+            description=("只在要自己写 SQL 时用，列出表和列。查金额、笔数、来往、流水号和原件直接用 case_db_summary。" if canvas else
+                         "列出本案数据库全部的表、列和每列的说明。题面已列出常用的表和列，不够用时再查。")),
         QUERY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, QUERY_TOOL),
             "case_db_summary 的条件表达不了时，用只读 SELECT 查本案流水。先查表结构，查错可改，截断须按唯一键补页。" if canvas else
-            "先查本案表结构，再用只读 SELECT 找线索。查错可改，截断须按唯一键补页。需下钻的统计用 case_db_summary。",
+            "用只读 SELECT 在题面所列的表里找线索，至多返回 50 行。查错可改，没列完按结果末尾的写法取下一页。需下钻的统计用 case_db_summary。",
             _QUERY, texts=("sql",)),
         SUMMARY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, SUMMARY_TOOL),
             "按币种等汇总。sql 只写 SELECT flow_no FROM ledger_rows WHERE 条件，不分页。按 by 分组，返回可下钻的 G 编号。",

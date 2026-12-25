@@ -785,11 +785,17 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if omitted := asked.review_columns - asked.shown_columns:
                 tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, scope["sample_rows"], omitted=True)
                 schemas["column_samples"] = tools["column_samples"].target_schema
+            # The same columns the tools above may read, as one read-only table: the review can count and filter
+            # the region's rows itself. Under the same grant, and gone with the investigation.
+            rows = evidence_import.RegionRows(asked.review_columns)
+            tools[evidence_import.QUERY_TOOL] = rows.tool(read_region)
+            schemas[evidence_import.QUERY_TOOL] = tools[evidence_import.QUERY_TOOL].target_schema
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)
                 omitted = sorted(asked.review_columns - asked.shown_columns)
                 context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
-                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
+                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n"
+                           + rows.brief())
                 result = investigate.agent(provider, decision, asked.text, asked.question,
                                            asked.options, tools, schemas, target, active,
                                            require_confidence=reviews_calibrated, supplement=context + procedure,
@@ -801,6 +807,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 return unavailable("tool_schema_invalid")
             finally:
                 investigating = False
+                rows.close()
             if not active():
                 return "stale"
             reason = result.reason
