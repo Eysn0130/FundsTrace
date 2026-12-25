@@ -3479,12 +3479,12 @@ def decide(facts, unlocated, failed=()):
         # classes that agree, a minus among them (two beside balances that prove too little), and two balances
         # around a row without one that no class denies. A column that writes every amount with a minus tells
         # nothing by it, as a flag that never changes does not (2026-12-25).
-        minuses, classes = [fact for fact in others if fact["sign"] == "-"], _kinds_say(others)
-        mixed_signs = len(minuses) < len(others)
+        paid_out, classes = [fact for fact in others if fact["sign"] == "-"], _kinds_say(others)
+        mixed_signs = len(paid_out) < len(others)
         gaps = _shown_apart(members, alone) if both and not signs else None
         vouched = mixed_signs and not signs["out"] and (
-            _plus_shown(minuses, placed)["in"] >= 2 or gaps == "in" and not classes["out"]
-            or _agreed(classes) == "in" and _kinds_say(minuses)["in"] > balanced)
+            _plus_shown(paid_out, placed)["in"] >= 2 or gaps == "in" and not classes["out"]
+            or _agreed(classes) == "in" and _kinds_say(paid_out)["in"] > balanced)
         shown[region] = signs, vouched, placed, owed, mixed_signs and not balanced
 
         placed_apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(others) else set()
