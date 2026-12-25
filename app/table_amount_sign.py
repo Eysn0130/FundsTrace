@@ -4100,16 +4100,15 @@ def decide(facts, unlocated, failed=()):
     # keeps its own, as does a row paired with its reversal and one that waits.
     # Before that, a row printed again moves as its first print, whatever stands about it.
     for key, row in folded.items():
-        first, outcomes = (key[0], row), fallback if key in fallback else final
+        first, outcomes = (key[0], row), fallback if watched(by_key[key]) else final
         if key in paired or first in paired or key in rescue or first in rescue:
             continue
         told, own = (final.get(at) or fallback.get(at) or (("direction", by_key[at]["direction"], by_key[at]["basis"])
                                                            if by_key[at]["status"] == DECIDED else ("question",)) for at in (first, key))
-        if told[0] == own[0] == "direction" and told[1] != own[1]:
+        if told[0] == "direction" and (own[0] == "question" or own[0] == "direction" and own[1] != told[1]):
             outcomes[key] = told
             taken.pop(key, None)
-            if first not in minuses:
-                minuses.discard(key)
+            (minuses.add if first in minuses else minuses.discard)(key)
     twins = defaultdict(list)
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():

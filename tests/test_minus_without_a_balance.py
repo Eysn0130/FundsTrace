@@ -682,3 +682,15 @@ def test_a_row_printed_again_under_a_header_of_its_own_moves_as_its_first():
     headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额"]
     ways = _signed_ways(headers, [*rows, headers, rows[2], rows[3]])
     assert ways[1:12] == ["out"] * 11 and ways[-2:] == ["out", "out"]
+
+
+def test_a_row_printed_again_that_nothing_beside_it_tells_counts_as_its_first():
+    """The first print has its balances about it; the three rows under the second header have none."""
+    rows, balance = [], 3000
+    kinds = ["转账", "冲正", "消费", "消费", "转账", "转账", "转账", "还款", "还款", "冲正", "消费", "转账"]
+    for at, (kind, moved) in enumerate(zip(kinds, [98, -84, 26, 84, 43, 94, 99, -97, -68, -52, 5, 22])):
+        balance += moved
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "0000CARD1", f"SYN-S{at % 3}", f"{moved}.00", kind, f"{balance}.00"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额"]
+    ways = _signed_ways(headers, [*rows, headers, rows[3], rows[8], rows[10]])
+    assert [ways[3], ways[8], ways[10]] == ["out", "in", "out"] and ways[-3:] == ["out", "in", "out"]
