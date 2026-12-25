@@ -73,6 +73,10 @@ def test_a_few_unreadable_cells_keep_the_right_use_and_are_stated(client, make_c
     asked, _, texts = _plan(client, make_case, _table([heading], cells, drop=(known,)))
     column = f"C{len(HEAD) + (known is None)}"
     assert field in asked[column]["fields"]
+    if field in ("summary", "channel"):
+        # A memo may be a number: that says nothing against the use.
+        assert "整列核对" not in texts[column]
+        return
     assert (f'有值{size}格，其中2格读不成{field}，如 R{size - 2}{column}="{broken}" R{size}{column}="{broken}"'
             in texts[column])
 
@@ -187,3 +191,11 @@ def test_a_survey_stops_when_its_preview_is_no_longer_the_live_one(client, make_
 def test_a_row_counter_is_neither_asked_about_nor_left_open(client, make_case):
     asked, skipped, _ = _plan(client, make_case, _table(["流水序号"], [[str(i)] for i in range(1, 25)]))
     assert "C7" not in asked and "C7" not in skipped
+
+
+def test_a_column_of_serials_with_one_short_number_is_not_offered_as_the_amount():
+    column = import_options.Column(("amount",))
+    for row in range(2, 220):
+        column.add(row, f"900{row:08d}")
+    column.add(220, "1234567")
+    assert not column.speaks_for("amount")

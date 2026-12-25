@@ -141,7 +141,8 @@ def clocked(i):
 
 
 @pytest.mark.parametrize("heading", ["起息日", "清算日期", "交收日", "受理日期", "复核时间", "提交日期", "申请时间", "导入时间",
-                                     "交易提交时间", "VALUE_DT", "对账日期"])
+                                     "交易提交时间", "VALUE_DT", "对账日期", "结算日期", "处理时间", "归档时间", "登记日期",
+                                     "MATURITY_DT", "STL_DATE", "SYS_TIME", "ＶＡＬＵＥ＿ＤＡＴＥ"])
 def test_a_heading_that_names_another_day_is_never_the_time_of_the_posting(heading):
     # The only times in the table, and the chain closes in their order: it may state no time of its postings at all.
     result = assessed.verify(dated(heading, clocked, rows=12), "trade_time", 1, PROFILE)
@@ -149,7 +150,7 @@ def test_a_heading_that_names_another_day_is_never_the_time_of_the_posting(headi
 
 
 @pytest.mark.parametrize("heading, supported", [("款项发生日", True), ("走账日期", True), ("TXN_WHEN", True),
-                                                ("业务日期", True), ("经办日", False), ("记录日", False), ("时间戳", False)])
+                                                ("业务日期", True), ("实际发生日", True), ("流水发生日期", True), ("经办日", False), ("记录日", False), ("时间戳", False)])
 def test_days_alone_are_taken_only_under_a_heading_that_names_the_posting(heading, supported):
     result = assessed.verify(dated(heading, day), "trade_time", 1, PROFILE)
     assert result.supported is supported
@@ -167,11 +168,47 @@ def test_the_days_written_in_the_serial_numbers_bear_a_time_out_or_refute_it():
         assert (other.status, other.reason) == ("refuted", assessed.OTHER_DAY)
 
 
-def test_clocks_the_balance_closes_in_the_order_of_bear_a_time_out():
-    result = assessed.verify(dated("经办时间", clocked, rows=12), "trade_time", 1, PROFILE)
-    assert result.supported and "clock_follows_chain" in {fact.kind for fact in result.facts}
-    short = assessed.verify(dated("经办时间", clocked, rows=6), "trade_time", 1, PROFILE)
-    assert short.reason == assessed.DAY_UNWITNESSED
+def serial(shift=lambda i: 0, form="SN{day}{i:06d}"):
+    return lambda i: form.format(day=day(i, shift(i)).replace("-", ""), i=i)
+
+
+def time_of(heading, times, *extra, rows=12):
+    return assessed.verify(dated(heading, times, extra=extra, rows=rows), "trade_time", 1, PROFILE)
+
+
+@pytest.mark.parametrize("times", [clocked, lambda i: f"{day(i, 1)} 02:{i:02d}:00", lambda i: f"{day(i, 1)} 00:00:00"])
+def test_the_order_of_the_balance_never_shows_which_day_a_time_is(times):
+    # A clearing or an archiving a day later follows the postings in the same order.
+    assert time_of("经办时间", times).reason == assessed.DAY_UNWITNESSED
+
+
+def test_a_clock_beside_a_witnessed_day_needs_the_balance_order_too():
+    number = ("流水号", serial())
+    assert time_of("经办时间", clocked, number).path == "trade_time__unfamiliar_whole_column"
+    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).path == "trade_time__unfamiliar_whole_column"
+    assert time_of("经办时间", clocked, number, rows=6).path == "trade_time__unfamiliar_day_in_number"
+
+
+@pytest.mark.parametrize("name", ["批次号", "合同编号", "清算流水号", "商户订单号", "原交易流水号", "备注"])
+def test_only_the_postings_own_number_speaks_for_its_day(name):
+    later = lambda i: day(i, 1)
+    assert time_of("记录日", later, (name, serial(lambda i: 1))).reason == assessed.DAY_UNWITNESSED
+    # Nor does another number speak against a heading that names the posting.
+    assert time_of("业务日期", day, (name, serial(lambda i: 1))).supported
+    for extra in ([(name, serial(lambda i: 1)), ("交易流水号", serial())], [("交易流水号", serial()), (name, serial(lambda i: 1))]):
+        assert time_of("记录日", later, *extra).reason == assessed.OTHER_DAY
+
+
+@pytest.mark.parametrize("number", [
+    serial(form="{day}10{i:04d}"), lambda i: "MANUAL01" if i == 3 else serial()(i),
+    lambda i: serial(form="S{day}{i:06d}" if i % 2 else "SN{day}{i:06d}")(i)])
+def test_a_serial_number_of_any_form_that_states_another_day_refutes_the_time(number):
+    assert time_of("业务日期", lambda i: day(i, 1), ("交易流水号", number)).reason == assessed.OTHER_DAY
+
+
+def test_a_few_numbered_rows_do_not_speak_for_the_rest():
+    partly = ("交易流水号", lambda i: serial()(i) if i < 6 else "")
+    assert time_of("记录日", day, partly).reason == assessed.DAY_UNWITNESSED
 
 
 def test_a_second_date_gives_way_only_where_its_heading_names_another_day_or_its_rows_state_one():
@@ -180,7 +217,8 @@ def test_a_second_date_gives_way_only_where_its_heading_names_another_day_or_its
 
     assert verify("起息日", day).supported
     assert verify("处理日", lambda i: day(i, 1)).supported
-    assert verify("处理日", day).reason == assessed.RIVAL
+    assert verify("到账日", day).reason == assessed.RIVAL
+    assert verify("到账日", lambda i: "--" if i == 3 else day(i)).reason == assessed.RIVAL
     assert verify("划款日期", lambda i: day(i, 1)).reason == assessed.RIVAL
 
 

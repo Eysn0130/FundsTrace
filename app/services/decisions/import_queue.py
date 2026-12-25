@@ -512,8 +512,9 @@ def plan(case_id, import_id, preview, *, layout=None):
             roles = _column_roles(headings[n], profile, given)
             named = tuple(field for field in fields if field == PARTY_FIELD and table_import.party_account_heading(headings[n])
                           or field != PARTY_FIELD and field in import_columns.FIELDS or field in roles)
-            # The one item the table lacks may stand under any heading that does not name another (起息日): there
-            # the cells must speak for it.
+            # A heading that names another day or sum (起息日) is not asked for this one.
+            named = tuple(field for field in named if not import_assessed.names_other(field, headings[n], profile))
+            # The one item the table lacks may stand under any other heading: there the cells must speak for it.
             lacking = _missing(fields)
             if lacking and import_assessed.names_other(lacking, headings[n], profile):
                 lacking = None
@@ -1068,8 +1069,7 @@ def _field_shape(field, column, region, profile):
     """
     heading = region.headings.get(column, "")
     if (column in region.decided
-            or field not in _column_roles(heading, profile, region.decided.values()) and (
-                not _lacks(region, field) or import_assessed.names_other(field, heading, profile))
+            or field not in _column_roles(heading, profile, region.decided.values()) and not _lacks(region, field)
             or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
         return "misfits"
     cells = region.cells.get(column, ())
@@ -1799,7 +1799,8 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     # A column left out only because it is no marker has nothing open once the marker is remembered.
     skipped = [(position, key, reason) for position, key, reason in skipped
                if not (reason == SHAPE_VETO and "direction" in remembered.get(key[:2], ())
-                       and not _open_uses(texts[key[:2]].get(int(key[2][1:]), ""), policy))]
+                       and not (table_import.party_account_heading(heading := texts[key[:2]].get(int(key[2][1:]), ""))
+                                or _open_uses(heading, policy)))]
     # Never hold the plan mutex while waiting for a case writer. Polls
     # can already own read admission when they copy the published plan.
     with db._lock, _plans_lock:

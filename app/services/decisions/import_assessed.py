@@ -12,11 +12,13 @@ exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
 from collections.abc import Mapping
+import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
 import json
 import re
 from typing import NamedTuple
+import unicodedata
 
 from ... import balance_chain, import_balance_proof, table_financial, table_import
 from . import calibration, claims, import_columns, registry
@@ -34,6 +36,8 @@ WHOLE, CHAIN = "whole_column", "chain_closed"
 # other heading they are refused: the day of a clearing, an approval or a file reads the same as that of the posting,
 # and a table may state no time of its postings at all.
 ONLY_DATE = "only_date"
+# The day is borne out by the posting's own number, the clock beside it by nothing (处理时间 later the same day).
+DAY_ONLY = "day_in_number"
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -69,17 +73,29 @@ _OTHER_SUBJECT = re.compile(
 
 
 # A day of the row's own handling by somebody's system, beside those `table_import._OTHER_ITEM` lists.
-_OTHER_EVENT = re.compile(r"提交|导入|导出|入库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|清算|对[账帐]|录入|制单|生成|"
-                          r"回单|签收|submit|import|export|upload|clear|settle|review|audit|approv|accept|value.?d", re.I)
+_OTHER_EVENT = re.compile(
+    r"提交|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
+    r"|处理|归档|确认|登记|授权|放款|[结计付]息|承兑|出票|生效|失效|通知|送达|调取|调证|跑批|批量|兑付|冻结|解冻|起始|截止|预约|计划"
+    r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|value?_?d(?:a?t|ay)|val_|matur|due_?d"
+    r"|effect|expir|recei?v|rcv|process|proc_|etl|load|sync|sys_?(?:time|date|dt)|archiv|confirm|notif|regist|batch|creat|updat|modif", re.I)
 # A heading made of nothing but the posting itself and a word for its day or clock.
 _NAMES_POSTING = re.compile(
-    r"(?:本笔|该笔|每笔|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
+    r"(?:本笔|该笔|每笔|实际|流水|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
     r"(?:的)?(?:日期时间|日期|日|时间点|时间|时点|时刻|时)|(?:tran|trans|txn|trx|transaction|trade)(?:date|time|datetime|ts|dt|when|day|timestamp)",
     re.I)
 # A date written inside a posting's number, and how many rows on how many days make it a witness.
 _DAY_INSIDE = re.compile(r"(?=(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])))")
-_WITNESS_ROWS, _WITNESS_DAYS = 5, 2
+_WITNESS_ROWS, _WITNESS_DAYS, _NEAR_DAYS = 5, 2, 400
 _CHAIN_STEPS, _CHAIN_DAYS = 10, 3
+# The posting's own number, and the numbers of something else: a batch, a contract, a clearing, an earlier posting.
+_POSTING_NUMBER = re.compile(r"流水(?:号|编号|单号|序号)?|交易(?:单号|编号|号码?|序号|唯一编码)|(?:trans?|txn|trx|transaction|trade|serial|seq)_?(?:no|id|number|num|seq)",
+                             re.I)
+_OTHER_NUMBER = re.compile(r"批|合同|协议|订单|商户|凭证|传票|票据|支票|原|申请|请求|指令|任务|查询|反馈|授权|对方|对手|借据|保单|发票|终端|柜员|退|冲|关联|"
+                           r"batch|contract|order|orig|voucher|request|merch", re.I)
+
+
+def _plain(heading):
+    return unicodedata.normalize("NFKC", heading or "")
 
 
 def names_other(field, heading, profile):
@@ -92,8 +108,8 @@ def names_other(field, heading, profile):
         return False
     if item == "trade_time" and _names_posting(heading, profile):
         return False  # 发生日 is no 生日
-    name = table_import._norm(heading)
-    return bool(table_import._OTHER_ITEM[item].search(name) or item == "trade_time" and _OTHER_EVENT.search(heading))
+    name = table_import._norm(heading).replace("发生日", "")  # no 生日 in it
+    return bool(table_import._OTHER_ITEM[item].search(name) or item == "trade_time" and _OTHER_EVENT.search(_plain(heading)))
 
 
 def _names_posting(heading, profile):
@@ -101,7 +117,7 @@ def _names_posting(heading, profile):
     from . import import_queue
 
     return ("trade_time" in import_queue._open_uses(heading, profile)
-            or bool(_NAMES_POSTING.fullmatch(re.sub(r"[\W_]+", "", heading or ""))))
+            or bool(_NAMES_POSTING.fullmatch(re.sub(r"[\W_]+", "", _plain(heading)))))
 
 
 def _digest(value):
@@ -226,25 +242,39 @@ def _chain(region, roles):
     return steps, True if steps and len(orders) == 1 and not unread else None
 
 
-def _days_in_numbers(region, column):
-    """(agreeing rows, other rows, column) of the first other column whose numbers carry a date at one fixed place in
-    every row that has one, against the day the asked column writes there; None where no column does."""
-    days = [None if text is None or (read := table_import._time(text)) is None else read.strftime("%Y%m%d")
-            for text in region.cells[column]]
+def _numbers_postings(region, column, profile):
+    """Whether a column holds the postings' own numbers, by its decided use or its heading; no other number's day counts."""
+    from . import import_queue
+
+    heading = _plain(region.headings.get(column, ""))
+    if _OTHER_NUMBER.search(heading) or _OTHER_EVENT.search(heading):
+        return False
+    return (region.decided.get(column) == "trade_no" or "trade_no" in import_queue._open_uses(heading, profile)
+            or bool(_POSTING_NUMBER.search(heading)))
+
+
+def _days_in_numbers(region, column, profile):
+    """What the dates written in the postings' own numbers say of the days in `column`: (rows stating another day,
+    the first column that states this very day in every row or None).
+
+    Every such column is read. A date over a year away is a run of digits, not a day."""
+    days = [None if text is None or (read := table_import._time(text)) is None else read.date() for text in region.cells[column]]
+    against, witness = 0, None
     for n in sorted(region.cells.keys() - {column}):
-        # A column of dates is a competitor, not a number that carries one.
-        cells = [str(text or "").strip() or None for text in region.cells[n]]
-        if any(text and table_import._time(text) is not None for text in cells):
+        if not _numbers_postings(region, n, profile):
             continue
-        for place in {found.start() for text in cells if text for found in _DAY_INSIDE.finditer(text)}:
-            told = [None if text is None else (found := _DAY_INSIDE.match(text, place)) and found[1] for text in cells]
-            both = [(day, own) for day, own, text in zip(told, days, cells) if text and own]
-            if (len(both) < _WITNESS_ROWS or any(day is None for day, _own in both)
-                    or len({day for day, _own in both}) < _WITNESS_DAYS):
+        same = 0
+        for own, text in zip(days, region.cells[n]):
+            told = own and {day for found in _DAY_INSIDE.finditer(str(text or "")[:64])
+                            if (day := table_import._time(found[1])) is not None and abs((day.date() - own).days) <= _NEAR_DAYS}
+            if not told:
                 continue
-            agreeing = sum(day == own for day, own in both)
-            return agreeing, len(both) - agreeing, n
-    return None
+            if own not in (said := {day.date() for day in told}):
+                against += 1
+            same += said == {own}
+        if witness is None and same == len(days) >= _WITNESS_ROWS and len(set(days)) >= _WITNESS_DAYS:
+            witness = n
+    return against, witness
 
 
 def _other_days(region, column, other):
@@ -253,14 +283,28 @@ def _other_days(region, column, other):
     return any(one and two and one.date() != two.date() for one, two in pairs)
 
 
+def _clocks(region, column):
+    """Whether the times of a column state clocks: a day written with 00:00:00 throughout states none."""
+    return any(not table_import._date_only(text) and table_import._time(text).time() != dt.time() for text in region.cells[column])
+
+
 def _clock_follows_chain(region, column):
-    """Steps of a balance chain that these times, each with its clock, put in the order it closes in, else 0."""
+    """Steps of a balance chain that these times, each with its clock, put in the order it closes in, else 0.
+
+    It bears out the clock of a day known otherwise. It never shows the day: a clearing or a maturity follows the
+    postings in the same order, days later."""
     times = [table_import._time(text) for text in region.cells[column]]
     if (any(time is None for time in times) or any(table_import._date_only(text) for text in region.cells[column])
             or len({time.date() for time in times}) < _CHAIN_DAYS):
         return 0
     steps, closes = _chain(region, {**_roles(region), "trade_time": column})
     return steps if closes and steps >= _CHAIN_STEPS else 0
+
+
+def _mostly_times(cells):
+    """A column of times with a few unreadable cells is still another time of the row."""
+    written = _written(cells)
+    return bool(written) and sum(table_import._time(text) is not None for text in written) * 5 >= len(written) * 4
 
 
 def competition(region, field, column, profile):
@@ -287,7 +331,7 @@ def competition(region, field, column, profile):
             kind = "rival_empty"
         elif field == "balance" and import_queue._NOT_BOOK_BALANCE.search(heading):
             kind = "rival_other_use"
-        elif not _carries(field, n, region, profile):
+        elif not _carries(field, n, region, profile) and not (field == "trade_time" and _mostly_times(cells)):
             kind = "rival_misfit"
         elif names_other(field, heading, profile):
             kind = "rival_other_use"
@@ -346,19 +390,21 @@ def verify(region, field, column, profile):
     if field == "trade_time":
         if names_other(field, region.headings.get(column, ""), profile):
             return refused("refuted", SHAPE)
-        path = ONLY_DATE
-        if (told := _days_in_numbers(region, column)) is not None:
-            agreeing, other, number = told
-            if other:
-                return refused("refuted", OTHER_DAY, facts=tuple(facts))
-            facts.append(_fact("days_in_numbers", region, number, {"rows": agreeing},
-                               [number, list(region.cells[number])]))
-            path = WHOLE
-        elif steps := _clock_follows_chain(region, column):
-            facts.append(_fact("clock_follows_chain", region, column, {"steps": steps}, sorted(_roles(region).items())))
-            path = WHOLE
-        elif not _names_posting(region.headings.get(column, ""), profile):
+        against, number = _days_in_numbers(region, column, profile)
+        if against:
+            return refused("refuted", OTHER_DAY, facts=tuple(facts))
+        names = _names_posting(region.headings.get(column, ""), profile)
+        if number is None and not names:
             return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
+        path = ONLY_DATE
+        if number is not None:
+            facts.append(_fact("days_in_numbers", region, number, {"rows": len(cells)}, [number, list(region.cells[number])]))
+            path = WHOLE
+            if not names and _clocks(region, column):
+                if steps := _clock_follows_chain(region, column):
+                    facts.append(_fact("clock_follows_chain", region, column, {"steps": steps}, sorted(_roles(region).items())))
+                else:
+                    path = DAY_ONLY
     rivals = competition(region, field, column, profile)
     scope = _digest([VERSION, region.member_path, region.header_row, list(region.rows), field, column,
                      [[n, fact.kind if fact else None, fact.digest if fact else None] for n, fact in rivals],
