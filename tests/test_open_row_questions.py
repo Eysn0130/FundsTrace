@@ -317,3 +317,19 @@ def test_no_question_reads_as_none(client, make_case, flow_ids):
     _import(client, case_id, "own.csv", _csv(STATED, [["2030-04-01 09:00:00", OWN, PEER, "1.00", "出", "CNY", "成功"]]))
     assert source_ledger.open_questions(case_id, flow_ids) == []
     assert _groups(client, case_id) == {} and _dots(_graph(client, case_id)) == {}
+
+
+def test_a_part_whose_account_nobody_can_tell_is_one_question_everywhere(client, make_case):
+    """A line between two statements names an account beside an amount: whose the rows on either side are is not told
+    (F89). They are held, and each side is one question of the case's groups and of the export's note."""
+    case_id = make_case("Open question on an own account")
+    head = ["交易时间", "对方账号", "交易金额", "收付标志", "币种", "余额"]
+    text = "\n".join(",".join(row) for row in [
+        ["账号：6222000000000000018", "", "", "", "", ""], head,
+        ["2030-02-01 09:00:00", PEER, "10.00", "收", "CNY", "110.00"], ["2030-02-02 09:00:00", PEER, "20.00", "付", "CNY", "90.00"],
+        ["账号：6222000000000000026", "", "9000.00", "", "", "90000.00"],
+        ["2030-03-01 09:00:00", PEER, "30.00", "收", "CNY", "90030.00"], ["2030-03-02 09:00:00", PEER, "40.00", "付", "CNY", "89990.00"]])
+    _import(client, case_id, "two.csv", text.encode())
+    assert _totals(_stats(client, case_id)) == {}
+    assert _groups(client, case_id) == {"": 2}
+    assert source_ledger.question_export_note(int(case_id)) == "另有 本案 2 条原行本方账号未能认定，均待判定，未计入资金统计"
