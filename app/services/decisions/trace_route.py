@@ -464,15 +464,20 @@ def _party_cells(row, header, line, own, *, incoming):
 
 
 def _may_be_party(case_id, row, own, name, number, *, incoming):
-    """Whether nothing says that this name or number is the account itself, and the case does not know the number
-    otherwise: under another holder's name, disputed, or as the number of one of its own ledgers, which would have to
-    hold the other side (`_recorded_elsewhere`)."""
+    """Whether nothing says that this name or number is the account itself, and the case does not know it otherwise:
+    a name must be a stranger's to every holder a ledger of the case writes, however spelled; a number may not stand
+    under another holder's name, be disputed or be one of the case's own ledgers. Such a ledger would have to hold the
+    other side (`_recorded_elsewhere`)."""
     end, mine = ("payer", "payee") if incoming else ("payee", "payer")
-    holders = {held for held in (row.get("self_name"), row.get(mine + "_name")) if counterparty.given(held, name=True)}
     written = row.get(end + "_name")
     if name:
-        if not holders or any(own_name in name or name in own_name or not account_identity.names_apart({name}, {own_name})
-                              for own_name in holders):
+        held = ledger_navigation._once(("holder names", case_id), lambda: pair_books.holder_names(case_id))
+        given = lambda names: {held for held in names if counterparty.given(held, name=True)}
+        holders = given((row.get("self_name"), row.get(mine + "_name"), *held.get(row["self_account"], ())))
+        others = given(other for names in held.values() for other in names)
+        # A traditional spelling cannot be told from another name.
+        if not holders or any(not _simplified_only(text) for text in (name, *holders, *others)) or any(
+                not account_identity.strangers({name}, {other}) for other in holders | others):
             return False
         if counterparty.given(written, name=True) and account_identity.names_apart({name}, {written}):
             return False
@@ -486,6 +491,14 @@ def _may_be_party(case_id, row, own, name, number, *, incoming):
         except ValueError:
             return False
     return bool(name or number)
+
+
+def _simplified_only(text):
+    """Whether every character is one the simplified standard holds (GB 2312)."""
+    try:
+        return bool(unicodedata.normalize("NFKC", text).encode("gb2312"))
+    except UnicodeEncodeError:
+        return False
 
 
 def _written_party(case_id, row, header, line, own, *, source_row, incoming):
@@ -525,12 +538,16 @@ def _named_party(case_id, row, header, line, own, *, source_row, incoming):
     if len(cells) != 1:
         return None
     [(index, heading, value)] = cells
+    if not party_text.headed(heading, "in" if incoming else "out"):
+        return None  # "对方代理人", "原收款单位": the column itself is somebody else's.
     found = party_mentions.mentions(value) or []
     names, numbers = [m for m in found if m.kind != "number"], [m for m in found if m.kind == "number"]
     if len(names) > 1 or len(numbers) > 1 or not found or any(party_mentions.between(value, mention) for mention in found):
         return None
     [asked] = names or numbers
     number = value[numbers[0].start:numbers[0].end] if numbers else None
+    if party_text.may_be_another(value[asked.start:asked.end]) or number and party_text.is_other_number(heading, value[:numbers[0].start], number):
+        return None
     if not _may_be_party(case_id, row, own, value[asked.start:asked.end] if names else None, number, incoming=incoming):
         return None
     return _Named(row["id"], source_row, index + 1, heading, value, asked.start, asked.end, asked.kind, number)

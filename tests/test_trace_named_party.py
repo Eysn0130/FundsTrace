@@ -86,6 +86,14 @@ def test_what_is_the_account_itself_or_not_one_party_is_not_asked(client, make_c
     assert asked.reason in {"named_party_not_single", "named_party_unavailable"} and asked.dossier is None
 
 
+@pytest.mark.parametrize("heading", ["对方代理人", "原收款单位", "对方编号"])
+def test_a_column_of_somebody_else_is_not_asked_about(client, make_case, heading):
+    cid, ids, _ = _case(client, make_case, _written(SAID, heading))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor, x=1)
+    assert _question(cid, anchor).dossier is None
+
+
 def test_a_number_that_names_a_ledger_of_the_case_reopens_the_step(client, make_case):
     from test_proven_destinations import E, imported, statement
     cid, ids, _ = _case(client, make_case, _written(f"结给{NAME} {C} 的货款"))
