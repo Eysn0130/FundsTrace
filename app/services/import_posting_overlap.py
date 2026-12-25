@@ -591,15 +591,8 @@ def _states_another(row, prior, *, numbers=True):
 # the registered rows it may repeat, each "member digest:physical row:digest of its number".
 NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
-# On a row whose twin under another number of its holder is held as a registered posting: that posting's row, alike,
-# and the digest of its own number.
-LISTED_BESIDE = "listed_beside_registered"
+SHARED_NUMBER_NOTE = "与已登记来源同账户、同一时间、同金额、同方向，交易后余额相同，只有流水号不同，而这个流水号在原件里还写在别的交易上，不能说明是另一笔；按同一笔的另一份导出，不新增资金。"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
-
-
-def _row_named(sha, number, prior, *fields):
-    """A registered row: member digest, physical row, and digests of its transaction number and of ``fields``."""
-    return ":".join([sha, str(number), *(hashlib.sha256((prior.get(name) or "").encode()).hexdigest()[:12] for name in ("trade_no", *fields))])
 
 
 def _own_side(row):
@@ -2415,22 +2408,6 @@ def _count_one_of_each(incoming, history, held, copies, plan, untold):
         plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
 
 
-def _name_listed_again(plan, rows, held, untold):
-    """A row counted while the same row under another number of its holder is held as a registered posting names that
-    posting too: ``same_side_pairs`` reads the two as one, or asks, whichever file came first."""
-    def fact(row):
-        own, balance = row.get("self_account"), row.get("balance")
-        if not own or not row.get("self_name") or balance is None or not Decimal(balance) or not stated_trade_no(row) or _own_side(row) is None:
-            return None
-        return (plan["records"][row["_source_row"] - 1]["member_path"], row["self_name"], row.get("trade_time_utc") or row["trade_time"],
-                _own_side(row), Decimal(row["amount"]), row.get("currency"), Decimal(balance), stated_trade_no(row))
-    waiting = {key: row for row in rows if row["_source_row"] in held and row["_source_row"] in untold and (key := fact(row))} if untold else {}
-    for row in rows if waiting else ():
-        first = waiting.get(fact(row)) if row["_source_row"] not in held else None
-        if first is not None and first["self_account"] != row["self_account"]:
-            plan["records"][row["_source_row"] - 1]["details"][LISTED_BESIDE] = untold[first["_source_row"]]
-
-
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
@@ -3808,7 +3785,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if not told and untelling.no_balance(item, prior, (src, old_member)):
                     # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
                     told = True
-                    number_questions[pos][_row_named(sha, old_number, prior)] = None
+                    number_questions[pos][
+                        f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"] = None
                 if told and _distinct(item,original,prior,other) or (
                         (sha, old_number) != (members.get(member), number)
                         and _states_another(item, prior, numbers=told)):
@@ -3844,7 +3822,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                                 by_numbers and (other is None or other[2] is None),
                                                 (src, old_member))
                 if not told:
-                    untold[item["_source_row"]] = _row_named(sha, old_number, prior, "self_account")
+                    untold[item["_source_row"]] = fid, prior
                 elif not special_pair:
                     undecided.add(item["_source_row"])
                 if special_pair:
@@ -4039,6 +4017,18 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         plan.setdefault("_card_existing_postings", {})[pos] = fid
         details = plan["records"][pos - 1]["details"]
         details["reason"] = (details.get("reason", "") + " " + reason).strip()
+    # A row that only such a number tells from a registered one, their balances alike, is that posting: booked as its
+    # other print it stays when either file is withdrawn. One row of a file to each registered flow.
+    booked_here = {(file_of(plan["records"][pos - 1]["member_path"]), fid) for pos, fid in plan.get("_card_existing_postings", {}).items()}
+    for pos in sorted(held & untold.keys()):
+        fid, prior = untold[pos]
+        spot = file_of(plan["records"][pos - 1]["member_path"]), fid
+        if (spot in booked_here or pos in hold_reasons or pos in plan.get("_card_conflict_notes", {})
+                or pos in plan.get(_REFERENCE_HOLDS, {}) or not import_reprints.adopt(plan, by_position, pos, prior, SHARED_NUMBER_NOTE)):
+            continue
+        booked_here.add(spot)
+        held.discard(pos)
+        plan.setdefault("_card_existing_postings", {})[pos] = fid
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
     # same original read another way is that row and stays out, and so do one whose registered row cannot be read and
     # one that only a number standing for nothing tells apart (_UntellingNumbers): the posting is counted beside it.
@@ -4141,7 +4131,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details[NUMBER_QUESTION] = " ".join(list(number_questions[pos])[:NUMBER_QUESTION_LIMIT])
         if NUMBER_QUESTION_REASON not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + NUMBER_QUESTION_REASON).strip()
-    _name_listed_again(plan, rows, held, untold)
     for pos in sorted(copied_rows - held):
         details = plan["records"][pos - 1]["details"]
         if COPY_NOTE not in details.get("reason", ""):

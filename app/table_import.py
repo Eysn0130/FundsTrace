@@ -1603,8 +1603,6 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             same_ledger_repeat.DETAIL_FIELD, feedback_limits.DETAIL_FIELD,
                             # A counted row whose number does not tell it from a registered one.
                             "shared_number_question",
-                            # One whose twin under another number of its holder is held as a registered posting.
-                            "listed_beside_registered",
                             "own_account_direction"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})

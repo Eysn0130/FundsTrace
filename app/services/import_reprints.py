@@ -27,6 +27,8 @@ FIELDS = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
 ALSO_STATES = "also_states"
 # The holder a duplicate writes beside its own account where the posting was booked under another writing.
 OWN_NAME = "own_name"
+# And the transaction number it writes where the posting was booked under another one.
+OWN_NUMBER = "own_number"
 # Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
 WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
@@ -520,6 +522,8 @@ def adopt(plan, by_position, pos, facts, note):
         if more := {field: _plain(field, row[field]) for field in ("balance", "trade_no") if field in taken
                     and _stated(facts, field) in (None, "")}:
             basis["duplicate_support"][ALSO_STATES] = more
+        if "trade_no" in taken and _stated(facts, "trade_no") and (number := overlap.stated_trade_no(row)):
+            basis["duplicate_support"][OWN_NUMBER] = number
         if "self_name" in taken:
             # Blank too: this table names nobody here, whoever the posting was booked with.
             basis["duplicate_support"][OWN_NAME] = row.get("self_name") or ""

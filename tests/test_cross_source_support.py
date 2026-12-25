@@ -597,10 +597,25 @@ def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file
     assert _fee_counts(client, cid) == counts
 
 
-def test_a_fee_listed_under_two_accounts_stays_when_the_file_that_booked_it_leaves(client, make_case, fee_headings):
-    cid, sources = _fee_case(client, make_case, _fee_files(), (1, 0))
-    client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _fee_counts(client, cid) == (2, "50.50", 0)
+@pytest.mark.parametrize("leaves", [0, 1])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("owns", [("000810",), ("000810", "000811")], ids=["one account", "two accounts"])
+def test_what_stays_after_a_withdrawal_counts_its_fee(client, make_case, fee_headings, owns, order, leaves):
+    """The fee both files state is one posting; whichever file is withdrawn, the other still counts all it lists."""
+    cid, sources = _fee_case(client, make_case, _fee_files(owns=owns), order)
+    assert _fee_counts(client, cid) == (3, "110.50", 0)
+    client.delete(f"/api/batches/{sources[leaves]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _fee_counts(client, cid) == ((2, "60.50", 0) if leaves == 0 else (2, "50.50", 0))
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
+def test_a_fee_three_files_number_otherwise_is_one(client, make_case, fee_headings, order):
+    """The first file lists the fee under both accounts, each of the others under one of them and a number of its own."""
+    files = _fee_files()
+    more = csv_carrier([posting("PAY-4", FEE_AT, amount, "支", counter=party, 交易余额=left, 本方卡号="", 本方账号="000811", 本方户名="李四")
+                        for amount, party, left in (("70.00", "10005", "169.50"), ("0.50", "10009", "99.50"))])
+    cid, _ = _fee_case(client, make_case, [*files, ("more.csv", more[1])], order)
+    assert _fee_counts(client, cid) == (4, "180.50", 0)
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (1, 2, 0), (2, 1, 0)])
