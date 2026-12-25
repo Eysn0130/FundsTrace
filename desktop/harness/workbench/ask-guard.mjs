@@ -4,12 +4,13 @@
 // for. This holds in every permission mode. No answer means no: the tool waits and does not run.
 import {randomUUID} from 'node:crypto';
 import {lstat, readFile, realpath} from 'node:fs/promises';
+import {homedir} from 'node:os';
 import path from 'node:path';
 
 const CASE = 'mcp__fundstrace__', OPEN = CASE + 'open_other_tools';
 // Tools that only look at this computer, or only speak with the person or other agents of the same case, whose own calls
 // pass here one by one. A tool that is not named here, a later version's or a plugin's, is asked about.
-const LOCAL = /^(?:read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|job_\w+|terminal_(?:list|read|close|signal)|schedule_(?:list|view)|session_(?:search|trace|event_\w+)|team_\w+|\w*_goal|list_(?:agents|subagent_models|mcp_resources|mcp_resource_templates)|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|(?:sub)?agent|spawn_\w+|document_render)$/;
+const LOCAL = /^(?:read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|job_\w+|terminal_(?:list|read|close|signal)|schedule_(?:list|view)|session_(?:search|trace|event_\w+)|team_\w+|\w*_goal|list_(?:agents|subagent_models|mcp_resources|mcp_resource_templates)|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|(?:sub)?agent|subagent_fork|exit_plan_mode|spawn_\w+|document_render)$/;
 const SHELL = /^(?:bash|pwsh|terminal_open|terminal_send|run_code|workflow\w*|ralph|cordis_\w+|schedule|schedule_create|schedule_edit|enter_worktree|exit_worktree|session_send_message)$/;
 const FILES = /^(?:write|edit|str_replace_editor|apply_patch|document_convert|document_recalculate|make_office_file|edit_office_file)$/;
 
@@ -19,69 +20,135 @@ const WANTS = {
   command: /运行|执行|命令|脚本|代码|程序|终端|编程|安装|电脑|\b(?:python|powershell|cmd|shell|bash|git|node|run|script|command)\b/i,
   file: /文件|文档|表格|报告|报表|材料|幻灯|演示|附件|图表|画图|白板|笔记|保存|另存|导出|生成|制作|起草|撰写|写[一个份成入到篇段]|做[一个份成张]|整理成|排版|压缩|解压|重命名|改名|word|excel|ppt|pdf|docx?|xlsx?|pptx?|csv|markdown|\.\w{2,5}\b|\b(?:file|document|report|save|export|write|draft)\b/i,
   other: /定时|每天|每周|每月|提醒|插件|子代理|子智能体|连接器|日历|邮件|\bMCP\b/i,
-  change: /改|修|换|更新|覆盖|调整|编辑|补充|填|更正|纠正|整理|合并|\b(?:edit|update|replace|fix|change|merge)\b/i,
+  change: /改|修订|修正|换|更新|覆盖|调整|编辑|补充|填|更正|纠正|\b(?:edit|update|replace|fix|change)\b/i,
   into: /写[入进到]|存[为到入进成]|保存|导出|生成|输出|\b(?:write|save|export)\b/i,
   remove: /删|去掉|去除|移除|清空|清理|清除|\b(?:remove|delete|clear)\b/i,
   move: /重命名|改名|移动|移到|挪|归档|整理|\b(?:rename|move)\b/i,
 };
 export const wants = (words, ...kinds) => kinds.some(kind => WANTS[kind].test(words));
+const CONTINUES = /^(?:继续|接着|好|可以|是|对|行|嗯|同意|确认|再试|重试|重来|再来|一次|一下|吧|了|的|啊|呀|请|ok|okay|yes|sure|please|go on|go ahead|continue|retry|[\s，,。.！!、])+$/i;
+/** 继续, 好的, 再试一次: words that stand for the question before them. */
+export const continues = said => said.length <= 20 && CONTINUES.test(said);
+const NOT = /(?<!要)不要|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|勿|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
+/**
+ * What the person said themselves, without what they quoted (an annotation puts the passage into their message as "> "
+ * lines) and without what they said not to do. `about` are the lines the app wrote to name the annotated files.
+ */
+export function ownWords(said) {
+  const about = [...said.matchAll(/^引用 \d+\n> (?!元素|图片替代文本)(.*)$/gm)].map(one => one[1]);
+  const words = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n').split(/[，,；;。！!？?\n]|\.(?=\s)|但是?|而是/).filter(part => !NOT.test(part)).join('\n');
+  return {words, about: about.join('\n')};
+}
+const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|delete|clear', move: '重命名|改名|移动|移到|挪|归档|整理|rename|move',
+  change: '改|修订|修正|换|更新|覆盖|调整|编辑|补充|填|更正|纠正|edit|update|replace|fix|change'};
+const THINGS = {remove: '文件|目录|附件|副本|files?|folders?', move: '文件|目录|附件|副本|files?|folders?', change: '文件|文档|附件|报告|报表|表格|材料|笔记|幻灯片|演示稿|files?|documents?|reports?'};
+const FILE = /[^\s"'“”‘’《》「」、]+\.[a-z]\w{1,4}(?![\w.])/i;
+/**
+ * Whether the person asked to remove, move or change these files: they named each of them, or spoke of files in general
+ * next to the verb without naming one.
+ */
+export function leaves({words, about = ''}, kind, files) {
+  const near = new RegExp(`(?:${VERB[kind]})[^\\n]{0,6}(?:${THINGS[kind]})|(?:${THINGS[kind]})[^\\n]{0,8}(?:${VERB[kind]})`, 'i');
+  const parts = words.split('\n').filter(part => WANTS[kind].test(part)), text = parts.join('\n');
+  const named = file => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && (names(text, base) || stem.length > 1 && names(text, stem) || kind === 'change' && parts.length > 0 && names(about, base)); };
+  return parts.some(part => near.test(part) && !FILE.test(part)) || files.length > 0 && files.every(named);
+}
+// 说明.txt is not named by 流水说明.txt.
+const names = (text, name) => { for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) if (!/[\w\-]/.test(text[at - 1] ?? '') && !/[\w\-]/.test(text[at + name.length] ?? '') && !(/\p{Script=Han}/u.test(name[0]) && /\p{Script=Han}/u.test(text[at - 1] ?? '') && !/[删除把将改掉个份在到为名写换新动和与的是]/.test(text[at - 1]))) return true; return false; };
 
 // ---- What a command does --------------------------------------------------
 const NETWORK = new RegExp([
-  /\b(?:https?|ftps?|wss?|sftp|ssh|ldap|telnet):/, /(?:^|[\s"'=(,;])(?:\\\\|\/\/)[\w.$-]+[\\/]/, /\/dev\/(?:tcp|udp)\b/, /\bmailto:/,
-  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|bitsadmin|ssh|scp|sftp|rsync|ftp|tftp|telnet|ncat?|netcat|socat|nslookup|dig|ping|tracert|traceroute|pathping|test-(?:net)?connection|resolve-dnsname|send-mailmessage|new-psdrive|new-pssession|enter-pssession|new-cimsession|rclone|mstsc|outlook|msedge|chrome|firefox|iexplore|winget|choco|scoop|apt|apt-get|brew|docker|podman|conda|mamba|npm|npx|pnpm|yarn|bunx?|uvx?|pipx?|pip3|gh|aws|gcloud|azcopy|certutil|mshta|regsvr32|rundll32|finger)(?:\.exe|\.cmd)?\b/,
-  /\bnet(?:\.exe)?\s+use\b/, /\bgit\s+(?:-\S+\s+)*(?:clone|push|pull|fetch|remote|submodule|ls-remote|archive\s+--remote)\b/, /\b-computername\b/,
+  /\b(?:https?|ftps?|wss?|sftp|ssh|ldap|telnet):/, /(?:^|[\s"'`=(,;[{|&>])(?:\\{2,}|\/\/)[\w.$@%{}\u0080-\uffff-]+[\\/]/, /[\\/]{2}[?.][\\/]+(?:unc|globalroot)\b/, /\bwww\.[\w-]/, /\/dev\/(?:tcp|udp)\b/, /\bmailto:/,
+  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|bitsadmin|ssh|scp|sftp|rsync|ftp|tftp|telnet|ncat?|netcat|socat|nslookup|dig|ping|tracert|traceroute|pathping|test-(?:net)?connection|resolve-dnsname|send-mailmessage|new-psdrive|new-pssession|enter-pssession|new-cimsession|rclone|mstsc|outlook|msedge|chrome|firefox|iexplore|winget|choco|scoop|apt|apt-get|brew|docker|podman|conda|mamba|npm|npx|pnpm|yarn|bunx?|uvx?|pipx?|pip3|gh|aws|gcloud|azcopy|certutil|mshta|regsvr32|rundll32|finger|whois|gem|cargo|msiexec|start-job\s+-computer\w*)(?:\.exe|\.cmd)?\b/, /\bopenssl(?:\.exe)?\s+(?:s_client|s_server|s_time|ocsp)\b/, /(?:^|[;&|\n(])\s*host(?:\.exe)?\s+[^\s=:]/, /\s-m\s*(?:http|smtpd|smtplib|ftplib|telnetlib|webbrowser|pip|urllib)\b/,
+  /\bnet(?:\.exe)?\s+use\b/, /\bgit(?:\.exe)?\s+(?:-c\s+(?:"[^"\n]*"|'[^'\n]*'|\S+)\s+|--[\w-]+(?:[= ](?:"[^"\n]*"|'[^'\n]*'|[^\s-]\S*))?\s+|-(?!-|c\s)\S+\s+)*(?:clone|push|pull|fetch|remote|submodule|ls-remote|archive\s+--remote)\b/, /\b-computername\b/,
   /\bsystem\.net\b|\bnet\.(?:webclient|http|sockets|mail|dns|webrequest)\b|webclient|httpclient|webrequest|tcpclient|udpclient|xmlhttp|winhttp|wininet|internetexplorer\.application|outlook\.application/,
-  /\b(?:import|from)\s+(?:socket|ssl|http|urllib\w*|requests|httpx|aiohttp|ftplib|smtplib|poplib|imaplib|telnetlib|xmlrpc|paramiko|websockets?|webbrowser|selenium|playwright|pycurl|tornado|twisted|asyncssh|boto3|openai)\b/,
+  /\b(?:import|from)\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?:socket|ssl|http|urllib\w*|requests|httpx|aiohttp|ftplib|smtplib|poplib|imaplib|telnetlib|xmlrpc|paramiko|websockets?|webbrowser|selenium|playwright|pycurl|tornado|twisted|asyncssh|boto3|openai)\b/, /\bio::socket\b|\blwp\b|\bnet\/http\b|\bws2_32\b|\bopen_connection\s*\(/,
   /\b(?:socket|urllib\d?|requests|httpx|aiohttp|smtplib|webbrowser)\s*\./, /\bfetch\s*\(|xmlhttprequest|sendbeacon|eventsource|\bwebsocket\b|navigator\.online/,
   /(?:require|import)\s*\(?\s*["'](?:node:)?(?:https?|http2|net|tls|dns|dgram|undici|axios|ws|node-fetch|got|playwright\S*|puppeteer\S*)["']|\bfrom\s+["'](?:node:)?(?:https?|http2|net|tls|dns|dgram|undici|axios|ws)["']/,
 ].map(one => one.source).join('|'), 'i');
 // Text that hides what will run: what it does cannot be read, so it is treated as going out.
 const HIDDEN = /\s-e(?:n?c?|nc\w*)\s+[A-Za-z0-9+/=]{16,}|base64|frombase64string|\[char\]|\bchr\s*\(|fromcharcode|unhexlify|codecs\.decode|\b(?:iex|invoke-expression)\b|(?<![.\w])(?:eval|exec|__import__|compile)\s*\(|\bimport_module\s*\(|marshal\.loads|\batob\s*\(|new\s+function\s*\(|\bcmd\b[^\n]*\^\w/i;
 const REMOVES = /\b(?:rm|del|erase|rd|rmdir|unlink|remove-item|ri|clear-content|rmtree|shred)\b|\bos\.remove|\.(?:unlink|rmdir|rm|delete)(?:sync)?\s*\(/i;
-const MOVES = /\b(?:mv|move|ren|rename|move-item|rename-item|mi|rni)\b|\bos\.replace\b|\.(?:rename|move|moveto)(?:sync)?\s*\(/i;
+const MOVES = /\b(?:mv|move|ren|rename|move-item|rename-item|mi|rni)\b|\bos\.replace\b|\.(?:rename(?!\s*\(\s*(?:columns|index|mapper|\{))|move|moveto)(?:sync)?\s*\(/i;
 const WRITES = />|\b(?:set-content|add-content|out-file|copy-item|cp|copy|xcopy|robocopy|tee|sed\s+-i|new-item)\b|\.(?:save|to_excel|to_csv|write\w*|SaveAs\w*)\s*\(|\bopen\s*\([^)]*["'][wax]b?\+?["']/i;
-const SCRIPT = /(?:[^\s"'`;|&<>()]|\\ )+\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs|wsf|rb|pl|php|lua|r)\b|"[^"]+\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)"|'[^']+\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)'/gi;
+const SCRIPT = /(?<![^\s"'`;|&<>()=,])(?:[^\s"'`;|&<>()]|\\ ){1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs|wsf|rb|pl|php|lua|r)\b|"[^"\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)"|'[^'\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)'/gi;
 
+const INTERPRETER = /(?:^|[\s;&|("'\\/])(?:python[\d.]*w?|py|node|deno|bash|sh|zsh|dash|pwsh|powershell|cscript|wscript|ruby|perl|php|rscript|lua|source|call|\.)(?:\.exe)?["']?(?=\s)([^\n;&|]*)/gi;
+const unquote = word => word.replace(/^["']|["']$/g, '').replaceAll('\\ ', ' ');
+/** The scripts a command starts, by whatever name: [{name, module}]. Code given on the command line itself starts none. */
+function started(command) {
+  const found = [];
+  for (const [, rest] of command.matchAll(INTERPRETER)) {
+    const words = rest.match(/"[^"]*"|'[^']*'|(?:\\ |[^\s"'])+/g) ?? [];
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i];
+      if (word === '-m') { found.push({name: words[i + 1] ?? '', module: true}); break; }
+      if (/^(?:-(?:c|e|p|pe|ne|command|encodedcommand|-eval|-print)|-)$/i.test(word) || /^[<>]/.test(word)) break;
+      if (/^(?:-f|-file)$/i.test(word)) continue;
+      if (/^-(?:executionpolicy|ep|ex|w|windowstyle|x|r|-require|-import)$/i.test(word)) { if (/^-(?:r|-require|-import)$/i.test(word)) found.push({name: unquote(words[i + 1] ?? '')}); i++; continue; }
+      if (/^-|^\/\/?\w+(?::\w+)?$/.test(word)) continue;
+      found.push({name: unquote(word)}); break;
+    }
+  }
+  for (const [, word] of command.matchAll(/(?:^|[;&|\n])\s*(?:&\s*)?("[^"\n]+"|'[^'\n]+'|(?:\\ |[^\s"';&|])+)/g)) if (new RegExp(SCRIPT.source, 'i').test(word) && !/=/.test(word)) found.push({name: unquote(word)});
+  return found;
+}
 /** Why a command may reach the network: the words that say so, or null. Scripts it names, and theirs, are read too. */
 export async function reaches(command, cwd) {
   const hit = text => { const found = NETWORK.exec(text) ?? HIDDEN.exec(text); return found && text.slice(Math.max(0, text.lastIndexOf('\n', found.index) + 1)).split('\n', 1)[0].trim(); };
   const own = hit(command);
   if (own) return {line: own};
-  const seen = new Set(), queue = (command.match(SCRIPT) ?? []).map(name => path.resolve(cwd, name.replace(/^["']|["']$/g, '').replaceAll('\\ ', ' ')));
-  while (queue.length) {
-    const file = queue.shift();
-    if (seen.has(file)) continue;
-    seen.add(file);
-    let text;
-    try { text = await readFile(file, 'utf8'); } catch { continue; }
+  const places = [cwd], full = (at, name) => path.resolve(at, name.replace(/^~(?=[\\/]|$)|\$(?:env:)?(?:HOME|USERPROFILE)\b|\$\{HOME\}|%USERPROFILE%/i, () => homedir()).replace(/^(?:\$PWD|\$\{PWD\}|%CD%)(?=[\\/])/i, () => at));
+  for (const [, to] of command.matchAll(/(?:^|[;&|\n(])\s*(?:cd|chdir|pushd|set-location|sl)\s+(?:\/d\s+|-(?:literal)?path\s+)?("[^"\n]+"|'[^'\n]+'|[^\s;&|)]+)/gi)) places.push(full(places.at(-1), unquote(to)));
+  const seen = new Map(), queue = [], add = file => { if (!queue.includes(file)) queue.push(file); };
+  const load = async file => { if (!seen.has(file)) seen.set(file, await readFile(file, 'utf8').catch(() => null)); return seen.get(file); };
+  const endings = base => ['.py', '.js', '.mjs', '.cjs', '.ts', '/__init__.py', '/__main__.py', '/index.js'].map(end => base + end);
+  const brought = (text, at) => {
+    for (const [, list, b] of text.matchAll(/(?:^|[;"'\n])\s*(?:import|from)\s+\.*([\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*)|["'](\.{1,2}\/[^"'\n]+)["']/g)) {
+      if (b) { add(path.resolve(at, b)); endings(path.resolve(at, b)).forEach(add); }
+      else for (const one of list.split(',')) endings(path.resolve(at, one.trim().split(/\s/)[0].replaceAll('.', '/'))).forEach(add);
+    }
+  };
+  for (const {name, module} of started(command)) {
+    const files = places.flatMap(at => module ? endings(full(at, name.replaceAll('.', '/'))) : [full(at, name), ...endings(full(at, name))]), texts = await Promise.all(files.map(load));
+    files.filter((_, i) => texts[i] !== null).forEach(add);
+    // A module that is not beside the command comes with the language; a file the command writes itself was read above.
+    if (!module && texts.every(text => text === null) && !(command.match(/(?:>|\btee\b|\b(?:set-content|out-file|add-content)\b)[^\n;&|]*/gi) ?? []).some(part => part.includes(path.win32.basename(name)))) return {file: path.win32.basename(name) || name, line: '无法读取，无法判断'};
+  }
+  for (const name of command.match(SCRIPT) ?? []) for (const at of places) add(full(at, unquote(name)));
+  for (const at of places) brought(command, at);
+  for (let i = 0; i < queue.length; i++) {
+    const file = queue[i], text = await load(file);
+    if (text === null) continue;
     // More than can be read through here: not known to stay on this computer.
-    if (seen.size > 40 || text.length > 2_000_000) return {file: path.basename(file), line: '内容过多，无法判断'};
+    if (i > 2000 || [...seen.values()].filter(one => one !== null).length > 40 || text.length > 2_000_000) return {file: path.basename(file), line: '内容过多，无法判断'};
     const line = hit(text);
     if (line) return {file: path.basename(file), line};
-    for (const [, a, b] of text.matchAll(/^\s*(?:import|from)\s+\.*([\w.]+)|["'](\.{1,2}\/[^"'\n]+)["']/gm)) {
-      const base = path.resolve(path.dirname(file), b ?? a.replaceAll('.', '/'));
-      queue.push(...b && path.extname(b) ? [base] : ['.py', '.js', '.mjs', '.cjs', '.ts', '/__init__.py', '/index.js'].map(end => base + end));
-    }
+    brought(text, path.dirname(file));
+    for (const name of text.match(SCRIPT) ?? []) add(full(path.dirname(file), unquote(name)));
   }
   return null;
 }
+/** A path that Windows opens on another computer, so that only looking at it sends its name there. */
+export const elsewhere = value => typeof value === 'string' && /^\s*["']?(?:[\\/]{2}(?![?.][\\/]+[a-z]:)|(?!file:\/\/\/)[a-z][a-z\d+.-]+:\/\/|\\\?\?\\unc)/i.test(value);
 
 // ---- What a request carries ------------------------------------------------
 const decoded = text => { let now = String(text); for (let turn = 0; turn < 3; turn++) { let next; try { next = decodeURIComponent(now.replaceAll('+', ' ')); } catch { break; } if (next === now) break; now = next; } return now.normalize('NFKC'); };
 /**
- * Whether a request is known to carry nothing of the case. Numbers of four digits or more, amounts, unreadable strings
- * and any words the conversation holds count as the case's: asking once more costs a click.
+ * Whether a request is known to carry nothing of the case. Four digits or more in all, amounts, unreadable strings and
+ * any word or number the conversation holds count as the case's: asking once more costs a click.
  */
 export function clean(sent, held) {
-  const text = decoded(sent), digits = text.replace(/(?<=\d)[\s,._\-/:]+(?=\d)/g, '');
-  if (held === null || /\d{4}/.test(digits.replace(/(?<!\d)(?:19|20)\d\d(?!\d)/g, '')) || /\d[.．]\d\d(?!\d)|\d\s*[元万亿%]|[¥￥$]\s*\d/.test(text)) return false;
-  if (text.split(/[^A-Za-z0-9_=-]+/).some(word => word.length >= 20 || word.length >= 10 && /\d/.test(word) && /[A-Za-z]/.test(word))) return false;
-  const all = held.normalize('NFKC').toLowerCase();
-  for (const [run] of text.toLowerCase().matchAll(/\p{Script=Han}{2,}/gu)) for (let i = 0; i + 2 <= run.length; i++) if (all.includes(run.slice(i, i + 2))) return false;
-  // A single character alone still spells a name when several stand in a row of parameters.
-  if ((text.match(/\p{Script=Han}/gu)?.length ?? 0) > (text.match(/\p{Script=Han}{2,}/gu) ?? []).join('').length) return false;
-  return true;
+  if (held === null) return false;
+  const text = decoded(sent).toLowerCase(), all = held.normalize('NFKC').toLowerCase(), numbers = one => one.replace(/(?<=\d),(?=\d)/g, '').match(/\d+(?:\.\d+)?/g) ?? [];
+  const known = new Set(numbers(all)), words = new Set(all.match(/[\p{L}\p{M}]+/gu)), run = all.replace(/[^\p{L}\p{M}]+/gu, '');
+  if ((text.match(/\d+/g) ?? []).filter(one => !/^(?:19|20)\d\d$/.test(one)).join('').length >= 4 || (text.match(/\d+/g) ?? []).filter(one => one.length > 3).length > 1) return false;
+  if (/\d[.．]\d\d(?!\d)|\d\s*[元万亿%]|[¥￥$]\s*\d/.test(text) || numbers(text).some(one => one.length > 1 && known.has(one)) || (text.match(/\d+/g) ?? []).some(one => one.length > 2 && all.includes(one))) return false;
+  if (text.split(/[^a-z0-9_=-]+/).some(word => word.length >= 20 || word.length >= 10 && /\d/.test(word) && /[a-z]/.test(word))) return false;
+  for (const [word] of text.matchAll(/[\p{L}\p{M}]{2,}/gu)) if (words.has(word) || word.length > 3 && run.includes(word)) return false;
+  for (const [word] of text.matchAll(/\p{Script=Han}{2,}/gu)) for (let i = 0; i + 2 <= word.length; i++) if (all.includes(word.slice(i, i + 2))) return false;
+  // Letter by letter still spells a name when several stand in a row of parameters.
+  return !/(?<!\p{Script=Han})\p{Script=Han}(?!\p{Script=Han})/u.test(text) && (text.match(/(?<!\p{L})\p{L}(?!\p{L})/gu)?.length ?? 0) <= 3;
 }
 // What is shown is what is sent: invisible and direction-changing characters are written out.
 const plain = text => String(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => c === '\n' ? c : `\\u{${c.codePointAt(0).toString(16)}}`);
@@ -101,30 +168,33 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     for (const one of messages.toReversed()) {
       if (one.role !== 'user' || !['user', 'retry'].includes(one.source?.kind) || one.source.principal) continue;
       own.push(one);
-      const said = textOf(one).trim();
-      if (one.source.kind === 'user' && said.length > 8) break;
+      if (one.source.kind === 'user' && !continues(textOf(one).trim())) break;
       if (own.length >= 6) break;
     }
     // A turn that a schedule started is not the person asking now: its text was written by the model.
     const started = messages.findLast(one => one.role === 'user' && ['user', 'retry', 'schedule'].includes(one.source?.kind));
-    if (started?.source.kind === 'schedule') return {id: started.id, words: '', brings: false};
-    return {id: own[0]?.id ?? '', words: own.map(textOf).join('\n'), brings: own.some(one => one.content.some(block => block.type !== 'text'))};
+    if (started?.source.kind === 'schedule') return {id: started.id, words: '', about: '', brings: false};
+    return {id: own[0]?.id ?? '', ...ownWords(own.map(textOf).join('\n')), brings: own.some(one => one.content.some(block => block.type !== 'text'))};
   }
   function held(agent) {
-    const parts = [];
+    const parts = [], online = new Set();
     for (let one = agent; one; one = parentOf(one)) for (const message of one.session.deriveMessages()) {
       // Shortened conversations no longer say what they held.
       if (message.source?.kind === 'compact-checkpoint') return null;
+      if (message.role === 'assistant') for (const block of message.content) if (block.type === 'tool-call' && /^web_/.test(block.name)) online.add(block.id);
+      // What a website sent is not the case's.
+      if (online.has(message.toolCallId)) continue;
       if (message.role === 'tool' || message.role === 'user' && ['user', 'retry', 'agent-message'].includes(message.source?.kind)) parts.push(...message.content.map(block => strings(block.text ?? block.content ?? '')));
     }
-    return parts.join('\n');
+    const all = parts.join('\n');
+    return all.includes('[... tool result middle pruned ...]') ? null : all;
   }
   function stateOf(agent) {
     const id = agent.session.id, now = question(agent);
-    if (!states.has(id)) states.set(id, {runs: [], sites: new Set(), commands: new Set()});
+    if (!states.has(id)) states.set(id, {runs: [], sites: new Set(), typed: new Map()});
     const state = states.get(id);
     if (state.question !== now.id) Object.assign(state, {question: now.id, granted: new Set(), refused: new Set()});
-    return Object.assign(state, {words: now.words, brings: now.brings});
+    return Object.assign(state, {words: now.words, about: now.about, brings: now.brings});
   }
   async function ask(agent, exec, text) {
     const root = owner(agent), id = randomUUID(), shown = plain(text);
@@ -150,14 +220,20 @@ export function mountAsk(ctx, {scopeTarget, root}) {
   async function questions(exec, state, agent) {
     const {name} = exec, args = exec.arguments ?? {}, cwd = path.resolve(agent.session.header?.cwd ?? root, typeof args.workdir === 'string' ? args.workdir : typeof args.cwd === 'string' ? args.cwd : '.');
     const asked = (...kinds) => wants(state.words, ...kinds), unasked = asked('web') ? '' : NOT_ASKED;
+    const may = (kind, files) => leaves(state, kind, files);
+    // Without a key nothing is remembered. What a program inside a call has read is not in the conversation.
     const site = (key, label, sent) => {
-      const free = clean(sent, held(agent));
+      const free = Boolean(key) && exec.parent === undefined && clean(sent, held(agent));
       if (free && state.sites.has(key)) return [];
       const same = free ? '\n允许后，本次会话再访问它且不带本案内容时不再询问。' : '';
-      return [{text: label + same + (unasked && '\n' + unasked), then: () => state.sites.add(key)}];
+      return [{text: label + same + (unasked && '\n' + unasked), then: () => { if (free) state.sites.add(key); }}];
     };
     if (name === OPEN) return asked('web', 'command', 'file', 'other') || state.brings ? [] : [{purpose: 'open', text: '循迹想使用文件、命令或上网工具。' + NOT_ASKED}];
-    if (name.startsWith(CASE) || LOCAL.test(name)) return [];
+    if (name.startsWith(CASE)) return [];
+    // Before anything looks at the path itself.
+    const remote = !/^(?:web_|mcp__|cua)/.test(name) && Object.entries(args).filter(([key, value]) => !/^(?:content|old_\w+|new_\w+|text|description|command|code|prompt|message|title|url)$/i.test(key) && !(name === 'grep' && key === 'pattern') && elsewhere(value)).map(([, value]) => value);
+    if (remote && remote.length) return [{text: `循迹想访问另一台电脑或网站上的文件，将发送这个地址${FILES.test(name) ? '和文件内容' : ''}：\n${remote.join('\n')}` + (unasked && '\n' + unasked)}];
+    if (LOCAL.test(name)) return [];
     if (name === 'web_fetch') {
       const url = String(args.url ?? '');
       let host = url, rest = url;
@@ -165,23 +241,28 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       const read = decoded(url);
       return site('site:' + host, '循迹想打开外部网页，将发送这个地址：\n' + url + (read !== url.normalize('NFKC') ? '\n其中的文字是：' + read : ''), rest);
     }
-    if (name === 'web_search') return site('search', '循迹想上网搜索，将发送这些文字：\n' + (Array.isArray(args.queries) ? args.queries.join('\n') : strings(args)), strings(args.queries ?? args));
+    if (name === 'web_search') return site('search', '循迹想上网搜索，将发送这些文字：\n' + (Array.isArray(args.queries) && Object.keys(args).length === 1 ? args.queries.map(strings).join('\n') : strings(args)), Array.isArray(args.queries) && Object.keys(args).length === 1 ? args.queries.map(strings).join('\n') : strings(args));
     if (SHELL.test(name)) {
       const command = Object.values(args).filter(one => one !== args.description || name !== 'bash' && name !== 'pwsh').map(strings).join('\n');
       const visible = typeof (name === 'terminal_send' ? args.text : args.command) === 'string' && owner(agent) === agent && exec.parent === undefined;
       const full = visible ? '' : '\n' + command, list = [];
       const what = /^schedule/.test(name) ? '设置定时任务' : name === 'session_send_message' ? '给其他会话发消息' : '在这台电脑上运行命令';
       // Typed piece by piece into one terminal, a command is read as a whole.
-      const whole = name === 'terminal_send' ? (state.typed = ((state.typed ?? '') + command).slice(-20_000)) : command;
-      const out = await reaches(whole, cwd);
-      if (out && !state.commands.has(command)) list.push({text: `循迹想运行可能联网的命令${out.file ? `，其中 ${out.file} 含有：${out.line.slice(0, 300)}` : ''}。命令会把写在里面的内容发出去。` + (unasked && '\n' + unasked) + full, then: () => state.commands.add(command)});
-      else if (!out && !asked('command', 'file', 'other') && !state.brings) list.push({purpose: 'command', text: `循迹想${what}。` + NOT_ASKED + full});
-      const changes = REMOVES.test(command) && !asked('remove') ? '删除' : MOVES.test(command) && !asked('move', 'remove') ? '移动或重命名' : '';
+      let whole = command;
+      if (name === 'terminal_send') state.typed.set(args.sessionId, whole = ((state.typed.get(args.sessionId) ?? '') + String(args.text ?? '') + (args.submit === false ? '' : '\n')).slice(-20_000));
+      // Keys that edit the line again: what stands there in the end cannot be read.
+      const out = name === 'terminal_send' && /[\x08\x15\x17\x1b\x7f]/.test(String(args.text)) ? {line: ''} : await reaches(whole, cwd);
+      if (out) list.push({text: `循迹想运行可能联网的命令${out.file ? `，其中 ${out.file} 含有：${out.line.slice(0, 300)}` : ''}。命令会把写在里面的内容发出去。` + (unasked && '\n' + unasked) + full, then: () => state.typed.delete(args.sessionId)});
+      else if (!asked('command', 'file', 'other') && !state.brings) list.push({purpose: 'command', text: `循迹想${what}。` + NOT_ASKED + full});
+      // Every file named must be one the person asked about; more than plain names cannot be told and is asked.
+      const bare = command.replace(/^\s*cd\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s*(?:&&|;)/, ''), words = (bare.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).slice(1).filter(word => !/^-\w+$|^\/[a-z]$/i.test(word)).map(unquote);
+      const simple = words.length > 0 && !/[;&|<>$`*?(){}\n]/.test(bare), touched = simple ? words : [];
+      const changes = REMOVES.test(command) && !may('remove', touched) ? '删除' : MOVES.test(command) && !may('move', touched.slice(0, Math.max(1, touched.length - 1))) && !may('remove', touched) ? '移动或重命名' : '';
       if (changes) list.push({text: `循迹想用命令${changes}文件。你的提问没有要求${changes}。` + full});
-      else if (WRITES.test(command) && !asked('change', 'remove', 'move')) {
-        const names = [];
-        for (const word of new Set(command.match(/[^\s"'`;|&<>()=,]+\.\w{1,5}\b|"[^"\n]+\.\w{1,5}"|'[^'\n]+\.\w{1,5}'/g) ?? [])) if (await old(path.resolve(cwd, word.replace(/^["']|["']$/g, '')), state) && !(asked('into') && state.words.includes(path.basename(word.replace(/["']/g, ''))))) names.push(path.basename(word.replace(/["']/g, '')));
-        if (names.length) list.push({text: `循迹的命令可能改动已有文件：${names.slice(0, 10).join('、')}。你的提问没有要求改动。` + full});
+      else if (WRITES.test(command)) {
+        const files = [];
+        for (const word of new Set((command.replace(/\bread_\w+\s*\(\s*r?(?:"[^"\n]*"|'[^'\n]*')/g, '').match(/[^\s"'`;|&<>()=,]+\.\w{1,5}\b|"[^"\n]+\.\w{1,5}"|'[^'\n]+\.\w{1,5}'/g) ?? []).map(unquote))) if (!elsewhere(word) && !may('change', [word]) && !(asked('into') && names(state.words, path.win32.basename(word))) && await old(path.resolve(cwd, word), state)) files.push(path.win32.basename(word));
+        if (files.length) list.push({text: `循迹的命令可能改动已有文件：${files.slice(0, 10).join('、')}。你的提问没有要求改动。` + full});
       }
       return list;
     }
@@ -191,8 +272,10 @@ export function mountAsk(ctx, {scopeTarget, root}) {
         : [{file: String(args.file_path ?? args.path ?? args.save_as ?? args.file ?? args.output_path ?? args.output ?? ''), kind: 'Write'}].filter(() => name !== 'make_office_file' || !asked('file', 'change') && !state.brings);
       const list = [], shown = targets.map(one => one.file).join('、');
       if (!asked('file', 'change', 'remove', 'move') && !state.brings) return [{purpose: 'file', text: `循迹想写入文件：${shown}。` + NOT_ASKED}];
-      for (const {file, kind} of targets) {
-        if (kind === 'Delete' ? asked('remove') : kind === 'Move' ? asked('move') : asked('change') || asked('into') && state.words.includes(path.basename(file))) continue;
+      const network = targets.map(one => one.file).filter(elsewhere);
+      if (network.length) return [{text: `循迹想访问另一台电脑或网站上的文件，将发送这个地址和文件内容：\n${network.join('\n')}` + (unasked && '\n' + unasked)}];
+      for (const [at, {file, kind}] of targets.entries()) {
+        if (kind === 'Delete' ? may('remove', [file]) : kind === 'Move' ? may('move', [targets[at - 1]?.file ?? '']) : may('change', [file]) || asked('into') && names(state.words, path.win32.basename(file))) continue;
         if (kind === 'Move' || await old(path.resolve(cwd, file), state)) list.push(`${kind === 'Delete' ? '删除' : kind === 'Move' ? '移动或重命名为' : '改动已有文件'} ${file}`);
       }
       return list.length ? [{text: `循迹想${list.join('、')}。你的提问没有要求这样做。`}] : [];
@@ -200,7 +283,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     // Connectors, custom MCP servers, control of the computer, plugins: where their requests go is not known here.
     const server = /^mcp__(.+?)__/.exec(name)?.[1] ?? (name === 'read_mcp_resource' ? String(args.server ?? '') : /^cua/.test(name) ? 'cua' : '');
     const label = /^cua/.test(name) ? '循迹想操作这台电脑，将执行：' : server ? `循迹想使用外部服务“${server}”的 ${name.replace(/^mcp__.+?__/, '')}，将发送：` : `循迹想使用插件工具 ${name}，将发送：`;
-    return site('service:' + (server || name), label + '\n' + strings(args), strings(args));
+    return site(server && !/^cua/.test(name) ? 'service:' + server : '', label + '\n' + strings(args), strings(args));
   }
   /** An existing file that did not come about while one of this conversation's own tools was at work. */
   async function old(file, state) {
@@ -211,7 +294,8 @@ export function mountAsk(ctx, {scopeTarget, root}) {
   const turns = new Map(), running = new WeakMap();
   ctx.on('tools/result', exec => { const run = running.get(exec); if (run) run.to = Date.now(); });
   ctx.on('tools/pre-execute', async (exec, next) => {
-    if (LOCAL.test(exec.name) || exec.name.startsWith(CASE) && exec.name !== OPEN) return next();
+    if (exec.name.startsWith(CASE) && exec.name !== OPEN) return next();
+    if (LOCAL.test(exec.name) && !Object.values(exec.arguments ?? {}).some(elsewhere)) return next();
     if (!exec.agent) return {kind: 'deny', reason: REFUSED};
     const person = owner(exec.agent), id = person.session.id;
     const mine = (turns.get(id) ?? Promise.resolve()).then(async () => {

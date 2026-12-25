@@ -969,7 +969,7 @@
   }
   // A link in an answer or on a board can carry case data in its address: the user sees all of it before it is opened.
   const visit = async url => await window.FundsFeedbackDialogs?.confirm({
-    title: '打开这个网址？', message: url, accept: '打开', trusted: true, scope: caseContext()}) === true;
+    title: '打开这个网址？', message: new URL(url).href, accept: '打开', trusted: true, scope: caseContext()}) === true;
   // A conversation card: the file or comparison opens here, remembering it came from the canvas.
   async function openTarget(target, focus) {
     // A link the conversation opens in the browser tab (only public http(s) addresses are passed on).

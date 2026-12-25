@@ -266,7 +266,7 @@ else {
         resourceType: details.resourceType, tainted: tainted.has(details.id), browser: agentWorkbench,
         web: details.initiatorOrigin === 'null' && webFrame(details.frame, origin) });
       // Addresses each window's browser tab was sent to: the user typed or confirmed them there.
-      const visited = new Map();
+      const visited = new Map(), asking = new Set(), refusedUntil = new Map();
       localSession.webRequest.onBeforeRequest((details, callback) => {
         let allow = false;
         try {
@@ -573,7 +573,13 @@ else {
               if (!visited.get(contents.id)?.has(address)) {
                 if (quitting || !pageAllowed(contents.getURL(), origin)) return;
                 const options = { title: '打开这个网址？', message: address, accept: '打开', trusted: true };
-                if (await contents.executeJavaScript('window.FundsFeedbackDialogs?.confirm({...' + JSON.stringify(options) + ',scope:window.caseContext?.()}) ?? false') !== true) return;
+                // One question at a time, and a page that was told no does not come back at once: the address under the
+                // user's hand must not change.
+                if (asking.has(contents.id) || Date.now() < (refusedUntil.get(contents.id) ?? 0)) return;
+                asking.add(contents.id);
+                let agreed = false;
+                try { agreed = await contents.executeJavaScript('window.FundsFeedbackDialogs?.confirm({...' + JSON.stringify(options) + ',scope:window.caseContext?.()}) ?? false') === true; } finally { asking.delete(contents.id); }
+                if (!agreed) { refusedUntil.set(contents.id, Date.now() + 1000); return; }
               }
               if (!quitting) await shell.openExternal(address);
             })().catch(() => {});

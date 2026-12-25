@@ -238,7 +238,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     if (target.startsWith(uiPrefix) && req.method === 'GET') {
       const asset = await uiAsset(target, uiRoot).catch(() => null);
       if (!asset) { res.writeHead(404).end(); return; }
-      res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff'}).end(asset.bytes);
+      res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':contentPolicy(origin),'x-dns-prefetch-control':'off'}).end(asset.bytes);
       return;
     }
     if (target.startsWith(prefix+'outputs/')) { await outputsRoute(req,res,view,target).catch(()=>{ if(!res.headersSent) res.writeHead(500); res.end(); }); return; }

@@ -175,7 +175,9 @@ pack('note.docx', {
   seen.length = 0;
 
   // 4. The app's own pages: whatever ends up in them, the policy they are served with holds.
-  for (const frame of [page, chat]) await frame.evaluate(urls => {
+  const panel = page.frames().find(f => f.url().includes('/__agent/ui/index.html'));
+  assert.ok(panel, 'the Agent panel is there');
+  for (const frame of [page, chat, panel]) await frame.evaluate(urls => {
     for (const url of urls) {
       new Image().src = url; void fetch(url, {mode: 'no-cors'}).catch(() => {}); navigator.sendBeacon(url);
       try { new WebSocket(url.replace('http', 'ws')); } catch {}
