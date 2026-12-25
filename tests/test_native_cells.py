@@ -1,8 +1,12 @@
 """Cell texts, amounts and times read by the Rust module against the Python code that defines them."""
+import ast
 from datetime import datetime
 from decimal import Decimal
 import os
+from pathlib import Path
 import random
+import re
+import warnings
 
 import pytest
 
@@ -129,3 +133,54 @@ def test_moments(same, compact):
     taken = sum(same(table_import._historical_time, "plain_moment", text, compact_dated_clock=compact) for text in moments())
     assert taken > 5_000
     assert table_import._historical_time("20240105090503") == datetime(2024, 1, 5, 9, 5, 3)
+
+
+def written_in_the_tests():
+    """Every text the test files and their tables write, whole and cell by cell, and every number."""
+    found = set()
+    for path in sorted(Path(__file__).parent.rglob("*")):
+        if path.suffix == ".py":
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                values = [node.value for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if isinstance(node, ast.Constant)]
+            found.update((type(value), value) for value in values if type(value) in (int, float))
+            texts = [value for value in values if isinstance(value, str)]
+        elif path.suffix in {".csv", ".json", ".txt", ".tsv"}:
+            texts = [path.read_text(encoding="utf-8", errors="replace")]
+        else:
+            continue
+        for text in texts:
+            found.update((str, part.strip()) for part in (text, *re.split(r'[,\t\n"]', text), *text.split("\n")) if len(part) < 400)
+    return [value for _, value in found]
+
+
+# Writings Rust has to read as Python does or leave to it: signs, brackets, widths, exponents, serial days, zones.
+FORMS = ("5.00-", "1,234.56-", "－5.00", "−5.00", "（5.00）", "(1,234.56)", "[5]", "<5>", "１，２３４．５６", "1.23E+05", "-1e-3", "1E400",
+         "45296", "45296.5", "45296.378506944", "24-01-05", "24/1/5", "05/01/2024", "01-05-24 09:05", "240105", "2024-01-05T09:05:03Z",
+         "2024-01-05 09:05:03+08:00", "2024-01-05T09:05:03.123+0800", "2024-01-05 09:05:03 UTC", "1 234.56", "1\u00a0234.56", "1\u3000234",
+         "1'234.56", "1.234,56", "20240105 ", "2024 01 05", "2024- 01-05", "5 .00", "- 5.00", "+ 5", "0x10", "1/2", "5元", "5.00CR", "5.00DR",
+         "123456789012345", "1234567890123456", "12345678901234567.89", "0" * 40 + "5.00", "5." + "0" * 40, "6222020200012345678", "1,234,567,890,123,456.78")
+
+
+def test_every_form_the_tests_write(same):
+    values = written_in_the_tests() + list(FORMS) + [Decimal("1.50"), Decimal("1E+3"), 1234.5, 1e22, True, None, datetime(2024, 1, 5, 9, 5)]
+    assert len(values) > 20_000
+    for value in values:
+        text = table_import._text(value)
+        for factor in ("1", "10000"):
+            same(lambda _: table_import._money(value, {"factor": Decimal(factor)}), "plain_amount", text)
+        for compact in (False, True):
+            same(lambda _: table_import._time(value, compact_dated_clock=compact), "plain_moment", text)
+        same(table_structure_reading.plain, "plain_text", text)
+        same(lambda _: table_import._norm(value), "heading_text", text)
+
+
+PLAIN = {"45296", "45296.5", "240105", "123456789012345"}
+
+
+@pytest.mark.parametrize("text", FORMS)
+def test_a_form_that_needs_a_rule_is_left_to_python(text):
+    """A bare number is an amount only where the column is one; nothing of this list is a day."""
+    for call in (rust.plain_moment,) if text in PLAIN else (rust.plain_amount, rust.plain_moment):
+        with pytest.raises(rust.Declined):
+            call(text)
