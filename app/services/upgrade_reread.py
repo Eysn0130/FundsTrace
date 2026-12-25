@@ -906,9 +906,14 @@ def _diff():
                                                                 "amount": Decimal(pair["amount"])})
         entry["b"].add(pair["bid"])
         entry["a"].add(pair["aid"])
+    # One original registered twice may say the same of its row, a flow that no flow answers there: counted above.
+    told = {(row["side"], row["flow_id"]) for row in db.q_raw("""select distinct side, flow_id from reread_unmatched
+        where kind=case side when 'a' then 'added' else 'removed' end""")} if components else set()
     adjustments = []
     for entry in components.values():
         delta = len(entry["a"]) - len(entry["b"])
+        delta = (max(0, delta - sum(("a", flow_id) in told for flow_id in entry["a"])) if delta > 0 else
+                 min(0, delta + sum(("b", flow_id) in told for flow_id in entry["b"])))
         if delta:
             kind = "added" if delta > 0 else "removed"
             counts[kind] += abs(delta)

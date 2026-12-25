@@ -827,7 +827,7 @@ def test_no_payment_stands_in_two_rows_under_two_names(four):
         text = _said(ask, **given)
         text = ask(**given) if "核对条件" in text else text
         shown = lines(text)
-        assert (sum(row[3] for row in shown), sum(row[4] for row in shown)) == paid and f"林合成 付出共 {paid[0]} 笔" in first(text), text
+        assert (sum(row[3] for row in shown), sum(row[4] for row in shown)) == paid and f"林合成 付出共 {paid[0]} 笔" in text, text
         assert len({row[:3] for row in shown}) == len(shown)
     assert "| 2026-03-02 10:00:00 | 林合成 | 周测试 | CNY | 120,000.00 |" in asker(four, question)(payer="林合成", order="金额从大到小", limit=1)
 

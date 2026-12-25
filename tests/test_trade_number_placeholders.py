@@ -5,7 +5,8 @@ holding only a placeholder (-, —, /, \\, N/A, No., 无, 空, null) reads as a
 blank one, in the import, the startup backfill and the analysis alike:
 
 * in one file two such rows are two payments, as two blank ones are (D3: no
-  own number proves them one);
+  own number proves them one) and, alike in every cell with no balance, are
+  asked (ruling of 2026-12-25);
 * across files a blank or placeholder row and a row without the column, or
   with another placeholder, are one kind of row: the later is a duplicate;
 * beside a row stating a real number they are two payments and a dot (the
@@ -41,7 +42,7 @@ CARRIERS = ["table", "zip-each", "zip-one", "directory"]
 def test_two_placeholder_rows_of_one_file_are_two_payments_as_two_blank_rows(client, make_case, carrier, number):
     case_id = make_case(f"Synthetic placeholder rows {carrier} {number!r}")
     _carry(client, case_id, carrier, [("SYN-one.csv", _file(number, number))])
-    assert _paid(client, case_id) == (2, "200.00", [])
+    assert _paid(client, case_id) == (2, "200.00", [1])
 
 
 # (first, second, expected): a blank or a placeholder beside a placeholder or

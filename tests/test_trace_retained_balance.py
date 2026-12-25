@@ -262,7 +262,7 @@ def test_the_next_debit_in_a_table_with_no_own_column_is_that_debit_however_the_
     imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 11:00:00,{A},{D},120.00\n".encode(), "two.csv")
     trace(client, cid, row["id"])
     assert _step(client, cid, row["id"]) == _UNTIL
-    assert db.q_raw("select count(*) n from source_effective_flows where case_id=? and amount=120", [cid]) == [{"n": 1}]
+    assert db.q_raw("select count(*) n,count(distinct kept_id) kept from same_side_folds where case_id=?", [cid]) == [{"n": 2, "kept": 1}]
 
 
 @pytest.mark.parametrize("own,counter,blocked", [(CARD, E, True), (D, CARD, True), (A, E, True), (D, E, False)])

@@ -377,7 +377,7 @@ def _ledger(*rows):
 REPRINT = ("1.23", "98.77", "2026-01-01 10:00:00", {})
 BALANCE_CASES = {
     "A-middle": (_ledger(REPRINT, REPRINT, ("1.00", "97.77", "2026-01-01 10:05:00", {})), (2, 1, 0)),
-    "B-end": (_ledger(("2.00", "100.00", "2026-01-01 09:55:00", {}), REPRINT, REPRINT), (2, 0, 1)),
+    "B-end": (_ledger(("2.00", "100.00", "2026-01-01 09:55:00", {}), REPRINT, REPRINT), (2, 1, 0)),  # Alike in every cell, balance included.
     "C-other-segment": (_ledger(REPRINT, REPRINT, ("1.00", "49.00", "2026-01-01 10:05:00", {"交易账号": "SYN-OWN-2"})),
                         (3, 0, 0)),  # Nothing proves the two one posting: both count, and are asked.
 }

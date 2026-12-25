@@ -18,7 +18,7 @@ from math import prod
 import datetime as dt
 import json
 
-from app import balance_chain, db, import_validation, importer, posting_prints, same_ledger_repeat, source_ledger, table_import as table
+from app import balance_chain, db, import_validation, importer, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
 from . import import_posting_overlap as overlap
 
@@ -515,13 +515,15 @@ def told_twice(plan, groups, by_position, records, numbers, taken, moved, apart)
     found = {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions})
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
+    # A bank may print a reversal under the number, moment and side of what it takes back: no second print of it.
+    takes_back = lambda pos: any(sign.reversal(text) or sign.offset(text) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
     several = _several(plan, groups, by_position, numbers) if groups else None
     for positions in groups:
         kept, wrote = [], {pos: _written(by_position[pos], still) for pos in positions if pos not in taken}
         full = {pos: sum(map(bool, (row["account"], row["name"], *row["texts"]))) for pos, row in wrote.items()}
         for pos in sorted(wrote, key=lambda pos: (-full[pos], pos)):
             peer = next((peer for peer in kept if (reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
-                         and (reason == "posting" or None not in (clock(pos), clock(peer)))
+                         and (reason == "posting" or None not in (clock(pos), clock(peer)) and takes_back(pos) == takes_back(peer))
                          and _told(reason, numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)
                          and not apart(pos, peer)), None)
             if peer is None:

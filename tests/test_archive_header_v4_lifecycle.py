@@ -353,13 +353,11 @@ def test_v4_direct_history_compares_all_ordinary_old_interpretations_not_only_on
     current_job = commit_view(client, cid, current)
     assert (current_job["result"]["ok"], current_job["result"]["rows_dup"]) == (0, 0)
     assert_history_conflicts(source_records(client, cid, current["import_id"]), [0])
-    # CNY matches one stored fact but disagrees with the other direct ordinary
-    # interpretation. It cannot be accepted as a duplicate of just one row.
+    # The reading in CNY is the registered row again, whatever another reading of it, which counts nothing, says.
     later = refresh(client, cid, later_cny)
-    assert (later["table_summary"]["accepted"], later["table_summary"]["unresolved"]) == (0, 1)
+    assert (later["table_summary"]["accepted"], later["table_summary"]["unresolved"]) == (1, 0)
     job = commit_view(client, cid, later)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
-    assert_history_conflicts(source_records(client, cid, later["import_id"]), [0])
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
     assert case_flows(database, cid) == before
     for source_id, snapshot in old_sources.items():
         assert source_snapshot(database, cid, source_id) == snapshot
@@ -383,20 +381,18 @@ def test_v4_history_compares_the_same_bytes_under_another_archive_path(
     before = case_flows(database, cid)
     assert [row["currency"] for row in before] == ["USD"]
     current_a = preview(client, cid, content_a, "current-a.zip")
-    assert commit_view(client, cid, current_a)["result"]["ok"] == 0
-    assert_history_conflicts(source_records(client, cid, current_a["import_id"]), [0])
+    result = commit_view(client, cid, current_a)["result"]
+    assert (result["ok"], result["rows_dup"]) == (0, 1)
     frozen = source_snapshot(database, cid, current_a["import_id"])
     content_b = archive_bytes([("bank/B.csv", payload)], nested=True)
     current_b = preview(client, cid, content_b, "current-b.zip")
     # A file is known by its bytes, never by its name (ruling 2026-12-24): B is
-    # A again, and A is already registered as other money than it reads now.
-    assert (current_b["table_summary"]["accepted"], current_b["table_summary"]["unresolved"]) == (0, 1)
+    # A again, the registered 1.23 USD read as it was booked.
+    assert (current_b["table_summary"]["accepted"], current_b["table_summary"]["unresolved"]) == (1, 0)
     job = commit_view(client, cid, current_b)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
-    assert_history_conflicts(source_records(client, cid, current_b["import_id"]), [0])
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, current_a["import_id"]) == frozen
-    assert_incomplete(client, cid)
 
 
 @pytest.mark.parametrize("scope", ["other-case", "other-archive-path"])
