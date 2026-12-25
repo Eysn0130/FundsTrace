@@ -139,7 +139,7 @@ def unread_line(column, field, unread):
     line = f"整列核对：第{column}列有值{unread.written}格，其中{unread.cells}格读不成{field}"
     # A long number may be somebody's account: its place is stated, not its digits.
     return line + "，如 " + " ".join(
-        f"R{row}C{column}" + ("" if len(value) > _VALUE_CHARS or re.search(r"\d{8,}", value)
+        f"R{row}C{column}" + ("" if len(value) > _VALUE_CHARS or re.search(r"\d(?:[\s-]?\d){7,}", value)
                               else f"={json.dumps(value, ensure_ascii=False)}") for row, value in unread.examples)
 
 

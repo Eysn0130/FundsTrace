@@ -68,7 +68,7 @@ RIGHT = {
 def test_a_few_unreadable_cells_keep_the_right_use_and_are_stated(client, make_case, field):
     heading, known, value = RIGHT[field]
     # Two cells below the rows any sample reaches. A table lacking its amount is opened by 200 rows that all state one.
-    broken, size = "12345.67" if field in ("summary", "channel") else "待补", 220 if field == "amount" else 20
+    broken, size = "12345.67" if field in ("summary", "channel", "trade_no") else "待补", 220 if field == "amount" else 20
     cells = [[broken if i in (size - 3, size - 1) else value(i % 28 + 1)] for i in range(1, size + 1)]
     asked, _, texts = _plan(client, make_case, _table([heading], cells, drop=(known,)))
     column = f"C{len(HEAD) + (known is None)}"
@@ -83,9 +83,10 @@ def test_a_column_every_cell_of_which_fits_is_asked_without_a_note(client, make_
 
 
 def test_a_long_number_is_placed_but_not_written_out(client, make_case):
-    cells = [["6222000012345678" if i == 9 else f"{i}.00"] for i in range(1, 21)]
-    _, _, texts = _plan(client, make_case, _table(["本次余额"], cells, drop=("余额",)))
-    assert "读不成balance，如 R10C6" in texts["C6"] and "6222000012345678" not in texts["C6"]
+    long = {9: "6222000012345678", 12: "6222 0000 1234 5678"}
+    cells = [[long.get(i, f"2026-01-{i:02d}")] for i in range(1, 21)]
+    _, _, texts = _plan(client, make_case, _table(["业务时间戳"], cells, drop=("交易时间",)))
+    assert "读不成trade_time，如 R10C6 R13C6" in texts["C6"] and "5678" not in texts["C6"]
 
 
 def test_an_empty_column_is_not_asked_about(client, make_case):
@@ -110,6 +111,9 @@ def test_a_formula_leaves_every_use_open_and_first_rows_alone_refute_only_what_n
     column = import_options.Column(("amount",))
     column.add(2, "=A1+B1")
     column.add(3, "货款")
+    assert column.allows("amount") and not column.blank and column.stated("amount").cells == 1
+    column = import_options.Column(("amount",))
+    column.add(2, "", "formula")
     assert column.allows("amount") and not column.blank and column.stated("amount") is None
     part = import_options.Column(("amount",))
     for row, text in enumerate(("1.00", "待补", "待补", "待补"), 2):
@@ -118,7 +122,7 @@ def test_a_formula_leaves_every_use_open_and_first_rows_alone_refute_only_what_n
 
 
 def test_a_region_that_cannot_be_read_whole_is_judged_by_its_first_rows(client, make_case, monkeypatch):
-    monkeypatch.setattr(import_options, "survey", lambda _session, _wanted: {})
+    monkeypatch.setattr(import_options, "survey", lambda *_: {})
     asked, skipped, texts = _plan(client, make_case, _table(
         ["业务事由", "资金币别代号"], [["12.00" if i == 2 else "货款", "成功"] for i in range(1, 13)]))
     assert asked["C7"]["fields"] == ("summary",) and "整列核对" not in texts["C7"]
@@ -133,3 +137,48 @@ def test_each_table_of_a_file_is_read_in_its_own_columns(client, make_case):
     asks, skipped = import_queue.plan(case, view["import_id"], view)
     assert [key[1] for _p, key, *_ in asks if key[2] == "C7"] == [1]
     assert [(key[1], reason) for _p, key, reason in skipped if key[2] == "C7"] == [(14, import_queue.SHAPE_VETO)]
+
+
+@pytest.mark.parametrize("heading, field, values", [
+    ("业务事由", "summary", ["货款", "货款", "20260105001"]), ("业务事由", "summary", ["1200", "3400", "房租"]),
+    ("柜台通道信息", "channel", ["01", "02", "07"]), ("柜台通道信息", "channel", ["网银", "ATM", "0107"]),
+    ("账务流水标识", "trade_no", ["N{i:05d}", "\\N", "NaN"]), ("账务流水标识", "trade_no", ["网银{i:05d}"]),
+    ("账务流水标识", "trade_no", ["AB{c}K"])])
+def test_ordinary_values_of_a_text_or_number_column_keep_its_use(client, make_case, heading, field, values):
+    cells = [[values[i % len(values)].format(i=i, c=chr(65 + i))] for i in range(1, 25)]
+    asked, _, _ = _plan(client, make_case, _table([heading], cells))
+    assert asked["C7"]["fields"] == (field,)
+
+
+def test_what_the_reader_cannot_judge_counts_neither_way(client, make_case):
+    from datetime import datetime
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.append(["业务时间戳", *HEAD[1:]])
+    for i in range(1, 13):
+        book.active.append([datetime(2026, 1, i, 10, 5), "SYN-A", "SYN-B", "收入", "1.00", f"{i}.00"])
+    book.save(out := BytesIO())
+    asked, _, texts = _plan(client, make_case, out.getvalue(), "table.xlsx")
+    assert asked["C1"]["fields"] == ("trade_time",) and "整列核对" not in texts["C1"]
+    column = import_options.Column(("balance",))
+    for row, text in enumerate(("12345678", "100.00", "200.00"), 2):
+        column.add(row, text)
+    assert column.allows("balance") and column.stated("balance") is None
+    column = import_options.Column(("balance",))
+    column.add(2, "12345678")
+    assert not column.allows("balance")
+
+
+def test_a_survey_stops_when_its_preview_is_no_longer_the_live_one(client, make_case):
+    from app.services import imports
+
+    case = make_case()
+    view = preview(client, case, _table(["业务事由"], [["货款"]] * 12))
+    session = imports._session(case, view["import_id"])
+    member = view["table_summary"]["members"][0]["member_path"]
+    wanted = {(member, 1): (13, {7: ("summary",)})}
+    assert import_options.survey(session, wanted)[member, 1][7].written == 12
+    assert import_options.survey(session, wanted, lambda: False) == {}
