@@ -100,7 +100,7 @@ def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
 
     models[1]["answer"] = lambda _role, text: (
         (field, 0.95) if asked_column(text) == f"C{column}" else ("NONE", 0.99))
-    _calibrate(client, monkeypatch, "amount__chain_closed", "trade_time__whole_column")
+    _calibrate(client, monkeypatch, "amount__chain_closed", "trade_time__only_date")
     case = make_case()
     content = {"csv": _csv, "xlsx": _xlsx, "zip": lambda *lines: _zip({"甲/明细.csv": _csv(*lines)})}[form](head, *ROWS)
     view = preview(client, case, content, filename=f"合成.{form}")
