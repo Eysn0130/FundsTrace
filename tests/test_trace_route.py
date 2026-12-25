@@ -367,9 +367,11 @@ def _two_reverse_blocks(client, make_case, damage):
                  ("2026-05-09", B, "出", "2.00"))
     header, early, before, credit, debit, after, late = raw.decode().splitlines()
     if damage == "prior_currency":
-        before = before.replace(",CNY,", ",,")
+        before = before.replace(",CNY,", ",USD,")
     if damage == "next_currency":
-        after = after.replace(",CNY,", ",,")
+        after = after.replace(",CNY,", ",USD,")
+    if damage == "blank_currencies":
+        before, after = (line.replace(",CNY,", ",,") for line in (before, after))
     if damage == "overdraft":
         early = early.replace(",进,1.00,CNY,1.00,", ",出,1.00,CNY,-1.00,")
         before = before.replace(",出,1.00,CNY,0.00,", ",进,1.00,CNY,0.00,")
@@ -397,8 +399,9 @@ def _two_reverse_blocks(client, make_case, damage):
     return cid, anchor, ids[A, C, "20.01"]
 
 
-def test_disjoint_printed_blocks_with_a_closed_clock_chain(client, make_case, local):
-    cid, anchor, debit = _two_reverse_blocks(client, make_case, None)
+@pytest.mark.parametrize("written", [None, "blank_currencies"])  # A blank currency is RMB (the user's rule).
+def test_disjoint_printed_blocks_with_a_closed_clock_chain(client, make_case, local, written):
+    cid, anchor, debit = _two_reverse_blocks(client, make_case, written)
     runtime = local()
     detail = trace(client, cid, anchor)
     assert detail["picked_ids"] == [debit]
@@ -1142,6 +1145,14 @@ def _split_book(*, mixed=False):
     return "\n".join(lines) + "\n"
 
 
+def test_split_amounts_beside_a_blank_currency_are_in_rmb(client, make_case):
+    cid = make_case("SYN split ledger, one currency blank")
+    imported(client, cid, _split_book().replace("2001,CNY,", "2001,,").encode(), "split.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    assert trace(client, cid, ids[B, A, "100.03"])["picked_ids"] == [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+
+
 @pytest.mark.parametrize("mixed", [False, True])
 def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client, make_case, local, mixed):
     cid = make_case("SYN split ledger")
@@ -1184,7 +1195,7 @@ def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client
     ("出,,2001,", "进,,2001,"),
     ("2001,CNY,80.02,转账", "2001,CNY,80.02"),  # A short row.
     ("2001,CNY,80.02,转账", "2001,CNY,80.02,冲正"),
-    ("2001,CNY,", "2001,,"),
+    ("2001,CNY,", "2001,USD,"),
     ("10:00:00,", "10:00:00+08:00,"),
 ])
 def test_an_uncertain_split_cannot_complete_the_route(client, make_case, before, after):
@@ -1291,13 +1302,13 @@ def test_confirmed_money_column_used_by_route(client, make_case, local, field):
 
 @pytest.mark.parametrize("problem", ["duplicate", "currency", "scope", "scale", "identity", "original"])
 def test_confirmed_money_cannot_replace_the_original_or_a_unique_role(client, make_case, local, problem):
-    cid, anchor, out, job, runtime = _confirmed_book(client, make_case, local, problem=problem)
+    cid, anchor, _, job, runtime = _confirmed_book(client, make_case, local, problem=problem)
     source = job["result"]["source_id"]
     if problem == "original":
         path = db.DATA_DIR / "uploads" / (source + ".csv")
         path.write_bytes(path.read_bytes().replace(b"3002,CNY,5000", b"3002,CNY,5001"))
-    elif problem == "currency":  # The original writes CNY.
-        db.x("update flows set currency='USD' where case_id=? and id=?", [cid, int(out[0])])
+    elif problem == "currency":  # The window closes in USD all the same; only the original, which writes CNY, refuses it.
+        db.x("update flows set currency='USD' where case_id=?", [cid])
         _reopen()
     elif problem in {"scope", "scale", "identity"}:
         [session] = db.q_raw("select result_json from import_sessions where import_id=?", [source])

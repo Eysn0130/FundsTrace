@@ -276,7 +276,12 @@ def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_sp
         # The payee's own statement shows the same payment; the two become one event.
         imported(client, cid, statement(C, ("2026-05-19 10:30:00", A, "进", "80.00")), "c.csv")
     trace(client, cid, row["id"])
-    assert _step(client, cid, row["id"])["rule"] == "window_empty"
+    if raw == A and payee == D:
+        # Neither table writes another currency than RMB: the second prints the next debit itself, one payment.
+        assert db.q_raw("select count(*) n from effective_visible_flows where case_id=? and amount=120", [cid])[0]["n"] == 1
+        assert _step(client, cid, row["id"]) == _UNTIL
+    else:
+        assert _step(client, cid, row["id"])["rule"] == "window_empty"
 
 
 @pytest.mark.parametrize("own,counter,blocked", [(CARD, E, True), (D, CARD, True), (A, E, True), (D, E, False)])
