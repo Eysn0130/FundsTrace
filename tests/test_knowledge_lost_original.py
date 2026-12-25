@@ -163,42 +163,42 @@ def test_a_note_keeps_the_words_of_its_links(desk):
     def prepare(content):
         return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
 
-    assert prepare("说明。" + shown) == "说明。" + text
+    assert prepare("说明。\n\n" + shown) == "说明。\n\n" + text
     # A link made while the original is lost keeps no word of the reader's notice either.
     assert "待补原件" not in prepare(shown + f"[[{row(now, 'other')['title']}]]")
 
 
-@pytest.mark.parametrize("comma", ["", "，见"])
-def test_an_amount_never_moves_to_another_link(desk, comma):
+def test_an_amount_never_moves_to_another_link(desk):
     client, window, intact, _ = desk
     root = paths.case_root("7")
     path = root / library.state(root)["head"] / "view.json"
     view = engine.read(path)
-    first, last = f"首期退款{comma} [[Topic|人民币 500.00 元]]。", f"尾期退款{comma and '，另见'} [[Topic|人民币 900.00 元]]。"
-    view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", first + last))
+    first = "首期退款 1,000 元，\n见 [[Topic|人民币 500.00 元]]。尾期退款，另见 [[Topic|人民币 900.00 元]]。"
+    last = "- 甲 [[Topic|人民币 1.00 元]]\n- 甲 [[Topic|人民币 2.00 元]]"
+    view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", first + "\n\n" + last))
     view["note_ids"] = ["n1"]
     view["graph"]["nodes"].append({"slug": "synthesis/ft-1"})
     engine.write(path, view)
     damage_original(path_of(intact, 1), "missing")
     now = bind(client, window, request=3).json()
     shown = row(now, "n1")["content"]
-    one, two = (part + "。" for part in shown.split("。")[:2])
-    assert "500" not in shown and "900" not in shown
+    one, two = shown.split("\n\n")
+    link = one[one.index("[["):one.index("]]") + 2]
+    assert "人民币" not in shown and shown.count(link) == 4
 
     def prepare(content):
         return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
 
     assert prepare(two) == last
-    assert prepare(two + one) == last + first
-    assert prepare("补充。" + one + two) == "补充。" + first + last
-    # A new or reworded clause: which of the two it meant cannot be told.
-    for content in ("合计" + one[4:] + one + two, one.replace("首期", "第一期"), "合计" + one[4:],
-                    one.replace("首期", "首期 1,000 元"), *["首期退款" + two[4:]] * bool(comma)):
+    assert prepare(two + "\n\n" + one) == last + "\n\n" + first
+    assert prepare("补充。\n\n" + shown + "\n\n再补充。") == "补充。\n\n" + first + "\n\n" + last + "\n\n再补充。"
+    # In a paragraph that changed, which of them a link was cannot be told: nothing is guessed.
+    for content in (one.replace("首期", "尾期").replace("1,000", "2,000"), "首期退款，另见" + one.split("另见")[1],
+                    "首期退款 1,000 元，\n另见" + one.split("另见")[1], two.split("\n")[1], "合计 " + link, shown + "\n\n合计 " + link):
         with pytest.raises(ValueError, match="先补回原件"):
             prepare(content)
     # The user can always say it anew.
-    said = one.replace("首期", "第一期").replace(row(now, "other")["title"], "第一笔")
-    assert prepare(said) == f"第一期退款{comma} [[Topic|第一笔]]。"
+    assert prepare(two.split("\n")[1].replace(row(now, "other")["title"], "第二笔")) == "- 甲 [[Topic|第二笔]]"
 
 
 def test_adding_the_lost_file_again_points_to_its_document(desk):

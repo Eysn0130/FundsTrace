@@ -12,7 +12,7 @@ from .engine import read, write
 from .materials import lost
 
 
-_SENTENCE_END = re.compile(r"[。！？!?\n]")
+_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
 
 
 def fields(data, draft=False):
@@ -40,17 +40,17 @@ def wiki_page(visible, data):
     return page
 
 
-def _sentence(match):
-    """The whole sentence around a link and where the link stands in it. A comma ends nothing: 首期款，见 [[…]]."""
+def _paragraph(match):
+    """The whole paragraph, list or table around a link and where the link stands in it."""
     text = match.string
-    start = max((end.end() for end in _SENTENCE_END.finditer(text, 0, match.start())), default=0)
-    end = _SENTENCE_END.search(text, match.end())
+    start = max((end.end() for end in _BLANK_LINE.finditer(text, 0, match.start())), default=0)
+    end = _BLANK_LINE.search(text, match.end())
     part = text[start:end.start() if end else len(text)]
     return part.strip(), match.start() - start - (len(part) - len(part.lstrip()))
 
 
 def _kept_labels(shown, stored, held):
-    """{page id: [(sentence, the words its link had)]} where the reader shows its own words for a page whose original
+    """{page id: [(paragraph, the words its link had)]} where the reader shows its own words for a page whose original
     is lost. `held` gives that page for each link target the reader shows. Projection keeps links in number and order."""
     kept = defaultdict(list)
     pairs = links(shown), links(stored)
@@ -59,22 +59,22 @@ def _kept_labels(shown, stored, held):
             slug, _, label = now[1].replace("\\|", "|").partition("|")
             page = held.get(slug)
             if page and label == page["title"]:
-                kept[page["id"]].append((_sentence(now), was[1].replace("\\|", "|").partition("|")[2]))
+                kept[page["id"]].append((_paragraph(now), was[1].replace("\\|", "|").partition("|")[2]))
     return kept
 
 
 def _kept_words(match, kept, title):
     """What a link shown with the reader's words said before. All such links look alike while the original is lost,
-    and one may have said an amount, so nothing but an untouched sentence tells which was which."""
+    and one may have said an amount, so nothing but an untouched paragraph tells which was which."""
     if not kept:
         return "相关页"  # A link made now: nothing the lost original said can be checked.
-    here = {words for sentence, words in kept if sentence == _sentence(match)}
+    here = {words for paragraph, words in kept if paragraph == _paragraph(match)}
     if len(here) == 1:
         return here.pop()
     every = {words for _, words in kept}
     if every <= {"", title}:
         return title if title in every else ""
-    raise ValueError("这句话里的双链指向待补原件的条目，原来的显示文字现在无法核对。请保留这句话原样，自己写明这条双链的显示文字，或先补回原件再改。")
+    raise ValueError("这一段里的双链指向待补原件的条目，原来的显示文字现在无法核对。请保留这一段原样，自己写明这条双链的显示文字，或先补回原件再改。")
 
 
 def _wiki_edit(root, before, view, page, data, resolve, targets):
