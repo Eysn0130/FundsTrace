@@ -27,7 +27,7 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v6"
+VERSION = "import-assessed-v7"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
@@ -41,8 +41,6 @@ _MOVE_STEPS, _MOVE_SIZES = 12, 3
 # other heading they are refused: the day of a clearing, an approval or a file reads the same as that of the posting,
 # and a table may state no time of its postings at all.
 ONLY_DATE = "only_date"
-# The day is borne out by the posting's own number, the clock beside it by nothing (处理时间 later the same day).
-DAY_ONLY = "day_in_number"
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -362,7 +360,7 @@ def _sum_written(text, named):
     if not named and re.fullmatch(r"\d{8,}", table_import._enum(text)):
         return None
     if (read := import_queue._chain_money(text)) is not None:
-        return format(abs(read), "f") if "." in text else str(abs(int(read)))  # it is padded to cents
+        return format(abs(read), "f") if read % 1 or "." in unicodedata.normalize("NFKC", text) else str(abs(int(read)))  # it is padded to cents
     match = _ONE_NUMBER.fullmatch(unicodedata.normalize("NFKC", text).strip())
     if match is None:
         return None
@@ -597,13 +595,14 @@ def verify(region, field, column, profile):
         if against:
             return refused("refuted", OTHER_DAY, facts=tuple(facts))
         names = _names_posting(region.headings.get(column, ""), profile)
-        if number is None and not names:
+        # Under a heading that names no posting (时间栏) only something outside the column tells its use. The posting's own
+        # number tells the day; a clock beside it is told by nothing: a batch run later that day keeps the order too.
+        if not names and (number is None or _clocks(region, column)):
             return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
         path = ONLY_DATE
         if number is not None:
             facts.append(_fact("days_in_numbers", region, number, {"rows": len(cells)}, [number, list(region.cells[number])]))
-            # A batch run keeps the order of the postings too: no order shows whose clock it is.
-            path = WHOLE if names or not _clocks(region, column) else DAY_ONLY
+            path = WHOLE
     rivals = competition(region, field, column, profile, moves=moves)
     scope = _digest([VERSION, region.member_path, region.header_row, list(region.rows), field, column,
                      [[n, fact.kind if fact else None, fact.digest if fact else None] for n, fact in rivals],

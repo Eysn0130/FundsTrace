@@ -162,7 +162,7 @@ def test_another_sum_stays_open_only_where_it_states_the_steps_too():
     ("利息", ["0.30"] * 7, False), ("可用金额", ["500.00"] * 7, False),
     ("利息", ["--", "无", "--", "12.50", "-", "3.20", "--"], False), ("另计数", ["0.333333333333"] * 7, False),
     *(("另计数", [text] * 7, False) for text in ("人民币1,250.00元", "人民币1250", "USD 1,250.00", "1,250.00美元", "$1,250",
-                                                "1.25万元", "3万", "(1,250.00)", "1 250.00", "1,250.00-", "-¥1,250.00", "−1,250.00")),
+                                                "1.25万元", "3万", "(1,250.00)", "1 250.00", "1,250.00-", "-¥1,250.00", "−1,250.00", "０．５０")),
     ("ORG_AMT", ["5000"] * 7, False), ("机构实扣金额", ["5000"] * 7, False), ("还款金额(分)", ["12500000"] * 7, False),
     ("产品种类", ["P4"] * 7, True), ("终端", ["T009"] * 7, True), ("另计数", ["20260101"] * 7, True), ("地址", ["10.1.2.3"] * 7, True)])
 def test_an_amount_is_taken_only_where_no_other_open_column_may_hold_sums(heading, values, supported):
@@ -399,9 +399,21 @@ def test_the_order_of_the_balance_never_shows_which_day_a_time_is(times):
     assert time_of("经办时间", times).reason == assessed.DAY_UNWITNESSED
 
 
+@pytest.mark.parametrize("heading", ["时间栏", "日期一", "DATE_COL", "DT", "时点", "时刻", "年月日时"])
+@pytest.mark.parametrize("times", [
+    clocked, lambda i: f"{day(i, 1)} 02:{i:02d}:00",  # its own clock, or a run in the same order the night after
+    lambda i: f"{day(i // 4 * 4 + 3)} 23:30:00", lambda i: "2026-03-01 08:00:00"])  # one stamp for several rows, a print
+def test_a_heading_that_names_no_event_leaves_the_time_to_the_user(heading, times):
+    assert not time_of(heading, times).supported
+    assert not time_of(heading, times, ("流水号", serial())).supported
+    # Nor does it take the place of a time whose heading names the posting.
+    beside = assessed.verify(dated("款项发生时间", clocked, extra=[(heading, times)], rows=12), "trade_time", 7, PROFILE)
+    assert not beside.supported
+
+
 def test_a_clock_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
     number = ("流水号", serial())
-    assert time_of("经办时间", clocked, number).path == "trade_time__unfamiliar_day_in_number"
+    assert time_of("经办时间", clocked, number).reason == assessed.DAY_UNWITNESSED
     assert time_of("款项发生时间", clocked, number).path.endswith("whole_column")
     assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).path == "trade_time__unfamiliar_whole_column"
 
