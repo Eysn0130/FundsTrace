@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_flows, canvas_library, case_database
+from . import canvas_claims, canvas_flows, canvas_library, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -64,7 +64,8 @@ def again(facts, text, described=False):
     text = _CITED.sub("", text).strip()
     if _of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
-    if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
+    if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question) and (
+            canvas_claims.asks_books(facts.question) or not any("**资料《" in one for one in facts.documents)):
         return "用户还问了实际转了多少钱。" + ("用户点名了对方，就用 case_db_summary 按这个对方查流水。编号像流水号，就填 trade_no 查。都不是就直接结束，不要拿全案流水去凑。"
                                          if facts.absent - facts.trades else "用 case_db_summary 查流水。")
     if not facts.used:
@@ -131,6 +132,7 @@ def _results(facts, cited):
     first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     cited = set().union(*map(told, cited))
+    every = [one for one in every if one in facts.documents or not canvas_claims.unasked(facts, one)]
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
@@ -178,4 +180,4 @@ def _results(facts, cited):
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), *said])) or NOTHING
+    return "\n\n".join(filter(None, [facts.against, *blocks, canvas_library.compared(facts), *said])) or NOTHING

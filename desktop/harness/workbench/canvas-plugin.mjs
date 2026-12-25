@@ -89,6 +89,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   function end(task) {
     if (!task || !tasks.delete(task.id)) return;
     task.inference?.resolve(null);
+    task.before?.resolve('');
     for (const call of task.calls.values()) call.reject(unavailable());
     task.calls.clear();
     releaseStep(task);
@@ -142,6 +143,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (type === 'ftdb.settled' && !task.messageId) end(task);
     if (type === 'ftdb.ticket' && task.inference && task.inference.call === message.call)
       task.inference.resolve(message.ticket);
+    if (type === 'ftdb.said' && task.before?.call === message.call) task.before.resolve(message.text);
     if (type === 'ftdb.result' && current(task)) task.calls.get(message.call)?.resolve(message.result);
   }
   channel.on('message', receive);
@@ -417,6 +419,23 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       yield {type:'finish', reason:{kind:'stop'}};
     })();
   });
+  // What the program can tell without the model, such as that the case has no documents yet.
+  async function before(task, signal) {
+    if (task.looked || task.other || task.routed || !task.messageId || !channel.connected) return '';
+    task.looked = true;
+    const waiting = AbortSignal.any([...signal ? [signal] : [], AbortSignal.timeout(5000)]);
+    const pending = task.before = {...Promise.withResolvers(), call:randomUUID()};
+    const cancel = () => pending.resolve('');
+    waiting.addEventListener('abort', cancel, {once:true});
+    try {
+      const {id, messageId, sessionId, question} = task;
+      send({type:'ftdb.before', id, call:pending.call, messageId, sessionId, params:question});
+      return await pending.promise;
+    } finally {
+      waiting.removeEventListener('abort', cancel);
+      delete task.before;
+    }
+  }
   // An answer about the books is shown only after the sidecar has put the
   // program's own result first and held the model's words to it. The text of
   // a step is therefore kept back until the step is known to be the last.
@@ -424,6 +443,18 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     const task = sessions.get(request.sessionId);
     if (!task || request.purpose || !local(request) || !isAgentLoopRequest(request)) return next();
     return (async function* () {
+      // A file handed over earlier in the conversation may be what is asked about.
+      const files = request.messages.some(m => m.role === 'user' && m.content.some(b => b.type !== 'text'));
+      const known = files ? '' : await before(task, request.signal);
+      if (known && current(task) && !request.signal?.aborted) {
+        // Answered: nothing of it waits to be sent any more.
+        if (undelivered.get(task.sessionId) === task) undelivered.delete(task.sessionId);
+        yield {type:'block-start', index:0, blockType:'text'};
+        yield {type:'text-delta', index:0, text:known};
+        yield {type:'block-end', index:0, block:{type:'text', text:known}};
+        yield {type:'finish', reason:{kind:'stop'}};
+        return;
+      }
       let at, last = -1, calls = false;
       const parts = new Map();
       const source = next()[Symbol.asyncIterator]();

@@ -25,6 +25,9 @@ _OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约�
 _CHANGED = re.compile(r"第[一二三四五六七八九十\d]+[期次笔批]|分期|每[年季月周日天吨台件个次套米]|单价|改为|更改|变更|调整|作废|取消|无效|失效|草稿|解除|终止"
                       r"|折|优惠|减免|减价|下调|上调|扣减|抵扣|抵销|另付|另计|增加|追加|修订|补充协议|协商|结算")
 CLAUSES, WIDTH, DOCUMENTS = 6, 220, 3
+EXCHANGE = 660  # An answer on record may run to several sentences.
+_ASKED, _TOLD = (re.compile(rf"(?:\S{{0,8}}?{word}|{letter})\s*[：:]") for word, letter in ("问Q", "答A"))
+EMPTY = "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,30 @@ def contracts(question):
 
 
 def _clauses(text):
-    return [one.strip() for one in re.split(r"(?<=[。；;])|\n+", text) if one.strip()]
+    """The sentences of a text. A question put on record and the answer to it are one: neither says anything alone."""
+    split = [one.strip() for one in re.split(r"(?<=[。；;])|\n+|(?<![\w一-鿿])(?=[问答QA]\s*[：:])", text) if one.strip()]
+    found, at = [], 0
+    while at < len(split):
+        end = at + 1
+        if _ASKED.match(split[at]):
+            told = next((n for n in range(end, min(end + 5, len(split))) if _TOLD.match(split[n])), None)
+            if told and not any(_ASKED.match(one) for one in split[end:told]):
+                end = told + 1
+                while end < len(split) and not _ASKED.match(split[end]) and sum(map(len, split[at:end + 1])) <= EXCHANGE:
+                    end += 1
+        found.append("\n".join(split[at:end]))
+        at = end
+    return found
+
+
+def _passages(doc):
+    """All of a document's sentences, read across the pieces it was cut into, which may overlap."""
+    text = ""
+    for chunk in doc["chunks"]:
+        more = chunk["content"]
+        shared = next((n for n in range(min(len(text), len(more), 2000), 9, -1) if text.endswith(more[:n])), 0)
+        text += more[shared:] if shared else "\n" + more
+    return list(dict.fromkeys(_clauses(text)))
 
 
 def _agreed(number, documents):
@@ -112,21 +138,26 @@ def named(text, name, known):
     return False
 
 
+def shown(clause):
+    """The lines a passage is quoted in."""
+    clause, width = plain(clause), EXCHANGE if _ASKED.match(clause) and "\n" in clause else WIDTH
+    return (clause if len(clause) <= width else clause[:width] + "……").split("\n")
+
+
 def _quoted(doc, clauses):
-    clauses = [plain(one) for one in clauses]
-    cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
     name = re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"])
     return "\n".join([f"**资料《{name}》**" + ("（图像识别稿，数字以原图为准）" if doc.get("scans") else ""), "",
-                      *("> " + one.replace("\n", " ") + "\n>" for one in cut)]).removesuffix("\n>")
+                      *("> " + "\n>\n> ".join(shown(one)) + "\n>" for one in clauses[:CLAUSES])]).removesuffix("\n>")
 
 
 def look(case, query, facts):
     """The quoted passages, as one block of the answer."""
+    from .canvas_claims import asks_books
     facts.used = True
     grant = lookup.bind(case)
     facts.absent = {*contracts(facts.question)}
     if grant is None or not grant.head:
-        return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
+        return EMPTY
     documents = library.snapshot(grant.root, grant.head)["documents"]
     # The person's own words decide which contract is meant, over a number the model may have mistyped.
     asked = numbers(facts.question) or numbers(query)
@@ -134,12 +165,13 @@ def look(case, query, facts):
     found = []
     if asked:
         for doc in documents:
-            clauses = list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))
+            clauses = _passages(doc)
             if set(asked) & set(numbers("\n".join([doc["name"], *clauses]))):
                 found.append((doc, clauses))
         blocks = [_quoted(doc, [one for one in clauses if set(asked) & set(numbers(one)) or _PRICE.search(one)
                                 or any(word in one for word in words)])
                   for doc, clauses in found[:DOCUMENTS]]
+        facts.read |= {doc["id"] for doc, _ in found}
         if len(asked) == 1:
             facts.agreed = _agreed(asked[0], found)
         missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
@@ -150,10 +182,20 @@ def look(case, query, facts):
             blocks.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
     else:
         by_id = {doc["id"]: doc for doc in documents}
-        hits = {}
+        hits, loose = {}, {}
         for hit in lookup.search(case, query, 4, binding=grant):
-            hits.setdefault(hit["document"], []).extend(
-                [one for one in _clauses(hit["text"]) if any(word in one for word in words)] or _clauses(hit["text"])[:2])
+            here = _clauses(hit["text"])
+            told = [one for one in here if any(word in one for word in words)]
+            # The answer may stand in the next piece of the document.
+            both = lambda part: lambda one: len({*part.split("\n")} & {*one.split("\n")})  # noqa: E731
+            whole = [one for one in _passages(by_id[hit["document"]]) if "\n" in one]
+            told = [max(whole, key=both(part)) if any(map(both(part), whole)) else part for part in told]
+            (hits if told else loose).setdefault(hit["document"], []).extend(told or here[:2])
+        # Half of 押金多少，合计多少 may be all the model looked for. The other figures are found by the question's own words.
+        for doc in documents if hits and not asks_books(facts.question) else ():
+            if more := [one for one in _passages(doc) if re.search(r"\d", one) and _shared(facts.question, one, 3)]:
+                hits.setdefault(doc["id"], []).extend(more)
+        hits = hits or loose  # What has none of the words is no answer beside one that has.
         blocks = [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
         blocks = blocks or [f"**本案知识库里没有查到“{' '.join(words) or query}”**。"]
     if lookup.bind(case) != grant:
@@ -161,10 +203,10 @@ def look(case, query, facts):
     return "\n\n".join(blocks)
 
 
-def _shared(question, text):
-    """Whether a text has two characters running of the question's own words."""
+def _shared(question, text, run=2):
+    """Whether a text has two characters running of the question's own words, or as many as `run`."""
     words = re.sub(r"人民币|多少|什么|怎么|哪里|[^\w]", " ", question)
-    return any(" " not in words[at:at + 2] and words[at:at + 2] in text for at in range(len(words) - 1))
+    return any(" " not in words[at:at + run] and words[at:at + run] in text for at in range(len(words) - run + 1))
 
 
 def _segment(text, short):
@@ -232,7 +274,7 @@ def documents(case):
         known = library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
     except (lookup.Unavailable, ValueError, OSError):
         return None
-    return Known(grant, [(doc, list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))) for doc in known])
+    return Known(grant, [(doc, _passages(doc)) for doc in known])
 
 
 @dataclass(frozen=True)
@@ -278,6 +320,7 @@ def ahead(case, known, facts, whole, short, loose, others):
             return [], whole  # 采购合同 is not the only contract there is.
     if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
+    facts.read |= {doc["id"] for doc, _ in found}
     if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):
         facts.agreed = _agreed(whole[0], found)
     facts.absent = {one for one in missing if one in whole} if not found else set()

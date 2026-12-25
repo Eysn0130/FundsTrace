@@ -9,7 +9,7 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_ahead, canvas_answer, canvas_flows, case_database, case_database_review
+from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, case_database, case_database_review
 from .decisions import evidence
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
@@ -89,6 +89,9 @@ class _Task:
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
             self.facts.question = params.get("question", self.facts.question)[:2000]
+            if params["name"] == canvas_answer.ANSWER_TOOL and params["arguments"] == {"text": "", "first": True}:
+                # Before the model is asked at all: what the program can tell without it.
+                return {"content": [{"type": "text", "text": canvas_claims.nothing_there(self.case_id, self.facts.question)}]}
             first = "" if params["arguments"].get("late") is True else self._ahead()
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
@@ -132,8 +135,11 @@ class _Task:
             return ""
         self.looked = True
         try:
-            late = canvas_ahead.read(self.case_id, self.facts, self._run,
-                                     lambda: case_database_review.sides(self.case_id, self.revision, self.facts))
+            sides = lambda: case_database_review.sides(self.case_id, self.revision, self.facts)  # noqa: E731
+            late = canvas_ahead.read(self.case_id, self.facts, self._run, sides)
+            if not late:
+                canvas_ahead.settle(self.case_id, self.facts, self._run, sides, lambda *asked: case_database_review.stands(
+                    self.case_id, self.revision, self.facts, *asked))
         except evidence.Unavailable:
             self.closed.set()
             raise HTTPException(409) from None
