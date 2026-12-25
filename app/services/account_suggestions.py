@@ -47,7 +47,7 @@ with flow_names as materialized (
     union all
     select sc.account, sc.card, 'account', 0 from source_cards sc join metadata m on m.account=sc.account
     union all
-    select o.account, o.other, 'account', 0 from counterparty_other_numbers o join metadata m on m.account=o.account where o.case_id=?
+    select distinct o.account, o.other, 'account', 0 from counterparty_other_numbers o join metadata m on m.account=o.account where o.case_id=?
     union all
     select account, id_no, 'id', 1 from metadata where id_no is not null and trim(id_no)<>''
     union

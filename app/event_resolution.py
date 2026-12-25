@@ -278,7 +278,9 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     mirror_pairs.rebuild(case_id)
     # A card an answer makes an account's is read as that account by the pairs above: where the rows of this
     # very change gave or took such a card, they are found again.
-    if _settle and mirror_pairs.card_aliases(case_id) != aliases and case_reversals.concerned(case_id):
+    # So are the parties the prints of a posting name: a card and its account are one.
+    if (_settle and mirror_pairs.card_aliases(case_id) != aliases
+            and (case_reversals.concerned(case_id) or counterparty_copies.refresh(case_id))):
         return rebuild(case_id, force_full=True, pair_decision=pair_decision, ledgers_read=ledgers_read, _settle=_settle - 1)
     return result
 

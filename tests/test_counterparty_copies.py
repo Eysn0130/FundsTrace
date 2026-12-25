@@ -75,6 +75,17 @@ def test_the_party_does_not_depend_on_the_order_of_the_prints(client, make_case,
     assert found == {expected}
 
 
+def test_a_number_read_as_another_holders_account_is_asked_about(client, make_case):
+    case = int(make_case("SYN linked"))
+    other = HEAD, [["2026-03-05 09:00:00", B, LINKED, "合成戊", "7.00", "支", "CNY", "SYN-501", "93.00"]]
+    for upload in carried("csv", [print_of("C"), print_of("another number"), other]):
+        load(client, case, upload)
+    db.x("insert into mirror_card_aliases(case_id,card,account,decision_id) values (?,?,?,'SYN')", [case, X, LINKED])
+    with db.transaction():
+        assert counterparty_copies.refresh(case)
+    assert [row["held"] is not None for row in db.q_raw("select held from counterparty_copies where case_id=?", [case])] == [True]
+
+
 def test_two_numbers_the_case_reads_as_one_account_are_one_party(client, make_case):
     found = set()
     for order in permutations(("C", "another number")):
@@ -177,7 +188,63 @@ def test_an_account_and_a_card_of_one_name_are_drawn_on_the_account(client, make
         assert not account_suggestions.suggest_accounts(case, ACCOUNT)["items"]
 
 
+def restored(client, case):
+    """The case that its own package restores."""
+    package = client.get(f"/api/cases/{case}/export")
+    assert package.status_code == 200, package.text
+    answer = client.post("/api/cases/import", files={"file": ("SYN.fundcase", package.content)})
+    assert answer.status_code == 200, answer.text
+    return int(answer.json()["case_id"])
+
+
+@pytest.mark.parametrize("prints", [(cards(ACCOUNT, CARD), cards("", CARD, "合成丙公司")),
+                                    (cards("44001000000000000303", ""), cards("", "4367420000000000008"))],
+                         ids=["one row writes both", "one file each"])
+def test_a_restored_case_reads_the_same_party(client, make_case, prints):
+    case = int(make_case("SYN package"))
+    for upload in carried("csv", prints):
+        load(client, case, upload)
+    assert party(case)[0] == prints[0][1][1][2] and party(restored(client, case)) == party(case)
+
+
+def test_the_flow_list_finds_the_payment_by_either_number(client, make_case):
+    case = int(make_case("SYN list"))
+    for upload in carried("csv", [cards(ACCOUNT, ""), cards("", CARD)]):
+        load(client, case, upload)
+    for number in (ACCOUNT, CARD):
+        for field in ("entity", "account", "counter"):
+            assert client.get("/api/flows", params={"case_id": case, field: number}).json()["total"] == 1
+    # An edge lists what is drawn on it.
+    assert client.get("/api/flows", params={"case_id": case, "counter": CARD, "counter_exact": True}).json()["total"] == 0
+
+
+X, LINKED = "6214000000000009", "6230000000000008"
+
+
+@pytest.mark.parametrize("prints,linked,named,expected", [
+    # A number written in part may be anybody's.
+    ([(D[-4:], "合成丙"), (X, "合成丙")], None, {}, None),
+    ([("622200******0303", "合成丙"), ("621400******0009", "合成丙")], None, {}, None),
+    ([("622200******0303", "合成戊"), (C, "合成丙"), (X, "合成丙")], None, {}, None),
+    # A holder that is nobody in particular, or partly hidden.
+    ([(C, "客户"), (X, "客户")], None, {}, None),
+    ([(C, "合成＊"), (X, "合成＊")], None, {}, None),
+    # Whom the case names at the account of a number, and what it keeps a ledger of.
+    ([(C + "CNY1", "合成丙"), (X, "合成丙")], None, {C: {"合成戊"}}, None),
+    ([(C, "合成丙"), (X, "合成丙")], {X: LINKED}, {LINKED: {"合成戊"}}, None),
+    ([(C, "合成丙"), (X, "合成丙")], {X: LINKED}, {LINKED: {None}, C: {None}}, None),
+    ([(C, "合成丙"), (X, "合成丙")], {X: LINKED}, {LINKED: {None}}, X),
+    ([(C, "合成丙"), (C, "合成＊")], None, {}, C),
+])
+def test_what_makes_two_numbers_one_payee(prints, linked, named, expected):
+    account, name, held, _, _ = counterparty_copies._party([[OWN]], prints, [], linked or {}, named)
+    assert (account, bool(held)) == (expected or "", expected is None)
+    assert held or name == "合成丙"
+
+
 @pytest.mark.parametrize("more,asked", [
+    # Another record names somebody else at the number with a currency's suffix.
+    ([["2026-03-05 09:00:00", B, "6214000000000009CNY1", "合成戊", "7.00", "支", "CNY", "SYN-501", "93.00"]], True),
     # The case names somebody else at one of the numbers.
     ([["2026-03-05 09:00:00", B, "6214000000000009", "合成戊", "7.00", "支", "CNY", "SYN-501", "93.00"]], True),
     ([["2026-03-05 09:00:00", B, "6214 0000 0000 0009", "合成戊", "7.00", "支", "CNY", "SYN-501", "93.00"]], True),
@@ -186,7 +253,7 @@ def test_an_account_and_a_card_of_one_name_are_drawn_on_the_account(client, make
       ["2026-03-06 09:00:00", "6214000000000009", "", "", "8.00", "支", "CNY", "SYN-601", "42.00"]], True),
     # One of them is: that is the one drawn.
     ([["2026-03-06 09:00:00", "6214000000000009", "", "", "8.00", "支", "CNY", "SYN-601", "42.00"]], False),
-], ids=["another holder", "another holder, number in groups", "two ledgers", "one ledger"])
+], ids=["another holder, a currency's ledger", "another holder", "another holder, number in groups", "two ledgers", "one ledger"])
 def test_one_name_is_one_payee_only_where_the_case_does_not_say_otherwise(client, make_case, more, asked):
     prints = {"C": print_of("C"), "other": print_of("another number"), "more": (HEAD, more)}
     for case, _ in list(orders(client, make_case, prints))[::2]:

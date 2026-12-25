@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -1835,6 +1835,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 detail_fields |= {"evidence_family", "family_member_sha256"}
             if source_profiles[source_id] in event_resolution.PROFILES:
                 detail_fields |= {event_resolution.DETAIL_FIELD, event_resolution.LEDGER_FIELD}
+            if disposition in ("imported", "duplicate"):
+                detail_fields |= {counterparty_copies.CARD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (
                         source_ledger.MAX_BYTES if field == source_ledger.FIELD else

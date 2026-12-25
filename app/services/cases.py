@@ -228,8 +228,9 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
             conditions.append(f"""(payer_account ilike ? or payee_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ? or source_counter_account ilike ? or source_counter_id ilike ?
                 or self_account ilike ? or raw_self_account ilike ?
                 or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+                or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and o.other ilike ?)
                 or {entities})""")
-            params += [f"%{account.strip()}%"] * 8 + [cid, f"%{account.strip()}%"] + entity_params
+            params += [f"%{account.strip()}%"] * 8 + [cid, f"%{account.strip()}%"] * 2 + entity_params
         if kw.strip():
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2

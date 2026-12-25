@@ -2225,6 +2225,8 @@ def _write_feedback_journal(cid, source_id, plan):
     columns = ["case_id", "source_id", "record_no", "member_path", "source_row", "record_key", "disposition", "reason_code", "details_json"]
     values, encoded_bytes = [], 0
     identity_rows = []
+    from .. import counterparty_copies
+    disposition_of = lambda record: refs.get(record["record_no"], record["disposition"])
 
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
@@ -2250,7 +2252,11 @@ def _write_feedback_journal(cid, source_id, plan):
         # A staged record hands out copies: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
-            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in table_import.identity_cell_rows(cells))
+            found = table_import.identity_cell_rows(cells)
+            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
+            # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
+            if disposition_of(record) in ("imported", "duplicate"):
+                record_details.update(counterparty_copies.card_of(found))
         details = _json(record_details)
         size = len(details.encode("utf-8"))
         if size > JOURNAL_CHUNK_BYTES:

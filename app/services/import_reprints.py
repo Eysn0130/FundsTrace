@@ -593,6 +593,10 @@ def adopt(plan, by_position, pos, facts, note):
             basis["duplicate_support"][PARTY] = [] if taken.keys() & ends <= (parties or {}).keys() else [
                 row.get(counter + "_account") or "", row.get(counter + "_name") or ""]
         text = table.table_structure_reading.detail(basis)
+        # Too long a name goes before the number does: two numbers with a name missing are asked about.
+        if len(text.encode("utf-8")) > 1024 and basis["duplicate_support"].get(PARTY):
+            basis["duplicate_support"][PARTY][1] = ""
+            text = table.table_structure_reading.detail(basis)
         if len(text.encode("utf-8")) > 1024 and basis["duplicate_support"].pop(PARTY, None):
             text = table.table_structure_reading.detail(basis)
         if len(text.encode("utf-8")) > 1024:
