@@ -160,9 +160,10 @@ def test_the_dot_of_an_automatic_step_is_answered_at_the_record_that_shows_it(cl
     assert {int(dot), int(paid)} <= shown and dots == []
     [kept] = db.q_raw("select anchor_id from trace_judgments where case_id=?", [cid])
     assert kept["anchor_id"] != int(dot)
-    # Asleep, it shows its dot where the step is seen, and can still be taken back there.
+    # Asleep, it shows its dot on the same edge, at the record the step drew, and can be taken back at either.
     db.x("update trace_judgments set state='dormant' where case_id=?", [cid])
-    assert _shown(client, cid)[1] == [dot]
+    assert _shown(client, cid)[1] == [str(kept["anchor_id"])]
+    assert [edge["ids"] for edge in graph(client, cid)["edges"] if {dot, str(kept["anchor_id"])} <= set(map(str, edge["ids"]))]
     _answer(client, cid, dot, "open")
     assert _shown(client, cid)[1] == [dot] and _step(client, cid, dot)["answer"] == OPEN
     # A step of the other direction traced from the record itself does not hide this one.
