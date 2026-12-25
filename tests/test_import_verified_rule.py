@@ -19,6 +19,13 @@ PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
 AMOUNTS = ("100.25", "22.50", "3.00", "48.10", "7.77")
 
 
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Six postings stand for a ledger here; test_import_assessed holds how many an amount really needs.
+    monkeypatch.setattr(import_assessed, "_MOVE_STEPS", 5)
+
+
+
 @pytest.fixture
 def opened(monkeypatch):
     def install(*fields, least_rows=3):
@@ -42,7 +49,7 @@ def book(rows=6, *, currency="币种", values=("人民币",), amount="交易金�
         money, out = Decimal(AMOUNTS[n % 5]), n % 3 == 2
         balance += -money if out else money
         moved = (["", str(money)] if out else [str(money), ""]) if split else ["付" if out else "收", str(money)]
-        lines.append(",".join([f"2026-01-{n + 1:02d} 10:00:{n:02d}", account, f"SYN-{n % 4}", *moved, str(balance),
+        lines.append(",".join([f"2026-01-{n // 2 + 1:02d} 10:00:{n:02d}", account, f"SYN-{n % 4}", *moved, str(balance),
                                values[n % len(values)], *(str(value(n)) for _, value in extra)]))
     return "\n".join(lines) + "\n"
 

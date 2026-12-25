@@ -6,10 +6,18 @@ from openpyxl import Workbook
 import pytest
 
 from app import db, table_import
-from app.services.decisions import import_queue, import_readings
+from app.services.decisions import import_assessed, import_queue, import_readings
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
+
+
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Three postings stand for a ledger here; test_import_assessed holds how many an amount really needs.
+    monkeypatch.setattr(import_assessed, "_MOVE_STEPS", 2)
+    monkeypatch.setattr(import_assessed, "_MOVE_SIZES", 2)
+
 
 HEAD = ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额", "余额", "摘要"]
 ROWS = [["2026-01-01 10:01:00", "SYN-A", "SYN-B", "支出", "10.00", "90.00", "货款"],
