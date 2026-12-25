@@ -1450,3 +1450,43 @@ def test_a_blank_cell_does_not_show_that_no_number_moved(tail):
                               _retain_physical_csv=True, _ordinary_source_posting=True)
     assert [str(row["amount"]) for row in plan["rows"]] == ["10.00", "10.00", "10.00", "59.00"]
     assert plan["rows"][-1]["payer_account"] == "" and "对方账号" in plan["records"][-1]["details"]["table_structure_basis"]
+
+
+# A table of one record (table-structure-reading-v17)
+ONE_HEAD = ("交易账卡号 交易账号 交易户名 交易证件号码 交易日期 交易金额 交易余额 收付标志 对手账号 对手卡号 现转标志 对手户名 对手身份证号 "
+            "对手开户银行 摘要说明 交易币种 交易网点名称 交易场所 交易发生地 交易是否成功 传票号 IP地址 设别编号 对手交易余额 交易流水号 "
+            "对手余额 渠道 日志号 凭证种类 凭证号 交易柜员号 备注").split()
+ONE = {"交易账卡号": "SYN-CARD-1", "交易账号": "SYN-OWN-1", "交易户名": "合成甲", "交易日期": "20300101 10:11:12", "交易金额": "50",
+       "交易余额": "70", "收付标志": "进", "现转标志": "现金", "交易币种": "人民币", "交易网点名称": "合成网点", "交易场所": "柜台",
+       "交易发生地": "合成市", "交易是否成功": "是", "传票号": "1234567890123456", "渠道": "柜台", "日志号": "12345678", "交易柜员号": "1234567"}
+
+
+def _one(**other):
+    return [{**ONE, **other}.get(name, "") for name in ONE_HEAD]
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_the_only_record_of_a_table_counts_without_the_cell_of_its_note(client, make_case, end):
+    case = make_case()
+    view = preview(client, case, tsv(ONE_HEAD, _one(), cut=1, end=end))
+    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["unresolved"] == 0
+    [flow] = booked(client, case, view).values()
+    assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "")
+
+
+@pytest.mark.parametrize("missing", ONE_HEAD[:-1])
+def test_the_only_record_of_a_table_waits_where_a_cell_further_left_is_missing(client, make_case, missing):
+    row = _one(备注="合成备注")
+    del row[ONE_HEAD.index(missing)]
+    view = preview(client, make_case(), tsv(ONE_HEAD, row))
+    assert not (view.get("table_summary") or {}).get("accepted")
+
+
+@pytest.mark.parametrize("head,change", [
+    (ONE_HEAD, {"交易是否成功": "", "交易币种": ""}),   # Nothing shows the number of the last cell in its own column.
+    (ONE_HEAD, {"交易流水号": "SYN-7"}),               # A serial after the last telling word may be another column's.
+    ([*ONE_HEAD[:-1], "冲正标志"], {}),               # What is missing may tell how to take the record.
+    ([*ONE_HEAD[:-1], "对手账户余额"], {})])
+def test_the_only_record_of_a_table_waits_where_its_cells_cannot_be_told(client, make_case, head, change):
+    view = preview(client, make_case(), tsv(head, _one(**change), cut=1))
+    assert not (view.get("table_summary") or {}).get("accepted")

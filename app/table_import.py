@@ -3047,6 +3047,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     if reading and table_structure_reading.stated_totals_and_parties():
         _late_headings(headers, profile, found)
     if reading and region_rows is not None and table_structure_reading.plain_headings():
+        if table_structure_reading.joint_counterparty_and_single_records():
+            _late_fields(headers, profile, found, _JOINT_COUNTERPARTY)
         _late_fields(headers, profile, found, {base: field for header in headers
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -3268,7 +3270,11 @@ _NO_MONEY = re.compile(r"余额|日期|时间|[账帐卡]号|行$|汇率|牌价|
 _LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间"),
                                     "transaction"),
                     **dict.fromkeys(("发生日", "业务日期时间"), "unspecified")}
-_LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
+# One column for the other party's account or card number, whichever the bank knows: 对方账卡号 in full.
+_JOINT_COUNTERPARTY = {_norm(side + kind): "counter_account" for side in ("对方", "对手", "交易对方", "交易对手")
+                       for kind in ("账号卡号", "帐号卡号", "卡号账号", "卡号帐号", "卡号/账号", "卡号/帐号")}
+_LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_account", "payer_card", "payee_account", "payee_card"),
+               "trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name"),
                "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
@@ -6130,6 +6136,35 @@ def _shifted(row, candidates):
                 and any(_cell_kind(cell(item, 1)) in numbers for item in amounts) and told())
 
 
+def _single_record_lost_its_note(rows, start, last, candidates):
+    """Whether the only record of a table lacks one cell, that of a note in the last column, and no cell further left.
+
+    No other record shows how its columns are written. But a word that only its own column holds (人民币 under 币种, 是 under
+    交易是否成功) stands there, and would stand one column further right were a cell missing before it. So the last such
+    word shows everything up to it in place. What counts must stand there, or be blank wherever the cells may belong."""
+    row, headings = rows[last], rows[start]
+    end = len(row) - 1
+    if (last != start + 1 or len(row) != len(headings) - 1 or not row[end].strip() or not all(map(str.strip, headings))
+            or not _NOTE_HEADING.search(headings[-1]) or _TELLS_HOW_TO_TAKE.search(headings[-1])
+            # The last cell written is a number under its own heading, not the note one column early.
+            or not (_NUMBER_HEADING.search(headings[end]) and _CODE_CELL.fullmatch(row[end].strip()))):
+        return False
+
+    def columns(*fields):
+        return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
+    statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]}
+    words = {column for column in columns("currency") if column < end and _source_currency(row[column].strip()) in _ISO_CURRENCIES}
+    words |= {column for column in columns("direction") if column < end and _enum(row[column]) in _IN | _OUT}
+    words |= {column for column in statuses if column < end and _enum(row[column]) in {"是", "成功", "交易成功"}}
+    told = max((column for column in words if not re.search(
+        f"{_TELLS_HOW_TO_TAKE.pattern}|{_NOTE_HEADING.pattern}|{_CURRENCY_HEADING_LIKE.pattern}", headings[column + 1], re.I)), default=0)
+    counting = columns(*_PLACED_FIELDS, "trade_no", "voucher_reference") | statuses | {
+        column for column, heading in enumerate(headings) if _TELLS_HOW_TO_TAKE.search(heading) or _CURRENCY_HEADING_LIKE.search(heading)
+        or _FEE_OR_MONEY.search(_norm(heading)) or _account_like(_norm(heading))}
+    return bool(told) and all(column <= told or column <= end and not row[column].strip() and not row[column - 1].strip()
+                              for column in counting)
+
+
 def _cut_tail(rows, start, last, candidates, *, ended):
     """_cut_cells, or where it cannot tell, the same of a record that lost its notes and holds every other cell in place."""
     found = _cut_cells(rows, start, last, candidates, ended=ended)
@@ -6410,7 +6445,14 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                 last_full = max((number for number, row in enumerate(rows[start + 1:], start + 2)
                                  if len(row) >= width and not any(cell.strip() for cell in row[width:])
                                  and any(cell.strip() for cell in row)), default=0)
-                if last_full and table_structure_reading.cut_tails_and_twin_headings():
+                if not last_full and table_structure_reading.joint_counterparty_and_single_records():
+                    written = [number for number, row in enumerate(rows[start + 1:], start + 2)
+                               if number not in closing and any(cell.strip() for cell in row)]
+                    if written == [start + 2] and _single_record_lost_its_note(
+                            rows, start, start + 1, _boundary_candidates(rows[start], profile)):
+                        rows[start + 1].append("")
+                        cut[start + 2], last_full = (1, {}, ()), start + 2
+                if last_full and not cut and table_structure_reading.cut_tails_and_twin_headings():
                     # Totals and printed notes may follow the last transaction.
                     last = max(number for number, row in enumerate(rows, 1)
                                if number not in closing and any(cell.strip() for cell in row))
@@ -14314,6 +14356,8 @@ def _instrument_role(name):
     交易对方账卡号(对手方账号): both halves say whose number the column holds and
     nothing else, so together they leave nothing open (F91)."""
     role = counter_instrument_role(name)
+    if role == "possible" and name in _JOINT_COUNTERPARTY and table_structure_reading.joint_counterparty_and_single_records():
+        return "mixed"
     if role == "possible" and table_structure_reading.exported_codes() and (twice := re.fullmatch(r"([^()]+)\(([^()]+)\)", name)):
         kinds = set(map(counter_instrument_role, twice.groups()))
         if kinds <= {"account", "card", "mixed"}:

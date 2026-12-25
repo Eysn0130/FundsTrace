@@ -282,13 +282,17 @@ from .cases import ServiceError
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
 #      a digit, whatever its word, or of zeros alone states no number.
-REREAD_GENERATION = 65
+#  66  amount-sign-reading-v20: a short book beside a book of its table whose flags the balances prove reversed is read
+#      the same way where its own balances say so and no book of the table proves its flags right.
+#      table-structure-reading-v17: 对方账号卡号 is the counterparty's number, as 对方账卡号 is, and a table of one record
+#      that lost no more than the cell of its note is read.
+REREAD_GENERATION = 66
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {65: "1bf674517cb775a5f1acefb099b21d88"}
+READINGS_PINNED = {66: "e3a788f1daf06f515f291b0469861722"}
 
 
 def readings_digest():
