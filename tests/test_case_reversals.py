@@ -136,6 +136,40 @@ def test_each_file_of_an_upload_is_asked_for_its_own_balance_heading(client, mak
     assert _counted(client, restored) == expected
 
 
+def test_a_source_read_before_the_rows_told_their_heading_goes_by_the_one_it_registers(client, make_case):
+    heads = {name: [("存款账户余额" if cell == "余额" else cell) for cell in HEAD] for name in "ab"}
+    cid = make_case("旧读法 表头")
+    _import(client, cid, *_pack("zip", {"a": [*BEFORE, PAID], "b": [[*BACK[:9], "冲账", "N4"], *AFTER]}, heads))
+    assert len(_money_flows(client, cid)) == 5
+    db.x("update import_records set details_json=replace(details_json,'source_balance_aside','source_x') where case_id=?", [int(cid)])
+    db.x("update import_sources set readings_json=replace(readings_json,'sign-reading-v16','sign-reading-v15') where case_id=?", [int(cid)])
+    from app import event_resolution
+    with db.transaction():
+        event_resolution.rebuild(int(cid), force_full=True)
+    assert len(_money_flows(client, cid)) == 5
+
+
+@pytest.mark.parametrize("first,second", [("存款账户余额", "余额"), ("余额", "存款账户余额")])
+def test_two_headers_in_one_file_speak_each_for_their_own_rows(client, make_case, first, second):
+    head = lambda name: [name if cell == "余额" else cell for cell in HEAD]
+    table_ = _csv(head(first), [*BEFORE, head(second), PAID])
+    back = _csv(HEAD, [[*BACK[:9], "冲账", "N4"]])
+    apart, cid = make_case("分次上传 两段"), make_case("一次上传 两段")
+    _import(client, apart, "a.csv", table_)
+    _import(client, apart, "b.csv", back)
+    import io
+    import zipfile
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as archive:
+        archive.writestr("a.csv", table_)
+        archive.writestr("b.csv", back)
+    _import(client, cid, "pack.zip", held.getvalue())
+    assert _counted(client, cid) == _counted(client, apart)
+    # 18,500 after the 冲账 is what the ordinary balances show before the payment: by the payment's own balance less its
+    # amount, or by the row above it.
+    assert len(_money_flows(client, cid)) == 2
+
+
 def test_a_payment_that_may_stand_twice_in_an_archive_is_asked_before_it_is_taken(client, make_case):
     """Two files of one archive print a payment that may be one or two: no reversal takes either until that is said."""
     plain = lambda row, number="": [*row[:7], "", *row[8:10], number]

@@ -22,7 +22,7 @@ payment that went through, as in one file (``table_amount_sign._never_moved``), 
 """
 import json
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
@@ -191,11 +191,11 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             links[row["flow_id"]].append(row)
     prints = {(row["source_id"], row["member_path"]): (row["sha256"], row["size_bytes"]) for row in db.q_raw(
         "select source_id,member_path,sha256,size_bytes from import_members where case_id=?", [case_id])}
-    # An upload of several tables keeps the headings of one of them: there the rows of the others speak for their own.
-    several = {source for source, count in Counter(source for source, _ in prints).items() if count > 1}
-    eligible = {row["source_id"]: row["source_id"] in several or (heading := balance_chain._balance_heading(row["mapping_json"])) is None
-                or balance_chain.eligible_heading(heading) for row in db.q_raw(
-                    "select source_id,mapping_json from import_sources where case_id=?", [case_id])}
+    # A source registers the headings of one of its tables: where its rows tell a balance of another kind, they speak
+    # for each table, and for each part of one.
+    eligible = {row["source_id"]: sign.tells_balances_aside(row["readings_json"])
+                or (heading := balance_chain._balance_heading(row["mapping_json"])) is None or balance_chain.eligible_heading(heading)
+                for row in db.q_raw("select source_id,mapping_json,readings_json from import_sources where case_id=?", [case_id])}
     said = {(row["source_id"], row["record_no"]): row for row in alone}
     books, classes, met = defaultdict(list), defaultdict(list), set()
     for flow_id in flows:

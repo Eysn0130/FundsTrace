@@ -266,7 +266,7 @@ from .cases import ServiceError
 #  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
 #      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
 #      more column count once; where every copy was held one of them counts.
-#  60  a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
+#  60  amount-sign-reading-v16: a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
 REREAD_GENERATION = 60
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
@@ -274,7 +274,7 @@ REREAD_GENERATION = 60
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {59: "467e3d72cc768d40662b49d08a65ae78"}
+READINGS_PINNED = {60: "2d0f42fd6b85a2892939115c9aa42c4a"}
 
 
 def readings_digest():
