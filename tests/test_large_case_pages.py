@@ -330,7 +330,8 @@ def test_a_records_card_is_the_only_one_its_role_states(database, make_case):
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
         where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account) and c.own_account=f.self_account
-          and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id) order by all"""
+          and c.case_id not in (select case_id from resolution_state)
+        union all select case_id,card,account from card_accounts order by all"""  # a case with typed sources judges each number once
     assert database.q_raw("select * from card_account_bindings order by all") == database.q_raw(bindings) != []
 
 
