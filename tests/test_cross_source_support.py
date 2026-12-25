@@ -609,3 +609,11 @@ def test_a_third_file_of_the_second_account_keeps_the_fee_one(client, make_case,
     third = csv_carrier([posting("PAY-1", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000811", 本方户名="李四")])
     cid, _ = _fee_case(client, make_case, [*files, ("third.csv", third[1])], order)
     assert _fee_counts(client, cid) == (3, "110.50", 0)
+
+
+@pytest.mark.parametrize("own,name", [("000812", "王五"), ("000812", "李四")], ids=["another holder", "another account"])
+def test_a_fee_whose_first_booking_left_is_not_another_account_s_of_the_same_number(client, make_case, fee_headings, own, name):
+    other = csv_carrier([posting("PAY-2", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号=own, 本方户名=name)])
+    cid, sources = _fee_case(client, make_case, [*_fee_files(), ("other.csv", other[1])], (1, 0, 2))
+    client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _fee_counts(client, cid) == (3, "51.00", 0)

@@ -591,13 +591,15 @@ def _states_another(row, prior, *, numbers=True):
 # the registered rows it may repeat, each "member digest:physical row:digest of its number".
 NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
-# On a row whose twin under another number of its holder is held as a registered posting: that posting's row, alike.
+# On a row whose twin under another number of its holder is held as a registered posting: that posting's row, alike,
+# and the digest of its own number.
 LISTED_BESIDE = "listed_beside_registered"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
 
-def _row_named(sha, number, prior):
-    return f"{sha}:{number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"
+def _row_named(sha, number, prior, *fields):
+    """A registered row: member digest, physical row, and digests of its transaction number and of ``fields``."""
+    return ":".join([sha, str(number), *(hashlib.sha256((prior.get(name) or "").encode()).hexdigest()[:12] for name in ("trade_no", *fields))])
 
 
 def _own_side(row):
@@ -3842,7 +3844,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                                 by_numbers and (other is None or other[2] is None),
                                                 (src, old_member))
                 if not told:
-                    untold[item["_source_row"]] = _row_named(sha, old_number, prior)
+                    untold[item["_source_row"]] = _row_named(sha, old_number, prior, "self_account")
                 elif not special_pair:
                     undecided.add(item["_source_row"])
                 if special_pair:
