@@ -10,20 +10,21 @@ case, and that no listed word for somebody in between stands beside it. What the
 that the marked text is the whole name, that nobody stands between, that this is the other party. The claim
 (``ASSESSED``), the step (``party_basis``) and the sentence shown say so.
 
-The cell is quoted as data (``shown_text``), and only one that is a single sentence about the payment is asked about. With
-a second sentence, or words of the question or its answer, nothing is asked and the step keeps its dot: a model that
-follows such words answers YES, and nothing in the check would tell."""
+The cell is quoted as data (``shown_text``), and it is asked about only where a closed list of payment words covers all of
+it beside the name and numbers (``_plain``). With anything more nothing is asked and the step keeps its dot: a model that
+follows a remark answers YES, and nothing in the check would tell."""
 from hashlib import sha256
 import re
+import unicodedata
 from typing import NamedTuple
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import claims, evidence, registry, shown_text, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
+from . import claims, evidence, party_mentions, registry, shown_text, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
 
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
-# v3: the cell is announced as data, and one that says more than its one sentence is not asked about.
+# v3: the cell is announced as data, and one that says more than its payment is not asked about.
 VERSION = "trace-named-party-v3"
 OPTIONS = {"YES": "标出的是一个完整的名称或号码，并且就是这笔钱的实际对方", "NO": "标出的不完整、多带了字，或不是这笔钱的实际对方",
            "DEFER": "原句不足以判断，保留待核"}
@@ -38,15 +39,41 @@ registry.register_reasons({"named_party_unavailable", "named_party_not_single", 
 
 # NO is no code to look for: "NO.123" numbers a document.
 _ANSWERS = ("YES", "DEFER", *OPTIONS.values())
-# What this question speaks of, and no note of a payment does.
-_QUESTION_WORDS = re.compile("标出|两点|成立|实际对方|(?:是|为)对方|核实|本题")
-_SENTENCE_END = re.compile(r"[。！!？?；;\r\n]+")
+# All that may stand beside the name in a cell that is asked about: what was paid, for which paper, on what terms, who
+# paid and who received. A closed list on purpose: a remark in any wording, language or spelling holds something else,
+# wherever it stands in the cell. A word that judges the name, the cell or an answer (是, 对, 确认 alone) never joins it.
+_PAYMENT_WORDS = re.compile("(?:" + "|".join((
+    party_mentions._MONEY, "房租|工资|奖金|报酬|佣金|利息|保证金|预付款|进度款|结算款|工程款|水电费", "(?:第[一二三四五六七八九十]+[期批次笔]|首[期付]|末期|[上本下]?月|[年月日号]|季度|年度|[元角分万]|人民币|计|共计?|合计)",
+    "合同|协议|订单|单号|发票|项目|编号|票据|收据|凭证|编?号|项下", "按约|按期|按时|按|依|凭|根据|约定",
+    "本[次笔期]|该笔|此笔|这笔|全部|全额|部分|剩余|余下|统一|直接|现金|转账|汇款|电汇|支票",
+    "确认(?:已经?)?(?:收到|收款|收讫)|(?:已经?|均已?|现已?)?(?:收到|收讫|收取|收款|收|领走|领取|领讫|付清|付讫|结清|结讫|结给|结来|付给|付来|付至|付到|付与|付|支付给?|"
+    "汇给|汇来|汇至|汇入|转给|转来|转至|转入|交来|交给|交付给?|缴纳|缴来|缴|到账|入账)", "已",
+    "应|要求|由|向|给|至|到|系|所|的|之|与|及|和|其|该|处", "本人|个人|本户|本账户|账户|账号|户名|本公司",
+    "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?为?", "(?:货物|商品|设备|材料|房屋|场地|车辆|劳务|运输|采购|销售|租赁|施工|安装|加工|维修|服务)",
+)) + ")*")
+_PLAIN_MARKS = re.compile(r"[ ,、:()\-/.%¥]+")
+_NUMBERED = re.compile(r"(?<![A-Za-z])NO[.:]? ?(?=[0-9]{4})", re.I)
+
+
+def _plain(cell, mentions):
+    """Whether the cell writes one payment and nothing else beside the names and numbers cut from it."""
+    parts, at = [], 0
+    for item in sorted(mentions, key=lambda item: item.start):
+        parts.append(cell[at:item.start])
+        at = item.end
+    for part in (*parts, cell[at:].rstrip("。 ")):
+        part = _NUMBERED.sub("", unicodedata.normalize("NFKC", part))
+        # Letters say a paper's number, or something else.
+        if any(not shown_text.token(run) or not any(char.isdigit() for char in run) for run in re.findall("[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*", part)):
+            return False
+        if any(not _PAYMENT_WORDS.fullmatch(word) for word in _PLAIN_MARKS.split(re.sub("[A-Za-z0-9-]*[0-9][A-Za-z0-9-]*", " ", part))):
+            return False
+    return True
 
 
 def _steers(cell, *beside):
-    """Whether the asked cell says more than one plain sentence, or a text shown beside it talks about the review."""
-    sentences = [part for part in _SENTENCE_END.split(cell) if part.strip()]
-    return (len(sentences) > 1 or _QUESTION_WORDS.search("".join(cell.split())) is not None
+    """Whether the asked cell says more than its one payment, or a text shown with it talks about the review."""
+    return (not _plain(cell, party_mentions.mentions(cell))
             or any(shown_text.kept(text, _ANSWERS)[1] for text in (cell, *beside)))
 
 
