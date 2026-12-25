@@ -16,7 +16,7 @@ def entity(database, case_id, kind, number, *, cards=(), status="resolved"):
     key = evidence_resolution._entity_id(BANK, kind, number)
     value = {"entity_id": key, "kind": kind, "account_number": number,
              "display_account": CARD if CARD in cards else number, "bank": BANK,
-             "cards": list(cards), "names": [], "parent_entity_id": None, "status": status}
+             "cards": list(cards), "held_cards": [card for card in cards if card != number], "names": [], "parent_entity_id": None, "status": status}
     database.x("""insert into resolution_entities(case_id,entity_id,kind,account_number,
                   display_account,bank,details_json) values (?,?,?,?,?,?,?)""",
                [case_id, key, kind, number, value["display_account"], BANK, json.dumps(value)])

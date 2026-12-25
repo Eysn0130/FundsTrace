@@ -19,6 +19,9 @@ POLICY = "source-ledger-observations-v1"
 UNORIENTED_POLICY = "source-ledger-unoriented-v1"
 SOURCE_OBSERVATION_POLICY = "source-ledger-unoriented-v2"
 FIELD = "source_ledger_evidence"
+# The own account and card a row writes, where it keeps no snapshot (own_card).
+OWN_CARD_FIELD = "own_card_beside"
+OWN_CARD_BYTES = 1024
 MAX_BYTES = 8 * 1024 * 1024
 _COMMIT_CHUNK = 128
 FLOW_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name",
@@ -76,6 +79,28 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     encoded = _json(result)
     if len(encoded.encode("utf-8")) > MAX_BYTES:
         raise ValueError("来源记账语义超出单条处理范围")
+    return encoded
+
+
+def own_card(account, card):
+    """The own card of a row that keeps no snapshot, such as one whose income and expense stand in two columns.
+
+    A cell that writes none ("--", 无) or more than a number names no card.
+    """
+    encoded = _json({"account": account, "card": card})
+    try:
+        return validate_own_card(encoded)
+    except ValueError:
+        return None
+
+
+def validate_own_card(encoded):
+    """Validate the package boundary before using a persisted own card."""
+    from . import counterparty
+    value = json.loads(encoded) if isinstance(encoded, str) and len(encoded.encode("utf-8")) <= OWN_CARD_BYTES else None
+    if (not isinstance(value, dict) or set(value) != {"account", "card"}
+            or not all(counterparty.given(item) for item in value.values()) or value["account"] == value["card"]):
+        raise ValueError("来源本方卡号无效")
     return encoded
 
 
@@ -255,8 +280,9 @@ def install_source_views(connection):
     # A card a table states beside its own account, and beside no other
     # account, is that account's card (F34): flows naming the card are read on
     # the account. A card stated beside two accounts names neither (a binding,
-    # F48). Sources with typed endpoints keep their own card relations
-    # (evidence_resolution), so their rows state no alias here.
+    # F48).
+    # A case with typed sources judges each number once for every table
+    # (card_accounts, evidence_resolution), so its rows are read there.
     # A user's "same" answer about a payment to such a number and the receipt
     # on an own account states the alias too (mirror_card_aliases, F34 ruling
     # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
@@ -281,10 +307,11 @@ def install_source_views(connection):
 
 # The texts of the views over cards and visible records. Each takes the relations it reads by name, so that one
 # text serves both the view over every record and scoped_flows, which gives it the few records asked for.
-def card_bindings_sql(flows="flows", cards="flow_source_cards", endpoints="resolved_endpoints"):
+def card_bindings_sql(flows="flows", cards="flow_source_cards", judged="card_accounts"):
     return f"""
-        select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
-        from (select * from {cards} where (case_id,flow_id) not in (select case_id,flow_id from {endpoints})) c
+        select case_id,card,account from {judged}
+        union all select distinct c.case_id,coalesce(k.account,c.own_card) card,coalesce(a.account,c.own_account) account
+        from (select * from {cards} where case_id not in (select case_id from resolution_state)) c
         join {flows} f on f.case_id=c.case_id and f.id=c.flow_id and f.self_account=c.own_account
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
@@ -458,9 +485,11 @@ def refresh_index(connection, case_id=None, source_id=None):
 
 def refresh_cards(connection, case_id=None, source_id=None):
     """Keep source-owned card aliases independently of financial deduplication."""
+    from .table_cancellation_links import active_support_sql
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from flow_source_cards" + scope, parameters)
+    stating = None
     for source_case, record_source, record_nos in _source_record_pages(connection, case_id, source_id):
         connection.execute("""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
             with _card_inputs as materialized (
@@ -485,6 +514,30 @@ def refresh_cards(connection, case_id=None, source_id=None):
             on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
+        # The rows without a snapshot; the record they book says which end is their own. Most sources have none.
+        if stating is None or stating[0] != (source_case, record_source):
+            stating = (source_case, record_source), connection.execute(f"""select 1 from import_records
+                where case_id=? and source_id=? and contains(details_json,'"{OWN_CARD_FIELD}"') limit 1""",
+                [source_case, record_source]).fetchone()
+        if stating[1] is None:
+            continue
+        connection.execute(f"""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
+            with stated as materialized (
+                select r.record_no,json_extract_string(r.details_json,'$.{OWN_CARD_FIELD}') own from import_records r
+                where r.case_id=? and r.source_id=? and r.record_no between ?::bigint and ?::bigint
+                  and contains(r.details_json,'"{OWN_CARD_FIELD}"')
+                  and exists(select 1 from import_sources p where p.case_id=r.case_id and p.source_id=r.source_id
+                             and {active_support_sql('p')})
+            ), written as materialized (
+                select f.flow_id,json_extract_string(s.own,'$.account') own_account,json_extract_string(s.own,'$.card') own_card
+                from stated s join flow_sources f on f.source_row=s.record_no
+                where f.case_id=? and f.source_id=? and f.source_row between ?::bigint and ?::bigint)
+            select distinct f.case_id,f.id,case w.own_account when f.payer_account then 'payer'
+                when f.payee_account then 'payee' else 'self' end,w.own_account,w.own_card
+            from written w join flows f on f.id=w.flow_id and f.case_id=? and f.self_account=w.own_account
+            on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
+            [source_case, record_source, record_nos[0], record_nos[-1],
+             source_case, record_source, record_nos[0], record_nos[-1], source_case])
 
 
 def install_visible_view(connection, projection_sql):
@@ -1344,6 +1397,14 @@ def question_counts(case_id):
     counts["taken_back"] = found["taken"]
     counts["possible_reversal"] = found["n"] - found["taken"] + db.q_raw(
         "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]
+    # Counted by 出 and a minus alone: no reversal, but maybe money back.
+    from .table_amount_sign import MINUS_REASON
+    counts["possible_return"] = db.q_raw(f"""
+        select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"')
+          and json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}')=? and {active_support_sql('p')} and {_STILL_SUSPECT}""",
+        [case_id, MINUS_REASON])[0]["n"] if counts["possible_reversal"] else 0
+    counts["possible_reversal"] -= counts["possible_return"]
     counts["own_transfer"] = db.q_raw(
         "select count(*) n from effective_flows where case_id=? and own_transfer='unknown'", [case_id])[0]["n"]
     return counts
@@ -1366,6 +1427,9 @@ def direction_question_export_note(count, counts=None):
     if counts.get("taken_back"):
         taken = f"本案 {counts['taken_back']} 条负数记录没有余额可核，已按退回计入"
         note = f"{note}；{taken}" if note else taken
+    if counts.get("possible_return"):
+        suspect = f"本案 {counts['possible_return']} 条“出”加负号的记录可能是退回的款项，没有余额可证，已照标志计为付出"
+        note = f"{note}；{suspect}" if note else suspect
     if counts.get("own_transfer"):
         own = f"本案 {counts['own_transfer']} 条本人账户内划转收付方向未能认定，未计入收支，单列待判定"
         note = f"{note}；{own}" if note else own
@@ -1434,7 +1498,7 @@ def reversal_suspect_note(case_id, flow_id):
         return f"原第 {rows[0]['source_row']} 行：{reason}。原表没有写冲正，请核对。"
     # An unmatched reversal has no partner row: only this row is stated.
     rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
-    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
+    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按原表写明或余额证明的方向计入（定不了的待判定）。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

@@ -139,6 +139,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
         [case_id, sorted(flows)])}
     for flow_id, flow in flows.items():
         flow.update(counted=flow_id in counted, card=cards.get(flow_id))
+    # The pair's own row gives its flow no support. Another file that prints the posting may stand on the same flow.
+    own_rows = {(row["source_id"], row["record_no"]) for row in kept}
     links = defaultdict(list)
     for row in db.q_raw(f"""with links as materialized (
                 select s.flow_id,s.source_id,s.source_row from flow_sources s join import_sources p
@@ -146,10 +148,12 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('p')})
             select s.flow_id,r.source_id,r.record_no,r.member_path,r.source_row,r.disposition,r.reason_code,
                 contains(r.details_json,'"{sign.BOOK_KIND_FIELD}":"{sign.LIABILITY_BOOK}"') owed,
+                contains(r.details_json,'\\"field\\":\\"status\\"') asked,
                 case when r.disposition='unresolved' then json_extract_string(r.details_json,'$.source_ledger_evidence') end evidence
             from import_records r join links s on s.source_id=r.source_id and s.source_row=r.record_no
             where r.case_id=? and r.disposition<>'removed'""", [case_id, sorted(flows), case_id]):
-        links[row["flow_id"]].append(row)
+        if (row["source_id"], row["record_no"]) not in own_rows:
+            links[row["flow_id"]].append(row)
     prints = {(row["source_id"], row["member_path"]): (row["sha256"], row["size_bytes"]) for row in db.q_raw(
         "select source_id,member_path,sha256,size_bytes from import_members where case_id=?", [case_id])}
     mappings = {row["source_id"]: row["mapping_json"] for row in db.q_raw(
@@ -192,6 +196,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                     reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                     reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
                     original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
+        # Whether every print of it went through is asked: it may not be what a reversal takes back.
+        fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
         books[own, fact["currency"]].append(fact)
     for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
@@ -283,10 +289,17 @@ def _pairs(facts):
             fact["row"] = row
         sign._by_subaccount(printed)
         owing, answered = {("", fact["row"]) for fact in printed if fact["owed"]}, {("", fact["row"]) for fact in facts if fact["kept"]}
-        ledgers = sign._Ledgers(facts, {}, owing)
+        ledgers = sign._Ledgers(facts, {}, owing, frozenset(), idle)
         never, unclear = sign._never_moved(facts, idle, answered, owing) if idle else ({}, set())
-        doubts = {}
-        paired = {**sign._told_pairs(facts, ledgers, {*answered, *never, *unclear}, doubts, idle), **never}
+        doubts, apart = {}, {*answered, *never, *unclear}
+        paired = sign._told_pairs(facts, ledgers, apart, doubts, idle)
+        # One that may as well take back another row takes back none, as in one file, and another may then take its payment.
+        while paired and (fresh := sign._of_waiting(facts, idle, ledgers, paired, {*answered, *never})):
+            apart |= fresh
+            unclear |= fresh
+            doubts.clear()
+            paired = sign._told_pairs(facts, ledgers, apart, doubts, idle)
+        paired.update(never)
         if idle:
             left = [fact for fact in idle if ("", fact["row"]) not in never]
             paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear, owing))

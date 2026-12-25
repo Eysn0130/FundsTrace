@@ -50,7 +50,7 @@ _SIDES_SQL = f"""select id,{_NAME_ONLY['payer']},{_NAME_ONLY['payee']},self_acco
     from effective_flows where case_id={case}""") + ")"
 _CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
 _WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
-    self_name own_name,payer_account,payer_name,payee_account,payee_name,summary,channel,trade_no,trade_time from flows where case_id={case}"""
+    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,summary,channel,trade_no,trade_time from flows where case_id={case}"""
 # Reuse the product's per-observation fact partition: only records in an event, a fold or a pending link come out of
 # it, every other one is a payment of its own.
 _FACTS_SQL = funds_projection.cte("select case_id,id,amount,currency,balance from flows where case_id={case}", unique=True, totals=True) + (
@@ -90,6 +90,8 @@ _LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,
     case when k.own_transfer is not null then case k.own_transfer when 'out' then '出' when 'in' then '入' end
         when k.pays then '出' when k.gets then '入' end way,
     w.own_account,w.own_name,b.self_source_card own_card,w.payer_account,w.payer_name,b.payer_bank,w.payee_account,w.payee_name,b.payee_bank,
+    case when b.payer_bank is distinct from w.payer_bank then '由账户资料补' end payer_bank_basis,
+    case when b.payee_bank is distinct from w.payee_bank then '由账户资料补' end payee_bank_basis,
     -- An end the ledger does not book (own_transfers, a placeholder) names no counterparty.
     case when k.pays then case when k.payee_booked then w.payee_account end
         when k.gets then case when k.payer_booked then w.payer_account end end peer_account,
@@ -179,8 +181,8 @@ _SCHEMA = {
         file varchar, sheet varchar, src_row bigint, "time" timestamp,
         amount decimal(18,2), balance decimal(18,2), currency varchar, way varchar,
         own_account varchar, own_name varchar, own_card varchar,
-        payer_account varchar, payer_name varchar, payer_bank varchar,
-        payee_account varchar, payee_name varchar, payee_bank varchar,
+        payer_account varchar, payer_name varchar, payer_bank varchar, payer_bank_basis varchar,
+        payee_account varchar, payee_name varchar, payee_bank varchar, payee_bank_basis varchar,
         peer_account varchar, peer_name varchar,
         summary varchar, channel varchar, trade_no varchar,
         utc_time timestamp, fact_key varchar, fact_amount decimal(18,2), fact_currency varchar,
@@ -204,8 +206,9 @@ DESCRIPTIONS = {
         "time": "登记本地时间，缺时退到 UTC，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
-        "payer_bank": "付款方开户行", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
-        "payee_bank": "收款方开户行", "peer_account": "对方账号，出取收款方、入取付款方", "peer_name": "对方户名，取法同上",
+        "payer_bank": "付款方开户行，原件所写，没写才由账户资料补", "payer_bank_basis": "原件没写付款方开户行时记“由账户资料补”，否则为空", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
+        "payee_bank": "收款方开户行，原件所写，没写才由账户资料补", "payee_bank_basis": "原件没写收款方开户行时记“由账户资料补”，否则为空",
+        "peer_account": "对方账号，出取收款方、入取付款方", "peer_name": "对方户名，取法同上",
         "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
         "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
         "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",

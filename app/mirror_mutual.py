@@ -59,7 +59,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
                 continue
             seen.add(key)
             found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
-    claims = {"account_claims": classes.ledger_claims[1]}
+    claims = {"account_claims": classes.ledger_claims[1], "owed": classes.owed}
     doubted = mirror_doubts.doubted(case_id, found, classes)
     found = [group for group in found if group[0][0]["id"] not in doubted]
     pairs = [pair for group in found for pair in group]
