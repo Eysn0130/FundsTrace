@@ -274,13 +274,15 @@ from .cases import ServiceError
 #      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
 #  62  amount-sign-reading-v18: a row printed again is known by its cells and its balance, however far it stands from
 #      its first print, and balances close over it once. Two alike of one second printed against their order close too.
-REREAD_GENERATION = 62
+#  66  amount-sign-reading-v19: a direction column that writes the two words of one pair and nothing else (来 / 去) says in and out;
+#      two words no rule knows mean what the balances of their whole table allow. 63 to 65 are other changes'.
+REREAD_GENERATION = 66
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {62: "96fa8c3c0ac8d56ab41d4cedb6143efb"}
+READINGS_PINNED = {66: "bfe95c1ddc5c99885a329fa8fb9b737b"}
 
 
 def readings_digest():

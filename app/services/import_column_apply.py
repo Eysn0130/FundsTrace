@@ -111,6 +111,14 @@ def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
                           for _decision, receipt, mine in items]), replay_frozen=replay_frozen)
 
 
+def _state_flags(case_id, new_id, preview, stated):
+    from app.api.models import RepreviewRequest
+
+    return imports.repreview(case_id, new_id, RepreviewRequest(
+        mode=preview["mode"], mapping=preview["mapping"],
+        ready_revision=(preview.get("ready_evidence") or {}).get("revision"), direction_values=stated))
+
+
 def _restage(case_id, new_id, revision, sources):
     """Stage (decision, origin import, origin position) on the new preview; returns the new positions."""
     positions = []
@@ -181,6 +189,9 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
                                    "如需更正，请先核对原件，再撤回该文件并重新导入。") from None
         if current.get("mode") != frozen.get("mode") or current.get("mapping") != expected:
             raise _needs_review()
+        if stated := frozen.get(import_column_decision.FLAGS):
+            # What the user said the flags mean is part of the import's own reading.
+            current = _state_flags(case_id, new_id, current, stated)
         changed = _rows_changed(old, current)
         if manual:
             # A new session with its own revision. The prior source stays active
