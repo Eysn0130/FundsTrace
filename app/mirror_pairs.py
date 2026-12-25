@@ -2632,7 +2632,6 @@ def _pending_candidates(case_id, used, classes=None):
         source, params = mirror_relations.comparison_source(classes.books, case_id)
         reversals, paired = classes.reversals
         from . import evidence_resolution
-        unnamed = _unnamed_partners(case_id, source, params)
         ledgers = db.q_raw(f"""select distinct self_account account,trim(self_name) own_name
             from {source} where case_id=? and coalesce(self_account,'')<>''""", [*params, case_id])
         # Several accounts of one holder may stand under one card: whose card it is, one of them, says
@@ -2640,6 +2639,7 @@ def _pending_candidates(case_id, used, classes=None):
         beside = db.q_raw(f"""select distinct {evidence_resolution.sql_key('own_card')} card,account from (
                 select distinct c.own_card,e.self_account account from flow_source_cards c join {source} e on e.id=c.flow_id
                 where e.case_id=? and c.case_id=? and c.own_card<>e.self_account)""", [*params, case_id, case_id])
+        unnamed = _unnamed_partners(case_id, source, params, beside)
         chosen = db.q_raw(f"""with unnamed as materialized (
                 select unnest(?::bigint[]) id,unnest(?::bigint[]) partner,unnest(?::varchar[]) account,unnest(?::varchar[]) own
             ), base as materialized (
@@ -2771,10 +2771,12 @@ def _pending_candidates(case_id, used, classes=None):
     return [row for row in rows if row["id"] not in used and row["id"] not in paired]
 
 
-def _unnamed_partners(case_id, source, params):
+def _unnamed_partners(case_id, source, params, beside):
     """(IDs, partner IDs, partner ledgers, own ledgers), side by side: each record that names no other account, and
     each opposite record it may be (``_pending_candidates``). Read apart from the other candidates and narrow: most records of a
-    large case name somebody without a ledger, and few that name nobody have an opposite record."""
+    large case name somebody without a ledger, and few that name nobody have an opposite record. ``beside``: the
+    accounts on whose own rows a card is written; a record that names the card may be of any of them."""
+    from . import evidence_resolution
     ledgers = [row["account"] for row in db.q_raw(
         f"select distinct self_account account from {source} where case_id=? and self_account<>''", [*params, case_id])]
     # A card kept apart from the account the register gives it to (disputed_cards) may still be that account.
@@ -2784,20 +2786,24 @@ def _unnamed_partners(case_id, source, params):
     met = db.q_raw(f"""with near as materialized (
             select id,self_account own,self_account=payer_account paying,amount,currency,trade_time_utc is not null utc,
                 epoch_us(coalesce(trade_time_utc,trade_time)) clock,
-                coalesce(case when self_account=payer_account then payee_account else payer_account end,'') other
+                coalesce(case when self_account=payer_account then payee_account else payer_account end,'') other,
+                {evidence_resolution.sql_key('case when self_account=payer_account then raw_payee_account else raw_payer_account end') if beside else "''"} card
             from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
               and self_account<>'' and self_account in (payer_account,payee_account)
               and payer_account is distinct from payee_account
-              and coalesce(case when self_account=payer_account then payee_account else payer_account end,'')
-                  in (select unnest(?::varchar[]))
+              and (other in (select unnest(?::varchar[])) or card in (select unnest(?::varchar[])))
         ), kept_apart as (
             select unnest(?::varchar[]) card,unnest(?::varchar[]) account
+        ), beside as (
+            select unnest(?::varchar[]) card,unnest(?::varchar[]) account
         ), met as (
-            from near union all select n.* replace(d.account as other) from near n join kept_apart d on d.card=n.other
+            from near union select n.* replace(d.account as other) from near n join kept_apart d on d.card=n.other
+            union select n.* replace(s.account as other) from near n join beside s on s.card=n.card where n.other<>''
         ) select b.id,o.id partner,o.own account,b.own from near b
             join met o on o.other=b.own and o.paying<>b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
         where b.other='' and o.own<>b.own and abs(o.clock-b.clock)<=?""", [*params, case_id, ["", *ledgers, *(card for card, _ in disputed)],
-                            [card for card, _ in disputed], [account for _, account in disputed], TOLERANCE // timedelta(microseconds=1)])
+                            [row["card"] for row in beside], [card for card, _ in disputed], [account for _, account in disputed],
+                            [row["card"] for row in beside], [row["account"] for row in beside], TOLERANCE // timedelta(microseconds=1)])
     if not met:
         return [], [], [], []
     rows = {row["id"]: row for row in db.q_raw(f"""select id,trim(coalesce(trade_no,'')) number,
