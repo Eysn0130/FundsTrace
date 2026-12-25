@@ -32,7 +32,7 @@ _SEPARATORS = re.compile("[，。、；：！？,.;:!?\\s/|—“”\"']+")
 # Somebody stands between, or the payment went another way than first meant: no name in such a cell is asked about.
 _BETWEEN = re.compile("见证|担保|介绍|联系人|报备|备案|经手|经办|转交|转付|代收|代付|代缴|代扣|代办|代理|代领|委托|垫|改付|改由|改汇|另付|另行|再到"
                       "|他方|别家|别人|他人|第三方|取消|退货|退出|退款|退回|冲正|撤销|作废|欠|原订|原定|原收款|原付款|停用|注销"
-                      "|居间|中介|中间人|牵线|授权|指示|指定|安排|让|帮忙|过手|受托|本应|本该|先付|后转|再转|转到|未收|没收|没有收|拒收|暂收|尚未|未付|没付|误|冒充|疑似")
+                      "|居间|中介|中间人|牵线|授权|指示|指定|安排|让|帮忙|过手|受托|本应|本该|先付|后转|再转|转到|未收|没收|没有收|拒收|暂收|尚未|未付|没付|误|冒充|疑似|[不勿别]付")
 # An organisation the cutting does not know by its ending: whoever is named beside it may not be the only one.
 _ORGANISED = re.compile("店|厂|经营部|门市|中心|合作社|事务所|商行|超市|工作室|学校|医院|公司|集团|银行|支行|分行|餐厅|农场|基地|协会|委员会|政府")
 # No name ends so: the word belongs to what the sentence says next ("张三未收到").
@@ -45,11 +45,14 @@ _OF_COMPANY = re.compile(f"^的(?:{_SURNAME})[一-鿿]|会计|出纳|财务|老�
 _FOR = re.compile("(?:代|替|代表|经|经由|通过)$")
 
 
-def between(value, mention):
+def between(value, mention, found):
     """Whether the cell holds one of the listed words for a payment somebody handles for another, or one that did not
-    come about so, or an organisation besides the one marked. That it holds none proves nothing of the sentence."""
+    come about so, or an organisation besides those ``found``. That it holds none proves nothing of the sentence."""
     text = unicodedata.normalize("NFKC", value)
-    said = text[:mention.start] + "\n" + text[mention.end:]
+    said, at = "", 0
+    for item in sorted(found, key=lambda item: item.start):
+        said, at = said + text[at:max(at, item.start)] + "\n", max(at, item.end)
+    said += text[at:]
     if mention.kind == "company" and _OF_COMPANY.search(text[mention.end:]):
         return True
     return bool(_BETWEEN.search(said) or _ORGANISED.search(said) or _FOR.search(text[:mention.start]))
@@ -111,7 +114,9 @@ def _people(text, following):
             for size in (1, 2) if surname else ():
                 end = start + surname.end() + size
                 if end <= len(clause) and re.fullmatch("[一-鿿]+", clause[start:end]) and not _NO_NAME.search(
-                        clause[start:end]) and not _NOT_LAST.search(clause[start:end]) and _AFTER.match(clause[end:] or (
+                        clause[start:end]) and not _NOT_LAST.search(clause[start:end]) and not (
+                        # "张三速收": the last sign may belong to the verb.
+                        size == 2 and clause[end:end + 1] in {"收", "付"}) and _AFTER.match(clause[end:] or (
                         text[clause_end:clause_end + 1] or following)):
                     yield base + start, base + end
         at = piece.end() if piece else len(text)

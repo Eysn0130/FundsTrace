@@ -542,7 +542,7 @@ def _named_party(case_id, row, header, line, own, *, source_row, incoming):
         return None  # "对方代理人", "原收款单位": the column itself is somebody else's.
     found = party_mentions.mentions(value) or []
     names, numbers = [m for m in found if m.kind != "number"], [m for m in found if m.kind == "number"]
-    if len(names) > 1 or len(numbers) > 1 or not found or any(party_mentions.between(value, mention) for mention in found):
+    if len(names) > 1 or len(numbers) > 1 or not found or any(party_mentions.between(value, mention, found) for mention in found):
         return None
     [asked] = names or numbers
     number = value[numbers[0].start:numbers[0].end] if numbers else None

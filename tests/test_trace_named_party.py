@@ -30,19 +30,25 @@ def test_every_name_a_sentence_writes_is_cut_out_whole(value, found):
 @pytest.mark.parametrize("value", [f"代{NAME}收取运费", f"货款已向{NAME}报备", f"{NAME}欠的货款先行垫上", f"经{NAME}转交", "货款，赵练样在场见证",
                                    f"{NAME}退货后货款改付别家", f"原订{NAME}的货款取消，另付他方",
                                    f"{NAME}居间促成", f"张三牵线，付{NAME}", f"受张三授权，款到{NAME}", f"{NAME}授权张三收款", "本应付张三，现付合成五金店",
-                                   "先付张三，后转合成五金店", "张三收到，转合成建材经营部"])
+                                   "先付张三，后转合成五金店", "不付张三", "张三收到，转合成建材经营部"])
 def test_a_go_between_is_never_asked_about(value):
     found = party_mentions.mentions(value)
-    assert found and any(party_mentions.between(value, item) for item in found)
+    assert found and any(party_mentions.between(value, item, found) for item in found)
 
 
 @pytest.mark.parametrize("value", ["张三未收到", "张三没收到货款", "张三拒收", "张三暂收", f"已把货款打到{NAME}", f"误付{NAME}", f"冒充{NAME}",
                                    f"李仿练安排{NAME}收款", "张三妻收", "张三儿收", "张三夫收", f"张三找{NAME}收款", f"张三是{NAME}股东",
                                    f"款进{NAME}账", f"{NAME}的张三已收", f"{NAME}会计张三已收",
-                                   *(f"张三{word}收" for word in "刚也签实先后又都现原全正只共今亲等")])
+                                   *(f"张三{word}收" for word in "速昨早照立老刚也签实先后又都现原全正只共今亲等")])
 def test_a_name_that_cannot_be_cut_for_certain_is_not_asked_about(value):
     found = party_mentions.mentions(value)
-    assert not found or any(party_mentions.between(value, item) for item in found)
+    assert not found or any(party_mentions.between(value, item, found) for item in found)
+
+
+@pytest.mark.parametrize("value", [SAID, "李仿练已收讫运费", f"{NAME} {C} 货款", f"结给{NAME} {C} 的货款"])
+def test_a_plain_sentence_about_one_party_is_asked_about(value):
+    found = party_mentions.mentions(value)
+    assert found and not any(party_mentions.between(value, item, found) for item in found)
 
 
 def _question(cid, anchor):
