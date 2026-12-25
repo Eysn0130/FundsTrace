@@ -3281,12 +3281,24 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     return [group for group, stretch in zip(groups, firsts) if stretch in whole]
 
 
+def _of_no_currency(case_id, windows, unposted):
+    """{account of the windows: its rows with a time and a balance in a currency nobody knows}."""
+    found = defaultdict(list)
+    if any(named == "posted" for *_, named in unposted):
+        for row in db.q_raw(f"""select id,self_account,payer_account,payee_account,amount,balance,trade_time
+                from {db.case_flows(case_id)} where case_id=? and coalesce(currency,'') not in {_CURRENCIES_SQL}
+                  and balance is not null and trade_time is not null and self_account in (select unnest(?::varchar[]))""",
+                            [case_id, sorted({row["self_account"] for row, _ in windows})]):
+            found[row["self_account"]].append(row)
+    return found
+
+
 def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, strict=False):
     """For each pair, whether each of its two ledgers lacks a row that could make the two records two transfers:
     [(payer's, payee's)]. Its balances prove it, or a row that was not entered there bears the amount, or none that
     can be read. One of another amount may be what its balances miss, and then they prove nothing; but ``strict`` takes
-    the ledger as lacking a row all the same, and a row posted in a currency nobody knows takes no proof away. A row
-    that writes neither whose it is nor how much says nothing of any one ledger."""
+    the ledger as lacking a row all the same, and a row posted in a currency nobody knows takes no proof away unless
+    its own balance closes the gap. A row that writes neither whose it is nor how much says nothing of any one ledger."""
     from . import balance_chain
     if not pairs:
         return []
@@ -3310,7 +3322,7 @@ def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, stric
     def unread(number, low, high):
         return not strict and entered("read", number, low, high) > entered(windows[number][0]["amount"], number, low, high)
     found = balance_chain.broken_by_time([(row["self_account"], row["currency"], *span) for row, span in windows],
-                                         index, unread, owed=owed)
+                                         index, unread, owed=owed, beside=_of_no_currency(case_id, windows, unposted))
     found = [lacking or bool(entered(row["amount"], number, *span) or entered(None, number, *span))
              for number, (lacking, (row, span)) in enumerate(zip(found, windows))]
     return list(zip(found[::2], found[1::2]))

@@ -1029,7 +1029,7 @@ def _round(run):
     return len(run) > 1 and (any(len(_moves(row)) > 1 for row in run) or not sum(_moves(row)[0] for row in run))
 
 
-def broken_by_time(spans, index, unread, *, owed):
+def broken_by_time(spans, index, unread, *, owed, beside=None):
     """For each (account, currency, start, end): whether the ledger's own balances prove that it lacks a row there,
     from the nearest record before ``start`` to the nearest after ``end`` as far as the ledger goes.
 
@@ -1038,7 +1038,9 @@ def broken_by_time(spans, index, unread, *, owed):
     side of what proves nothing: records of one undecided time that hold one with no balance or no direction, two
     alike, one a statement contradicts, or more than TIE_ORDERS; and a step that a row of another amount, which the import could
     not enter, may fill (``unread(number, low, high)``: whether span ``number`` has one between two times). ``index``:
-    the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances a payment out raises."""
+    the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances a payment out raises.
+    ``beside``: {account: its rows, with their balances, in a currency nobody knows}. Where these and the ledger's own
+    follow one another without a break, it lacks nothing."""
     timelines, intervals, undated, withheld, reach = index
     answers = []
     for number, (account, currency, start, end) in enumerate(spans):
@@ -1059,10 +1061,19 @@ def broken_by_time(spans, index, unread, *, owed):
                 stretches[-1].append(run)
             before = run[0]["trade_time"]
         way = -1 if key in owed else 1
-        steps = [[[(row["balance"] - way * moved, row["balance"]) for row in run for moved in _moves(row)] for run in runs]
-                 for runs in stretches if runs]
-        answers.append(any({old for run in runs for old, _ in run} & {new for run in runs for _, new in run} for runs in steps)
-                       and not all(map(_one_path, steps)))
+
+        def step(run):
+            return [(row["balance"] - way * moved, row["balance"]) for row in run for moved in _moves(row)]
+
+        def whole(runs):
+            taken = [step(run) for run in runs]
+            between = [row for row in (beside or {}).get(account, ()) if len(_moves(row)) == 1
+                       and runs[0][-1]["trade_time"] <= row["trade_time"] <= runs[-1][0]["trade_time"]]
+            return _one_path(taken) or len(runs) > 1 and bool(between) and _one_path([taken[0], step(between), *taken[1:]])
+        stretches = [runs for runs in stretches if runs]
+        ends = [[pair for run in runs for pair in step(run)] for runs in stretches]
+        answers.append(any({old for old, _ in pairs} & {new for _, new in pairs} for pairs in ends)
+                       and not all(map(whole, stretches)))
     return answers
 
 

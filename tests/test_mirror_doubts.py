@@ -137,6 +137,18 @@ def test_books_that_lack_nothing_are_not_read_as_broken(client, make_case, chang
     assert _rules(_pair_case(client, make_case, change, more)) == ["120s"]
 
 
+@pytest.mark.parametrize("balance", [None, "", "5000.00"])
+def test_a_row_of_no_known_currency_hides_no_gap(client, make_case, balance):
+    """A lacks this receipt's payment, B this payment's receipt. The 6.00 closes the gap it stands in, or by its balance none."""
+    cid = make_case("Synthetic gaps beside a currency nobody knows")
+    for own, moves in ((A, [*FEE, ("2041-03-14 10:00:00", C, 1), ("09:44:00", B, -43, LOST), ("09:50:00", C, 1), P]),
+                       (B, [R, ("10:09:00", C, 1), ("10:20:00", A, 43, LOST), ("10:30:00", C, 1), *AFTER])):
+        rows = _unread(_ledger(own, moves, True))
+        register(client, cid, book(f"{own}.csv", rows if balance is None else [
+            [*row[:7], balance, *row[8:]] if row[8] == "未知币" else row for row in rows], head=HEAD))
+    assert _rules(cid) == [] and mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
+
+
 @pytest.mark.parametrize("extra", [(), (("2041-03-13 09:00:00", C, 2, {"twice": True}),), (("2041-03-13 09:00:00", C, 2, {"blank": True}),)])
 def test_a_gap_in_both_books_is_seen_past_rows_that_prove_nothing(client, make_case, extra):
     """A lacks this receipt's payment, B this payment's receipt; elsewhere A writes a row twice, or without its balance."""
