@@ -40,12 +40,14 @@ from . import balance_chain, table_financial, table_contracts, table_time_format
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, table_structure_reading
-from . import feedback_limits, long_number_reading
+from . import feedback_limits, long_number_reading, native
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
 from .account_keys import spelling_key as _spelling_key
 from . import same_ledger_repeat
+
+_native = native.module
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -622,9 +624,17 @@ class _RecognizedCSVWidthMismatch(_CSVWidthMismatch):
     """A recognized CSV layout failed its existing strict row-width check."""
 
 
+def _heading_text(value):
+    if _native is not None:
+        try:
+            return _native.heading_text(value)
+        except _native.Declined:
+            pass
+    return re.sub(r"[\s_\-]+", "", unicodedata.normalize("NFKC", value).strip().lower())
+
+
 def _norm(value):
-    value = unicodedata.normalize("NFKC", str(value)).strip().lower()
-    value = re.sub(r"[\s_\-]+", "", value)
+    value = _heading_text(str(value))
     # 帐 and 账 are one word: a heading written 对方帐户 is read as 对方账户 wherever headings are compared.
     return value.replace("帐", "账") if "帐" in value and table_structure_reading.exported_codes() else value
 
@@ -7768,6 +7778,11 @@ def _historical_money(value, candidate):
         return None, None
     if candidate["factor"] is None:
         return None, "unknown_unit"
+    if _native is not None and raw[-1].isdigit() and candidate["factor"] == 1:
+        try:
+            return _native.plain_amount(raw), None
+        except _native.Declined:
+            pass
     parentheses = raw.startswith("(") and raw.endswith(")")
     if parentheses:
         raw = raw[1:-1].strip()
@@ -7835,6 +7850,11 @@ def _historical_time(value, *, compact_dated_clock=False):
     if isinstance(value, dt.date):
         return dt.datetime.combine(value, dt.time())
     raw = _text(value)
+    if _native is not None and raw[:1].isdigit():
+        try:
+            return _native.plain_moment(raw)
+        except _native.Declined:
+            pass
     if compact_dated_clock and _COMPACT_DATED_CLOCK.fullmatch(raw):
         try:
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")

@@ -1,0 +1,131 @@
+"""Cell texts, amounts and times read by the Rust module against the Python code that defines them."""
+from datetime import datetime
+from decimal import Decimal
+import os
+import random
+
+import pytest
+
+from app import native, table_import, table_structure_reading
+
+try:
+    from app import _native as rust
+except ImportError:
+    if os.environ.get(native.SETTING) == "1":
+        raise
+    rust = None
+pytestmark = pytest.mark.skipif(rust is None, reason="run scripts/build_native.py first")
+YUAN = {"factor": Decimal("1")}
+
+
+@pytest.fixture
+def same(monkeypatch):
+    """Both readings of one value, equal in value, type and writing; whether Rust gave it."""
+    def compare(call, name, *args, **kwargs):
+        results = []
+        for module in (rust, None):
+            monkeypatch.setattr(table_import, "_native", module)
+            monkeypatch.setattr(table_structure_reading, "_native", module)
+            result = call(*args, **kwargs)
+            results.append((repr(result), type(result)))
+        assert results[0] == results[1], args
+        try:
+            getattr(rust, name)(args[0])
+        except rust.Declined:
+            return False
+        return True
+    return compare
+
+
+TEXTS = ((table_structure_reading.plain, "plain_text"), (table_import._norm, "heading_text"))
+
+
+@pytest.mark.parametrize("call,name", TEXTS)
+def test_every_character_alone(call, name, monkeypatch):
+    read, written = [], []
+    for module, found in ((rust, read), (None, written)):
+        monkeypatch.setattr(table_import, "_native", module)
+        monkeypatch.setattr(table_structure_reading, "_native", module)
+        found.extend(call(chr(code)) for code in range(0x110000))
+    assert read == written
+
+
+@pytest.mark.parametrize("call,name", TEXTS)
+def test_characters_together(call, name, same):
+    taken = []
+    for code in range(0x110000):
+        try:
+            getattr(rust, name)(chr(code))
+            taken.append(chr(code))
+        except rust.Declined:
+            pass
+    assert len(taken) > 20_000
+    assert same(call, name, "".join(taken))
+    rng = random.Random(7)
+    for _ in range(3000):
+        assert same(call, name, "".join(rng.choices(taken, k=rng.randrange(12))))
+    # Marks that combine with the character before them.
+    for text in ("e\u0301", "か\u3099", "\u1100\u1161", "交易\u0301", "İ", "ΑΣ", "\ud800"):
+        assert not same(call, name, text)
+
+
+def test_text_of_other_types(same):
+    class Named(str):
+        def __str__(self):
+            return "交易 日期"
+
+    assert table_structure_reading.plain(None) == ""
+    for value in (Named("甲"), 12, None, 1.5):
+        found = []
+        for module in (rust, None):
+            table_import._native, kept = module, table_import._native
+            try:
+                found.append(table_import._norm(value))
+            finally:
+                table_import._native = kept
+        assert found[0] == found[1]
+
+
+def amounts():
+    yield from ("0", "-0", "+0.0", "-0.00", "1", "1.", "1.5", "1.50", "1.505", ".5", "-.5", "007.10", "+-1", "--1", "", "-", "+", ".",
+                "1,234", "1,234.5", "1,234.", "12,34", "1234,567", ",123", "1,,234", "0,123", "-1,234,567.89", "+1,234.50",
+                "999999999999999", "999999999999999.99", "9999999999999999.99", "10000000000000000", "999,999,999,999,999.99",
+                "9,999,999,999,999,999.99", "1e3", "1E-2", "１２３", "1，234", "¥5.00", "￥1,234.50", "(5.00)", "1 234", "٣", "12٣", "1_000",
+                "NaN", "Infinity", "1.2.3", "5-", "收入5", "1,234.5.6", "1.2,345", "1" * 300)
+    rng = random.Random(11)
+    for _ in range(20000):
+        yield "".join(rng.choices("0123456789", k=rng.randrange(1, 18))) + rng.choice(("", ".", ".0", ".12", ".123"))
+        yield "".join(rng.choices("0019,,.-+", k=rng.randrange(1, 9)))
+
+
+def test_amounts(same):
+    taken = sum(same(table_import._historical_money, "plain_amount", text, YUAN) for text in amounts())
+    assert taken > 10_000
+    assert table_import._historical_money("1.50", {"factor": Decimal("10000")}) == (Decimal("15000.00"), None)
+    assert table_import._historical_money("1.50", {"factor": None}) == (None, "unknown_unit")
+
+
+def moments():
+    yield from ("", "2024-02-29", "2023-02-29", "1900-02-29", "0000-01-01", "0001-01-01", "9999-12-31 23:59:59", "2024-13-01", "2024-00-10",
+                "2024-01-05 24:00:00", "2024-01-05 23:60:00", "2024-01-05 23:59:60", "2024-01-05T09:05", "2024/01.05 09:05:03",
+                "2024-1-5", "2024-1-112:05", "2024-01-059:05", "2024-01-05  9:05", "2024-01-05 09:05:03.5", "2024年01月05日", "2024年1月1日12:05:03",
+                "20240105", "20240105090503", "20240105 090503", "20240105 09:05:03", "20240105 240503", "20241123235960", "20240105T090503",
+                "20240230", "2024-01-05 09.05.03", "２０２４０１０５", "2024010509050", "12345678", "00000000", "62220202", "2024-01-05\n09:05")
+    rng = random.Random(13)
+    for _ in range(20000):
+        year, month, day = rng.choice((1, 1999, 2024, 9999)), rng.randrange(0, 14), rng.randrange(0, 33)
+        hour, minute, second = rng.randrange(0, 26), rng.randrange(0, 62), rng.randrange(0, 63)
+        form = rng.choice(("%04d%02d%02d%02d%02d%02d", "%04d%02d%02d %02d%02d%02d", "%04d-%02d-%02d %02d:%02d:%02d", "%04d/%02d/%02dT%02d:%02d:%02d",
+                           "%04d.%02d-%02d %02d:%02d:%02d", "%d-%d-%d %d:%d:%d", "%04d%02d%02d %02d:%02d:%02d"))
+        text = form % (year, month, day, hour, minute, second)
+        yield text
+        yield text[:rng.randrange(4, len(text) + 1)]
+        place = rng.randrange(len(text))
+        yield text[:place] + rng.choice("0- :.T/x日") + text[place + 1:]
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_moments(same, compact):
+    taken = sum(same(table_import._historical_time, "plain_moment", text, compact_dated_clock=compact) for text in moments())
+    assert taken > 5_000
+    assert table_import._historical_time("20240105090503") == datetime(2024, 1, 5, 9, 5, 3)
