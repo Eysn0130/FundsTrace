@@ -8872,7 +8872,10 @@
             "enum": [
               "120s",
               "same_day",
-              "three_day"
+              "three_day",
+              "mutual",
+              "serial",
+              "card"
             ],
             "title": "Rule",
             "type": "string"

@@ -15,6 +15,7 @@ rows.
 """
 import pytest
 
+from app import mirror_pairs
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import ledger, listing, stats, track_all
 
@@ -197,11 +198,12 @@ def test_a_ledger_missing_a_record_between_the_two_leaves_them_for_judgment(clie
     two days after its one payment, but the export lacks the first (the balance does not chain where it was).
     The payment and the later receipt are then each other's only candidate within 3 days, yet the payee's
     ledger shows a gap between them: the rule waits with a dot instead of folding the payment onto the other
-    receipt (one payment fewer). With the gap closed the payment folds with the first receipt by the
-    120-second rule and the later one stands alone."""
+    receipt (one payment fewer). With the gap closed the payer's ledger still lacks what the later receipt was paid
+    with, so the two ledgers disagree within three days, and the payment is not given to the nearer receipt either
+    (v39, counter_records)."""
     payer = [("2026-01-02 10:00:00", "SYN-B-0002", 10000)]
     receipts = [("2026-01-02 10:00:30", "SYN-A-0001", 10000), ("2026-01-04 10:00:00", "SYN-A-0001", 10000)]
-    for drop, expected in ((False, (2, 1, [])), (True, (2, 0, [(1, 1)]))):
+    for drop, expected in ((False, (3, 0, [(1, 2)])), (True, (2, 0, [(1, 1)]))):
         cid = make_case(f"Synthetic three-day gap {drop}")
         payee = _chained("SYN-B-0002", "贷", receipts)
         if drop:
@@ -211,6 +213,7 @@ def test_a_ledger_missing_a_record_between_the_two_leaves_them_for_judgment(clie
         register(client, cid, ledger("payee.csv", payee))
         track_all(client, cid)
         assert _state(client, cid) == expected, drop
+        assert drop or mirror_pairs.unproven_reasons(cid) == {"counter_records": 1}
 
 
 def test_a_three_day_pair_without_a_balance_chain_waits(client, make_case):
@@ -250,12 +253,12 @@ def test_two_ledgers_each_missing_a_net_zero_pair_do_not_fold_two_transfers_into
     a = ["2041-01-01 09:00:00,SYN-A-0001,合成甲,SYN-Z-0009,,借,1.00,999,CNY,",
          "2041-01-03 10:00:00,SYN-A-0001,合成甲,SYN-B-0002,合成乙,借,100.00,899,CNY,",
          "2041-01-04 08:00:00,SYN-A-0001,合成甲,SYN-Z-0009,,贷,100.00,999,CNY,",
-         "2041-01-04 10:00:00,SYN-A-0001,合成甲,SYN-B-0002,合成乙,借,100.00,899,CNY,",
+         "2041-01-04 15:17:00,SYN-A-0001,合成甲,SYN-B-0002,合成乙,借,100.00,899,CNY,",
          "2041-01-06 09:00:00,SYN-A-0001,合成甲,SYN-Z-0009,,借,1.00,898,CNY,"]
     b = ["2041-01-01 09:00:00,SYN-B-0002,合成乙,SYN-Z-0009,,贷,1.00,501,CNY,",
          "2041-01-03 10:00:30,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,100.00,601,CNY,",
          "2041-01-03 11:00:00,SYN-B-0002,合成乙,SYN-Z-0009,,借,100.00,501,CNY,",
-         "2041-01-04 10:00:30,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,100.00,601,CNY,",
+         "2041-01-04 15:17:30,SYN-B-0002,合成乙,SYN-A-0001,合成甲,贷,100.00,601,CNY,",
          "2041-01-06 09:00:00,SYN-B-0002,合成乙,SYN-Z-0009,,贷,1.00,602,CNY,"]
     for name, keep_a, keep_b, expected in (("complete", range(5), range(5), (8, "404.00", 0)),
                                            ("net-zero gaps", (0, 1, 4), (0, 3, 4), (6, "204.00", 1))):

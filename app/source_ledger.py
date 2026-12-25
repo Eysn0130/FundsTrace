@@ -1482,15 +1482,25 @@ _STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details
           and v.source_row=try_cast(json_extract_string(r.details_json,'$.possible_reversal_pair') as bigint)))"""
 
 
+def _currency_twins(case_id):
+    """The rows of ``open_currency_twins_sql``: none, at the price of one look, where every currency can be read."""
+    if settled_flows_sql(case_id) == "flows":
+        return []
+    return db.q_raw(f"select flow_id,kept_id,currency from ({open_currency_twins_sql(int(case_id))})")
+
+
 def _asking_rows(case_id, flow_ids=None):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
     from .table_amount_sign import CURRENCY_FIELD, QUESTION
     from .table_cancellation_links import active_support_sql
+    # What one print of a posting asks is asked of the print that is kept, whichever was read first.
+    if flow_ids is not None and not flow_ids:
+        return []
+    twins = _currency_twins(case_id)
     chosen, scope = [], ""
     if flow_ids is not None:
-        if not flow_ids:
-            return []
-        chosen, scope = [case_id, sorted(flow_ids)], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
+        prints = {*flow_ids, *(row["flow_id"] for row in twins if row["kept_id"] in flow_ids)}
+        chosen, scope = [case_id, sorted(prints)], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
                 where case_id=? and flow_id in (select unnest(?::bigint[])))"""
     # The journal is read once, here; everything after starts from the few rows found.
     return db.q_raw(f"""with asked as materialized (
@@ -1500,22 +1510,26 @@ def _asking_rows(case_id, flow_ids=None):
             from import_records r where case_id=? and contains(details_json,'"{QUESTION}"')
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
+        ), twins as (
+            select unnest(?::bigint[]) flow_id,unnest(?::bigint[]) kept_id,unnest(?::varchar[]) currency
         ), standing as materialized (
-            select a.*,m.sha256,l.flow_id from asked a
+            select a.*,m.sha256,coalesce(t.kept_id,l.flow_id) flow_id,t.currency named from asked a
             join import_sources p on p.case_id=? and p.source_id=a.source_id
             left join import_members m on m.case_id=p.case_id and m.source_id=a.source_id and m.member_path=a.member_path
             left join flow_sources l on l.case_id=p.case_id and l.source_id=a.source_id and l.source_row=a.record_no
+            left join twins t on t.flow_id=l.flow_id
             where {active_support_sql('p')}
         ), counted as materialized (
             select id from case_source_effective_flows(?)
             where id in (select flow_id from standing where disposition in ('imported','duplicate'))
         )
         select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,
-            coalesce(nullif(f.currency,''),s.currency,'') currency,
+            coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,
             case s.disposition when 'unresolved' then 'pending' when 'non_transaction' then 'left_out' else 'counted' end state
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
         where s.disposition not in ('imported','duplicate') or s.flow_id in (select id from counted)
-        order by s.source_id,s.record_no,s.flow_id""", [case_id, *chosen, *[case_id] * 3])
+        order by s.source_id,s.record_no,s.flow_id""",
+        [case_id, *chosen, *([row[key] for row in twins] for key in ("flow_id", "kept_id", "currency")), *[case_id] * 3])
 
 
 def _payments_of(case_id, flow_ids):

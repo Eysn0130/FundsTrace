@@ -72,15 +72,43 @@ jobs:
         run: python -m pytest tests/test_native_cells.py tests/test_native_ledger.py tests/test_native_staging.py tests/test_native_xlsx.py -q -rs
         env:
           FUNDS_TRACE_NATIVE: '1'
-      - name: Run the import staging and workbook tests on it
-        if: runner.os == 'Linux'
-        run: >-
-          python -m pytest tests/test_import_staging.py tests/test_import_staging_spill.py tests/test_import_plan_staging.py
-          tests/test_details_pool_memory_policy.py tests/test_staged_items_layout.py tests/test_staged_identity_index.py
-          tests/test_staged_binding_costs.py tests/test_preview_binding_cache.py tests/test_journal_spool.py
-          tests/test_import_auto_resume.py tests/test_spreadsheet_xml_path.py tests/test_review_xlsx_date_cells.py
-          tests/test_formula_results.py tests/test_workflow_ui.py tests/test_diagnostics.py tests/test_table_xls_reader.py
-          tests/test_reversal_needs_evidence.py tests/test_open_currency.py -q
+
+  # The import staging and workbook tests on the module, in parts of about 10 minutes.
+  imports:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: staging
+            files: >-
+              tests/test_import_staging.py tests/test_import_staging_spill.py tests/test_import_plan_staging.py
+              tests/test_details_pool_memory_policy.py tests/test_staged_items_layout.py tests/test_staged_identity_index.py
+              tests/test_staged_binding_costs.py tests/test_preview_binding_cache.py tests/test_journal_spool.py
+              tests/test_import_auto_resume.py
+          - part: workbooks
+            files: >-
+              tests/test_spreadsheet_xml_path.py tests/test_review_xlsx_date_cells.py tests/test_formula_results.py
+              tests/test_workflow_ui.py tests/test_diagnostics.py tests/test_table_xls_reader.py
+          - part: reversals
+            files: tests/test_reversal_needs_evidence.py
+          - part: currency
+            files: tests/test_open_currency.py
+    name: imports (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install the test environment
+        run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Build the module
+        run: python scripts/build_native.py
+      - name: Run the tests
+        run: python -m pytest ${{ matrix.files }} -q
         env:
           FUNDS_TRACE_NATIVE: '1'
 
