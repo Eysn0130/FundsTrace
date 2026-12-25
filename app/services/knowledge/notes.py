@@ -9,6 +9,7 @@ from . import library
 from . import review
 from .wiki_links import rewrite
 from .engine import read, write
+from .materials import lost
 
 
 def fields(data, draft=False):
@@ -169,6 +170,7 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
         raise RuntimeError("Version changed before save")
     old = before["head"]
     view = library.snapshot(root, old)
+    missing = lost(root / old, view["documents"]) if old else set()
     progress("writing")
     head, folder = library.stage(root, old, operation)
     if request.get("wiki"):
@@ -183,7 +185,7 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
         result["desk_edges"] = len(review.project(result, folder, workspace=True)["graph"]["edges"])
         write(folder / "view.json", result)
         progress("candidate")
-        if library.verify_snapshot(root, head, engine=engine) != result:
+        if library.verify_snapshot(root, head, engine=engine, missing=missing) != result:
             raise ValueError("Changed Wiki revision")
         progress("cold_verified")
         return head, change
@@ -241,7 +243,7 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
         visible = review.project(result, folder, workspace=True)
         result["desk_edges"] = len(visible["graph"]["edges"])
         write(folder / "view.json", result)
-    library.verify_candidate(root, head, result, engine=engine)
+    library.verify_candidate(root, head, result, engine=engine, missing=missing)
     progress("cold_verified")
     return head, result["change"]
 

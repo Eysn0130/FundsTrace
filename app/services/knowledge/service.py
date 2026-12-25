@@ -571,7 +571,10 @@ class KnowledgeService:
             # edition must pass its own original and revision checks.
             if head not in summaries:
                 try:
-                    summaries[head] = _edition_summary(_desk_view(root, head))
+                    earlier = _desk_view(root, head)
+                    # Returning to an edition still takes every original of it (library.verify_snapshot).
+                    summaries[head] = ({"unavailable": True} if any(d.get("unavailable") for d in earlier["documents"])
+                                       else _edition_summary(earlier))
                 except failures:
                     summaries[head] = {"unavailable": True}
             return summaries[head]
@@ -1125,6 +1128,25 @@ class KnowledgeService:
             raise HTTPException(409, "未能完成文件检查，请尝试分批添加。")
         finally:
             self.scan_lock.release()
+
+    def supply(self, case, session, seq, ident, document):
+        """Take the missing or damaged original of one document again. Only the very same file is accepted."""
+        with self.lock:
+            version, view = self.checked({"case": case, "session": session, "seq": seq})
+            if self.task["busy"]:
+                raise HTTPException(409, "请等待当前任务完成。")
+            doc = next((d for d in view["documents"] if d["id"] == ident), None)
+            if not doc:
+                raise HTTPException(404, "本版本没有这份原文。")
+            data = document.file.read(doc["bytes"] + 1)
+            if hashlib.sha256(data).hexdigest() != doc["sha256"]:
+                raise HTTPException(400, f"这份文件与导入《{doc['name']}》时的原件不一致，未作改动。请选择当初导入的同一份文件。")
+            try:
+                library.supply(self.root, version, doc["sha256"], data)
+            except (OSError, ValueError):
+                raise HTTPException(409, "原件未能写回，请检查可用空间和目录。") from None
+            self.record("source_supplied", source=doc["sha256"], seq=version["sequence"])
+            return {"manifest": self.manifest(version)}
 
     def discard_plan(self, body):
         with self.lock:

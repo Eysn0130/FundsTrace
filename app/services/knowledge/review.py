@@ -7,7 +7,7 @@ import re
 from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
-from .materials import current, left_unread, reread, without
+from .materials import SourceUnavailable, current, left_unread, reread, without
 from .person_names import Names, flowing, people
 from .reversals import left_out
 from .wiki_links import rewrite, without_broken
@@ -262,15 +262,30 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     for p in view["pages"]:
         if p.get("id") not in written:
             p.update({field: without_broken(p[field]) for field in ("content", "summary") if p.get(field)})
-    docs, visible, decisions = {}, [], {}
+    docs, visible, decisions, missing = {}, [], {}, {}
     for d in view["documents"]:
         # Regenerate exact offsets from the hash-verified carrier also for old snapshots.
         spans = []
-        blocks = reread(folder, d, with_cells=True, spans=spans)
+        try:
+            blocks = reread(folder, d, with_cells=True, spans=spans)
+        except SourceUnavailable:
+            # Nobody can check this document now. It keeps its row, without any of its text, and the pages that
+            # rest on it are withheld below. The stored edition stays as it is: with the original back, all of it returns.
+            missing[d["id"]] = d["name"]
+            visible.append({**d, "locations": [], "chunks": [], "unread": [], "unavailable": True})
+            docs.update({part["id"]: (d, [], number) for number, part in enumerate(d.get("parts") or [d], 1)})
+            continue
         visible.append({**d, "locations": blocks, "unread": left_unread(d)})
         for number, part in enumerate(d.get("parts") or [d], 1):
             docs[part["id"]] = (d, spans[number-1], number)
 
+    withheld = {}
+    for p in view["pages"]:
+        if p.get("id") not in written and p["page_type"] not in ("index", "overview"):
+            gone = [missing[key] for key in dict.fromkeys(docs[r.partition("|")[0]][0]["id"] for r in p.get("source_refs") or [])
+                    if key in missing]
+            if gone:
+                withheld[p["slug"]] = gone
     by_id = {d["id"]:d for d in visible}
     names = SourceNames(visible)
     opened = {d["id"]: without(d["locations"], "hidden", "remark") for d in visible}  # what may prove a statement
@@ -362,7 +377,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     known = Names({d["id"]: [row["text"] for row in d["locations"] if current(row)] for d in visible},
                   {d["id"] for d in visible if d["name"].lower().endswith((".docx", ".xlsx", ".pptx"))})
     called = {name for p in view["pages"] if p["page_type"] == "entity" and p.get("source_refs")
-              for title in (p["title"], *(p.get("aliases") or [])) for name in people(title)}
+              if p["slug"] not in withheld for title in (p["title"], *(p.get("aliases") or [])) for name in people(title)}
 
     def name_risk(text, p):
         """A name in `text` that the originals of this page do not show to be complete, or None."""
@@ -386,6 +401,18 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if p.get("id") in notes:
             if p["page_type"] != "synthesis" or p.get("source_refs") or p.get("chunk_refs"):
                 raise ValueError("Notes cannot masquerade as evidence")
+            continue
+        if p["slug"] in withheld:
+            # Its title and address came from the original that is gone, like its text.
+            title = base = "待补原件：" + re.sub(r"[\[\]|]", " ", withheld[p["slug"]][0])
+            count = 1
+            while title in taken:
+                count += 1
+                title = f"{base}（{count}）"
+            taken.add(title)
+            key = "review/" + hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
+            neutral[p["slug"]] = key
+            labels[p["slug"]] = labels[p["title"]] = (key, title)
             continue
         sources = cited(p)
         original = body(p)
@@ -481,6 +508,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             if key not in visible_slugs or visible_slugs[key] == page["id"] or not alias or "|" in alias:
                 raise ValueError("修订中的双链目标无效。")
             targets[key] = visible_slugs[key]
+            if key in withheld:
+                return "相关页"
             if key in neutral and (alias == labels[key][1] or _OLD_LABEL.fullmatch(alias)):
                 return "相关页"  # the title this reader itself gave to a held page
             # Only a verified menu caption is navigation. Explicit attributions
@@ -514,11 +543,16 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         outgoing[page["slug"]] = [neutral.get(key, key) for key in targets]
         page.update(content=content, summary="", edited=True)
 
+    held = {neutral[slug] for slug in withheld}
     for p in safe:
         if workspace:
             p.pop("editable", None)
             p.pop("edited", None)
             p.pop("revision_held", None)
+        if p["slug"] in held:
+            pages.append({**p, "content": "依据的原件已损坏或缺失，暂不显示。补回原件后恢复。", "summary": "", "aliases": [],
+                          "source_refs": list(anchors(p)), "anchors": {}, "slices": {}, "risk": "source", "pending": True})
+            continue
         sources = cited(p)
         if workspace and p["id"] in edits and (not sources or p["page_type"] in ("index", "overview")):
             raise ValueError("无法在笔记或导航页上应用修订。")

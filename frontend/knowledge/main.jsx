@@ -137,6 +137,10 @@ function Library({b,initial}){
     const result=await post(path,value)
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
     if(path==='draft'&&value.stamp===b.stamp)b.draftRevision=result.draft_revision
+    if(path==='supply'){
+      publish(result.manifest,{source:value.get('id')})
+      say('原件已补回，与导入时一致。')
+    }
     if(path==='status'){
       if(typeof result?.busy!=='boolean')throw Error('无法核对当前会话。')
       lastStatus.current=performance.now()
@@ -255,6 +259,8 @@ function Library({b,initial}){
   useEffect(()=>{
     if(initial.interrupted?.discarded)say('上次处理未完成，已清理未发布的临时副本。原版本仍可使用。','warning')
     if(initial.interrupted?.retained)say('有临时副本未能安全识别，已原样保留。','warning')
+    const lost=initial.view.documents.filter(d=>d.unavailable)
+    if(lost.length)say('《'+lost[0].name+'》'+(lost.length>1?'等 '+lost.length+' 份资料的':'的')+'原件已损坏或缺失，依据它的条目暂不显示，其余照常使用。打开这份资料即可补回原件。','warning')
     if(initial.recovered)say('已找回未写入的草稿。请打开草稿检查并保存。','warning')
     inspect(++poll.current,false)
     return ()=>{poll.current++;clearTimeout(clock.current)}

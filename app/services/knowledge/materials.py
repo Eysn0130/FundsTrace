@@ -5,14 +5,16 @@ from io import BytesIO
 from pathlib import Path
 import base64
 import datetime
+import os
 from decimal import Decimal, InvalidOperation
 import re
+from secrets import token_hex
 from types import MappingProxyType
 import unicodedata
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from .engine import verify
+from .engine import digest, verify
 
 PLAIN = {".md", ".txt", ".csv"}
 OFFICE = {".docx", ".xlsx", ".pptx"}
@@ -403,9 +405,17 @@ def save_original(folder, sha, data):
     root = folder / "originals"
     root.mkdir(exist_ok=True)
     target = root / sha
-    if not target.exists():
-        with target.open("xb") as f:
-            f.write(data)
+    if target.is_symlink() or not target.is_file() or digest(target) != sha:
+        # Missing or damaged: the verified bytes take its place whole.
+        part = root / (sha + ".tmp-" + token_hex(4))
+        try:
+            with part.open("xb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(part, target)
+        finally:
+            part.unlink(missing_ok=True)
     verify(target, sha)
 
 
@@ -434,6 +444,17 @@ def read_original(folder, doc):
     if sha256(data).hexdigest() != sha:
         raise SourceUnavailable("Source bytes changed")
     return data
+
+
+def lost(folder, documents):
+    """The ids of the documents whose original is missing or damaged in this edition."""
+    found = set()
+    for doc in documents:
+        try:
+            read_original(folder, doc)
+        except SourceUnavailable:
+            found.add(doc["id"])
+    return found
 
 
 def preview_pdf(data, number):

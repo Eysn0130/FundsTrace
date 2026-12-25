@@ -8,7 +8,7 @@ from decimal import Decimal
 import re
 
 from .canvas_flows import plain
-from .knowledge import library, lookup
+from .knowledge import library, lookup, materials
 
 NAME = "case_library_search"
 DESCRIPTION = ("查本案知识库里的合同、协议、笔录等文字资料，返回资料名和原文。问题提到合同、编号或约定时用它，不要用命令或读文件去找。"
@@ -119,7 +119,16 @@ def named(text, name, known):
     return False
 
 
+def _registered(grant):
+    """The documents of the edition. One whose original is missing or damaged keeps its name only."""
+    documents = library.snapshot(grant.root, grant.head)["documents"]
+    gone = materials.lost(grant.root / grant.head, documents)
+    return [{**doc, "chunks": [], "unavailable": True} if doc["id"] in gone else doc for doc in documents]
+
+
 def _quoted(doc, clauses):
+    if doc.get("unavailable"):
+        return "**资料《" + re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"]) + "》的原件已损坏或缺失，这次没有查它**。请在知识库的原始文档中补回原件。"
     clauses = [plain(one) for one in clauses]
     cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
     name = re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"])
@@ -134,7 +143,7 @@ def look(case, query, facts):
     facts.absent = {*contracts(facts.question)}
     if grant is None or not grant.head:
         return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
-    documents = library.snapshot(grant.root, grant.head)["documents"]
+    documents = _registered(grant)
     # The person's own words decide which contract is meant, over a number the model may have mistyped.
     asked = numbers(facts.question) or numbers(query)
     words = [one for one in re.split(r"[\s，、,]+", NUMBER.sub(" ", query)) if len(one) > 1]
@@ -159,10 +168,13 @@ def look(case, query, facts):
         by_id = {doc["id"]: doc for doc in documents}
         hits = {}
         for hit in lookup.search(case, query, 4, binding=grant):
+            if hit.get("unavailable"):
+                continue
             hits.setdefault(hit["document"], []).extend(
                 [one for one in _clauses(hit["text"]) if any(word in one for word in words)] or _clauses(hit["text"])[:2])
         blocks = [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
         blocks = blocks or [f"**本案知识库里没有查到“{' '.join(words) or query}”**。"]
+    blocks += [_quoted(doc, []) for doc in documents if doc.get("unavailable")]
     if lookup.bind(case) != grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
     return "\n\n".join(blocks)
@@ -236,7 +248,7 @@ def documents(case):
     """[(document, its clauses)] of the published edition with the grant they were read under, None where it cannot be read."""
     try:
         grant = lookup.bind(case)
-        known = library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
+        known = _registered(grant) if grant and grant.head else []
     except (lookup.Unavailable, ValueError, OSError):
         return None
     return Known(grant, [(doc, list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))) for doc in known])

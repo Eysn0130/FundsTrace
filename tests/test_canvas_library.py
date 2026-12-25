@@ -1,11 +1,12 @@
 """Questions that set the books against the case's own documents. Synthetic."""
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from app.services import canvas_answer, canvas_library
-from app.services.knowledge import library, lookup
+from app.services.knowledge import library, lookup, materials
 from tests.test_canvas_flows import OWN, ask  # noqa: F401  the synthetic books
 
 HEAD = "甲方（买方）：合成甲\n乙方（卖方）：合成丙物流\n合同编号：QH-HT-21。"
@@ -16,7 +17,7 @@ ASKED = "合成甲一共转给合成丙物流多少钱？和合同 QH-HT-21 约�
 @pytest.fixture
 def filed(monkeypatch):
     """The published edition's documents, as the reader hands them over."""
-    grant = SimpleNamespace(root="root", head="edition")
+    grant = SimpleNamespace(root=Path("root"), head="edition")
 
     def put(*documents, scans=False):
         view = {"documents": [{"id": str(n), "name": f"资料{n}.docx", "scans": {"0": "x"} if scans else {}, "chunks": [
@@ -24,6 +25,7 @@ def filed(monkeypatch):
             for n, chunks in enumerate(documents, 1)], "pages": []}
         monkeypatch.setattr(lookup, "bind", lambda case: grant)
         monkeypatch.setattr(library, "snapshot", lambda root, head: view)
+        monkeypatch.setattr(materials, "lost", lambda folder, documents: set())
         monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
             {"document": doc["id"], "text": chunk["content"]} for doc in view["documents"] for chunk in doc["chunks"]
             if any(word in chunk["content"] for word in query.split())][:limit])
@@ -141,7 +143,7 @@ def test_a_base_that_is_missing_or_unreadable_is_said(ask, monkeypatch):  # noqa
 
     def damaged(root, head):
         raise ValueError
-    monkeypatch.setattr(lookup, "bind", lambda case: SimpleNamespace(root="root", head="edition"))
+    monkeypatch.setattr(lookup, "bind", lambda case: SimpleNamespace(root=Path("root"), head="edition"))
     monkeypatch.setattr(library, "snapshot", damaged)
     assert "现在读不了" in _asked(ask)[1]
     assert "现在读不了" in text and "| 付款方 | 收款方 |" in asked.answer("")
