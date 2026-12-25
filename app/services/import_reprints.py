@@ -627,10 +627,12 @@ def adopt(plan, by_position, pos, facts, note):
             basis["duplicate_support"][ALSO_STATES] = {**more, **kept}
         text = table.table_structure_reading.detail(basis)
         # Too long a name goes before the number does: two numbers with a name missing are asked about.
-        if len(text.encode("utf-8")) > 1024 and counter and kept.pop(counter + "_name", None):
-            basis["duplicate_support"][ALSO_STATES] = {**more, **kept}
-            text = table.table_structure_reading.detail(basis)
-        if len(text.encode("utf-8")) > 1024:
+        own = {"payer": "payee", "payee": "payer"}.get(counter)
+        for field in (f"{counter}_name", f"{own}_name", "summary") if PARTY in basis["duplicate_support"] else ():
+            if len(text.encode("utf-8")) > 1024 and kept.pop(field, None):
+                basis["duplicate_support"][ALSO_STATES] = {**more, **kept}
+                text = table.table_structure_reading.detail(basis)
+        if len(text.encode("utf-8")) > 1024 and f"{counter}_account" not in taken:
             text = plain
         if len(text.encode("utf-8")) > 1024:
             return False

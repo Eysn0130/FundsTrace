@@ -307,6 +307,14 @@ def test_a_holder_too_long_for_the_journal_is_read_in_every_order(client, make_c
         assert (row["payee_account"], row["payee_name"]) == (C, name)
 
 
+def test_a_long_own_holder_loses_no_disagreeing_number(client, make_case):
+    head = [*HEAD[:2], "本方户名", *HEAD[2:]]
+    prints = {key: (head, [["2026-03-01 11:00:00", OWN, holder, account, name, "50.00", "支", "CNY", "SYN-88", "950.00"]])
+              for key, holder, account, name in (("C", "", C, "合成丙"), ("D", "合成有限责任公司" * 14, D, "合成丁"))}
+    for case, _ in orders(client, make_case, prints):
+        assert len(counterparty_copies.held_flows(case)) == 1
+
+
 TYPED = {"blank": ("", ""), "C": (C, "合成丙"), "D": (D, "合成丁"), "masked": ("622200******0303", "合成丙"), "one name": ("6214000000000009", "合成丙")}
 
 
