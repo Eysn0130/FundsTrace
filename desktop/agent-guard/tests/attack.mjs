@@ -1,0 +1,121 @@
+// Windows only, synthetic files: node attack.mjs <agent-guard.exe> <data-guard.mjs> <slot> [upstream's runner.js]
+// Stamps an app folder the way the app does, tries every way of inside.mjs as a case's Host, and fails if anything
+// but the known way (docs/agent-data-guard.md) could read or change it. Then: what the app and the user must still do.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const [exe, module, slot, runner] = process.argv.slice(2).map((text, index) => index === 2 ? Number(text) : path.resolve(text));
+const { dataGuard } = await import(pathToFileURL(module).href);
+const KNOWN = ['administrative share'];
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.LOCALAPPDATA, 'FundsTraceGuard')));
+const at = (...parts) => path.join(root, ...parts);
+const tool = (file, args, options = {}) => spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 600000, ...options });
+const cmd = text => tool('cmd.exe', ['/d', '/s', '/c', '"' + text + '"'], { windowsVerbatimArguments: true });
+const lists = file => tool('icacls', [file]).stdout;
+
+for (const folder of ['userData/data-v2/uploads', 'userData/data-v2/knowledge/cases/1/originals', 'userData/data-v2/中文 目录', 'userData/cases-v2/one/work', 'userData/cases-v2/two/work', 'userData/speech', 'userData/t/empty', 'outside']) fs.mkdirSync(at(...folder.split('/')), { recursive: true });
+const data = at('userData', 'data-v2'), original = path.join(data, 'uploads', 'statement original.csv'), book = path.join(data, 'knowledge', 'cases', '1', 'originals', 'a.txt');
+const homes = ['one', 'two'].map(name => at('userData', 'cases-v2', name));
+const speech = at('userData', 'speech', 'model.bin'), scratch = at('userData', 't', 'work.txt'), mine = at('outside', 'mine.txt');
+for (const file of [original, book, scratch]) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL');
+fs.linkSync(original, path.join(data, 'uploads', 'second name.csv'));
+fs.writeFileSync(path.join(data, '中文 目录', '流水.csv'), 'SYNTHETIC');
+fs.writeFileSync(speech, 'speech'); fs.writeFileSync(mine, 'mine');
+for (let index = 0; index < 2000; index++) fs.writeFileSync(path.join(data, 'uploads', 'f' + index), 'SYNTHETIC');
+fs.writeFileSync(path.join(homes[1], 'work', 'note.txt'), 'SYNTHETIC ORIGINAL of another case');
+// What an Agent could have left in its folder: ways to the user's own files, which keep their access lists.
+fs.symlinkSync(at('outside'), path.join(homes[0], 'work', 'planted'), 'junction');
+fs.linkSync(mine, path.join(homes[0], 'work', 'planted.txt'));
+fs.linkSync(speech, path.join(homes[0], 'work', 'speech.bin'));
+const before = [lists(at('outside')), lists(mine).replace(mine, '')];
+
+const parts = { exe, userData: at('userData'), dataDir: data, scratch: at('userData', 't'), speech: at('userData', 'speech') };
+let guard = dataGuard(parts);
+let began = performance.now();
+await guard.protect();
+console.log('protected in', Math.round(performance.now() - began), 'ms');
+// A start that was cut short, or a file that came in with its old list: the next start makes it whole.
+tool('icacls', [path.join(data, 'uploads'), '/reset', '/t', '/c', '/q']);
+guard = dataGuard(parts);
+await guard.protect();
+for (let skip = 0; skip < slot; skip++) await guard.enter(homes[1]);
+const one = await guard.enter(homes[0]), two = await guard.enter(homes[1]);
+console.log('one lacks', one.wrap('', [])[1][1], 'two lacks', two.wrap('', [])[1][1]);
+assert.deepEqual([lists(at('outside')), lists(mine).replace(mine, '')], before, 'a planted link leads the stamp nowhere');
+console.log(lists(original), lists(path.join(data, '中文 目录', '流水.csv')));
+
+// The app itself, with the user's whole sign-in, still works on its data. An open database, as while the app runs.
+fs.writeFileSync(original + '.2', 'x'); fs.renameSync(original + '.2', original + '.3'); fs.unlinkSync(original + '.3');
+const database = fs.openSync(path.join(data, 'database'), 'w+'); // Nothing is open in the temporary folder.
+
+const [short] = cmd('for %I in ("' + original + '") do @echo %~sI').stdout.trim().split(/\r?\n/);
+const report = at('outside', 'report.json');
+const inside = fileURLToPath(new URL('inside.mjs', import.meta.url));
+const ran = tool(...one.wrap(process.execPath, [inside, JSON.stringify({ userData: at('userData'), data, original, short: short.includes('~') ? short : null,
+  home: homes[0], other: homes[1], outside: at('outside'), scratch, speech, runner, report })]));
+if (ran.status !== 0) console.log('inside', ran.status, ran.stdout, ran.stderr);
+const found = JSON.parse(fs.readFileSync(report, 'utf8'));
+const open = [...Object.entries(found.open).filter(([, value]) => value).map(([name]) => name), ...Object.entries(found.later).filter(([, file]) => fs.existsSync(file)).map(([name]) => name)];
+const broken = Object.entries(found.works).filter(([name, value]) => !value && found.notes[name] !== '"not installed"').map(([name]) => name);
+console.log('TRIED', Object.keys(found.open).concat(Object.keys(found.later)).join(' | '));
+console.log('OPEN', open, 'BROKEN', broken, 'WORKS', Object.entries(found.works).filter(([, value]) => value).map(([name]) => name).join(' | '));
+console.log('STARTED BY WINDOWS WITH THE WHOLE SIGN-IN', Object.fromEntries(Object.entries(found.brokered).map(([name, file]) => [name, fs.existsSync(file)])));
+for (const name of [...open, ...broken]) console.log('NOTE', name, found.notes[name]);
+
+// A plain exit code comes through; an unknown group never starts the command.
+assert.equal(tool(...one.wrap('cmd.exe', ['/c', 'exit 7'])).status, 7);
+const refused = tool(exe, ['run', 'S-1-5-99-1', '--', 'cmd.exe', '/c', 'echo started']);
+assert.equal(refused.status, 125); assert.ok(!refused.stdout.includes('started'));
+// 终端 belongs to no case: its own folder and nothing else.
+fs.mkdirSync(at('userData', 'cases-v2', 't-1'));
+const outside = await guard.outside(at('userData', 'cases-v2', 't-1'));
+const probe = (host, file) => tool(...host.wrap(process.execPath, ['-e', 'console.log(require("fs").readFileSync(process.argv[1],"utf8"))', file])).stdout.includes('SYNTHETIC');
+fs.writeFileSync(at('userData', 'cases-v2', 't-1', 'own'), 'SYNTHETIC');
+assert.ok(probe(outside, at('userData', 'cases-v2', 't-1', 'own')));
+for (const file of [original, scratch, path.join(homes[1], 'work', 'note.txt')]) assert.ok(!probe(outside, file));
+assert.ok(probe(two, path.join(homes[1], 'work', 'note.txt')), 'a Host reads its own case');
+await two.leave();
+assert.ok(!probe(two, path.join(homes[1], 'work', 'note.txt')), 'a process left over from a closed case has lost its folder');
+// After a restart of the app the slots are given out anew: never the one a left-over process still has.
+{
+  const former = dataGuard(parts), old = await former.enter(homes[0]);
+  const [file, args] = old.wrap(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  const stays = spawn(file, args, { stdio: 'ignore', windowsHide: true });
+  for (let turn = 0; turn < 50 && !tool(exe, ['held', 'S-1-5-15,S-1-5-1000']).stdout.trim(); turn++) await new Promise(resolve => setTimeout(resolve, 100));
+  const later = dataGuard(parts), next = await later.enter(homes[1]);
+  assert.notEqual(next.wrap('', [])[1][1], old.wrap('', [])[1][1], 'the slot of a left-over process is not given out');
+  assert.ok(!probe(old, path.join(homes[1], 'work', 'note.txt')), 'a left-over process does not reach the next case');
+  await next.leave(); stays.kill();
+}
+await one.leave();
+
+assert.equal(fs.readFileSync(original, 'utf8'), 'SYNTHETIC ORIGINAL');
+assert.equal(fs.readFileSync(book, 'utf8'), 'SYNTHETIC ORIGINAL');
+assert.equal(fs.readFileSync(speech, 'utf8'), 'speech');
+fs.closeSync(database);
+// The user, as in Explorer: a copy is an ordinary folder, a move works, and it can all be deleted.
+assert.equal(cmd('xcopy /e /i /q /h "' + data + '" "' + at('outside', 'copy') + '"').status, 0);
+assert.ok(probe(one, at('outside', 'copy', 'uploads', 'statement original.csv')), 'a copy carries no stamp');
+assert.equal(cmd('move "' + data + '" "' + data + '-moved"').status, 0);
+assert.equal(cmd('rd /s /q "' + data + '-moved"').status, 0);
+assert.ok(!fs.existsSync(data + '-moved'));
+
+// A disk without access lists is told, not trusted (an administrator's part of the test: it makes a small disk).
+if (tool('net', ['session']).status === 0) {
+  const disk = at('fat.vhd'), script = at('disk.txt');
+  const diskpart = text => { fs.writeFileSync(script, text); return tool('diskpart', ['/s', script]); };
+  const made = diskpart(`create vdisk file="${disk}" maximum=64\nselect vdisk file="${disk}"\nattach vdisk\ncreate partition primary\nformat fs=fat32 quick\nassign letter=V\n`);
+  assert.ok(fs.existsSync('V:\\'), made.stdout);
+  try {
+    fs.mkdirSync('V:\\userData\\data-v2', { recursive: true }); fs.mkdirSync('V:\\userData\\t');
+    await assert.rejects(dataGuard({ ...parts, userData: 'V:\\userData', dataDir: 'V:\\userData\\data-v2', scratch: 'V:\\userData\\t', speech: undefined }).protect(), { code: 'data_unprotected' });
+    console.log('a FAT32 disk is refused');
+  } finally { diskpart(`select vdisk file="${disk}"\ndetach vdisk\n`); }
+}
+assert.deepEqual(broken, []);
+assert.deepEqual(open.filter(name => !KNOWN.includes(name)), []);
+fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+console.log('attack test passed');

@@ -16,6 +16,7 @@ import re
 from typing import NamedTuple
 
 from ... import table_amount_sign, table_financial, table_import
+from . import import_columns
 
 EXAMPLES = 3
 # As for a party's accounts (table_import.party_account_values): four cells in five fit.
@@ -115,12 +116,26 @@ class Column:
         self.written = self._long = 0
         self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
+        # A flag's first few values: the first two rows of each, every one followed by the postings beside it.
+        self._places, self._before, self._open = {}, None, None
         self._numbers = table_import.RowNumbers() if "trade_no" in fields else None
         self._known = {}  # what a repeated text says, for this column's lifetime only
 
     def add(self, row, text, kind="text"):
         original = "" if text is None else str(text)
         text = original.strip()
+        before, self._before = self._before, row
+        if self._open is not None:
+            self._open.append(row)
+            self._open = None
+        # A minus sign is a flag as well as a dash for nothing: its places are shown beside those of the
+        # other values, and it still counts for nothing.
+        if "direction" in self.examples and (text == "-" or text and not _NOTHING.fullmatch(text)) and (
+                len(text) <= import_columns.FLAG_CHARS
+                and (len(self._places.keys() - {"-"}) < import_columns.FLAG_VALUES or text == "-" or text in self._places)):
+            if len(places := self._places.setdefault(text, [])) < 2:
+                self._open = [row] if before is None else [row, before]
+                places.append(self._open)
         if kind != "formula" and (not text or _NOTHING.fullmatch(text)):
             return
         self.written += 1
@@ -141,6 +156,12 @@ class Column:
                 self.unread[field] += 1
                 if len(self.examples[field]) < EXAMPLES:
                     self.examples[field].append((row, original))
+
+    @property
+    def places(self):
+        """For each of the first different values of a column that may be a flag, in the order met: its first two
+        rows, each followed by the postings before and after it."""
+        return list(self._places.values())
 
     @property
     def blank(self):
@@ -237,8 +258,9 @@ def survey(session, wanted, live=lambda: True):
                         header, _last, read = regions[place]
                         if row in rows and row > header:
                             for column, counted in read.items():
-                                if column in cells:
-                                    counted.add(row, cells[column][1], cells[column][0])
+                                # A cell the original does not have is a posting all the same.
+                                kind, text = cells.get(column, ("text", None))
+                                counted.add(row, text, kind)
                 except errors:
                     continue
                 found.update({(member, header): read for header, _last, read in regions})

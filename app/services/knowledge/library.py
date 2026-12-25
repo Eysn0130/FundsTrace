@@ -11,7 +11,8 @@ import re
 
 from . import paths
 from .evidence import check_citations
-from .materials import READER, carriers, reread, save_original, read_original
+from .materials import READER, SourceUnavailable, carriers, lost, reread, save_original, read_original
+from .relay import unanswered
 from .review import StoredRevision, folded_slug, page_base, project
 from .engine import WeKnora, read, write, port
 
@@ -152,16 +153,22 @@ def wait_document(store, did, provider, progress, timeout=2700):
     deadline = time.monotonic() + timeout
     seen = None
     settled = 0
+    looked = time.monotonic()
     while time.monotonic() < deadline:
         if getattr(provider, "model_failed", False):
             raise RuntimeError("Local model failed repeatedly")
         row = store.api("/knowledge/" + did)
         phase = row["parse_status"]
         calls = provider.summarize()
+        waiting = bool(getattr(provider, "waiting", False))
+        now = time.monotonic()
+        if waiting:
+            deadline += now - looked  # the limit is for the work, not for the wait for the model
+        looked = now
         tasks = pending(store) if phase == "completed" else {}
-        current = (phase, row.get("pending_subtasks_count"), calls["count"], calls["inflight"], tasks)
+        current = (phase, row.get("pending_subtasks_count"), calls["count"], calls["inflight"], tasks, waiting)
         if current != seen:
-            progress("processing", phase=phase, pending=current[1], calls=calls, wiki_tasks=tasks)
+            progress("processing", phase=phase, pending=current[1], calls=calls, wiki_tasks=tasks, waiting=waiting)
             seen = current
         if phase in ("failed", "cancelled", "deleting"):
             error = row.get("error_message", "").lower()
@@ -213,7 +220,7 @@ def stage(root, old, operation=None):
         shutil.copytree(root / old / "data", folder / "data")
         shutil.copyfile(root / old / "binding.json", folder / "binding.json")
         if (root / old / "originals").is_dir():
-            shutil.copytree(root / old / "originals", folder / "originals")
+            shutil.copytree(root / old / "originals", folder / "originals", ignore_dangling_symlinks=True)
     return head, folder
 
 
@@ -284,6 +291,7 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
     old = before["head"]
     view = snapshot(root, old)
     docs = list(view["documents"])
+    missing = lost(root / old, docs) if old else set()
     known = {d["sha256"] for d in docs}
     batch = []
     for name, data in inputs:
@@ -321,6 +329,8 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         if not old:
             bound = store.create(provider.port, provider.key, provider.model, embedding)
             write(folder / "binding.json", bound)
+        else:
+            store.keep_waiting(read(folder / "binding.json").get("embedding"))
         if index_only:
             set_wiki_mode(store, False)
         progress("ready", prior=len(docs))
@@ -367,7 +377,7 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
                 carrier = original_copy(store, part)
                 if part.get("engine_sha256", doc["sha256"]) == doc["sha256"]:
                     save_original(folder, doc["sha256"], carrier)
-            reread(folder, doc)
+            _readable(folder, doc, missing)
         previous = view
         view = consistent_view(store, docs)
         preserve_notes(previous, view)
@@ -387,10 +397,11 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         grounded = {r.partition("|")[0] for p in view["pages"] for r in p.get("source_refs") or []}
         if any(part["id"] not in grounded for d in docs if not d.get("index_only") for part in d.get("parts") or [d]):
             raise RuntimeError("No generated Wiki page with this document as a source")
-    verify_candidate(root, head, view, engine=engine)
-    if any(c.get("code") != 200 or c.get("finish") == "length" or c.get("transport")
-           for c in provider.calls[call_start:] if c["role"] in ("wiki", "embedding")):
-        raise RuntimeError("Incomplete model request in this batch")
+    verify_candidate(root, head, view, engine=engine, missing=missing)
+    lacking = unanswered([c for c in provider.calls[call_start:] if c["role"] in ("wiki", "embedding")])
+    if lacking:
+        raise RuntimeError("Incomplete model request in this batch" if lacking == "length" else
+                           "Unanswered model request in this batch")
     progress("cold_verified", **counts)
     if before != state(root):
         raise RuntimeError("Library changed before publication")
@@ -401,7 +412,17 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
     return view
 
 
-def verify_candidate(root, head, view, *, engine):
+def _readable(folder, doc, missing):
+    """Check a stored original. Only one that was already unreadable before this change may stay so: its document
+    and the pages that use it are withheld (review.project), the rest of the library goes on."""
+    try:
+        reread(folder, doc)
+    except SourceUnavailable:
+        if doc["id"] not in missing:
+            raise
+
+
+def verify_candidate(root, head, view, *, engine, missing=frozenset()):
     folder, docs = root / head, view["documents"]
     check_database(folder)
     with serve(root, head, engine=engine) as cold:
@@ -412,7 +433,7 @@ def verify_candidate(root, head, view, *, engine):
         if tools != ["read_document", "search_knowledge", "wiki_read_page", "wiki_search"]:
             raise ValueError("Unverified MCP binding")
         for doc in docs:
-            reread(folder, doc)
+            _readable(folder, doc, missing)
             for segment in doc.get("parts") or [doc]:
                 original_copy(cold, segment)
                 did = segment["id"]
@@ -456,18 +477,18 @@ def resolve_page(root, before, page_id, resolved, progress, *, engine, operation
     if match.get("reviewed") != resolved or match["content"] != selected["content"]:
         raise ValueError("Review projection changed")
     progress("candidate")
-    verify_candidate(root, head, result, engine=engine)
+    verify_candidate(root, head, result, engine=engine, missing=lost(root / old, raw["documents"]))
     progress("cold_verified")
     return head, change
 
 
-def verify_snapshot(root, head, *, engine):
+def verify_snapshot(root, head, *, engine, missing=frozenset()):
     if not re.fullmatch(r"edition-[0-9a-f]{12}", head) or (root / head).resolve() != root / head:
         raise ValueError("Invalid edition")
     current = snapshot(root, head)
     try:
         check_citations(current)
-        verify_candidate(root, head, current, engine=engine)
+        verify_candidate(root, head, current, engine=engine, missing=missing)
         project(current, root / head, workspace=True)
     except Exception as error:
         raise ValueError("Previous edition cannot be re-opened safely") from error
@@ -538,6 +559,19 @@ def restore(root, base, *, engine):
     view = verify_snapshot(root, target, engine=engine)
     switch(root,base,[*base["lineage"],target],remaining,base.get("branches",[]))
     return view
+
+
+def supply(root, version, sha, data):
+    """Put a missing or damaged original back in every edition that registers it. The bytes are those of `sha`."""
+    chains = [version["lineage"], version.get("undone", []),
+              *(b[key] for b in version.get("branches", []) for key in ("lineage", "undone") if b.get(key))]
+    for head in dict.fromkeys(head for chain in chains for head in chain):
+        try:
+            registered = any(doc["sha256"] == sha for doc in snapshot(root, head)["documents"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # an old edition that cannot be opened anyway
+        if registered:
+            save_original(root / head, sha, data)
 
 
 def size(folder):

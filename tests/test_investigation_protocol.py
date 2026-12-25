@@ -90,14 +90,15 @@ def test_gateway_host_mismatch_is_retryable_even_after_a_corrected_submission(ve
     assert provider.last_review_tool_progress == (0, 0) and provider.official_review_receipt is None
 
 
-@pytest.mark.parametrize("name,bad,stage,path", [
-    (GROUP, {"target": "G9"}, "tool_arguments_invalid", "review_tool_refused"),
-    (wire.SUBMIT, {**GOOD, "basis": []}, "verdict_invalid", "review_verdict_refused"),
+@pytest.mark.parametrize("name,bad,stage,path,tries", [
+    # A tool's arguments may be corrected twice in a row; a final answer once.
+    (GROUP, {"target": "G9"}, "tool_arguments_invalid", "review_tool_refused", 3),
+    (wire.SUBMIT, {**GOOD, "basis": []}, "verdict_invalid", "review_verdict_refused", 2),
 ])
-def test_two_refusals_end_the_review_without_a_read(name, bad, stage, path):
-    result, provider, reads, seen = _agent([calls(name, bad), calls(name, bad, "c2")], budget=1)
+def test_refusals_past_their_limit_end_the_review_without_a_read(name, bad, stage, path, tries):
+    result, provider, reads, seen = _agent([calls(name, bad, f"c{number}") for number in range(tries)], budget=1)
     assert result.reason == "investigation_reply_invalid" and result.counts["review_stage_" + stage] == 1
-    assert result.counts[path] == 2 and not reads and len(seen) == 2
+    assert result.counts[path] == tries and not reads and len(seen) == tries
     assert provider.last_review_tool_progress == (0, 0) and provider.official_review_receipt is None
 
 
@@ -139,8 +140,8 @@ def test_mixed_calls_after_a_refusal_are_never_run():
     assert provider.last_review_tool_progress == (0, 0)
 
 
-@pytest.mark.parametrize("retry", [False, True], ids=["two-invalid-calls", "unreadable-followup"])
-def test_same_preview_retries_a_broken_exchange_but_not_two_invalid_calls(client, make_case, runtime, retry):
+@pytest.mark.parametrize("retry", [False, True], ids=["invalid-calls-past-the-limit", "unreadable-followup"])
+def test_same_preview_retries_a_broken_exchange_but_not_invalid_calls_past_the_limit(client, make_case, runtime, retry):
     raw = ("标记,另列,交易时间,交易金额,账号,对方账号,对方户名\n"
            "J,SYN-B,2026-01-01 10:00:00,100.25,SYN-A,SYN-C,乙\n"
            "D,SYN-D,2026-01-01 10:05:00,22.50,SYN-A,SYN-E,丙\n").encode()
@@ -152,7 +153,7 @@ def test_same_preview_retries_a_broken_exchange_but_not_two_invalid_calls(client
         replies += [b"data: broken\n\n", blind, calls("compare_columns", {"column": 1, "other": 2}),
                     gate.says({"answer": "NONE"})]
     else:
-        replies.append(calls("compare_columns", bad, "c2"))
+        replies += [calls("compare_columns", bad, "c2"), calls("compare_columns", bad, "c3")]
     def choose(tag, material, question, options):
         return models.Choice("direction" if tag == "d1-2b" and question.startswith("第1列") else "NONE", .95)
 
@@ -170,7 +171,7 @@ def test_same_preview_retries_a_broken_exchange_but_not_two_invalid_calls(client
             assert counts["review_stage_native_stream_unreadable"] == 1 and counts["review_tool_refused"] == 1
         else:
             assert (row["outcome"], row["reason"]) == ("undecided", "investigation_reply_invalid")
-            assert counts["review_stage_tool_arguments_invalid"] == 1 and counts["review_tool_refused"] == 2
+            assert counts["review_stage_tool_arguments_invalid"] == 1 and counts["review_tool_refused"] == 3
         assert counts["review_tools_executed"] == counts["review_tools_forwarded"] == 0
         assert "两个不同的列号" in seen[-1]["messages"][-1]["content"]
         url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"

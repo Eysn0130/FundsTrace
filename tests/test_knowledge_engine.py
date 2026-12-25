@@ -126,3 +126,36 @@ def test_an_engine_that_exits_at_start_leaves_its_last_log_lines_on_the_error(tm
         store.start({"aes": "a" * 32, "password": "p"})
     # Only this start's lines that name a failure, each cut to 200 characters.
     assert caught.value.engine_log == "open dict failed\n" + ("panic: " + "0" * 300)[:200]
+
+
+def test_a_library_made_earlier_gets_the_long_wait_and_nothing_else(tmp_path, monkeypatch):
+    old = {"id": "emb-1", "name": "embed-m", "type": "Embedding", "source": "remote", "description": "",
+           "parameters": {"provider": "openai", "base_url": "http://127.0.0.1:5/v1", "spec": {"compat": {"max_batch_size": 4}}}}
+    kept, sent = dict(old), []
+
+    def request(port, path, body=None, key=None, method=None):
+        assert path == "/api/v1/models/emb-1"
+        if body is not None:
+            sent.append((method, body))
+            kept.update(body)
+        return {"success": True, "data": dict(kept)}
+
+    monkeypatch.setattr(engine, "request", request)
+    store = engine.WeKnora(tmp_path, tmp_path)
+    store.keep_waiting("")
+    assert not sent
+    store.keep_waiting("emb-1")
+    [(method, body)] = sent
+    assert method == "PUT" and body["parameters"] == {**old["parameters"], "spec": {
+        "compat": {"max_batch_size": 4, "request_timeout_seconds": engine.EMBEDDING_WAIT}}}
+    store.keep_waiting("emb-1")
+    assert len(sent) == 1
+    # No other model, and nothing below this one, is reachable.
+    for path in ("/models/emb-2", "/models/emb-1/credentials"):
+        with pytest.raises(ValueError, match="not allowed"):
+            store.api(path)
+
+    kept = dict(old)
+    monkeypatch.setattr(engine, "request", lambda *args, **kwargs: {"data": dict(old)})
+    with pytest.raises(ValueError, match="not kept"):
+        store.keep_waiting("emb-1")

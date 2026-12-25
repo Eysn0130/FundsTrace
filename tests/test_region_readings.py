@@ -57,7 +57,7 @@ places = pytest.mark.parametrize("path,member", PLACES, ids=["alone", "archive",
 
 @places
 def test_an_admitted_column_fills_an_open_field(path, member):
-    content = _table((*HEAD, "本次余额"), (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1", "99.50"))
+    content = _table((*HEAD, "当前余额"), (ACCOUNT, "2026-03-01 09:00:00", "12.50", "收入", OTHER, "N1", "99.50"))
     assert [row["balance"] for row in _read(content, path=path)["rows"] if str(row["amount"]) == "12.50"] == [None]
     chosen = lambda basis: {(member, 1): {"balance": (7, basis)}}
     with pytest.raises(ServiceError):
