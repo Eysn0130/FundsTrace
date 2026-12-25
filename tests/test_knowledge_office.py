@@ -207,7 +207,9 @@ def test_a_hidden_column_does_not_silence_the_visible_cells_beside_it(tmp_path):
     assert _held(tmp_path, "台账.xlsx", _sheet(cells, hide="B"), GONE)
     row = materials.prepare("台账.xlsx", data, with_cells=True)[2][1]
     assert row["where"] == "Sheet · 第 2 行（隐藏列 C）" and "aside" not in row
-    assert [row["text"][a:b] for a, b in row["veiled"]] == ["C2　2025-03-04"]
+    assert [row["text"][a:b] for a, b in row["veiled"]] == ["2025-03-04"]
+    first = {"A1": "签订日期", "B1": "合同编号", "C1": "合同金额", "A2": "2025-03-04", "B2": "QH-RV-12", "C2": "人民币 3,001.00 元"}
+    assert not _held(tmp_path, "台账.xlsx", _sheet(first, hide="A"), GONE)
     # The hidden cell still speaks about its own row.
     void = {**cells, "C1": "状态", "C2": "已作废", "D1": "签订日期", "D2": "2025-03-04"}
     assert _held(tmp_path, "台账.xlsx", _sheet(void, hide="CD"), GONE)

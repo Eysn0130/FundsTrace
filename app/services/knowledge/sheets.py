@@ -413,14 +413,15 @@ class Workbook:
 
     @staticmethod
     def _row(where, cells, cell_rows):
-        """(place, text, [start, end] of each cell in the text)."""
+        """(place, text, [start, end] of each cell's value in the text)."""
         if cell_rows is not None:
             cell_rows[where] = cells
         text, spans = "", []
         for cell in cells:
             text += " | " * bool(text)
-            spans.append([len(text), len(text) + len(cell["coordinate"]) + 1 + len(cell["value"])])
-            text += f"{cell['coordinate']}　{cell['value']}"
+            text += f"{cell['coordinate']}　"
+            spans.append([len(text), len(text) + len(cell["value"])])
+            text += cell["value"]
         return where, text, spans
 
     def value(self, cell, where, gone):
