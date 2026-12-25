@@ -175,7 +175,8 @@ test('the ways an invention is put, the ways a correct answer is put', async () 
     '付款方：北京科技有限公司', '付款方：上海贸易有限公司', '付款方：北京贸易公司', '由深圳科技有限公司支付', '大华测试贸易有限公司']) assert.equal(missing(said).length, 1, said + ' ' + missing(said));
   for (const said of ['收据显示北京测试贸易有限公司支付了 8,600.00 元', '付款单位北京测试贸易有限公司', '付款方（北京测试贸易有限公司）', '这是一份北京测试贸易有限公司的收据', '盖有北京测试贸易有限公司印章', '通过工商银行转账', '使用工商银行账户',
     '请提供公司名称', '去当地医院核实', '这家公司和对方公司', '合计 12 笔', '金额：8600', '| 金额 | 8,600.00 |', '账号 6222****7890', '尾号 7890', '2026.03.05', '20260305', '2026-03-05 付款', '收款人：手写', '收款人：原件未写', '经办人：同经办人',
-    '收款人\n\n另外请核对', '人民币捌仟陆佰元整', '约 0.86 万元', '金额：**8,600.00** 元', '账号 **6222 0000 1111 7890**', '账号 6222 **** 7890', '一家贸易公司', '北京公司', '收到 2 件材料', '付款 2 期', '| 收款笔数 |\n| --- |\n| 2 |', '- 高频转账：无']) assert.deepEqual(missing(said), [], said);
+    '收款人\n\n另外请核对', '人民币捌仟陆佰元整', '约 0.86 万元', '金额：**8,600.00** 元', '账号 **6222 0000 1111 7890**', '账号 6222 **** 7890', '一家贸易公司', '北京公司', '收到 2 件材料', '付款 2 期', '| 收款笔数 |\n| --- |\n| 2 |', '- 高频转账：无', '| 类别 | 占比 |\n| --- | --- |\n| 合计 | 100% |\n| 货款 | 75% |', '合计 100%', '首期付款 50%，尾款 50%', '付款 12.50 %',
+    '共 12 名股东', '共 12 章', '合计 12 名', '共 12 平方米', '收到 12 本']) assert.deepEqual(missing(said), [], said);
   // What the Agent itself put in comes back as no evidence.
   const own = [user('读一下 收据.pdf'), ...used('pwsh', {command:'name="张建国"; print("收款人："+name, "金额 %.2f 元" % 9600)'}, '收款人：张建国 金额 9600.00 元')];
   assert.deepEqual(missing('收款人：张建国，9,600.00 元', own).sort(), ['9,600.00 元', '张建国'].sort());
@@ -202,11 +203,14 @@ test('dates in the forms of statements and contracts, limits in commands, and ra
   assert.deepEqual(missing('2026年3月5日', file('2026年3月\n3月5日 付款\n打印 2026-04-01')), []);
   const now = new Date();
   assert.deepEqual(missing(`截至今天（${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日）`, file('打印 2020-04-01')), []);
-  for (const command of ["pd.set_option('display.width', 3000)", '$t.Substring(0, 3000)', 'if len(t) > 3000: print("金额")', 'print("金额", t[:min(len(t),3000)])', 'range(1, 3000)', 'head -3000 a.txt', 'print("金额", t[i:i+3000])', "os.environ['COLUMNS']='3000'"])
+  for (const command of ["pd.set_option('display.width', 3000)", '$t.Substring(0, 3000)', 'if len(t) > 3000: print("金额")', 'print("金额", t[:min(len(t),3000)])', 'range(1, 3000)', 'head -3000 a.txt', '$n = [Math]::Min(3000, $t.Length); $t.Substring(0, $n)', '$r = 3000', '$t.Substring(0,3000)', 'range(0,3000)', 't[0,1000]; t[0,3000]', 'print("金额", t[i:i+3000])', "os.environ['COLUMNS']='3000'"])
     assert.deepEqual(missing('支付 3,000.00 元', file('支付 3,000.00', command)), [], command);
   for (const command of ['amount = 9600', 'print("金额 %.2f 元" % 9600)', 'print("金额", 9600)', 'print("9,600.00")']) assert.deepEqual(missing('9,600.00 元', file('9600.00', command)), ['9,600.00 元'], command);
   assert.deepEqual(missing('收款人：张建国', [user('收款人是张建国吗？'), ...used('pwsh', {command:"print('张建国', '张建国' in t)"}, '张建国 False')]), ['张建国']);
   assert.deepEqual(missing('收款人：周测试', file('收款人：周测试', 'Get-Content "北京测试公司\\周测试收据.txt"')), []);
+  assert.deepEqual(missing('2026年4月9日', file('打印 2026-03-01\n利率 4.9，条款 1.2.10')), ['2026年4月9日']);
+  assert.deepEqual(missing('收款人：张建国', file('收款人:张建国', 'echo 收款人:张建国>a.txt; cat a.txt')), ['张建国']);
+  assert.deepEqual(missing('大华测试源贸易有限公司', file('北京测试源贸易有限公司')), ['大华测试源贸易有限公司']);
   const silent = [];
   for (const a of '璐璇婧昊鑫淼瑾') for (const b of '虹鸿洪峰璇娜敏静') for (const cut of [1, 2]) {
     const text = decode(Buffer.concat([Buffer.from('收款人：李' + a + b).subarray(0, -cut), Buffer.from(' 600.00')]));

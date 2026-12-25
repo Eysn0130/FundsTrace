@@ -208,9 +208,10 @@ const COIN = '(?:人民币|USD|US\\$|RMB|CNY|HKD|EUR|JPY|GBP|[¥$€£])';
 const SUM = '(?:金额|合计|总计|共计|小计|总额|余额|实付|实收|应付|应收|单价|价款|货款|税额|押金|定金|总价|价格|费用|本金|利息|借款|付款|支付|收款|转账|付了|收到|共)';
 const COUNT = /^\s*(?:笔|张|页|行|条|个|人|次|份|年|月|日|号|天|项|户|家|种|列|字|件|期|封|套|台|处|组|批|小时|分钟)/;
 const apart = text => text.replace(/(USD|RMB|CNY|HKD|EUR|JPY|GBP)(?=\d)/gi, '$1 ');
-const NUMBER = /(?<![A-Za-z\d.])(\d[\d,]*(?:\.\d+)?)(?:\s*([千万亿])(?!分))?(\s*(?:元|圆|块|美元|港币|港元|欧元|日元|英镑))?(?!\s*%)/g;
+const NUMBER = /(?<![A-Za-z\d.])((?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?!\d)(?:\.\d+)?)(?:\s*([千万亿])(?!分))?(\s*(?:元|圆|块|美元|港币|港元|欧元|日元|英镑))?(?![\d.,]*\s*%)/g;
 const GROUPS = /(?<=\d{3})[ -](?=\d{3})/g;
 const FILE = /[^\s"'“”「」《》，。；|()]{0,200}\.(?:pdf|docx?|xlsx?|pptx?|csv|tsv|txt|md|json|html?|png|jpe?g|py|ps1|zip|log)\b/gi;
+const GIVEN = new RegExp(FILE.source.replace('[^', '[^>:='), 'gi');
 // `amounts` are in 元; `shown` is what the digits themselves say, for an answer that gives them without a unit.
 function numbersIn(text) {
   text = apart(text);
@@ -321,7 +322,7 @@ function named(name, labelled, read, like) {
     }
     if (new RegExp(`(?:${REGION}|[省市县区新老大小东西南北])$`).test(before) && !(before.endsWith('中国') && /行$/.test(tail))) continue;
     // 大华测试公司 is not 北京测试公司, though both end alike.
-    if (before && !new RegExp('^' + REGION).test(one) && !NONE.has([...segments.segment(before)].at(-1).segment) && like(REGION + one.replace(/[()]/g, '\\$&'))) continue;
+    if (before && !new RegExp('^' + REGION).test(one) && !NONE.has([...segments.segment(before)].at(-1).segment) && like(REGION + one.replace(/[()]/g, '\\$&'))) return false;
     if (read(one) || like(core.replace(/[()]/g, '\\$&') + `[\\u4e00-\\u9fff()]{0,8}?(?:${kind})`)) return true;
   }
   return false;
@@ -342,7 +343,7 @@ const wantsMore = (mine, later) => {
 // The figures the Agent itself put into a command or a file. A bare whole number is one only where the
 // line speaks of money, and not where it is a limit, a size or a comparison.
 const LIMIT = /(?:\[[\w\s:+]*|-{1,2}(?:[A-Za-z][\w-]*[ =])?|[<>]=?\s*|[+*]\s*|\)\s*,\s*|\b(?:dpi|width|height|size|limit|timeout|max\w*|length|indent|count|rows?|cols?|n|read|range|head|tail|sleep|seek|substring|islice)\s*[=(,:]\s*(?:\d+\s*,\s*)?)$/i;
-const MONEY = new RegExp(`${SUM}|${COIN}|元`), VALUE = /(?:amount|amt|money|total|sum|price|fee|pay\w*|jine)["']?\s*[=:]\s*["']?$/i;
+const MONEY = new RegExp(`${SUM}|${COIN.replace('¥$', '¥')}|[$](?=\\d)|元`), VALUE = /(?:amount|amt|money|total|sum|price|fee|pay\w*|jine)["']?\s*[=:]\s*["']?$/i;
 function ownFigures(text, everything) {
   const found = new Set();
   for (const row of apart(text).split(/\n|;/)) {
@@ -382,7 +383,7 @@ export function unconfirmed(messages, said) {
         let given = block.arguments ?? '';
         try { given = Object.values(JSON.parse(given)).filter(v => typeof v === 'string').join('\n').replace(/\\n/g, '\n'); } catch { /* As it was sent. */ }
         // The name of a file that is read is not a statement about it.
-        given = plain(given).replace(FILE, ' ');
+        given = plain(given).replace(GIVEN, ' ');
         mine.push({tight:tight(given), figures:ownFigures(given, /write|edit|str_replace/i.test(block.name) && !CODE.test(block.arguments ?? '')), dates:datesIn(given)});
       }
     } else if (message.role === 'tool') {
@@ -410,7 +411,7 @@ export function unconfirmed(messages, said) {
   // A date is held to the file only where the file has dates that can be read.
   const dates = datesIn(answer);
   const now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join('-');
-  const unsure = results.some(r => /(?<![\d.-])\d{1,2}([/.-])\d{1,2}\1(?:\d{4}|\d\d)(?![\d.])/.test(r.text));
+  const unsure = results.some(r => /(?<![\d.-])\d{1,2}([/-])\d{1,2}\1(?:\d{4}|\d\d)(?![\d.])/.test(r.text));
   if (!unsure && results.some(r => !r.person && r.dates.size)) for (const [day, shown] of dates)
     if (day !== today && !results.some(r => (r.dates.has(day) || partly(day, r.tight)) && fresh(r, m => m.dates.has(day), theirDates.has(day)))) missing.add(shown);
   let undated = answer.replace(GROUPS, '');
@@ -425,7 +426,8 @@ export function unconfirmed(messages, said) {
     for (const match of row.matchAll(NUMBER)) {
       const [whole, digits, unit, yuan] = match, value = number(digits, unit), raw = digits.replace(/,/g, ''), before = row.slice(0, match.index);
       const after = row.slice(match.index + whole.length), last4 = /尾号\D{0,4}$/.test(before);
-      const counted = COUNT.test(after), column = cells.length > 0 && (columns[before.split('|').length - 1] || inRow);
+      // 共 12 名: of what was counted, not of money.
+      const counted = COUNT.test(after) || /(?:共|共计|合计|总计|收到)\s*$/.test(before) && /^\s*[\u4e00-\u9fff]/.test(after), column = cells.length > 0 && (columns[before.split('|').length - 1] || inRow);
       const called = !counted && (new RegExp(COIN + '\\s*$', 'i').test(before) || new RegExp(SUM + '(?:\\([^)]{0,10}\\)|大写|小写)?[\\s:=|是为约共了]*$').test(before) || column);
       // Page numbers, counts, versions, ports and status codes are no matter of what the file says.
       if (last4) { if (!ids.some(n => n.endsWith(raw)) && !amount(value, raw)) missing.add(whole.trim()); continue; }
@@ -445,7 +447,7 @@ export function unconfirmed(messages, said) {
 // A day that is written without its year or month: 2026年3月1日至31日, or 3月5日 under a heading with the year.
 const partly = (day, text) => {
   const [y, m, d] = day.split('-');
-  return new RegExp(`(?<!\\d)(?:${y}|${y.slice(2)}年)`).test(text) && new RegExp(`(?<!\\d)0?${m}(?:月|[-./])0?${d}(?!\\d)`).test(text) ||
+  return new RegExp(`(?<!\\d)(?:${y}|${y.slice(2)}年)`).test(text) && new RegExp(`(?<!\\d)(?:0?${m}[月/]0?${d}|${m.padStart(2, '0')}-${d.padStart(2, '0')})(?![\\d./-])`).test(text) ||
     new RegExp(`(?<!\\d)${y}[年./-]0?${m}[月./-]\\d{1,2}日?起?(?:至|到|~|-|—|、|和)+0?${d}(?!\\d|月|[./-]\\d)`).test(text);
 };
 // Whether the answer itself says that something could not be read, and not that all is well.
