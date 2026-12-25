@@ -19,7 +19,7 @@ def _script(name):
 census, probe = _script("rule_path_census"), _script("model_portability_probe")
 
 
-def _book(path, clock="时刻", currency="资金币别", extra=""):
+def _book(path, clock="业务时刻", currency="资金币别", extra=""):
     rng, balance = random.Random(5), 900000
     rows = [f"交易日期,{clock},本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,账户余额,{currency},柜员号{extra and ',' + extra}"]
     for n in range(24):
@@ -56,7 +56,7 @@ def test_a_wrong_column_that_passes_is_counted_with_its_place_only(client, tmp_p
     census.look(found, client, 3, _book(tmp_path / "合成二.csv", currency="币种"))
     assert found.report()["paths"]["currency"]["wrong_supported"] == 1
     assert found.passed == [{"file": 3, "member": 1, "header_row": 1, "field": "currency", "column": 6}]
-    # 没有一条核证成立时，时刻列留给模型，题面含原格，只写进本机文件。
+    # 没有一条核证成立时，业务时刻列留给模型，题面含原格，只写进本机文件。
     [question] = found.remaining
     assert found.natural["remaining"] == 1 and set(question["packet"]["questions"]["choice"]["criteria"]) >= {"time_part", "NONE"}
 

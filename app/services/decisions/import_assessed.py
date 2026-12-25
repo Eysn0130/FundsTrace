@@ -88,6 +88,7 @@ _NAMES_POSTING = re.compile(
     r"(?:本笔|该笔|每笔|实际|流水|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
     r"(?:的)?(?:日期时间|日期|日|时间点|时间|时点|时刻|时)|(?:tran|trans|txn|trx|transaction|trade)(?:date|time|datetime|ts|dt|when|day|timestamp)",
     re.I)
+_BARE_CLOCK = re.compile(r"时点|时刻|时间补充|时分秒|时分")
 # A date written inside a posting's number, and how many rows on how many days make it a witness.
 _DAY_INSIDE = re.compile(r"(?=(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])))")
 _WITNESS_ROWS, _WITNESS_DAYS, _NEAR_DAYS = 5, 2, 400
@@ -575,6 +576,9 @@ def verify(region, field, column, profile):
         return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]
+    if field == "time_part" and _BARE_CLOCK.fullmatch(table_import._norm(region.headings.get(column, ""))):
+        # 时刻 beside the day of the posting may be the clock of a run that evening: its cells do not tell.
+        return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
     path, moves = WHOLE, None
     if field in CHAINED:
         roles = {**_roles(region), field: column}

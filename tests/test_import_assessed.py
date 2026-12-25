@@ -404,11 +404,23 @@ def test_the_order_of_the_balance_never_shows_which_day_a_time_is(times):
     clocked, lambda i: f"{day(i, 1)} 02:{i:02d}:00",  # its own clock, or a run in the same order the night after
     lambda i: f"{day(i // 4 * 4 + 3)} 23:30:00", lambda i: "2026-03-01 08:00:00"])  # one stamp for several rows, a print
 def test_a_heading_that_names_no_event_leaves_the_time_to_the_user(heading, times):
-    assert not time_of(heading, times).supported
-    assert not time_of(heading, times, ("流水号", serial())).supported
+    constant, shifted = times(0) == times(11), times(0)[:10] != day(0)
+    assert time_of(heading, times).reason == (assessed.SHAPE if constant else assessed.DAY_UNWITNESSED)
+    assert time_of(heading, times, ("流水号", serial())).reason == (
+        assessed.SHAPE if constant else assessed.OTHER_DAY if shifted else assessed.DAY_UNWITNESSED)
     # Nor does it take the place of a time whose heading names the posting.
     beside = assessed.verify(dated("款项发生时间", clocked, extra=[(heading, times)], rows=12), "trade_time", 7, PROFILE)
     assert not beside.supported
+
+
+@pytest.mark.parametrize("heading, supported", [("时刻", False), ("时点", False), ("时分秒", False), ("时分", False),
+                                                ("业务时刻", True), ("本笔时点", True), ("交易时分秒", True)])
+def test_a_clock_of_its_own_column_needs_a_heading_that_says_whose_it_is(heading, supported):
+    # The run of the evening, beside the day of the posting.
+    table = region([[day(i), "SYN-A", "贷", "10.00", f"{100 + i * 10}.00", "货款"] for i in range(12)],
+                   asked={7}, extra=[(heading, [f"23:{30 + i}:05" for i in range(12)])])
+    result = assessed.verify(table, "time_part", 7, PROFILE)
+    assert result.supported if supported else result.reason == assessed.DAY_UNWITNESSED
 
 
 def test_a_clock_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
