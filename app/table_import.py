@@ -8145,6 +8145,9 @@ _MANY_CURRENCIES = re.compile("双币|多币|本外币")
 _ACCOUNT_WORDS = re.compile(
     r"(?:现[汇钞]|[钞汇]|一般|基本|专用|专户|结算|活期|定期|通知|储蓄|存款|保证金|资本金?|待核查|理财|外债|贷款|离岸|在岸|境内|境外|个人|单位|公司类|居民|非居民"
     r"|对公|对私|往来|经常|项目|验资|监管|托管|借记|信用|整存整取|零存整取|存折|存单|工资|已?冻结|正常|NRA|FTN|FTE|OSA|ACCOUNT|A/C|[账帐][户号]|[户卡]|[\s\d()\[\]【】\-_/])+", re.I)
+_ACCOUNT_BEGINS = re.compile(
+    r"[\s)\]】]*(?:(?:一般|基本|专用|对公|对私|个人|单位|现[汇钞]|[钞汇]|离岸|在岸|境[内外]|资本|经常|项目|待\w{1,4}?|放款|出口\w{1,4}?|外债|贷款|理财|监管|托管|验资|信用|借记|非?居民|[A-Z]{3})*"
+    r"(?:活期|定期|通知存款|储蓄|往来|存款|整存|零存|保证金|结算(?!公司|中心)|专户|存折|存单|[账帐][户号]|户口|一本通|current|account)|[户卡]\s*(?=[^\u4e00-\u9fffA-Za-z0-9]))", re.I)
 _NO_ACCOUNT_BEHIND = re.compile("(?:公司|商行|商店|店|厂|中心|集团|学院|协会|商会|酒店|超市|经营部|工作室|合作社|事务所|贸易|科技)[)\\]】]?$")
 _NAMED_IN_ACCOUNT = []
 _SOME_FOREIGN = "外币"  # foreign money, which is not said; "" is a name that may hold a currency's by chance
@@ -8177,10 +8180,9 @@ def _account_currencies_named(text, name=False):
     for found in mention.finditer(said):
         before, behind = _word_before(said, found.start()), said[found.end():]
         account = _ACCOUNT_WORDS.fullmatch(behind)
-        # 美元账户(合成公司) names the account, 美元户外用品公司 and 美元财富公司 a firm.
-        part = _ACCOUNT_WORDS.match(behind)
-        account = account or part and re.search("[账帐][户号]|[户卡]|活期|定期|存款|NRA", part[0]) and re.fullmatch(
-            "(?:.*[^\u4e00-\u9fffA-Za-z0-9])?", part[0][-1:] if re.match("[\u4e00-\u9fffA-Za-z0-9]", behind[part.end():]) else "", re.S)
+        # 美元账户(合成公司) and 港币储蓄户口 name the account, 美元户外用品公司 and 美元财富公司 a firm.
+        account = account or _ACCOUNT_BEGINS.match(behind) or (
+            said[:found.start()].rstrip()[-1:] in ("(", "[", "【") and behind.lstrip()[:1] in (")", "]", "】"))
         code = words.get(found[0], found[0])
         if not name:
             if _SAYS_NO_KIND.search(said[:found.start()]) or _HOLDER.fullmatch(before) or behind.startswith("兑换"):
@@ -8195,7 +8197,7 @@ def _account_currencies_named(text, name=False):
             if found[0] in _OTHER_CURRENCY_NAMES or not behind:
                 continue
             code = ""
-        elif not account and re.match("[\u4e00-\u9fff]", behind) and not re.search("(?:[账帐][户号]|[户卡])\\W*$", behind):
+        elif not account and re.match("(?![户卡])[\u4e00-\u9fff]|户外|卡[通拉]", behind) and not re.search("(?:[账帐][户号]|[户卡])\\W*$", behind):
             continue  # 韩元庆, 合成旭日元素餐厅.
         elif not account and (behind or before) or said == "韩元":
             code = ""
