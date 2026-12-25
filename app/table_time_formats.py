@@ -130,7 +130,7 @@ DOT_AFTER_DAY = re.compile(r"^(\d{8}|\d{4}-\d{1,2}-\d{1,2})\.0*$")
 # 2024-01-05 09时05分03秒, 20240105 9点05分: the clock in words behind a day in figures.
 _WORDED_CLOCK = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]+|\d{8}[ T]*|\d{4}年\d{1,2}月\d{1,2}日\s*)(\d{1,2})[时時点點](\d{1,2})分(?:(\d{1,2})秒?)?")
 # 2024-1-112:05: a day and an hour of three figures run together; 2024-1-11.05.03: a day and a dotted clock.
-_RUN_TOGETHER = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d)(\d)(?:(\d):.*|\.\d{1,2}(?:\.\d{1,2})?(?![\d.]))", re.S)
+_RUN_TOGETHER = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d)(\d)(?:(\d):.*|\.\d{1,2}(?:\.\d{1,2})?(?![\d.:：]))", re.S)
 _LONG_FRACTION = re.compile(r"(.*\d:\d{2}\.\d{6})\d{1,3}", re.S)
 
 

@@ -178,7 +178,9 @@ def test_a_time_with_another_or_no_meaning_stays_pending(client, cell):
     ("2024年1月1日12:05:03", "2024-01-01 12:05:03"), ("2024年1月11日2:05:03", "2024-01-11 02:05:03"),
     ("2024-01-059:05:03", "2024-01-05 09:05:03"), ("2024-1-176:08:55", "2024-01-17 06:08:55"),
     ("2024-01-05 09时05分03秒", "2024-01-05 09:05:03"), ("20240105 9时05分", "2024-01-05 09:05:00"),
-    ("2024年1月5日9点05分", "2024-01-05 09:05:00")])
+    ("2024年1月5日9点05分", "2024-01-05 09:05:00"),
+    # A dot before a clock with colons parts in one way: the day is sure, the clock is not guessed.
+    ("2024-01-11.09:05:03", "2024-01-11 00:00:00"), ("2024-11-28.15:38:15", "2024-11-28 00:00:00")])
 def test_a_clock_right_behind_the_day_never_lends_it_a_figure(client, cell, wall):
     """2024年1月1日12:05:03 was read as the 11th at 02:05:03, without a word."""
     from app import importer
