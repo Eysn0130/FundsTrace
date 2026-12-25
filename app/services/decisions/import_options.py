@@ -145,7 +145,7 @@ class Column:
 
     def speaks_for(self, field):
         """Whether nearly every written cell reads as `field`, whatever the heading says."""
-        return (self.unread[field] + self.untold[field]) * _FITTING <= self.written and self.allows(field)
+        return bool(self.written) and (self.unread[field] + self.untold[field]) * _FITTING <= self.written and self.allows(field)
 
     def allows(self, field, *, whole=True):
         """Whether the values leave `field` open. Rows seen only in part refute a use no cell fits, nothing less."""

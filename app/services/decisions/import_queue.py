@@ -512,9 +512,14 @@ def plan(case_id, import_id, preview, *, layout=None):
             roles = _column_roles(headings[n], profile, given)
             named = tuple(field for field in fields if field == PARTY_FIELD and table_import.party_account_heading(headings[n])
                           or field != PARTY_FIELD and field in import_columns.FIELDS or field in roles)
-            # The one item the table lacks may stand under any heading: there the cells must all speak for it.
-            if named or _missing(fields):
-                possible[n] = named, tuple(field for field in fields if field in named or field == _missing(fields))
+            # A heading that names another day or sum (起息日) is not asked for this one.
+            named = tuple(field for field in named if not import_assessed.names_other(field, headings[n], profile))
+            # The one item the table lacks may stand under any other heading: there the cells must speak for it.
+            lacking = _missing(fields)
+            if lacking and import_assessed.names_other(lacking, headings[n], profile):
+                lacking = None
+            if named or lacking:
+                possible[n] = named, tuple(field for field in fields if field in named or field == lacking)
             else:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
         if possible:
