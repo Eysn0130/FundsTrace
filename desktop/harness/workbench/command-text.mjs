@@ -289,7 +289,7 @@ export function unconfirmed(messages, said) {
       results.push({text:plain(text), own});
       if (ASIDE.test(name) || name.startsWith(prefix + 'case_') || /^read/i.test(name) && CODE.test(given)) continue;
       turn = true;
-      if (text.startsWith('【程序检查】')) damaged.push(plain(text.slice(text.indexOf('\n') + 1)));
+      if (text.startsWith('【程序检查】') || text.includes(DAMAGED)) damaged.push(plain(text.replace(/^【程序检查】.*\n/, '')));
       else if (/[\u4e00-\u9fff]/.test(text)) damaged = damaged.filter(before => wantsMore(before, plain(text)));
     }
   }
