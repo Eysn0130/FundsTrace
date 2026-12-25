@@ -193,6 +193,20 @@ def test_real_historical_mapping_change_still_rejects_pure_plan_cache(client,dat
     assert not list(Path(database.DATA_DIR).glob('funds-trace-binding-*'))
 
 
+@pytest.fixture
+def third_row_held(monkeypatch):
+    """A row listed again at the end of a table counts and is asked since the ruling of 2026-12-24, so nothing in this
+    table is held by itself any more. These tests are about the plan a hold is bound to: the last row is held here."""
+    from app.services import import_posting_overlap as overlap
+    bind = overlap.held_rows
+
+    def held(case, plan, rows, *args, **options):
+        found = bind(case, plan, rows, *args, **options)
+        return {*found, 3}
+
+    monkeypatch.setattr(overlap, "held_rows", held)
+
+
 def _terminal_preview(client, cid, *, zipped=False):
     from test_automatic_table_import import preview as upload
     from test_folder_evidence import archive
@@ -207,7 +221,7 @@ def _terminal_preview(client, cid, *, zipped=False):
 
 @pytest.mark.parametrize("zipped", [False, True])
 def test_preview_overlap_holds_are_shown_but_only_the_pristine_plan_is_reused(
-        client, database, make_case, monkeypatch, zipped):
+        client, database, make_case, monkeypatch, third_row_held, zipped):
     from app.services import import_posting_overlap as overlap
 
     cid = make_case("SYN temporary posting hold")
@@ -240,7 +254,7 @@ def test_preview_overlap_holds_are_shown_but_only_the_pristine_plan_is_reused(
 
 
 @pytest.mark.parametrize("limit", ["edits", "bytes"])
-def test_over_budget_holds_keep_the_bound_preview_and_reparse(client, make_case, monkeypatch, limit):
+def test_over_budget_holds_keep_the_bound_preview_and_reparse(client, make_case, monkeypatch, third_row_held, limit):
     cid = make_case("SYN over-budget hold")
     seen = observe(monkeypatch)
     monkeypatch.setattr(import_staging, "PREVIEW_EDIT_LIMIT" if limit == "edits" else "MEMORY_PAYLOAD_BYTES", 1)
@@ -253,7 +267,7 @@ def test_over_budget_holds_keep_the_bound_preview_and_reparse(client, make_case,
     assert seen['take'] == [False] and seen['parse_calls'] == 2
 
 
-def test_holds_cannot_hide_an_earlier_history_change(client, make_case, monkeypatch):
+def test_holds_cannot_hide_an_earlier_history_change(client, make_case, monkeypatch, third_row_held):
     cid = make_case("SYN history before overlap")
     history = imports._bind_table_plan_history
 
@@ -268,7 +282,7 @@ def test_holds_cannot_hide_an_earlier_history_change(client, make_case, monkeypa
 
 
 @pytest.mark.parametrize("damage", ["original", "record", "metadata"])
-def test_held_preview_rechecks_original_and_plan_before_any_write(client, database, make_case, damage):
+def test_held_preview_rechecks_original_and_plan_before_any_write(client, database, make_case, third_row_held, damage):
     from test_import_chunk_transactions import snapshot
 
     cid = make_case("SYN sealed hold")

@@ -382,7 +382,8 @@ def _opposite(case_id, ids):
     """The records that may book one of these again by currency, amount and day: ``[{mine, id}]``."""
     clock = transaction_time.sql_clock
     # The narrow stored rows: the effective projection is read for the few of one amount only.
-    return db.q_raw(f"""select m.id mine,f.id from flows m join flows f on f.case_id=m.case_id and f.amount=m.amount
+    book = source_ledger.settled_flows_sql(case_id)
+    return db.q_raw(f"""select m.id mine,f.id from {book} m join {book} f on f.case_id=m.case_id and f.amount=m.amount
             and f.currency is not distinct from m.currency and f.id<>m.id
             and ({clock("f")} is null or abs(datediff('day',{clock("f")},{clock("m")}))<=?)
         where m.case_id=? and m.id in (select unnest(?::bigint[]))""", [_PEER_DAYS, case_id, sorted(ids)])

@@ -110,7 +110,7 @@ def _competitors(case_id, own, peer, sample, low, high, names):
     paying = sample["self_account"] == sample["payer_account"]
     end = "payee" if paying else "payer"
     rows = db.q_raw(f"""select id, {end}_account peer_account, raw_{end}_account raw_peer, {end}_name peer_name,
-            id in (select flow_id from own_transfers where case_id=?) inside
+            own_transfer is not null or id in (select flow_id from own_transfers where case_id=?) inside
         from effective_flows where case_id=? and self_account=? and currency=? and amount=?
           and {"payer" if paying else "payee"}_account=self_account and trade_time between ? and ?""",
                     [case_id, case_id, own, sample["currency"], sample["amount"], low, high])

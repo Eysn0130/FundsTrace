@@ -7,6 +7,11 @@ it does not prove a copy, the later row was held in silence (no payment, no
 dot); under numbers that may be one, both rows counted without a dot. Both
 are pending now, like any other pending pair: each row counted, a dot on the
 pair (2+1 later). Every row is synthetic.
+
+Since posting-identity-v14 (ruling of 2026-12-24, 06:21Z) the rows of the bank
+workbook need no such pair: one account, second, amount, side, transaction
+number and balance after the posting are one posting, whichever file prints
+it. The direct CSV states neither number nor balance and keeps its pair.
 """
 import pytest
 
@@ -40,8 +45,9 @@ def _trial(client, case_id, blob, monkeypatch):
 def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
         client, database, make_case, monkeypatch, kind, special_first, variant):
     """On 27b3468: "same" gave (1, 0, 1) (the later row held, no dot), "possible" (2, 0, 0) (no dot).
-    Now both give (2, 1, 0) in either order: two payments, one pending pair, nothing held."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    Now both give one payment in either order, nothing pending or held: the direct rows by rule. The bank rows share
+    their transaction number and their balance: one payment, nothing pending."""
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special pending {kind} {special_first} {variant}")
     special, table = _by_original("direct" if kind == "direct" else "bank39", variant)
@@ -55,14 +61,18 @@ def test_a_row_a_special_source_cannot_prove_a_copy_is_counted_and_pending(
     steps = [load_special, lambda: _import(client, case_id, *table)]
     for step in steps if special_first else steps[::-1]:
         step()
-    assert _outcome(database, case_id) == (2, 1, 0)
+    assert _outcome(database, case_id) == ((2, 0, 0) if kind == "direct" else (1, 0, 0))
+    if kind == "direct":
+        # Both ends written in full on both, no own account: one payment by rule (ruling of 2026-12-24 on tables of payers).
+        assert database.q_raw("select count(*) n,count(distinct kept_id) kept from same_side_folds where case_id=?", [case_id]) == [
+            {"n": 2, "kept": 1}]
 
 
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
 def test_a_special_source_uploaded_again_stays_one_payment_without_a_dot(
         client, database, make_case, monkeypatch, kind):
     """Control: the same bytes again are proved copies of their own rows; nothing pending."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special again {kind}")
     special, _ = _by_original("direct" if kind == "direct" else "bank39", "same")
@@ -107,25 +117,30 @@ def _again(client, case_id, carrier, name, blob):
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
 def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
         client, database, make_case, monkeypatch, kind, special_first, carrier):
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case(f"Synthetic special again {kind} {special_first} {carrier}")
     special, table = _by_original("direct" if kind == "direct" else "bank39", "same")
     files = [special, table] if special_first else [table, special]
+    outcome = (2, 0, 0) if kind == "direct" else (1, 0, 0)
     for name, blob in files:
         _import(client, case_id, name, blob)
-    assert _outcome(database, case_id) == (2, 1, 0)
+    assert _outcome(database, case_id) == outcome
+    held = 0
     for name, blob in files:
         _again(client, case_id, carrier, name, blob)
-        assert _outcome(database, case_id) == (2, 1, 0), (carrier, name)
+        # An archive reads the bank workbook's own name otherwise than the file alone (F62): its row waits, no money added.
+        # So does the other file's where the workbook holds the payment both write; where the table holds it, neither.
+        held += kind == "bank39" and carrier in ("zip", "directory") and special_first
+        assert _outcome(database, case_id) == (*outcome[:2], held), (carrier, name)
 
 
-@pytest.mark.parametrize("earlier,outcome", [(False, (1, 0, 0)), (True, (1, 0, 1))], ids=["current", "earlier-program"])
-def test_a_bank_workbook_through_the_directory_then_alone_adds_nothing(client, database, make_case, monkeypatch, earlier, outcome):
+@pytest.mark.parametrize("earlier", [False, True], ids=["current", "earlier-program"])
+def test_a_bank_workbook_through_the_directory_then_alone_adds_nothing(client, database, make_case, monkeypatch, earlier):
     """B1: the same bytes through the directory entry, which resolves the accounts (F62), then as a
     single upload: one physical row of one original, never two payments (3beacb1: 2, no dot). Both
     entries read it alike now (F85) and the later row is a duplicate; the readings of v181 and the
-    directory differed, so there it could not be written as one and was held."""
+    directory differed, and the row was held there until its number and balance told it."""
     from test_folder_evidence import accepted
     if earlier:
         earlier_program(monkeypatch)
@@ -133,4 +148,4 @@ def test_a_bank_workbook_through_the_directory_then_alone_adds_nothing(client, d
     special, _ = _by_original("bank39", "same")
     accepted(client, case_id, [special], scope_bank=None)
     _import(client, case_id, *special)
-    assert _outcome(database, case_id) == outcome
+    assert _outcome(database, case_id) == (1, 0, 0)

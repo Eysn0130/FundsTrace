@@ -334,22 +334,20 @@ def test_public_lifecycle_round_trip_keeps_other_source_interpretations(client, 
     assert complete(client, cid, old)["stage"] == "done"
     before = database.q_raw("select * from flows where case_id=? order by id", [cid])
     current = frozen_preview(client, cid, archive, monkeypatch, profile=V3)
-    # The changed row is the registered physical row read with another
-    # mapping. Frozen v3 used to add it as a second flow of the same payment;
-    # it now stays pending, and a pair resting on it as witness is not proved.
+    # The changed row is the registered physical row read with another mapping: the same money of the same accounts at
+    # one moment, so it is that posting again and a pair may rest on it (ruling of 2026-12-24).
     witness = history_difference == "witness_summary"
-    assert current["table_summary"]["cancelled"] == (0 if witness else 2)
-    assert current["table_summary"]["reason_counts"]["conflicting_field"] == 1
+    assert current["table_summary"]["cancelled"] == 2
+    assert "conflicting_field" not in current["table_summary"]["reason_counts"]
     result = complete(client, cid, current)
     assert result["stage"] == "done", result
     current_records = client.get(f"/api/v1/cases/{cid}/sources/{current['import_id']}/report").json()["items"]
-    assert [(record["disposition"], record["reason_code"]) for record in current_records[1:3]] == (
-        [("unresolved", "cancellation_historical_conflict")] * 2 if witness else [("cancelled", "matched_cancellation")] * 2)
+    assert [(record["disposition"], record["reason_code"]) for record in current_records[1:3]] == [("cancelled", "matched_cancellation")] * 2
     changed = current_records[changed_number - 1]
-    assert (changed["disposition"], changed["reason_code"], changed["flow_id"]) == ("unresolved", "conflicting_field", None)
-    assert changed["details"]["counterparty_basis"] == import_posting_overlap.BASIS
+    assert (changed["disposition"], changed["reason_code"]) == ("duplicate", "transaction_valid")
     old_flow = database.q_raw("""select f.* from flows f join flow_sources s on s.flow_id=f.id
         where s.source_id=? and s.source_row=?""", [old["import_id"], changed_number])[0]
+    assert changed["flow_id"] == str(old_flow["id"])
     assert old_flow[field] == ("Synthetic historical witness summary" if witness else "SYN-HISTORICAL-OBSERVER")
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
@@ -416,8 +414,9 @@ def test_public_unresolved_v3_records_remain_portable_without_claiming_a_pair(
     # v5 used to add the witness under its other summary as a third flow of
     # the same physical row; the posting guard now keeps it pending.
     ("funds-trace-table-v5", 2, 2),
-    ("funds-trace-table-v6", 3, 2),
-    ("funds-trace-table-v7", 3, 2),
+    # One physical row read with another summary is the posting it was registered as (2026-12-24).
+    ("funds-trace-table-v6", 2, 2),
+    ("funds-trace-table-v7", 2, 2),
 ])
 @pytest.mark.parametrize("archive_profile", [V3, table_archive.PROFILE])
 def test_public_later_competing_original_preserves_proof_history_and_coverage_gap(
@@ -442,14 +441,12 @@ def test_public_later_competing_original_preserves_proof_history_and_coverage_ga
     later_job = complete(client, cid, revised.json())
     assert later_job["stage"] == "done"
     if archive_profile == table_archive.PROFILE:
-        # v4 protects both the witness and the cancelled original from a later
-        # competing interpretation; the explicit v3 expectations stay frozen.
-        expected_gaps, expected_flows = 3, 3
+        # v4 knows the witness when it is read again with another summary: it is the posting it was registered as. The
+        # cancelled original has none and stays held; the explicit v3 expectations stay frozen.
+        expected_flows = 3
         records = client.get(f"/api/v1/cases/{cid}/sources/{later['import_id']}/report").json()["items"]
-        for record in records[:2]:
-            assert record["disposition"] == "unresolved"
-            assert record["details"]["counterparty_basis"] == table_import.ARCHIVE_HISTORY_CONFLICT_BASIS
-        assert later_job["result"]["ok"] == later_job["result"]["rows_dup"] == 0
+        assert [record["disposition"] for record in records] == ["duplicate", "unresolved", "unresolved"]
+        assert later_job["result"]["ok"] == 0 and later_job["result"]["rows_dup"] == 1
         assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == old_facts
         assert database.q_raw("select * from import_records where source_id=? order by record_no", [proof["import_id"]]) == old_proof
         assert client.get(f"/api/v1/cases/{cid}/imports/{proof['import_id']}").json()["result"] == proof_job["result"]
@@ -545,3 +542,21 @@ def test_public_failed_negative_retains_non_transaction_disposition_in_package(c
     assert (record["disposition"], record["reason_code"]) == ("non_transaction", "failed_transaction")
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert _journal(database, "import_records", restored) == _journal(database, "import_records", cid)
+
+
+@pytest.mark.parametrize("support,disposition,extra,left", [
+    ({"not_adopted": ["trade_no", "summary"], "observed_sha256": "a" * 64}, "duplicate", {}, {"trade_no"}),
+    ({"not_adopted": ["trade_no"], "observed_sha256": "a" * 64}, "imported", {}, set()),
+    ({"not_adopted": ["trade_no"], "observed_sha256": "a" * 64}, "duplicate", {"cancellation_role": "witness"}, set()),
+    ({"not_adopted": "trade_no", "observed_sha256": "a" * 64}, "duplicate", {}, set()),
+    ({"not_adopted": [["trade_no"]], "observed_sha256": "a" * 64}, "duplicate", {}, set()),
+    ({"not_adopted": ["trade_no"], "observed_sha256": "a"}, "duplicate", {}, set()),
+    ({"not_adopted": ["trade_no"]}, "duplicate", {}, set()), ([], "duplicate", {}, set()), ("trade_no", "duplicate", {}, set())])
+def test_only_a_duplicate_that_keeps_its_observation_may_differ_from_its_flow(support, disposition, extra, left):
+    details = {"table_structure_basis": json.dumps({"duplicate_support": support}), **extra}
+    assert case_packages._not_adopted({"details": details, "disposition": disposition}) == left
+
+
+@pytest.mark.parametrize("basis", ["[]", '"text"', "{", None, "null"])
+def test_a_basis_nobody_can_read_lets_nothing_differ(basis):
+    assert not case_packages._not_adopted({"details": {"table_structure_basis": basis}, "disposition": "duplicate"})

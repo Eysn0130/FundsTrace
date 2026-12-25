@@ -420,7 +420,9 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
     with duckdb_engine.connect(config={"memory_limit": "32MiB", "threads": 1, "temp_directory": ""}) as conn:
         conn.execute("set enable_external_access=false")
         conn.execute("""create view flows as
-            select 1 case_id, i id, 'SYN-' || repeat(md5(i::varchar), 32) payload from range(65536) t(i)""")
+            select 1 case_id, i id, 'SYN-' || repeat(md5(i::varchar), 32) payload, 'CNY' currency, 1.00 amount,
+                null::decimal(18,2) balance, null::timestamp trade_time, null::timestamp trade_time_utc, '' trade_no, '' summary,
+                '' self_account, '' payer_account, '' payer_name, '' payee_account, '' payee_name from range(65536) t(i)""")
         conn.execute("create view source_effective_flows as select * from flows where id not in (2, 3)")
         conn.execute("""create table source_ledger_index(case_id integer, flow_id bigint,
             counter_account varchar, counter_name varchar, counter_bank varchar, primary key(case_id, flow_id))""")
@@ -428,6 +430,9 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
             (1, 1, 'SYN-both', '', ''), (1, 2, 'SYN-ledger', '', ''), (2, 3, 'SYN-other', '', '')""")
         conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
+        conn.execute("create table case_reversals(case_id integer, flow_id bigint, paired boolean)")
+        conn.execute("create table account_spellings(case_id integer, raw varchar, account varchar)")
+        conn.execute("create table flow_sources(case_id integer, flow_id bigint, source_id bigint)")
         source_ledger.install_visible_view(conn, """select f.*,c.self_card self_source_card from source_effective_flows f
             left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id""")
         rows = conn.execute("""select id, source_counter_account, length(payload) from effective_visible_flows

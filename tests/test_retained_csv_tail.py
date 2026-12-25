@@ -1,12 +1,22 @@
 """Normal API custody of CSVs with physically absent final cells."""
 import csv
 import io
+import re
 
 import pytest
 
+from app import table_structure_reading
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_reported_endpoint_refresh import poll
+
+
+@pytest.fixture(autouse=True)
+def earlier_reading(request, monkeypatch):
+    """The profiles of a retained tail are what sessions read before table-structure-reading-v15 hold. Since then the
+    desktop's entry counts the full rows as the ordinary one does and holds the short record alone (F91)."""
+    if not re.match("test_(?:ordinary_entry|today)", request.node.name):
+        monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
 
 
 def source(width=37, *, variant=None):
@@ -126,13 +136,35 @@ def test_suspect_ragged_csv_is_not_admitted_by_tail_source_route(client, make_ca
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
 
 
+@pytest.mark.parametrize("variant,counted,held", [
+    ("middle_short", [2, 4], [3, 5]), ("nonblank_suffix", [2, 3, 4], [5]), ("typed_shift", [2, 3, 4], [5]), ("wide_record", [2, 4], [3, 5]),
+    ("new_header", [2, 3], [5]), ("known_lost_role", [2, 3, 4], [5])])
+def test_today_a_ragged_record_waits_alone_whatever_the_entry(client, make_case, monkeypatch, variant, counted, held):
+    """The desktop with its models reads as the ordinary entry does: one record's width keeps no other from counting."""
+    raw, _ = source(variant=variant)
+    for trial in (False, True):
+        if trial:
+            enable_trial(client, monkeypatch)
+        view = preview(client, make_case(f"SYN {variant} {trial}"), raw)
+        assert (view["table_summary"]["profile"], view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (
+            "funds-trace-table-v69", len(counted), len(held))
+        assert view["table_summary"]["reason_counts"]["row_width"] == len(held)
+
+
 def test_ordinary_entry_keeps_a_short_tail_as_source_only_and_trial_does_not_take_over_a_valid_csv(
         client, make_case, monkeypatch):
     case = make_case()
     raw, original = source()
     base = f"/api/v1/cases/{case}"
-    # The ordinary entry no longer refuses the file. It keeps every physical
-    # cell, admits no field and books no money; each row stays for review.
+    # The ordinary entry reads the complete rows (F84). The last record ends in
+    # a blank cell and is two short, so what it lost is unknown: it alone waits.
+    read = client.post(base + "/imports/preview", files={"file": ("synthetic.csv", raw)}).raise_for_status().json()
+    assert read["automatic"] is True and read["table_summary"]["accepted"] == 3
+    assert read["table_summary"]["unresolved"] == 1 and read["table_summary"]["reason_counts"] == {"transaction_valid": 3, "row_width": 1}
+    case = make_case("before F84")
+    base = f"/api/v1/cases/{case}"
+    # Before F84 it kept every physical cell and booked no money.
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
     kept = client.post(base + "/imports/preview", files={"file": ("synthetic.csv", raw)}).raise_for_status().json()
     assert kept["automatic"] is False and kept["mapping"] == {}
     assert kept["table_summary"]["profile"] == "funds-trace-table-v173"
@@ -279,9 +311,9 @@ def test_optional_metadata_terminal_suffix_can_post_without_padding(client, data
 @pytest.mark.parametrize(("tail", "variant", "keep"),[
     (("IP地址","MAC地址"),"shifted",0),
     (("IP地址","MAC地址"),"shifted_network",0),
-    (("交易发生地",""),"bad_currency",2),
+    (("交易发生地",""),"bad_currency",3),
 ])
-def test_optional_tail_keeps_unknown_metadata_shifts_and_bad_currency_pending(client, make_case, monkeypatch, tail, variant, keep):
+def test_optional_tail_keeps_unknown_metadata_shifts_and_counts_a_bad_currency(client, make_case, monkeypatch, tail, variant, keep):
     from app import table_import
 
     enable_trial(client, monkeypatch)
@@ -292,7 +324,9 @@ def test_optional_tail_keeps_unknown_metadata_shifts_and_bad_currency_pending(cl
         assert view["table_summary"]["profile"]==table_import.CSV_TAIL_SOURCE_PROFILE
     else:
         assert view["table_summary"]["profile"]==table_import.CSV_TAIL_METADATA_PROFILE
-        assert view["table_summary"]["reason_counts"]["invalid_currency"]==1
+        # Ruling of 2026-12-24: a row whose amount and way are stated counts, its currency open.
+        assert "invalid_currency" not in view["table_summary"]["reason_counts"]
+        assert sorted(row["currency"] == "CNY" for row in view["preview"]) == [False, True, True]
     assert view["stats"]["accepted"]==keep
 
 
@@ -326,7 +360,8 @@ def test_optional_tail_preserves_named_party_on_the_verified_side(
     raw = content.getvalue().encode()
     ready = preview(client, case, raw)
     assert ready["table_summary"]["profile"] == table_import.CSV_TAIL_METADATA_PROFILE
-    assert ready["table_summary"]["reason_counts"].get("conflicting_field", 0) == int(generic_counterparty)
+    # Ruling of 2026-12-24: two counterparty columns that disagree do not withhold the payment.
+    assert "conflicting_field" not in ready["table_summary"]["reason_counts"]
     root = f"/api/v1/cases/{case}"
     source_id = ready["import_id"]
     job = f"{root}/imports/{source_id}"
@@ -334,7 +369,7 @@ def test_optional_tail_preserves_named_party_on_the_verified_side(
                     "ready_revision": ready["layout_review"]["revision"]}
     assert client.post(job + "/commit", json=confirmation).status_code == 200
     receipt = poll(client, case, source_id)["result"]
-    expected_count = 2 if generic_counterparty else 3
+    expected_count = 3
     assert receipt["ok"] == expected_count
     with database._lock:
         database._con.close()
@@ -349,7 +384,7 @@ def test_optional_tail_preserves_named_party_on_the_verified_side(
     if generic_counterparty:
         review = client.get(job + "/review", params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()
         [conflict] = [row for row in review["items"] if row["source_row"] == 4]
-        assert conflict["disposition"] == "unresolved" and conflict["flow_id"] is None
+        assert conflict["disposition"] == "imported" and "identity_conflict" in conflict["details"]
         assert [cell["value"] for cell in conflict["original"]] == rows[-1]
 
 

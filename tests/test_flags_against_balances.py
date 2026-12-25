@@ -191,11 +191,13 @@ def test_a_deposit_with_few_balances_is_read_by_them(client, make_case, wrong):
 
 @pytest.mark.parametrize("words", ["退款", "转账", ""])
 def test_a_refund_in_a_short_debt_is_not_read_as_a_deposits(client, make_case, words):
-    """No title, two rows against: the flags stand, but 出 -10.00 lowers the debt and is money back, whatever its summary."""
+    """No title, two rows against: the flags stand, but 出 -10.00 lowers the debt and is money back, whatever its
+    summary. It counts so, and asks (2026-12-25)."""
     rows = _book(A, [("out", "20.00", "转账"), ("out", "35.00", "转账"), ("out", "7.00", "转账"), ("in", "10.00", words)],
                  start="100.00", owed=True)
     case_id, records = _read(client, make_case, _signed(rows, [3]))
-    assert (A, B, "10.00") not in _money_flows(client, case_id) and 5 in _undecided(records)
+    flows = _money_flows(client, case_id)
+    assert (B, A, "10.00") in flows and (A, B, "10.00") not in flows and 5 in _asked(records) and not _undecided(records)
 
 
 def test_a_stretch_written_wrong_in_a_long_right_ledger_is_asked_row_by_row(client, make_case):
@@ -359,13 +361,14 @@ def test_a_negative_its_balance_does_not_reach_follows_its_like_in_the_same_ledg
     assert _money_flows(client, case_id) == _flows(A, movements)
     assert records[11]["details"]["direction_basis"] == "source_flagged_negative_balance_chain"
     # Another account of the same table is another ledger: its negative has no like there.
-    # It agrees with 出 and counts so (2026-12-04), unless its table writes balances and paid the same before.
+    # It counts as paid; where the balance after it closes only with it received, it counts so. Either asks where
+    # its table paid the same before.
     lone = [("out", "5.00", "转账"), ("in", "6.00", "转账"), ("out", "6.00", "转账")]
-    for paid, waits in ((lone[:2], []), (lone, [13])):
+    for paid, asks in ((lone[:2], []), (lone, [13])):
         other = _signed(_book(C, paid, day=9), [1])
         other[1][5] = ""
         case_id, records = _read(client, make_case, rows + other, f"two{len(paid)}.csv")
-        assert _undecided(records) == waits
+        assert not _undecided(records) and _asked(records) == asks
 
 
 def test_negatives_of_one_flag_that_the_balances_read_both_ways_leave_the_rest_open(client, make_case):
@@ -374,8 +377,9 @@ def test_negatives_of_one_flag_that_the_balances_read_both_ways_leave_the_rest_o
     rows[6][3] = "-" + rows[6][3]  # 出 -41.00 that lowers the balance.
     rows[8][5] = ""
     case_id, records = _read(client, make_case, rows)
-    assert _undecided(records) == [11] and records[11]["reason_code"] == "negative_amount"
-    assert _money_flows(client, case_id) == _flows(A, movements[:9])
+    # Between the balances about it, it closes as received alone: it counts so, and asks (2026-12-25).
+    assert not _undecided(records) and _asked(records) == [11]
+    assert _money_flows(client, case_id) == _flows(A, movements)
 
 
 def test_reversal_wording_never_settles_a_plain_negative(client, make_case):
@@ -383,7 +387,8 @@ def test_reversal_wording_never_settles_a_plain_negative(client, make_case):
     rows = _signed(_book(A, movements), [7, 9])
     rows[8][5] = ""
     case_id, records = _read(client, make_case, rows)
-    assert _undecided(records) == [11] and _money_flows(client, case_id) == _flows(A, movements[:9])
+    assert not _undecided(records) and _asked(records) == [11]
+    assert _money_flows(client, case_id) == _flows(A, movements)
 
 
 @pytest.mark.parametrize("balances", [False, True])

@@ -10,7 +10,7 @@ import pytest
 from app import import_staging as staging, table_import
 from app.services import imports
 from test_event_import import csv_rows
-from test_folder_evidence import complete, preview, transaction
+from test_folder_evidence import complete, preview, staging_closed, transaction
 
 
 def test_items_reject_null_and_duplicate_logical_keys(database):
@@ -77,11 +77,7 @@ def test_public_full_staging_page_limit_aborts_and_retry_preserves_original(clie
         patch.setattr(imports, '_bind_table_plan', restrict)
         patch.setattr(staging.StagedMap, 'flush', observed_flush)
         failed = complete(client, cid, view)
-    # The job shows its error a moment before its thread lets go of the plan.
-    until = time.monotonic() + 10
-    while time.monotonic() < until and not all(store._closed for store in limits):
-        time.sleep(.01)
-    assert limits and all(store._closed for store in limits)
+    assert staging_closed(limits)
     assert full_errors == [sqlite3.SQLITE_FULL]
     assert failed['stage'] == 'error' and failed['result'] is None
     for name in ('flows','batches','import_sources','flow_sources','import_members','import_records','import_source_operations','evidence_sources'):
