@@ -535,6 +535,16 @@ def test_a_copy_of_a_payment_does_not_vouch_for_its_name(client, make_case, monk
     assert _rules(cid) == []
 
 
+@pytest.mark.parametrize("currency,rules", [("USD", ["mutual"]), ("币种甲", [])])
+def test_a_row_in_a_currency_nobody_knows_may_be_one_the_book_lacks(client, make_case, currency, rules):
+    # A dollar row belongs to another ledger of A; one of a currency nobody knows may be a renminbi row A lacks.
+    cid = _case(client, make_case, [P], [R])
+    more = [["2041-03-15 10:00:20", A, NAMES[A], C, NAMES[C], "借", "7.00", "", currency, "SYN-M-1", "转账", ""]]
+    register(client, cid, book("more.csv", more, head=HEAD))
+    assert db.q_raw("select count(*) n from flows where case_id=? and amount=7", [cid])[0]["n"] == 1
+    assert _rules(cid) == rules
+
+
 def _folded_books(cid):
     rows = db.q_raw("""select distinct a.self_account one,b.self_account other from mirror_pairs m
         join flows a on a.id=m.flow_id join flows b on b.id=m.kept_id where m.case_id=? and m.flow_id<>m.kept_id""", [cid])

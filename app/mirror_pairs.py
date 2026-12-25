@@ -97,6 +97,7 @@ from .table_import import _ISO_CURRENCIES
 # v48: the rules of v40 and those of v39 to v44 as one: a ledger proved to state its debt is whole, or lacks a row, by the debt.
 # v49: a record that names no other account waits with the one of the other ledger that names it, never counted apart in
 # silence. No number folds two records where one book is proved to lack a row and the other is not proved whole.
+# A row counted in a currency nobody knows may be one a ledger lacks (_unposted_rows).
 POLICY = "ledger-mirror-pairs-v49"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
@@ -2957,6 +2958,8 @@ def _unposted_rows(case_id, unnamed=False):
     interval, including the stored account digest when no row was posted.
     ``unnamed``: a row whose own account is blank, or is none the case has a
     ledger of, may be of any ledger of its source member.
+    A row counted in a currency nobody knows is among them too: it is posted, but
+    in no ledger that could show it, and may be of any currency's.
     """
     from . import account_keys, balance_chain
     found, strangers = [], []
@@ -3034,6 +3037,16 @@ def _unposted_rows(case_id, unnamed=False):
             members[row["source_id"], row["member_path"]].add(balance_chain.account_key(row["raw"]))
         found += [(amount, (owner, *scope), period, False) for member, amount, scope, period in strangers
                   for owner in members[member]]
+    for row in db.q_raw(f"""select coalesce(nullif(raw_self_account,''),self_account) own,amount,trade_time,trade_time_utc
+            from {db.case_flows(case_id)} where case_id=? and coalesce(currency,'') not in {_CURRENCIES_SQL}""", [case_id]):
+        clock, period = row["trade_time_utc"] or row["trade_time"], (datetime.min, datetime.max)
+        if clock is not None:
+            whole_day = row["trade_time_utc"] is None and clock.time() == time.min
+            period = clock, (datetime.combine(clock.date(), time.max) if whole_day
+                             else _clamped(clock, _SECOND if clock.second or clock.microsecond else _MINUTE))
+        # Its own account, however another ledger of it is spelled.
+        owners = {balance_chain.account_key(row["own"])} | spelled.get(account_keys.spelling_key(row["own"]), set())
+        found += [(row["amount"], (own, "", row["trade_time_utc"] is not None), period, True) for own in owners if own]
     return found
 
 
