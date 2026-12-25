@@ -15,6 +15,9 @@ test('an open step offers each candidate and that none shows it', () => {
   assert.equal(shown({ open: true }, 'target', ['1', '2']), '[chosen:认定为去向]');
   assert.equal(shown({ open: true }, 'target'), '[unknown:认定去向不明]');
   assert.equal(shown({ open: true }, 'source', ['1']), '[chosen:认定为来源]');
+  // An answer whose record was withdrawn asks again, and can still be taken back.
+  assert.equal(shown({ open: true, mark: 'dormant:7' }, 'target'), '[unknown:认定去向不明][open:撤回认定]');
+  assert.match(context.traceAnswerMarkup({ open: true, mark: 'dormant:7' }, 'target'), /data-trace-mark="dormant:7"/);
 });
 
 test('an answered step says what was answered, takes it back and lets another be chosen', () => {

@@ -8498,21 +8498,21 @@ function traceAnswerMarkup(answer, role, ids = null) {
   if (!answer) return '';
   const word = role === 'source' ? '来源' : '去向', chosen = answer.row_ids;
   const button = (verdict, label) => `<button type="button" class="btn small" data-trace-answer="${verdict}"
-    data-trace-role="${role}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
+    data-trace-role="${role}" data-trace-mark="${esc(answer.mark || '')}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
   if (ids) {
     const kept = chosen && ids.every(id => chosen.includes(id));
     return `<span class="sg-pair-actions sg-trace-actions">${kept ? `<span>已认定为${word}</span>` : button('chosen', `认定为${word}`)}</span>`;
   }
-  return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`)
-    : `<span>${chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
+  return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`) + (answer.mark ? button('open', '撤回认定') : '')
+    : `<span role="status">${chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
 }
 
-async function submitTraceAnswer(selection, role, verdict, ids) {
+async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verdict, traceMark: mark, ids }) {
   const context = selection.context, operation = beginMirrorSubmission(selection, context);
   if (!operation) return;
   try {
     await api('/api/track/answer', { method: 'POST', ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0,
-      anchor_id: String(selection.flowId), direction: role, verdict, flow_ids: verdict === 'chosen' ? ids.split(',') : [],
+      anchor_id: String(selection.flowId), direction: role, verdict, mark, flow_ids: verdict === 'chosen' ? ids.split(',') : [],
       review_token: selection.data.review.token }) });
     if (!operation.canRefresh()) return;
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id), scroll = $('#ctxTableScroll').scrollTop;
@@ -8521,7 +8521,10 @@ async function submitTraceAnswer(selection, role, verdict, ids) {
     if (!operation.current()) return;
     selection.keepPicks = picks;
     await loadContext();
-    if (operation.reloaded()) $('#ctxTableScroll').scrollTop = scroll;
+    if (operation.reloaded()) {
+      $('#ctxTableScroll').scrollTop = scroll;
+      $(`#ctxSuggest [data-trace-role="${role}"]`)?.focus({ preventScroll: true });
+    }
   } catch (error) {
     if (operation.current()) toast(error.message || '认定未完成', 'err');
   } finally {
@@ -8615,7 +8618,7 @@ function renderSuggestions(rows) {
   wrap.querySelectorAll('[data-trace-answer]').forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
-      void submitTraceAnswer(selection, button.dataset.traceRole, button.dataset.traceAnswer, button.dataset.ids);
+      void submitTraceAnswer(selection, button.dataset);
     };
   });
   wrap.querySelectorAll('[data-same-side]').forEach(button => {

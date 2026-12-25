@@ -126,6 +126,18 @@ def pending_on_canvas(case_id, canvas_id):
     judged = [row["anchor_id"] for row in db.q("""select distinct j.anchor_id from trace_judgments j
         join tracked_flows t on t.case_id=j.case_id and t.flow_id=j.anchor_id where j.case_id=? and t.canvas_id=?""",
                                                 [case_id, canvas_id])]
+    # The answer to an automatic step whose dot stands at the other record of the payment sleeps there too.
+    away = {(row["anchor_id"], row["direction"]) for row in db.q("""select distinct j.anchor_id,j.direction from trace_judgments j
+        join trace_requests r using(case_id,anchor_id,direction) where j.case_id=? and r.canvas_id=? and r.origin='auto'
+        and not exists(select 1 from tracked_flows t where t.case_id=j.case_id and t.canvas_id=r.canvas_id
+                       and t.flow_id=j.anchor_id)""", [case_id, canvas_id])}
+    if away:
+        tracked = {row["flow_id"] for row in db.q("select flow_id from tracked_flows where case_id=? and canvas_id=?",
+                                                  [case_id, canvas_id])}
+        for key, judgment in _judgments(case_id, [anchor for anchor, _ in away]).items():
+            shown = sorted(_fold_mates(case_id, [key[0]]) & tracked) if key in away and judgment["state"] != "active" else []
+            if shown:
+                dots.setdefault((shown[0], key[1]), JUDGMENT_GONE)
     for key, judgment in _judgments(case_id, judged).items():
         if judgment["state"] == "active":
             dots.pop(key, None)
@@ -231,35 +243,56 @@ def _judge(case_id, anchor_id, direction, chosen):
     db.x("delete from trace_pending where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])
 
 
-def _asked_at(case_id, canvas_id, anchor_id):
-    """The anchor of the steps shown at this record: itself, or where it was traced from no step, the other record of the
-    same payment whose automatic step shows its dot here (``pending_on_canvas``)."""
+def _asked_at(case_id, canvas_id, anchor_id, direction):
+    """The anchor of the step shown at this record in this direction: itself, or where it asks nothing of its own, the
+    other record of the same payment whose automatic step shows its dot, or had it answered, here (``pending_on_canvas``)."""
     anchor_id = int(anchor_id)
     mates = sorted(_fold_mates(case_id, [anchor_id]) - {anchor_id})
-    if mates and not db.q_raw("select 1 from trace_requests where case_id=? and canvas_id=? and anchor_id=?", [case_id, canvas_id, anchor_id]):
-        for row in db.q_raw("""select min(r.anchor_id) id from trace_requests r where r.case_id=? and r.canvas_id=? and r.origin='auto'
-                and r.anchor_id in (select unnest(?::bigint[])) and (exists(select 1 from trace_pending p where p.case_id=r.case_id
-                    and p.canvas_id=r.canvas_id and p.anchor_id=r.anchor_id and p.direction=r.direction)
-                  or exists(select 1 from trace_judgments j where j.case_id=r.case_id and j.anchor_id=r.anchor_id
-                    and j.direction=r.direction))""", [case_id, canvas_id, mates]):
-            return row["id"] or anchor_id
+    if not mates:
+        return anchor_id
+    steps = {row["anchor_id"]: row for row in db.q_raw("""select r.anchor_id,r.origin,exists(select 1 from trace_pending p
+            where p.case_id=r.case_id and p.canvas_id=r.canvas_id and p.anchor_id=r.anchor_id and p.direction=r.direction) dot
+        from trace_requests r where r.case_id=? and r.canvas_id=? and r.direction=? and r.anchor_id in (select unnest(?::bigint[]))""",
+        [case_id, canvas_id, direction, [anchor_id, *mates]])}
+    answers = {key[0]: judgment["state"] for key, judgment in _judgments(case_id, list(steps)).items() if key[1] == direction}
+    if anchor_id in answers or anchor_id in steps and steps[anchor_id]["dot"]:
+        return anchor_id
+    for mate in mates:
+        if mate in steps and steps[mate]["origin"] == "auto" and (
+                steps[mate]["dot"] or answers.get(mate) == "dormant" or mate in answers and anchor_id not in steps):
+            return mate
     return anchor_id
 
 
-def answer(case_id, canvas_id, anchor_id, direction, flow_ids):
+def _mark(judgment):
+    """What the user answered a step, in the words an answer given later names it by: "" where nothing was."""
+    return f"{judgment['state']}:{','.join(map(str, judgment['chosen']))}" if judgment else ""
+
+
+def answered(case_id, canvas_id, anchor_id, direction):
+    """The records the user's standing answer to the step shown here names."""
+    anchor_id = _asked_at(case_id, canvas_id, anchor_id, direction)
+    judgment = _judgments(case_id, [anchor_id]).get((anchor_id, direction))
+    return {flow for flow in judgment["chosen"] if flow != anchor_id} if judgment and judgment["state"] == "active" else set()
+
+
+def answer(case_id, canvas_id, anchor_id, direction, flow_ids, mark):
     """The user answers the open step of a dot in the review opened at it: the records its money went to (came from),
     none of them (``[]``), or, with None, takes the earlier answer back, whereupon the rule decides again.
 
+    ``mark`` is the answer the review showed: another one given since is neither replaced nor taken back unseen.
     What an answer draws is the step's own, so it leaves the canvas with the answer. It names records, never amounts.
     Returns whether there was a step to answer."""
-    anchor_id = _asked_at(case_id, canvas_id, anchor_id)
+    anchor_id = _asked_at(case_id, canvas_id, anchor_id, direction)
     anchor = db.q_raw("select payer_account,payee_account from effective_flows_among(?,[?::bigint])", [case_id, anchor_id])
-    steps = {(row["canvas_id"], anchor_id, direction) for row in db.q_raw(
-        "select canvas_id from trace_requests where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])}
+    requests = db.q_raw("""select r.canvas_id,r.origin,exists(select 1 from tracked_flows t where t.case_id=r.case_id
+            and t.canvas_id=r.canvas_id and t.flow_id=r.anchor_id) shown
+        from trace_requests r where r.case_id=? and r.anchor_id=? and r.direction=?""", [case_id, anchor_id, direction])
     asked = db.q_raw("""select 1 from trace_judgments where case_id=? and anchor_id=? and direction=?
         union all select 1 from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=? and ? limit 1""",
                      [case_id, anchor_id, direction, case_id, canvas_id, anchor_id, direction, flow_ids is not None])
-    if not anchor or (canvas_id, anchor_id, direction) not in steps or not asked:
+    if (not anchor or not asked or canvas_id not in {row["canvas_id"] for row in requests}
+            or mark != _mark(_judgments(case_id, [anchor_id]).get((anchor_id, direction)))):
         return False
     near, far = ("payer_account", "payee_account") if direction == "source" else ("payee_account", "payer_account")
     if flow_ids is None:
@@ -271,7 +304,11 @@ def answer(case_id, canvas_id, anchor_id, direction, flow_ids):
             return False
         _judge(case_id, anchor_id, direction, chosen or [anchor_id])
         restored(case_id, canvas_id, chosen)
-    rederive(case_id, {anchor[0][near]}, only=steps)
+    for row in requests:
+        if row["origin"] != "auto" and not row["shown"]:
+            # ``rederive`` passes over it until its anchor is on that canvas again: what the earlier answer drew goes now.
+            requested(case_id, row["canvas_id"], anchor_id, direction, {"status": "none", "rule": None, "rows": []}, origin=row["origin"])
+    rederive(case_id, {anchor[0][near]}, only={(row["canvas_id"], anchor_id, direction) for row in requests})
     if flow_ids:
         reconsider(case_id, canvas_id, chosen, skip=[anchor_id])
     return True
@@ -1732,23 +1769,25 @@ def traced_steps(case_id, canvas_id, anchor_id):
     automatic step says so (``origin``), and one taken off the canvas since
     keeps why (``withdrawn``, Mid 2 of the review of 2a9c0a7). ``answer`` says that the user may answer it
     (``open``: it shows a dot) or names the records the user chose, none where nothing shows them."""
-    anchor_id = _asked_at(case_id, canvas_id, anchor_id)
+    at = {direction: _asked_at(case_id, canvas_id, anchor_id, direction) for direction in ("source", "target")}
     requests = {row["direction"]: row for row in db.q(
-        """select t.direction,t.origin,t.withdrawn,p.reason pending_reason,p.candidate_ids from trace_requests t
+        """select t.anchor_id,t.direction,t.origin,t.withdrawn,p.reason pending_reason,p.candidate_ids from trace_requests t
            left join trace_pending p using(case_id,canvas_id,anchor_id,direction)
-           where t.case_id=? and t.canvas_id=? and t.anchor_id=? order by t.direction""",
-        [case_id, canvas_id, int(anchor_id)])}
+           where t.case_id=? and t.canvas_id=? and t.anchor_id in (?,?) order by t.direction""",
+        [case_id, canvas_id, *at.values()]) if at[row["direction"]] == row["anchor_id"]}
     directions = sorted(requests)
-    rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows_among(?,[?::bigint]) f""", [case_id, int(anchor_id)])] if directions else []
-    if not rows:
-        return []
+    anchors = {row["id"]: _anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time
+        from effective_flows_among(?,?) f""", [case_id, sorted(set(at.values()))])} if directions else {}
     mains = {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
-    judgments = _judgments(case_id, [anchor_id])
+    judgments = _judgments(case_id, list(anchors))
     # The reason kept for a dot is no reason while the case waits: the step is read now.
     waiting = needs_refresh(case_id)
     found = []
     for direction in directions:
-        account = rows[0]["payer_account" if direction == "source" else "payee_account"]
+        anchor_id = at[direction]
+        if (anchor := anchors.get(anchor_id)) is None:
+            continue
+        account = anchor["payer_account" if direction == "source" else "payee_account"]
         if account not in mains:
             continue
         judgment = judgments.get((int(anchor_id), direction))
@@ -1758,18 +1797,18 @@ def traced_steps(case_id, canvas_id, anchor_id):
                           "rule": "verified_balance_route" if forced else receipt["pending_reason"],
                           **({"route_actor": "rule"} if receipt.get("actor") == "rule" else {}),
                           "route_result": receipt["result"], "row_ids": receipt["row_ids"], "proof": receipt["proof"],
-                          **({"answer": {"open": True}} if requests[direction]["pending_reason"] else {})})
+                          **({"answer": {"open": True, "mark": ""}} if requests[direction]["pending_reason"] else {})})
             continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
                     else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
                     else {"status": "pending", "rule": requests[direction]["pending_reason"]}
                     if requests[direction]["pending_reason"] and not waiting
-                    else ledger_navigation.proven(case_id, account, rows[0], direction))
+                    else ledger_navigation.proven(case_id, account, anchor, direction))
         step = {"direction": direction, "status": decision["status"], "rule": decision["rule"]}
         if decision["status"] == "judged":
-            step["answer"] = {"open": False, "row_ids": [str(flow) for flow in judgment["chosen"] if flow != int(anchor_id)]}
+            step["answer"] = {"open": False, "mark": _mark(judgment), "row_ids": [str(flow) for flow in judgment["chosen"] if flow != int(anchor_id)]}
         elif decision["status"] == "pending" and (judgment or requests[direction]["pending_reason"]):
-            step["answer"] = {"open": True}
+            step["answer"] = {"open": True, "mark": _mark(judgment)}
         if (direction == "target" and not judgment and decision["status"] == "pending"
                 and requests[direction]["origin"] == "user"):
             from .decisions import trace_route
@@ -1785,12 +1824,12 @@ def traced_steps(case_id, canvas_id, anchor_id):
             step.update(basis=decision["rule"], until=decision["until"])
         elif decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
-            if end := _said_end(case_id, account, rows[0], direction):
+            if end := _said_end(case_id, account, anchor, direction):
                 step["ledger_end"] = end
         if decision["status"] == "proven":
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
             step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
-            step["proof"] = ledger_navigation.proof(case_id, account, rows[0], decision, direction)
+            step["proof"] = ledger_navigation.proof(case_id, account, anchor, decision, direction)
         if requests[direction]["origin"] == "auto":
             step["origin"] = "auto"
             if requests[direction]["withdrawn"]:
