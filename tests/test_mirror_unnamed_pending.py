@@ -407,7 +407,7 @@ def test_the_pairs_listed_join_the_records_that_all_pairs_join():
                 if payments[one][1] and not payments[other][1] and _meets(payments[one], payments[other], 10)}
         apart = {frozenset(pair) for pair in draw.sample(sorted(true), min(len(true), draw.choice([0, 0, 1, 2])))}
         listed = set(mirror_pairs._joining(payments, 10, apart))
-        assert listed <= true and (large or {pair for pair in true if frozenset(pair) in apart} <= listed)
+        assert listed <= true and {pair for pair in true if frozenset(pair) in apart} <= listed
 
         def questions(pairs):
             joined = mirror_pairs._Union(payments)
@@ -420,6 +420,36 @@ def test_the_pairs_listed_join_the_records_that_all_pairs_join():
             return {frozenset(members) for members in found.values()}
 
         assert questions(listed) == questions(true)
+
+
+@pytest.mark.parametrize("payers,payees,told", [(3, 3, 2), (64, 64, 3), (65, 64, 3), (40, 110, 3), (300, 300, 32)])
+def test_pairs_told_apart_do_not_split_the_question_of_the_others(payers, payees, told):
+    payments = {n: ("甲" if n < payers else "乙", n < payers, {(1, "CNY", False, 0)}, set(), {""}, set())
+                for n in range(payers + payees)}
+    apart = {frozenset((payer, payers + payee)) for payer in range(told) for payee in range(told)}
+    listed = set(mirror_pairs._joining(payments, 10, apart))
+    joined = mirror_pairs._Union(payments)
+    for pair in listed:
+        if frozenset(pair) not in apart:
+            joined.union(*pair)
+    assert len({joined.find(payment) for payment in payments}) == 1
+    assert apart <= set(map(frozenset, listed)) and len(listed) < payers + payees + len(apart)
+
+
+@pytest.mark.parametrize("holders,asked", [(("合成甲", ""), True), (("", "合成甲"), True), (("合成甲", "合成甲"), True),
+                                           (("合成别人", "合成别人"), False)])
+def test_a_print_that_leaves_its_holder_out_contradicts_no_name(client, make_case, holders, asked):
+    """Two prints of one payment, judged one. The receipt writes the payer's name and no account."""
+    from test_same_side_mirror_b2 import PAYEE, PAYER
+    from test_same_side_pending import _decide
+    head, *rows = PAYER[1].decode().splitlines()
+    payer = "\n".join([head + ",本方户名", *(f"{row},{holder}" for row, holder in zip(rows, holders, strict=True)), ""])
+    head, row = PAYEE[1].decode().splitlines()
+    cid = make_case("Synthetic print without a holder")
+    register(client, cid, (PAYER[0], payer.replace(",SYN-B-0002,", ",,").encode()))
+    register(client, cid, (PAYEE[0], f"{head},对方户名\n{row},合成甲\n".replace(",SYN-A-0001,", ",,").encode()))
+    assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    assert [len(members) for members in _groups(cid)] == ([2] if asked else [])
 
 
 @pytest.mark.parametrize("named,numbered", [(False, False), (True, True)])

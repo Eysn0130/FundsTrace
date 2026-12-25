@@ -63,7 +63,7 @@ from decimal import Decimal, localcontext
 from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 import hashlib
-from itertools import accumulate, islice
+from itertools import accumulate
 import json
 import re
 import unicodedata
@@ -3882,7 +3882,7 @@ def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
         ), read as materialized (
             -- Every print of a payment judged one is read (one may write the number, another the balance), and counted once.
             select id,coalesce(copies.kept,id) posting,self_account own,trim(self_name) own_name,self_account=payer_account paying,amount,currency,
-                upper(trim(nfc_normalize(coalesce(trade_no,'')))) written,trade_time_utc is not null utc,
+                upper(trim(translate(nfc_normalize(coalesce(trade_no,'')),'０１２３４５６７８９','0123456789'),chr(32)||chr(9)||chr(10)||chr(13)||chr(160)||chr(12288))) written,trade_time_utc is not null utc,
                 epoch_us(coalesce(trade_time_utc,trade_time)) clock,
                 trim(coalesce(case when self_account=payer_account then payee_name else payer_name end,'')) peer,
                 coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''
@@ -3939,6 +3939,9 @@ def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
             for values, value in zip(seen[2:], ((row["amount"], row["currency"], row["utc"], row["clock"]), row["peer"], row["own_name"], number)):
                 if value not in ("", None) or values is seen[4]:
                     values.add(value)
+    for seen in payments.values():
+        if any(seen[4]):
+            seen[4].difference_update(("", None))  # A print that leaves its own holder out contradicts no name.
     for payer, payee in _joining(payments, window, {frozenset(map(classes.rep, pair)) for pair in apart}):
         pairs.setdefault((payer, payee), False)
     return [(*ends, same) for ends, same in sorted(pairs.items())]
@@ -3978,14 +3981,20 @@ def _joining(payments, window, apart):
             return
         receipts = set(payees) if any(payer in partners for payer in payers) else ()
         if any(not partners[payer].isdisjoint(receipts) for payer in payers if payer in partners):
-            # Some of these are told apart: every pair, or enough others to go around them.
-            if len(payers) * len(payees) <= GROUP_LIMIT ** 2:
-                yield from ((payer, payee) for payer in payers for payee in payees)
-                return
-            for payer in payers:
-                yield from islice(((payer, payee) for payee in payees if payee not in partners.get(payer, ())), 3)
-            for payee in payees:
-                yield from islice(((payer, payee) for payer in payers if payer not in partners.get(payee, ())), 3)
+            # Some of these are told apart: walk from record to record around those pairs, and list them too.
+            left_over = dict.fromkeys(payers), dict.fromkeys(payees)
+            for start in payers:
+                if start not in left_over[0]:
+                    continue
+                del left_over[0][start]
+                reached = [(start, 0)]
+                while reached:
+                    one, side = reached.pop()
+                    for other in [other for other in left_over[1 - side] if other not in partners.get(one, ())]:
+                        del left_over[1 - side][other]
+                        reached.append((other, 1 - side))
+                        yield (other, one) if side else (one, other)
+            yield from ((payer, payee) for payer in payers for payee in sorted(partners.get(payer, ())) if payee in receipts)
             return
         yield payers[0], payees[0]
         for side, pairs in ((left, ((payer, payees[0]) for payer in payers)), (right, ((payers[0], payee) for payee in payees))):
