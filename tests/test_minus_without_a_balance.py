@@ -694,3 +694,20 @@ def test_a_row_printed_again_that_nothing_beside_it_tells_counts_as_its_first():
     headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额"]
     ways = _signed_ways(headers, [*rows, headers, rows[3], rows[8], rows[10]])
     assert [ways[3], ways[8], ways[10]] == ["out", "in", "out"] and ways[-3:] == ["out", "in", "out"]
+
+
+@pytest.mark.parametrize("balance_written", [True, False])
+@pytest.mark.parametrize("state", ["处理中", "已冲正", "待核"])
+def test_a_row_that_does_not_count_does_not_count_printed_again(state, balance_written):
+    rows, balance = [], 3000
+    amounts = [98, -84, 26, 84, 43, 94, 99, -97, -68, -52, 5, 22, 41, -33, 17, 61, -12, 38, 5, 72, -33, 19]
+    for at, moved in enumerate(amounts):
+        waits = at in (18, 20)
+        balance += 0 if waits else moved
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "0000CARD1", f"SYN-S{at % 3}", f"{moved}.00", "消费" if moved > 0 else "还款",
+                     f"{balance}.00" if balance_written or not waits else "", state if waits else "成功"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额", "交易状态"]
+    once = _signed_ways(headers, rows)
+    assert once[18] is None and once[20] is None
+    ways = _signed_ways(headers, [*rows, headers, rows[3], rows[18], rows[19], rows[20]])
+    assert ways[-4:] == [once[3], None, once[19], None]
