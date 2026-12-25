@@ -430,7 +430,7 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
             provider.deadline = 0  # The native reply arrived, but the host missed the deadline.
         return json.dumps({"choice": "NEW"}) if stage == "host_terminal_mismatch" else text
 
-    def interrupted(*args):
+    def interrupted(*args, **options):
         raise TimeoutError if stage == "tool_timeout" else InterruptedError
 
     host = ReviewHost(script, context_window=16384)

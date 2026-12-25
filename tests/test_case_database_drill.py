@@ -280,7 +280,10 @@ def test_original_changed_after_location_is_not_replaced_by_a_different_support(
     _ask(tools, "schema")
     detail = _ask(tools, "drill", handle=_group(tools))
     # The file's name is not shown to a background review: the copy is found by its source number.
-    handle = next(line.split()[0] for line in _lines(detail) if copy["source_id"] in line)
+    columns = detail.splitlines()[0].split(" | ")
+    handle = next(fields["handle"] for fields in (dict(zip(columns, line.split(" | "), strict=True))
+                                                  for line in _lines(detail))
+                  if fields["source_id"] == str(copy["source_id"]))
     source = json.loads(_ask(tools, "drill", handle=handle))["source_id"]
     assert source == copy["source_id"]
     # Only a temporary synthetic upload. Keep its size and database revision unchanged.
@@ -289,8 +292,12 @@ def test_original_changed_after_location_is_not_replaced_by_a_different_support(
     path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     with pytest.raises(investigate.ReviewToolFailure, match="source_unavailable"):
         tools[review.DRILL_TOOL].run({"handle": handle})
-    with pytest.raises(investigate.ReviewToolFailure, match="stale"):
-        tools[review.SCHEMA_TOOL].run({})
+    # After an original changed, nothing more is read under this question: not another support of the
+    # record, and not the case tables either.
+    for name, arguments in ((review.DRILL_TOOL, {"handle": handle}), (review.SCHEMA_TOOL, {}),
+                            (review.QUERY_TOOL, {"sql": "select count(*) from ledger_rows"})):
+        with pytest.raises(investigate.ReviewToolFailure, match="stale"):
+            tools[name].run(arguments)
 
 
 def test_decimal_carry_is_exact_and_same_amount_in_another_case_is_absent(client, make_case):
@@ -588,8 +595,10 @@ def test_a_canvas_question_needs_no_schema_and_leaves_counts_only_in_the_log(boo
     text = _ask(_canvas(books[0]), "summary", party="SYN-B")
     assert "| CNY |" in text and "| USD |" in text
     lent = _tools(books[0])
+    # A background review's task lists the tables (`review.BRIEF`): its first summary is answered too, with no
+    # schema call before it.
     first = lent["case_db_summary"].run({"sql": "select flow_no from ledger_rows", "by": "currency"})
-    assert "case_db_schema" in first[0] and first[1]["numbers"] == {"refused": 1}
+    assert "| CNY |" in first[0] and "| USD |" in first[0] and not first[1]["numbers"].get("refused")
     log = database.DATA_DIR / "logs" / "case-query.jsonl"
     assert not log.exists() or all(value not in log.read_text(encoding="utf-8") for value in ("select ", "100.01", "SYN-", ".csv"))
 
