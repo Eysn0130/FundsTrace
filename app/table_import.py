@@ -3274,6 +3274,7 @@ _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt",
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
                "currency": ("currency",),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt")}
+_ORIGINAL_CURRENCY_KINDS = frozenset(("原币类型", "原币种类"))
 _SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate"
                        r"|^(?:人民币|美元|港币|港元|欧元|日元|外汇)$")
 _NOT_THE_SUM = re.compile(r"币别|币种|货币|currency|ccy|余额|balance|手续费|工本费|fee")
@@ -3300,6 +3301,13 @@ def _late_headings(headers, profile, found):
         fields = {**fields, **_ENDPOINT_ACCOUNTS}
     currency = table_structure_reading.exported_codes() and (found.get("currency") or any(
         _ENDPOINT_ACCOUNTS.get(_header_parts(header, profile)[0]) == "currency" for header in headers))
+    if not currency and table_structure_reading.original_is_yuan_unless_stated() and any(
+            _norm(_text(header)) in _ORIGINAL_CURRENCY_KINDS for header in headers):
+        # 原币类型 names the currency of 原币金额 alone: read only together with it.
+        trial = dict(found)
+        _late_fields(headers, profile, trial, fields | _ONLY_ORIGINAL_FIELDS | dict.fromkeys(_ORIGINAL_CURRENCY_KINDS, "currency"))
+        if any(_header_parts(headers[item["index"]], profile)[0] in _ONLY_ORIGINAL_FIELDS for item in trial.get("amount", ())):
+            found.update(trial)
     _late_fields(headers, profile, found, fields | _ONLY_ORIGINAL_FIELDS if currency else fields)
     if table_structure_reading.near_headings():
         _late_fields(headers, profile, found, fields | _NEAR_FIELDS, near=True)
@@ -12600,7 +12608,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         base, factor, unit = _header_parts(headers[index], profile)
         chosen = {}
         if manual_mapping_evidence and field in table_financial.MONEY_FIELDS:
-            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")))
+            base, chosen = _chosen_money(headers[index], profile, currency=_currency_known(headers, index, candidates))
         explicit = {"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "source_name": _text(headers[index]), "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", **chosen}
         if profile in TIME_ROLE_PROFILES and field in {"trade_time", "time_part"}:
             explicit["time_role"] = _source_time_role(base)
@@ -13243,12 +13251,22 @@ _FOREIGN_WORDS = re.compile(
     + r"|港幣|日圆|日圓|韩元|泰铢|卢布|台币|澳门元|[美港日欧澳加韩台]币|(?:US|HK|NT|S|A|C)?[$＄]|[€£₩฿₽]"
     + r"|(?<![a-z])(?:" + "|".join(sorted(code.lower() for code in _ISO_CURRENCIES if code != "CNY")) + r")(?![a-z])", re.I)
 _OTHER_CURRENCY = re.compile("外币|外幣|原币|原幣|外汇|外匯")
+_FOREIGN_MONEY = re.compile("外币|外幣|外汇|外匯")
 _HOME_CURRENCY = re.compile("人民[币幣]|本位?[币幣]|(?<![a-z])(?:rmb|cny)(?![a-z])", re.I)
 # 折人民币金额 beside 外币 or 美元 is the yuan the other column comes to.
 _CONVERTED = re.compile("折(?:合|算)?(?:成|为|為)?(?:人民[币幣]|本位?[币幣]|rmb|cny)", re.I)
 # 当日币种 and 增加元 hold no 日币 and no 加元.
 _NO_CURRENCY_WORDS = re.compile("[当當今每昨本][日]|[增参參追附外累][加]|[币幣]种")
 _SCALED_YUAN = re.compile("[十百千万萬亿億]+[元圆圓]")
+
+
+def _currency_known(headers, index, candidates):
+    """Whether a chosen 原币 column needs no more word of its currency: a currency column says it, or nothing in the
+    heading row speaks of one and the sum is yuan as any other. 外币 says itself that it is not."""
+    return bool(candidates.get("currency")) or (
+        table_structure_reading.original_is_yuan_unless_stated() and not _FOREIGN_MONEY.search(_text(headers[index]))
+        and not any(place != index and (_CURRENCY_HEADING_LIKE.search(_text(header)) or re.search("[币幣汇匯]", _text(header)))
+                    for place, header in enumerate(headers)))
 
 
 def _chosen_money(heading, profile, *, currency=False):
@@ -13258,7 +13276,8 @@ def _chosen_money(heading, profile, *, currency=False):
     foreign = _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text)) and not _CONVERTED.search(text)
     home = bool(_HOME_CURRENCY.search(text)) and not foreign
     item = {"factor": factor, "unit": unit, "unit_currency": "CNY" if home or unit in {"人民币元", "cny"} else ""}
-    if factor is not None and not home and _OTHER_CURRENCY.search(text):
+    if factor is not None and not home and (
+            _FOREIGN_MONEY if table_structure_reading.original_is_yuan_unless_stated() else _OTHER_CURRENCY).search(text):
         item["currency_written"] = True  # 外币金额: only a currency the row writes says which
     return base, item
 
@@ -13268,7 +13287,7 @@ def _chosen_money_parts(heading, profile, *, currency=False):
 
     款项(美元), 美元款项, 款项(US$), 款项(千) and 款项百万元 say a currency or a unit as 交易金额(美元) does: one
     that is not read leaves no factor, so its rows are held and never counted in yuan. 外币 and 原币 name none: they
-    are held unless the table has a ``currency`` column that does."""
+    are held unless ``currency`` is known (``_currency_known``)."""
     base, factor, unit = _header_parts(heading, profile)
     if unit != "元/默认基础单位":
         return base, factor, unit
@@ -13393,7 +13412,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         base, factor, unit = _header_parts(headers[index], profile)
         chosen = {}
         if field in table_financial.MONEY_FIELDS:
-            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")))
+            base, chosen = _chosen_money(headers[index], profile, currency=_currency_known(headers, index, candidates))
         candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",

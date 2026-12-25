@@ -278,13 +278,15 @@ from .cases import ServiceError
 #      of the row names one. 63 and 64 are other lines'.
 #  67  table-structure-reading-v17: a file with a time, a direction and a balance whose own account no heading names
 #      keeps its columns open to a choice instead of being kept as a source only (table-v175). 66 is another line's.
-REREAD_GENERATION = 67
+#  68  table-structure-reading-v18: 原币类型 is read as the currency of 原币金额 where that is the only sum; a chosen 原币
+#      column without a stated currency is yuan.
+REREAD_GENERATION = 68
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {67: "7d0fe4e2898edd41483f0a51c1bb6bcf"}
+READINGS_PINNED = {68: "2228f6475aa18501d9b1da6e220f99bc"}
 
 
 def readings_digest():
