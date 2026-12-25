@@ -282,13 +282,20 @@ from .cases import ServiceError
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
 #      a digit, whatever its word, or of zeros alone states no number.
-REREAD_GENERATION = 65
+#  67  table-structure-reading-v17: a file with a time, a direction and a balance whose own account no heading names
+#      keeps its columns open to a choice instead of being kept as a source only (table-v175). 66 was never used.
+#  68  table-structure-reading-v18: 原币类型 is read as the currency of 原币金额 where that is the only sum; a chosen 原币
+#      column without a stated currency is yuan.
+#  69  table-structure-reading-v19: a table without a transaction time whose column of days has a heading without a word
+#      for a day (DONGZHANGSJ) keeps its columns open to a choice instead of being an unknown table. A posting day the user names beside
+#      a clock column the user names is the day of that clock.
+REREAD_GENERATION = 69
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {65: "1bf674517cb775a5f1acefb099b21d88"}
+READINGS_PINNED = {69: "68b4cdb42c50fbb6dfca0aa237c688fc"}
 
 
 def readings_digest():

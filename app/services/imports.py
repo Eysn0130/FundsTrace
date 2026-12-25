@@ -3262,6 +3262,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                                                      or body.mapping != frozen_mapping)
             if is_table and not layout:
                 _table_mapping(body.mode, chosen_mapping, columns, profile=profile, reject_nonposting_amounts=True)
+                # 付款方账号 alone in a statement may well be its own account.
+                own = body.mapping.get("self_account")
+                if body.mode == "B" and own and own != json.loads(session["mapping_json"]).get("self_account") and own in {
+                        column for field, column in body.mapping.items() if not field.startswith(("self_", "payer_", "payee_"))}:
+                    raise ServiceError(422, "invalid_mapping", "所选本方账号列已作其他用途，请先改选那一项")
                 if overrides and profile in table_archive.SUPPORTED_PROFILES:
                     raise ServiceError(422, "invalid_mapping", "反馈包按成员独立校验，不能使用整包字段覆盖")
                 if (surface == "v1" and request.get(_INTAKE_KEY) == _INTAKE_POLICY

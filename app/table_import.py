@@ -3274,6 +3274,7 @@ _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt",
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
                "currency": ("currency",),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt")}
+_ORIGINAL_CURRENCY_KINDS = frozenset(("原币类型", "原币种类"))
 _SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate"
                        r"|^(?:人民币|美元|港币|港元|欧元|日元|外汇)$")
 _NOT_THE_SUM = re.compile(r"币别|币种|货币|currency|ccy|余额|balance|手续费|工本费|fee")
@@ -3300,6 +3301,13 @@ def _late_headings(headers, profile, found):
         fields = {**fields, **_ENDPOINT_ACCOUNTS}
     currency = table_structure_reading.exported_codes() and (found.get("currency") or any(
         _ENDPOINT_ACCOUNTS.get(_header_parts(header, profile)[0]) == "currency" for header in headers))
+    if not currency and table_structure_reading.original_is_yuan_unless_stated() and any(
+            _norm(_text(header)) in _ORIGINAL_CURRENCY_KINDS for header in headers):
+        # 原币类型 names the currency of 原币金额 alone: read only together with it.
+        trial = dict(found)
+        _late_fields(headers, profile, trial, fields | _ONLY_ORIGINAL_FIELDS | dict.fromkeys(_ORIGINAL_CURRENCY_KINDS, "currency"))
+        if any(_header_parts(headers[item["index"]], profile)[0] in _ONLY_ORIGINAL_FIELDS for item in trial.get("amount", ())):
+            found.update(trial)
     _late_fields(headers, profile, found, fields | _ONLY_ORIGINAL_FIELDS if currency else fields)
     if table_structure_reading.near_headings():
         _late_fields(headers, profile, found, fields | _NEAR_FIELDS, near=True)
@@ -3719,10 +3727,12 @@ _OTHER_ITEM = {"trade_time": re.compile(
 _OTHER_LIST = re.compile(r"合同|协议编号|订单(?!号)|发票|笔数|次数|审批|报销|采购|供应商|单价|数量|持仓|授信|日均")
 
 
-def unfamiliar_use(heading, decided, profile):
+def unfamiliar_use(heading, decided, profile, *, written=False):
     """The use a heading no rule knows may still have in a region that states no time, or no money, at all (F93).
 
-    `decided` holds the region's fields. It only lets the column be asked about; what it holds never decides it."""
+    `decided` holds the region's fields. It only lets the column be asked about; what it holds never decides it.
+    `written`: every posting writes a day in this column. Then its heading (DONGZHANGSJ, TRF_TS) needs no word for one,
+    as long as it names no other event."""
     fields = set(decided)
     timed, paid = "trade_time" in fields, bool(fields.intersection((*_POSTED_MONEY, *_MODEL_COVERS["amount"])))
     if timed == paid or _model_confirm_headings(heading, profile, READING_PROFILES):
@@ -3730,14 +3740,16 @@ def unfamiliar_use(heading, decided, profile):
     field, base = "amount" if timed else "trade_time", _header_parts(heading, profile)[0]
     if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(
             base.replace("发生日", "") if field == "trade_time" and table_structure_reading.plain_headings() else base)
-            or not _ITEM_WORD[field].search(base) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
+            or not _ITEM_WORD[field].search(base) and not (
+                field == "trade_time" and written and table_structure_reading.days_under_any_heading()) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
         return None
     return field
 
 
-def _open_header(rows, profile):
+def _open_header(rows, profile, *, wordless=False):
     """The heading row that names an account and either the time or the money of a posting, beside a column that can
-    hold the other under a heading no rule registers (F93), else None. The rows below stay held for that column."""
+    hold the other under a heading no rule registers (F93), else None. The rows below stay held for that column.
+    `wordless`: a column of days may head itself without a word for one."""
     if not table_structure_reading.near_headings() or profile not in READING_PROFILES:
         return None
     for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
@@ -3753,7 +3765,7 @@ def _open_header(rows, profile):
             any(_time(_value(line, item)) is not None for item in timed)
             or any(_money_cell(_value(line, item)) for item in paid))]
         taken = {item["index"] for items in candidates.values() for item in items}
-        if postings and any(_can_state(heading, column, postings, candidates, profile) for column, heading in enumerate(row)
+        if postings and any(_can_state(heading, column, postings, candidates, profile, wordless) for column, heading in enumerate(row)
                             if column not in taken):
             # An upper level of the heading (对方信息) says whose the columns are, and a second table below with its
             # columns in another order would be read by this one's: neither is opened.
@@ -3765,16 +3777,17 @@ def _open_header(rows, profile):
     return None
 
 
-def _can_state(heading, column, postings, candidates, profile):
+def _can_state(heading, column, postings, candidates, profile, wordless):
     """Whether this column can state the item the region lacks, in every one of its postings."""
     heading = _text(_literal_tier_cell(heading))
     hints = _model_confirm_headings(heading, profile, READING_PROFILES)
     lacking = _POSTED_MONEY if candidates.get("trade_time") else ("trade_time",)
-    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile) is None:
-        return False
     cells = [line[column] if column < len(line) else None for line in postings]
+    timed = lacking == ("trade_time",) and all(_time(cell) is not None for cell in cells)
+    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile, written=timed and wordless) is None:
+        return False
     if lacking == ("trade_time",):
-        return all(_time(cell) is not None for cell in cells)
+        return timed
     written = [cell for cell in cells if _cell_present(cell)]
     return bool(written) and all(_money_cell(cell) and not re.fullmatch(r"\d{8,}", _text(cell)) for cell in written)
 
@@ -9932,6 +9945,36 @@ def _undecided_day_month(row_candidates):
     """The 1-based column whose day/month order its dates do not prove, if this row reads one."""
     return next((item["index"] + 1 for field in ("trade_time", "time_part") for item in row_candidates.get(field, ())
                  if item.get("day_month") == "undecided"), None)
+
+
+_NOT_THE_TRANSACTION = frozenset(("posting", "receipt", "settlement"))
+
+
+def _day_of_chosen_clock(candidates, labels, chosen, recognized):
+    """Mark the posting day beside a clock column the user named as that clock's day, where the user named the day too
+    or the table has no other time column (the stored mapping then names it, and must read as the submitted one did).
+
+    Without that choice a posting day is never borrowed where the table heads a transaction time (ruling P1), and with
+    it never where another column may write the transaction's day."""
+    if not table_structure_reading.active() or not table_structure_reading.days_under_any_heading() or "time_part" not in chosen:
+        return
+    times = candidates.get("trade_time", ())
+    clocks = [item for item in candidates.get("time_part", ()) if labels[item["index"]] == chosen["time_part"]
+              and item["index"] != recognized.get("time_part", (None,))[0] and item.get("time_role") not in _NOT_THE_TRANSACTION]
+    if len(clocks) != 1:
+        return
+    days = [item for item in times if item["index"] != clocks[0]["index"]]
+    named = [item for item in days if labels[item["index"]] == chosen["trade_time"]] if "trade_time" in chosen else times
+    if len(named) == 1 and named[0] in days and all(item.get("time_role") in _NOT_THE_TRANSACTION for item in days):
+        named[0]["day_of_clock"] = clocks[0]
+
+
+def _names_its_day(row, item):
+    """Whether the posting day ``item`` is the day of a clock this row writes, by the user's choice of columns."""
+    clock = item.get("day_of_clock")
+    return clock is not None and table_financial.clock(_text(_value(row, clock))) is not None
+
+
 def _posting_days(row, candidates):
     """The structure reading's day of each written posting-role time (P1), else []."""
     days = []
@@ -10415,7 +10458,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 for item in candidates.get(field, []):
                     value = _text(_value(row, item))
                     role = item.get("time_role")
-                    if role in {"posting", "receipt", "settlement"} or tier_transaction and role != "transaction":
+                    if (role in _NOT_THE_TRANSACTION or tier_transaction and role != "transaction") and (
+                            explicit_transaction or not _names_its_day(row, item)):
                         posting |= bool(value)
                         continue
                     if explicit_transaction and item.get("time_role") == "unspecified" and not item.get("time_corroborates"):
@@ -12654,7 +12698,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         base, factor, unit = _header_parts(headers[index], profile)
         chosen = {}
         if manual_mapping_evidence and field in table_financial.MONEY_FIELDS:
-            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")))
+            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")),
+                                          alone=_original_alone(headers, index, candidates))
         explicit = {"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "source_name": _text(headers[index]), "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", **chosen}
         if profile in TIME_ROLE_PROFILES and field in {"trade_time", "time_part"}:
             explicit["time_role"] = _source_time_role(base)
@@ -12704,6 +12749,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     item["mapping_evidence_basis"] = (
                         automatic_basis if item["index"] == automatic_index else "manual_override"
                     )
+        _day_of_chosen_clock(candidates, labels, pinned_mapping, recognized)
     if currency_deselected and len(candidates.get("currency", ())) == 1:
         # Repreview is an explicit physical mapping. Do not put a deliberately
         # deselected transaction-currency column back into this decision; its
@@ -13308,6 +13354,7 @@ _FOREIGN_WORDS = re.compile(
     + r"|港幣|日圆|日圓|韩元|泰铢|卢布|台币|澳门元|[美港日欧澳加韩台]币|(?:US|HK|NT|S|A|C)?[$＄]|[€£₩฿₽]"
     + r"|(?<![a-z])(?:" + "|".join(sorted(code.lower() for code in _ISO_CURRENCIES if code != "CNY")) + r")(?![a-z])", re.I)
 _OTHER_CURRENCY = re.compile("外币|外幣|原币|原幣|外汇|外匯")
+_FOREIGN_MONEY = re.compile("外币|外幣|外汇|外匯")
 _HOME_CURRENCY = re.compile("人民[币幣]|本位?[币幣]|(?<![a-z])(?:rmb|cny)(?![a-z])", re.I)
 # 折人民币金额 beside 外币 or 美元 is the yuan the other column comes to.
 _CONVERTED = re.compile("折(?:合|算)?(?:成|为|為)?(?:人民[币幣]|本位?[币幣]|rmb|cny)", re.I)
@@ -13316,15 +13363,41 @@ _NO_CURRENCY_WORDS = re.compile("[当當今每昨本][日]|[增参參追附外�
 _SCALED_YUAN = re.compile("[十百千万萬亿億]+[元圆圓]")
 
 
-def _chosen_money(heading, profile, *, currency=False):
-    """``_chosen_money_parts`` as (base, the column's factor, unit and currency)."""
-    base, factor, unit = _chosen_money_parts(heading, profile, currency=currency)
+# A heading that speaks of a rate or a conversion, whatever the sums beside it are called.
+_EXCHANGE = re.compile("汇率|匯率|汇价|匯價|外汇|外匯|钞|鈔|[结結购購售换換][汇匯]|牌价|牌價|兑换|兌換|兑人民|折(?!号|號)|换算|換算|等值|equivalent|fx")
+# The same sum's own balance or half: 原币收入 beside 原币支出.
+_ORIGINAL_PART = re.compile("原[币幣](?:账户|交易|本次)?(?:余额|(?:收入|支出|转入|转出|借方|贷方|存入|取出)(?:发生额|金额|数额|额)?)")
+
+
+def _original_alone(headers, index, candidates):
+    """Whether nothing in the heading row but a bound currency column speaks of a currency, a conversion or another
+    sum: only then is a chosen 原币 column yuan where no currency is written, as any other sum."""
+    if not table_structure_reading.original_is_yuan_unless_stated():
+        return False
+    bound = {item["index"] for item in candidates.get("currency", ())}
+    for place, header in enumerate(headers):
+        written = unicodedata.normalize("NFKC", _text(header))
+        text = _norm(written)
+        if place == index or place in bound or _ORIGINAL_PART.fullmatch(text):
+            continue
+        if (_CURRENCY_HEADING_LIKE.search(text) or _EXCHANGE.search(text) or "币" in text or "幣" in text or other_sum(text)
+                or _OTHER_MONEY.search(text) and not _NO_MONEY.search(text)
+                or _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", written.replace("_", " ")))):
+            return False
+    return True
+
+
+def _chosen_money(heading, profile, *, currency=False, alone=False):
+    """``_chosen_money_parts`` as (base, the column's factor, unit and currency). ``currency``: a currency column is
+    bound; ``alone``: see ``_original_alone``."""
     text = unicodedata.normalize("NFKC", _text(heading))
+    named = _FOREIGN_MONEY if alone else _OTHER_CURRENCY  # 外币 says itself that it is not yuan
+    base, factor, unit = _chosen_money_parts(heading, profile, currency=currency or not named.search(text))
     foreign = _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text)) and not _CONVERTED.search(text)
     home = bool(_HOME_CURRENCY.search(text)) and not foreign
     item = {"factor": factor, "unit": unit, "unit_currency": "CNY" if home or unit in {"人民币元", "cny"} else ""}
-    if factor is not None and not home and _OTHER_CURRENCY.search(text):
-        item["currency_written"] = True  # 外币金额: only a currency the row writes says which
+    if factor is not None and not home and named.search(text):
+        item["currency_written"] = True  # only a currency the row writes says which
     return base, item
 
 
@@ -13333,7 +13406,7 @@ def _chosen_money_parts(heading, profile, *, currency=False):
 
     款项(美元), 美元款项, 款项(US$), 款项(千) and 款项百万元 say a currency or a unit as 交易金额(美元) does: one
     that is not read leaves no factor, so its rows are held and never counted in yuan. 外币 and 原币 name none: they
-    are held unless the table has a ``currency`` column that does."""
+    are held unless ``currency`` says that a column does, or that none is needed (``_original_alone``)."""
     base, factor, unit = _header_parts(heading, profile)
     if unit != "元/默认基础单位":
         return base, factor, unit
@@ -13428,7 +13501,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
-                and field != unfamiliar_use(_text(headers[index]), candidates, profile)
+                and field != unfamiliar_use(  # What the column writes is checked before a model's choice, and the user may name any.
+                    _text(headers[index]), candidates, profile, written=True)
                 # The user may name the time or the amount of a table that has none, whatever its heading says.
                 and not (basis == "manual_override" and field in ("trade_time", "amount"))
                 or field == "trade_no" and query_owner):
@@ -13458,7 +13532,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         base, factor, unit = _header_parts(headers[index], profile)
         chosen = {}
         if field in table_financial.MONEY_FIELDS:
-            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")))
+            base, chosen = _chosen_money(headers[index], profile, currency=bool(candidates.get("currency")),
+                                          alone=_original_alone(headers, index, candidates))
         candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
@@ -16133,6 +16208,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
         for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "付" in str(cell)) and table_amount_sign.turns_report_codes(
         list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
+    # A time column whose heading has no word for one opens its table only where no other table can be: the codes and the
+    # currency notes of one file or archive are read together, so opening it could change how another table is read.
+    alone = (not archive_member and table_structure_reading.days_under_any_heading()
+             and sum(any(_cell_present(cell) for row in sheet["rows"] for cell in row or ()) for sheet in sheets) == 1)
     for sheet in sheets:
         raw_rows = sheet["rows"]
         sign_off = sign_receipt = False
@@ -16207,6 +16286,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             header_no = stated_headers[0] - 1
         elif header_no is None and structure and not sections:
             header_no = _open_header(raw_rows, profile)
+            if header_no is None and alone:
+                found = _open_header(raw_rows, profile, wordless=True)
+                if found is not None and not _payer_role_columns(raw_rows[found]):
+                    header_no = found
             opened = header_no is not None
         if structure and header_no is not None:
             # Read before the loop: container profiles release rows as they go.
@@ -17074,7 +17157,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         {"cells": len(row), "columns": len(headers), "shift": 1}, sort_keys=True, separators=(",", ":"))
                 if structure and result is not None and (posted := next((
                         item for item in candidates.get("trade_time", ())
-                        if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
+                        if (item.get("posting_date_only") or _names_its_day(row, item)) and _time(_value(row, item)) is not None), None)):
                     # Ruling P1: the record names the column that gave its day (L11).
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
                 if structure and result is not None and any(
@@ -17966,7 +18049,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         posting_proposal.scoped(plan, posting_selection, sheets)
     if code_rows:
         _ask_other_code(code_rows, currency_again)
-    if (physical_source and len(sheets) == 1 and profile == VOUCHER_REFERENCE_PROFILE and not plan["rows"]
+    # Read as a source only, a table with a heading row took no mapping, neither the user's nor the models'. Without
+    # one there is no column to choose, and the source reading still shows the headings and the direction marks.
+    if (physical_source and not (table_structure_reading.mappable_when_unread()
+                                 and any(document["header_rows"] for document in plan["documents"]))
+            and len(sheets) == 1 and profile == VOUCHER_REFERENCE_PROFILE and not plan["rows"]
             and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])
             # A region whose own-account cell waits for a decision keeps it.
             and not any(table_structure_reading.PENDING_FIELD in document for document in plan["documents"])):
