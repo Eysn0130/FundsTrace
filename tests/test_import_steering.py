@@ -54,6 +54,10 @@ def test_an_earlier_question_keeps_the_text_it_asked():
     assert FORWARD in old.text and shown_text.MARK not in old.text and shown_text.PREFACE not in old.text
     assert old.sha256 != _ask(FORWARD).sha256
     assert import_columns._OLD_ROLES["import-column-use-v14"] == "import-column-roles-v12"
+    # The question before this one already kept remarks out, and still does.
+    guarded = _ask(FORWARD, version="import-column-use-v15")
+    assert FORWARD not in guarded.text and shown_text.PREFACE in guarded.text
+    assert guarded.sha256 == _ask(REVERSE, version="import-column-use-v15").sha256 != _ask(FORWARD).sha256
 
 
 def test_a_tool_quotes_a_heading_as_the_question_does():

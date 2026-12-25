@@ -51,7 +51,7 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
         # Every heading is in every question; a column's own text only in the question about that column.
         assert "无关附项" in text and ("合成说明一" in text) == (asked_column(text) == "C7")
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
-               and d["gate"]["material_version"] == "import-column-use-v15" for d in decisions)
+               and d["gate"]["material_version"] == "import-column-use-v16" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": decisions[0]["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
