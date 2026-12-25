@@ -426,7 +426,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     onDrop={e=>{if(e.dataTransfer.types.includes('Files')){
       e.preventDefault();setDragging(false);dragDepth.current=0;if(!screen)stage([...e.dataTransfer.files])
     }}}>
-    <input ref={picker} type="file" multiple hidden accept=".pdf,.txt,.md,.docx,.xlsx,.csv,.jpg,.jpeg,.png"
+    <input ref={picker} type="file" multiple hidden accept=".pdf,.txt,.md,.docx,.xlsx,.pptx,.csv,.jpg,.jpeg,.png"
       onChange={e=>{stage([...e.target.files]);e.target.value=''}}/>
     {!focused&&<div className="pane" style={{width:navW}}>
       <Directory {...controller} original={afterEdit(openFile)} name={name} scope={data.scope} switchLibrary={b.switchLibrary} version={'v'+data.seq} tags={allTags} navigate={afterEdit(navigate)} collapsed={collapsed} toggle={()=>setNav(collapsed)}

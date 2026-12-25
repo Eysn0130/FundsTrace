@@ -209,3 +209,26 @@ def test_the_number_of_a_payment_is_no_contract(ask, filed, monkeypatch, questio
     assert canvas_answer.again(asked.facts, "[[R1]]") is None
     asked.tools["library_search"].run({"query": "SYN-0009"})
     assert "没有找到写有" not in asked.answer("") and "这次没有查" not in asked.answer("")
+
+
+@pytest.mark.parametrize("aside", ["hidden", "remark"])
+def test_a_price_in_a_comment_or_hidden_text_leaves_the_comparison_open(ask, filed, aside):  # noqa: F811
+    paid = _paid(ask)
+    filed([HEAD, f"本合同价款为人民币 {paid:,.2f} 元。"])
+    document = library.snapshot("root", "edition")["documents"][0]
+    document["locations"] = [{"where": "正文 · 第 1 段", "text": f"本合同价款为人民币 {paid:,.2f} 元。"},
+                             {"where": "批注 1 · 第 1 段", "text": "请核对日期", "aside": aside}]
+    assert "**两数相等**" in _asked(ask)[0].answer("")
+    document["locations"][1]["text"] = "合同价款另为人民币 60,000.00 元。"
+    said = _asked(ask)[0].answer("")
+    assert "相等" not in said and "批注或隐藏的内容里可能另有价款" in said
+
+
+def test_a_price_whose_figure_is_in_a_hidden_column_leaves_the_comparison_open(ask, filed):  # noqa: F811
+    row = "A2　合同总价 | B2　人民币 50,000.00 元"
+    filed([HEAD, row])
+    assert "50,000.00" in _asked(ask)[0].answer("")
+    at = row.index("人民币")
+    library.snapshot("root", "edition")["documents"][0]["locations"] = [
+        {"where": "表1 · 第 2 行（隐藏列 B）", "text": row, "veiled": [[at, len(row)]]}]
+    assert "批注或隐藏的内容里可能另有价款" in _asked(ask)[0].answer("")
