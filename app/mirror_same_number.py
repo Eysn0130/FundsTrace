@@ -41,7 +41,7 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     gaps = mirror_pairs._reciprocal_gaps(case_id, found, references, classes)
     broken = mirror_pairs._broken(case_id, found, dated, classes.unposted, owed=classes.owed,
-                                  account_claims=classes.ledger_claims[1])
+                                  account_claims=classes.ledger_claims[1], strict=True)
     # Two transfers leave a row out of each book. Where one is proved to lack a row, only the other proved whole tells
     # the two rows are one; and nothing does where a clock writes no seconds.
     asked = [[pair] for pair, lacking in zip(found, broken) if any(lacking) and dated.minute.isdisjoint(row["id"] for row in pair)]

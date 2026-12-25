@@ -98,6 +98,19 @@ def test_a_book_short_of_a_row_leaves_the_number_two_transfers(client, make_case
     assert len(db.q_raw("select 1 from mirror_group_members where case_id=?", [cid])) == 2
 
 
+@pytest.mark.parametrize("short", ["payer", "payee"])
+@pytest.mark.parametrize("cells", [{8: "币种甲"}, {5: ""}, {8: "USD"}], ids=["currency", "direction", "dollars"])
+def test_a_row_of_another_amount_beside_the_gap_does_not_make_the_book_whole(client, make_case, short, cells):
+    # What the balances miss is not told by 7.00 in a currency nobody knows, nor by 7.00 that was not entered.
+    ours, theirs = _lacking(A, -1, AT, short == "payer"), _lacking(B, 1, AT, short == "payee")
+    beside = _row(A if short == "payer" else B, OTHER, -1, "2041-03-15 10:00:20", "7.00", number="SYN-Z031")
+    for column, value in cells.items():
+        beside[column] = value
+    cid = _case(client, make_case, ours, theirs)
+    register(client, cid, book("beside.csv", [beside], head=HEAD))
+    assert _rules(cid) == []
+
+
 CLOCK = datetime(2041, 3, 5, 9, 7, 3)
 SECONDS = 2246087223  # CLOCK in UTC
 

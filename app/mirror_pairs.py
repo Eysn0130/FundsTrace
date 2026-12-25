@@ -2958,8 +2958,8 @@ def _unposted_rows(case_id, unnamed=False):
     interval, including the stored account digest when no row was posted.
     ``unnamed``: a row whose own account is blank, or is none the case has a
     ledger of, may be of any ledger of its source member.
-    A row counted in a currency nobody knows is among them too: it is posted, but
-    in no ledger that could show it, and may be of any currency's.
+    A row counted in a currency nobody knows is among them too ("posted" its last
+    field): it is in no ledger that could show it, and may be of any currency's.
     """
     from . import account_keys, balance_chain
     found, strangers = [], []
@@ -3046,7 +3046,7 @@ def _unposted_rows(case_id, unnamed=False):
                              else _clamped(clock, _SECOND if clock.second or clock.microsecond else _MINUTE))
         # Its own account, however another ledger of it is spelled.
         owners = {balance_chain.account_key(row["own"])} | spelled.get(account_keys.spelling_key(row["own"]), set())
-        found += [(row["amount"], (own, "", row["trade_time_utc"] is not None), period, True) for own in owners if own]
+        found += [(row["amount"], (own, "", row["trade_time_utc"] is not None), period, "posted") for own in owners if own]
     return found
 
 
@@ -3233,11 +3233,12 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     return [group for group, stretch in zip(groups, firsts) if stretch in whole]
 
 
-def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None):
+def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, strict=False):
     """For each pair, whether each of its two ledgers lacks a row that could make the two records two transfers:
     [(payer's, payee's)]. Its balances prove it, or a row that was not entered there bears the amount, or none that
-    can be read. One of another amount may be what its balances miss, and then they prove nothing. A row that writes
-    neither whose it is nor how much says nothing of any one ledger."""
+    can be read. One of another amount may be what its balances miss, and then they prove nothing; but ``strict`` takes
+    the ledger as lacking a row all the same, and a row posted in a currency nobody knows takes no proof away. A row
+    that writes neither whose it is nor how much says nothing of any one ledger."""
     from . import balance_chain
     if not pairs:
         return []
@@ -3246,7 +3247,7 @@ def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None):
     for amount, scope, period, named in unposted:
         if amount is None and not named:
             continue
-        for key in {amount, None if amount is None else "read"}:
+        for key in {amount, None if amount is None else "read"} - ({"read"} if named == "posted" else set()):
             spans[key][scope].append(period)
     counts = {key: _movement_counts(periods) for key, periods in spans.items()}
 
@@ -3259,7 +3260,7 @@ def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None):
                            _clamped(low, -offset), _clamped(high, -offset))
 
     def unread(number, low, high):
-        return entered("read", number, low, high) > entered(windows[number][0]["amount"], number, low, high)
+        return not strict and entered("read", number, low, high) > entered(windows[number][0]["amount"], number, low, high)
     found = balance_chain.broken_by_time([(row["self_account"], row["currency"], *span) for row, span in windows],
                                          index, unread, owed=owed)
     found = [lacking or bool(entered(row["amount"], number, *span) or entered(None, number, *span))
