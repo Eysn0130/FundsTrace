@@ -346,6 +346,13 @@ def test_a_minus_beside_money_out_counts_as_the_balances_about_it_read(why, rows
     assert (reason, found, "amount_sign_question" in details) == ("transaction_valid", way, True), why
 
 
+def test_a_payment_given_back_at_once_in_a_debt_was_received_though_one_balance_is_blank():
+    rows = [_row(1, B, "20.00", "出", "1020.00"), _row(2, B, "35.00", "出", "1055.00"), _row(3, B, "10.00", "出"),
+            _row(4, B, "-10.00", "出", "1055.00"), _row(5, B, "7.00", "出", "1062.00")]
+    read = _read(rows)
+    assert [read[n][1] for n in range(1, 6)] == ["out", "out", "out", "in", "out"] and "amount_sign_question" in read[4][2]
+
+
 def test_rows_printed_again_are_no_second_proof_that_a_minus_was_received():
     rows = [_row(1, B, "-58.00", "出", "51142.00"), _row(2, B, "-58.00", "出", "51200.00"), _row(3, C, "-64.00", "出"),
             _row(4, C, "64.00", "出", "51072.00")]

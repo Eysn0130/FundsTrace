@@ -1721,18 +1721,20 @@ class _Ledgers:
                 and not self.bearing.get((back["path"], back["number"]), set()) - {original["row"]}
                 and not any(first < row < last for row in self.loose.get(back["path"], ())))
 
-    def closes(self, fact):
+    def closes(self, fact, owed=False):
         """The ways ("in", "out") a row may have moved for the balances about it to close: from the last one before it
         to its own, or to the first after it where it states none. Another 出 with a minus among them may have moved
-        either way, whatever its text says. Empty where no way closes; {None} where too many of them were not weighed."""
+        either way, whatever its text says. Empty where no way closes; {None} where too many of them were not weighed.
+        ``owed``: the balances are money owed."""
         rows, place = self.rows[_book(fact)], self.place(fact)
         start = next((at for at in range(place - 1, max(place - 65, -1), -1) if self.balance(rows[at]) is not None), None)
         end = next((at for at in range(place, min(place + 65, len(rows))) if self.balance(rows[at]) is not None), None)
         if start is None or end is None:
             return set()
-        key = _book(fact), start, end
+        key = _book(fact), start, end, owed
         if key not in self.spans:
-            self.spans[key] = self.span(rows[start + 1:end + 1], self.balance(rows[end]) - self.balance(rows[start]))
+            moved = self.balance(rows[end]) - self.balance(rows[start])
+            self.spans[key] = self.span(rows[start + 1:end + 1], -moved if owed else moved)
         return self.spans[key].get(fact["row"], set())
 
     def span(self, rows, moved):
@@ -2913,7 +2915,9 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
             if received_back is not None and fact["flag"] == "out" and verdict != "question":
                 told = moved.get(fact["row"], set())
                 # In what may be a debt, the balances tell the opposite of what they would of money held.
-                shown_ways = [set(map(_turned, told))] if key in contrary else [{proved[key]} - {None}, ways, told]
+                shown_ways = [{proved[key]} - {None}, ways, told]
+                if key in contrary:
+                    shown_ways = [ledgers.closes(fact, owed=True) if fact["time"] is not None else set(), set(map(_turned, told))]
                 seen = next((way for way in shown_ways if len(way) == 1), None)
                 if seen == {"in"} or seen is None and likely[bool(fact["held"])]:
                     received_back.add(key)
