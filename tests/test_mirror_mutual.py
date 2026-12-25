@@ -460,3 +460,19 @@ def test_other_records_say_who_holds_an_account_whose_own_book_never_does(client
         assert _rules(cid) == ["mutual"]
         register(client, cid, book("c.csv", _ledger(C, [told]), head=HEAD))
     assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("serial", ["20410315100000", "20410315", "SYN-USED-1"])
+def test_a_number_that_names_no_one_posting_does_not_outweigh_the_name(client, make_case, serial):
+    paid = ("10:00:00", B, -43, {"name": "张三丰", "serial": serial})
+    ours = [paid, ("2041-03-12 10:00:00", OTHER, -9, {"serial": serial})] if serial == "SYN-USED-1" else [paid]
+    assert _rules(_case(client, make_case, ours, [("10:00:05", A, 43, {"serial": serial})])) == []
+
+
+@pytest.mark.parametrize("name,other,apart", [
+    ("北京合成贸易有限公司", "北京虚构科技有限公司", True), ("张三", "李四", True), ("王小明", "李大明", True),
+    # One slip cannot be told from another holder.
+    ("王明", "王伟", False), ("王小明", "王小红", False), ("北京合成贸易有限公司", "北京虚构贸易有限公司", False),
+])
+def test_how_far_two_names_are_written_apart(name, other, apart):
+    assert mirror_mutual._written_apart(name, other) is mirror_mutual._written_apart(other, name) is apart

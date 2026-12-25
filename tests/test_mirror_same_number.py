@@ -106,7 +106,7 @@ SECONDS = 2246087223  # CLOCK in UTC
     *((digits, False, True) for digits in (
         "20410305090703", "410305090703", "0305090703", "05090703", "090703", "05032041090703", "03052041090703", "050341090703",
         "00000020410305090703", "000000090703", "20410305090703000", "20410305090703000000000", "204103050907", "20410305",
-        "09070320410305", str(SECONDS), str(SECONDS - 8 * 3600), "0000" + str(SECONDS), f"{SECONDS - 8 * 3600}123", f"{SECONDS}000000")),
+        "09070320410305", "09070305032041", "2041064090703", str(SECONDS), str(SECONDS - 8 * 3600), "0000" + str(SECONDS), f"{SECONDS - 8 * 3600}123", f"{SECONDS}000000")),
     *((digits, True, True) for digits in ("20410305090758", "05032041090758", "00000020410305090758", "20410305090758000",
                                           str(SECONDS + 40), f"{SECONDS + 40 - 8 * 3600}123")),
     # A time and more is a number of its own, and so is another time, or any other number.
@@ -199,3 +199,14 @@ def test_a_third_record_of_the_number_undoes_the_fold(client, make_case):
     assert _rules(cid) == ["serial"]
     register(client, cid, book("late.csv", [_row(C, OTHER, -1, "2041-03-25 09:00:00", "8.00", "10.00")], head=HEAD))
     assert _rules(cid) == []
+
+
+@pytest.mark.parametrize("number,told", [
+    ("2041/3/15 9:07:03", True), ("2041-3-15 9:07:03", True), ("20410315010703", True), ("SYN 20410315090703", True),
+    ("090703", True), ("SYN-1-23", False), ("20410315110703", False), ("010703", False),
+])
+def test_a_serial_that_is_the_time_is_known_through_its_separators(number, told):
+    row = {"id": 1, "trade_no": number, "trade_time": datetime(2041, 3, 15, 9, 7, 3), "trade_time_utc": None}
+    assert mirror_same_number._only_time(row, mirror_pairs._Dated()) is told
+    row["trade_time"] = datetime(2041, 3, 15, 21, 7, 3)
+    assert mirror_same_number._only_time(row, mirror_pairs._Dated()) is (number == "090703")

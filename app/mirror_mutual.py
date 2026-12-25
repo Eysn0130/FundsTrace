@@ -23,7 +23,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
-from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
+from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
 RULE, GROUP_RULE = "mutual", "mutual_group"
 REACH = timedelta(days=15)
@@ -70,15 +70,15 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     beside = [pair for number, pair in around.items() if number not in left]
     found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
     # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer (v47).
-    strange = _strange(case_id, found, references)
+    strange = _strange(case_id, found, references, dated, classes)
     sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
         case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
     return [group for group in found if group[0][0]["id"] not in strange - sure]
 
 
-def _strange(case_id, groups, references):
+def _strange(case_id, groups, references, dated, classes):
     """The first payer record ID of each group in which a record names its other end as certainly somebody else than
-    the holder of that account, and no number is written by both records. The holder is whom the account's own book
+    the holder of that account, and no number that names one posting is written by both records. The holder is whom the account's own book
     names; where it never says, whom every other record of the case names, those of these two books too."""
     pairs = [pair for group in groups for pair in group]
     accounts = sorted({row["self_account"] for pair in pairs for row in pair})
@@ -103,17 +103,27 @@ def _strange(case_id, groups, references):
         # What stands in brackets is a note, a bank's name there too, and never the holder.
         name, known = account_identity.holder(name)[0], {account_identity.holder(one)[0] for one in known} - {""}
         return bool(name and known) and account_identity.strangers({name}, known) and all(
-            2 * sum((Counter(name) & Counter(other)).values()) < min(len(name), len(other)) for other in known)
+            _written_apart(name, other) for other in known)
 
     def told(payment, receipt):
         number = mirror_pairs._plain_serial(payment)
         ours, theirs = (references.get(row["id"]) or {} for row in (payment, receipt))
         return (number is not None and number == mirror_pairs._plain_serial(receipt)
+                and not any(row["id"] in classes.reused_numbers or mirror_same_number._only_time(row, dated)
+                            for row in (payment, receipt))
                 or any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items()))
     return {group[0][0]["id"] for group in groups if any(
         not told(payment, receipt) and (another(payment["payee_name"], receipt["self_account"])
                                         or another(receipt["payer_name"], payment["self_account"]))
         for payment, receipt in group)}
+
+
+def _written_apart(name, other):
+    """Whether more than a slip or two of the pen tells two names apart: more than two characters of the shorter, or
+    more than half of it."""
+    shorter = min(len(name), len(other))
+    differ = shorter - sum((Counter(name) & Counter(other)).values())
+    return differ > 2 or 2 * differ > shorter
 
 
 def _paying(row):

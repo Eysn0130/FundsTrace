@@ -3,12 +3,14 @@
 A payment and a receipt of one amount and one written time, each naming the other's account in full, under a serial that
 nothing else in the case bears, are one transfer. The balances are no condition: a book's first row has none before it,
 and a card's book may write what is owed. They only speak against the pair, where one book is proved to lack a row
-there and the other may lack one too: two payments under one number, a half of each left in either book. Not told by a number: two books that each count their own rows, or number whole batches between the two, and, where
-a clock writes no seconds, one of several such rows of that minute, or a payment that ends its book beside a receipt that
-begins the other, which may be two of one batch. Such pairs are left to the other rules. Read-only; no remark is read.
+there and the other may lack one too: two payments under one number, a half of each left in either book. Not told by a
+number: two books that each count their own rows, or number whole batches between the two, and, where a clock writes no
+seconds, one of several such rows of that minute, or a payment that ends its book beside a receipt that begins the
+other, which may be two of one batch. Such pairs are left to the other rules. Read-only; no remark is read.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
@@ -57,14 +59,19 @@ def _number(row, dated):
 
 
 def _only_time(row, dated):
-    """Whether the record's serial only writes its time."""
-    digits = "".join(character for character in mirror_pairs._plain_serial(row) if character.isdecimal())
-    return any(_tells(digits, clock, row["id"] in dated.minute) for clock in (row["trade_time"], row["trade_time_utc"]) if clock)
+    """Whether the record's serial only writes its time, be it as Greenwich reads the clock of this country."""
+    number = mirror_pairs._plain_serial(row)
+    # 2041/3/5 9:07:03 leaves out the noughts that 20410305090703 writes.
+    texts = {"".join(filter(str.isdecimal, text)) for text in (number, re.sub(r"(?<!\d)\d(?!\d)", r"0\g<0>", number))}
+    clocks = [clock for clock in (row["trade_time"], row["trade_time_utc"]) if clock]
+    return any(_tells(digits, clock, row["id"] in dated.minute) for digits in texts for clock in clocks) or any(
+        _tells(digits, clock - timedelta(hours=8), row["id"] in dated.minute)
+        for digits in texts if len(digits) >= 12 for clock in clocks)
 
 
-# The date in its three orders, with the year in four digits or two, or none, and the time alone or first.
+# The date in its three orders or by the day of the year, with the year in four digits or two, or none, and the time alone.
 _WRITTEN = ("%Y%m%d%H%M", "%y%m%d%H%M", "%m%d%H%M", "%d%H%M", "%H%M", "%d%m%Y%H%M", "%m%d%Y%H%M", "%d%m%y%H%M", "%m%d%y%H%M",
-            "%d%m%H%M")
+            "%d%m%H%M", "%Y%j%H%M", "%I%M")
 
 
 def _tells(digits, clock, minute):
@@ -83,7 +90,7 @@ def _tells(digits, clock, minute):
             rest = written[len(start):]
             if minute and start and written.startswith(start) and len(rest) >= 2 and rest[:2] < "60" and not rest[2:].strip("0"):
                 return True
-    if clock.strftime("%H%M%S%Y%m%d") == digits:
+    if digits in (clock.strftime("%H%M%S%Y%m%d"), clock.strftime("%H%M%S%d%m%Y")):
         return True
     if len(bare) not in (9, 10, 12, 13, 15, 16):
         return False
