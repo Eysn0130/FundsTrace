@@ -395,6 +395,12 @@ def _halves(case_id):
     """
     from .services import import_reprints
     stated = import_posting_overlap.stated_trade_no
+    # In a crowded slot each row is compared with the first of every file: linked at all, it is asked.
+    beside = " union ".join(f"""select a.id told_id,a.trade_no told_no,a.balance,b.id numbered_id,b.trade_no numbered_no
+            from (select * from placed where balance is not null and {told}) a
+            join (select * from placed where balance is null and {numbered}) b using(own,moment,utc,amount,currency,paid)
+            where a.other='' or b.other='' or a.other=b.other"""
+        for told, numbered in (("not crowded", "not crowded"), ("crowded and turn=1", "crowded"), ("crowded", "crowded and turn=1")))
     pairs = []
     for row in db.q_raw(f"""
             with active as materialized (
@@ -403,14 +409,18 @@ def _halves(case_id):
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other
               from flows where case_id=? and coalesce(self_account,'')<>'' and amount<>0
                 and coalesce(payer_account,'')<>coalesce(payee_account,'') and self_account in (payer_account,payee_account)
-                and id in (select id from {_standing_flows(case_id)} where case_id=?))
-            select a.id told_id,a.trade_no told_no,a.balance,b.id numbered_id,b.trade_no numbered_no
-            from active a join active b on a.own=b.own and a.moment=b.moment and a.utc=b.utc and a.amount=b.amount
-              and a.currency=b.currency and a.paid=b.paid
-            where a.balance is not null and b.balance is null
-              and (a.other='' or b.other='' or a.other=b.other)
-            qualify count(*) over (partition by a.own,a.moment,a.utc,a.amount,a.currency,a.paid)<={OPEN_PAIR_LIMIT}""",
-                         [case_id, case_id]):
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            ), slots as materialized (
+              select own,moment,utc,amount,currency,paid,count(balance)*(count(*)-count(balance))>{OPEN_PAIR_LIMIT} crowded
+              from active group by all having count(balance)>0 and count(*)>count(balance)
+            ), placed as materialized (
+              select a.*,s.crowded,row_number() over (partition by a.own,a.moment,a.utc,a.amount,a.currency,a.paid,a.balance is null,f.source_id
+                                                      order by a.id) turn
+              from active a join slots s using(own,moment,utc,amount,currency,paid)
+              join (select flow_id,min(source_id) source_id from flow_sources where case_id=? group by flow_id) f on f.flow_id=a.id
+            )
+            {beside}""",
+                         [case_id, case_id, case_id]):
         numbered = stated({"trade_no": row["numbered_no"]})
         if not numbered or row["balance"] and not stated({"trade_no": row["told_no"]}):
             pairs.append((row["told_id"], row["numbered_id"], row["balance"], row["numbered_no"]))
@@ -590,7 +600,7 @@ def _moved_in_both(case_id, groups, asked):
     by their balances: before it, or after it, the books of two of the numbers each hold a row of their own that it
     follows on from, straight or through others of the groups. One book listed in part under each number goes on from
     the one to the other, and what comes in and goes out again between two of the groups leaves one book too: a number's
-    own rows say nothing where the group also follows on from another group of that number. ``asked``: rows that may be
+    own rows say nothing where the group also follows on from another group of that number that is one posting. ``asked``: rows that may be
     one posting with a row of another number, so no number's own."""
     place = {flow_id: index for index, group in enumerate(groups) for flow_id in group.values()}
     place.update((flow_id, -1 - turn) for turn, flow_id in enumerate(sorted(asked - place.keys())))
@@ -628,20 +638,39 @@ def _moved_in_both(case_id, groups, asked):
             for flow_id, others in near.items():
                 if place.get(flow_id, -1) >= 0:
                     for other in others:
-                        straight[place.get(other), way].update(groups[place[flow_id]])
-    needed = defaultdict(set)
-    for own, way, near in chains:
-        waiting = [(flow_id, False) for flow_id in near if flow_id not in place]
-        seen = set()
-        while waiting:
-            flow_id, through = waiting.pop()
-            for other in near.get(flow_id, ()):
-                if other in place and other not in seen and (through or own not in straight[place[other], way]):
-                    seen.add(other)
-                    needed[place[other], way].add(own)
-                    waiting.append((other, True))
-    return {index for (index, _), owns in needed.items() if len(owns) > 1}
+                        if other in place:
+                            for number in groups[place[flow_id]]:
+                                straight[place[other], way, number].add(place[flow_id])
+    needed, twice, seen, blocked = defaultdict(set), set(), set(), defaultdict(list)
+    waiting = [(chain, other) for chain, (_, _, near) in enumerate(chains) for flow_id in near if flow_id not in place
+               for other in near[flow_id] if other in place]
+    for step in waiting:
+        chain, other = step
+        own, way, _ = chains[chain]
+        for index in straight.get((place[other], way, own), ()):
+            blocked[index].append(step)
 
+    def reach(steps):
+        """Take the steps from row to row that each hold, and those a group found to be two postings sets free."""
+        while steps:
+            step = chain, flow_id = steps.pop()
+            if step in seen:
+                continue
+            seen.add(step)
+            own, way, near = chains[chain]
+            index = place[flow_id]
+            needed[index, way].add(own)
+            steps += [(chain, other) for other in near.get(flow_id, ()) if other in place]
+            if len(needed[index, way]) > 1 and index not in twice:
+                twice.add(index)
+                steps += [step for step in blocked[index] if free(step)]
+
+    def free(step):
+        own, way, _ = chains[step[0]]
+        return straight.get((place[step[1]], way, own), set()) <= twice
+
+    reach([step for step in waiting if free(step)])
+    return twice
 
 def _two_numbers(case_id):
     """``(full, partial, rows)``: one posting that one table lists under several own numbers of one holder.
@@ -759,7 +788,9 @@ def _two_numbers(case_id):
                       *(product([holder], either(digits), either(left), either(other)) if holder else ())]
             met, tries = None, 0
             for at, peer in (place for key in wanted for place in places.get(key, ())):
-                if tries < GROUP_LIMIT and payments[at].isdisjoint(books):
+                if tries >= GROUP_LIMIT:
+                    break
+                if payments[at].isdisjoint(books):
                     # Every row tried so far is told apart by another number the bank issued.
                     tries += 1
                     if near(flows, flow_id, peer):

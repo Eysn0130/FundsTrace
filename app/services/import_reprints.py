@@ -520,8 +520,9 @@ def adopt(plan, by_position, pos, facts, note):
         if more := {field: _plain(field, row[field]) for field in ("balance", "trade_no") if field in taken
                     and _stated(facts, field) in (None, "")}:
             basis["duplicate_support"][ALSO_STATES] = more
-        if "self_name" in taken and row.get("self_name"):
-            basis["duplicate_support"][OWN_NAME] = row["self_name"]
+        if "self_name" in taken:
+            # Blank too: this table names nobody here, whoever the posting was booked with.
+            basis["duplicate_support"][OWN_NAME] = row.get("self_name") or ""
         text = table.table_structure_reading.detail(basis)
         if len(text.encode("utf-8")) > 1024:
             return False

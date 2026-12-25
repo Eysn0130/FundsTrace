@@ -191,6 +191,46 @@ def test_a_row_the_books_of_both_numbers_need_counts_under_both_and_is_asked(cli
     assert undecided_count(case) == 1
 
 
+def test_a_pass_through_between_two_batches_both_books_need_hides_no_second_posting(client, make_case):
+    """The first batch is proved two; what came in and went out again under one number alone proves the next no copy."""
+    def book(first, mark, guests):
+        return [(START, COUNTERS[1], "贷", first, Decimal(1000), mark + "1"),
+                (START + timedelta(hours=1), COUNTERS[0], "借", Decimal(10), Decimal(990), "SYN-FEE1"),
+                *([(START + timedelta(hours=2), COUNTERS[2], "贷", Decimal(700), Decimal(1690), mark + "2"),
+                   (START + timedelta(hours=3), COUNTERS[3], "借", Decimal(700), Decimal(990), mark + "3")] if guests else []),
+                (START + timedelta(hours=4), COUNTERS[0], "借", Decimal(5), Decimal(985), "SYN-FEE2")]
+    mine, theirs = book(Decimal(40), "SYN-A", True), book(Decimal(60), "SYN-B", False)
+    case = make_case()
+    register(client, case, _table("batches.csv", [(ACCOUNT, _rows(mine)), (THIRD, _rows(theirs))]))
+    _check(client, case, 8, 8, _total(mine + theirs))
+    assert undecided_count(case) == 2
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_a_holder_one_table_leaves_blank_stays_blank_whoever_else_names_it(client, make_case, order):
+    """The row under the second number names nobody; the export of that number does, before or after: asked alike."""
+    rows = _busy(12)
+    blank = _change(_rows(rows)[7:8], range(1), 本方户名="")
+    files = [_table("listed.csv", [(ACCOUNT, _rows(rows)), (THIRD, blank)]), _table("own.csv", [(THIRD, _rows(rows)[7:8])])]
+    case = make_case()
+    for index in order:
+        register(client, case, files[index])
+    _check(client, case, 13, 14, _total(rows + rows[7:8]))
+    assert undecided_count(case) == 1
+
+
+@pytest.mark.parametrize("count", [3, 70])
+def test_a_crowd_of_rows_without_number_and_balance_counts_and_is_asked(client, make_case, count):
+    """Fees of one day and amount, once with number and balance and once with neither: no crowd is too large to ask."""
+    fees = [(START.replace(hour=0, minute=0, second=0), "", "借", Decimal(1), Decimal(100000 - n), f"SYN-FEE{n:03d}") for n in range(count)]
+    full = _change(_rows(fees, form="%Y-%m-%d"), range(count), 对方户名="")
+    case = make_case()
+    register(client, case, _table("full.csv", [(ACCOUNT, full)]))
+    register(client, case, _table("bare.csv", [(ACCOUNT, _change(full, range(count), 交易流水号="", 余额=""))]))
+    _check(client, case, 2 * count, 2 * count, f"{2 * count}.00")
+    assert undecided_count(case) == 1
+
+
 def test_three_numbers_that_list_a_row_count_it_once(client, make_case):
     rows = _busy(20)
     case = make_case("three")

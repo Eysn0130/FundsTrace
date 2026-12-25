@@ -75,11 +75,14 @@ def rebuild(case_id):
         return False
     found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
     taken = {}
-    for book in facts.values():
-        # A posting listed under two own numbers stands in both books: what one book paired pairs with nothing else.
-        pairs = {row: value for row, value in _pairs(book).items() if all(taken.get(flow_id, value[4]) == value[4] for flow_id in value[4])}
-        found.update(pairs)
-        taken.update((flow_id, value[4]) for value in pairs.values() for flow_id in value[4])
+    books = [_pairs(facts[book]) for book in sorted(facts)]
+    for certain in (True, False):
+        for book in books:
+            # A posting listed under two own numbers stands in both books: what one book paired pairs with nothing else.
+            pairs = {row: value for row, value in book.items() if value[1] == certain
+                     and all(taken.get(flow_id, value[4]) == value[4] for flow_id in value[4])}
+            found.update(pairs)
+            taken.update((flow_id, value[4]) for value in pairs.values() for flow_id in value[4])
     if not found:
         return False
     # Whether a payment stands once or twice is still asked: until it is answered no reversal takes one of the two.
