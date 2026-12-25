@@ -358,7 +358,7 @@ class _Step:
         self.extents = mirror_doubts._extents(case_id, {account for row in self.rows for account in
                                                         self.links.declared.get(row["card"], ())})
         self.index = self._index()
-        self.edges = self._edges()
+        self.edges = list(self._edges())
 
     def _index(self):
         """The rows by what their other end says: {(own, account it may be, amount, currency, paying): rows}, the account
@@ -376,7 +376,8 @@ class _Step:
     def _opposite(self, row, reach):
         """(row, kind) of every row that may be one transfer with this one, within ``reach`` where both clocks are exact
         on one basis and within _NEAR elsewhere. "card": each names the other's book, one of them by a card. "plain":
-        both by the account. "weak": one writes a number nobody explains, or its own card. "blank": one writes none; it only competes."""
+        both by the account. "weak": one writes a number nobody explains. "blank": one writes none; it only competes. "loose": one writes
+        its own card, which another account bears too, or is read as inside its account; it speaks last, and only waits."""
         what = row["amount"], row["currency"], not _paying(row)
         keys = [(account, named, *what) for account in row["may"] for named in (row["self_account"], None)]
         if row["sure"] is not None or not keys:
@@ -405,16 +406,13 @@ class _Step:
             return "blank"
         if self._strangers(says, names):
             return None
-        return "blank" if plain[0 if names is row else 1] else "weak"
+        by_account = plain[0 if names is row else 1]
+        if says["inside"] or says["may"]:
+            return None if by_account else "loose"
+        return "blank" if by_account else "weak"
 
     def _edges(self):
-        """(payment, receipt, kind) of every two rows that may be one transfer within two minutes. A move inside an
-        account counts beside a row nothing else may answer."""
-        found = list(self._near())
-        met = {row["id"] for payer, payee, _ in found if not (payer["inside"] or payee["inside"]) for row in (payer, payee)}
-        return [edge for edge in found if not (edge[0]["inside"] or edge[1]["inside"]) or met.isdisjoint((edge[0]["id"], edge[1]["id"]))]
-
-    def _near(self):
+        """(payment, receipt, kind) of every two rows that may be one transfer within two minutes."""
         for row in self.rows:
             if _paying(row):
                 for other, kind in self._opposite(row, mirror_pairs.TOLERANCE + timedelta(minutes=2)):
@@ -516,7 +514,7 @@ class _Step:
         """([(payment, receipt)] that are one transfer, [(payment, receipt)] that wait)."""
         degree = defaultdict(int)
         for payer, payee, kind in self.edges:
-            if frozenset((payer["id"], payee["id"])) not in self.apart:
+            if kind != "loose" and frozenset((payer["id"], payee["id"])) not in self.apart:
                 degree[payer["id"]] += 1
                 degree[payee["id"]] += 1
         found = [(payer, payee) for payer, payee, kind in self.edges
@@ -539,7 +537,10 @@ class _Step:
         taken = {row["id"] for pair in found for row in pair}
         waiting = [(payer, payee) for payer, payee, kind in self.edges
                    if kind in ("card", "weak") and taken.isdisjoint((payer["id"], payee["id"]))]
-        return found, waiting + self._late(taken | self.asked(waiting))
+        waiting += self._late(taken | self.asked(waiting))
+        done = taken | self.asked(waiting)
+        return found, waiting + [(payer, payee) for payer, payee, kind in self.edges
+                                 if kind == "loose" and done.isdisjoint((payer["id"], payee["id"]))]
 
     def asked(self, waiting):
         """The records of the pairs that wait and are not told apart: what one told apart may still be is asked anew."""
@@ -581,13 +582,13 @@ class _Step:
         """The pairs no lone row beside them could belong to (mirror_pairs._lone_nearby); one let go leaves two. Every
         lone row is met once with the pairs around it, whatever the order."""
         pair_of = {row["id"]: pair for pair in found for row in pair}
-        lone = [row for row in self.rows if row["id"] not in pair_of and not row["inside"]]
+        lone = [row for row in self.rows if row["id"] not in pair_of]
         beside = defaultdict(set)
         while lone:
             row = lone.pop()
             for other, kind in self._opposite(row, _NEAR):
                 pair = pair_of.get(other["id"])
-                if pair is None or kind == "blank":
+                if pair is None or kind in ("blank", "loose"):
                     continue
                 payer, payee = pair
                 near = any(row["basis"] != one["basis"] or mirror_pairs._within(row, one, self.dated, mirror_pairs.LONE_REACH)

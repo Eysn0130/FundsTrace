@@ -4,7 +4,7 @@ A pays B. A's book writes B's card, and B's book prints the account, with or wit
 """
 import pytest
 
-from app import db, mirror_pairs
+from app import analysis_snapshot, db, mirror_pairs
 from test_folder_evidence import accepted, account, table, transaction
 from test_mirror_pending_groups import export_import
 
@@ -387,3 +387,36 @@ def test_a_long_run_of_one_amount_is_read_in_time(client, make_case):
     assert time.process_time() - started < 60
     assert not db.q_raw("select 1 from mirror_pairs where case_id=?", [cid])
     assert db.q_raw("select count(distinct flow_id) n from mirror_group_members where case_id=?", [cid]) == [{"n": 2 * count + 1}]
+
+
+# Review of 774111c3: a row that writes its own card, which another account bears too.
+
+def _balanced(own, card, start, *moves):
+    """A book whose balances chain: ``start``, then (time, flag, counterparty, name, balance) of 300.00 each, then one after."""
+    return _book(own, card, ("2041-03-14 09:00:00", "进", SHOP, "1.00", {"交易余额": f"{start}.00"}),
+                 *((clock, flag, peer, "300.00", {"对手户名": name, "交易余额": f"{left}.00"}) for clock, flag, peer, name, left in moves),
+                 ("2041-03-16 09:00:00", "进", SHOP, "1.00", {"交易余额": f"{moves[-1][-1] + 1 if moves else start + 1}.00"}))
+
+
+PAYS, GETS = _balanced(A, CA, 1000, ("10:00:00", "出", CB, "", 700)), ("10:00:02", "进", A, "", 1300)
+
+
+@pytest.mark.parametrize("second,third,after", [
+    # On at once to the other account of the card.
+    ([("10:00:40", "出", CB, "合成戊", 1000)], ("10:00:41", "进", CB, "合成戊", 1300), (["card", "card"], 2, 0)),
+    ([], ("10:05:00", "进", CB, "合成戊", 1300), (["card"], 2, 0)),
+    ([], ("10:00:30", "进", CB, "", 1300), (["card"], 2, 0)),
+], ids=["passed-on", "minutes-later", "inside"])
+def test_a_row_that_writes_its_own_card_takes_no_receipt_that_names_the_payer(client, make_case, second, third, after):
+    cid = _case(client, make_case, PAYS, _balanced(B, CB, 1000, GETS, *second), _balanced(D, CB, 1000, third))
+    assert _state(client, cid) == after
+
+
+@pytest.mark.parametrize("name", ["", "合成戊"], ids=["inside", "named"])
+def test_it_waits_with_the_payment_once_the_other_receipt_is_told_apart(client, make_case, name):
+    cid = _case(client, make_case, PAYS, _balanced(B, CB, 1000, GETS), _balanced(D, CB, 1000, ("10:00:30", "进", CB, name, 1300)))
+    assert _state(client, cid) == (["card"], 2, 0)
+    ids = sorted({row[name] for row in db.q_raw("select flow_id,kept_id from mirror_pairs where case_id=?", [cid]) for name in row})
+    [rule] = mirror_pairs.rule_groups(cid, ids)
+    mirror_pairs.decide(cid, rule["group_key"], ids, "separate", analysis_snapshot.revision(cid))
+    assert _state(client, cid) == ([], 3, 1)
