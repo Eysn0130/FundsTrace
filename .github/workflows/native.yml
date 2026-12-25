@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - native/**
+      - app/bank_posting_pairs.py
+      - app/money.py
       - app/native.py
       - app/code_identity.py
       - app/import_staging.py

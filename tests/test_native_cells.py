@@ -11,7 +11,7 @@ import warnings
 
 import pytest
 
-from app import native, table_import, table_structure_reading
+from app import bank_posting_pairs, money, native, table_import, table_structure_reading
 
 try:
     from app import _native as rust
@@ -211,3 +211,49 @@ def test_factors(same):
             patch.setattr(table_import, "_native", module)
             with pytest.raises(TypeError):
                 table_import._historical_money("5.00", {"factor": 1.0})
+
+
+def alike(name, module, call, value, monkeypatch):
+    """The result or refusal of both readings, equal in value, type and writing; whether Rust gave it."""
+    found = []
+    for used in (rust, None):
+        monkeypatch.setattr(module, "_native", used)
+        try:
+            result = call(value)
+        except Exception as error:
+            result = error
+        found.append((repr(result), type(result)))
+    assert found[0] == found[1], repr(value)
+    try:
+        getattr(rust, name)(value)
+    except rust.Declined:
+        return False
+    return True
+
+
+def test_exact_money(monkeypatch):
+    class Written(str):
+        pass
+
+    class Amount(Decimal):
+        pass
+
+    texts = [*amounts(), *FORMS, " 5.00", "5.00\n", "\ud800"]
+    decimals = [Decimal(text) for text in ("0", "0.00", "-0.00", "-0.01", "0.000", "1.50", "1.5", "-1.50", "1.505", "1E+3", "1E-2", "1E-7", "0E-9", "0E+5",
+                "123456789012345.67", "1234567890123456.78", "1E+40", "NaN", "sNaN", "-Infinity")]
+    others = [None, True, 0, 5, -5, 10**40, 1.5, b"5.00", ["5.00"], Written("5.00"), Amount("5.00"), Amount("-0.00")]
+    for value in (*others, *decimals):
+        alike("money_decimal", money, money.money_decimal, value, monkeypatch)
+    assert sum(alike("money_decimal", money, money.money_decimal, text, monkeypatch) for text in texts) > 10_000
+    kept = [Decimal(number).scaleb(-2) for number in range(-1200, 1200)]
+    assert sum(alike("money_decimal", money, money.money_decimal, value, monkeypatch) for value in kept) == len(kept)
+
+
+def test_identifiers(monkeypatch):
+    call = bank_posting_pairs._identifier
+    rng = random.Random(17)
+    values = [None, 5, b"1", "", " ", "0", "0.0-_ 0", "000", "0001", " A1 ", "\x1cA1\t", "A\x001", "A\u200b1", "\u200bA1", "null", "NULL", "NaN", "n/a", "N/A",
+              "Unknown", "unknown1", "未知", "不详", "无", "无1", "---", "...", "a", "é1", "１２３", "ﬀ", "K", "A" * 128, "A" * 129, " " + "A" * 128 + " ",
+              "甲" * 128, "甲" * 129, "\ud800", *(value for value in written_in_the_tests() if isinstance(value, str)),
+              *("".join(rng.choices("0a -_./\t甲é\x7f", k=rng.randrange(6))) for _ in range(20000)), *map(chr, range(0x110000))]
+    assert sum(alike("identifier", bank_posting_pairs, call, value, monkeypatch) for value in values) > 30_000

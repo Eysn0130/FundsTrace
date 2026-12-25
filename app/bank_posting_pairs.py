@@ -14,10 +14,11 @@ import hashlib
 import json
 import unicodedata
 
-from . import db, source_ledger, table_direction_recheck, table_tiered_headers
+from . import db, native, source_ledger, table_direction_recheck, table_tiered_headers
 from .money import money_decimal
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
+_native = native.module
 POLICY = "bank-feedback31-paired-postings-v1"
 FIELD = "bank_posting_pair_evidence"
 PROOF_FIELD = "current_bank_posting_pair_proof"
@@ -191,6 +192,11 @@ def _json(value):
 
 
 def _identifier(value):
+    if _native is not None:
+        try:
+            return _native.identifier(value)
+        except _native.Declined:
+            pass
     if not isinstance(value, str):
         return ""
     value = value.strip()

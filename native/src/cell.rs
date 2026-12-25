@@ -1,4 +1,5 @@
-//! Text a table cell is read as many times: for `app/table_import.py` and `app/table_structure_reading.py`.
+//! Texts, amounts and times that are read many times: for `app/table_import.py`,
+//! `app/table_structure_reading.py`, `app/money.py` and `app/bank_posting_pairs.py`.
 
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -50,6 +51,8 @@ fn heading_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStrin
     guarded(|| folded(text, true))
 }
 
+static DECIMAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
 /// The amount in yuan and two decimals, for figures of at most 15 digits before the point and two
 /// behind it, with an optional sign and thousands separators.
 fn cents(raw: &[u8]) -> Option<String> {
@@ -90,10 +93,70 @@ fn cents(raw: &[u8]) -> Option<String> {
 /// `table_import._historical_money` of a plain amount in yuan. Every other text is left to Python.
 #[pyfunction]
 fn plain_amount<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny>> {
-    static DECIMAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     guarded(|| {
         let Some(amount) = text.to_str().ok().and_then(|raw| cents(raw.as_bytes())) else { return declined() };
         DECIMAL.import(text.py(), "decimal", "Decimal")?.call1((amount,)).or_else(|_| declined())
+    })
+}
+
+/// Whether Python writes a Decimal of two decimals as this text: no exponent, at most 15 digits before the point.
+fn written_cents(raw: &[u8]) -> bool {
+    let figures = raw.strip_prefix(b"-").unwrap_or(raw);
+    let Some(whole) = figures.len().checked_sub(3) else { return false };
+    (1..=15).contains(&whole)
+        && figures.iter().enumerate().all(|(place, c)| if place == whole { *c == b'.' } else { c.is_ascii_digit() })
+}
+
+/// `money.money_decimal` of a plain decimal text, or of a Decimal that already has two decimals.
+#[pyfunction]
+fn money_decimal<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    guarded(|| {
+        let decimal = DECIMAL.import(value.py(), "decimal", "Decimal")?;
+        if value.get_type().is(decimal) {
+            let written = value.str().or_else(|_| declined())?;
+            let raw = written.to_str().or_else(|_| declined())?.as_bytes();
+            // A zero with a minus sign becomes a plain one in Python.
+            if written_cents(raw) && !(raw[0] == b'-' && raw[1..].iter().all(|c| matches!(c, b'0' | b'.'))) {
+                return Ok(value.clone());
+            }
+            return declined();
+        }
+        let Ok(text) = value.cast_exact::<PyString>() else { return declined() };
+        let Some(amount) = text.to_str().ok().filter(|raw| !raw.contains(',')).and_then(|raw| cents(raw.as_bytes())) else {
+            return declined();
+        };
+        let zero = amount.bytes().all(|c| matches!(c, b'-' | b'0' | b'.'));
+        let amount = if zero { "0.00" } else { &amount };
+        decimal.call1((amount,)).or_else(|_| declined())
+    })
+}
+
+/// `bank_posting_pairs._identifier`: the number a bank wrote for a posting, or nothing.
+#[pyfunction]
+fn identifier<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
+    guarded(|| {
+        let Ok(text) = value.cast_exact::<PyString>() else { return declined() };
+        let Ok(read) = text.to_str() else { return declined() };
+        let (mut size, mut named, mut mark) = (0, false, false);
+        let trimmed = read.trim_matches(blank);
+        for c in trimmed.chars() {
+            match c {
+                'A'..='Z' | 'a'..='z' | '0'..='9' | '\u{4e00}'..='\u{9fff}' => named = true,
+                ' '..='~' => {}
+                _ => return declined(),
+            }
+            mark |= !matches!(c, '0' | '.' | '-' | '_' | ' ');
+            size += 1;
+        }
+        let none = ["null", "none", "nan", "n/a", "unknown"].iter().any(|word| trimmed.eq_ignore_ascii_case(word))
+            || ["未知", "不详", "无"].contains(&trimmed);
+        if size > 128 || !named || !mark || none {
+            Ok(PyString::new(text.py(), ""))
+        } else if trimmed.len() == read.len() {
+            Ok(text.clone())
+        } else {
+            Ok(PyString::new(text.py(), trimmed))
+        }
     })
 }
 
@@ -143,5 +206,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(plain_text, m)?)?;
     m.add_function(wrap_pyfunction!(heading_text, m)?)?;
     m.add_function(wrap_pyfunction!(plain_amount, m)?)?;
-    m.add_function(wrap_pyfunction!(plain_moment, m)?)
+    m.add_function(wrap_pyfunction!(plain_moment, m)?)?;
+    m.add_function(wrap_pyfunction!(money_decimal, m)?)?;
+    m.add_function(wrap_pyfunction!(identifier, m)?)
 }
