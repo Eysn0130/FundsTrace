@@ -251,6 +251,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
     const queries = role==='case' && canvasBridge;
+    if (role==='case') entries.push({id:'fundstrace-office-files',name:path.join(adapterRoot,'workbench/office-plugin.mjs')});
     if (role==='case') entries.push({id:'fundstrace-file-guard',name:path.join(adapterRoot,'workbench/file-guard.mjs')});
     // After the file guard: the one put in last is asked first, before anything opens the file.
     if (role==='case' && guard) entries.push({id:'fundstrace-share-guard',name:path.join(adapterRoot,'workbench/share-guard.mjs')});
@@ -297,7 +298,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const info=await lstat(folder);
       if (info.isSymbolicLink() || !info.isDirectory() || await realpath(folder)!==folder) throw Error('Case working folder was replaced');
     }
-    await writeFresh(path.join(home,'dsh','AGENTS.md'),workspaceRules(work));
+    await writeFresh(path.join(home,'dsh','AGENTS.md'),workspaceRules());
     // Upstream's own environment, with the case's Harness home (sessions and workspaces stay per case). Main's tokens
     // are never in it: the peer secret goes over stdin only.
     const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(FT_|FUNDS_TRACE|ELECTRON|NODE_OPTIONS$|DSH_)/.test(key)));
@@ -561,9 +562,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   return startHost;
 }
 
-/** File rules for the embedded Agent: small local models otherwise invent roots such as /workspace. */
-export function workspaceRules(work){
+/** File rules for the embedded Agent: small local models otherwise invent roots such as /workspace, and copy a full
+ *  path out with blanks of their own, so none is given to them here. */
+export function workspaceRules(){
   return ['# 循迹 FundsTrace 工作目录规则','',
-    '- 本案的工作目录是：`'+work+'`。本案文件放在这里，使用相对于工作目录的路径，例如 `notes.md`、`报告/分析.md`；不要使用 `/workspace` 等自拟的根目录。',
+    '- 当前目录就是本案文件夹。只写文件名或相对路径，例如 `notes.md`、`报告/分析.md`；不要写完整路径，也不要使用 `/workspace` 等自拟的根目录。',
+    '- 新建 Word、Excel、PowerPoint、PDF 用 `make_office_file`，修改用 `edit_office_file`，不要自己写脚本。工具说已存入本案文件夹，才能告诉用户文件已保存。',
     '- 用中文回复用户。',''].join('\n');
 }

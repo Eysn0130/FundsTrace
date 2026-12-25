@@ -50,7 +50,7 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == {choices[asked_column(text)], "NEW", "NONE"}
         assert "无关附项" in text and "合成说明一" in text
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
-               and d["gate"]["material_version"] == "import-column-use-v13" for d in decisions)
+               and d["gate"]["material_version"] == "import-column-use-v14" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": decisions[0]["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
@@ -141,22 +141,56 @@ def test_subject_limits_only_apply_to_the_complete_heading(heading, expected):
     assert import_queue._column_roles(heading, profile) == expected
 
 
+def test_a_party_column_left_open_keeps_its_place_once_the_marker_is_remembered(client, make_case, models):
+    _, rule = models
+    _replies(rule, {"C4": "direction", "C3": "NONE", "C6": "counter_account"})
+    data = ("交易日期,交易金额,业务附言,标记,本方账号,往来方编号,对方户名\n" + "".join(
+        f"2026-01-{n:02d},{n}.00,货款,{'收付'[n % 2]},SYN-A,SYN-{n},合成{n}\n" for n in range(1, 13))).encode()
+    case = make_case()
+    view = preview(client, case, data)
+    direction = [d for d in _decisions(client, case, view) if d["column"] == 4]
+    before = attempts(case)["c6"]
+    repreview(client, case, view, column_decisions=_confirm(direction)).raise_for_status()
+    other = make_case("Synthetic party column")
+    assert [d["basis"] for d in _decisions(client, other, preview(client, other, data)) if d["column"] == 4] == [
+        "remembered_confirmation"]
+    assert attempts(other)["c6"] == before
+
+
+def test_a_remembered_marker_is_offered_again_behind_a_column_with_fewer_choices(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {"C4": "direction", "C3": "NONE"})
+    data = ("交易日期,交易金额,业务附言,标记,本方账号,对方账号,对方户名\n"
+            "2026-01-01,10.00,货款,借,SYN-A,SYN-B,合成乙\n2026-01-02,20.00,餐费,贷,SYN-A,SYN-B,合成乙\n").encode()
+    case = make_case()
+    view = preview(client, case, data)
+    decisions = _decisions(client, case, view)
+    assert [(d["column"], d["field"]) for d in decisions] == [(4, "direction")]
+    revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
+    assert complete(client, case, revised, ready=True)["result"]["ok"] == 2
+    other = make_case("Synthetic remembered behind")
+    assert import_queue.settle(client.app, 10)
+    seen.clear()
+    [remembered] = _decisions(client, other, preview(client, other, data))
+    assert (remembered["column"], remembered["basis"]) == (4, "remembered_confirmation")
+    assert {asked_column(text) for _, text in seen} <= {"C3"}
+
+
 def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(client, make_case, models):
     seen, rule = models
-    _replies(rule, {"C3": "direction", "C7": "NEW", "C8": "NONE"})
+    _replies(rule, {"C3": "direction", "C8": "NONE"})
     case = make_case()
     data = _ledger("网点备注,业务附言", ["柜面,货款", "大厅,餐费"]).replace("借贷标志".encode(), "标记".encode())
     view = preview(client, case, data)
     decisions = _decisions(client, case, view)
     assert [(d["column"], d["field"], d["admission"]) for d in decisions] == [(3, "direction", "confirm_required")]
-    assert sorted(asked_column(text) for _, text in seen) == ["C3", "C3", "C7", "C7", "C8", "C8"]
+    # 柜面 and 货款 are no directions: that use is offered of the markers alone, and the branch note is not asked about.
+    assert sorted(asked_column(text) for _, text in seen) == ["C3", "C3", "C8", "C8"]
     for _, text in seen:
-        roles = {"direction", "NEW", "NONE"}
-        if asked_column(text) == "C8":
-            roles.add("summary")
+        roles = {"summary" if asked_column(text) == "C8" else "direction", "NEW", "NONE"}
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == roles
         assert "SYN-A" not in text and "SYN-B" not in text
-    assert attempts(case)["c7"] == ("undecided", import_queue.NEW_COLUMN_SUGGESTED)
+    assert attempts(case)["c7"] == ("undecided", import_queue.SHAPE_VETO)
     assert attempts(case)["c8"][0] == "undecided" and not db.q_raw("select 1 from flows")
     # A remembered marker takes only its own question on the next preview.
     revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
@@ -172,7 +206,7 @@ def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(
         packet = json.loads(text)["state"]
         assert "记忆待确认 R1C3" in packet and "已定 R1C3" not in packet
         assert "规则定位=本笔交易记入本方账户的发生金额" in packet
-    assert attempts(other)["c7"] == ("undecided", "column_role_conflict")
+    assert attempts(other)["c7"] == ("undecided", import_queue.SHAPE_VETO)
 
 
 def test_missing_half_of_split_amount_uses_the_original_unit_and_direction(client, make_case, models):
