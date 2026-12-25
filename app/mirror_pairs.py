@@ -5205,7 +5205,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             pair = found and found.find(payer, payee)
             if pair is None:
                 raise ServiceError(409, "mirror_pair_not_adjacent", "这两条记录不在同一候选范围内（时间相隔过远），不能认定为一对")
-            if standing.get(frozenset(named), ("", ""))[0] == verdict:
+            if standing.get(frozenset(named), ("", ""))[0] == verdict and not facts.get("answer_contradicted"):
                 raise ServiceError(409, "mirror_pair_already_judged",
                                    "这一对已有相同认定" if verdict == "separate" else "这一对已认定为同一笔")
             stated = [[payer, payee]]
@@ -5248,7 +5248,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             # Where the tables tie the card to this account as well, the answer reads this one record (mirror_cards).
             tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw(
                 "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
-            oriented = [pair for pair in oriented if not tied & {pair, pair[::-1]}]
+            # So it does where a later record only asks for the answer again.
+            oriented = [] if facts.get("answer_contradicted") else [pair for pair in oriented if not tied & {pair, pair[::-1]}]
             disputed = _disputed_cards(case_id, _answered_numbers(case_id, oriented))
             links = {*_card_links(case_id, oriented).values(), *disputed}
             bound = _card_bindings(case_id, {card for card, _ in links})

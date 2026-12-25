@@ -556,3 +556,97 @@ def test_a_card_nobody_explains_waits_whichever_row_names_it_and_however_the_oth
     waits = {row["own"] for row in db.q_raw("""select f.self_account own from mirror_groups g join mirror_group_members m
         on m.case_id=g.case_id and m.group_key=g.group_key join flows f on f.id=m.flow_id where g.case_id=? and g.verdict is null""", [cid])}
     assert [what for one, what in wanted.items() if one not in waits] == []
+
+
+def _plain(cid, client, name, rows):
+    """(account, card printed, clock, flag, counterparty, its name, amount, own name) a row, with business of its own before."""
+    lines = ["交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,交易流水号"]
+    for at, (own, card, clock, flag, peer, peer_name, amount, own_name) in enumerate(rows):
+        lines += [f"2041-02-15 10:00:00,{own},{card},{own_name},{SHOP},,进,1.00,CNY,SYF{name}{at}",
+                  f"2041-03-15 {clock},{own},{card},{own_name},{peer},{peer_name},{flag},{amount}.00,CNY,SYN{name}{at}"]
+    register(client, cid, (f"{name}.csv", "\n".join([*lines, ""]).encode()), timeout=200)
+
+
+def _nobodys(at):
+    from app import account_keys
+    return next(number for last in range(10) if account_keys.luhn(number := f"62220001{at:04d}777{last}"))
+
+
+def _groups(cid):
+    """{amount: [(accounts, verdict, asked again, pairs suggested)]}."""
+    found = {}
+    for row in db.q_raw("""select f.amount::int amount,g.group_key,g.verdict,any_value(g.facts_json) facts,
+            list(right(f.self_account,1) order by f.self_account) own from mirror_groups g join mirror_group_members m on m.case_id=g.case_id
+            and m.group_key=g.group_key join flows f on f.id=m.flow_id where g.case_id=? group by all order by g.group_key""", [cid]):
+        facts = json.loads(row["facts"])
+        found.setdefault(row["amount"], []).append(("".join(row["own"]), row["verdict"], bool(facts.get("answer_contradicted")), len(facts.get("pairs", ()))))
+    return found
+
+
+def _judge(cid, amount, verdict, scope, two=(1, 2)):
+    ids = [row["id"] for own in two for row in db.q_raw(
+        "select id from flows where case_id=? and amount=? and right(self_account,1)=? order by id limit 1", [cid, amount, str(own)])]
+    keys = db.q_raw("select group_key from mirror_group_members where case_id=? and flow_id in (?,?) group by group_key having count(*)=2", [cid, *ids])
+    key = keys[0]["group_key"] if keys else next(item["group_key"] for item in (
+        *mirror_pairs.rule_groups(cid, ids), *mirror_pairs.fact_groups(cid, ids)) if set(map(int, item["member_ids"])) == set(ids))
+    mirror_pairs.decide(cid, key, ids, verdict, analysis_snapshot.revision(cid), scope=scope)
+
+
+def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(client, make_case):
+    """1 pays, 2 has the receipt, the user says they are one. Then 3's book comes, with the same receipt."""
+    own = lambda at, which: f"70000003{at:04d}000{which}"
+    card = lambda at, which: f"62220003{at:04d}000{which}"
+    first, late, holders, wanted = [], [], [], {}
+
+    def scene(says, peer, *, name="", late_peer=None, clock="10:00:20", reopens=True, tied=(), late_name="", more=()):
+        at, amount = len(wanted), 700 + len(wanted)
+        fill = lambda value: value(at) if callable(value) else value
+        holders.extend((own(at, account), card(at, number), holder) for account, number, holder in tied)
+        first.extend([(own(at, 1), card(at, 1), "10:00:00", "出", fill(peer), name, amount, ""),
+                      (own(at, 2), card(at, 2), "10:00:05", "进", own(at, 1), "", amount, name)])
+        late.append((own(at, 3), "", clock, "进", fill(late_peer) if late_peer else own(at, 1), "", amount, late_name))
+        late.extend((own(at, 1), card(at, 1), "10:00:18", "出", own(at, 3), "", amount, "") for _ in more)
+        wanted[amount] = says, reopens
+    others = ((3, 2, "合成丙"),)
+    scene("the table gives the card to 3", lambda at: card(at, 2), tied=others)
+    scene("3 names 1 by a card of two accounts", lambda at: card(at, 2), tied=(*others, (1, 1, "合成甲"), (4, 1, "合成甲")), late_peer=lambda at: card(at, 1))
+    scene("a card nobody explains", _nobodys)
+    scene("no counterparty at all", "")
+    scene("a masked number that 3's fits", lambda at: own(at, 3)[:12] + "****")
+    scene("a masked number that is not 3's", lambda at: f"70000003****{own(at, 2)[-4:]}", reopens=False)
+    scene("a name that is not 3's holder", "", name="合成乙", late_name="李小明", reopens=False)
+    scene("another payment names 3", lambda at: card(at, 2), tied=others, more=(1,), reopens=False)
+    scene("three minutes later", lambda at: card(at, 2), tied=others, clock="10:03:30", reopens=False)
+    cid = make_case("SYN later book")
+    accepted(client, cid, [_holders(*holders)], scope_bank=None)
+    _plain(cid, client, "first", first)
+    asked = _groups(cid)
+    assert [says for amount, (says, _) in wanted.items() if [group[:2] for group in asked.get(amount, ())] != [("12", None)]] == []
+    for amount in wanted:
+        _judge(cid, amount, "same", "pair")
+    _plain(cid, client, "late", late)
+    now = _groups(cid)
+    assert {says: any(group[:3] == ("12", None, True) for group in now.get(amount, ())) for amount, (says, _) in wanted.items()} == {
+        says: reopens for says, reopens in wanted.values()}
+    # The same answer again, by either scope, then any other and back.
+    for amount, says, turns in ((700, "card", (("same", "pair"), ("separate", "group"), ("same", "pair"))),
+                                (701, "shared card", (("same", "group"),)), (702, "nobody's card", (("same", "group"),))):
+        for verdict, scope in turns:
+            _judge(cid, amount, verdict, scope)
+            folded = db.q_raw("""select count(*) n from mirror_pairs p join flows f on f.id=p.flow_id
+                where p.case_id=? and p.flow_id<>p.kept_id and f.amount=? and p.rule='decided_same'""", [cid, amount])[0]["n"]
+            assert folded == (verdict == "same"), (says, verdict, scope)
+
+
+def test_a_card_nobody_explains_is_asked_about_with_every_record_it_may_belong_to(client, make_case):
+    """Two records may be the other half of one that names an unknown card: one names its book by the account, one by a card."""
+    own = lambda at, which: f"70000004{at:04d}000{which}"
+    card = lambda at, which: f"62220004{at:04d}000{which}"
+    rows = [(own(0, 1), card(0, 1), "10:00:00", "出", _nobodys(8000), "", 800, ""), (own(0, 2), "", "10:00:05", "进", own(0, 1), "", 800, ""),
+            (own(0, 3), "", "10:00:20", "进", card(0, 1), "", 800, ""),
+            (own(1, 2), card(1, 2), "10:00:05", "进", _nobodys(8001), "", 801, ""), (own(1, 1), "", "10:00:00", "出", own(1, 2), "", 801, ""),
+            (own(1, 3), "", "10:00:02", "出", card(1, 2), "", 801, "")]
+    cid = make_case("SYN every candidate")
+    _plain(cid, client, "all", rows)
+    assert {amount: [(group[0], group[1], group[3]) for group in groups] for amount, groups in _groups(cid).items()} == {
+        800: [("123", None, 0)], 801: [("123", None, 0)]}
