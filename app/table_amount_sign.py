@@ -1864,7 +1864,9 @@ class _Ledgers:
         """The ways ("in", "out") a row may have moved for the balances about it to close: from the last one before it
         to its own, or to the first after it where it states none. Another 出 with a minus among them may have moved
         either way, whatever its text says. Empty where no way closes; {None} where too many of them were not weighed.
-        ``owed``: the balances are money owed."""
+        ``owed``: the balances are money owed. A row these ledgers leave out, printed again, closes nothing."""
+        if (fact["path"], fact["row"]) not in self.line:
+            return set()
         rows, place = self.rows[_book(fact)], self.place(fact)
         start = next((at for at in range(place - 1, max(place - 65, -1), -1) if self.balance(rows[at]) is not None), None)
         end = next((at for at in range(place, min(place + 65, len(rows))) if self.balance(rows[at]) is not None), None)
@@ -3991,7 +3993,8 @@ def decide(facts, unlocated, failed=()):
                 if fact["sign"] == "+" and not fact.get("reversal"):
                     outcomes[key] = "direction", "out", "explicit_direction", False, PAID_PLUS_REASON
                     continue
-                ways, like = single.closes(fact) if fact["time"] is not None else set(), alike[_ledger(fact)]
+                first = by_key[key[0], folded.get(key, key[1])]
+                ways, like = single.closes(first) if fact["time"] is not None else set(), alike[_ledger(fact)]
                 # A reversal takes back what its flag and its column name.
                 if fact.get("reversal") or ways == {"in"} or len(ways) != 1 and like["in"] >= 2 and not like["out"]:
                     received_back.add(key)
@@ -4006,23 +4009,31 @@ def decide(facts, unlocated, failed=()):
         _ask_unproved([fact for fact in regions[region] if fact["status"] != "other"],
                       lambda fact: fallback if watched(fact) else final, asked, evidence)
 
-    # Rows alike in every cell of the original move one way: that of the one whose balances show it, else of the first.
-    # A row paired with its reversal, and one that waits, is left as it is.
-    alike = defaultdict(list)
+    # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
+    # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
+    # keeps its own, as does a row paired with its reversal and one that waits.
+    twins = defaultdict(list)
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():
-            if outcome[0] == "direction" and by_key[key].get("cells") and key not in paired and key not in rescue:
-                alike[key[0], by_key[key]["cells"]].append((key, outcomes))
-    for rows in alike.values():
+            fact = by_key[key]
+            if (outcome[0] == "direction" and fact["flag"] == "out" and fact["sign"] == "-" and fact.get("cells")
+                    and key not in paired and key not in rescue):
+                twins[key[0], fact["cells"]].append((key, outcomes))
+    for rows in twins.values():
         if len({outcomes[key][1] for key, outcomes in rows}) < 2:
             continue
         rows.sort(key=lambda row: row[0][1])
-        shown_by = [outcomes[key] for key, outcomes in rows if outcomes[key][2] in {WITNESS_BASIS, RUNNING_BASIS}]
-        told = shown_by[0] if len({outcome[1] for outcome in shown_by}) == 1 else rows[0][1][rows[0][0]]
+        borne = {outcomes[key][1] for key, outcomes in rows if outcomes[key][2] in {WITNESS_BASIS, RUNNING_BASIS}
+                 or single.closes(by_key[key]) == {outcomes[key][1]}}
+        if len(borne) == 2:
+            continue
+        way = next(iter(borne)) if borne else rows[0][1][rows[0][0]][1]
         for key, outcomes in rows:
-            if outcomes[key][1] != told[1]:
-                outcomes[key] = told
+            if outcomes[key][1] != way:
+                outcomes[key] = ("direction", way, RUNNING_BASIS if way == "in" else "explicit_direction", False,
+                                 CAME_MINUS_REASON if way == "in" else PAID_MINUS_REASON)
                 taken.pop(key, None)
+                (minuses.add if way == "out" and by_key[key].get("doubt") not in {None, "unexplained"} else minuses.discard)(key)
 
     def changed(outcomes):
         result = {}

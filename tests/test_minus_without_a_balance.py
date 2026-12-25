@@ -444,3 +444,42 @@ def test_one_row_printed_twice_at_once_moves_one_way():
             _row(2, B, "46.00", "出", "686.00"), _row(2, B, "30.00", "出"), _row(4, B, "-83.00", "出"),
             _row(4, B, "-45.00", "出", "795.00"), _row(5, B, "-83.00", "出")]
     assert _ways(rows)[:6] == ["in", "out", "in", "in", "out", "out"]
+
+
+def _split_columns(rows):
+    from app import table_import
+    headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "收付标志", "余额", "交易币种"]
+    table = [[f"2030-06-{day:02d} 09:00:00", A, B, amount if flag == "进" else "", amount if flag == "出" else "", flag, balance, "CNY"]
+             for amount, flag, balance, day in rows]
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    flows = {row["_source_row"]: "in" if row["payee_account"] == A else "out" for row in plan["rows"]}
+    return [(flows.get(record["record_no"]), "amount_sign_question" in record["details"])
+            for record in plan["records"] if record["disposition"] != "auxiliary"]
+
+
+def test_a_block_of_two_amount_columns_printed_again_reads_as_its_first_print():
+    rows = [*TWICE, ("-20.00", "出", "", 4), ("6.00", "进", "986.00", 5)]
+    once = _split_columns(rows)
+    assert once == [("out", False)] * 3 + [("in", True), ("in", False)] and _split_columns(rows * 2) == once * 2
+
+
+def test_a_row_its_twin_turns_asks():
+    """The balance admits one of the two received: the other counts alike, and says so."""
+    rows = [("91.00", "进", "791.00", 1), ("29.00", "出", "762.00", 2), ("-29.00", "出", "791.00", 3),
+            ("-29.00", "出", "791.00", 3), ("14.00", "出", "777.00", 4), ("7.00", "出", "770.00", 5)]
+    assert _split_columns(rows)[2:4] == [("in", False), ("in", True)]
+
+
+def test_a_block_printed_again_whose_first_print_a_reversal_takes_back_is_read():
+    block = [_row(4, B, "8.00", "进", number="S4"), _row(3, B, "-7.00", "出", number="S3"),
+             _row(2, B, "-6.00", "出", number="S2"), _row(1, B, "5.00", "进", number="S1")]
+    read = _read([_row(5, B, "-6.00", "出", number="S5", text="冲正"), *block, *block])
+    assert [read[n][1] for n in (2, 3, 5, 6, 7, 9)] == ["in", "out", "in"] * 2
+
+
+def test_two_payments_and_a_return_alike_in_every_cell_keep_what_their_balances_show():
+    """Of three rows 出 -20 or 20 alike, the balances show the last came back: it does not follow its twin."""
+    rows = [_row(1, B, "50.00", "进", "150.00"), _row(2, B, "30.00", "出", "120.00"), _row(3, B, "-20.00", "出", "100.00"),
+            _row(3, B, "20.00", "出", "80.00"), _row(3, B, "-20.00", "出", "100.00"), _row(4, B, "7.00", "出", "93.00"),
+            _row(5, B, "5.00", "出", "88.00")]
+    assert _asked(rows, 3, 4, 5) == [("out", False), ("out", False), ("in", True)]
