@@ -319,7 +319,33 @@ function positionLabel(text){
   return text.replace(/第 (\d+) 至 \1 行$/u,'第 $1 行')
 }
 
-export function Original({doc, api, page=null, main=false, full=false, enlarge=null, initialSearch='', inspect=null, goFilter=null, blockIndex=null}) {
+// Without a sound original nothing of the document is shown. The same file, checked against the stored hash, brings it back.
+function LostOriginal({doc,api,main}){
+  const [error,setError]=useState(''),[sending,setSending]=useState(false)
+  const input=useRef(null)
+  async function supply(file){
+    if(!file)return
+    setError('');setSending(true)
+    const form=new FormData()
+    form.set('id',doc.id);form.set('document',file)
+    try{await api('supply',form)}catch(e){setError(e.message);setSending(false)}
+  }
+  return <div className={'original'+(main?' document':'')}>
+    <div className="source-info">{!main&&<DocIcon doc={doc} size={26}/>}<div>
+      {main?<h1>{doc.name}</h1>:<b>{doc.name}</b>}
+      <small className="warn">原件损坏或缺失</small></div></div>
+    <p>{doc.frozen?'导出时这份资料没有可核对的原件，此副本未附原文。':'这份资料的原件与导入时不一致或已找不到，原文和依据它的条目暂不显示，其余资料不受影响。请选择当初导入的同一份文件，核对一致后恢复。'}</p>
+    {!doc.frozen&&<><button type="button" className="outline" disabled={sending} onClick={()=>input.current?.click()}>
+      <OriginalDocsIcon size={16} aria-hidden/>{sending?'正在核对…':'补回原件'}</button>
+      <input ref={input} type="file" hidden aria-label="选择原件" accept={'.'+sourceType(doc)} onChange={e=>{supply(e.target.files?.[0]);e.target.value=''}}/></>}
+    {error&&<p role="alert" className="error">{error}</p>}
+    <details className="digest"><summary>原件 SHA-256</summary><code>{doc.sha256}</code></details>
+  </div>
+}
+export function Original(props){
+  return props.doc.unavailable?<LostOriginal {...props}/>:<SoundOriginal {...props}/>
+}
+function SoundOriginal({doc, api, page=null, main=false, full=false, enlarge=null, initialSearch='', inspect=null, goFilter=null, blockIndex=null}) {
   const [readback,setSource]=useState(null)
   const source=readback?.blocks
   const [error,setError]=useState('')

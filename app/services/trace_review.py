@@ -1822,7 +1822,9 @@ def _original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
             pair.pop("ledger_correspondence")
         if not visible_ids:
             pair.pop("account_pair_lead", None)
-        locators = _locators(case_id, [flow_id], every_source=True)
+        # The place a cell is cited at is the one verify_counterparty_column compares it with.
+        locators = [_stated_locator(case_id, current, entry)
+                    for entry in _locators(case_id, [flow_id], include_ledger=True, every_source=True)]
         legacy = None if locators else _legacy_csv_open(case_id, flow_id)
         if not locators and legacy is None:
             return {"pair": pair, "originals": [], "message": "这条流水没有已登记的原行位置。"}
@@ -2038,8 +2040,7 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         locator = next((item for item in locators if (item["source_id"], item["member_path"], item["source_row"])
                         == (citation["source_id"], citation["member_path"], citation["source_row"])),
                        locators[0] if locators else None)
-        if locator and not locator["ledger_evidence"] and locator["direction_basis"] == table_amount_sign.BOOK_BASIS:
-            locator = _turned_locator(row, locator, _original_layout(case_id, locator)[0])
+        locator = locator and _stated_locator(case_id, row, locator)
         scope = _citation_scope(locator) if locator else None
         if not scope:
             return outcome("insufficient", "counterparty_role_unproven")
@@ -2278,6 +2279,13 @@ def _turned_locator(row, locator, document):
     return {**locator, "header_scope": header, "turned": True, "ledger_evidence": json.dumps({
         "kind": "financial", "header_scope": int(header), "direction": "in" if ends[0] else "out", "row": booked,
         "reported_status": locator["reported_status"] or "unknown"}, ensure_ascii=False)}
+
+
+def _stated_locator(case_id, row, locator):
+    """The locator as its import kept it, or as booked in a ledger whose flags are turned (``_turned_locator``)."""
+    if locator["ledger_evidence"] or locator["direction_basis"] != table_amount_sign.BOOK_BASIS:
+        return locator
+    return _turned_locator(row, locator, _original_layout(case_id, locator)[0])
 
 
 def _two_ended_region(locator, evidence, *, document=None):

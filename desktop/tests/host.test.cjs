@@ -293,7 +293,7 @@ test('health checks status, protocol and exact service using main-only authoriza
 test('distribution manifest prevents cross-platform packaging and includes host source and licenses', async t => {
   const builder = require('../electron-builder.cjs');
   assert.equal(builder.appId, 'com.eysn.fundstrace');
-  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
+  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'scratch.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
     'titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'titlebar/preload.cjs',
     'startup/index.html', 'startup/style.css', 'startup/renderer.js', 'startup/preload.cjs', 'assets/icon.png', 'assets/icon.ico',
     { from: path.resolve(__dirname, '../..'), to: '.', filter: ['LICENSE'] }]);
@@ -309,7 +309,9 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   // Windows only: the pinned llama.cpp server for the local review models, checked file by file after packing.
   // and the knowledge base's engine, checked against its receipt and the engine build's digest.
   assert.deepEqual(builder.win.extraResources, [{ from: path.resolve(__dirname, '../../build/desktop/llama'), to: 'llama', filter: ['**/*'] },
-    { from: path.resolve(__dirname, '../../build/desktop/knowledge-engine'), to: 'knowledge-engine', filter: ['**/*'] }]);
+    { from: path.resolve(__dirname, '../../build/desktop/knowledge-engine'), to: 'knowledge-engine', filter: ['**/*'] },
+    // Keeps the Agent out of the app's data; afterPack compares it with the one built.
+    { from: path.resolve(__dirname, '../../build/desktop/agent-guard.exe'), to: 'agent-guard.exe' }]);
   assert.deepEqual(builder.extraResources.slice(0, 2), [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
@@ -522,6 +524,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     if (name === './host-policy.cjs') return policy;
     if (name === './appearance.cjs') return require('../appearance.cjs');
     if (name === './source-copies.cjs') return require('../source-copies.cjs');
+    if (name === './scratch.cjs') return require('../scratch.cjs');
     if (name === './models.cjs') return { ...require('../models.cjs'), modelService: options => {
       // Never touch the network or a real models directory from the Main harness.
       state.modelOptions = options;

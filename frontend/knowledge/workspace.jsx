@@ -54,7 +54,7 @@ function Progress({task,stop}){
   return <div className="work-progress">
     <progress aria-label="当前任务正在进行"/>
     <span role="status">{task.parts>1?'第 '+task.part+' / '+task.parts+' 段　':''}{task.total>1?'第 '+Math.min(task.total,task.finished+1)+' / '+task.total+' 份　':''}
-      {task.action==='review'?'正在保存核对决定':task.index_only&&task.event==='processing'?'正在建立原文索引':stages[task.event] || '处理中'}</span>
+      {task.waiting?'本机模型正忙，等候中，空闲后自动继续':task.action==='review'?'正在保存核对决定':task.index_only&&task.event==='processing'?'正在建立原文索引':stages[task.event] || '处理中'}</span>
     {task.seconds>0&&<small>{Math.floor(task.seconds/60)} 分 {task.seconds%60} 秒</small>}
     {task.run&&<button type="button" onClick={stop}><Stop size={13} weight="fill" aria-hidden/>停止</button>}
   </div>
@@ -101,7 +101,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   const [sourceBlock,setSourceBlock]=useState(data.sourceBlock??null)
   const [query,setQuery]=useState(''), [sort,setSort]=useState('rank'), [raw,setRaw]=useState(false)
   const [checking,setChecking]=useState(null)
-  const [source,setSource]=useState(originDocument||null),[showOutline,setOutline]=useState(0)
+  const [opened,setSource]=useState(originDocument||null),[showOutline,setOutline]=useState(0)
   const libraryName=data.scope==='general'?'通用知识库':'本案知识库'
   const [screen,setScreen]=useState(null),[graph,setGraph]=useState(false),[depth,setDepth]=useState(0)
   const [nav,setNav]=useState(null),[list,setList]=useState(true),[panel,setPanel]=useState(true)
@@ -116,7 +116,10 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   const {width}=Dimensions(self,{width:1310,height:750})
   const versionMode=screen?.type
   const editing=versionMode==='edit'
-  const detail=editing?screen.source:source
+  // A document kept open across a publication is shown as the new edition has it (an original just supplied).
+  const current=doc=>doc&&(book.documents.find(d=>d.id===doc.id)||doc)
+  const source=current(opened)
+  const detail=editing?current(screen.source):source
   const file=view==='docs'&&!graph?source:null
   const busy=!!task.busy, page=file?null:book.byId.get(id)
   const tags=desk.tags[id]||[]
@@ -526,7 +529,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     </Modal>}
     {versionMode==='upload'&&<Transfer api={api} libraryName={libraryName} files={screen.files} choice={data.choice} batch={data.batch} model={wiki} setModel={setWiki} close={close} submit={run} redo={data.redo}/>}
     {versionMode==='source'&&<Modal title="原文回查" icon={SourceTraceIcon} close={close} wide="original-modal">
-      <Original doc={screen.doc} api={api} page={page} full/></Modal>}
+      <Original doc={current(screen.doc)} api={api} page={page} full/></Modal>}
     {versionMode==='export'&&<Export data={data} api={api} close={close}/>}
     {versionMode==='properties'&&<Properties current={desk.properties[id]||{}} close={close} save={values=>organize('properties',{values})}/>}
     {versionMode==='tags'&&<Tags tags={tags} all={allTags} close={close} save={value=>organize('tags',{tags:value})}/>}

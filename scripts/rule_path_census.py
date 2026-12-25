@@ -60,13 +60,13 @@ HEADINGS = {
     "expense_amt": ("本笔转出金额", "出账额", "借方金额"),
     "balance": ("本次余额", "结存余额", "交易后余额"),
     "trade_time": ("本次日期", "发生时间", "业务时间戳"),
-    "time_part": ("时点", "时分秒", "交易时刻"),
+    "time_part": ("业务时点", "本笔时分秒", "交易时刻"),
     "currency": ("记账币种", "交易货币代码", "资金币别"),
 }
 # 规则与近义词表都不认得的写法，用来看表开不开、模型认不认。
 UNFAMILIAR = {
     "amount": ("钱数", "本笔款额", "动用款项", "数目", "TXN_VAL"),
-    "trade_time": ("办理时间点", "经办日", "动帐时点", "记录日", "TXN_WHEN"),
+    "trade_time": ("款项发生时间", "走账日期", "动帐时点", "TXN_WHEN", "经办日"),
 }
 FAMILY_REGIONS = FAMILY_COUNTED = 5
 NEEDED = 300
@@ -292,7 +292,7 @@ def rename_headings(census, client, path, data, columns, region):
             kind = "true" if column == true[0] else "other"
             found[f"{kind}_asked"] += 1
             found[f"{kind}_proved"] += field in proved
-            asked = import_queue._question(column, others, scope["fields"], scope["header_row"], scope["sample_rows"],
+            asked = import_queue._question(column, others, scope["fields"], scope["header_row"], scope["sample_rows"], first=scope["first"],
                                            region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None,
                                            unread=scope.get("unread"))
             if not isinstance(asked, str):
@@ -359,7 +359,7 @@ def look(census, client, number, path, rename=False):
     _natural(census, asks, read, verify,
              lambda heading, fields: [use for use in open_uses(heading) if use in ("summary", "channel") and use in fields],
              lambda column, columns, scope: import_queue._question(
-                 column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
+                 column, columns, scope["fields"], scope["header_row"], scope["sample_rows"], first=scope["first"],
                  region_fields=scope["region_fields"] if scope["fields"] != scope["region_fields"] else None,
                  unread=scope.get("unread")),
              hashlib.sha256(data).hexdigest()[:12])
