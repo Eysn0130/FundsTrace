@@ -208,7 +208,10 @@ def test_a_line_outside_the_table_that_names_a_foreign_account_is_always_asked_a
             assert _currencies(plan) == [""] * 2 and len(_asked(plan)) == 1, text
 
 
-@pytest.mark.parametrize("words", ["可结汇", "支持外币", "本行支持外币账户", "支持美元账户结汇", "可办理美元结汇", "可开立美元账户", "如需开通美元账户请联系客户经理",
+@pytest.mark.parametrize("words", ["可结汇", "支持外币", "本行支持外币账户", "支持美元账户结汇", "可办理美元结汇", "可开立美元账户", "如需开通美元账户请联系客户经理", "温馨提示：如需美元账户明细请到柜台打印",
+                                   "如需美元账户对账单请联系柜台", "如需打印美元账户对账单请到柜台", "支持外币现钞存取", "可申请外币信用卡",
+                                   "您可以通过手机银行查询外币账户", "本行可提供美元、港币等外币存款服务", "支持人民币、美元等多币种结算",
+                                   "可开立人民币及外币账户", "如有美元存款需求请联系客户经理",
                                    "外币业务请咨询95588", "本对账单不含外币账户", "购汇美元", "美元兑人民币汇率7.10"])
 def test_what_a_bank_offers_in_other_currencies_leaves_the_table_in_yuan(words):
     rows = _row(day=1)[:5], _row(day=2)[:5]

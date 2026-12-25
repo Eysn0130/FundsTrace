@@ -691,13 +691,24 @@ def test_a_flag_whose_letter_and_word_disagree_goes_by_the_balance_or_counts_and
         ("direction", ["in", "out"], table_amount_sign.OPPOSED_FLAG_REASON)] * 2
 
 
-def test_an_either_way_heading_over_money_or_beside_a_flag_is_no_flag():
-    for flags in (("10.00", "-20.00", "30.00", "-5.00"), ("C-收入", "D-支出", "3", "D-支出")):
-        plan = _read(*_flagged("收入/支出", flags))
-        assert plan["rows"] == [] and len(_held(plan)) == 4
-    # An unknown word leaves its own row alone.
-    plan = _read(*_flagged("收入/支出", ("C-收入", "D-支出", "不计收支", "D-支出")))
-    assert [money[1:] for money in _money(plan)] == [("10.00", "in"), ("20.00", "out"), ("5.00", "out")] and len(_held(plan)) == 1
+@pytest.mark.parametrize("flag,moved,before,after", (("D-收入", "out", "100.00", "90.00"), ("C-支出", "in", "500.00", "510.00"),
+                                                     ("D-收入", "in", "100.00", "110.00")))
+@pytest.mark.parametrize("names", (("交易前余额", "交易后余额"), ("交易前余额", "余额"), ("交易前余额", "交易余额")))
+def test_the_balances_a_row_writes_on_both_sides_decide_a_flag_that_disagrees_with_itself(names, flag, moved, before, after):
+    plan = _read(["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", *names],
+                 ["2024-01-01 10:00:00", OWN, OTHER, flag, "10.00", before, after])
+    assert _money(plan) == [("CNY", "10.00", moved)] and _asked(plan) == []
+
+
+def test_an_either_way_heading_over_money_is_no_flag_and_one_bad_cell_holds_its_own_row():
+    plan = _read(*_flagged("收入/支出", ("10.00", "-20.00", "30.00", "-5.00")))
+    assert plan["rows"] == [] and len(_held(plan)) == 4
+    # An unknown word or a figure leaves its own row alone.
+    for flag in ("不计收支", "3", "30.00"):
+        plan = _read(*_flagged("收入/支出", ("C-收入", "D-支出", flag, "D-支出")))
+        assert [money[1:] for money in _money(plan)] == [("10.00", "in"), ("20.00", "out"), ("5.00", "out")] and len(_held(plan)) == 1
+    plan = _read(*_flagged("收入/支出", ("1-收入", "2-支出", "1-收入", "2-支出")))
+    assert [money[2] for money in _money(plan)] == ["in", "out", "in", "out"] and _held(plan) == []
     # As before F91 where an earlier version is replayed.
     assert _read(*_flagged("收入/支出", ("C-收入", "D-支出", "C-收入", "D-支出")), version=13)["rows"] == []
 
