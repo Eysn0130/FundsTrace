@@ -70,8 +70,9 @@ def test_a_line_broken_by_the_page_width_is_no_end_of_a_name():
     ["中国工商银行个人客户账户交易明细清单\n日期 金额 户名\n2025-03-05 5000.00 林合\n成\n2025-03-06 5000.00 周测\n试"],
     ["中国工商银行个人客户账户交易明细清单\n交易时间 金额 户名\n2025-03-05 5,000.00 林合\n10:11:12 成\n2025-03-06 5,000.00 周测\n10:11:12 试"],
     ["日期 户名\n2025-03-05 林合\n10:11:12 成"], ["电话 户名\n13800000000 林合\n5678 成"], ["付款人：林合\n银行转账五万元"],
-    ["日期 摘要 金额 户名\n2025-03-05 网银转账 5,000.00 林合\n备注：借款 成\n2025-03-06 货款 6,000.00 周测试"], ["借款人：林合□来款"], ["借款人：林合·买提"], ["今收到林合 成交来借款"], ["林合现已归还，林合说将付款"]],
-    ids=["spaced", "narrow", "crlf", "mixed widths", "page end", "rare character", "narrow label", "narrow label 2", "one character", "narrow label 3", "wrapped cell", "two wrapped cells", "wrapped time", "wrapped phone", "prose behind", "wrapped remark", "unread sign", "dot", "gap", "verb"])
+    ["日期 摘要 金额 户名\n2025-03-05 网银转账 5,000.00 林合\n备注：借款 成\n2025-03-06 货款 6,000.00 周测试"],
+    ["日期 摘要 金额 户名\n2025-03-05 网银转账 5,000.00 林合\n备注：借款 元\n2025-03-06 货款 6,000.00 周测试"], ["借款人：林合□来款"], ["借款人：林合·买提"], ["今收到林合 成交来借款"], ["林合现已归还，林合说将付款"]],
+    ids=["spaced", "narrow", "crlf", "mixed widths", "page end", "rare character", "narrow label", "narrow label 2", "one character", "narrow label 3", "wrapped cell", "two wrapped cells", "wrapped time", "wrapped phone", "prose behind", "wrapped remark", "wrapped 元", "unread sign", "dot", "gap", "verb"])
 def test_layout_proves_no_name(texts):
     assert not Names({"a": texts}).whole("林合")
 

@@ -82,7 +82,7 @@ _CLOSING = re.compile(r"合\s?计|总\s?计|小\s?计|本页|第\s?\d+\s?页|共
 def _next_row(line, after):
     # The rest of a row that wraps in several cells has fewer cells than the row, or begins unlike it.
     if not _ROW.match(after):
-        return _CLOSING.match(after) and not re.search(rf"\s(?![元页笔计])[{_HAN}]{{1,2}}$", after)
+        return _CLOSING.match(after) and not re.search(rf"\s(?!(?<=\d\s)[元页笔]$|(?<=[合总小]\s)计$)[{_HAN}]{{1,2}}$", after)
     first, second = line.split(), after.split()
     return (len(second) >= len(first) and len(second[0]) * 2 > len(first[0])
             and re.sub(r"\d+", "0", first[0]) == re.sub(r"\d+", "0", second[0]))
