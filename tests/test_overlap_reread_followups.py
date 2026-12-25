@@ -191,7 +191,7 @@ def test_a_copy_held_before_its_balance_was_read_is_a_duplicate_after_the_upgrad
     with monkeypatch.context() as old:
         old.setattr(overlap, "_same_balance_posting", lambda *args, **kwargs: None)
         old.setattr(overlap, "POSTING_IDENTITY_VERSION", 10)
-        old.setattr(overlap, "POSTING_IDENTITY_READING", overlap.POSTING_IDENTITY_READING.replace("v12", "v10"))
+        old.setattr(overlap, "POSTING_IDENTITY_READING", overlap.POSTING_IDENTITY_READING.replace("v13", "v10"))
         held = send(client, restored, "alone", [("b.csv", feedback_table(COLS31, False))])
     assert {(row["disposition"], row["reason_code"]) for row in held} == {("unresolved", "overlap_number_unknown")}
     database.x("update case_rereads set generation=27 where case_id=?", [restored])

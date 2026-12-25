@@ -82,7 +82,10 @@ from .table_import import _ISO_CURRENCIES
 # v37: a line that states no holder, a product, a card beside the account or its bank otherwise parts no two books
 #      (mirror_relations.ledger_claims).
 # v38: an unproven reversal mark neither folds a record nor keeps one from folding (_unnamed_marks).
-POLICY = "ledger-mirror-pairs-v38"
+# v39 is another change of 0.2.1.
+# v40: a ledger a source names a credit card or other liability book closes by its debt, where the whole of it
+#      proves that its balances are the debt (balance_chain.owed_ledgers).
+POLICY = "ledger-mirror-pairs-v40"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -517,12 +520,14 @@ def _stamp(row):
     return _clock(row).replace(microsecond=0)
 
 
-def _chain(block, paying):
+def _chain(block, paying, owed=frozenset()):
     """One ledger's same-second records of one key in the order their balances
-    chain (each balance is the previous one moved by the amount), or None."""
+    chain (each balance is the previous one moved by the amount, a debt the
+    other way: ``owed``), or None."""
     if any(row["balance"] is None for row in block):
         return None
-    step = -block[0]["amount"] if paying else block[0]["amount"]
+    rises = paying == ((block[0]["self_account"], block[0]["currency"]) in owed)
+    step = block[0]["amount"] if rises else -block[0]["amount"]
     by_balance = {row["balance"]: row for row in block}
     if len(by_balance) != len(block):
         return None
@@ -535,7 +540,7 @@ def _chain(block, paying):
     return ordered if len(ordered) == len(block) else None
 
 
-def _posting_positions(case_id, rows):
+def _posting_positions(case_id, rows, owed):
     """Each record's place among its own ledger's records of one key booked in
     the same second (or on the same date-only day).
 
@@ -555,7 +560,7 @@ def _posting_positions(case_id, rows):
     for paying, block in tied:
         declared = principal_ledger.source_order([{"id": str(row["id"])} for row in block], metadata)
         by_id = {str(row["id"]): row for row in block}
-        ordered = [by_id[row["id"]] for row in declared] if declared is not None else _chain(block, paying)
+        ordered = [by_id[row["id"]] for row in declared] if declared is not None else _chain(block, paying, owed)
         if ordered is not None:
             positions.update({row["id"]: place for place, row in enumerate(ordered)})
     return positions
@@ -1280,7 +1285,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     orders = _order_numbers(rows)
-    positions = _posting_positions(case_id, rows)
+    positions = _posting_positions(case_id, rows, classes.owed)
     rules = _Rules((references, orders), classes.expand(apart))
     evidence = {"positions": positions, "numbers": (references, orders), "apart_members": rules.members, "dated": dated}
 
@@ -2052,7 +2057,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     dated = _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
-    positions = _posting_positions(case_id, rows)
+    positions = _posting_positions(case_id, rows, classes.owed)
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
     by_key = defaultdict(list)
@@ -2244,7 +2249,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             found.extend(chosen)
     if unclosed:
         closed = {(payer["id"], payee["id"]) for payer, payee in
-                  _closed_between(case_id, [pair for _, proposed, _ in unclosed for pair in proposed], dated,
+                  _closed_between(case_id, [pair for _, proposed, _ in unclosed for pair in proposed], dated, classes=classes,
                                   account_claims=classes.ledger_claims[1])}
         for chosen, proposed, rest in unclosed:
             found.extend(chosen)
@@ -2278,7 +2283,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             weak_numbers.pop(flow_id, None)
         isolated = [(a, b) for a, b in isolated if a["id"] not in supported]
         # An isolated pair with both ledgers closed needs no shared number.
-        for payer, _ in _closed_between(case_id, isolated, dated, account_claims=classes.ledger_claims[1]):
+        for payer, _ in _closed_between(case_id, isolated, dated, classes=classes, account_claims=classes.ledger_claims[1]):
             weak_numbers.pop(payer["id"], None)
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
@@ -2369,17 +2374,17 @@ def proof_census(case_id):
     Counter of window candidates by (proof kind, both ledgers
     closed around the pair by balance chains, only the order counterpart may meet), and the unproven
     reasons. Proof kinds: serial, reference, order_one, order_many, same_day."""
-    found, reasons = [], []
-    proved(case_id, reasons=reasons, census=found)
+    found, reasons, classes = [], [], _Classes(case_id)
+    proved(case_id, classes=classes, reasons=reasons, census=found)
     if not found:
         return Counter(), Counter(reason for reason, _ in reasons)
     rows = [row for _, payer, payee, _, _ in found for row in (payer, payee)]
     dated = _precision(case_id, rows)
-    closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, [(p, q) for _, p, q, _, _ in found], dated)}
+    closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, [(p, q) for _, p, q, _, _ in found], dated, classes=classes)}
     tally = Counter((kind, (payer["id"], payee["id"]) in closed, alone) for kind, payer, payee, _, alone in found)
     order = [(payer, payee) for kind, payer, payee, _, _ in found
              if kind in {"order_one", "order_many", "same_day"} and (payer["id"], payee["id"]) not in closed]
-    for key, count in unclosed_census(case_id, order, dated).items():
+    for key, count in unclosed_census(case_id, order, dated, classes.owed).items():
         tally[("unclosed", *key)] += count
     return tally, Counter(reason for reason, _ in reasons)
 
@@ -2444,7 +2449,7 @@ def _chain_by_time(rows):
     return True, reordered, residual
 
 
-def unclosed_census(case_id, pairs, dated):
+def unclosed_census(case_id, pairs, dated, owed=frozenset()):
     """Counter of why a side of each pair is not closed around it (diagnostic, 2026-12-11): no_balance,
     source_edge (no record of that ledger before or after the span), same_time_duplicate (two records of the
     ledger at one time, one amount and direction in the span), tie_order (closes in time order once a tie is
@@ -2454,7 +2459,7 @@ def unclosed_census(case_id, pairs, dated):
     tally = Counter()
     spans = list(_ledger_spans(pairs, dated))
     closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], low, high)
-                                                    for row, (low, high) in spans])
+                                                    for row, (low, high) in spans], owed=owed)
     reasons = [["closed", "closed"] for _ in pairs]
     for index, ((row, (low, high)), ok) in enumerate(zip(spans, closed)):
         side = "payer" if index % 2 == 0 else "payee"
@@ -2876,17 +2881,17 @@ def _movement_counts(spans):
     return count
 
 
-def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
+def _closed_between(case_id, pairs, dated, *, classes, account_claims=None, named=False):
     """The pairs whose two ledgers are both closed and gapless from the earlier record less TOLERANCE to
     the later one plus it (a date-only record: its whole day): each chains by its balances in the order of
     its records' own times, by balance_chain.closed_by_time in one read (P0-M; v21, ruling of 2026-12-11:
-    W5, closed in time order). A ledger with no balance chain there is not closed: the pair then waits."""
+    W5, closed in time order), a ledger proved to state its debt by the debt (v40). A ledger with no balance chain there is not closed: the pair then waits."""
     from . import balance_chain
     windows = list(_ledger_spans(pairs, dated))
     spans = [(row["self_account"], row["currency"], low, high) for row, (low, high) in windows]
     identified = [(payer["id"], payee["id"]) for payer, payee in pairs] if named else None
     closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified,
-                                          same_side=same_side_representatives(case_id)) if spans else []
+                                          same_side=same_side_representatives(case_id), owed=classes.owed) if spans else []
     if any(closed):
         overlaps = _unresolved_movements(case_id)
         for index, (row, (low, high)) in enumerate(windows):
@@ -3432,7 +3437,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Each ledger must show it lacks no record between the two (P0-M): a
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
-    pairs = _closed_between(case_id, pairs, dated, account_claims=classes.ledger_claims[1], named=True)
+    pairs = _closed_between(case_id, pairs, dated, classes=classes, account_claims=classes.ledger_claims[1], named=True)
     if proof_order is not None:
         for payer, payee in pairs:
             _record_order(proof_order, payer, payee, dated)
@@ -3778,6 +3783,11 @@ class _Classes:
     @cached_property
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
+
+    @cached_property
+    def owed(self):
+        from . import balance_chain
+        return balance_chain.owed_ledgers(self.case_id, account_claims=self.ledger_claims[1], same_side=self.kept)
 
     @cached_property
     def reversals(self):
@@ -4137,6 +4147,12 @@ def _card_names(case_id, links):
         name = holder["payee_name"] if holder["payee"] == card else holder["payer_name"]
         stated[(payer, payee)] = (name, {other for flow_id, other in names[card] if flow_id not in (payer, payee)})
     return owners, stated
+
+
+def card_aliases(case_id):
+    """{(card, account)} the standing answers state (``_judged_cards``)."""
+    return {(row["card"], row["account"]) for row in db.q_raw(
+        "select card,account from mirror_card_aliases where case_id=?", [case_id])}
 
 
 def _judged_cards(case_id):
@@ -4659,7 +4675,13 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
         decision_id = decision_ids[0]
+        aliases = card_aliases(case_id)
         rebuild(case_id)
+        if card_aliases(case_id) != aliases:
+            from . import case_reversals, event_resolution
+            if case_reversals.concerned(case_id):
+                # The card's rows now stand in another own ledger, where a reversal looks for its original.
+                event_resolution.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
