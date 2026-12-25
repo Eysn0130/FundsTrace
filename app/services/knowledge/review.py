@@ -7,7 +7,7 @@ import re
 from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
-from .materials import current, left_unread, reread
+from .materials import current, left_unread, reread, without
 from .reversals import left_out
 from .wiki_links import rewrite
 
@@ -230,6 +230,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
 
     by_id = {d["id"]:d for d in visible}
     names = SourceNames(visible)
+    opened = {d["id"]: without(d["locations"], "hidden", "remark") for d in visible}  # what may prove a statement
 
     def anchors(p):
         result = {}
@@ -254,9 +255,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             result.append((doc["name"],blocks))
         return result
 
-    def body(items):
+    def body(p):
         # A "本次登记" reference may not bridge physical blocks or originals.
-        return "\n\n".join(b["text"] for name, blocks in items for b in blocks if not b.get("aside"))
+        return "\n\n".join(opened[key][i]["text"][start:end] for key, spans in anchors(p).items() for i, start, end in spans
+                             if not opened[key][i].get("aside"))
 
     def also(text, shown, keys):
         """What the same originals say against `text`, cited part or not, unless `shown` has it already."""
@@ -277,7 +279,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     @cache
     def records(key, proof=False):
         doc, spans, _ = docs[key]
-        blocks = by_id[doc["id"]]["locations"]
+        blocks = opened[doc["id"]] if proof else by_id[doc["id"]]["locations"]
         return Records.read(blocks[i]["text"][start:end] for i, start, end in spans
                             if not (proof and blocks[i].get("aside")))
 
@@ -327,7 +329,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 raise ValueError("Notes cannot masquerade as evidence")
             continue
         sources = cited(p)
-        original = body(sources)
+        original = body(p)
         # WeKnora normalizes machine slugs to lower case. The visible title
         # still has to match source case for case-sensitive identifiers.
         proof = page_evidence(p)
@@ -470,7 +472,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             continue
         excerpt = "\n\n".join(f"## {name}　{block['where']}\n\n{block['text']}"
                               for name, blocks in sources for block in blocks)
-        origin = body(sources)
+        origin = body(p)
         plain = rewrite(p["content"], lambda m: m[1].split("|")[-1], allow_helper=allow_helper)
         proof = page_evidence(p)
         spans = anchors(p)

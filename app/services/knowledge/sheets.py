@@ -265,21 +265,24 @@ def labelled(text, code):
     return "".join(text if token == "@" and kind == "mark" else token for kind, token in tokens)
 
 
-def _text(node, gone=None):
-    """A string item without its phonetic guide, with escaped control characters restored. For `gone` see `parted`."""
-    def walk(node, struck=False):
+def _text(node, gone=None, struck=False):
+    """A string item without its phonetic guide, with escaped control characters restored. For `gone` see `parted`.
+
+    `struck` is the cell's own font. It holds for every run that has no font of its own."""
+    def walk(node, struck):
         for item in node:
             if local(item) == "t":
                 yield struck, item.text or ""
             elif local(item) == "r":
                 mark = child(item, "rPr", "strike")
-                yield from walk(item, mark is not None and mark.get("val", "1") not in ("0", "false"))
+                yield from walk(item, struck if child(item, "rPr") is None else
+                                mark is not None and mark.get("val", "1") not in ("0", "false"))
 
     def plainly(text):
         return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), text).encode(
             "utf-16", "surrogatepass").decode("utf-16", "replace").replace("\r\n", "\n").replace("\r", "\n")
     pieces = []
-    text = plainly(parted(walk(node), gone if gone is None else pieces))
+    text = plainly(parted(walk(node, struck), gone if gone is None else pieces))
     if gone is not None:
         gone.extend(map(plainly, pieces))
     return text
@@ -317,10 +320,7 @@ class Workbook:
         # The writer asks Excel to calculate on opening, so its saved results are placeholders.
         self.stale = calculation is not None and calculation.get("fullCalcOnLoad") in ("1", "true")
         strings = self._first("sharedStrings")
-        self.strings = []
-        for row in children(strings, "si"):
-            gone = []
-            self.strings.append((_text(row, gone), gone))
+        self.strings, self.known = children(strings, "si"), {}
         styles = self._first("styles")
         named = {int(row.get("numFmtId")): row.get("formatCode", "") for row in children(child(styles, "numFmts"), "numFmt")}
         self.formats = [self._format(int(row.get("numFmtId") or 0), named) for row in children(child(styles, "cellXfs"), "xf")]
@@ -363,7 +363,7 @@ class Workbook:
             self.gone = []
             for passages in (self.rows(title, root, cell_rows), self.around(title, part, root)):
                 for where, text, *aside in passages:
-                    yield (where, text, *(aside or [HIDDEN] * hidden))
+                    yield (where, text, HIDDEN) if hidden and aside[:1] in ([], [None]) else (where, text, *aside)
             for n, (where, text) in enumerate(self.gone, 1):
                 yield f"{title} · 文本框内的删除线 {n}（{where}）", f"带删除线的文字：{text}", APART
         self.package.leftovers(self.unread)
@@ -376,7 +376,7 @@ class Workbook:
             position = int(row.get("r") or number + 1)
             if position <= number:
                 raise ValueError("Invalid row order")
-            number, column, cells, covered, struck = position, 0, [], [], []
+            number, column, cells, covered, struck = position, 0, [], {}, []
             hidden = row.get("hidden") in ("1", "true")
             for cell in children(row, "c"):
                 if cell.get("r"):
@@ -396,20 +396,32 @@ class Workbook:
                     struck.append({"coordinate": coordinate, "value": f"（带删除线）{'；'.join(gone)}", **({"stored": stored} if stored else {})})
                 if value is None or value == _STRUCK:
                     value, stored = _STRUCK, None
-                veil = not hidden and any(first <= column <= last for first, last in veiled)
-                (covered if veil else cells).append({"coordinate": coordinate, "value": value, **({"stored": stored} if stored else {})})
+                if any(first <= column <= last for first, last in veiled):
+                    covered[len(cells)] = _letters(column)
+                cells.append({"coordinate": coordinate, "value": value, **({"stored": stored} if stored else {})})
             if cells:
-                yield self._row(f"{title} · 第 {number} 行" + "（隐藏）" * hidden, cells, cell_rows, *[HIDDEN] * hidden)
-            # Below the sheet's own rows, so that these stay one table.
-            apart += [(name, number, part, kind) for name, part, kind in (("隐藏的列", covered, HIDDEN), ("带删除线", struck, APART)) if part]
-        for name, number, cells, kind in sorted(apart, key=lambda row: row[3] == APART):
-            yield self._row(f"{title} · {name} · 第 {number} 行", cells, cell_rows, kind)
+                notes = ["隐藏"] * hidden + ["隐藏列 " + "、".join(covered.values())] * bool(covered)
+                where, text, spans = self._row(f"{title} · 第 {number} 行" + (f"（{'，'.join(notes)}）" if notes else ""), cells, cell_rows)
+                # Beside visible cells the hidden ones may contradict a statement, but not prove it.
+                yield (where, text, HIDDEN) if hidden or len(covered) == len(cells) else (
+                    where, text, None, [spans[n] for n in covered]) if covered else (where, text)
+            if struck:
+                apart.append((number, struck))
+        # Below the sheet's own rows, so that these stay one table.
+        for number, cells in apart:
+            yield (*self._row(f"{title} · 带删除线 · 第 {number} 行", cells, cell_rows)[:2], APART)
 
     @staticmethod
-    def _row(where, cells, cell_rows, *aside):
+    def _row(where, cells, cell_rows):
+        """(place, text, [start, end] of each cell in the text)."""
         if cell_rows is not None:
             cell_rows[where] = cells
-        return (where, " | ".join(f"{cell['coordinate']}　{cell['value']}" for cell in cells), *aside)
+        text, spans = "", []
+        for cell in cells:
+            text += " | " * bool(text)
+            spans.append([len(text), len(text) + len(cell["coordinate"]) + 1 + len(cell["value"])])
+            text += f"{cell['coordinate']}　{cell['value']}"
+        return where, text, spans
 
     def value(self, cell, where, gone):
         """One cell that breaks the rules of the format is named, and the others are read."""
@@ -437,13 +449,18 @@ class Workbook:
         if formula is not None and (node is None or raw is None and kind != "str"):
             return lost("公式单元格", "公式没有保存结果")
         mark = FORMULA if formula is not None else ""
+        struck = int(cell.get("s") or 0) in self.struck
         code, currency = self.formats[int(cell.get("s") or 0)] if self.formats else ("General", True)
         if kind == "inlineStr":
-            text, stored = _text(child(cell, "is"), gone) if child(cell, "is") is not None else "", None
+            text, stored = _text(child(cell, "is"), gone, struck) if child(cell, "is") is not None else "", None
         elif raw is None or not raw and kind != "str":
             return None, None
         elif kind == "s":
-            text, pieces = self.strings[int(raw)]
+            # The cells of a sheet share their strings, but not the font that strikes them out.
+            if (int(raw), struck) not in self.known:
+                pieces = []
+                self.known[int(raw), struck] = _text(self.strings[int(raw)], pieces, struck), pieces
+            text, pieces = self.known[int(raw), struck]
             gone.extend(pieces)
             stored = None
         elif kind in ("str", "e"):
@@ -461,7 +478,7 @@ class Workbook:
         if not text.strip():
             return None, None
         text = (labelled(text, code) if kind in ("s", "str", "inlineStr") else text) + mark
-        if int(cell.get("s") or 0) in self.struck:
+        if struck and kind not in ("s", "inlineStr"):
             gone[:] = [text]
             return _STRUCK, stored
         return text, stored

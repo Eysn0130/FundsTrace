@@ -205,10 +205,28 @@ def test_a_hidden_column_does_not_silence_the_visible_cells_beside_it(tmp_path):
     data = _sheet(cells, hide="C")
     assert not _held(tmp_path, "台账.xlsx", data, GONE)
     assert _held(tmp_path, "台账.xlsx", _sheet(cells, hide="B"), GONE)
-    blocks = materials.prepare("台账.xlsx", data, with_cells=True)[2]
-    assert [(b["where"], b.get("aside"), [c["coordinate"] for c in b["cells"]]) for b in blocks] == [
-        ("Sheet · 第 1 行", None, ["A1", "B1"]), ("Sheet · 第 2 行", None, ["A2", "B2"]),
-        ("Sheet · 隐藏的列 · 第 1 行", "hidden", ["C1"]), ("Sheet · 隐藏的列 · 第 2 行", "hidden", ["C2"])]
+    row = materials.prepare("台账.xlsx", data, with_cells=True)[2][1]
+    assert row["where"] == "Sheet · 第 2 行（隐藏列 C）" and "aside" not in row
+    assert [row["text"][a:b] for a, b in row["veiled"]] == ["C2　2025-03-04"]
+    # The hidden cell still speaks about its own row.
+    void = {**cells, "C1": "状态", "C2": "已作废", "D1": "签订日期", "D2": "2025-03-04"}
+    assert _held(tmp_path, "台账.xlsx", _sheet(void, hide="CD"), GONE)
+    stored = document(tmp_path, 2, "台账.xlsx", data)
+    assert materials.reread(tmp_path, stored)[1]["veiled"] == row["veiled"]
+
+
+@pytest.mark.parametrize("plain", [False, True], ids=["marked", "by the cell"])
+def test_a_new_amount_in_a_struck_cell_is_current(tmp_path, plain):
+    old = "<r><t>甲</t></r>" if plain else "<r><rPr><strike/></rPr><t>甲</t></r>"
+    rows = '<sheetData><row r="1"><c r="A1" s="0" t="s"><v>0</v></c><c r="B1" s="1" t="s"><v>0</v></c></row></sheetData>'
+    styles = '<fonts><font/><font><strike/></font></fonts><cellXfs><xf fontId="0"/><xf fontId="1"/></cellXfs>'
+    words = f"<sst {S}><si>{old.replace('甲', '3,001.00')}<r><rPr><b/></rPr><t>3,002.00</t></r></si></sst>"
+    data = book(rows, parts={"xl/styles.xml": f"<styleSheet {S}>{styles}</styleSheet>", "xl/strings.xml": words},
+                links={"xl/workbook.xml": [("st", "styles", "styles.xml"), ("ss", "sharedStrings", "strings.xml"),
+                                           ("s1", "worksheet", "worksheets/sheet1.xml")]})
+    assert read("改.xlsx", data)[0] == {
+        "表1 · 第 1 行": f"A1　{'3,001.00' if plain else ''}3,002.00 | B1　3,002.00",
+        "表1 · 带删除线 · 第 1 行": f"{'' if plain else 'A1　（带删除线）3,001.00 | '}B1　（带删除线）3,001.00"}
 
 
 def _slide(*runs):
@@ -378,8 +396,7 @@ def test_one_unusual_cell_does_not_refuse_the_workbook():
         "表1 · 第 1 行": "A1　金额 | B1　¥1,250.50",
         "表1 · 第 2 行": "A2　¥2,501.00（公式结果） | B2　（未读出：公式没有保存结果） | C2　金额（公式结果）",
         "表1 · 第 3 行（隐藏）": "A3　7 | B3　TRUE | C3　#DIV/0!（公式结果）",
-        "表1 · 隐藏的列 · 第 4 行": "D4　8",
-        "表1 · 第 4 行": "A4　（未读出：数字超过 15 位，文件没有保存末位） | E4　5.00（币种未写明）"}
+        "表1 · 第 4 行（隐藏列 D）": "A4　（未读出：数字超过 15 位，文件没有保存末位） | D4　8 | E4　5.00（币种未写明）"}
     assert cells["表1 · 第 1 行"][1][1] == {"coordinate": "B1", "value": "¥1,250.50", "stored": "1250.5"}
     assert unread == ["公式单元格 1 处（表1 B2）", "数值单元格 1 处（表1 A4）"]
 

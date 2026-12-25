@@ -74,14 +74,23 @@ def current(block):
 
 
 def without(blocks, *kinds):
-    """The same passages at the same positions, those of these kinds without their words."""
-    return [{**block, "text": ""} if block.get("aside") in kinds else block for block in blocks]
+    """The same passages at the same positions, those of these kinds without their words.
+
+    A worksheet row can be hidden in part. Its hidden cells, listed as `veiled`, turn into spaces."""
+    def bare(block):
+        if block.get("aside") in kinds:
+            return {**block, "text": ""}
+        text = block["text"]
+        for start, end in block.get("veiled", ()) if "hidden" in kinds else ():
+            text = text[:start] + " " * (end - start) + text[end:]
+        return block if text == block["text"] else {**block, "text": text}
+    return list(map(bare, blocks))
 
 
 def tabular(name, where):
     """Whether a passage is one row of a worksheet or of a table in a document."""
     suffix = Path(name).suffix.lower()
-    return bool(suffix == ".xlsx" and re.search(r" · 第 \d+ 行(?:（隐藏）)?$", where)
+    return bool(suffix == ".xlsx" and re.search(r" · 第 \d+ 行(?:（隐藏[^（）]*）)?$", where)
                 or suffix in (".docx", ".pptx") and re.search(r"表 \d+ · 第 \d+ 行$", where))
 
 
@@ -291,8 +300,10 @@ def prepare(name, data, *, with_cells=False, scans=None, reader=READER, unread=N
         if size > TEXT_LIMIT + 30:
             raise ValueError("Source exceeds trial context")
         entry = {"where":label, "text":text}
-        if aside:
+        if aside and aside[0]:
             entry["aside"] = aside[0]
+        if aside[1:]:
+            entry["veiled"] = aside[1]
         if label in rows:
             entry["cells"] = rows[label]
         items.append(entry)
@@ -380,7 +391,7 @@ def reread(folder, item, *, with_cells=False, spans=None):
             spans.append([(i,0,len(row["text"])) for i,row in enumerate(blocks)])
         if sha256(buf).hexdigest() != item.get("engine_sha256", item["sha256"]):
             raise ValueError("Changed source projection")
-    frozen = [{k: x[k] for k in ("where", "text", "aside") if k in x} for x in blocks]
+    frozen = [{k: x[k] for k in ("where", "text", "aside", "veiled") if k in x} for x in blocks]
     if item.get("locations") and frozen != item["locations"]:
         raise ValueError("Changed source locations")
     return blocks

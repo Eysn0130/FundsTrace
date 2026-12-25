@@ -71,7 +71,9 @@ def _agreed(number, documents):
         return left("合同是图像识别稿，数字以原图为准")
     if numbers(text) != [number]:
         return left("资料里还写有别的合同编号")
-    if any(row.get("aside") in ("hidden", "remark") and _PRICE.search(row["text"]) for row in doc.get("locations") or ()):
+    rows = doc.get("locations") or ()
+    if any(row.get("aside") in ("hidden", "remark") and _PRICE.search(row["text"])
+           or any(_PRICE.search(row["text"][start:end]) for start, end in row.get("veiled") or ()) for row in rows):
         return left("批注或隐藏的内容里另写有价款")
     priced = [one for one in clauses if _PRICE.search(one) and re.search(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]", one)]
     found = set()
