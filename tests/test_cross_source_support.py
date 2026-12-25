@@ -557,8 +557,8 @@ def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file
     one posting: beside a fee without a balance both count and are asked; one with that balance is held as it, and so is
     the second print, whichever file came first."""
     from app import same_side_pairs
-    for headings in (HEADERS, CSV_HEADERS):
-        monkeypatch.setitem(headings, headings.index("姓名(查询条件)"), "本方户名")
+    for name in ("HEADERS", "CSV_HEADERS"):
+        monkeypatch.setitem(globals(), name, ["本方户名" if head == "姓名(查询条件)" else head for head in globals()[name]])
     def book(number, amount, counter, left, fee, *owns):
         rows = [posting(number, "2032-06-07 09:00:00", value, "支", counter=party, 交易余额=after, 本方卡号="", 本方账号=own, 本方户名="李四")
                 for own in owns for value, party, after in ((amount, counter, left), ("0.50", "10009", fee))]
