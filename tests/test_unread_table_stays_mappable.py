@@ -129,3 +129,29 @@ def test_a_clock_in_a_column_of_its_own_can_be_chosen(client, make_case):
     assert (job["stage"], job["result"]["ok"]) == ("done", 6)
     flows = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
     assert {flow["trade_time"] for flow in flows} == {f"2026-01-0{n} 10:0{n}:00" for n in range(1, 7)}
+
+
+DAY_AND_CLOCK = {"trade_time": "记账日期", "time_part": "交易时间", "self_account": "账号", "direction": "借贷标志",
+                 "amount": "交易金额", "balance": "余额"}
+
+
+def _day_and_clock(cells, *, version=True, chosen=DAY_AND_CLOCK, head="记账日期,交易时间"):
+    lines = [f"{head},账号,借贷标志,交易金额,余额", *(
+        f"{day},{clock},6200000000000701,借,10.00,{990 - 10 * n}.00" for n, (day, clock) in enumerate(cells))]
+    plan = table_import.parse(io.BytesIO("\n".join(lines).encode()), suffix=".csv", _structure_reading=version, _amount_sign=True,
+                              mode="B" if chosen else None, mapping=chosen, _manual_mapping_evidence=bool(chosen))
+    return [str(row["trade_time"]) for row in plan["rows"]], [record["disposition"] for record in plan["records"]]
+
+
+def test_a_posting_day_is_the_day_of_a_clock_only_where_the_user_names_both():
+    cells = [("2026-01-02", "10:02:00"), ("2026-01-03", ""), ("", "10:04:00"), ("2026-01-05", "10:05:00")]
+    booked = ["2026-01-02 10:02:00", "2026-01-05 10:05:00"]
+    assert _day_and_clock(cells) == (booked, ["accepted", "unresolved", "unresolved", "accepted"])
+    # Nobody chose, or an earlier reading replays: the posting day is not borrowed.
+    assert _day_and_clock(cells, chosen=None)[0] == _day_and_clock(cells, version=18)[0] == []
+
+
+def test_a_time_written_whole_is_kept_beside_the_chosen_day():
+    """The chosen day never replaces the day a transaction time writes itself."""
+    booked, _held = _day_and_clock([("2026-01-02", "2026-01-01 23:50:00")] * 2)
+    assert "2026-01-02 23:50:00" not in booked

@@ -283,7 +283,8 @@ from .cases import ServiceError
 #  68  table-structure-reading-v18: 原币类型 is read as the currency of 原币金额 where that is the only sum; a chosen 原币
 #      column without a stated currency is yuan.
 #  69  table-structure-reading-v19: a table without a transaction time whose column of days has a heading without a word
-#      for a day (DONGZHANGSJ) keeps its columns open to a choice instead of being an unknown table.
+#      for a day (DONGZHANGSJ) keeps its columns open to a choice instead of being an unknown table. A posting day the user names beside
+#      a clock column the user names is the day of that clock.
 REREAD_GENERATION = 69
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

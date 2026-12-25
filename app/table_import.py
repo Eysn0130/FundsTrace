@@ -9945,6 +9945,23 @@ def _undecided_day_month(row_candidates):
     """The 1-based column whose day/month order its dates do not prove, if this row reads one."""
     return next((item["index"] + 1 for field in ("trade_time", "time_part") for item in row_candidates.get(field, ())
                  if item.get("day_month") == "undecided"), None)
+_NOT_THE_TRANSACTION = frozenset(("posting", "receipt", "settlement"))
+
+
+def _day_of_chosen_clock(candidates, labels, chosen, recognized):
+    """Mark the posting day the user named as the time beside a clock column the user named too: it is that clock's day.
+
+    Without that choice a posting day is never borrowed where the table heads a transaction time (ruling P1)."""
+    if (not table_structure_reading.active() or not table_structure_reading.days_under_any_heading()
+            or not {"trade_time", "time_part"} <= chosen.keys() or chosen["trade_time"] == chosen["time_part"]):
+        return
+    days = [item for item in candidates.get("trade_time", ()) if labels[item["index"]] == chosen["trade_time"]]
+    clocks = [item for item in candidates.get("time_part", ()) if labels[item["index"]] == chosen["time_part"]
+              and item["index"] != recognized.get("time_part", (None,))[0] and item.get("time_role") not in _NOT_THE_TRANSACTION]
+    if len(days) == len(clocks) == 1 and days[0].get("time_role") in _NOT_THE_TRANSACTION:
+        days[0]["day_of_clock"] = clocks[0]
+
+
 def _posting_days(row, candidates):
     """The structure reading's day of each written posting-role time (P1), else []."""
     days = []
@@ -10428,7 +10445,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 for item in candidates.get(field, []):
                     value = _text(_value(row, item))
                     role = item.get("time_role")
-                    if role in {"posting", "receipt", "settlement"} or tier_transaction and role != "transaction":
+                    named = item.get("day_of_clock")
+                    if named and not explicit_transaction and table_financial.clock(_text(_value(row, named))) is not None:
+                        pass
+                    elif role in _NOT_THE_TRANSACTION or tier_transaction and role != "transaction":
                         posting |= bool(value)
                         continue
                     if explicit_transaction and item.get("time_role") == "unspecified" and not item.get("time_corroborates"):
@@ -12718,6 +12738,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     item["mapping_evidence_basis"] = (
                         automatic_basis if item["index"] == automatic_index else "manual_override"
                     )
+        _day_of_chosen_clock(candidates, labels, pinned_mapping, recognized)
     if currency_deselected and len(candidates.get("currency", ())) == 1:
         # Repreview is an explicit physical mapping. Do not put a deliberately
         # deselected transaction-currency column back into this decision; its
