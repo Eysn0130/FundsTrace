@@ -2075,9 +2075,11 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                                     or source_ledger.FIELD not in details or ledger_entry["direction"] != "unknown"):
                                 _invalid("中性对方声明与来源观察不一致")
                             named = ledger_entry.get("counterparty", {})
-                            same = not item["card"] and all(item[key] == named.get(key, "") for key in ("account", "name", "bank"))
+                            same = not item["card"] and (
+                                item["account"] == evidence_resolution.number_text(named.get("account", ""))
+                                and all(item[key] == named.get(key, "") for key in ("name", "bank")))
                         else:
-                            same = (item["account"] or item["card"]) == (original.get(side + "_account") or "")
+                            same = (item["account"] or item["card"]) == evidence_resolution.number_text(original.get(side + "_account") or "")
                         if not same:
                             unlike.add((source_id, path, source_row))
                             break

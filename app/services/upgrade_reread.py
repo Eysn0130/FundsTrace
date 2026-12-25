@@ -226,6 +226,7 @@ from .cases import ServiceError
 #      either side count; the whole original waited before.
 #  54  A row whose income and expense stand in two columns keeps the own card written beside
 #      its own account (source_ledger.OWN_CARD_FIELD), which its case then reads on that account.
+#      A number with a character no reader sees keeps its typed evidence (evidence_resolution.number_text).
 REREAD_GENERATION = 54
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
