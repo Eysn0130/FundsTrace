@@ -2626,14 +2626,17 @@ def _pending_candidates(case_id, used, classes=None):
         reversals, paired = classes.reversals
         ledgers = db.q_raw(f"""select distinct self_account account,trim(self_name) own_name
             from {source} where case_id=? and coalesce(self_account,'')<>''""", [*params, case_id])
+        # A row that writes its own card as the other end is read without one (own_transfers); where it waits by that
+        # card, the account it may be stands there (mirror_cards).
+        payer, payee = ("coalesce(nullif(e.payer_account,''),d.account)", "coalesce(nullif(e.payee_account,''),d.account)")
         chosen = db.q_raw(f"""with base as materialized (
-                select e.id,e.payer_account,e.payee_account,e.self_account=e.payer_account paying,e.amount,e.currency,
+                select e.id,{payer} payer_account,{payee} payee_account,e.self_account=e.payer_account paying,e.amount,e.currency,
                     case when e.self_account=e.payer_account then e.raw_payee_account else e.raw_payer_account end raw_counter,
                     trim(case when e.self_account=e.payer_account then e.payee_name else e.payer_name end) counter_name
-                from {source} e
+                from {source} e left join (select flow_id,min(account) account from mirror_card_doubts where case_id=?
+                    group by flow_id) d on d.flow_id=e.id
                 where e.case_id=? and e.amount>0 and e.currency in {_CURRENCIES_SQL}
-                  and coalesce(e.payer_account,'')<>'' and coalesce(e.payee_account,'')<>''
-                  and e.payer_account<>e.payee_account
+                  and coalesce({payer},'')<>'' and coalesce({payee},'')<>'' and {payer}<>{payee}
                   and e.self_account in (e.payer_account,e.payee_account)
                   and e.trade_time is not null
                   -- Two records sharing one scoped reference whose stated facts
@@ -2715,7 +2718,7 @@ def _pending_candidates(case_id, used, classes=None):
             from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
               or b.id in (select partial_id from opposite) or b.id in (select id from opposite)""",
-            [*params, case_id, case_id, [row["account"] for row in ledgers], [row["own_name"] for row in ledgers],
+            [*params, case_id, case_id, case_id, [row["account"] for row in ledgers], [row["own_name"] for row in ledgers],
              case_id, case_id, case_id])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
@@ -3950,7 +3953,9 @@ def _present(case_id, flow_ids):
     fact must still be kept and carried by packages. ``shaped`` marks a record
     now in the two-ledger shape (two different endpoints, its own ledger one
     of them, a positive amount in an ISO currency, a source time): only then
-    can a fact about it apply (see _applies). ``confirmed`` marks a record a
+    can a fact about it apply (see _applies). ``own_card`` marks one that names its own number as the
+    other end (own_transfers): the card may be another account's too, and the answer says so
+    (mirror_cards.answer). ``confirmed`` marks a record a
     scoped reference now confirms as an event: reference proof counts it, so
     no fact about it is applied meanwhile. Any other membership (a reference
     reused by an unrelated ledger, say) says nothing about whether two judged
@@ -3967,6 +3972,8 @@ def _present(case_id, flow_ids):
                 and f.payer_account<>f.payee_account
                 and f.self_account in (f.payer_account,f.payee_account)
                 and f.trade_time is not null, false) shaped,
+            f.amount>0 and f.currency in {_CURRENCIES_SQL} and f.trade_time is not null and exists(select 1 from own_transfers o
+                where o.case_id=f.case_id and o.flow_id=f.id and not o.own and o.direction<>'unknown') own_card,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                    and m.status='confirmed') confirmed
         from {db.case_flows(case_id)} f
@@ -4317,7 +4324,7 @@ def _applies(pair, fact, rows, decisions, classes=None):
     about the payment: a "same" fact applies through any two of its records
     on one relation, on the sides judged (ruling on 4e3a1a2)."""
     reps = sorted(pair)
-    if any(rows[flow_id]["confirmed"] or not rows[flow_id]["shaped"] for flow_id in reps):
+    if any(rows[flow_id]["confirmed"] or not (rows[flow_id]["shaped"] or rows[flow_id]["own_card"]) for flow_id in reps):
         return None
     if fact[0] != "same":
         return [rows[flow_id] for flow_id in reps]
@@ -4410,7 +4417,8 @@ def _same_answers(case_id, *, people_only=False):
         payer = next((flow_id for flow_id in pair if sides.get(flow_id) == "payer"), None)
         payee = next((flow_id for flow_id in pair if sides.get(flow_id) == "payee"), None)
         if (relation == "same" and payer is not None and payee is not None
-                and not any(rows[flow_id]["confirmed"] or not rows[flow_id]["shaped"] for flow_id in (payer, payee))):
+                and not any(rows[flow_id]["confirmed"] or not (rows[flow_id]["shaped"] or rows[flow_id]["own_card"])
+                            for flow_id in (payer, payee))):
             same[(payer, payee)] = decision_id
     return same
 

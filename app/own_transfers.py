@@ -182,8 +182,12 @@ def _find(connection, case_id=None):
                 from stated m left join judged j on j.case_id=m.case_id and j.flow_id=m.flow_id
             )
                 select m.case_id,m.flow_id,m.account,coalesce(m.direction,'unknown') direction,f.summary,f.channel,
+                    -- An equal move of the account the other way at that moment, whose cell bears the same name.
+                    count(*) over twin=2 and count(distinct m.direction) over twin=2 twinned,
                     trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')) other_name
-                from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id""")
+                from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id
+                window twin as (partition by m.case_id,m.account,f.amount,f.currency,f.trade_time,
+                    trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')))""")
         # The names the case's records give each of these accounts: that there are any, and those a record above bears.
         connection.execute(f"""create or replace temp table _own_holders as
             select distinct n.case_id,n.said.account account,m.other_name as name from (
@@ -217,8 +221,10 @@ def _find(connection, case_id=None):
                     else count(distinct name) end=1
             ), named as (
                 -- Another party's name, or cash, a fee or interest, keeps the reading it has without a number.
-                select m.* exclude(held),m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and (
+                select m.* exclude(held,twinned),m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and (
                     not {counterparty.sql_given('m.other_name', name=True)} or m.held
+                    -- One out and one in at once under the account's own number, where nobody is known as its holder.
+                    or m.held is null and m.twinned
                     or m.held is null and regexp_matches(coalesce(m.channel,''),'{_INSIDE_TYPES}')) own
                 from (
                     -- One lookup by the name itself: an account may bear thousands of names, and have as many moves.

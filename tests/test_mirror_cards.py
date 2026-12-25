@@ -259,6 +259,58 @@ def test_an_answer_stands_when_what_tied_the_card_is_withdrawn(client, make_case
     assert _state(client, cid) == (["decided_same"], 1, 0)
 
 
+# One card of two accounts: either book writes, as the other end, the card it prints itself.
+
+def _own_card(own, flag, *, balances=True, first=False, name="合成戊"):
+    moved = 1000 + (300 if flag == "进" else -300)
+    around = [("2041-03-14 09:00:00", "进", SHOP, "1.00", 1000), ("10:00:00", flag, CB, "300.00", moved),
+              ("2041-03-16 09:00:00", "进", SHOP, "1.00", moved + 1)]
+    path, content = _book(own, CB, *((*move, {"交易余额": f"{left}.00" if balances else "", "对手户名": name if move[2] == CB else ""})
+                                     for *move, left in around))
+    if first:  # The book begins with the transfer.
+        lines = content.splitlines(True)
+        content = type(content)().join([lines[0], *lines[3:]])
+    return path, content
+
+
+REGISTERED = _holders((A, CB, ""))
+
+
+@pytest.mark.parametrize("payer,payee,after", [
+    ({}, {}, (["card"], 1, 0)),
+    ({}, {"first": True}, (["card"], 1, 0)),
+    ({}, {"balances": False}, ([], 2, 1)),
+    ({"balances": False}, {"first": True}, ([], 2, 1)),
+], ids=["both-chain", "one-begins", "one-without-balances", "no-chain"])
+def test_a_transfer_between_two_accounts_of_one_card_folds_where_the_books_show_it(client, make_case, payer, payee, after):
+    cid = _case(client, make_case, _own_card(A, "出", **payer), _own_card(B, "进", **payee), REGISTERED)
+    assert _state(client, cid) == after
+    if after[0]:
+        [kept] = db.q_raw("""select payer_account,payee_account,own_transfer from effective_flows f where case_id=? and amount=300
+            and id in (select kept_id from mirror_pairs where case_id=f.case_id)""", [cid])
+        assert tuple(kept.values()) == (A, B, None)
+
+
+@pytest.mark.parametrize("verdict,after", [("same", (["decided_same"], 1, 0)), ("separate", ([], 2, 0))])
+def test_the_user_answers_a_transfer_between_two_accounts_of_one_card(client, make_case, verdict, after):
+    cid = _case(client, make_case, _own_card(A, "出"), _own_card(B, "进", balances=False), REGISTERED)
+    _answer(client, cid, verdict)
+    assert _state(client, cid) == after
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert _state(client, cid) == after
+
+
+@pytest.mark.parametrize("holder,own", [("", True), ("张三丰", False)], ids=["unknown", "another-holder"])
+def test_one_out_and_one_in_at_once_under_the_accounts_own_card_are_inside_it(client, make_case, holder, own):
+    """Nobody is known as the holder: the number alone says it. A name known to be another's keeps the reading it had."""
+    moves = [("10:00:00", flag, CB, "300.00", {"对手户名": "合成戊", "交易余额": left}) for flag, left in (("出", "700.00"), ("进", "1000.00"))]
+    cid = _case(client, make_case, _book(A, CB, *moves), _holders((A, CB, holder)))
+    assert _state(client, cid) == ([], 2, 0)
+    found = db.q_raw("select own_transfer from effective_flows where case_id=? and amount=300", [cid])
+    assert {row["own_transfer"] for row in found} == ({"out", "in"} if own else {None})
+
+
 # Review of 28090c2b.
 
 def test_a_payment_the_balances_show_missing_keeps_the_pair_waiting(client, make_case):
