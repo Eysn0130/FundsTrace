@@ -66,7 +66,7 @@ HEADINGS = {
 # 规则与近义词表都不认得的写法，用来看表开不开、模型认不认。
 UNFAMILIAR = {
     "amount": ("钱数", "本笔款额", "动用款项", "数目", "TXN_VAL"),
-    "trade_time": ("办理时间点", "经办日", "动帐时点", "记录日", "TXN_WHEN"),
+    "trade_time": ("款项发生时间", "走账日期", "动帐时点", "TXN_WHEN", "经办日"),
 }
 FAMILY_REGIONS = FAMILY_COUNTED = 5
 NEEDED = 300

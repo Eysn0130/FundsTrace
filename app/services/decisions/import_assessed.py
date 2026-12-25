@@ -483,11 +483,6 @@ def _other_days(region, column, other):
     return any(one and two and one.date() != two.date() for one, two in pairs)
 
 
-def _clocks(region, column):
-    """Whether the times of a column state clocks: a day written with 00:00:00 throughout states none."""
-    return any(not table_import._date_only(text) and table_import._time(text).time() != dt.time() for text in region.cells[column])
-
-
 def _mostly_times(cells):
     """A column of times with a few unreadable cells is still another time of the row."""
     written = _written(cells)
@@ -598,10 +593,9 @@ def verify(region, field, column, profile):
         against, number = _days_in_numbers(region, column, profile)
         if against:
             return refused("refuted", OTHER_DAY, facts=tuple(facts))
-        names = _names_posting(region.headings.get(column, ""), profile)
-        # Under a heading that names no posting (时间栏) only something outside the column tells its use. The posting's own
-        # number tells the day; a clock beside it is told by nothing: a batch run later that day keeps the order too.
-        if not names and (number is None or _clocks(region, column)):
+        # Under a heading that does not name the posting (时间栏, 经办日) nothing in the table tells whose time it is: a run
+        # that evening keeps the order of the postings, and their numbers may carry the day of the run.
+        if not _names_posting(region.headings.get(column, ""), profile):
             return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
         path = ONLY_DATE
         if number is not None:

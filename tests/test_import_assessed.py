@@ -378,8 +378,11 @@ def test_the_days_written_in_the_serial_numbers_bear_a_time_out_or_refute_it():
     def number(i, shift=0):
         return f"SN{day(i, shift).replace('-', '')}{i:06d}"
 
-    agreed = assessed.verify(dated("经办日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE)
+    agreed = assessed.verify(dated("款项发生日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE)
     assert agreed.path == "trade_time__unfamiliar_whole_column" and "days_in_numbers" in {fact.kind for fact in agreed.facts}
+    # The number may be given by the run that wrote the column: it vouches for no heading that does not name the posting.
+    for heading in ("经办日", "日期一", "DT"):
+        assert assessed.verify(dated(heading, day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE).reason == assessed.DAY_UNWITNESSED
     for heading in ("经办日", "业务日期"):
         other = assessed.verify(dated(heading, day, extra=[("流水号", lambda i: number(i, 1))], rows=6), "trade_time", 1, PROFILE)
         assert (other.status, other.reason) == ("refuted", assessed.OTHER_DAY)
@@ -423,11 +426,11 @@ def test_a_clock_of_its_own_column_needs_a_heading_that_says_whose_it_is(heading
     assert result.supported if supported else result.reason == assessed.DAY_UNWITNESSED
 
 
-def test_a_clock_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
+def test_a_time_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
     number = ("流水号", serial())
     assert time_of("经办时间", clocked, number).reason == assessed.DAY_UNWITNESSED
     assert time_of("款项发生时间", clocked, number).path.endswith("whole_column")
-    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).path == "trade_time__unfamiliar_whole_column"
+    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).reason == assessed.DAY_UNWITNESSED
 
 
 @pytest.mark.parametrize("name", ["批次号", "合同编号", "清算流水号", "商户订单号", "原交易流水号", "备注"])
