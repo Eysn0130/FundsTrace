@@ -248,12 +248,14 @@ def test_report_duplicate_names_and_cards_belong_to_selected_source_not_original
     cid=make_case('Synthetic scoped labels')
     values=[row('SYN-A','支出','12.34')]
     _,first_preview=complete(client,cid,payload(values),'synthetic-first.csv')
+    values=[row('SYN-A2','支出','12.34',stamp='2026-11-13 09:00:30')]
     values[0][5]='合成第二来源户名'
     second,second_preview=complete(client,cid,payload(values),'synthetic-second.csv')
     # Seed a historical/package provenance shape: a later source support
     # references an existing financial observation with a different label.
-    # Today's CSV hash includes names, so this tests the reader contract rather
-    # than asking the parser to change its deduplication semantics.
+    # Today's import folds a second print of one payment and books it under the
+    # registered names, so the second source prints another second and is linked
+    # here by hand: this tests the reader contract, not the deduplication.
     original=database.q_raw('select flow_id from flow_sources where source_id=?',[first_preview['import_id']])[0]['flow_id']
     database.x("update flow_sources set flow_id=?,disposition='duplicate' where source_id=?",[original,second_preview['import_id']])
     database.x("update import_records set disposition='duplicate' where source_id=?",[second_preview['import_id']])

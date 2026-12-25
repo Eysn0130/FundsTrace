@@ -296,9 +296,10 @@ def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once
     assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
     assert len({record["record_key"] for record in records}) == 2
     assert [int(record["flow_id"]) for record in records] == [old_flow["id"]] * 2
-    # Both paths are the standalone original uploaded again, and each record says so (review of
-    # 8fd8bad, L2: the former SUPPORT_NOTE named its own cells' support instead).
-    assert [import_posting_overlap.COPY_NOTE in record["details"].get("reason", "") for record in records] == [True, True]
+    # The first path is the standalone original uploaded again and says so; the second names the sheet of the same
+    # upload it lists again (one whole table printed twice is one table).
+    first_reason, second_reason = (record["details"]["reason"] for record in records)
+    assert import_posting_overlap.COPY_NOTE in first_reason and "是同一张表再列一遍" in second_reason
     assert case_flows(database, cid) == [old_flow]
     _, repeated = ingest(client, cid, content, "repeat.zip")
     assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
@@ -344,7 +345,7 @@ def test_equal_facts_from_different_csv_bytes_without_an_exclusive_number_are_on
     assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 1)
     assert source_records(client, cid, view["import_id"])[0]["disposition"] == "duplicate"
     assert case_flows(database, cid) == [old_flow]
-    assert supporting_sources(client, cid, old_flow["id"]) == [first["import_id"]]
+    assert sorted(supporting_sources(client, cid, old_flow["id"])) == sorted([first["import_id"], view["import_id"]])
 
 
 def test_archive_to_archive_renamed_path_supports_one_observation_and_survives_the_first_withdrawal(
@@ -413,16 +414,13 @@ def test_legacy_excel_labelled_format4_source_stays_readable_but_cannot_supply_c
     frozen = source_snapshot(database, restored, old_source["source_id"])
     content = archive_bytes([("bank/renamed.csv", payload)])
     view, job = ingest(client, restored, content, "synthetic.zip")
-    # No fallback links the labelled source, and its original row cannot be
-    # read back to prove the comparable archive row either: the same posting
-    # is neither reused nor counted as a second 1.23. On ft-cx1 the source's
-    # posting_identity reading (B1) makes its member complete after the
-    # restore, so its numbers are known and the hold is the ordinary one,
-    # not overlap_number_unknown (hotfix #162 named it while they were not).
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
+    # No fallback links the labelled source, and its original row cannot be read back. The stored flow itself, alike in
+    # every field with its number, second and balance, says the row is that posting again: no second 1.23.
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
     assert case_flows(database, restored) == before
-    assert_pending(source_records(client, restored, view["import_id"])[0])
-    assert supporting_sources(client, restored, before[0]["id"]) == [old_source["source_id"]]
+    assert source_records(client, restored, view["import_id"])[0]["flow_id"] == str(before[0]["id"])
+    assert sorted(supporting_sources(client, restored, before[0]["id"])) == sorted(
+        [old_source["source_id"], view["import_id"]])
     assert source_snapshot(database, restored, old_source["source_id"]) == frozen
 
 
@@ -518,7 +516,7 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
         assert (records[0]["disposition"], records[0]["reason_code"], records[0]["flow_id"]) == (
             "unresolved", "conflicting_field", None)
         assert records[0]["details"]["counterparty_basis"] == (
-            import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3"
+            import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3" or field in ("trade_no", "balance")
             else table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
         assert records[0]["details"]["financial_effect"] == "undetermined"
         assert "conflicting_field" in records[0]["details"]["validation_issues"].split(",")

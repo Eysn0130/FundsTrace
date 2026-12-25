@@ -264,7 +264,10 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
                                          "乙/明细.csv": _csv(_rows(scale=1), 余额="本次余额")}), filename="合成.zip")
     assert "unknown_unit" not in view["table_summary"]["reason_counts"]
     job = complete(client, case, view, ready=True)
-    assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"]
+    # Both files print one ledger: what the second lists again supports the first's rows and adds none.
+    result = job["result"]
+    assert job["stage"] == "done" and result["ok"] + result["rows_dup"] == view["table_summary"]["accepted"]
+    assert result["ok"] > 0
 
 
 @pytest.mark.parametrize("unit_open", [False, True])

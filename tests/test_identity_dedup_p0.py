@@ -309,26 +309,23 @@ def test_rows_numbered_apart_by_the_table_are_two_flows(client, make_case, headi
     assert (again["ok"], again["rows_dup"]) == (0, 2)
 
 
-def test_a_row_without_the_number_meets_two_numbered_flows_as_pending(client, make_case):
-    """Two instructions are registered apart; a later table without the number cannot say which it repeats.
+def test_a_row_without_the_number_repeats_one_of_two_numbered_flows(client, make_case):
+    """Two instructions are registered apart; a later table without the number prints one of them again.
 
-    Ruling 2026-12-03 (B1, M1): a missing number is a value that may be
-    either. Formerly held (0 new); now counted as its own row and pending
-    with both instructions, which stay apart from each other.
+    Two exports of one ledger without a number state the fuller one's rows (ruling of 2026-12-24): one row beside two
+    payments alike in every other field is one of them, and no third 100 is counted (it was, from 2026-12-03 on).
     """
     case_id = make_case()
     head = [*PAYMENT_HEAD, "本笔支付唯一编号"]
     _import(client, case_id, "instructions.csv", _table([head, [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], "csv"))
     view = _send(client, case_id, "plain.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
     later = _commit(client, case_id, view)
-    assert (later["ok"], later["rows_dup"]) == (1, 0)
+    assert (later["ok"], later["rows_dup"]) == (0, 1)
     items = _flows(client, case_id)
-    assert [item["amount"] for item in items] == ["100.00", "100.00", "100.00"]
-    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 1, 1]
+    assert [item["amount"] for item in items] == ["100.00", "100.00"]
+    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 2]
     records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
-    assert [record["disposition"] for record in records] == ["imported"]
-    [group] = _graph(client, case_id, [item["id"] for item in items])["same_side_pending"]
-    assert len(group["open_pairs"]) == 2
+    assert [record["disposition"] for record in records] == ["duplicate"]
 
 
 def _shared_flow(client, case_id, monkeypatch, payee_blob=None):
@@ -451,7 +448,9 @@ def _card_shared_flow(client, make_case, database, monkeypatch):
     assert record["details"]["source_account_column"] == "本方卡号"
     assert "source_ledger_evidence" not in record["details"]
     # The stored state of the former rule, which folded this row onto the payer's flow.
-    [flow] = _flows(client, case_id)
+    [flow] = [item for item in _flows(client, case_id) if item["self_account"] == "SYN-L-A"]
+    database.x("delete from flows where case_id=? and id<>?", [case_id, int(flow["id"])])
+    database.x("delete from flow_sources where case_id=? and source_id=?", [case_id, payee["import_id"]])
     database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'duplicate')",
                [case_id, payee["import_id"], record["record_no"], int(flow["id"])])
     return case_id, payer, first, payee, flow
@@ -979,14 +978,22 @@ def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_i
 
 
 def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
-    """NOVA1 is no label before VA1: two payments, as two different numbers."""
+    """NOVA1 is no label before VA1: the two numbers differ. Payments are told apart by them where the money went back
+    in between and one balance came twice; without that, one ledger number at one second leaving one balance is one
+    posting, whatever the payment number (ruling of 2026-12-24)."""
     case_id = make_case()
     first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1")], "csv"))
     second = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(SPACED, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
-    assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 1, 0)
-    assert sorted(item["amount"] for item in _flows(client, case_id)) == ["100.00", "100.00"]
+    assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 0, 1)
+    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00"]
+    case_id = make_case()
+    first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1"),
+        _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "SYN-BACK"),
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
+    assert (first["ok"], first["rows_dup"]) == (3, 0)
 
 
 @pytest.mark.parametrize("text,plain", [
@@ -1051,23 +1058,21 @@ def test_a_time_written_with_t_or_a_space_never_changes_which_payment_a_number_n
 
 
 @pytest.mark.parametrize("moment", [REVIEW_SPACED, REVIEW_T])
-def test_a_row_without_the_number_meets_two_payments_as_pending_whatever_its_time_spelling(client, make_case, moment):
+def test_a_row_without_the_number_repeats_one_of_two_payments_whatever_its_time_spelling(client, make_case, moment):
     case_id = make_case()
     _import(client, case_id, "payments.csv", _table(
         [REVIEW_HEAD, _review_row(REVIEW_SPACED, "PAY-A0001"), _review_row(REVIEW_SPACED, "PAY-A0002")], "csv"))
     view = _send(client, case_id, "plain.csv", _table([PAYMENT_HEAD, _review_row(moment, "")[:-1]], "csv"))
     later = _commit(client, case_id, view)
-    # Ruling 2026-12-03 (B1, M1): formerly held; now its own row, pending with both payments.
-    assert (later["ok"], later["rows_dup"]) == (1, 0)
+    # Another export's one row beside two payments alike in every other field is one of them (ruling of 2026-12-24).
+    assert (later["ok"], later["rows_dup"]) == (0, 1)
     records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
-    assert [record["disposition"] for record in records] == ["imported"]
+    assert [record["disposition"] for record in records] == ["duplicate"]
     items = _flows(client, case_id)
     graph = _graph(client, case_id, [item["id"] for item in items])
     [edge] = graph["edges"]
-    assert (edge["cnt"], edge["total"]) == (3, "300.00")
-    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 1, 1]
-    [group] = graph["same_side_pending"]
-    assert len(group["open_pairs"]) == 2
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 2]
 
 
 def test_a_marked_main_account_keeps_its_flows_when_its_number_is_written_under_another_bank(client, make_case):

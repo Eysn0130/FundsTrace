@@ -727,7 +727,7 @@ def test_the_same_two_payments_in_two_places_are_marked(client, make_case):
         assert "可能重复" not in asker(cid)(by="同额往返")
         case_database.release(cid)
         _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
-            ["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY"], ["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY"]]))
+            ["2026-02-05 10:00:30", *LIN, *B, "500.00", "CNY"], ["2026-02-09 10:00:30", *B, *LIN, "500.00", "CNY"]]))
         text = asker(cid)(by="同额往返")
         assert "有 4 对。" in text and text.count("可能重复") == 4, text
     finally:

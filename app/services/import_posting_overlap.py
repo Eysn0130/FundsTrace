@@ -4358,7 +4358,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             "本案已登记来源有一笔同一时间、同金额、同方向的流水，本行记作那一笔的另一份导出，不新增资金。"
             if pos in plan.get("_card_existing_postings", {}) else
             "本案另有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
-            "本行照常计入，与那一笔同侧待核。")).strip()
+            "本行照常计入，是否同一笔留待核对。")).strip()
     for pos in sorted(card_notes.keys() - held):
         details = plan["records"][pos - 1]["details"]
         if card_notes[pos] not in details.get("reason", ""):
