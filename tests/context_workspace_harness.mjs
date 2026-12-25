@@ -1442,6 +1442,11 @@ test('a check that read the originals to the end says so, never that it is unfin
     h.network(async path => path === checksPath ? checkStatus([], [{ ...pairCheck, reason, reason_class }]) : ++reads === 1 ? data : card);
     await h.open(); await flush(); await flush();
     assert.match(h.element('ctxPairCheck').textContent, said);
+    const again = harness(), settled = result();
+    settled.review.model_check = { ...pairCheck, state: 'unresolved', reason, reason_class };
+    again.network(async () => settled);
+    await again.open(); await flush();
+    assert.match(again.element('ctxPairCheck').textContent, said);
   }
 });
 

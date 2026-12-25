@@ -268,7 +268,7 @@ def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, requi
             digest = sha256(card_queue._json([POLICY, position, revision, code]).encode()).hexdigest()
             registry.record(case_id, "pair", position, binding_sha256=digest, reason=code,
                             outcome="over_budget" if code == "input_over_budget" else "undecided")
-        return {"domain": "pair", "position": position, "state": "unresolved"}
+        return {"domain": "pair", "position": position, "state": "unresolved", **registry.why(code)}
 
     with db._lock:
         require()

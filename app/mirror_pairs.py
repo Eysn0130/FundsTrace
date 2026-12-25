@@ -3800,16 +3800,14 @@ def _note_unnamed(case_id, groups, classes):
             coalesce(case when self_account=payer_account then payee_account else payer_account end,'')='' bare
         from flows where case_id=? and id in (select unnest(?::bigint[]))""",
         [case_id, sorted({other for found in prints.values() for other in found})])}
-    blank = {flow_id: next((number for other in found if other in rows
-                            and (number := _printed_number(rows[other]["trade_no"]))), None)
+    blank = {flow_id: {number for other in found if other in rows and (number := _printed_number(rows[other]["trade_no"]))}
              for flow_id, found in prints.items() if flow_id in rows and rows[flow_id]["bare"]}
     for group in groups:
         found = [blank[flow_id] for flow_id in group["members"] if flow_id in blank]
         if found:
-            written = set(found)
-            group["facts"]["unnamed"] = ("some" if len(found) < len(group["members"]) else "no_number" if written == {None} else
-                                         "one_number" if None in written else
-                                         "same_number" if len(written) == 1 else "different_numbers")
+            group["facts"]["unnamed"] = ("some" if len(found) < len(group["members"]) else "no_number" if not any(found) else
+                                         "one_number" if not all(found) else
+                                         "same_number" if set.intersection(*found) else "different_numbers")
 
 
 def _note_serials(case_id, groups, serials):
@@ -3892,8 +3890,8 @@ def _meetings(case_id, classes, settled):
             -- As _printed_number reads it, which has the last word: no digit, or a short count, is no number.
             select * exclude(written,bare),bool_and(bare) over (partition by posting) bare,case when regexp_matches(written,'[0-9]') and not regexp_full_match(written,'[0-9]{{1,5}}')
                     then written else '' end number,
-                count(distinct posting) over (partition by own,paying,written)=1 once
-            from read
+                min(posting) over uses=max(posting) over uses once
+            from read window uses as (partition by own,paying,written)
         ), paid as (select *,clock//{window} slot from posted where paying and (bare or once and number<>'')
         ), received as (
             -- Neighbouring windows as a key: a common amount must not meet every row that has it.
@@ -3918,15 +3916,22 @@ def _meetings(case_id, classes, settled):
         ends = classes.rep(row["payer"]), classes.rep(row["payee"])
         if fixed.intersection(ends) or settled.intersection(ends) or ends[0] == ends[1]:
             continue
+        # What any print of either payment writes counts for the payment.
+        seen = pairs.setdefault(ends, {"numbers": (set(), set()), "names": (set(), set()), "same": False, "bare": row["bare"]})
         numbers = _printed_number(row["number"]), _printed_number(row["other_number"])
-        equal = numbers[0] is not None and numbers[0] == numbers[1]
-        same = equal and row["once"]
+        seen["same"] |= numbers[0] is not None and numbers[0] == numbers[1] and row["once"]
+        for side, writes, name in ((0, row["payer_writes"], row["payee_name"]), (1, row["payee_writes"], row["payer_name"])):
+            seen["numbers"][side].update({numbers[side]} - {None})
+            if writes:
+                seen["names"][side].add(writes == name)
+    met = []
+    for ends, seen in sorted(pairs.items()):
+        numbers, names = seen["numbers"], seen["names"]
         # A name it writes must be the other holder's, unless one number says more.
-        named = [writes == name for writes, name in ((row["payer_writes"], row["payee_name"]), (row["payee_writes"], row["payer_name"]))
-                 if writes]
-        if same or row["bare"] and all(named) and (equal or None in numbers or len(named) == 2):
-            pairs[ends] = pairs.get(ends, False) or same
-    return [(*ends, same) for ends, same in sorted(pairs.items())]
+        if seen["same"] or seen["bare"] and False not in names[0] | names[1] and (
+                numbers[0] & numbers[1] or not all(numbers) or all(names)):
+            met.append((*ends, seen["same"]))
+    return met
 
 
 def _with_meetings(case_id, classes, settled, apart, groups):

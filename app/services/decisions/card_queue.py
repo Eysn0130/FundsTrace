@@ -222,7 +222,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
             if registry.terminal(case_id, domain, position, binding) is None:
                 registry.record(case_id, domain, position, binding_sha256=binding, outcome="undecided",
                                 reason=reason, counts={NO_MODEL_PATH: 1})
-        return {**summary, "state": "unresolved"}
+        return {**summary, "state": "unresolved", **(registry.why(pending_reason) if pending_reason in registry.reasons() else {})}
     text = inquiry.dossier.text if inquiry is not None else _json(material)
     options, over_budget = _offer(text, options)
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
@@ -323,7 +323,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
             timeout = status["reason"] in {"model_timeout", "review_timeout", "investigation_timeout"}
             return {**summary, "state": "unavailable", "retryable": True, **({"timed_out": True} if timeout else {})}
         state = {"adopted": "verified", "not_enabled": "unavailable"}.get(status["outcome"], "unresolved")
-        return {**summary, "state": state}
+        return {**summary, "state": state, **(registry.why(status["reason"]) if state == "unresolved" else {})}
 
 
 def apply_pair_rule(case_id, canvas_id, anchor_id, card):

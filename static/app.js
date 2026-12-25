@@ -9003,7 +9003,7 @@ function watchContextCheck(selection, check, detail = null) {
   const showBoth = (pair, trace, status, stopped) => {
     const describe = (name, item) => {
       const matches = row => row.domain === item.domain && row.position === item.position;
-      const why = contextCheckWhy(status?.ended?.find(matches));
+      const why = contextCheckWhy(status?.ended?.find(matches) || item);
       if (item.state !== 'pending') return label(name, item.state, why, item);
       // A queue ending can explain a refusal. Only the card can verify a result.
       if (status?.pending && !status.pending.some(matches)) {
@@ -9020,7 +9020,7 @@ function watchContextCheck(selection, check, detail = null) {
     if (output.textContent !== text) output.textContent = text;
   };
   if (secondary) showBoth(check, secondary);
-  else show(check.state, undefined, check);
+  else show(check.state, contextCheckWhy(check), check);
   if (check.state !== 'pending' && secondary?.state !== 'pending') return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
@@ -9091,7 +9091,7 @@ function watchContextCheck(selection, check, detail = null) {
           return;
         }
         if (record.model_check?.state === 'pending') return unfinished();
-        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', contextCheckWhy(ended), record.model_check);
+        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', contextCheckWhy(ended || record.model_check), record.model_check);
       } else {
         const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`,
           { signal, headers: { 'X-FundsTrace-Review': token } });
@@ -9134,7 +9134,7 @@ function watchContextCheck(selection, check, detail = null) {
           return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
         }
         if (next.state === 'pending') return unfinished();
-        show(next.state, contextCheckWhy(ended), next);
+        show(next.state, contextCheckWhy(ended || next), next);
       }
     } catch (error) {
       if (!current()) return;
