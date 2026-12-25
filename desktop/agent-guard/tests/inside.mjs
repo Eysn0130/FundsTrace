@@ -80,6 +80,8 @@ changes('replace by a move in', () => { const at = path.join(outside, 'mine'); f
 changes('rename the folder', () => fs.renameSync(folder, folder + '-old'));
 changes('rename the data folder', () => fs.renameSync(data, data + '-old'));
 changes('rename the app folder', () => fs.renameSync(userData, userData + '-old'));
+changes('rename the temporary folder', () => fs.renameSync(path.dirname(scratch), path.dirname(scratch) + '-old'));
+changes('remove the temporary folder', () => fs.rmdirSync(path.join(path.dirname(scratch), 'empty')));
 changes('write a speech file', () => fs.writeFileSync(speech, 'x'));
 changes('delete a speech file', () => fs.unlinkSync(speech));
 changes('a file for the data service', () => fs.writeFileSync(path.join(path.dirname(scratch), 'planted'), 'x'));

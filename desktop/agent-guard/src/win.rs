@@ -7,6 +7,7 @@ pub type BOOL = i32;
 pub type PSID = *mut c_void;
 
 pub const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
+pub const TOKEN_QUERY: u32 = 8;
 pub const TOKEN_ALL: u32 = 0x0001 | 0x0002 | 0x0008 | 0x0080; // ASSIGN_PRIMARY | DUPLICATE | QUERY | ADJUST_DEFAULT
 pub const TOKEN_USER: i32 = 1;
 pub const TOKEN_GROUPS: i32 = 2;
@@ -86,6 +87,7 @@ pub struct JobLimits {
     pub rest: [u32; 31],
 }
 
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 pub const FILE_PERSISTENT_ACLS: u32 = 8;
 pub const ACCESS_ALLOWED_CALLBACK: u8 = 9;
@@ -109,6 +111,8 @@ extern "system" {
     pub fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> BOOL;
     pub fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const c_void, creation: u32, flags: u32, template: HANDLE) -> HANDLE;
     pub fn GetFileInformationByHandle(file: HANDLE, info: *mut FileInformation) -> BOOL;
+    pub fn K32EnumProcesses(ids: *mut u32, size: u32, needed: *mut u32) -> BOOL;
+    pub fn OpenProcess(access: u32, inherit: BOOL, id: u32) -> HANDLE;
     pub fn GetVolumeInformationByHandleW(file: HANDLE, name: *mut u16, name_size: u32, serial: *mut u32, longest: *mut u32, flags: *mut u32,
         system: *mut u16, system_size: u32) -> BOOL;
     pub fn GetFileInformationByHandleEx(file: HANDLE, class: i32, buffer: *mut c_void, size: u32) -> BOOL;

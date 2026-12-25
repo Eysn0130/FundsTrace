@@ -21,7 +21,9 @@ const absent = error => { if (error?.code === 'ENOENT') return null; throw error
 const text = file => readFile(file, 'utf8').catch(absent);
 async function replace(file, content) {
   const incoming = file + '.incoming';
-  await writeFile(incoming, content, {mode: 0o600});
+  // Never through a link that something in a case home put under this name.
+  await rm(incoming, {force: true});
+  await writeFile(incoming, content, {mode: 0o600, flag: 'wx'});
   await rename(incoming, file);
 }
 

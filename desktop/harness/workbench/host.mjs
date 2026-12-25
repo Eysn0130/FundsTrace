@@ -2,8 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants } from 'node:fs';
-import { cp, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import net from 'node:net';
@@ -24,6 +23,12 @@ const adapterRoot = fileURLToPath(new URL('../', import.meta.url));
 export function killTree(pid, run = execFile) {
   const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
   return new Promise(resolve => run(taskkill, ['/PID', String(pid), '/T', '/F'], {windowsHide: true, timeout: 10000}, () => resolve()));
+}
+
+// A case home is the Agent's to write: a link it left under this name is replaced, never followed.
+async function writeFresh(file, content) {
+  await rm(file, {force: true});
+  await writeFile(file, content, {mode: 0o600, flag: 'wx'});
 }
 
 async function dropKeys(home) {
@@ -187,7 +192,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     for (const name of names) if (await official(name)) own.push(name);
     if (own.length===names.length) return;
     manifest.dsh.profile.bundles=own;
-    await writeFile(file+'.incoming',JSON.stringify(manifest,undefined,2)+'\n',{mode:0o600});
+    await writeFresh(file+'.incoming',JSON.stringify(manifest,undefined,2)+'\n');
     await rename(file+'.incoming',file);
     console.warn('[agent-workbench] bundles that are not part of this runtime were left out:',names.length-own.length);
   };
@@ -244,6 +249,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (role==='case' && (local || waiting)) entries.push({id:'fundstrace-local-identity',name:path.join(adapterRoot,'workbench/local-identity.mjs'),
       config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
+    if (role==='case' && guard) entries.push({id:'fundstrace-share-guard',name:path.join(adapterRoot,'workbench/share-guard.mjs')});
     const queries = role==='case' && canvasBridge;
     if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
@@ -282,16 +288,12 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await mkdir(path.join(home,'dsh'),{mode:0o700,recursive:true});
     // The Host writes inside these folders: before trusting them again, each must still be a real folder at its own
     // place, and Main never follows a link planted inside them.
-    for (const folder of [work,path.join(home,'dsh'),agents]) {
+    for (const folder of [work,path.join(home,'dsh'),path.join(home,'dsh','profiles'),agents]) {
+      await mkdir(folder,{mode:0o700,recursive:true});
       const info=await lstat(folder);
       if (info.isSymbolicLink() || !info.isDirectory() || await realpath(folder)!==folder) throw Error('Case working folder was replaced');
     }
-    // Non-blocking: a pipe planted under this name cannot stall the start; only a regular file is written.
-    const rules=await open(path.join(home,'dsh','AGENTS.md'),constants.O_WRONLY|constants.O_CREAT|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600);
-    try {
-      if (!(await rules.stat()).isFile()) throw Error('Case working folder was replaced');
-      await rules.truncate(0); await rules.writeFile(workspaceRules(work));
-    } finally { await rules.close(); }
+    await writeFresh(path.join(home,'dsh','AGENTS.md'),workspaceRules(work));
     // Upstream's own environment, with the case's Harness home (sessions and workspaces stay per case). Main's tokens
     // are never in it: the peer secret goes over stdin only.
     const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(FT_|FUNDS_TRACE|ELECTRON|NODE_OPTIONS$|DSH_)/.test(key)));
@@ -364,7 +366,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const address=localAddress(entries);
     const reused=cached?.key===checkKey && typeof cached.patch==='string' ? patchFromTemplate(cached.patch,address) : null;
     if (reused!==null) {
-      await writeFile(patch,reused,{mode:0o600});
+      await writeFresh(patch,reused);
       args.push('--patch',patch);
       timings.reused=1;
       phase=mark('compositionReused',phase);
@@ -387,7 +389,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // Respect saved defaults (including quoted IDs). A CLI override would also block future user changes.
     const defaultModel=local && !await useLocalDefault() ? '' : overlay;
     const content=yaml.trimEnd()+'\n'+defaultModel+'\n- insert:\n'+insert+'\n';
-    await writeFile(patch,content,{mode:0o600});
+    await writeFresh(patch,content);
     args.push('--patch',patch);
     phase=performance.now();
     const merged=await run(...launch([...args,'--dump-config']),options);
@@ -395,7 +397,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries});
     phase=mark('policyCheck',phase);
     const template=patchTemplate(content,address);
-    if (template!==null) await writeFile(checked,JSON.stringify({key:checkKey,patch:template}),{mode:0o600});
+    if (template!==null) await writeFresh(checked,JSON.stringify({key:checkKey,patch:template}));
     }
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
@@ -413,11 +415,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const timeout=setTimeout(()=>child.kill('SIGKILL'),2000);
       try{await exited;}finally{clearTimeout(timeout);}
       // A case or tools home keeps no copy of the model keys once its Host is gone (each start copies them again).
-      if (role!=='settings') await dropKeys(home);
-      // What the panel changed in this case, and the speech files it downloaded, outlive its Host.
-      if (role==='case' && settingsUsed) { await carry(home,settingsUsed); await keepSpeech(home); }
-      // Its folder closes again to every Host.
-      await confined?.leave();
+      try {
+        if (role!=='settings') await dropKeys(home);
+        // What the panel changed in this case, and the speech files it downloaded, outlive its Host.
+        if (role==='case' && settingsUsed) { await carry(home,settingsUsed); await keepSpeech(home); }
+      } finally { await confined?.leave(); } // Its folder closes again to every Host.
     };
     try {
       const deadline=AbortSignal.any([signal,AbortSignal.timeout(START_TIMEOUT_MS)]);
@@ -457,7 +459,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     } catch(error) {
       // A cancelled initialization or a rejected policy can fail after
       // copying the case credentials but before spawning a child.
-      try { if (copiedKeys) await dropKeys(home); await confined?.leave(); } finally { release(); }
+      try { try { if (copiedKeys) await dropKeys(home); } finally { await confined?.leave(); } } finally { release(); }
       // Refused while composing or starting on these settings, and not cancelled or out of time: the settings may be why.
       if (composing && !signal?.aborted && !['TimeoutError','AbortError'].includes(error?.name) && !error?.killed && error?.code!=='ETIMEDOUT') {
         try { error.settingsStage=true; Object.defineProperty(error,'startedWith',{value:startedWith}); } catch {}

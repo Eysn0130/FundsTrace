@@ -13,6 +13,7 @@
 //! ```text
 //! agent-guard groups                          the enabled groups of this process, one SID a line
 //! agent-guard stamp < plan                    one line a folder or file: policy TAB path (see `policy`)
+//! agent-guard held <sid,sid>                 per process that lacks these groups on purpose: its enabled groups
 //! agent-guard run <sid,sid> -- <command line>  the command with these groups deny-only; its exit code
 //! ```
 //! Failures print `agent-guard: …` and exit 125; the command is never started with the full token.
@@ -31,8 +32,9 @@ fn main() {
     let result = match words.first().map(String::as_str) {
         Some("groups") => imp::groups(),
         Some("stamp") => imp::stamp(),
+        Some("held") if words.len() == 2 => imp::held(&words[1]),
         Some("run") if words.len() > 3 && words[2] == "--" => imp::run(&words[1]),
-        _ => Err("usage: groups | stamp | run <sids> -- <command>".into()),
+        _ => Err("usage: groups | stamp | held <sids> | run <sids> -- <command>".into()),
     };
     match result {
         Ok(code) => std::process::exit(code),
@@ -110,6 +112,45 @@ mod imp {
         for group in own_groups(&facts) {
             if group.attributes & SE_GROUP_ENABLED != 0 && group.attributes & SE_GROUP_USE_FOR_DENY_ONLY == 0 {
                 println!("{}", sid_text(group.sid)?);
+            }
+        }
+        Ok(0)
+    }
+
+    /// The processes a Host started and that still run, whoever started the Host. Another user's cannot be asked.
+    pub fn held(sids: &str) -> Outcome<i32> {
+        let (mut ids, mut size) = (vec![0u32; 1024], 0u32);
+        loop {
+            if unsafe { K32EnumProcesses(ids.as_mut_ptr(), (ids.len() * 4) as u32, &mut size) } == 0 {
+                return Err(failed("EnumProcesses"));
+            }
+            if (size as usize) < ids.len() * 4 {
+                break;
+            }
+            ids.resize(ids.len() * 2, 0);
+        }
+        ids.truncate(size as usize / 4);
+        for id in ids {
+            let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+            if process.is_null() {
+                continue;
+            }
+            let (process, mut token) = (Handle(process), null_mut());
+            if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
+                continue;
+            }
+            let Ok(facts) = token_facts(&Handle(token), TOKEN_GROUPS) else { continue };
+            let (mut lacks, mut enabled) = (false, Vec::new());
+            for group in own_groups(&facts) {
+                let sid = sid_text(group.sid)?;
+                if group.attributes & SE_GROUP_USE_FOR_DENY_ONLY != 0 {
+                    lacks |= sids.split(',').any(|wanted| wanted == sid);
+                } else if group.attributes & SE_GROUP_ENABLED != 0 {
+                    enabled.push(sid);
+                }
+            }
+            if lacks {
+                println!("{}", enabled.join(","));
             }
         }
         Ok(0)
@@ -234,6 +275,8 @@ mod imp {
         lone_file: Vec<u64>,
         /// The app's own files only: every one of them must take the stamp.
         linked: bool,
+        /// Names in the folder itself that have a stamp of their own.
+        skip: Vec<Vec<u16>>,
     }
     fn descriptor(text: &str) -> Outcome<Vec<u64>> {
         let (mut found, mut size) = (null_mut(), 0);
@@ -256,14 +299,17 @@ mod imp {
     /// `app=<sids>`: full access for the user while one of these groups is enabled (the app's own processes).
     /// `host=<sids>`: full access also while all of these are (the Host that owns the folder).
     /// `read`: the user may read and run, whatever the groups.
+    /// `skip=<names>`: these, directly in the folder, are left alone.
     /// `open`: full access for the user, as in any folder of theirs. `links`: also stamp files that have several names.
     fn policy(text: &str, user: &str) -> Outcome<Stamp> {
         let (mut app, mut host, mut read, mut open, mut linked) = (None, None, false, false, false);
+        let mut skip = Vec::new();
         for part in text.split(';') {
             match part.split_once('=') {
                 Some(("app", sids)) => app = Some(sid_list(sids)?),
                 Some(("host", sids)) => host = Some(sid_list(sids)?),
                 None if part == "read" => read = true,
+                Some(("skip", names)) => skip = names.split(',').map(|name| name.to_lowercase().encode_utf16().collect()).collect(),
                 None if part == "open" => open = true,
                 None if part == "links" => linked = true,
                 _ => return Err(format!("unknown policy {part}")),
@@ -298,6 +344,7 @@ mod imp {
             file: descriptor(&format!("D:ARAI{}", entries("ID", false)))?,
             lone_file: descriptor(&format!("D:P{}", entries("", false)))?,
             linked,
+            skip,
         })
     }
 
@@ -427,34 +474,45 @@ mod imp {
         if !ours(&first)? {
             return Err("this disk keeps no access lists".into());
         }
-        let mut count = (1, 0);
-        stamp_inside(&first, stamp, &mut count)?;
-        Ok(count)
-    }
-    fn stamp_inside(folder: &Handle, stamp: &Stamp, count: &mut (u64, u64)) -> Outcome<()> {
-        for name in names(folder)? {
-            let access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
-            let Some(item) = open_in(folder, &name, access, stamp.linked)? else {
-                count.1 += 1;
+        let mut inside: Vec<Vec<u16>> = names(&first)?;
+        inside.retain(|name| !stamp.skip.contains(&String::from_utf16_lossy(name).to_lowercase().encode_utf16().collect::<Vec<u16>>()));
+        // Folders still to do, each with the names left in it. Not a recursion: an Agent may nest folders very deep.
+        let (mut count, mut open_folders) = ((1, 0), vec![(first, inside)]);
+        while let Some((folder, left)) = open_folders.last_mut() {
+            let Some(name) = left.pop() else {
+                open_folders.pop();
                 continue;
             };
-            let info = facts(&item)?;
-            let inside = info.attributes & ATTRIBUTE_DIRECTORY != 0;
-            if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 || !inside && info.links > 1 && !stamp.linked && !ours(&item)? {
-                count.1 += 1;
-                continue;
-            }
-            set(&item, if inside { &stamp.folder } else { &stamp.file }, false)?;
-            count.0 += 1;
-            if inside {
-                // The same folder, opened again to list it; still the folder, not a link put in its place.
-                let Some(again) = open_in(folder, &name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, stamp.linked)? else { continue };
-                if facts(&again)?.attributes & ATTRIBUTE_REPARSE_POINT == 0 {
-                    stamp_inside(&again, stamp, count)?;
+            match stamp_one(folder, &name, stamp)? {
+                None => count.1 += 1,
+                Some(deeper) => {
+                    count.0 += 1;
+                    open_folders.extend(deeper);
                 }
             }
         }
-        Ok(())
+        Ok(count)
+    }
+    /// None: left as it is. A folder comes back open, with the names in it.
+    #[allow(clippy::type_complexity)]
+    fn stamp_one(folder: &Handle, name: &[u16], stamp: &Stamp) -> Outcome<Option<Option<(Handle, Vec<Vec<u16>>)>>> {
+        let Some(item) = open_in(folder, name, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, stamp.linked)? else { return Ok(None) };
+        let info = facts(&item)?;
+        let inside = info.attributes & ATTRIBUTE_DIRECTORY != 0;
+        if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 || !inside && info.links > 1 && !stamp.linked && !ours(&item)? {
+            return Ok(None);
+        }
+        set(&item, if inside { &stamp.folder } else { &stamp.file }, false)?;
+        if !inside {
+            return Ok(Some(None));
+        }
+        // The same folder, opened again to list it; still the folder, not a link put in its place.
+        let Some(again) = open_in(folder, name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, stamp.linked)? else { return Ok(Some(None)) };
+        if facts(&again)?.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(Some(None));
+        }
+        let found = names(&again)?;
+        Ok(Some(Some((again, found))))
     }
 
     pub fn stamp() -> Outcome<i32> {

@@ -8,7 +8,14 @@ on:
     paths:
       - desktop/agent-guard/**
       - desktop/harness/workbench/data-guard.mjs
+      - desktop/harness/workbench/share-guard.mjs
       - desktop/harness/workbench/host.mjs
+      - desktop/harness/workbench/profile-sync.mjs
+      - desktop/scratch.cjs
+      - desktop/source-copies.cjs
+      - app/originals.py
+      - tests/test_originals.py
+      - app/services/official_review_host.py
       - desktop/harness/tests/guard*
       - desktop/harness/runtime/**
       - app/services/review_isolation_win.py

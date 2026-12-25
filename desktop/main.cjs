@@ -586,7 +586,7 @@ else {
       const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
         userData: app.getPath('userData'), appData: app.getPath('appData') });
       // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
-      let harnessRuntimes = null, hostsFailure = null, scratch;
+      let harnessRuntimes = null, hostsFailure = null, guard, scratch;
       const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed'];
       let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
       // The Agent's part of the startup page (startup.cjs agentStartup): its real steps, shown once the data line is done,
@@ -617,14 +617,23 @@ else {
         if (quitting || primary.isDestroyed()) return;
         const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
           localModels: { directory: modelDirectory, totalMemory: os.totalmem() } });
-        // The data service works on case files in a temporary folder of its own: the shared one is open to the Agent.
         if (app.isPackaged && process.platform === 'win32') {
-          const folder = path.join(path.dirname(modelDirectory), 't');
+          // Windows keeps the Agent out of the app's own data (harness/workbench/data-guard.mjs). The data service works
+          // on case files in a temporary folder in there: the shared one is open to the Agent.
           try {
-            await require('./scratch.cjs').emptyScratch(folder);
+            const adapter = path.join(process.resourcesPath, 'harness-adapter', 'workbench', 'data-guard.mjs');
+            const userData = await fs.realpath(app.getPath('userData')), folder = path.join(userData, 't');
+            const { dataGuard } = await import(pathToFileURL(adapter).href);
+            guard = dataGuard({ exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData, dataDir: await fs.realpath(dataDir),
+              scratch: folder, empty: require('./scratch.cjs').emptyScratch, speech: path.join(userData, 'agent-workbench-settings', 'speech-to-text') });
+            await guard.openScratch();
             config.env = { ...config.env, TEMP: folder, TMP: folder };
             scratch = folder;
-          } catch (error) { console.error('[backend] own temporary folder unavailable:', error?.message); }
+          } catch (error) {
+            // The app goes on with the shared one. No Host starts in this run, also if the protection works later.
+            console.error('[data-guard]', error?.message);
+            guard = { protect: async () => { throw Object.assign(Error('The data guard is missing'), { code: 'data_unprotected' }); } };
+          }
         }
         knowledgeInstalled = Boolean(config.knowledge?.knowledgeEngine);
         knowledgeDataDir = dataDir;
@@ -642,7 +651,7 @@ else {
       // Nothing while the knowledge base is closed: no folder, no watch.
       if (KNOWLEDGE_ENTRY && knowledgeDataDir) watchRemovedKnowledge(knowledgeDataDir);
       startup.stage('workbench');
-      sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
+      sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app, ...(scratch ? { temporaryDirectory: scratch } : {}) });
       if (agentWorkbench) {
         // The Agent panel is one part of the app: if its Harness cannot start (a damaged install, a file held by
         // antivirus), the panel is unavailable and everything else carries on.
@@ -667,12 +676,7 @@ else {
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined;
           const runtimes = harnessRuntimes ??= harnessRuntime();
-          // Windows keeps the Agent out of the app's own data (data-guard.mjs); its stamps are written meanwhile.
-          const { dataGuard } = await import(pathToFileURL(path.join(paths.adapterRoot, 'workbench', 'data-guard.mjs')).href);
-          const guard = app.isPackaged && process.platform === 'win32' ? dataGuard({
-            exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData: await fs.realpath(app.getPath('userData')),
-            dataDir: caseOptions.dataDir, scratch, speech: path.join(settingsRoot, 'speech-to-text')}) : undefined;
-          guard?.protect().catch(() => {}); // prepareHosts asks again and reports it.
+          guard?.protect().catch(() => {}); // Meanwhile; prepareHosts asks again and reports it.
           // Only a supported installed Windows backend can offer a relay,
           // either now or when its weights finish downloading.
           const relay = app.isPackaged && process.platform === 'win32' && !models.belowMemoryFloor(os.totalmem())

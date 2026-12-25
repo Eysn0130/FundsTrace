@@ -5,6 +5,7 @@
 import {execFile} from 'node:child_process';
 import {hostname, networkInterfaces} from 'node:os';
 import {mkdir} from 'node:fs/promises';
+import path from 'node:path';
 
 // "This Organization" or "Other Organization": every sign-in has one of the two. The app keeps it, a Host does not.
 const APP = ['S-1-5-15', 'S-1-5-1000'];
@@ -29,45 +30,61 @@ export class DataUnprotected extends Error {
 
 /**
  * exe: agent-guard.exe. userData: everything the app keeps. dataDir: its databases and originals. scratch: the data
- * service's own temporary folder. speech: the speech files all cases read.
+ * service's own temporary folder and `empty`, which prepares it. speech: the speech files all cases read. Both folders
+ * lie in userData itself: nothing can put another folder in their place there.
  */
-export function dataGuard({exe, userData, dataDir, scratch, speech, call = guardCall(exe)}) {
-  let ready, free = [], app = [], spare = [];
-  // One at a time: two stamps never cross in one folder.
-  let turn = Promise.resolve();
-  const stamp = lines => {
-    const next = turn.then(() => call(['stamp'], lines.map(line => line.join('\t') + '\n').join('')));
-    turn = next.catch(() => {});
-    return next;
-  };
+export function dataGuard({exe, userData, dataDir, scratch, empty = async () => {}, speech, call = guardCall(exe)}) {
+  let ready, emptied, slots = [], app = [], spare = [];
+  // One at a time: two stamps never cross in one folder, and two cases never look for a slot together.
+  const inTurn = () => { let turn = Promise.resolve(); return work => { const next = turn.then(work); turn = next.catch(() => {}); return next; }; };
+  const stamping = inTurn(), entering = inTurn();
+  const stamp = lines => stamping(() => call(['stamp'], lines.map(line => line.join('\t') + '\n').join('')));
+  const refused = error => error instanceof DataUnprotected ? error : new DataUnprotected(String(error?.message).slice(0, 200));
   const own = 'app=' + APP;
+  const inside = folder => folder && path.dirname(folder) === userData;
   const shared = async () => { if (speech) { await mkdir(speech, {recursive: true, mode: 0o700}); return [[own + ';read;links', speech]]; } return []; };
+  /** Before the data service starts working in it. */
+  const openScratch = () => emptied ??= (async () => {
+    if (!scratch) return;
+    if (!inside(scratch)) throw Error('not in the app folder');
+    await empty(scratch);
+    await stamp([[own + ';links', scratch]]);
+  })().catch(error => { emptied = undefined; throw refused(error); });
   /** Before any Host: the app's groups are there, and all its data carries the stamp. Repeated at every start, since a
    * file moved in from elsewhere keeps its old access list, and an earlier start may have been cut short. */
   const protect = () => ready ??= (async () => {
     const groups = new Set((await call(['groups'])).split(/\r?\n/).filter(Boolean));
     app = APP.filter(sid => groups.has(sid)); spare = SPARE.filter(sid => groups.has(sid));
     if (!app.length || !spare.length) throw new DataUnprotected('this sign-in lacks the groups');
-    await stamp([[own, userData], [own + ';links', dataDir], ...(scratch ? [[own + ';links', scratch]] : []), ...await shared()]);
-    free = caseSlots(spare);
-  })().catch(error => {
-    ready = undefined;
-    throw error instanceof DataUnprotected ? error : new DataUnprotected(String(error?.message).slice(0, 200));
-  });
+    await openScratch();
+    // Stamped on their own; a data folder the user keeps on another disk is not in here.
+    const apart = [dataDir, scratch].filter(inside).map(folder => path.basename(folder));
+    await stamp([[own + (apart.length ? ';skip=' + apart : ''), userData], [own + ';links', dataDir], ...await shared()]);
+    slots = caseSlots(spare);
+  })().catch(error => { ready = undefined; throw refused(error); });
   const wrap = off => (command, args) => [exe, ['run', off.join(','), '--', command, ...args]];
+  // A program that a closed case left behind, in this run or an earlier one, still has that case's groups. Its slot
+  // waits until the program has ended.
+  const take = async () => {
+    const left = (await call(['held', APP.join(',')])).split(/\r?\n/).filter(Boolean).map(line => new Set(line.split(',')));
+    const index = slots.findIndex(slot => !left.some(groups => slot.on.every(sid => groups.has(sid))));
+    if (index < 0) throw Object.assign(Error('Too many cases are open'), {code: 'too_many_cases'});
+    return slots.splice(index, 1)[0];
+  };
   return {
+    openScratch,
     protect,
     /** A case's Host: its folder opens to it, no other case's does. The slot left longest ago is taken first. */
-    async enter(home) {
+    enter: home => entering(async () => {
       await protect();
-      const slot = free.shift();
-      if (!slot) throw Object.assign(Error('Too many cases are open'), {code: 'too_many_cases'});
-      let left = false;
-      const leave = async () => { if (left) return; left = true; try { await stamp([[own, home], ...await shared()]); } finally { free.push(slot); } };
+      const slot = await take();
+      let left;
+      // A folder that could not be closed keeps its slot for good: no other case's Host may open it.
+      const leave = () => left ??= (async () => { await stamp([[own, home], ...await shared()]); slots.push(slot); })();
       try { await stamp([[own + ';host=' + slot.on, home], ...await shared()]); }
-      catch (error) { await leave().catch(() => {}); throw new DataUnprotected(String(error?.message).slice(0, 200)); }
+      catch (error) { await leave().catch(() => {}); throw refused(error); }
       return {wrap: wrap([...app, ...slot.off]), leave};
-    },
+    }),
     /** 浏览器 and 终端 belong to no case: a plain folder, and no way into any other. */
     async outside(home) {
       await protect();
@@ -89,7 +106,7 @@ function guardCall(exe) {
 }
 
 /**
- * For the Host's own file tools (file-guard.mjs): why a call is refused, or null. A visit to this computer over its
+ * For the Host's own tools (share-guard.mjs): why a call is refused, or null. A visit to this computer over its
  * own network share is made with the user's whole sign-in, so the access lists above do not see the Host there. A
  * shared folder of another computer stays open.
  */

@@ -7,7 +7,7 @@ The Agent panel runs upstream's Harness with upstream's permissions: with 完全
 | Its own case folder (`userData\agent-workbench\cases-v2\<case>`) | reads and writes, as upstream allows |
 | The user's other places: Documents, Desktop, other disks, network drives, the temporary folder | as upstream allows |
 | Databases, originals, knowledge libraries (`userData\data-v2`), settings, other cases' folders | no reading, listing, writing, renaming, deleting |
-| The data service's temporary files (`LocalAppData\FundsTrace\t`) | the same |
+| The data service's temporary files and opened copies of originals (`userData\t`) | the same |
 | The shared speech files | reads only |
 
 The current case is still read through the tools the app provides, which ask the data service. Browser, network and permission modes are unchanged.
@@ -17,17 +17,17 @@ The current case is still read through the tools the app provides, which ask the
 `agent-guard.exe` (`desktop/agent-guard`, Rust, no crates) does two things; `desktop/harness/workbench/data-guard.mjs` decides which folder is whose.
 
 - **It stamps the folders.** Every sign-in to Windows carries the group "This Organization" (or "Other Organization"). A stamped file opens to the user only while that group is enabled in the program asking. The owner's usual right to rewrite the list is taken away too.
-- **It starts the Hosts without the group.** The Host gets a copy of the user's token in which the group is deny-only and rights such as backup and debugging are gone. Every process it starts inherits that token, and Windows has no call to enable a deny-only group again.
+- **It starts the Hosts without the group.** The Host gets a copy of the user's token in which the group is deny-only and rights such as backup and debugging are gone. What it starts in the ordinary ways gets the same token, and Windows has no call to enable a deny-only group again.
 
 Windows checks this on the file itself. Another shell, a script, a background process, a link or junction, a short name, other letter case, `\\?\` paths, `icacls` and `takeown` all meet the same refusal.
 
-Cases are kept apart in the same way with a few more groups that depend on how the user signed in. Each open case's Host lacks a different half of them, and its folder asks for exactly the others. An ordinary sign-in allows six cases open at once, some allow three; one more is refused rather than sharing. A closed case's folder opens to no Host.
+Cases are kept apart in the same way with a few more groups that depend on how the user signed in. Each open case's Host lacks a different half of them, and its folder asks for exactly the others. An ordinary sign-in allows six cases open at once, some allow three; one more is refused rather than sharing. A closed case's folder opens to no Host. A program that a closed case left running keeps that case's slot from being used again until it ends.
 
 The 浏览器/终端 Host lacks all of these groups. The settings Host is not confined: it runs no Agent and no command, and it lists the archived conversations of all cases.
 
-The app stamps its data at every start, before any Host. That covers older data folders, files moved in from elsewhere, and a start that was cut short. A failure never closes the data to the app or the user; it only means that the Agent panel stays off and says 案件数据所在磁盘无法设置访问保护. That is also what happens on a disk without access lists (FAT32, exFAT, some network drives).
+The app stamps its data at every start, before any Host. That covers older data folders, files moved in from elsewhere, and a start that was cut short. A failure never closes the data to the app or the user; it only means that the Agent panel stays off and says 案件数据未能设置访问保护. That is also what happens on a disk without access lists (FAT32, exFAT, some network drives) and when `agent-guard.exe` is missing.
 
-Explorer and other programs of the user keep full access: opening, copying, moving and deleting work, a copy carries no stamp, and an administrator can open the folder on another computer. Uninstalling is unchanged.
+Explorer and other programs of the user keep full access: opening, copying, moving and deleting work, a copy carries no stamp, and an administrator can open the folder on another computer. Uninstalling is unchanged. Should a sign-in ever lack both groups, an administrator restores ordinary access with `takeown /f <folder> /r` and `icacls <folder> /reset /t`.
 
 Imported originals are also marked read-only (`app/originals.py`), and their registered SHA-256 is checked whenever they are read. A change made in any way is reported as a changed original and not used.
 
@@ -36,12 +36,14 @@ Imported originals are also marked read-only (`app/originals.py`), and their reg
 Everything on the computer that runs as the same user, but was not started by the Host, has the user's whole sign-in. A program determined to get out can ask Windows to act for it that way:
 
 - a scheduled task, or a command handed to Explorer;
-- this computer's own network share (`\\localhost\C$`). The Host's file tools refuse such a path (`outsideObjection`); a command can still use it;
+- this computer's own network share (`\\localhost\C$`). The Host's tools refuse a call that names it (`share-guard.mjs`); a command can still use it;
+- the user's other running programs, the app's own among them: code written for it can start a process as the child of one, use its sign-in or read its memory;
+- the app's program files and the unpacked Harness (`LocalAppData\FundsTrace\r`), which the user may write: a change there runs with the whole sign-in at a later start;
 - a program the user allows to run as administrator.
 
 An ordinary request to rename, overwrite or read a file meets the refusal; these ways take a deliberate detour. Closing them needs a second Windows account or a service, and so an installer with administrator rights, or a data folder that its own user cannot open in Explorer either. Neither is part of 0.2.1.
 
-Also open: temporary files that the Agent of one case leaves in the user's temporary folder, and the app's program files, which are not case data. macOS and development runs have no guard.
+Also open: files that the Agent of one case leaves in the user's temporary folder, a copy the user saves elsewhere, and the app folder's own name once the app has ended (a renamed folder makes the next start look empty; nothing is lost, the old name brings it back). macOS and development runs have no guard.
 
 ## Checks
 

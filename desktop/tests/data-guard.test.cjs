@@ -7,18 +7,19 @@ const { emptyScratch } = require('../scratch.cjs');
 const guardModule = import('../harness/workbench/data-guard.mjs');
 
 const ALL = ['S-1-1-0', 'S-1-5-15', 'S-1-2-0', 'S-1-2-1', 'S-1-5-113', 'S-1-5-64-10'];
-async function made({ groups = ALL, fail } = {}) {
+async function made({ groups = ALL, fail, held = () => '', dataDir = '/u/data' } = {}) {
   const { dataGuard } = await guardModule;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'guard-'));
-  const plans = [];
-  const guard = dataGuard({ exe: 'guard.exe', userData: '/u', dataDir: '/u/data', scratch: '/t', speech: path.join(root, 'speech'),
+  const plans = [], emptied = [];
+  const guard = dataGuard({ exe: 'guard.exe', userData: '/u', dataDir, empty: async folder => { emptied.push(folder); }, scratch: '/u/t', speech: path.join(root, 'speech'),
     async call(args, input) {
       if (args[0] === 'groups') return groups.join('\r\n') + '\r\n';
-      if (fail?.()) throw Error('agent-guard: this disk keeps no access lists');
+      if (args[0] === 'held') return held();
+      if (fail?.(input)) throw Error('agent-guard: this disk keeps no access lists');
       plans.push(input.trim().split('\n').map(line => line.split('\t')));
       return '';
     } });
-  return { guard, plans, root };
+  return { guard, plans, root, emptied };
 }
 
 test('no case Host may have all the groups another case folder asks for', async () => {
@@ -32,9 +33,15 @@ test('no case Host may have all the groups another case folder asks for', async 
 });
 
 test('the data is stamped before any Host, and a case folder opens only while its Host runs', async () => {
-  const { guard, plans } = await made();
+  const { guard, plans, emptied } = await made();
+  await guard.openScratch();
   await guard.protect();
-  assert.deepEqual(plans[0].slice(0, 3), [['app=S-1-5-15,S-1-5-1000', '/u'], ['app=S-1-5-15,S-1-5-1000;links', '/u/data'], ['app=S-1-5-15,S-1-5-1000;links', '/t']]);
+  assert.deepEqual(emptied, ['/u/t'], 'the temporary folder is prepared once, before the data service starts');
+  assert.deepEqual(plans[0], [['app=S-1-5-15,S-1-5-1000;links', '/u/t']]);
+  assert.deepEqual(plans[1].slice(0, 2), [['app=S-1-5-15,S-1-5-1000;skip=data,t', '/u'], ['app=S-1-5-15,S-1-5-1000;links', '/u/data']]);
+  const elsewhere = await made({ dataDir: '/moved/data' });
+  await elsewhere.guard.protect();
+  assert.deepEqual(elsewhere.plans[1].slice(0, 2), [['app=S-1-5-15,S-1-5-1000;skip=t', '/u'], ['app=S-1-5-15,S-1-5-1000;links', '/moved/data']]);
   const host = await guard.enter('/u/one');
   const [file, args] = host.wrap('node.exe', ['cli.js', '--host']);
   assert.equal(file, 'guard.exe');
@@ -56,6 +63,31 @@ test('no folder is shared when every slot is taken, and a closed case gives its 
   await guard.enter('/u/6');
   // 终端 lacks every group a case folder could ask for.
   assert.equal((await guard.outside('/u/t-1')).wrap('', [])[1][1], 'S-1-5-15,S-1-2-0,S-1-2-1,S-1-5-113,S-1-5-64-10');
+});
+
+test('a program left over from a closed case, and a folder that did not close, keep their slot', async () => {
+  let left = '', stuck = false;
+  const { guard } = await made({ held: () => left, fail: input => stuck && input.includes('S-1-5-1000\t/u/one') });
+  const first = await guard.enter('/u/one'), off = first.wrap('', [])[1][1].split(',');
+  left = ALL.filter(sid => !off.includes(sid)).join(',') + '\r\n';
+  await first.leave();
+  for (let index = 0; index < 5; index++) assert.notEqual((await guard.enter('/u/' + index)).wrap('', [])[1][1], off.join(','));
+  await assert.rejects(guard.enter('/u/6'), { code: 'too_many_cases' });
+  left = '';
+  const again = await guard.enter('/u/one');
+  assert.equal(again.wrap('', [])[1][1], off.join(','), 'free once the program has ended');
+  stuck = true;
+  await assert.rejects(again.leave());
+  stuck = false;
+  await assert.rejects(guard.enter('/u/7'), { code: 'too_many_cases' });
+});
+
+test('every tool of a case asks the share guard first', async () => {
+  const { apply } = await import('../harness/workbench/share-guard.mjs');
+  let hook;
+  apply({ on: (name, handler, options) => { assert.equal(name, 'tools/pre-execute'); assert.equal(options.prepend, true); hook = handler; } });
+  assert.equal(hook({ name: 'read', arguments: { file_path: '\\\\localhost\\C$\\a' } }, () => 'ran').kind, 'deny');
+  assert.equal(hook({ name: 'read', arguments: { file_path: 'a.md' } }, () => 'ran'), 'ran');
 });
 
 test('without the protection no Host starts; a later try may succeed', async () => {
