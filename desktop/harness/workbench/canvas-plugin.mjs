@@ -1,5 +1,6 @@
 // Case Host only. Load the public MCP adapter and scope primitive from the same
 // reviewed runtime as the Web CLI. Main retains the sidecar address and authority.
+import {noted} from './command-text.mjs';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -464,8 +465,12 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           // Also when the model says nothing: the program's result still answers.
           at ??= last + 1;
           if (!current(task)) throw unavailable();
+          // The model's own words about a file are checked here, before the program's result is put above them.
+          let said = [...parts.values()].join('\n\n');
+          const doubt = noted(task.sessionId, request.messages, said);
+          if (doubt && said.trim()) said += '\n\n' + doubt;
           const checked = await exchange(task, 'ftdb.call',
-            {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n'), other:!!task.other}, question:task.question}, request.signal);
+            {name:'case_db_answer', arguments:{text:said, other:!!task.other}, question:task.question}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           // One more step when nothing was read, nothing was said, or all of it disagreed.
           if (checked.again && !task.nudged) {
