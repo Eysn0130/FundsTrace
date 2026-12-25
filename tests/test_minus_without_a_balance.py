@@ -405,3 +405,42 @@ def test_a_sign_unlike_its_paid_column_beside_money_out_counts_and_asks(rows, wa
     plan = table_import.parse(raw, suffix=".csv", _amount_sign=True, _structure_reading=True)
     assert [("in" if row["payee_account"] == A else "out") for row in plan["rows"]] == ways
     assert [n for n, record in enumerate(plan["records"][-len(rows):]) if "amount_sign_question" in record["details"]] == asked
+
+
+TWICE = [("5.00", "出", "1000.00", 1), ("20.00", "出", "980.00", 2), ("20.00", "出", "960.00", 3)]
+SAME_SECOND = {
+    "like rows came back": [*TWICE, ("-7.00", "出", "967.00", 4), ("-8.00", "出", "975.00", 5),
+                            ("-30.00", "出", "1005.00", 6), ("-30.00", "出", "1035.00", 6),
+                            ("9.00", "出", "1026.00", 7), ("6.00", "进", "1032.00", 8)],
+    "no like row": [*TWICE, ("-30.00", "出", "990.00", 6), ("-30.00", "出", "1020.00", 6),
+                    ("9.00", "出", "1011.00", 7), ("6.00", "进", "1017.00", 8)],
+}
+
+
+@pytest.mark.parametrize("prints", [1, 2, 3])
+@pytest.mark.parametrize("why", SAME_SECOND)
+def test_a_block_printed_again_reads_as_its_first_print(why, prints):
+    """Two alike of one second between balances 60.00 apart both came in, however often the block is printed."""
+    rows = [_row(day, B, amount, flag, balance) for amount, flag, balance, day in SAME_SECOND[why]]
+    ways = ["in" if row[3].startswith("-") or row[4] == "进" else "out" for row in rows]
+    assert _ways(rows * prints) == ways * prints
+
+
+@pytest.mark.parametrize("state", ["处理中", "00"])
+def test_a_minus_whose_row_already_asks_how_it_ended_says_that_its_way_is_open(state):
+    from app import table_import
+    rows = [[*row, word] for row, word in zip([*PAID, _row(4, B, "-20.00", "出")], ("成功", "成功", state))]
+    plan = table_import.parse(_csv([*HEADERS, "交易状态"], rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    details = next(record["details"] for record in plan["records"] if record["source_row"] == 4)
+    assert next(row for row in plan["rows"] if row["_source_row"] == next(
+        record["record_no"] for record in plan["records"] if record["source_row"] == 4))["payer_account"] == A
+    assert "amount_sign_question" in details and "可能是退回" in details["possible_reversal_reason"]
+
+
+def test_one_row_printed_twice_at_once_moves_one_way():
+    """Its balance shows the first print received; the second, alike in every cell, does not join it and counts alike."""
+    again = _row(2, B, "-26.00", "出", "732.00")
+    rows = [_row(1, B, "32.00", "进"), _row(2, B, "26.00", "出", "706.00"), again, list(again),
+            _row(2, B, "46.00", "出", "686.00"), _row(2, B, "30.00", "出"), _row(4, B, "-83.00", "出"),
+            _row(4, B, "-45.00", "出", "795.00"), _row(5, B, "-83.00", "出")]
+    assert _ways(rows)[:6] == ["in", "out", "in", "in", "out", "out"]

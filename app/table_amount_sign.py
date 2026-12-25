@@ -2989,7 +2989,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
         ahead = (not any(moved.get(fact["row"]) for fact in ledger if not fact.get("witness"))
                  and _stands_before(ledger) >= 3)
         copies = {(fact["path"], fact["row"]): (fact["path"], folded[fact["path"], fact["row"]]) for fact in ledger
-                  if fact.get("balance") is None and (fact["path"], fact["row"]) in folded} if proved else {}
+                  if (fact["path"], fact["row"]) in folded} if proved else {}
         for key, first in copies.items():
             if key in proved and first in proved:
                 shown = {proved[key], proved[first]} - {None}
@@ -3646,6 +3646,9 @@ def decide(facts, unlocated, failed=()):
     once = [fact for fact in facts if (fact["path"], fact["row"]) not in folded]
     returned = table_restorations.spread(table_restorations.find(
         once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded), folded)
+    # The balances about a row close over each posting once, however often the table prints it.
+    single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
+              if folded else ledgers)
     # The shared balance chain (F16), broken at the reversal class (F69).
     proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
     codes = _code_meanings(facts, unlocated, proven)
@@ -3664,7 +3667,7 @@ def decide(facts, unlocated, failed=()):
             held_doubts.clear()
             rescue = _reversal_pairs(facts, ledgers, {*settled, *apart}, held_doubts)
     taken, minuses, received_back = {}, set(), set()
-    flagged = flag_outcomes(books, proven, paired, taken, {**paired, **rescue}, folded, ledgers, minuses, received_back)
+    flagged = flag_outcomes(books, proven, paired, taken, {**paired, **rescue}, folded, single, minuses, received_back)
     opposed = _flags_opposed(books, proven)
     standing = _standing(facts, unlocated, proven)
     # The ledgers whose other written flags bear the balances out, more of them than deny them.
@@ -3988,19 +3991,38 @@ def decide(facts, unlocated, failed=()):
                 if fact["sign"] == "+" and not fact.get("reversal"):
                     outcomes[key] = "direction", "out", "explicit_direction", False, PAID_PLUS_REASON
                     continue
-                ways, like = ledgers.closes(fact) if fact["time"] is not None else set(), alike[_ledger(fact)]
+                ways, like = single.closes(fact) if fact["time"] is not None else set(), alike[_ledger(fact)]
                 # A reversal takes back what its flag and its column name.
                 if fact.get("reversal") or ways == {"in"} or len(ways) != 1 and like["in"] >= 2 and not like["out"]:
                     received_back.add(key)
             elif not (outcome == ("question", "negative_amount") and fact["flag"] == "out" and not fact["column"]):
                 continue
             back = key in received_back
-            minuses.discard(key)
+            # A row that already asks how it ended says beside it that its way is open too.
+            (minuses.add if fact.get("doubt") not in {None, "unexplained"} and not back else minuses.discard)(key)
             outcomes[key] = ("direction", "in" if back else "out", RUNNING_BASIS if back else "explicit_direction", False,
                              CAME_MINUS_REASON if back else PAID_MINUS_REASON)
     for region, evidence in shown.items():
         _ask_unproved([fact for fact in regions[region] if fact["status"] != "other"],
                       lambda fact: fallback if watched(fact) else final, asked, evidence)
+
+    # Rows alike in every cell of the original move one way: that of the one whose balances show it, else of the first.
+    # A row paired with its reversal, and one that waits, is left as it is.
+    alike = defaultdict(list)
+    for outcomes in (final, fallback):
+        for key, outcome in outcomes.items():
+            if outcome[0] == "direction" and by_key[key].get("cells") and key not in paired and key not in rescue:
+                alike[key[0], by_key[key]["cells"]].append((key, outcomes))
+    for rows in alike.values():
+        if len({outcomes[key][1] for key, outcomes in rows}) < 2:
+            continue
+        rows.sort(key=lambda row: row[0][1])
+        shown_by = [outcomes[key] for key, outcomes in rows if outcomes[key][2] in {WITNESS_BASIS, RUNNING_BASIS}]
+        told = shown_by[0] if len({outcome[1] for outcome in shown_by}) == 1 else rows[0][1][rows[0][0]]
+        for key, outcomes in rows:
+            if outcomes[key][1] != told[1]:
+                outcomes[key] = told
+                taken.pop(key, None)
 
     def changed(outcomes):
         result = {}
