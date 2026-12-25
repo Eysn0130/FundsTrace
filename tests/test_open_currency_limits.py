@@ -155,7 +155,7 @@ def test_a_remark_outside_the_table_is_read_as_the_words_without_its_label(words
     for lines in ([["备注：" + words], PLAIN, *rows], [["备注：", words], PLAIN, *rows], [PLAIN, *rows, ["备注：" + words]]):
         plan = _plain(*lines)
         assert _currencies(plan) == [""] * 2 and len(_asked(plan)) == 1
-    for words in ("购汇美元", "美元结汇", "美元货款", "汇出 USD 100", "购汇 USD", "转入美元账户"):
+    for words in ("购汇美元", "美元结汇", "美元货款", "汇出 USD 100", "购汇 USD"):
         assert _currencies(_plain(["备注：" + words], PLAIN, *rows)) == ["CNY"] * 2
 
 
@@ -195,3 +195,34 @@ def test_an_unread_payment_s_foreign_amount_keeps_the_table_open(amount):
 def test_two_currencies_without_a_code_ask_apart(first, then):
     plan = _plain([first], PLAIN, _row(day=1)[:5], [then], PLAIN, _row(day=2)[:5])
     assert _currencies(plan) == [""] * 2 and _asked(plan) == [3, 6]
+
+
+@pytest.mark.parametrize("words", ["美元收款账户", "美元账户、结汇", "美元账户(结汇)", "美元贷款账户", "结售汇美元账户", "美元账户利息按季结算", "转入美元账户",
+                                   "美元(现汇)", "账户为美元", "该账户为美元", "全部为美元", "日币账户", "美元卡", "本账户可结汇美元"])
+def test_a_line_outside_the_table_that_names_a_foreign_account_is_always_asked_about(words):
+    rows = _row(day=1)[:5], _row(day=2)[:5]
+    for text in (words, "备注：" + words):
+        for lines in ([[text], PLAIN, *rows], [PLAIN, *rows, [text]]):
+            plan = _plain(*lines)
+            assert _currencies(plan) == [""] * 2 and len(_asked(plan)) == 1, text
+
+
+@pytest.mark.parametrize("words", ["可结汇", "支持外币", "本行支持外币账户", "支持美元账户结汇", "可办理美元结汇", "可开立美元账户", "如需开通美元账户请联系客户经理",
+                                   "外币业务请咨询95588", "本对账单不含外币账户", "购汇美元", "美元兑人民币汇率7.10"])
+def test_what_a_bank_offers_in_other_currencies_leaves_the_table_in_yuan(words):
+    rows = _row(day=1)[:5], _row(day=2)[:5]
+    for text in (words, "备注：" + words):
+        for lines in ([[text], PLAIN, *rows], [PLAIN, *rows, [text]]):
+            assert _currencies(_plain(*lines)) == ["CNY"] * 2, text
+
+
+@pytest.mark.parametrize("cells,name", [(["007731"], ""), (["A0012", "转账"], ""), (["合成乙", "007731"], "合成乙"), (["合成乙"], "合成乙")])
+def test_a_teller_s_number_moved_under_the_name_names_nobody(cells, name):
+    head = ["交易时间", "本方账号", "收付标志", "交易金额", "余额", "对方账号", "对方户名", "柜员号", "摘要"]
+    rows = [[f"2024-01-0{day} 10:00:00", OWN, "收", "10.00", f"{day}0.00", OTHER, "合成乙", teller, "转账"]
+            for day, teller in enumerate(("A0012", "A0012", "007731"), 1)]
+    last = ["2024-01-04 10:00:00", OWN, "收", "10.00", "40.00", OTHER, *cells]
+    text = "\n".join(",".join(line) for line in (head, *rows, last)) + "\n"
+    plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
+    assert [row["payer_name"] for row in plan["rows"]] == ["合成乙"] * 3 + [name]
+    assert (plan["rows"][-1]["payer_account"], str(plan["rows"][-1]["amount"])) == (OTHER, "10.00")

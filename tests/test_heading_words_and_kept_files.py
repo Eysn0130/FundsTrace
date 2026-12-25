@@ -109,6 +109,8 @@ def test_a_row_that_counts_says_which_way_the_money_went_or_asks(head, balances)
     details = {record["record_no"]: record["details"] for record in plan["records"]}
     for row in plan["rows"]:
         assert (row["self_account"] and row["self_account"] in (row["payer_account"], row["payee_account"])
+                # The columns of the payer and the payee say it themselves; the currency is asked about once in a table.
+                or all(row[f"{end}_account"] or row[f"{end}_name"] for end in ("payer", "payee"))
                 or table_amount_sign.QUESTION in details[row["_source_row"]])
 
 
