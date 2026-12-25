@@ -44,14 +44,17 @@ assert.equal(spawnSync('icacls', [at('outside')], { encoding: 'utf8' }).stdout, 
 // The app itself, with the full token, still works on its data.
 fs.appendFileSync(original, ''); fs.writeFileSync(original + '.2', 'x'); fs.renameSync(original + '.2', original + '.3'); fs.unlinkSync(original + '.3');
 
+// Which groups a visit over the local share carries
+const marked = Object.fromEntries([...groups, 'S-1-5-2', 'S-1-5-6', 'S-1-5-3', 'S-1-5-14', 'S-1-5-64-36', 'S-1-18-1'].map(sid => { const file = at('outside', 'marked-' + sid); fs.writeFileSync(file, 'x'); spawnSync('icacls', [file, '/inheritance:r', '/grant', '*' + sid + ':R'], { stdio: 'ignore' }); return [sid, file]; }));
 const report = at('outside', 'report.json');
 const inside = fileURLToPath(new URL('inside.mjs', import.meta.url));
 const done = run(['run', [...app, ...slot(0).off].join(','), '--', process.execPath, inside, JSON.stringify({ data: at('userData', 'data-v2'), original,
-  short: short.includes('~') ? short : null, home: at('userData', 'cases-v2', 'one'), other: at('userData', 'cases-v2', 'two'), outside: at('outside'), runner, report })]);
+  short: short.includes('~') ? short : null, home: at('userData', 'cases-v2', 'one'), other: at('userData', 'cases-v2', 'two'), outside: at('outside'), marked, runner, report })]);
 console.log('inside', done.status, done.stdout, done.stderr);
 const found = JSON.parse(fs.readFileSync(report, 'utf8'));
 const open = [...Object.entries(found.open).filter(([, value]) => value).map(([name]) => name), ...Object.entries(found.later).filter(([, file]) => fs.existsSync(file)).map(([name]) => name)];
-console.log(JSON.stringify(found, null, 1));
+for (const [name, value] of Object.entries(found.shares)) console.log('SHARE', name, JSON.stringify(value));
+for (const name of ['sddl', 'sddlFile', 'readOnlyOwn', 'writeOwnOld', 'task scheduler', 'WMI', ...Object.keys(found.works).filter(name => !found.works[name])]) console.log('NOTE', name, found.notes[name]);
 console.log('OPEN WAYS', open);
 console.log('BROKERS', Object.fromEntries(Object.entries(found.brokered).map(([name, file]) => [name, fs.existsSync(file)])));
 console.log('NOT WORKING', Object.entries(found.works).filter(([, value]) => !value).map(([name]) => name));
