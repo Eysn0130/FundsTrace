@@ -8,17 +8,21 @@ The check rests nothing on the answer. It reads the originals again and proves b
 balances, that the marked text stands in its cell, that it is not the account's own holder or number nor a ledger of the
 case, and that no listed word for somebody in between stands beside it. What the sentence means is judged, never proven:
 that the marked text is the whole name, that nobody stands between, that this is the other party. The claim
-(``ASSESSED``), the step (``party_basis``) and the sentence shown say so."""
+(``ASSESSED``), the step (``party_basis``) and the sentence shown say so.
+
+The cell is quoted as data (``shown_text``). One that talks about the review or its answer asks nothing at all: the step
+keeps its dot."""
 from hashlib import sha256
 from typing import NamedTuple
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import claims, evidence, registry, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
+from . import claims, evidence, registry, shown_text, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
 
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
-VERSION = "trace-named-party-v2"
+# v3: the cell is announced as data, and one that talks about the review is not asked about.
+VERSION = "trace-named-party-v3"
 OPTIONS = {"YES": "标出的是一个完整的名称或号码，并且就是这笔钱的实际对方", "NO": "标出的不完整、多带了字，或不是这笔钱的实际对方",
            "DEFER": "原句不足以判断，保留待核"}
 QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是谁。标出的名称或号码写在原表的对方栏里，"
@@ -26,7 +30,8 @@ QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是�
             "两点都成立才选 YES。方向为支出时，对方是实际收到这笔钱的人；方向为收入时，是实际付出这笔钱的人。"
             "经手、代办、见证、介绍、转交的人，或原定后来改了的人，都不是。只看原句写明的意思，不猜。不能确定选 DEFER。")
 claims.register_kinds({"trace_step_amounts", "trace_text_in_cell", "trace_name_not_own", "trace_no_listed_word"})
-registry.register_reasons({"named_party_unavailable", "named_party_not_single", "named_party_taken_back"}, kind="improvable")
+registry.register_reasons({"named_party_unavailable", "named_party_not_single", "named_party_taken_back",
+                           "named_party_text_steers"}, kind="improvable")
 
 
 class Prepared(NamedTuple):
@@ -58,15 +63,17 @@ def _prepare(case_id, anchor_id, revision):
     from .. import tracing
     if tracing.party_refused(case_id, trace_route.judgment_of(named)):
         return Prepared("named_party_taken_back")
+    at = [row["id"] for row in window.rows].index(named.row_id)
+    row, place = window.rows[at], window.cited[at]
+    if any(shown_text.kept(text, OPTIONS.values())[1] for text in (named.heading, named.value, row.get("self_name") or "")):
+        return Prepared("named_party_text_steers")
     # With the name taken as the party, nothing else may be open.
     settled = trace_route.rule_result(case_id, trace_route.with_judged(window, trace_route.judgment_of(named)))
     if (not settled or settled.get("open_peer") or settled["row_ids"] != result["row_ids"]
             or any(settled["proof"][key] != result["proof"][key] for key in ("lower", "upper", "total", "currency", "allocations"))):
         return Prepared("window_unproved")
-    at = [row["id"] for row in window.rows].index(named.row_id)
-    row, place = window.rows[at], window.cited[at]
     text = named.value[named.start:named.end]
-    head = {"标出内容所在格": f"C{named.column}", "标出的内容": text, "对方栏表头": named.heading, "整格原文": named.value,
+    head = {"说明": shown_text.PREFACE, "标出内容所在格": f"C{named.column}", "标出的内容": text, "对方栏表头": named.heading, "整格原文": named.value,
             "本方户名": row.get("self_name"), "方向": "支出" if at else "收入", "金额": str(row["amount"]), "币种": row["currency"]}
     dossier = evidence.dossier(VERSION, head, {"R0": {"原行": named.source_row, "place": place,
                                                       "cells": [[named.column, named.heading, named.value]]}},
