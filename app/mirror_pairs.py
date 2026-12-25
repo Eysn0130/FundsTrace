@@ -4284,12 +4284,73 @@ def pair_facts(case_id, decisions, rows):
     return facts
 
 
-def reopened(case_id, named):
-    """Whether the user's last word on these two records took an answer back: the pair is the user's to decide, and no
-    model's answer is written on it."""
-    said = [item for item in _decisions(case_id, absent=True).values()
-            if item["actor"] == "user" and set(named) <= item["sides"].keys()]
-    return bool(said) and max(said, key=lambda item: item["seq"])["verdict"] == "open"
+def reopened(case_id, pairs, classes=None):
+    """Those of these pairs of records whose last word by the user took an answer back: such a pair is the user's to
+    decide, and no model's answer is written on it. Read through every print of the two payments."""
+    pairs = {frozenset(map(int, pair)) for pair in pairs}
+    said = sorted((item for item in _decisions(case_id, absent=True).values() if item["actor"] == "user"),
+                  key=lambda item: item["seq"])
+    if not any(item["verdict"] == "open" for item in said):
+        return set()
+    classes = classes or _Classes(case_id)
+    found = set()
+    for pair in pairs:
+        prints = [set(classes.of(flow_id)) for flow_id in pair]
+        last = [item["verdict"] for item in said if all(item["sides"].keys() & of for of in prints)]
+        if last and last[-1] == "open":
+            found.add(pair)
+    return found
+
+
+def _taken_back(case_id, stated, members):
+    """What taking back the answers on these payer and payee records writes: ``(opens, kept)``.
+
+    ``opens`` lists ``(members with their sides, decision taken back)``. An answer may stand on any print of a
+    payment, so every print is named. An older answer that a "same" taken back had replaced, on another print of
+    one of these payments, goes with it: it does not return.
+    ``kept`` lists ``(pair, fact, sides)`` to be stated again, each on its own and in this order: the other
+    pairs those decisions spoke about, so that no decision remains that still says, for one part, what was
+    taken back (a package carries decisions whole), and every later answer about one of these payments, so
+    that the order the answers were given in stays."""
+    facts, rows, decisions = _standing(case_id)
+    classes = _Classes(case_id)
+    sides = {copy: members[flow_id] for flow_id in stated for copy in classes.of(flow_id)}
+    taken = {pair for pair in facts if {sides.get(flow_id) for flow_id in pair} == {"payer", "payee"}}
+    order = {pair: decisions[fact[1]]["seq"] for pair, fact in facts.items()}
+    opens = [(sides, key) for key in {facts[pair][1] for pair in taken}]
+    if any(facts[pair][0] == "same" for pair in taken):
+        shown = _onto_representatives(case_id, facts, rows, decisions, classes)[0]
+        ends = {classes.rep(flow_id) for pair in taken for flow_id in pair}
+        hidden = defaultdict(set)
+        for pair in facts.keys() - taken:
+            target = frozenset(map(classes.rep, pair))
+            if len(target) == 2 and target not in shown:
+                hidden[target].add(pair)
+        # One replaced answer may itself have replaced another.
+        while target := next((target for target in hidden if target & ends), None):
+            ends |= target
+            pairs = hidden.pop(target)
+            said = {flow_id: side for pair in pairs for flow_id, side in decisions[facts[pair][1]]["sides"].items()}
+            prints = {copy: said[flow_id] for flow_id in frozenset().union(*pairs) for copy in classes.of(flow_id)}
+            opens += [(prints, key) for key in {facts[pair][1] for pair in pairs}]
+            taken |= pairs
+    # Also an older decision a later answer had replaced for this part only.
+    spoken = {key for key in {fact[1] for fact in facts.values()} for prints, _ in opens
+              if {side for flow_id, side in decisions[key]["sides"].items() if flow_id in prints} == {"payer", "payee"}}
+    kept = {pair for pair, fact in facts.items() if pair not in taken and fact[1] in spoken}
+    while True:
+        first = {}
+        for pair in kept:
+            for flow_id in map(classes.rep, pair):
+                first[flow_id] = min(order[pair], first.get(flow_id, order[pair]))
+        later = {pair for pair in facts.keys() - taken - kept
+                 if any(first.get(classes.rep(flow_id), order[pair]) < order[pair] for flow_id in pair)}
+        if not later:
+            break
+        kept |= later
+    return sorted(opens, key=lambda item: (decisions[item[1]]["seq"], sorted(item[0]))), [
+        (pair, facts[pair], decisions[facts[pair][1]]["sides"])
+        for pair in sorted(kept, key=lambda pair: (order[pair], sorted(pair)))]
 
 
 def _present(case_id, flow_ids):
@@ -5350,8 +5411,11 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             raise changed
         facts = json.loads(rows[0]["facts_json"])
         standing, _ = _standing_facts(case_id)
-        if verdict == "open" and not any(pair <= named for pair in standing):
-            raise ServiceError(409, "mirror_pair_not_judged", "这里没有可以撤回的认定")
+        opens, kept_answers = [], []
+        if verdict == "open":
+            opens, kept_answers = _taken_back(case_id, named, members)
+            if not opens:
+                raise ServiceError(409, "mirror_pair_not_judged", "这里没有可以撤回的认定")
         if scope == "pair":
             if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
                 raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
@@ -5396,6 +5460,10 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                                    f"建议配对不能配齐全部成员（两侧条数不同或有记录配不上），不能整组认定为同一批；{pair_hint}")
             # Record IDs are renumbered across case packages; keep only facts.
             facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
+        if verdict == "open":
+            # One row for each answer taken back: ``supersedes`` names one.
+            stated = [sorted(sides) for sides, _ in opens]
+            members = {flow_id: side for sides, _ in opens for flow_id, side in sides.items()}
         if verdict == "same":
             # A number the tables tie to another account, or to several, is a binding (F48): the
             # answer cannot make it this account's.
@@ -5418,7 +5486,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         if actor == "model":
             if (not model_proof or scope != "pair" or verdict != "same"
                     or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
-                    or _user_paired(case_id, named) or reopened(case_id, named)):
+                    or _user_paired(case_id, named) or reopened(case_id, [named])):
                 raise changed
             basis["model_proof"] = model_proof
         elif verdict != "open":
@@ -5427,8 +5495,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
         for offset, stated_members in enumerate(stated):
             decision_ids.append(uuid4().hex)
-            replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
-                             if pair <= set(stated_members)), None)
+            replaced = opens[offset][1] if opens else next(
+                (fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
+                 if pair <= set(stated_members)), None)
             db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
                     created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
                  [case_id, decision_ids[-1], seq + offset, verdict, actor, rows[0]["score_same"], basis, POLICY, now, replaced])
@@ -5436,6 +5505,17 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                     sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
                 [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
+        for offset, (pair, (_, kept_id), sides) in enumerate(kept_answers, seq + len(stated)):
+            again = uuid4().hex
+            db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
+                    created_at_utc,supersedes) select case_id,?,?,verdict,actor,score_same,basis_json,policy,?,?
+                    from mirror_decisions where case_id=? and decision_id=?""",
+                 [again, offset, now, kept_id if any(kept_id == key for _, key in opens) else None, case_id, kept_id])
+            origins = _sources(case_id, pair)
+            db.executemany("""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
+                    sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
+                [(case_id, again, flow_id, sides[flow_id], *source)
+                 for flow_id in sorted(pair) for source in (sorted(origins.get(flow_id, ())) or [("", 0, "", "")])])
         decision_id = decision_ids[0]
         aliases = card_aliases(case_id)
         changed_cards = {tuple(map(account_keys.full_number, pair)) for pair in answered_cards(case_id) ^ answered}

@@ -3,6 +3,7 @@ domain's check of the originals (`claims.Verified`) may publish it. Never
 submit a user's judgment."""
 from dataclasses import replace
 from hashlib import sha256
+from itertools import combinations
 import json
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -392,6 +393,8 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
 
     def publish(code, _grant):
         plan, witness = targets[code]
+        if mirror_pairs.reopened(case_id, combinations(map(int, members), 2)):
+            return False  # The user took an answer about these records back.
         outcome = trial_pair_decision.adopt(case_id, body, digest, plan, (witness,))
         if not outcome:
             return False

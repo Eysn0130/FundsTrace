@@ -277,12 +277,14 @@ def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, requi
         group = mirror_pairs._group_pairs(case_id, key)
         if not group or set(group.rows) != set(map(int, members)):
             return
-        if len(members) == 2 and mirror_pairs.reopened(case_id, set(group.rows)):
+        if len(members) == 2 and mirror_pairs.reopened(case_id, [group.rows]):
             return unavailable(_REOPENED)
+        classes = mirror_pairs._Classes(case_id)
+        # What either print of a payment writes counts for it.
         if facts.get("unnamed") == "no_number" and not db.q_raw("""select 1 from flows where case_id=?
                 and id in (select unnest(?::bigint[])) and trim(coalesce(
                     case when self_account=payer_account then payee_name else payer_name end,''))<>'' limit 1""",
-                [case_id, list(group.rows)]):
+                [case_id, [copy for flow_id in group.rows for copy in classes.of(flow_id)]]):
             return unavailable(_SILENT)
         # One posting on each side has its own bounded check of the unread rows (unread_postings).
         if (len(members) != 2 or not MODEL_PATH) and pending_clock.over_budget(case_id):
@@ -311,6 +313,9 @@ def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, requi
             if found and not found["judged"]:
                 options[alias] = f"{side} #{index}，原第 {entry['source_row']} 行"
                 targets[alias] = pair
+        for pair in mirror_pairs.reopened(case_id, targets.values(), classes) if len(members) > 2 else ():
+            alias = next(alias for alias, target in targets.items() if set(target) == pair)
+            del options[alias], targets[alias]
         if not targets:
             # In the background the position must end with a reason, or it would be asked for ever.
             return unavailable("pair_shape_unsupported") if owner is None else None

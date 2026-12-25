@@ -1435,7 +1435,8 @@ test('a dual check shares one polling budget and names the check still running',
 
 test('a check that read the originals to the end says so, never that it is unfinished', async () => {
   for (const [reason, reason_class, said] of [['review_abstained', 'unfinished', /同笔待核 · 已核对完，原件写的内容不足以判定/],
-    ['pair_nothing_written', 'undecidable', /两行都没写对方是谁，也没有流水号/], ['review_timeout', 'unfinished', /尚未查完/]]) {
+    ['pair_nothing_written', 'undecidable', /两行都没写对方是谁，也没有流水号/],
+    ['pair_reopened', 'undecidable', /同笔待核 · 已撤回认定，由你判定$/], ['review_timeout', 'unfinished', /尚未查完/]]) {
     const h = harness(), data = result(), card = result();
     data.review.model_check = pairCheck; card.review.model_check = { ...pairCheck, state: 'unresolved' };
     let reads = 0;

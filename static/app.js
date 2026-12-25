@@ -8973,7 +8973,8 @@ function confirmedContextPair(previous, card, position) {
 // Why a check ended without a result. A review that read the originals to the end and could not tell is finished,
 // whatever class its reason has: it must not read as if it were still to come.
 function contextCheckWhy(row) {
-  return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号' }[row?.reason]
+  return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号',
+    pair_reopened: '已撤回认定，由你判定' }[row?.reason]
     || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
 }
 
