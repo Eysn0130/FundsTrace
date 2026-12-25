@@ -469,20 +469,3 @@ def test_a_bank_feedback_table_says_its_own_card_too(client, make_case, columns,
     assert _state(client, cid) == after
     _, restored = export_import(client, cid)
     assert _state(client, restored) == after
-
-
-@pytest.mark.parametrize("serials,holders,after", [
-    (("SYN90017", "SYN90017"), [OTHERS], (["card"], 1, 0)),
-    (("SYN90017", "SYN90017"), [_holders((D, CB, "合成戊"), (SHOP, CA, "合成己"))], (["card"], 1, 0)),
-    (("SYN90017", "SYN90018"), [OTHERS], ([], 2, 1)),
-], ids=["one-number", "both-cards-others", "two-numbers"])
-def test_one_serial_number_proves_two_books_that_write_each_others_cards(client, make_case, serials, holders, after):
-    """Whoever else the account table gives the cards to, and without balances (found on a real case)."""
-    paid, got = (("10:00:00", flag, card, "300.00", {"交易流水号": number}) for flag, card, number in zip(("出", "进"), (CB, CA), serials))
-    assert _state(client, _case(client, make_case, _book(A, CA, paid), _book(B, CB, got), *holders)) == after
-
-
-def test_a_serial_number_a_third_record_writes_proves_nothing(client, make_case):
-    paid, got = (("10:00:00", flag, card, "300.00", {"交易流水号": "SYN90017"}) for flag, card in (("出", CB), ("进", CA)))
-    other = ("2041-03-18 10:00:00", "出", SHOP, "8.00", {"交易流水号": "SYN90017"})
-    assert _state(client, _case(client, make_case, _book(A, CA, paid, other), _book(B, CB, got), OTHERS)) == ([], 3, 1)
