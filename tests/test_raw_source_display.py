@@ -172,7 +172,7 @@ def test_mixed_confirmed_event_and_original_observation_keep_three_sources_and_t
     cid = make_case('SYN mixed event and source')
     raw = transaction('SYN-A', **{'交易流水号': 'SYN-RAW-EXTRA1', '交易金额': '7.00',
         **{header: '' for header in event_resolution.HEADERS.values()}})
-    rows = imported(client, cid, pair('SYN-MIXED') + [raw])
+    rows = imported(client, cid, pair('SYN-MIXED1') + [raw])
     graph = tracked_graph(client, cid, rows)
     edge, = graph['edges']
     assert (edge['cnt'], edge['total']) == (2, '107.00')
@@ -210,9 +210,9 @@ def test_pending_source_list_keeps_tracked_original_after_later_event_conflict(c
     from test_folder_evidence import accepted
     from test_export_integrity import workbook, records
     cid = make_case('SYN pending counterpart under conflict')
-    rows = imported(client, cid, pair('SYN-PENDING-CONFLICT')[:1])
+    rows = imported(client, cid, pair('SYN-PENDING-CONFLICT1')[:1])
     tracked_graph(client, cid, rows)
-    accepted(client, cid, [('conflict.csv', csv_rows(pair('SYN-PENDING-CONFLICT', '101.00')[:1]))], scope_bank=None)
+    accepted(client, cid, [('conflict.csv', csv_rows(pair('SYN-PENDING-CONFLICT1', '101.00')[:1]))], scope_bank=None)
     pending, = records(workbook(client, cid)['待调取账号'])
     assert pending['账号'] == 'SYN-B'
     assert pending['转入笔数'] == '1' and pending['转入金额'] == pending['交易总额'] == '100.00'

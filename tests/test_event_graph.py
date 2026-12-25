@@ -101,7 +101,7 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     assert "event_summary" not in projection(client, cid)["edges"][0]
     # A same-case projection now exists, but these selected rows have no
     # declaration. Neither unselected nor foreign confirmed events may leak.
-    imported(client, cid, pair("SYN-UNTRACKED", "3.00", day="02"))
+    imported(client, cid, pair("SYN-UNTRACKED1", "3.00", day="02"))
     foreign = imported(client, other, pair("SYN-E1", "999.00"))
     edge["ids"] += [row["id"] for row in foreign]
     edge["event_summary"] = {"stale": True}

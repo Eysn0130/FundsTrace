@@ -221,6 +221,8 @@ def test_a_word_in_the_event_reference_names_no_event(client, database, make_cas
     assert state(earlier) == (0, [])
     kept = database.q_raw("select details_json from import_records where case_id=?", [earlier])
     assert sum(word in row["details_json"] for row in kept) == 2
+    assert not event_resolution.declared_references(earlier, [row["id"] for row in database.q_raw(
+        "select id from flows where case_id=?", [earlier])])
     rebuilt = []
     monkeypatch.setattr(event_resolution, "rebuild", lambda case_id, **_: rebuilt.append(case_id))
     event_resolution.ensure_bank_projection()
