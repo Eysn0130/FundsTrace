@@ -204,6 +204,11 @@ def mcp(store, tool=None, args=None):
         return body["result"]
 
 
+# How long the engine lets one embedding request take, in seconds. While a conversation or the review has the model,
+# the relay holds the request; the engine's own 60 seconds and three repeats would end the import instead.
+EMBEDDING_WAIT = 21600
+
+
 class WeKnora:
     """REST control plane. Keys are unique to this workspace."""
     def __init__(self, root, engine):
@@ -213,6 +218,7 @@ class WeKnora:
         self.proc = None
         self.token = None
         self.kb = None
+        self.embedding = None  # the one model whose own route may be used, see keep_waiting
 
     def environment(self, keys, *, register=False):
         env = clean_env(self.root)
@@ -242,8 +248,11 @@ class WeKnora:
                 shutil.copytree(self.engine / name, dest)
         config = self.root / "config/config.yaml"
         cfg = config.read_text("utf8")
-        if 'host: "0.0.0.0"' in cfg:
-            config.write_text(cfg.replace('host: "0.0.0.0"', 'host: "127.0.0.1"', 1), encoding="utf8")
+        # One document may wait for the model for hours (EMBEDDING_WAIT).
+        local = cfg.replace('host: "0.0.0.0"', 'host: "127.0.0.1"', 1).replace(
+            "document_process_timeout: 2h\n", "document_process_timeout: 24h\n", 1)
+        if local != cfg:
+            config.write_text(local, encoding="utf8")
         if 'host: "127.0.0.1"' not in config.read_text("utf8"):
             raise RuntimeError("Missing local-only server configuration")
         env = self.environment(keys, register=register)
@@ -278,7 +287,8 @@ class WeKnora:
     def api(self, path, body=None, method=None, **kwargs):
         route = path.partition("?")[0]
         # A dot segment could be normalized by the engine's router into another route.
-        if (not any(pattern.fullmatch(route) for pattern in ROUTES)
+        own = bool(self.embedding) and route == "/models/" + self.embedding
+        if (not own and not any(pattern.fullmatch(route) for pattern in ROUTES)
                 or {".", ".."} & {unquote(part) for part in route.split("/")}):
             raise ValueError("Engine route not allowed: " + route)
         out = request(self.p, "/api/v1" + path, body, self.token, method, **kwargs)
@@ -295,7 +305,8 @@ class WeKnora:
         if embedding:
             emb = self.api("/models", {"name": embedding, "type": "Embedding", "source": "remote",
                 "parameters": {"provider": "openai", "base_url": f"http://{LOOP}:{gateway}/v1",
-                               "api_key": key, "embedding_parameters": {"dimension": 1024}}})
+                               "api_key": key, "embedding_parameters": {"dimension": 1024},
+                               "spec": {"compat": {"request_timeout_seconds": EMBEDDING_WAIT}}}})
             embed_id = emb["id"]
         knowledge = self.api("/knowledge-bases", {
             "embedding_model_id": embed_id,
@@ -318,6 +329,27 @@ class WeKnora:
             raise ValueError("Unexpected endpoint scope")
         return {"model": model_id, "embedding": embed_id, "kb": self.kb, "mcp": reader["path"],
                 "bearer": reader["token"]}
+
+    def keep_waiting(self, embedding):
+        """Give the embedding model of a library made by an earlier version the same time to wait for its turn."""
+        if not embedding:
+            return
+        self.embedding = embedding
+        path = "/models/" + embedding
+        before = self.api(path)
+        stored = before["parameters"]
+        spec = stored.get("spec") or {}
+        compat = spec.get("compat") or {}
+        if compat.get("request_timeout_seconds") == EMBEDDING_WAIT:
+            return
+        wanted = {**stored, "spec": {**spec, "compat": {**compat, "request_timeout_seconds": EMBEDDING_WAIT}}}
+        # The engine keeps the stored key. It takes the description from the request, so that is sent back too.
+        self.api(path, {"name": before["name"], "type": before["type"], "source": before["source"],
+                        "description": before.get("description") or "", "parameters": wanted}, "PUT")
+        after = self.api(path)
+        if (after["parameters"] != wanted
+                or any(before.get(k) != after.get(k) for k in ("id", "name", "type", "source", "description"))):
+            raise ValueError("Embedding model settings were not kept")
 
     def upload(self, name, data):
         boundary = "ftlab" + secrets.token_hex(16)

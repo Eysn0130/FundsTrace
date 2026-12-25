@@ -262,7 +262,7 @@ main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻
 
 纯说明文档免业务测试，仍核对差异、引用、路径和必要源码事实。脚本、配置和样例数据按实际用途检查。各层的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`.agents/skills/` 中的技能及配套文件、`resources/review-skills/` 中的产品复核规程和[三域决策与验收](docs/decision-acceptance.md)都是执行输入，先于 Markdown 豁免选中 Python、React、Desktop 三组。共享配置和未知源码路径保守扩大检查。
 
-汇总检查始终回报结果，跑过全量或无需 Python 时以 `PR required` 报告。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，汇总结果改以“自身检查（全量待车次）”报告，绿色表示本 PR 自身的检查已通过，红色须修复。此时没有 `PR required` 结果，GitHub 显示它仍在等待，PR 不能合并，漏跑全量的改动进不了 main。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
+汇总检查始终回报结果，跑过全量或无需 Python 时以 `PR required` 报告。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，汇总结果改以“自身检查（全量待车次）”报告，绿色表示本 PR 自身的检查已通过，红色须修复。此时没有 `PR required` 结果，GitHub 显示它仍在等待，PR 不能合并，漏跑全量的改动进不了 main。合入 `train/` 分支的 PR 与该分支比较来选检查，不跑全量，结果一律以“自身检查（全量待车次）”报告，因为该提交还带着车次里未经全量的改动。把这种 PR 改投 main 后，须再推送一次才会开始检查。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
 
 检查选择按整个实际交付候选的变化集合判断，包含实际新增文件。`ci.py plan` 读取提交间 diff；未提交候选须另核对实际 tracked／staged／untracked 清单，不能以 `HEAD...HEAD` 空 diff 宣称无需检查。普通说明修正且选择器未变、无新 CI 疑点时，不额外要求本机重跑分类器测试；远端既有 required 门槛仍保留。
 

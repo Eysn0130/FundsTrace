@@ -343,3 +343,52 @@ def test_a_sheet_or_a_file_named_after_the_account_names_the_own_side():
         data.seek(0)
         plan = table_import.parse(data, suffix=".xlsx", _source_name=file, _structure_reading=True, _amount_sign=True)
         assert {row["self_account"] for row in plan["rows"]} == {STATED} and len(plan["rows"]) == 4, (sheet, file)
+
+
+# Balances named by their own heading (table-structure-reading-v16)
+@pytest.mark.parametrize("name", ["本次余额", "结存余额", "本次余额(元)"])
+def test_a_heading_that_names_the_balance_is_read_without_a_question(name):
+    known, plain = _read(_head(结余="余额")), _read(_head(结余=name))
+    assert [row["balance"] for row in plain["rows"]] == [row["balance"] for row in known["rows"]]
+    assert all(row["balance"] is not None for row in plain["rows"])
+
+
+def test_the_balance_now_and_a_serial_number_that_may_count_rows_are_left_to_a_question():
+    for name in ("当前余额", "当前账面余额", "账面余额"):
+        assert not any(row["balance"] for row in _read(_head(结余=name))["rows"])
+    for name in ("流水序号", "交易流水序号", "业务流水", "系统流水", "核心流水", "业务流水号"):
+        assert not any(row["trade_no"] for row in _read(_head(name, 凭证号="柜员"), lambda i: (f"8{i * 37:06d}",))["rows"])
+
+
+def test_an_earlier_reading_still_reads_its_own_stamps():
+    rows = "\n".join(["交易时间,本方账号,借贷标志,交易金额,对方账号", *(
+        f"2020-01-{n + 1:02d}-03.04.05.123456,SYN-A,贷,{n + 1}.00,SYN-B{n}" for n in range(12))]).encode()
+    for version in (15, True):
+        plan = table_import.parse(io.BytesIO(rows), suffix=".csv", _structure_reading=version, _amount_sign=True)
+        assert len(plan["rows"]) == 12, version
+
+
+@pytest.mark.parametrize("name,number", [
+    ("流水序号", lambda n: str(n + 1)), ("业务流水", lambda n: str(n + 1)), ("业务流水", lambda n: str(100001 + n)),
+    ("业务流水", lambda n: str(20260405000001 + n))])
+@pytest.mark.parametrize("headers", [1, 2])
+def test_two_exports_that_number_their_own_rows_count_their_common_postings_once(client, make_case, name, number, headers):
+    from test_automatic_table_import import preview
+    from test_folder_evidence import complete
+    case = make_case()
+    for part, places in enumerate((range(0, 12), range(5, 20))):
+        rows = [f"2026-01-{place + 1:02d} 10:0{place % 6}:00,SYN-A,合成甲,贷,{place * 7 + 100}.00,SYN-B{place},合成乙{place},{number(n)}"
+                for n, place in enumerate(places)]
+        content = "\n".join([f"交易时间,本方账号,本方户名,借贷标志,交易金额,对方账号,对方户名,{name}"] * headers + rows).encode()
+        complete(client, case, preview(client, case, content, f"synthetic-{part}.csv"), ready=True)
+    found = client.get(f"/api/v1/cases/{case}/flows").json()
+    assert len(found["items"]) == 20
+
+
+def test_it_does_not_compete_with_a_registered_heading_nor_with_its_own_kind():
+    known = _read(_head(结余="余额"))
+    beside = _read(_head("结存余额", 结余="余额"), lambda i: ("9.00",))
+    assert [row["balance"] for row in beside["rows"]] == [row["balance"] for row in known["rows"]]
+    # Two of them, and nothing says which: neither is taken.
+    twins = _read(_head("结存余额", 结余="本次余额"), lambda i: ("9.00",))
+    assert len(twins["rows"]) == len(known["rows"]) and not any(row["balance"] for row in twins["rows"])

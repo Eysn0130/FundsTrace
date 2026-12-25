@@ -215,20 +215,26 @@ def test_column_question_keeps_original_values_positions_and_the_single_target()
 
 
 def test_a_wide_source_can_drop_context_but_never_a_target_or_part_of_a_value():
-    columns = [Column(n, f"原列{n}", ("合成" * 70, f"原文{n}", None), None) for n in range(1, 56)]
+    # Figures of sixty digits fill the budget; a cell with words is shown only in the asked column.
+    wide = 70
+    columns = [Column(n, f"原列{n}", ("9" * 60, f"原文{n}", None), None) for n in range(1, wide + 1)]
 
     def ask(n):
         return import_columns.column_material(n, columns, ("direction",), header_row=4, sample_rows=[5, 6, 7])
 
-    for n in (1, 35, 55):
+    for n in (1, 35, wide):
         asked = ask(n)
-        assert 1 <= asked.counts["columns_sent"] < asked.counts["columns_total"] == 55
-        assert asked.counts["columns_omitted"] == 55 - asked.counts["columns_sent"]
-        assert asked.open_columns == asked.shown_columns < asked.review_columns == set(range(1, 56))
-        assert asked.counts["review_columns_omitted"] == 55 - len(asked.shown_columns)
-        assert f'待判 R4C{n}表头="原列{n}" 样值 R5C{n}="' + "合成" * 70 + '"' in asked.text
-        assert f'R6C{n}="原文{n}"' in asked.text
+        assert 1 <= asked.counts["columns_sent"] < asked.counts["columns_total"] == wide
+        assert asked.counts["columns_omitted"] == wide - asked.counts["columns_sent"]
+        assert asked.open_columns == asked.shown_columns < asked.review_columns == set(range(1, wide + 1))
+        assert asked.counts["review_columns_omitted"] == wide - len(asked.shown_columns)
+        assert f'待判 R4C{n}表头="原列{n}" 样值 R5C{n}="' + "9" * 60 + '"' in asked.text
+        assert f'R6C{n}="原文{n}"' in asked.text and asked.text.count('="原文') == 1
         assert len(asked.text + asked.question) + sum(len(k + v) for k, v in asked.options.items()) <= 6700
-    columns[-1] = Column(55, "过长", ("单" * 7000, "", None), None)
-    assert ask(55) == OVER_BUDGET
-    assert "过长" not in ask(54).text
+    # A heading is quoted whole: one too long for the budget drops its column, and as the target ends the question.
+    columns[-1] = Column(wide, "过长" * 3500, ("1", "", None), None)
+    assert ask(wide) == OVER_BUDGET
+    assert "过长" not in ask(wide - 1).text
+    # The asked column's own text is quoted whole as well; beside another question it is one marker.
+    columns[-1] = Column(wide, f"原列{wide}", ("单" * 7000, "", None), None)
+    assert ask(wide) == OVER_BUDGET and f'"原列{wide}"' in ask(wide - 1).text and "单单" not in ask(wide - 1).text

@@ -30,7 +30,7 @@ function FileDetails({book,doc,select,byFile,history}){
       <dl>
         <dt><Stack size={14} aria-hidden/>类型</dt><dd className="filetype"><DocIcon doc={doc} size={17}/>{sourceType(doc).toUpperCase()}</dd>
         <dt><FileText size={14} aria-hidden/>文件大小</dt><dd>{doc.bytes.toLocaleString()} B</dd>
-        <dt><List size={14} aria-hidden/>原文位置</dt><dd>{doc.locations.length} 处</dd>
+        <dt><List size={14} aria-hidden/>原文位置</dt>{doc.unavailable?<dd className="warn">原件损坏或缺失</dd>:<dd>{doc.locations.length} 处</dd>}
         {doc.parts?.length>1&&<><dt><Stack size={14} aria-hidden/>分段提炼</dt><dd>{doc.parts.length} 段</dd></>}
         {Object.keys(doc.scans||{}).length>0&&<><dt><ScanOcrIcon size={14} aria-hidden/>本机识别</dt>
           <dd className="warn">{Object.keys(doc.scans).length} 页待核图</dd></>}

@@ -68,6 +68,7 @@ export const reviewReason={
   payment:'现有原文不足以证明款项到账。',amount:'草稿中的金额与原件不一致。',
   identifier:'原文中没有找到草稿引用的完整编号。',title:'生成标题或地址包含原文未证实的说法。',
   name:'原文没有写明这个姓名到哪个字为止，请对照原件核实是谁。',
+  source:'依据的原件已损坏或缺失，内容暂不显示。打开下方来源补回原件后恢复。',
   scan:'涉及本机识别稿，请对照原始图像核实。'
 }
 export function prepare(view) {

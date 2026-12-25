@@ -137,6 +137,10 @@ function Library({b,initial}){
     const result=await post(path,value)
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
     if(path==='draft'&&value.stamp===b.stamp)b.draftRevision=result.draft_revision
+    if(path==='supply'){
+      publish(result.manifest,{source:value.get('id')})
+      say('原件已补回，与导入时一致。')
+    }
     if(path==='status'){
       if(typeof result?.busy!=='boolean')throw Error('无法核对当前会话。')
       lastStatus.current=performance.now()
@@ -245,7 +249,7 @@ function Library({b,initial}){
         const reasons={capacity:'没有足够的空间留存上一版。',stale:'核对对象已改变。',source:'原件或定位信息已改变。',
           protected_note:'提炼会改变已有笔记或页面修订，已停止。',model_budget:'模型未能处理完整内容，请拆分文档或切换模型。',
           missing_wiki:'有片段没有生成可回查的 Wiki，请拆分文档后重试。',no_evidence:'没有查到可核实的原文。',
-          length:'文件超过提炼范围。',model_failed:'本机模型处理这份资料时连续 3 次异常退出，可稍后重试或拆分资料。',dangling_link:'未能建立准确的反向链接。',shutdown:'未能安全关闭本机引擎。'}
+          length:'文件超过提炼范围。',model_unanswered:'本机模型没有答完这份资料，可稍后重试。',model_failed:'本机模型处理这份资料时连续 3 次异常退出，可稍后重试或拆分资料。',dangling_link:'未能建立准确的反向链接。',shutdown:'未能安全关闭本机引擎。'}
         say((reasons[current.reason]||'处理未完成。')+'已保留上一版本。','error')
       }
     }catch(e){
@@ -255,6 +259,8 @@ function Library({b,initial}){
   useEffect(()=>{
     if(initial.interrupted?.discarded)say('上次处理未完成，已清理未发布的临时副本。原版本仍可使用。','warning')
     if(initial.interrupted?.retained)say('有临时副本未能安全识别，已原样保留。','warning')
+    const lost=initial.view.documents.filter(d=>d.unavailable)
+    if(lost.length)say('《'+lost[0].name+'》'+(lost.length>1?'等 '+lost.length+' 份资料的':'的')+'原件已损坏或缺失，依据它的条目暂不显示，其余照常使用。打开这份资料即可补回原件。','warning')
     if(initial.recovered)say('已找回未写入的草稿。请打开草稿检查并保存。','warning')
     inspect(++poll.current,false)
     return ()=>{poll.current++;clearTimeout(clock.current)}
