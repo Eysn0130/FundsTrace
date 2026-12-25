@@ -1,6 +1,7 @@
 """Who paid whom, told by the program alone. Synthetic books with independent sums."""
 from datetime import date
 import io
+import re
 import zipfile
 
 from openpyxl import Workbook
@@ -157,6 +158,63 @@ def test_one_of_several_alike_is_not_named_as_the_only_one(client, make_case):
     tool = canvas_flows.Flows(canvas_flows.Facts(question="最大的一笔是哪笔？"), print)
     text = tool.read(case_database.snapshot(cid), {"order": "金额从大到小", "limit": 1})
     assert "**CNY 金额最大的有 2 笔，金额相同**，其中一笔：2026-03-02 09:00:00，" in text and "的一笔**" not in text
+    case_database.release(cid)
+
+
+def _taken(client, cid, files):
+    accepted(client, cid, [(name, csv_rows([
+        {"交易流水号": number, "交易时间": when, "本方账号": "SYN-A", "付款账号": "SYN-A", "收款账号": "SYN-B",
+         "交易金额": amount, "交易币种": "CNY"} for number, when, amount in rows])) for name, rows in files.items()], scope_bank=None)
+    return case_database.snapshot(cid)
+
+
+@pytest.mark.parametrize("question,order,said", [
+    ("最早的一笔是哪笔？", "时间从早到晚", "**最早的在 2026-03-01**，当天有 2 笔，其中 1 笔没有写明时刻，分不出先后。"),
+    ("最晚的一笔是哪笔？", "时间从晚到早", "**最晚的一笔**：2026-03-05（没有写明时刻），"),
+])
+def test_a_day_without_its_hour_is_not_told_as_midnight(client, make_case, question, order, said):
+    cid = make_case("Synthetic hours")
+    snap = _taken(client, cid, {"a.csv": [("SYN-1", "2026-03-01 08:00:00", "9.00"), ("SYN-2", "2026-03-04 00:00:00", "8.00")],
+                                "b.csv": [("SYN-3", "2026-03-01", "7.00"), ("SYN-4", "2026-03-05", "6.00")]})
+    tool = canvas_flows.Flows(canvas_flows.Facts(question=question), print)
+    text = tool.read(snap, {"order": order, "limit": 1})
+    assert said in text and text.count("**最") == 1
+    case_database.release(cid)
+
+
+def test_the_largest_few_are_not_lost_in_a_longer_list_by_time(client, make_case):
+    cid = make_case("Synthetic orders")
+    snap = _taken(client, cid, {"a.csv": [(f"SYN-{n}", f"2026-03-{n:02} 09:00:00", f"{1000 + n if n in (3, 6) else n}.00") for n in range(1, 13)]})
+    for longer, tables in (({"order": "时间从早到晚", "limit": 8}, 2), ({"order": "时间从早到晚", "limit": 20}, 2), ({"order": "金额从大到小", "limit": 8}, 1)):
+        tool = canvas_flows.Flows(canvas_flows.Facts(question="金额排前两名的是哪几笔？"), print)
+        for given in ({"order": "金额从大到小", "limit": 2}, longer):
+            tool.read(snap, given)
+        assert canvas_answer.answer(tool.facts, "[[R1]]").count("原件位置") == tables, longer
+    case_database.release(cid)
+
+
+def test_the_pair_asked_for_stays_first_when_a_longer_list_takes_it_in(ask):
+    asked = ask()
+    asked.facts.question = "合成甲付给合成戊咨询多少？"
+    for limit in (1, 5):
+        asked(payer="合成甲", payee="合成戊咨询", order="金额从大到小", limit=limit)
+    assert asked.facts.first
+    for given in ({"over": "1000"}, {"under": "3000"}, {"over": "2000"}, {"currency": "USD"}):
+        asked(**given)
+    shown = asked.answer(f"[[R{len(asked.facts.blocks)}]]")
+    assert shown.startswith("**付款方：合成甲；收款方：合成戊咨询**"), shown[:200]
+
+
+def test_a_file_name_is_no_link_of_its_own(client, make_case):
+    cid = make_case("Synthetic names")
+    row = {"交易流水号": "SYN-1", "交易时间": "2026-03-01 08:00:00", "本方账号": "SYN-A", "付款账号": "SYN-A", "收款账号": "SYN-B",
+           "交易金额": "9.00", "交易币种": "CNY"}
+    complete(client, cid, preview(client, cid, csv_rows([row]), "[点此](https:e.example)流水.csv"))
+    snap = case_database.snapshot(cid)
+    tool = canvas_flows.Flows(canvas_flows.Facts(), print)
+    tool.read(snap, {"trade_no": "SYN-1", "original": True})
+    assert "原格：" in tool.facts.blocks[0] and not re.search(r"(?<!\\)\]\((?!ftrow:\d+\))", tool.facts.blocks[0])
+    assert canvas_answer.answer(tool.facts, "[点此](ftrow:9)", True).endswith("点此")
     case_database.release(cid)
 
 

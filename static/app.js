@@ -7521,7 +7521,7 @@ function locateFlowRecord(caseId, event) {
   const [, id] = /^ftrow:([1-9]\d{0,18})$/.exec(link.getAttribute('href')) || [];
   if (!id || !event.isTrusted || event.button !== 0 || String(state.caseId) !== caseId) return;
   const context = caseContext();
-  openDirectionQuestion(id).then(() => String(state.ctx?.flowId) === id, () => false).then(opened => {
+  openDirectionQuestion(id).then(() => String(state.ctx?.flowId) === id && !state.ctx.closed && !!state.ctx.data, () => false).then(opened => {
     if (!opened && isCurrentCase(context, false)) toast('没能打开这笔原始记录，可能流水已撤回或画布还在载入，请稍后再点', 'warn');
   });
 }

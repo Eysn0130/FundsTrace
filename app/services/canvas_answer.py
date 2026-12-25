@@ -84,20 +84,23 @@ def _reminder(facts):
     return f"本案出现过的对方有：{'、'.join(facts.parties)}。" if facts.parties else ""
 
 
-def _whole(blocks):
+def _whole(blocks, facts):
     """Without the ones another carries whole, such as the same passages found by fewer words."""
-    return [one for one in blocks if not any(_carries(other, one) for other in blocks)]
+    return [one for one in blocks if not any(_carries(other, one, facts) for other in blocks)]
 
 
-def _carries(other, one):
-    # How many a list leaves out is no part of what it has: the first two of six are in the six.
+def _carries(other, one, facts):
+    # How many a list leaves out is no part of what it has: the first two of six are in the six. The largest two are not
+    # told by the same two somewhere in a list by time.
+    if one in facts.orders and facts.orders[one] != facts.orders.get(other):
+        return False
     lines, more = ({line for line in block.splitlines() if not line.startswith("以上按")} for block in (one, other))
     return one != other and (one in other or lines < more)
 
 
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
-    cited, text = {int(number) for number in _CITED.findall(text)}, _CITED.sub("", text).strip()
+    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
     if facts.used or facts.unfinished or facts.unread:
         return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
@@ -122,19 +125,22 @@ def _condition(block):
 def _results(facts, cited):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
-    every = _whole(list(dict.fromkeys(facts.blocks)))
+    every = _whole(list(dict.fromkeys(facts.blocks)), facts)
+    # What a longer one took in is told by it, and keeps its place.
+    told = lambda block: {one for one in every if one == block or _carries(one, block, facts)}  # noqa: E731
+    first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
-    cited |= {one for one in every if any(_carries(one, block) for block in cited)}
+    cited = set().union(*map(told, cited))
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
-    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(facts.ahead & {*found}), *(() if found else empty[-SHOWN:]),
-            *(one for one in every if facts.first and facts.first in one)}
+    kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
+            *first}
     shown = [one for one in every if one in kept]
     if listed := canvas_flows.listing(facts):
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
             one for one in shown if one in facts.documents]
     # The two people the question names, and the way it asks about, come before all else.
-    shown.sort(key=lambda one: not facts.first or facts.first not in one)
+    shown.sort(key=lambda one: one not in first)
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
     for one in shown:
         room -= len(one.encode())

@@ -157,6 +157,7 @@ class Facts:
     nowhere: str = ""  # What to do about a number that neither the documents nor the books have.
     late: bool = False  # The program's own reading ahead was cut short.
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
+    orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
     pair: tuple = ()  # (payer, payee) where the question says outright who paid whom.
@@ -223,6 +224,7 @@ def located(case_id, records):
         return {}
     from . import imports
     with database.committed(case_id):
+        database.give_way(case_id)
         rows = books.q_raw("""select r.source_id,r.record_no,s.filename,r.member_path,r.source_row,
                 json_extract_string(r.details_json,'$.sheet') sheet,json_extract_string(r.details_json,'$.document_page') page,
                 json_extract_string(r.details_json,'$.document_line') line,
@@ -499,7 +501,7 @@ class Flows:
         # Outside the snapshot's lock: the retained original is reread and verified.
         where = located(snap.case_id, [(place.source, place.record) for place in places])
         for place in places:
-            position = where.get((place.source, place.record)) or f"{_text(place.member)} 第 {place.row} 行"
+            position = plain(where.get((place.source, place.record)) or f"{place.member} 第 {place.row} 行")
             try:
                 cells = json.loads(drill._original(snap, place, database.CHAR_LIMIT).text)
             except database.QueryError as error:
@@ -515,6 +517,8 @@ class Flows:
         if again := repeated(self.facts, block):
             return again
         self.facts.blocks.append(block)
+        if self.order:
+            self.facts.orders[block] = self.order
         self.facts.unshown = False
         database.record(snap.case_id, digest_text=database.digest(asked),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
@@ -529,6 +533,7 @@ class Flows:
         facts = self.facts
         scope(db, facts)
         self.answers = self.paired = self.unsure = self.named_alone = False
+        self.order = None
         given = _settled(self._asked(db, given), facts.own, facts.parties)
         if "file" in given:
             # The books name a file by the case's own label, a person by the name it came under.
@@ -614,6 +619,8 @@ class Flows:
                 back = self._back(db, {**one_way, "payee" if ways == {"出"} else "payer": given["party"]}, alone=False)
         places = []
         order = ORDERS[given.get("order", "不列明细")]
+        if "order" not in given and given.get("by", "不分组") == "不分组":
+            order = ORDERS.get(_asked_order(facts.question))
         if order is None and found <= FEW and (who_asked or given.get("by", "不分组") == "不分组"):
             order, given["limit"] = ORDERS["时间从早到晚"], FEW
         if order is None and ("trade_no" in given or given.get("original")):
@@ -622,6 +629,7 @@ class Flows:
             first, listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
             parts[1:1] = first  # Asked which one it is, that one is named before all else.
             parts.append(listed)
+            self.order = order
         if back:
             # Asked for this very way, that there is none of it is the answer, and what went the other way comes after.
             side = next((name for name in ("payer", "payee") if name in given and _ours(given[name], facts.own, facts.parties)), None)
@@ -1160,8 +1168,26 @@ class Flows:
             order by {"currency nulls last," if by_amount else ""} place""", [*params, limit]).fetchall()
         named = next(name for name, sql in ORDERS.items() if sql == order)
         asked = _asked_order(self.facts.question) == named
+        unclear, dated = "", False
+        if asked and not by_amount and rows and rows[0][1]:
+            # A day without an hour is kept as its midnight, which says nothing of what came before it that day.
+            alike_day = f"""{_BASE}, chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
+                order by flow_no) rn from base where {where}) select flow_no,"time"::time=time '00:00:00' from chosen where rn=1 and "time"::date=?::date"""
+            day = str(rows[0][1])[:10]
+            flows = db.execute(alike_day, [*params, day]).fetchall()
+            if bare := [flow for flow, midnight in flows if midnight]:
+                self.snap.clocks(bare)
+                bare = len(bare) - db.execute("""select count(distinct flow_no) from source_records where flow_no in (select unnest(?::bigint[]))
+                    and time_precision in ('minute','second','fraction')""", [bare]).fetchone()[0]
+            dated = bool(bare) and len(flows) == 1
+            if bare and not dated:
+                unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔没有写明时刻，分不出先后。"
         stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
-        lines, places, many, first = [], [], {}, []
+        lines, places, many, first = [], [], {}, [unclear] if unclear else []
+        if asked:
+            column, words = ("amount", "金额") if by_amount else ('"time"', "时间")
+            if blank := db.execute(_BASE + f"select count(*) from base where {column} is null and ({where})", params).fetchone()[0]:
+                first.append(f"另有 {blank} 条流水没有登记{words}，没有参加比较。")
         for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count, alike in rows:
             self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
@@ -1170,10 +1196,10 @@ class Flows:
             lines.append([str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
                           _text(currency), "未写" if amount is None else format(amount, ",f"),
                           _text(summary) + (f"（{state}）" if state else ""), _text(trade), position])
-            if asked and place == 1 and (amount if by_amount else when) is not None:
-                one = f"{lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
+            if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
+                one = f"{str(when)[:10] + '（没有写明时刻）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
-                first.append(f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
+                first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
                 places.append(drill.Place(flow, source, record, sheet, line))
         table = _table(["时间", "付款方", "收款方", "币种", "金额", "摘要", "交易流水号", "原件位置"], lines)

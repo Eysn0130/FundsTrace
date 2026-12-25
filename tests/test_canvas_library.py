@@ -108,7 +108,7 @@ def test_a_narrowed_sum_is_not_compared(ask, filed):  # noqa: F811
 def test_a_document_cannot_put_a_picture_or_link_on_the_page(ask, filed):  # noqa: F811
     filed([HEAD, "价款见 ![图](http://example.invalid/x) 与 <img src=x>。\n![a]\n[a]: http://example.invalid/y"])
     said = _asked(ask)[0].answer("")
-    assert "](" not in said and "<img" not in said and "![" not in said and "]:" not in said
+    assert "](" not in said.replace("](ftrow:", "") and "<img" not in said and "![" not in said and "]:" not in said
 
 
 def test_words_without_a_number_and_what_is_not_there(ask, filed):  # noqa: F811
