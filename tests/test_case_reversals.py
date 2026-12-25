@@ -322,6 +322,26 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
     assert [amount for *_, amount in _money_flows(client, cid)].count("10.00") == 1 and _dots(client, cid) == 0
 
 
+@pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
+@pytest.mark.parametrize("strict", [True, False], ids=["strict-pair", "read-pair"])
+@pytest.mark.parametrize("change,counted,dots", [
+    ({}, 0, 0), ({"余额": ""}, 1, 1), ({"交易流水号": ""}, 1, 1),  # Alike as far as both write: not proved, asked.
+    ({"交易流水号": "N9"}, 1, 0), ({"余额": "8.00"}, 1, 0), ({"交易时间": "2026-01-10 10:06:01"}, 1, 0)])
+def test_a_reversal_another_file_prints_without_its_wording(client, make_case, order, strict, change, counted, dots):
+    """One file says 冲正 and holds the pair; another prints the same two rows, the second with a blank summary.
+    With one moment, number, amount and balance it is that very row; the order of import decides nothing."""
+    cid, bare = make_case("没写冲正字样"), dict(zip(HEAD, BACK))
+    bare.update({"摘要": "", **change})
+    back = _row("01-10 10:06:00", "出", "-300.00", "18500.00", B, "冲正", "N3") if strict else BACK
+    if strict and "交易流水号" not in change:
+        bare["交易流水号"] = "N3"
+    files = {"said": [*BEFORE, PAID, back], "bare": [*BEFORE, PAID, [bare[name] for name in HEAD]]}
+    _load(client, cid, **{name: files[name] for name in order})
+    flows = _money_flows(client, cid)
+    assert flows.count(("0000SYNB", "0000SYNA", "300.00")) == counted and _dots(client, cid) == dots
+    assert ("0000SYNA", "0000SYNB", "300.00") not in flows and len(flows) == 2 + counted
+
+
 def test_an_answer_that_let_a_pair_form_is_withdrawn(client, make_case):
     from app import analysis_snapshot, same_side_pairs
     from app.services import case_database
