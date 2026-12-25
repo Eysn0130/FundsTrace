@@ -17,7 +17,7 @@ from . import db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
-BANK_SUMMARY_POLICY = "scoped-source-postings-v6"
+BANK_SUMMARY_POLICY = "scoped-source-postings-v7"  # v7: a word or zeros in the number cell join no two postings.
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"
