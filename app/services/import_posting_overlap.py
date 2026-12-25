@@ -595,13 +595,14 @@ def _states_another(row, prior, *, numbers=True):
 # the registered rows it may repeat, each "member digest:physical row:digest of its number".
 NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
-# On rows of one table alike in every cell, at one written clock, with no balance and no number: the first such row. Both
-# count, and the pair is asked (ruling of 2026-12-25).
+# On rows of one table alike in every cell that no balance proves one posting: the first such row. Both count, and the
+# pair is asked (ruling of 2026-12-25).
 ALIKE_ROWS = "alike_rows"
 SHARED_NUMBER_NOTE = "与已登记来源同账户、同一时间、同金额、同方向，交易后余额相同，只有流水号不同，而这个流水号在原件里还写在别的交易上，不能说明是另一笔；按同一笔的另一份导出，不新增资金。"
 # In place of a number's digest: the named row stands in the same file under another card of the account.
 SAME_FILE = "card"
 CARD_QUESTION_REASON = "同一账户的两行卡号写得不同（或只有一行写了卡号），时间、金额和对方都相同，但没有都写明流水号和交易后余额（整张表都写 0 的按没写看），不能证明是一笔印了两遍还是两笔；本行照计"
+SHEET_QUESTION_REASON = "同一工作簿的另一张表有一行时间、金额、方向都相同，两行都没有写流水号和交易后余额，不能证明是同一笔还是两笔；本行照计"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
 
@@ -2916,25 +2917,30 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return None if told_whole(row) and told_whole(peer) else "partial"
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
-    parted = {}
+    parted, unproved_sheets = {}, {}
+    if circled := import_reprints.circled(plan, compared, by_position, numbers_of):
+        compared = {key: [row for row in group if row["_source_row"] not in circled] for key, group in compared.items()}
+        moved.clear()
+        restated = import_reprints.restated(plan, compared, by_position, moved)
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart)
+    prints.update(circled)
     prints.update(twice)
     prints.update(import_reprints.told_twice(
         case, plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart, excluded))
     prints.update(import_reprints.between_sheets(
-        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded))
+        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded, unproved_sheets))
     for pos, (kept, _) in prints.items():
         if (card := own_card(kept)) is not None and not card[0] and (named := own_card(pos)) is not None and named[0]:
             carded[kept] = named
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
-    relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints)
+    relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints, moved, numbers_of)
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
         lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted)
     prints.update(others)
     for pos, kept in list(relisted.items()):
-        if kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
+        if pos in moved or kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
             prints[pos] = kept, import_reprints.relisted_note(collision_records, kept)
             del relisted[pos]
     for pos, (flow, facts, note) in booked.items():
@@ -4368,18 +4374,24 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     for pos in sorted(collision_records.keys() - held - prints.keys()):
         row, record = by_position[pos], collision_records[pos]
         original = actual.get((record.member, record.number))
-        if row["balance"] is None and row["amount"] and (when := same_ledger_repeat.moment(row)) and not when[1] and original and original[2]:
+        if Decimal(row["amount"] or 0) and same_ledger_repeat.moment(row) and original and original[2]:
             alike[record.member, original[0], tuple(original[2][1])].append(pos)
     for found in alike.values():
         for pos in found if len(found) > 1 else ():
             plan["records"][pos - 1]["details"][ALIKE_ROWS] = str(collision_records[found[0]].number)
-    for pos in sorted((number_questions.keys() | card_questions.keys()) - held - copied_rows):
+    # Two sheets of one workbook that nothing proves to print one posting: rows of the same ends are asked by their facts.
+    sheet_questions = {pos: f"{members[collision_records[peer].member]}:{collision_records[peer].number}:{SAME_FILE}"
+                       for pos, peer in unproved_sheets.items() if pos not in prints and peer not in held and peer not in prints
+                       and _key(by_position[pos]) != _key(by_position[peer])}
+    for pos in sorted((number_questions.keys() | card_questions.keys() | sheet_questions.keys()) - held - copied_rows):
         # A row met again asks as well: the source that asked first may be withdrawn.
-        if pos not in card_questions and (pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {})):
+        if pos not in card_questions and pos not in sheet_questions and (pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {})):
             continue
         details = plan["records"][pos - 1]["details"]
-        details[NUMBER_QUESTION] = " ".join([*card_questions.get(pos, ()), *number_questions.get(pos, ())][:NUMBER_QUESTION_LIMIT])
-        for text in [CARD_QUESTION_REASON] * (pos in card_questions and pos not in moved) + [NUMBER_QUESTION_REASON] * (pos in number_questions):
+        details[NUMBER_QUESTION] = " ".join([
+            *card_questions.get(pos, ()), *filter(None, [sheet_questions.get(pos)]), *number_questions.get(pos, ())][:NUMBER_QUESTION_LIMIT])
+        for text in [CARD_QUESTION_REASON] * (pos in card_questions and pos not in moved) + [
+                SHEET_QUESTION_REASON] * (pos in sheet_questions) + [NUMBER_QUESTION_REASON] * (pos in number_questions):
             if text not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + text).strip()
     for pos in still_open:

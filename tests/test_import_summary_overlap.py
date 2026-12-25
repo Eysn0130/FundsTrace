@@ -301,11 +301,12 @@ def test_a_summary_under_another_heading_is_the_same_payment(
 @pytest.mark.parametrize("heading,text,payments", [
     ("交易摘要信息,转账附言", "交通费,水电费", 1),
     ("交易摘要信息,交易摘要信息", "交通费,交通费", 1),
-    ("交易摘要信息", "薪资", 2), ("上笔交易摘要", "交通费", 1), ("经办机构", "交通费", 1),
+    # An optional summary column nobody chose is not read, and states nothing.
+    ("交易摘要信息", "薪资", 1), ("上笔交易摘要", "交通费", 1), ("经办机构", "交通费", 1),
 ])
 def test_a_column_one_file_lacks_is_no_other_payment(client, database, make_case, measured, heading, text, payments):
-    """Neither file writes a number or a balance: with another summary on each nothing proves the rows one posting, so
-    both count and are asked (ruling of 2026-12-25). The summary proves no second posting either."""
+    """Neither file writes a number or a balance, and what one of them alone writes, or in a column no field reads,
+    makes no second payment."""
     case = make_case("SYN ambiguous optional columns")
     _one_summary(client, case, _optional_row("业务附言"))
     later = _complete(client, case, preview(client, case, _optional_row(heading, text=text), "B.csv"))

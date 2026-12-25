@@ -251,7 +251,8 @@ def test_a_row_listed_again_between_payments_of_one_amount_counts_once(client, m
         "paid and received, then paid twice"])
 def test_rows_of_one_batch_count_as_often_as_the_balances_of_the_moment_need(client, make_case, form, turned, moment, count, total):
     """Postings from 1,000 on within one written time, two rows of them under one number with the balance after the
-    batch: what the other rows of the moment leave tells whether the account paid once or twice."""
+    batch: what the other rows of the moment leave tells whether the account paid once or twice. Two rows of one table
+    under one number that both count are asked all the same (``same-side-pending-v13``)."""
     from datetime import datetime
     template = dict(zip(HEAD, ledger(1)[0]))
     rows = [[{**template, "交易时间": f"{datetime(2025, 1, day, 10, 0, 5):{form}}", "收付标志": side, "交易金额": amount,
@@ -261,7 +262,7 @@ def test_rows_of_one_batch_count_as_often_as_the_balances_of_the_moment_need(cli
                 (5, "付", "30.00", str(int(moment[-1].split()[2]) - 30), "3", "货款"))]
     case = make_case("SYN batch of the moment")
     load(client, case, ("a.csv", table(rows[::-1] if turned else rows, HEAD)))
-    assert (counted(client, case), asked(client, case)) == ((count, [("CNY", total)]), 0)
+    assert (counted(client, case), asked(client, case)) == ((count, [("CNY", total)]), int(count == len(moment) + 2))
 
 
 def test_a_day_of_many_postings_listed_twice_is_read_in_linear_time():
@@ -324,9 +325,10 @@ AGAIN = {
     "balances say twice, alike": ([BEFORE, paid(), returned(), paid(), after("980.00")], 5, 1),
     "balances say once": ([BEFORE, paid(), paid(**OTHER_BRANCH), returned(), after("997.00")], 4, 0),
     "balances say once, alike": ([BEFORE, paid(), paid(), returned(), after("997.00")], 4, 0),
-    # Nothing around them tells: a row alike in every cell, its balance included, is a reprint; others count and are asked.
+    # Nothing around them tells, and each balance follows from the one before it (900, 1,000, 900): all three count, and
+    # the two payments are asked, alike in every cell or not.
     "nothing tells": ([paid(), returned(), paid(**OTHER_BRANCH)], 3, 1),
-    "nothing tells, alike": ([paid(), returned(), paid()], 2, 0),
+    "nothing tells, alike": ([paid(), returned(), paid()], 3, 1),
     "no balance": ([paid(balance=""), returned(""), paid(balance="")], 3, 1),
     # The whole listed again: the balances are met by the payment and its return once each, and prove no more.
     "payment and return printed twice": ([BEFORE, paid(), returned(), paid(), returned(), after("997.00")], 4, 0),
@@ -378,7 +380,7 @@ def test_two_columns_of_notes_neither_join_nor_part_two_rows(client, make_case, 
 UNREAD = {
     # The balances around a moment prove nothing where a row between them could not be booked.
     "it hides the second payment": ([BEFORE, paid(), returned(), paid(**OTHER_BRANCH), returned(number="SYN-P5", at=""), after("997.00")], 5, 1),
-    "it makes a reprint look paid": ([BEFORE, paid(), returned(), paid(), paid(number="SYN-P5", at=""), after("980.00")], 4, 0),
+    "it makes a reprint look paid": ([BEFORE, paid(), returned(), paid(), paid(number="SYN-P5", at=""), after("980.00")], 5, 1),
 }
 
 

@@ -1,0 +1,171 @@
+"""The decision table of ``docs/money-contract.md`` (posting-identity-v15): when two rows of one own account are one payment.
+
+Every situation holds accounts and a day of its own, so one case reads them all. Each way of handing the files in, and
+every order of them, has to count the same payments and ask the same questions. All rows are synthetic.
+"""
+from collections import defaultdict
+from datetime import date, timedelta
+from io import BytesIO
+from itertools import permutations
+from zipfile import ZipFile
+
+import openpyxl
+import pytest
+
+from app import db
+from test_automatic_table_import import preview
+from test_card_ledger_direction import _csv, _import
+from test_folder_evidence import complete
+
+HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "交易流水号", "币种", "摘要", "交易网点名称"]
+PAID, CARD = "本笔支付唯一编号", "本方卡号"
+OWN, OTHER, THIRD, OWN_CARD = "62220000111{:05d}", "62220000333{:05d}", "62227777777{:05d}", "62228888555{:05d}"
+
+
+def row(at="10:00:00", amount="100.00", balance="900.00", number="1", side="出", other=(OTHER, "合成乙"), own=OWN, holder="合成甲",
+        note="", branch="", paid="", card=""):
+    return {"at": at, "amount": amount, "balance": balance, "number": number, "side": side, "other": other, "own": own,
+            "holder": holder, "note": note, "branch": branch, "paid": paid, "card": card}
+
+
+def but(entry, **changes):
+    return {**entry, **changes}
+
+
+PAY, BACK, NEXT = row(), row(balance="1000.00", side="进"), row("10:00:30", "50.00", "850.00", "2")
+BEFORE = row("09:59:00", "7.00", "1000.00", "0")
+NAMELESS, STRANGER = {"other": ("", "")}, {"other": (THIRD, "合成丁")}
+BARE = but(PAY, number="", balance="")
+LONG = "货" * 70, "款" * 70
+
+
+def unnumbered(entry):
+    return but(entry, number="")
+
+
+def dated(*entries):
+    return [but(entry, at="") for entry in entries]
+
+
+NUMBERED = [but(BEFORE, paid="0"), but(PAY, paid="1"), but(BACK, paid="2"), but(PAY, paid="3"), but(NEXT, paid="4")]
+TABLE = {
+    # Row of the table and what is special: (files, payments, questions), and the last two where sheets of one workbook differ.
+    "1 two numbers": ([[PAY, NEXT], [but(PAY, number="7")]], 3, 0),
+    "1 two balances": ([[unnumbered(PAY)], [but(PAY, number="", balance="800.00")]], 2, 0),
+    "1 two holders under one card": ([[but(PAY, card=OWN_CARD), but(NEXT, card=OWN_CARD)], [but(PAY, own=OWN_CARD, holder="合成丙")]], 3, 1),
+    "2 number and balance": ([[but(PAY, note="货款", branch="一支行")], [but(PAY, note="往来", branch="二支行", **STRANGER)]], 1, 0),
+    "2 paid, returned and paid again": ([NUMBERED, [but(PAY, paid="3")]], 5, 0),
+    "2 the first of the two": ([NUMBERED, [but(PAY, paid="1")]], 5, 0),
+    "2 the balance moved twice": ([[but(BEFORE, balance="1100.00"), but(PAY, paid="1"), but(PAY, paid="2"), NEXT], [but(PAY, paid="2")]], 4, 0),
+    "2 a return in the other file only": ([[PAY, PAY], [PAY, BACK]], 2, 0),
+    "2 between three files": ([[but(PAY, number="1")], [unnumbered(PAY)], [but(PAY, number="9")]], 2, 0),
+    "3 a number without a balance": ([[PAY, NEXT], [but(PAY, balance="")]], 2, 0),
+    "4 a balance without a number": ([[PAY, NEXT], [unnumbered(PAY), unnumbered(NEXT)]], 2, 0),
+    "4 an account written in groups": ([[PAY, NEXT], [but(PAY, number="", own="groups")]], 2, 0),
+    "4 the card of the account": ([[but(PAY, card=OWN_CARD), but(NEXT, card=OWN_CARD)], [but(PAY, number="", own=OWN_CARD)]], 2, 0),
+    "4 zero": ([[row("09:00:00", balance="100.00", side="进", number="5"), row(balance="0.00")], [row(balance="0.00", number="")]], 3, 1),
+    "4 a balance that never moves": ([[PAY, but(NEXT, balance="900.00")], [unnumbered(PAY)]], 3, 1),
+    "4 one number beside two payments": ([[but(PAY, number="9"), row("11:00:00", "7.00", "893.00", "9")],
+                                          [but(PAY, number="1"), row("11:00:00", "7.00", "893.00", "2")]], 2, 0),
+    "4 between three files": ([[unnumbered(PAY)], [but(PAY, number="", **NAMELESS)], [but(PAY, number="", **STRANGER)]], 2, 0),
+    "4 the day alone": ([dated(PAY, NEXT), dated(unnumbered(PAY), unnumbered(NEXT))], 2, 0),
+    "4 the day alone, returned within it": ([dated(BEFORE, PAY), dated(*map(unnumbered, (BACK, PAY, NEXT)))], 5, 1),
+    "4 the day alone, returned in parts": ([dated(BEFORE, PAY), dated(*map(unnumbered, (
+        but(BACK, amount="60.00", balance="960.00"), but(BACK, amount="40.00"), PAY, NEXT)))], 6, 1),
+    "5 alike with a balance": ([[*map(unnumbered, (BEFORE, PAY, PAY, NEXT))]], 3, 0),
+    "5 alike, the day alone": ([dated(*map(unnumbered, (BEFORE, PAY, PAY, NEXT)))], 4, 1),
+    "6 alike without a balance": ([[BARE, BARE]], 2, 1),
+    "6 alike without a balance, the day alone": ([dated(BARE, BARE)], 2, 1),
+    "7 nothing written differs": ([[BARE], [BARE]], 1, 0, 2, 1),
+    "7 the fuller file": ([[BARE, BARE], [BARE]], 2, 1, 3, 3),
+    "7 between three files": ([[BARE], [but(BARE, **NAMELESS)], [but(BARE, **STRANGER)]], 2, 0, 3, 1),
+    "9 two summaries": ([[but(BARE, note="货款")], [but(BARE, note="转账")]], 2, 1),
+    "9 between three files": ([[but(BARE, note="货款")], [BARE], [but(BARE, note="转账")]], 2, 1, 3, 3),
+    "9 two long summaries": ([[but(BARE, note=LONG[0])], [BARE], [but(BARE, note=LONG[1])]], 2, 1, 3, 3),
+    "10 one row states neither": ([[PAY], [BARE]], 2, 1),
+    "10 a number and a balance": ([[unnumbered(PAY)], [but(PAY, balance="")]], 2, 1),
+}
+
+
+def _account(form, place):
+    if form == "groups":
+        written = OWN.format(10007 + place * 3)
+        return " ".join(written[at:at + 4] for at in range(0, 16, 4))
+    return form.format(10007 + place * 3) if form else ""
+
+
+def _cells(entry, place, extra):
+    day = date(2026, 1, 2) + timedelta(days=place)
+    number = f"SYN{100 + place}{entry['number']}" if entry["number"] else ""
+    cells = [f"{day} {entry['at']}".strip(), _account(entry["own"], place), entry["holder"], _account(entry["other"][0], place), entry["other"][1],
+             entry["side"], entry["amount"], entry["balance"], number, "CNY", entry["note"], entry["branch"]]
+    return cells + [f"PAY{100 + place}{entry['paid']}" if entry["paid"] else "", _account(entry["card"], place)][:2 if extra else 0]
+
+
+def _files(names):
+    """``[(name, table)]``: the first files of all situations are one table, and so on."""
+    extra = any(entry["paid"] or entry["card"] for name in names for file in TABLE[name][0] for entry in file)
+    count = max(len(TABLE[name][0]) for name in names)
+    return [(f"SYN-{at}.csv", ([*HEAD, *([PAID, CARD] if extra else [])], [
+        _cells(entry, place, extra) for place, name in enumerate(names) if at < len(TABLE[name][0]) for entry in TABLE[name][0][at]]))
+        for at in range(count)]
+
+
+def _hand_in(client, case, carrier, files):
+    if carrier == "files":
+        for name, table in files:
+            _import(client, case, name, _csv(*table))
+        return
+    held = BytesIO()
+    if carrier == "zip":
+        with ZipFile(held, "w") as archive:
+            for name, table in files:
+                archive.writestr(name, _csv(*table))
+        view = preview(client, case, held.getvalue(), "SYN.zip")
+    elif carrier == "folder":
+        answer = client.post(f"/api/v1/cases/{case}/imports/directory/preview", files=[
+            ("files", (f"SYN/{place}-{name}", _csv(*table), "text/csv")) for place, (name, table) in enumerate(files)])
+        assert answer.status_code == 200, answer.text
+        view = answer.json()
+    else:
+        book = openpyxl.Workbook()
+        book.remove(book.active)
+        for name, (head, rows) in files:
+            sheet = book.create_sheet(name.removesuffix(".csv"))
+            for cells in (head, *rows):
+                sheet.append([cell or None for cell in cells])
+        book.save(held)
+        view = preview(client, case, held.getvalue(), "SYN.xlsx")
+    assert complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))["stage"] == "done"
+
+
+def _state(case, names):
+    """``{name: (payments, questions, rows held)}``, each situation by its day."""
+    found = defaultdict(lambda: [0, 0, 0])
+    counted = f"""select trade_time moment,0 kind from flows where case_id=? and id in (select id from {db.case_source_flows(case)} where case_id=?)
+        and id not in (select flow_id from same_side_folds where case_id=? and flow_id<>kept_id)"""
+    asked = """select f.trade_time,1 from same_side_group_pairs p join flows f on f.id=p.left_id where p.case_id=? and p.judged is null"""
+    for entry in db.q_raw(f"{counted} union all {asked}", [case] * 4):
+        found[(entry["moment"].date() - date(2026, 1, 2)).days][entry["kind"]] += 1
+    held = db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [case])[0]["n"]
+    assert held == 0
+    return {name: tuple(found[place][:2]) for place, name in enumerate(names)}
+
+
+def _expected(names, carrier):
+    return {name: tuple(TABLE[name][-2:] if carrier == "workbook" else TABLE[name][1:3]) for name in names}
+
+
+PLAIN = [name for name, (files, *_) in TABLE.items() if len(files) < 3]
+THREE = [name for name in TABLE if name not in PLAIN]
+
+
+@pytest.mark.parametrize("carrier", ["files", "zip", "folder", "workbook"])
+@pytest.mark.parametrize("names,order", [
+    *((PLAIN, order) for order in permutations(range(2))), *((THREE, order) for order in permutations(range(3)))],
+    ids=lambda value: "".join(map(str, value)) if isinstance(value, tuple) else f"{len(value)} situations")
+def test_every_carrier_and_order_answers_by_the_table(client, make_case, carrier, names, order):
+    case, files = make_case(f"SYN table {carrier}"), _files(names)
+    _hand_in(client, case, carrier, [files[at] for at in order])
+    found, wanted = _state(case, names), _expected(names, carrier)
+    assert {name: found[name] for name in names if found[name] != wanted[name]} == {}

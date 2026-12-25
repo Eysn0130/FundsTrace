@@ -25,7 +25,7 @@ from . import import_posting_overlap as overlap
 PLAN_KEY = "_relisted_rows"
 FIELDS = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
 ALSO_STATES = "also_states"
-# The longest summary kept there, in bytes: the detail is bounded, and a longer one only leaves the pair one payment.
+# The longest summary kept there as it is, in bytes: the detail is bounded, and a longer one is kept as digests.
 SUMMARY_KEPT = 200
 # The holder a duplicate writes beside its own account where the posting was booked under another writing.
 OWN_NAME = "own_name"
@@ -383,6 +383,32 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
     return {pos: (posting_prints._root(links, pos), notes[pos]) for pos in links}
 
 
+def circled(plan, incoming, by_position, numbers):
+    """``{position: (position, note)}``: rows of a payment and its return under one number and written time that a table
+    lists over again as a whole, in the same turn and with the same facts, and the row of the first list each repeats."""
+    listed = defaultdict(list)
+    for key, group in incoming.items():
+        for row in group:
+            if (number := overlap.stated_trade_no(row)) and key[2] and _own_side(row):
+                pos = row["_source_row"]
+                listed[plan["records"][pos - 1]["member_path"], key[:3], row.get("currency") or "", row["self_account"],
+                       overlap._number_reading(number)].append(pos)
+    found = {}
+    for positions in listed.values():
+        if len(positions) < 4 or len({_own_side(by_position[pos]) for pos in positions}) < 2:
+            continue
+        positions.sort()
+        for turn in range(2, len(positions) // 2 + 1):
+            if len(positions) % turn == 0 and all(
+                    _facts(by_position[pos]) == _facts(by_position[peer]) and not _told_apart(numbers(pos), numbers(peer))
+                    for pos, peer in zip(positions[turn:], positions)):
+                found.update((pos, (positions[at % turn], (
+                    f"本行所在的付款与退回整段在表内重复列出，与同表第{plan['records'][positions[at % turn] - 1]['source_row']}行是同一笔，只计一次。")))
+                    for at, pos in enumerate(positions) if at >= turn)
+                break
+    return found
+
+
 def restated(plan, incoming, by_position, paid_back=None):
     """``[[position]]``: rows of one table (a sheet of a workbook meets the others in ``between_sheets``) that write one own account, second, amount, side and transaction number.
     A number that the amount also moved back under within the second may have paid it twice: ``paid_back`` takes
@@ -402,8 +428,11 @@ def restated(plan, incoming, by_position, paid_back=None):
         if back and paid_back is not None:
             here, there = Counter(map(where, positions)), Counter(map(where, back))
             paid_back.update(pos for pos in positions if here[where(pos)] > max(there[where(pos)], 1))
-        for pos in positions if not back else ():
-            files[where(pos), group].append(pos)
+        # Another file that lists the return says nothing of how often this one lists the payment.
+        returned = set(map(where, back))
+        for pos in positions:
+            if where(pos) not in returned:
+                files[where(pos), group].append(pos)
     return [positions for positions in files.values() if len(positions) > 1]
 
 
@@ -576,9 +605,10 @@ def adopt(plan, by_position, pos, facts, note):
                        if field in taken and not facts.get(field) and row.get(field)}:
             basis["duplicate_support"][ALSO_STATES] = more = {**more, **parties}
         # So is a row with neither number nor balance by its summary (posting_prints.agree).
-        if ("summary" in taken and not facts.get("summary") and row.get("balance") is None and not overlap.stated_trade_no(row)
-                and len(row["summary"].encode("utf-8")) <= SUMMARY_KEPT):
-            basis["duplicate_support"][ALSO_STATES] = {**more, "summary": row["summary"]}
+        if "summary" in taken and not facts.get("summary") and row.get("balance") is None and not overlap.stated_trade_no(row):
+            text = row["summary"]
+            basis["duplicate_support"][ALSO_STATES] = {
+                **more, "summary": text if len(text.encode("utf-8")) <= SUMMARY_KEPT else posting_prints.digested(text)}
         if "trade_no" in taken and _stated(facts, "trade_no") and (number := overlap.stated_trade_no(row)):
             basis["duplicate_support"][OWN_NUMBER] = number
         if "self_name" in taken:
@@ -1023,7 +1053,8 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
             edges[pos] = sorted((flow for flow in found[pos] if (pos, flow) in reasons),
                                 key=lambda flow: (_SURE[reasons[pos, flow]], (pos, flow) in apart_too, flow))
         booked.update({pos: (flow, priors[flow], _NOTES[reasons[pos, flow]]) for pos, flow in posting_prints.paired(
-            dict(sorted(edges.items(), key=lambda item: min((_SURE[reasons[item[0], flow]] for flow in item[1]), default=9)))).items()})
+            dict(sorted(edges.items(), key=lambda item: min(
+                ((_SURE[reasons[item[0], flow]], (item[0], flow) in apart_too) for flow in item[1]), default=(9,))))).items()})
     return booked
 
 
@@ -1208,11 +1239,12 @@ def sheets(plan, incoming, file_of):
     return [found for found in groups.values() if len(found) > 1]
 
 
-def between_sheets(case, plan, groups, by_position, numbers, taken, moved, apart, parted, excluded):
+def between_sheets(case, plan, groups, by_position, numbers, taken, moved, apart, parted, excluded, unproved):
     """``{position: (position, note)}``: rows of a sheet that print a posting an earlier sheet of the workbook states.
 
     The sheets of one workbook are one file (H2), whose rows are matched one to one as those of two files are where a
     number or the balance after the posting tells; without them only so many seconds alike show a sheet listed again.
+    ``unproved`` takes the others, ``{position: position}``: they count, and are asked.
     """
     order = {entry["member_path"]: turn for turn, entry in enumerate(plan["members"])}
     found, alike = _between(
@@ -1224,8 +1256,7 @@ def between_sheets(case, plan, groups, by_position, numbers, taken, moved, apart
             alike[member(pos), member(peer)].append(pos)
     for positions in alike.values():
         if len({second(by_position[pos], plan["records"][pos - 1]["details"]) for pos in positions}) < posting_prints.SECONDS_SHOWN:
-            for pos in positions:
-                del found[pos]
+            unproved.update((pos, found.pop(pos)[0]) for pos in positions)
     return {pos: (peer, note(reason)) for pos, (peer, reason) in found.items()
             if (parted := apart(pos, peer)) is None or parted == "partial" and reason in ("blank", "text")}
 
@@ -1241,9 +1272,10 @@ def _joined(written):
     say it. A further row is one payment with all of them, not with a blank between two that differ."""
     first, *others = written
     said = dict(first)
+    empty = (None, "", ())
     for field in ("number", "digits", "account", "name", "balance"):
-        if said[field] in (None, ""):
-            values = {row[field] for row in others} - {None, ""}
+        if said[field] in empty:
+            values = {row[field] for row in others if row[field] not in empty}
             if len(values) == 1:
                 [said[field]] = values
     said["texts"] = tuple(text or next(filter(None, (row["texts"][at] for row in others)), "") for at, text in enumerate(first["texts"]))
@@ -1329,7 +1361,7 @@ def _between(case, plan, groups, settled, by_position, numbers, order, moved, ap
                 edges[pos] = sorted((peer for peer in free if (pos, peer) in reasons),
                                     key=lambda peer: (_SURE[reasons[pos, peer]], (pos, peer) in apart_too, peer))
             pairs = posting_prints.paired(dict(sorted(edges.items(), key=lambda item: min(
-                (_SURE[reasons[item[0], peer]] for peer in item[1]), default=9))))
+                ((_SURE[reasons[item[0], peer]], (item[0], peer) in apart_too) for peer in item[1]), default=(9,)))))
             # What the file prints twice, number and all, is the one posting its first row was told to be.
             again = _said_again(plan, {pos: by_position[pos] for pos in mine}, pairs, numbers, lambda path: "", moved, apart, parted)
             for pos in mine:
@@ -1387,18 +1419,30 @@ def across(case, plan, incoming, by_position, found, groups, numbers, originals,
     return booked, {**prints, **again}
 
 
-def relisted(plan, incoming, by_position, actual, records, roles, prints):
+def relisted(plan, incoming, by_position, actual, records, roles, prints, moved, numbers):
     """``{position: position}``: rows an original lists again (``posting_prints.relisted``), and the row each repeats.
 
-    ``prints``: rows told to print another row's posting already.
+    ``prints``: rows told to print another row's posting already. ``moved``: rows of one number whose amount came back
+    under it: one balance after them makes them alike whatever else they write, and the balances around tell how many.
     """
-    alike = {}
+    alike, again = {}, defaultdict(list)
+    # A row of the table that is not booked may be what the balances show.
+    unread = {record["member_path"] for record in plan["records"] if record["disposition"] == "unresolved"} if moved else ()
+    for group in incoming.values() if moved else ():
+        for row in group:
+            if (pos := row["_source_row"]) in moved and _sure(row) and records[pos].member not in unread:
+                again[records[pos].member, overlap._key(row)[:4], row["self_account"], _own_side(row),
+                      overlap._number_reading(overlap.stated_trade_no(row)), Decimal(str(row["balance"]))].append(pos)
+    for positions in again.values():
+        first, *others = sorted(positions)
+        if same := [pos for pos in others if _told("number", numbers(pos), [numbers(first)])]:
+            alike.update(dict.fromkeys((first, *same), first))
     for group in incoming.values():
         found = defaultdict(list)
         for row in group if len(group) > 1 else ():
             pos = row["_source_row"]
             original = actual.get((records[pos].member, records[pos].number))
-            if row.get("self_account") and original_cells(original):
+            if pos not in alike and row.get("self_account") and original_cells(original):
                 aside = _described(original, roles.get((records[pos].member, original[0]), {}),
                                    row.get("payer_account") and row.get("payee_account"))
                 found[records[pos].member, original_cells(original, aside), row["self_account"], _own_side(row)].append(pos)

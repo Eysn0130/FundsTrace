@@ -28,6 +28,7 @@ from decimal import Decimal
 from itertools import accumulate, product
 from math import prod
 from typing import NamedTuple
+import hashlib
 import re
 import unicodedata
 
@@ -350,6 +351,20 @@ def _masked(left, right):
                for mask, name in ((left, right), (right, left)))
 
 
+# In front of a summary kept as the digests of its parts: too long to keep, and still told from another one.
+DIGESTED = "sha256:"
+
+
+def digested(summary):
+    """The digests of the parts of a summary, one that is digested already as it is."""
+    if summary.startswith(DIGESTED) or not summary.strip():
+        return summary
+    parts = {part.strip() for part in summary.split("；")} - {""}
+    if len(parts) > 8:    # Too many to keep one by one: the whole of them is one.
+        parts = {"；".join(sorted(parts))}
+    return DIGESTED + "；" + "；".join(sorted(hashlib.sha256(part.encode()).hexdigest()[:16] for part in parts))
+
+
 def agree(one, other):
     """Whether nothing that both rows write differs: "posting" when they share a transaction number and the balance
     after the posting, "number" or "balance" when they share one of them, "blank" when only cells that one of them leaves blank tell them apart,
@@ -382,7 +397,10 @@ def agree(one, other):
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
     if one["number"] or other["number"] or named:
         return None
-    said, heard = ({part.strip() for part in row["texts"][0].split("；")} - {""} for row in (one, other))
+    summaries = one["texts"][0], other["texts"][0]
+    if any(text.startswith(DIGESTED) for text in summaries):
+        summaries = tuple(map(digested, summaries))
+    said, heard = ({part.strip() for part in text.split("；")} - {""} for text in summaries)
     if not (said <= heard or heard <= said):
         return None
     return "text" if any(map(apart, one["texts"], other["texts"])) else "blank"

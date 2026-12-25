@@ -208,7 +208,7 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
 
 def _rows(case_id, flow_ids):
     """``{flow id: [row]}``: each active table source row with its identity and number cells."""
-    from .services.import_reprints import ALSO_STATES
+    from .services.import_reprints import ALSO_STATES, OWN_NUMBER
     found = defaultdict(list)
     # Import transactions retain the declared build side. Joining an entire
     # journal on the right would build a hash table holding every row's JSON.
@@ -228,9 +228,9 @@ def _rows(case_id, flow_ids):
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope,
-                   case when r.disposition='duplicate' and coalesce(trim(fs.flow_trade_no),'')='' and contains(r.details_json,'{ALSO_STATES}') then
+                   case when r.disposition='duplicate' and contains(r.details_json,'not_adopted') then
                      json_extract_string(json_extract_string(r.details_json,'$.{table_import.table_structure_reading.DETAIL_FIELD}'),
-                                         '$.duplicate_support.{ALSO_STATES}.trade_no') end own_trade_no,
+                                         '$.duplicate_support') end support,
                    json_extract_string(r.details_json,'$.{import_posting_overlap.ALIKE_ROWS}') alike,
                    json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.own_card') as own_card
             from import_records r
@@ -300,7 +300,11 @@ def _rows(case_id, flow_ids):
             # The flow's mapped transaction number (F77): one value of the
             # vector, a placeholder or blank stating none. Read for the pair
             # relation only (``_row_relation``, ``_bucket``).
-            trade = import_posting_overlap.stated_trade_no({"trade_no": row.pop("own_trade_no") or row.pop("flow_trade_no")})
+            # A row that writes another number, or none, says so: what the flow was booked under may be withdrawn.
+            booked, support = row.pop("flow_trade_no"), json.loads(row.pop("support") or "{}")
+            if "trade_no" in support.get("not_adopted", ()):
+                booked = support.get(OWN_NUMBER) or support.get(ALSO_STATES, {}).get("trade_no")
+            trade = import_posting_overlap.stated_trade_no({"trade_no": booked})
             row["trade"] = import_posting_overlap._number_reading(trade) if trade else ()
             row["ordinals"] = None if row["cells"] is None else {
                 name: import_posting_overlap._number_reading(literal)
@@ -1205,8 +1209,10 @@ def _shared_numbers(case_id):
               and f.amount=a.amount and f.currency=a.currency
               and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
               and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
-              and coalesce(f.payer_account,'')=coalesce(a.payer_account,'')
-              and coalesce(f.payee_account,'')=coalesce(a.payee_account,'')
+              and (coalesce(f.payer_account,'')=coalesce(a.payer_account,'') and coalesce(f.payee_account,'')=coalesce(a.payee_account,'')
+                or p.number='{import_posting_overlap.SAME_FILE}' and f.self_account=a.self_account and a.self_account<>''
+                  and (a.payer_account=a.self_account and f.payer_account=a.self_account and '' in (coalesce(a.payee_account,''),coalesce(f.payee_account,''))
+                    or a.payee_account=a.self_account and f.payee_account=a.self_account and '' in (coalesce(a.payer_account,''),coalesce(f.payer_account,''))))
             where f.id in (select id from {_standing_flows(case_id)} where case_id=?)
               and a.id in (select id from {_standing_flows(case_id)} where case_id=?)""",
                     [*map(list, zip(*sorted(asked))), case_id, case_id, case_id, case_id, case_id])
@@ -1314,8 +1320,8 @@ def _row_relation(left, right, aligned=()):
         return "unproved"
     # Two rows of one table with no number of their own: one balance after both, or two cards or two holder
     # names of one account, is more likely one posting listed again than two (v11). Alike at one second in every
-    # cell (``import_posting_overlap.ALIKE_ROWS``) and silent about the balance, they may be either (ruling of 2026-12-25): both count, and one is asked.
-    if (not left["known"] and not right["known"] and left["alike"] is not None and left["alike"] == right["alike"] and left["text"] == right["text"]
+    # cell (``import_posting_overlap.ALIKE_ROWS``), they may be either where no balance proves them (ruling of 2026-12-25): both count, and one is asked.
+    if (left["alike"] is not None and left["alike"] == right["alike"] and left["text"] == right["text"]
             or left["balanced"] is not None and left["balanced"] == right["balanced"]
             or left["own_card"] and right["own_card"] and left["own_card"] != right["own_card"]
             or left["holder"] and right["holder"] and left["holder"] != right["holder"]):
@@ -1952,7 +1958,8 @@ def _one_account(case_id):
     for row in found:
         if rows.get(row["id"]):
             row["clocked"] = row["trade_time"].time() != time.min and row["id"] not in minutes
-            row["files"] = {(_workbook(line) or line["member_sha256"]) for line in rows[row["id"]]}
+            # Two sheets of one workbook are read against one another as two files are (``import_reprints.between_sheets``).
+            row["files"] = {(*_workbook(line), line["member_path"]) if _workbook(line) else line["member_sha256"] for line in rows[row["id"]]}
             slots[row["slot"]][row["spelled"]].append(row)
 
     def differ(one, other):
