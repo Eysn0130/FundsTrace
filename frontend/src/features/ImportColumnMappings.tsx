@@ -68,7 +68,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     // The first heading is already shown. Expand only later regions with
     // a question or decision, never every page of a long statement.
     const relevant = new Set([...(item.columnQuestions ?? []), ...(item.columnDecisions ?? []).map(d => d.scope)]
-      .filter(scope => scope.member_path === document.member_path).map(scope => scope.header_row));
+      .filter(scope => scope.member_path === document.member_path).map(scope => scope.header_row)
+      .concat(openFlags(document).map(flags => flags.header_row)));
     return [document, ...headers.filter(row => Number.isInteger(row) && row > 0 && row !== document.header_row && relevant.has(row))
       .map(row => {
         const labels = headings?.[String(row)];
@@ -130,7 +131,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && documents.length === 1 && documents[0].header_row != null
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
       || fields.some(field => field.agreed));
-  const stated: DirectionValues[] = item.directionValues ?? documents.flatMap(document => openFlags(document).map(flags => ({
+  // The list sent is the whole word of the user: it holds every sheet, not only the one shown.
+  const stated: DirectionValues[] = item.directionValues ?? (item.preview?.table_summary?.documents as Document[] | undefined ?? documents).flatMap(document => openFlags(document).map(flags => ({
     member_path: String(document.member_path), header_row: flags.header_row, column: flags.column,
     values: Object.fromEntries(flags.values.filter(row => row.direction).map(row => [row.value, row.direction!])) })))
     .filter(row => Object.keys(row.values).length);

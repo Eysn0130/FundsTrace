@@ -699,6 +699,26 @@ describe('what the values of a direction column mean', () => {
     await waitFor(() => expect(client.repreview).toHaveBeenLastCalledWith(preview.import_id, expect.objectContaining({
       direction_values: [{ member_path: 'table.csv', header_row: 1, column: 4, values: { 乙: 'out' } }] }), expect.any(AbortSignal)));
   });
+  it('shows the values of a later table under other headings and keeps the words said for a table not shown', async () => {
+    const client = clientFor([{ pending: 0 }]), told = withFlags({ 甲: null }, 5);
+    const [first] = told.table_summary!.documents as Record<string, unknown>[];
+    const said = { value: '丙', rows: 2, waiting: 0, direction: 'out' };
+    told.table_summary!.documents = [{ ...first, header_rows: [1, 9], region_columns: { 9: ['SYN-另一', 'SYN-方向'] },
+      direction_values: [...first.direction_values as object[], { header_row: 9, column: 2, heading: 'SYN-方向', values: [said] }] },
+      { ...first, member_path: 'other.csv', role: 'attachment', direction_values: [{ header_row: 1, column: 4, heading: headings[3], values: [said] }] }] as never;
+    client.preview = vi.fn(async () => told);
+    show(client);
+    const choice = await screen.findByRole('combobox', { name: /“甲”的收支含义/ });
+    expect(row('SYN-方向')).toBeTruthy();
+    choice.focus();
+    fireEvent.change(choice, { target: { value: 'in' } });
+    expect(document.activeElement).toBe(screen.getByRole('combobox', { name: /“甲”的收支含义/ }));
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalled());
+    const sent = vi.mocked(client.repreview).mock.calls[0][1].direction_values!;
+    expect(sent.map(item => [item.member_path, item.header_row, item.values])).toEqual(expect.arrayContaining([
+      ['table.csv', 1, { 甲: 'in' }], ['table.csv', 9, { 丙: 'out' }], ['other.csv', 1, { 丙: 'out' }]]));
+  });
   it('stops saying a column is confirmed once the confirmation is taken back', async () => {
     const client = clientFor([{ pending: 0 }]);
     client.preview = vi.fn(async () => withFlags({ 甲: null }, 5));

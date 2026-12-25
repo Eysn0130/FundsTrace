@@ -2448,14 +2448,15 @@ def _code_meanings(facts, unlocated, proven):
 
 def _word_meanings(facts, unlocated):
     """{(member, header row): {word: direction}} where every flag of a table is one of two words no reader knows and the
-    balances of all its ledgers allow only one meaning, each word shown twice or more. It reads the rows the balances do
-    not reach, such as the first of a ledger."""
+    balances of all its ledgers allow only one meaning, each word shown twice or more. It reads only the rows nothing
+    else reads, such as the first of a ledger. Amounts written with a minus say more than such words: it stays out."""
     regions, meanings = defaultdict(list), {}
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
     for region, members in regions.items():
         words = {fact.get("code") for fact in members}
-        if region in unlocated or len(words) != 2 or None in words or any(map(_file_code, words)):
+        if (region in unlocated or len(words) != 2 or None in words or any(map(_file_code, words))
+                or any(fact["sign"] == "-" for fact in members)):
             continue
         both, unshown = _two_codes([(members, _card_region(members))], sorted(words), 2)
         if both and unshown is None:
@@ -3860,8 +3861,9 @@ def decide(facts, unlocated, failed=()):
         owed, unsure, doubted, denied = _owed_by_kind(members, placed)
         chain.update((fact["row"], chain_direction(fact, proven, liability=True)) for fact in members if fact["row"] in owed)
         alone = {fact["row"]: fact for fact in members if _signed_alone(fact) and (fact["path"], fact["row"]) not in paired
-                 and (fact["path"], fact["row"]) not in flagged and not codes.get(fact.get("code"))
-                 and not words.get((fact["path"], fact["header"]))}
+                 and (fact["path"], fact["row"]) not in flagged and not codes.get(fact.get("code"))}
+        # Where the bank's own classes speak of money owed, or the balances deny them, no balance says what a word means.
+        named = {} if owed or unsure or doubted or denied else words.get(region, {})
         # Books whose balance is a debt speak for their own signs, and one that may be for none.
         others = [fact for row, fact in alone.items() if row not in owed and row not in unsure]
         both, fresh = any(fact["sign"] == "-" for fact in alone.values()), printed_once(others)
@@ -3957,13 +3959,15 @@ def decide(facts, unlocated, failed=()):
                 # F6 with review B2: a code's file-wide meaning reads rows that
                 # have only a code; a written sign is read by step 2, and an
                 # inferred meaning against it is a conflict (chain, then 2+1).
-                meaning = codes.get(code) or words.get(region, {}).get(code) if turn is None else None
+                meaning = codes.get(code) if turn is None else None
                 if fact["status"] != DECIDED:
                     if meaning:
                         # Every row read against the other code says so; the first that counts asks for all of them.
                         outcomes[key] = "direction", meaning, CODE_BASIS, False, OTHER_CODE_REASON if code == unshown else None
                     elif direction:
                         outcomes[key] = "direction", direction, basis, False, doubt
+                    elif turn is None and not fact.get("reversal") and named.get(code):
+                        outcomes[key] = "direction", named[code], CODE_BASIS
                     else:
                         outcomes[key] = "question", "negative_amount" if fact["sign"] == "-" else "missing_direction"
                     continue

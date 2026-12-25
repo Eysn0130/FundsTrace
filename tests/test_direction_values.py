@@ -81,6 +81,66 @@ def test_a_word_the_balances_show_once_keeps_the_first_row_open(client, make_cas
     assert {item["value"]: item["waiting"] for item in column["values"]} == {"甲": 1, "乙": 0}
 
 
+def test_words_on_a_card_whose_balance_is_owed_are_never_turned(client, make_case):
+    # The bank's classes show that 甲 raises a debt: it pays, whatever the balances alone would say.
+    flags, kinds = "甲乙甲乙甲甲甲", ["消费", "还款", "消费", "还款", "消费", "消费", "消费"]
+    amounts, balance, lines = [50, 20, 30, 10, 40, 5, 6], 100, ["交易时间,交易卡号,本方户名,收支方向,交易金额,对方账号,对方户名,交易类型,余额"]
+    for n, flag in enumerate(flags):
+        balance += amounts[n] if flag == "甲" else -amounts[n]
+        lines.append(f"2026-01-{n + 1:02d} 10:00:00,6200000000000701,合成甲,{flag},{amounts[n]}.00,SYN-B{n},合成乙{n},{kinds[n]},{balance}.00")
+    for rows in (8, 5):  # Three classes or more prove the debt; fewer leave the book open.
+        case = make_case(f"SYN-{rows}")
+        view = preview(client, case, "\n".join(lines[:rows]).encode())
+        complete(client, case, view, ready=True)
+        kept = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+        for row in kept:
+            paid = row["payer_account"] == "6200000000000701"
+            assert rows == 5 or paid == (int(row["trade_time"][8:10]) in (1, 3, 5, 6, 7))
+        assert view["table_summary"]["accepted"] == rows - 2
+
+
+def test_a_minus_beside_the_words_is_read_as_before(client, make_case):
+    signs, balance, balances = [50, 20, 30, 10, 40, 5, 6], 100, []
+    for flag, amount in zip("甲乙甲乙甲甲甲", signs):
+        balance += amount if flag == "甲" else -amount
+        balances.append(balance)
+    view = preview(client, make_case(), table("甲乙甲乙甲甲甲", balances, amounts=[-a if f == "甲" else a for f, a in zip("甲乙甲乙甲甲甲", signs)]))
+    assert view["table_summary"]["accepted"] == 7
+
+
+def test_a_header_printed_again_heads_the_same_column(client, make_case):
+    case, page = make_case(), table(["甲", "乙", "甲"]).decode().splitlines()
+    view = preview(client, case, "\n".join([*page, page[0], *(line.replace("2026-01", "2026-02") for line in page[1:])]).encode())
+    [column] = said(view)
+    assert column["header_row"] == 1 and {item["value"]: item["waiting"] for item in column["values"]} == {"甲": 4, "乙": 2}
+    assert view["automatic"] is False
+    member = view["table_summary"]["documents"][0]["member_path"]
+    told = reread(client, case, view, direction_values=values({"甲": "in", "乙": "out"}, member=member)).raise_for_status().json()
+    assert told["table_summary"]["accepted"] == 6
+
+
+def test_a_file_of_several_tables_waits_for_the_users_word(client, make_case):
+    from io import BytesIO
+    from zipfile import ZipFile
+    packed = BytesIO()
+    with ZipFile(packed, "w") as archive:
+        archive.writestr("a.csv", table(["甲", "乙", "甲"]))
+        archive.writestr("b.csv", table(["甲", "乙", "乙"]).replace(b"SYN-B", b"SYN-C"))
+    case = make_case()
+    view = preview(client, case, packed.getvalue(), filename="two.zip")
+    assert view["automatic"] is False and len(said(view)) == 2
+    members = [document["member_path"] for document in view["table_summary"]["documents"] if document.get("direction_values")]
+    told = reread(client, case, view, direction_values=[*values({"甲": "in", "乙": "out"}, member=members[0]),
+                                                        *values({"甲": "out", "乙": "in"}, member=members[1])]).raise_for_status().json()
+    assert told["table_summary"]["accepted"] == 6
+    assert preview(client, make_case("SYN-2"), table(["甲", "乙", "甲"]))["automatic"] is True
+
+
+def test_two_writings_of_one_word_are_one_value(client, make_case):
+    [column] = said(preview(client, make_case(), table(["Ab", "AB", "Zz"])))
+    assert [(item["value"], item["rows"]) for item in column["values"]] == [("Ab", 2), ("Zz", 1)]
+
+
 def test_the_user_says_what_each_value_means_and_takes_it_back(client, make_case):
     case = make_case()
     view = preview(client, case, table(["甲", "乙", "乙", "甲"]))

@@ -2842,6 +2842,12 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
             and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
+    documents = summary.get("documents") or ()
+    if ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
+            and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
+                    for value in column["values"])):
+        # Only the user can say what these words mean, and once imported a file of several tables takes no answer.
+        deliberate = True
     return deliberate or reference_basis is not None or bool(
         result.get("reference_policy_available") and reference_choice_conflict)
 
