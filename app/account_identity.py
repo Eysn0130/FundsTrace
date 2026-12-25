@@ -1420,7 +1420,7 @@ def _unless_printed(ours, theirs, printed):
     return kept
 
 
-def _compared(ours, theirs, printed):
+def _copies_unpaired(ours, theirs, printed):
     """``copies`` of two exports, each without what the other lacks only because it pairs it off (``printed``: what
     each prints and pairs off). What the rows as stated hold against the pair stands: money alone on each that came
     and went, one number on two postings, a currency only one of them states."""
@@ -1556,7 +1556,7 @@ def _joined(case_id, withheld):
             reason, verdict = apart(left, right), None
             if reason in (None, "number_differs"):
                 ours, theirs = legs.get(left, ()), legs.get(right, ())
-                verdict = _compared(ours, theirs, (taken.get(left), taken.get(right)))
+                verdict = _copies_unpaired(ours, theirs, (taken.get(left), taken.get(right)))
                 if verdict.renumbered:
                     reason = apart(left, right, renumbered=True)
             if reason:

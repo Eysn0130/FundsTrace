@@ -326,5 +326,8 @@ def test_what_the_rows_as_stated_hold_against_two_ledgers_stands(client, make_ca
         card += [dollars]
     register(client, cid, _written("acc.csv", "本方账号", ACCOUNT, acc), 120)
     register(client, cid, _written("card.csv", "本方卡号", CARD, card), 120)
-    assert account_identity._taken_back(int(cid)).get(ACCOUNT) and _read(cid)[0] == {}
+    joined, held, _ = _read(cid)
+    reason = "copy_serial_differs" if why.startswith("one number") else "copy_currency_unproved" if "dollars" in why else "copy_union_open"
+    assert account_identity._taken_back(int(cid)).get(ACCOUNT) and joined == {}
+    assert [({*pair}, found) for pair, found in held.items()] == [({ACCOUNT, CARD}, reason)]
     assert _totals(client, cid)[0]["upper"] == len(acc) - 2 + len(card)
