@@ -357,13 +357,13 @@ class _Step:
         # The rows around are read with the pairs on their own relation, as those of any other pair are.
         _write(self.case_id, self._ends(found))
         read = [self._read(*pair) for pair in found]
-        against = mirror_doubts.doubted(self.case_id, read, self.classes)
+        against = mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes)
         broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted,
                                       account_claims=self.classes.ledger_claims[1])
         # A card says less than an account: either book known to lack such a row speaks against the pair.
         against |= {payer["id"] for (payer, _), lacking in zip(found, broken) if any(lacking)}
         # A run of one amount at regular intervals may stand one off throughout, as in any rule of two minutes.
-        against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation, set(), self.dated, self.classes)
+        against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation, {row["id"] for pair in read for row in pair}, self.dated, self.classes)
         found = self._less_lone([pair for pair in found if pair[0]["id"] not in against])
         taken = {row["id"] for pair in found for row in pair}
         waiting = [(payer, payee) for payer, payee, kind in self.edges
