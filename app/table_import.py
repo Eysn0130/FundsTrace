@@ -13262,7 +13262,7 @@ _SCALED_YUAN = re.compile("[十百千万萬亿億]+[元圆圓]")
 
 
 # A heading that speaks of a rate or a conversion, whatever the sums beside it are called.
-_EXCHANGE = re.compile("汇率|匯率|汇价|匯價|外汇|外匯|钞汇|鈔匯|牌价|牌價|兑|兌|折|等值")
+_EXCHANGE = re.compile("汇率|匯率|汇价|匯價|外汇|外匯|钞|鈔|[结結购購售换換][汇匯]|牌价|牌價|兑换|兌換|兑人民|折(?!号|號)|换算|換算|等值|equivalent|fx")
 # The same sum's own balance or half: 原币收入 beside 原币支出.
 _ORIGINAL_PART = re.compile("原[币幣](?:账户|交易|本次)?(?:余额|(?:收入|支出|转入|转出|借方|贷方|存入|取出)(?:发生额|金额|数额|额)?)")
 
@@ -13274,11 +13274,13 @@ def _original_alone(headers, index, candidates):
         return False
     bound = {item["index"] for item in candidates.get("currency", ())}
     for place, header in enumerate(headers):
-        text = _norm(_text(header))
+        written = unicodedata.normalize("NFKC", _text(header))
+        text = _norm(written)
         if place == index or place in bound or _ORIGINAL_PART.fullmatch(text):
             continue
         if (_CURRENCY_HEADING_LIKE.search(text) or _EXCHANGE.search(text) or "币" in text or "幣" in text or other_sum(text)
-                or _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text))):
+                or _OTHER_MONEY.search(text) and not _NO_MONEY.search(text)
+                or _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", written.replace("_", " ")))):
             return False
     return True
 
