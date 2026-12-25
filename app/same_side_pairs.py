@@ -413,21 +413,21 @@ def _shared_numbers(case_id):
     found = db.q_raw(f"""
             with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row,
                 unnest(?::varchar[]) number),
-            named as (select distinct k.id as asked,k.sha,k.source_row,fs.flow_id from asked k
+            named as (select distinct k.id as asked,k.sha,k.source_row,k.number,fs.flow_id from asked k
                 join import_members m on m.case_id=? and m.sha256=k.sha
                 join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
                   and r.source_row=k.source_row
                 join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
                 join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active),
             -- A named row whose material was withdrawn: another file may still state its flow, found by its facts and number.
-            placed as (select asked,flow_id from named
-                union select k.id,f.id from asked k join flows a on a.case_id=? and a.id=k.id
+            placed as (select asked,flow_id,number from named
+                union select k.id,f.id,k.number from asked k join flows a on a.case_id=? and a.id=k.id
                 join flows f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
                   and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
                   and left(sha256(coalesce(f.trade_no,'')),12)=k.number
                   and (coalesce(f.self_account,'')='' or coalesce(a.self_account,'')='' or f.self_account=a.self_account)
                 where not exists (select 1 from named n where n.asked=k.id and n.sha=k.sha and n.source_row=k.source_row))
-            select a.id as asked,f.id from placed p join flows a on a.case_id=? and a.id=p.asked
+            select a.id as asked,f.id,p.number from placed p join flows a on a.case_id=? and a.id=p.asked
             join flows f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
               and f.amount=a.amount and f.currency=a.currency
               and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
@@ -441,8 +441,11 @@ def _shared_numbers(case_id):
     rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
     files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}
     confirmed = _confirmed(case_id, list(rows))
+    # But for the rows of one account on two cards: the file itself leaves open whether they are one.
+    printed = {(row["asked"], row["id"]) for row in found if row["number"] == import_posting_overlap.SAME_FILE}
+    printed |= {(right, left) for left, right in printed}
     pairs = {(left, right) for left, right in pairs if left in files and right in files
-             and not files[left] & files[right] and not {left, right} & set(confirmed)}
+             and ((left, right) in printed or not files[left] & files[right]) and not {left, right} & set(confirmed)}
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 

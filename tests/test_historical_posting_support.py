@@ -167,7 +167,7 @@ def _legacy_journal(client, database, make_case, second, raw, carrier="csv", *, 
     database.x("""update import_sessions set request_json=json_merge_patch(request_json,
                '{"_posting_identity_interpretation":7}') where import_id=?""", [second["source_id"]])
     if not relabelled:
-        database.x("update import_sources set readings_json=replace(readings_json,'posting-identity-v12','posting-identity-v7') "
+        database.x("update import_sources set readings_json=replace(readings_json,'posting-identity-v13','posting-identity-v7') "
                    "where source_id=?", [second["source_id"]])
     return evidence
 
