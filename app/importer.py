@@ -573,6 +573,8 @@ def parse_time(v):
         if not whole and re.search(r"(?<!\d)\d{4}[-./]\d{1,2}[-./]\d", clock):
             return None  # Two days in one cell.
         if not whole and ":" in clock and re.search(r"\.\d|\d\.", clock):
+            if not re.fullmatch(r"[\d:.\sT,-]*(?:[ap]\.?m\.?|Z|UTC|GMT)?(?:[+-]\d[\d:]*)?\s*", clock, re.I):
+                return None
             s = day
     t = pd.to_datetime(s, errors="coerce")
     if not pd.isna(t):

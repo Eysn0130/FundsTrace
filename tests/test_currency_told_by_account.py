@@ -124,7 +124,8 @@ def test_the_booked_amount_is_in_the_account_s_currency(head, cells, booked):
 @pytest.mark.parametrize("name,read", [
     ("合成公司-美元", "USD"), ("合成公司 USD", "USD"), ("合成公司(美金)", "USD"), ("美元资本金账户", "USD"), ("合成公司美元外债专户", "USD"), ("美元NRA账户", "USD"),
     ("合成公司（美元）基本户", "USD"), ("美元活期存款(境内)", "USD"), ("李平USD账户", "USD"), ("合成不锈钢公司美元账户", "USD"), ("李为华美元账户", "USD"), ("美元监管账户", "USD"), ("USDNRA", "USD"),
-    ("王小美元", "王小美元"), ("李美元账户", "李美元账户"), ("合成平台币账户", "CNY"), ("合成美元-餐饮店", "CNY"), ("李美元", "CNY"), ("客户王美金账户", "CNY"), ("对方美元账户", "CNY")])
+    ("王小美元", "王小美元"), ("李美元账户", "李美元账户"), ("合成平台币账户", "CNY"), ("合成美元-餐饮店", "CNY"), ("合成公司USD账户(北京分公司)", "USD"), ("美元账户（合成公司）", "USD"), ("外币户-合成公司", "外币户-合成公司"),
+    ("韩元庆", "CNY"), ("合成旭日元素餐厅", "CNY"), ("李美元", "CNY"), ("客户王美金账户", "CNY"), ("对方美元账户", "CNY")])
 def test_an_account_s_name_is_read_for_its_currency_alone(name, read):
     assert _currencies(_plan(",币种,账户名称", ["", name])) == [read] * 2
 
@@ -149,6 +150,8 @@ def test_two_columns_in_yuan_do_not_hide_the_contradiction(cells):
     ("交易时间,本方账号,本方户名,对方账号,户名,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,张三美元账户,收,10.00", "CNY"),
     ("交易时间,本方账号,本方户名,对方账号,账户类型,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,美元活期,收,10.00", "美元活期"),
     ("交易时间,本方账号,本方户名,收付标志,交易金额,对方账号,对方行号,账户名称\n2041-01-01 09:01:30,001123450001,合成甲,收,10.00,009123450002,77,张三美元账户", "CNY"),
+    ("交易时间,本方账号,对方账号,户名,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,009123450002,张三美元账户,收,10.00", "张三美元账户"),
+    ("交易时间,本方账号,本方户名,对方账号,付款方式,账户名称,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,转账,张三美元账户,收,10.00", "USD"),
     ("交易时间,对方账号,对方户名,户名,账号,收付标志,交易金额\n2041-01-01 09:01:30,009123450002,合成乙,张三美元户,001123450001,收,10.00", "USD"),
     ("交易时间,账号,对方账号,对方户名,客户名称,收付标志,交易金额\n2041-01-01 09:01:30,001123450001,009123450002,合成乙,张三美元户,收,10.00", "USD"),
     ("交易时间,付款账号,户名,收款账号,户名,交易金额\n2041-01-01 09:01:30,001123450001,合成甲,009123450002,张三美元户,10.00", "CNY"),
@@ -165,6 +168,12 @@ def test_a_blank_beside_a_foreign_row_of_the_same_account_is_open(cells, read):
                                 for day, cell in enumerate(cells, 1)]
     plan = table_import.parse(("\n".join(lines) + "\n").encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
     assert _currencies(plan) == read and _asked(plan)
+
+
+@pytest.mark.parametrize("name", ["韩元庆", "韩元", "合成旭日元素餐厅", "合成日元建材门市部", "王小美元", "李美元账户"])
+def test_a_name_that_holds_a_currency_by_chance_never_holds_a_written_yuan(name):
+    plan = _plan(",币种,账户名称", ["人民币", name])
+    assert _currencies(plan) == ["CNY"] * 2 and not _asked(plan)
 
 
 def test_a_long_note_is_read_at_once():

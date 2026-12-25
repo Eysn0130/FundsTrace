@@ -8134,7 +8134,7 @@ def _flag_currency_candidates(row, candidates, headers, cache, foreign):
 
 # Columns that describe the own account: its kind, and its name (张三美金账户). The counterparty's never do.
 _OWN = "(?:本方|本人|我方|己方|客户|开户|子|查询)?"
-_OTHERS = re.compile("交易对[手方]|对方|对手|对端|[收付]款|转[入出]")
+_OTHERS = re.compile("(?!.*(?:方式|金额|数额|标志|时间|日期)$)(?:交易对[手方]|对方|对手|对端|[收付]款|转[入出])")
 _ACCOUNT_KIND_COLUMN = re.compile(
     f"(?:{_OWN}|[收付]款[人方]?)(?:(?:账户|账号|户口|存款|卡)(?:性质|类型|种类|类别|属性|品种|说明|描述)|储种|卡种)(?:名称|描述|说明)?")
 _ACCOUNT_NAME_COLUMN = re.compile(f"{_OWN}(?:(?:账户|账号)?(?:名称|户名)|账户(?:名|简称|全称))|开户(?:名称|户名)|账户开户名称")
@@ -8144,16 +8144,17 @@ _SAYS_NO_KIND = re.compile("(?:未开[通立]|不[支含办可]|未办|支持|�
 _MANY_CURRENCIES = re.compile("双币|多币|本外币")
 _ACCOUNT_WORDS = re.compile(
     r"(?:现[汇钞]|[钞汇]|一般|基本|专用|专户|结算|活期|定期|通知|储蓄|存款|保证金|资本金?|待核查|理财|外债|贷款|离岸|在岸|境内|境外|个人|单位|公司类|居民|非居民"
-    r"|对公|对私|往来|经常|项目|验资|监管|托管|借记|信用|NRA|FTN|FTE|OSA|ACCOUNT|A/C|[账帐][户号]|[户卡]|[\s\d()\[\]【】\-_/])+", re.I)
+    r"|对公|对私|往来|经常|项目|验资|监管|托管|借记|信用|整存整取|零存整取|存折|存单|工资|已?冻结|正常|NRA|FTN|FTE|OSA|ACCOUNT|A/C|[账帐][户号]|[户卡]|[\s\d()\[\]【】\-_/])+", re.I)
 _NO_ACCOUNT_BEHIND = re.compile("(?:公司|商行|商店|店|厂|中心|集团|学院|协会|商会|酒店|超市|经营部|工作室|合作社|事务所|贸易|科技)[)\\]】]?$")
 _NAMED_IN_ACCOUNT = []
+_SOME_FOREIGN = "外币"  # foreign money, which is not said; "" is a name that may hold a currency's by chance
 
 
 def _account_currency_words():
     if not _NAMED_IN_ACCOUNT:
         known = {**_FLAG_SPEAKS_OF, **_CURRENCY}
         words = {word: code for word, code in known.items() if re.fullmatch("[\u4e00-\u9fff]{2,}", word) and word != "离岸"}
-        words.update({word: known.get(usual, "") for word, usual in _OTHER_CURRENCY_NAMES.items()}, 外币="", 外汇="")
+        words.update({word: known.get(usual, "") for word, usual in _OTHER_CURRENCY_NAMES.items()}, 外币=_SOME_FOREIGN, 外汇=_SOME_FOREIGN)
         signs = {"US$": "USD", "HK$": "HKD", "MOP$": "MOP", "NT$": "TWD", "€": "EUR", "£": "GBP", "RMB": "CNY"}
         words.update(signs)
         _NAMED_IN_ACCOUNT.extend((words, re.compile(
@@ -8176,17 +8177,27 @@ def _account_currencies_named(text, name=False):
     for found in mention.finditer(said):
         before, behind = _word_before(said, found.start()), said[found.end():]
         account = _ACCOUNT_WORDS.fullmatch(behind)
+        # 美元账户(合成公司) names the account, 美元户外用品公司 and 美元财富公司 a firm.
+        part = _ACCOUNT_WORDS.match(behind)
+        account = account or part and re.search("[账帐][户号]|[户卡]|活期|定期|存款|NRA", part[0]) and re.fullmatch(
+            "(?:.*[^\u4e00-\u9fffA-Za-z0-9])?", part[0][-1:] if re.match("[\u4e00-\u9fffA-Za-z0-9]", behind[part.end():]) else "", re.S)
         code = words.get(found[0], found[0])
         if not name:
             if _SAYS_NO_KIND.search(said[:found.start()]) or _HOLDER.fullmatch(before) or behind.startswith("兑换"):
                 continue
-        elif re.search("对方|对手|交易方", before) or _NO_ACCOUNT_BEHIND.search(behind):
+        elif re.search("对方|对手|交易方", before):
             continue
+        elif not account and _NO_ACCOUNT_BEHIND.search(behind):
+            if before or not re.match(r"[\s(\-_/]", behind):
+                continue
+            code = ""
         elif re.fullmatch(f"{_TITLES}?{_ONE_SURNAME}", before):
             if found[0] in _OTHER_CURRENCY_NAMES or not behind:
                 continue
             code = ""
-        elif not account and (behind or before):
+        elif not account and re.match("[\u4e00-\u9fff]", behind) and not re.search("(?:[账帐][户号]|[户卡])\\W*$", behind):
+            continue  # 韩元庆, 合成旭日元素餐厅.
+        elif not account and (behind or before) or said == "韩元":
             code = ""
         codes.add(code)
     if codes and ("人民币" in text or _MANY_CURRENCIES.search(text)):
@@ -8214,7 +8225,7 @@ def _told_columns(headers, candidates):
         if index in party or not kind or "currency" in fields.get(index, ()):
             continue
         names = fields.get(index, ())
-        behind = (kind != "currency" and index - 1 in others and named != {index} and index + 1 not in accounts
+        behind = (kind != "currency" and index - 1 in others and (kind == "kind" or index + 1 not in accounts)
                   and not re.match("本方|本人|我方|己方|客户|开户", heading))
         if behind:
             others.add(index)
@@ -8256,7 +8267,7 @@ def _told_currency(row, candidates, headers, cache, stated, rows):
             _accounts_in_foreign_money(rows(), candidates, headers, columns))
     if not found[1]:
         return candidates, None
-    beside, told, dual, open_, texts = set(), set(), False, False, []
+    beside, told, sure, dual, open_, texts = set(), set(), set(), False, False, []
     for index, kind, doubtful in found[1]:
         text = unicodedata.normalize("NFKC", _text(row[index])).strip() if index < len(row) else ""
         if not text or _no_entry(text):
@@ -8273,6 +8284,7 @@ def _told_currency(row, candidates, headers, cache, stated, rows):
         else:
             codes = _account_currencies_named(text, kind == "name")
             told |= codes
+            sure |= codes - {"", "CNY"}
             dual = dual or len(codes) > 1 and "CNY" in codes
         if codes - {"CNY"}:
             open_ = open_ or doubtful
@@ -8288,7 +8300,7 @@ def _told_currency(row, candidates, headers, cache, stated, rows):
                for item in bound if (text := _text(_value(row, item))) and not _no_entry(text)}
     index, text = texts[0]
     foreign = (told | beside) - {"CNY"}
-    one = min(foreign) if len(foreign) == 1 and "CNY" not in told | beside and "" not in foreign else ""
+    one = min(foreign) if len(foreign) == 1 and "CNY" not in told | beside and foreign <= _ISO_CURRENCIES else ""
     blocks = {item["block_currency"] for item in bound if item.get("block_currency")}
     if open_ or (stated | blocks) - {one} or any(place < len(row) and _text(row[place]) for place in found[2]):
         one = ""
@@ -8297,8 +8309,7 @@ def _told_currency(row, candidates, headers, cache, stated, rows):
     if written:
         # The transaction's own currency may differ from the account's; a card of two currencies holds yuan too.
         trade = any(_CURRENCY_OF_THE_TRADE.search(_norm(entry.get("source_name", ""))) for entry in bound)
-        against = beside - {"CNY"} or told - {"CNY"} and not all(
-            kind == "currency" for place, kind, _doubtful in found[1] if place in {place for place, _text_there in texts})
+        against = beside - {"CNY"} or sure
         if written != {"CNY"} or dual or open_ or trade or not against:
             return candidates, account_told
         return {**candidates, "currency": [*bound, {
