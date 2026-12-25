@@ -12306,7 +12306,8 @@
             "enum": [
               "possible",
               "related",
-              "unproved"
+              "unproved",
+              "shared"
             ],
             "title": "Relation",
             "type": "string"
