@@ -1478,7 +1478,7 @@ test('a dual check keeps the known outcome when the other status or card cannot 
 });
 
 test('the user answers an open step at a candidate, sees the answer and takes it back', async () => {
-  const h = harness(), posts = [], answers = [{ open: true }, { open: false, row_ids: ['13'] }, { open: true }];
+  const h = harness(), posts = [], answers = [{ open: true, mark: '' }, { open: false, mark: 'active:13', row_ids: ['13'] }, { open: true, mark: '' }];
   const step = answer => ({ direction: 'target', status: answer.open ? 'pending' : 'judged', rule: 'several_exact_amounts', answer });
   const data = () => { const value = result(); value.review.trace_steps = [step(answers[Math.min(posts.length, 2)])]; return value; };
   h.network(async (path, options) => {
@@ -1492,12 +1492,12 @@ test('the user answers an open step at a candidate, sees the answer and takes it
   await h.check(11, true);
   buttons()[0].click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual({ ...posts[0], review_token: '' }, { case_id: 1, canvas_id: 0, anchor_id: '12', direction: 'target',
-    verdict: 'chosen', flow_ids: ['13'], review_token: '' });
+    verdict: 'chosen', mark: '', flow_ids: ['13'], review_token: '' });
   assert.deepEqual(labels(), ['撤回认定']);
   assert.match(h.element('ctxSuggest').textContent, /已认定 1 笔去向/);
   assert.equal(h.box(11).checked, true, 'the ticks of the user stay');
   buttons()[0].click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual([posts[1].verdict, posts[1].flow_ids], ['open', []]);
+  assert.deepEqual([posts[1].verdict, posts[1].mark, posts[1].flow_ids], ['open', 'active:13', []]);
   assert.deepEqual(labels(), ['认定为去向', '认定去向不明']);
 });
 

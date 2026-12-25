@@ -7,12 +7,16 @@ import pytest
 
 from app import db
 from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
+from test_trace_barred_dot import statement as closing
 from test_trace_review import review
 from test_trace_route import _reopen
 from test_trace_refresh import restored_from
 
 ROWS = [("2026-05-19 09:00:00", B, "进", "100.00"), ("2026-05-19 10:00:00", C, "出", "70.00"),
         ("2026-05-19 11:00:00", D, "出", "60.00"), ("2026-05-19 12:00:00", E, "进", "5.00")]
+
+
+OPEN = {"open": True, "mark": ""}
 
 
 @pytest.fixture
@@ -32,9 +36,11 @@ def _step(client, cid, anchor):
     return step
 
 
-def _answer(client, cid, anchor, verdict, ids=(), status=200, **changes):
-    token = review(client, cid, anchor, x=5)["review"]["token"]
-    body = {"case_id": cid, "anchor_id": anchor, "direction": "target", "verdict": verdict, "flow_ids": list(ids), "review_token": token, **changes}
+def _answer(client, cid, anchor, verdict, ids=(), status=200, seen=None, **changes):
+    seen = seen or review(client, cid, anchor, x=5)["review"]
+    marks = [step["answer"]["mark"] for step in seen["trace_steps"] if step["direction"] == "target" and "answer" in step]
+    body = {"case_id": cid, "anchor_id": anchor, "direction": "target", "verdict": verdict, "flow_ids": list(ids),
+            "review_token": seen["token"], "mark": marks[0] if marks else "", **changes}
     response = client.post("/api/track/answer", json=body)
     assert response.status_code == status, response.text
 
@@ -46,21 +52,21 @@ def _shown(client, cid):
 
 def test_an_answer_clears_the_dot_draws_the_records_and_can_be_taken_back(client, open_step):
     cid, anchor, first, second, _ = open_step
-    assert _shown(client, cid) == ({int(anchor)}, [anchor]) and _step(client, cid, anchor)["answer"] == {"open": True}
+    assert _shown(client, cid) == ({int(anchor)}, [anchor]) and _step(client, cid, anchor)["answer"] == OPEN
     _answer(client, cid, anchor, "chosen", [first])
     for cold in (False, True):
         if cold:
             _reopen()
         assert _shown(client, cid) == ({int(anchor), int(first)}, [])
         step = _step(client, cid, anchor)
-        assert (step["status"], step["answer"]) == ("judged", {"open": False, "row_ids": [first]}) and "proof" not in step
+        assert (step["status"], step["answer"]) == ("judged", {"open": False, "mark": f"active:{first}", "row_ids": [first]}) and "proof" not in step
     # Stored with the original row of the anchor and of the record.
     [kept] = db.q_raw("select anchor_identity,chosen_identity from trace_judgments where case_id=?", [cid])
     assert [json.loads(kept[key])[0] for key in kept] == ["row", "row"]
     _answer(client, cid, anchor, "chosen", [second])
     assert _shown(client, cid) == ({int(anchor), int(second)}, [])
     _answer(client, cid, anchor, "open")
-    assert _shown(client, cid) == ({int(anchor)}, [anchor]) and _step(client, cid, anchor)["answer"] == {"open": True}
+    assert _shown(client, cid) == ({int(anchor)}, [anchor]) and _step(client, cid, anchor)["answer"] == OPEN
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
@@ -69,14 +75,14 @@ def test_no_record_shows_it_is_an_answer_too_and_travels_with_the_case(client, o
     _answer(client, cid, anchor, "unknown")
     assert _shown(client, cid) == ({int(anchor)}, [])
     step = _step(client, cid, anchor)
-    assert (step["status"], step["answer"]) == ("judged", {"open": False, "row_ids": []})
+    assert (step["status"], step["answer"]) == ("judged", {"open": False, "mark": f"active:{anchor}", "row_ids": []})
     # Another import decides the ledger again; the answer stands.
     imported(client, cid, statement(A, ("2026-05-20 09:00:00", E, "进", "3.00")), "later.csv")
     assert _shown(client, cid) == ({int(anchor)}, [])
     other = restored_from(client, cid)
     kept = rows_by(client, other)[B, A, "100.00"]
     assert _shown(client, other) == ({int(kept)}, [])
-    assert _step(client, other, kept)["answer"] == {"open": False, "row_ids": []}
+    assert _step(client, other, kept)["answer"] == {"open": False, "mark": f"active:{kept}", "row_ids": []}
     _answer(client, cid, anchor, "open")
     assert _shown(client, cid) == ({int(anchor)}, [anchor])
 
@@ -92,8 +98,9 @@ def test_an_answer_goes_with_the_record_it_names(client, make_case):
     _answer(client, cid, anchor, "chosen", [ids[A, C, "70.00"]])
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     assert _shown(client, cid) == ({int(anchor)}, [anchor])
-    assert _step(client, cid, anchor)["answer"] == {"open": True}
+    assert _step(client, cid, anchor)["answer"] == {"open": True, "mark": f"dormant:{ids[A, C, '70.00']}"}
     _answer(client, cid, anchor, "open")
+    assert _step(client, cid, anchor)["answer"] == OPEN
     assert _shown(client, cid) == ({int(anchor)}, [anchor])
 
 
@@ -109,6 +116,58 @@ def test_only_the_open_step_of_the_current_review_is_answered(client, open_step,
     _answer(client, cid, anchor, "unknown", review_token="0" * 32, status=409)
     _answer(client, cid, anchor, "unknown", case_id=make_case("SYN another"), status=409)
     assert _shown(client, cid) == ({int(anchor)}, [anchor])
+
+
+def test_a_review_opened_before_another_answer_cannot_replace_it(client, open_step):
+    cid, anchor, first, second, _ = open_step
+    early = review(client, cid, anchor, x=5)["review"]
+    # "No record shows it" changes nothing on the canvas, so the early review itself is still in order.
+    _answer(client, cid, anchor, "unknown")
+    _answer(client, cid, anchor, "chosen", [second], status=409, seen=early)
+    late = review(client, cid, anchor, x=5)["review"]
+    _answer(client, cid, anchor, "open")
+    _answer(client, cid, anchor, "open", status=409, seen=late)
+    assert _step(client, cid, anchor)["answer"] == OPEN
+
+
+def test_an_answer_taken_back_takes_its_records_even_where_its_anchor_was_removed(client, open_step):
+    cid, anchor, first, second, _ = open_step
+    _answer(client, cid, anchor, "chosen", [first])
+    client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [anchor]}).raise_for_status()
+    assert _shown(client, cid) == ({int(first)}, [])
+    _answer(client, cid, anchor, "open")
+    assert _shown(client, cid) == (set(), [])
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [anchor]}).raise_for_status()
+    assert _shown(client, cid) == ({int(anchor)}, [anchor])
+
+
+def test_the_dot_of_an_automatic_step_is_answered_at_the_record_that_shows_it(client, make_case):
+    """The step belongs to 乙's own record of the transfer; the canvas shows 甲's record of it, and the dot there."""
+    cid = make_case("SYN answered at the folded record")
+    imported(client, cid, closing(C, ("2026-06-01 08:00:00", E, "进", "1.00")), "c.csv", mark_own=True)
+    imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
+                                  ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
+             "a.csv", mark_own=True)
+    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
+                                  ("2026-06-17 10:00:00", C, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
+             "b.csv", mark_own=True)
+    imported(client, cid, statement(E, ("2026-06-17 09:30:00", B, "出", "30.00")), "e.csv")
+    ids = rows_by(client, cid)
+    paid = ids[B, C, "100.00"]
+    [dot] = _shown(client, cid)[1]
+    _answer(client, cid, dot, "chosen", [paid])
+    shown, dots = _shown(client, cid)
+    assert {int(dot), int(paid)} <= shown and dots == []
+    [kept] = db.q_raw("select anchor_id from trace_judgments where case_id=?", [cid])
+    assert kept["anchor_id"] != int(dot)
+    # Asleep, it shows its dot where the step is seen, and can still be taken back there.
+    db.x("update trace_judgments set state='dormant' where case_id=?", [cid])
+    assert _shown(client, cid)[1] == [dot]
+    _answer(client, cid, dot, "open")
+    assert _shown(client, cid)[1] == [dot] and _step(client, cid, dot)["answer"] == OPEN
+    # A step of the other direction traced from the record itself does not hide this one.
+    trace(client, cid, dot, direction="source")
+    assert _step(client, cid, dot)["answer"] == OPEN
 
 
 def test_the_buttons_of_the_panel():

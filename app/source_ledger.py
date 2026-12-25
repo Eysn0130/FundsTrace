@@ -82,12 +82,25 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     return encoded
 
 
-def currency_of(evidence):
+# What the journal says of a row whose original writes no currency at all: no such column, or the cell left blank.
+# The last is also said of a row whose currency nobody could read, which then carries the issue ``invalid_currency``.
+BLANK_CURRENCY = ("沿用普通表格历史默认币种CNY；来源未提供币种", "原表币种栏本行为空，按人民币计", "来源币种未明确，按原始记录保留")
+
+
+def currency_of(evidence, basis=None):
     """The posting's currency: as its original writes it, else the CNY that a table without a currency column or a
-    blank cell counts in (the maintainer's rule). "" where the original writes one nobody could read."""
+    blank cell counts in (the maintainer's rule). "" where the original writes one nobody could read.
+
+    A row that moves no money keeps its currency as written; the journal's ``basis`` says that nothing was."""
+    kept = evidence["row"]["currency"] if evidence["kind"] != "ledger" else ""
+    if evidence["source_currency"] or kept in _iso():
+        return evidence["source_currency"] or kept
+    return "CNY" if basis in BLANK_CURRENCY and "invalid_currency" not in evidence["issues"] else ""
+
+
+def _iso():
     from . import table_import
-    kept = evidence["row"]["currency"] if evidence["kind"] == "financial" else ""
-    return evidence["source_currency"] or (kept if kept in table_import._ISO_CURRENCIES else "")
+    return table_import._ISO_CURRENCIES
 
 
 def own_card(account, card):
@@ -878,6 +891,7 @@ def _record_pages(case_id, ids, *, members=(), originals=()):
                 rows = []
                 with db.raw_rows("""select r.case_id,r.source_id,r.record_no,r.member_path,r.source_row,
                     r.disposition,r.reason_code,r.ledger_evidence,s.flow_id,
+                    json_extract_string(r.details_json,'$.currency_basis') currency_basis,
                     case when r.disposition='cancelled' and r.reason_code='matched_cancellation'
                         then json_object('cancellation_role',json_extract_string(r.details_json,'$.cancellation_role'),
                             'paired_record_no',json_extract_string(r.details_json,'$.paired_record_no'))
@@ -897,6 +911,7 @@ def _record_pages(case_id, ids, *, members=(), originals=()):
                         row["evidence"] = {key: evidence[key] for key in (
                             "policy", "kind", "header_scope", "source_currency", "direction", "own_card",
                             "signed_amount", "source_direction", "balance_before", "reported_status")}
+                        row["evidence"]["currency"] = currency_of(evidence, row.pop("currency_basis"))
                         row["evidence"]["row"] = {key: evidence["row"][key] for key in (
                             "self_account", "balance", "trade_time", "trade_time_utc")}
                         if "counterparty" in evidence:
@@ -917,13 +932,20 @@ _CHRONOLOGY = """with targets as materialized (
         select unnest(?::varchar[]) source_id,unnest(?::varchar[]) member_path,unnest(?::varchar[][]) scope,unnest(?::timestamp[]) clock
     ), parsed as (
         select r.source_id,r.member_path,r.record_no,json_extract_string(r.ledger_evidence,
-            ['$.header_scope','$.source_currency','$.row.self_account','$.own_card','$.direction','$.kind','$.row.trade_time','$.row.trade_time_utc']) e
+            ['$.header_scope','$.source_currency','$.row.self_account','$.own_card','$.direction','$.kind','$.row.trade_time','$.row.trade_time_utc',
+             '$.row.currency','$.issues']) e,json_extract_string(r.details_json,'$.currency_basis') basis
         from source_ledger_records r where r.case_id=? and (r.source_id,r.member_path) in (select (source_id,member_path) from targets)
+    ), read as (
+        -- The currency as ``currency_of`` reads it: a blank cell and 人民币 are one book.
+        select source_id,member_path,record_no,e,[e[1],case when e[2]<>'' then e[2]
+            when e[6]<>'ledger' and e[9] in (select unnest(?::varchar[])) then e[9]
+            when basis in (select unnest(?::varchar[])) and not contains(e[10],'"invalid_currency"') then 'CNY'
+            else '' end,e[3],e[4]] scope from parsed
     ), book as materialized (
-        select source_id,member_path,e[1:4] scope,record_no,e[6]='context' context,
+        select source_id,member_path,scope,record_no,e[6]='context' context,
             coalesce(e[7],'')='' untimed,coalesce(e[8],'')<>'' zoned,coalesce(nullif(e[8],''),e[7]) stated
-        from parsed where e[5]<>'unknown'
-            and (source_id,member_path,e[1:4]) in (select (source_id,member_path,scope) from targets)
+        from read where e[5]<>'unknown'
+            and (source_id,member_path,scope) in (select (source_id,member_path,scope) from targets)
     ), clocks as materialized (
         select source_id,member_path,scope,cast(stated as timestamp) clock,min(record_no) first_no,max(record_no) last_no
         from book where regexp_full_match(stated,'\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?') group by all
@@ -948,11 +970,12 @@ def _neighbours(case_id, targets):
     if not targets:
         return set()
     clock = lambda row: row["trade_time_utc"] or row["trade_time"]
-    scope = lambda e: [str(e["header_scope"]), e["source_currency"], e["row"]["self_account"], e["own_card"]]
+    scope = lambda e: [str(e["header_scope"]), e["currency"], e["row"]["self_account"], e["own_card"]]
     if not all(re.fullmatch(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d{1,6})?", clock(item["evidence"]["row"])) for item in targets):
         return None
     rows = db.q_raw(_CHRONOLOGY, [[item["source_id"] for item in targets], [item["member_path"] for item in targets],
-        [scope(item["evidence"]) for item in targets], [clock(item["evidence"]["row"]) for item in targets], case_id])
+        [scope(item["evidence"]) for item in targets], [clock(item["evidence"]["row"]) for item in targets], case_id,
+        sorted(_iso()), list(BLANK_CURRENCY)])
     return None if any(row["odd"] for row in rows) else {(row["source_id"], row["record_no"]) for row in rows}
 
 
@@ -971,7 +994,7 @@ def _records(case_id, ids):
         for row in rows:
             evidence = row["evidence"]
             if (evidence["direction"] != "unknown" and evidence["kind"] != "context"
-                    and currency_of(evidence) and evidence["row"]["balance"] is not None
+                    and evidence["currency"] and evidence["row"]["balance"] is not None
                     and evidence["row"]["trade_time"] and evidence["balance_before"] is None):
                 targets.append(row)
             if row["disposition"] == "cancelled" and row["reason_code"] == "matched_cancellation":
@@ -991,10 +1014,15 @@ def _records(case_id, ids):
         return rows
 
 
+def _book_currency(evidence):
+    """As ``_record_pages`` read it. The bank pairs bring rows of their own, compared by what is written alone."""
+    return evidence["currency"] if "currency" in evidence else evidence["source_currency"]
+
+
 def _scope(record):
     e = record["evidence"]
     row = e["row"]
-    return (record["source_id"], record["member_path"], e["header_scope"], e["source_currency"], row["self_account"], e["own_card"])
+    return (record["source_id"], record["member_path"], e["header_scope"], _book_currency(e), row["self_account"], e["own_card"])
 
 
 def _balance_change(target, group, *, unlocated=False):
@@ -1004,7 +1032,7 @@ def _balance_change(target, group, *, unlocated=False):
               "basis": None, "reason": None, "source_id": target["source_id"], "previous_source_row": None}
     if e["direction"] == "unknown":
         return {**result, "reason": "direction_unknown"}
-    if not currency_of(e):
+    if not _book_currency(e):
         return {**result, "reason": "currency_unknown"}
     if row["balance"] is None:
         return {**result, "reason": "balance_missing"}

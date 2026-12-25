@@ -14,12 +14,13 @@ it. Without either, a note that uses a foreign currency name as a currency
 cannot be read as CNY withholds the default: the rows count, in no currency.
 """
 import io
+import json
 import time
 import zipfile
 
 import pytest
 
-from app import table_amount_sign, table_import
+from app import db, table_amount_sign, table_import
 from test_cross_source_support import funds, register
 from test_transaction_status_rules import _import
 
@@ -219,13 +220,31 @@ def test_a_blank_cell_follows_the_amount_heading_unit(client, make_case, heading
     assert (row["disposition"], row["reason_code"]) == expected
 
 
-def test_a_blank_cell_counts_as_a_currency_gap_for_the_principal_ledger(client, make_case):
+def test_a_blank_cell_is_no_currency_gap_for_the_principal_ledger(client, make_case):
+    """Blank is RMB (the maintainer's rule), there as everywhere."""
     from app import principal_ledger
     cid = make_case("Synthetic blank currency ledger gap")
     source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{ROW},\n".encode()))
     [row] = source["rows"].values()
     gaps = principal_ledger.source_currency_gaps(cid, "SYN-UNRELATED", [int(row["flow_id"])])
+    assert gaps == []
+    # A currency column nobody could tell stays a gap.
+    details = {**row["details"], "currency_basis": table_import.UNBOUND_CURRENCY_BASIS}
+    db.x("update import_records set details_json=? where case_id=? and source_id=?", [json.dumps(details), cid, source["source_id"]])
+    gaps = principal_ledger.source_currency_gaps(cid, "SYN-UNRELATED", [int(row["flow_id"])])
     assert [str(item["id"]) for item in gaps] == [str(row["flow_id"])]
+
+
+def test_the_default_of_a_version_that_did_not_look_for_a_currency_column_stays_a_gap(client, make_case):
+    """v0.1.17 and earlier gave CNY by default beside a column 账户币种 that names USD, and recorded no readings."""
+    from app import principal_ledger
+    cid = make_case("Synthetic default currency of an old import")
+    source = register(client, cid, ("plain.csv", f"{HEAD}\n{ROW}\n".encode()))
+    [row] = source["rows"].values()
+    ask = lambda: [str(item["id"]) for item in principal_ledger.source_currency_gaps(cid, "SYN-UNRELATED", [int(row["flow_id"])])]
+    assert ask() == []
+    db.x("update import_sources set readings_json=null where case_id=?", [cid])
+    assert ask() == [str(row["flow_id"])]
 
 
 @pytest.mark.parametrize("heading,value", [("记账币种", "USD"),
@@ -286,14 +305,14 @@ def test_every_unbound_currency_like_column_of_the_row_must_read_cny(client, mak
     assert funds(client, cid) == (1, [{"currency": currency, "amount": "12.34"}])
 
 
-@pytest.mark.parametrize("value,gap", [("人民币", False), ("", True)])
-def test_an_unbound_column_stating_cny_is_not_a_currency_gap_but_a_blank_one_is(client, make_case, value, gap):
+@pytest.mark.parametrize("value", ["人民币", ""])
+def test_an_unbound_column_stating_cny_or_blank_is_no_currency_gap(client, make_case, value):
     from app import principal_ledger
     cid = make_case("Synthetic unbound currency ledger gap")
     source = register(client, cid, ("plain.csv", f"{HEAD},币种名称\n{ROW},{value}\n".encode()))
     [row] = source["rows"].values()
     gaps = principal_ledger.source_currency_gaps(cid, "SYN-UNRELATED", [int(row["flow_id"])])
-    assert [str(item["id"]) for item in gaps] == ([str(row["flow_id"])] if gap else [])
+    assert gaps == []
 
 
 @pytest.mark.parametrize("cover", ["币种:美元", "账户币种,美元", "币种：USD", "币种:韩元", "币种:外币",
