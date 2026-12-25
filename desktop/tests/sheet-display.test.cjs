@@ -43,7 +43,9 @@ test('the carried text survives any characters, and other text stays as it is', 
 
 test('amounts, dates, accounts and serial numbers kept as text widen their column and stay whole', async () => {
   const {settleSheets} = await load();
-  const texts = ['12,345,678.90', '1234567890.12', '6222 0000 1111 2222 333', '2041-01-02 10:11:12', '2041年1月2日 上午', 'SN20410102000017', '¥1,234,567.89元', 'CNY 12,345.67', '6222****0000****17'];
+  const texts = ['12,345,678.90', '1234567890.12', '6222 0000 1111 2222 333', '2041-01-02 10:11:12', '2041年1月2日 上午', 'SN20410102000017', '¥1,234,567.89元', 'CNY 12,345.67', '6222****0000****17',
+    '12,345,678.90\t', '6222000011112222333\u00a0', '2041-01-02\n10:11:12', '12,345,678.90贷', '借 12,345,678.90', '１２，３４５，６７８．９０',
+    '（12,345,678.90）', '−12,345,678.90', '6222…0017 0000', '6222••••00170000', '英镑 12,345.67', '2041/1/2 星期三', 'USD 1,234.56 @ 7.1234', '壹拾贰万叁仟肆佰元整'];
   for (const text of texts) {
     const config = {}, wide = at(0, 0, {v: text, m: text, ct: {fa: '@', t: 's'}, tb: '2'});
     settleSheets([sheet([wide], config)], measure);

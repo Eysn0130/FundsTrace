@@ -30,11 +30,17 @@ function numberCell(cell) {
 }
 
 // An amount, date, account or serial number kept as text: part of one reads like another one. CSV files hold only these.
-function numberText(text) {
-  if (typeof text!=='string' || text.length>64 || !/\d/.test(text) || /@|:\/\//.test(text) ||
-      !/^[\x20-\x7e¥￥€£年月日时分秒元角万亿整人民币美港欧上下午]+$/.test(text)) return false;
-  // Words around a number make a sentence; letters within one belong to it.
-  return !text.trim().includes(' ') || text.replace(/[^0-9]/g,'').length>=text.replace(/[^A-Za-z]/g,'').length;
+const UNITS=/[年月日时分秒元角万亿整正负借贷至人民币上下午]/g;
+const CAPITALS=/^[零〇壹贰叁肆伍陆柒捌玖拾佰仟万亿元圆角分整正负人民币: ]{3,}$/;
+function numberText(raw) {
+  if (typeof raw!=='string' || raw.length>80) return false;
+  // Exports add tabs to keep long numbers as text, and some write full-width digits; judge what is meant.
+  const text=raw.normalize('NFKC').trim();
+  if (CAPITALS.test(text)) return true;
+  if (/\S@\S+\.\w|:\/\//.test(text)) return false;
+  // Words around a number make a sentence; letters in one unbroken code belong to it.
+  const digits=text.match(/\d/g)?.length || 0, letters=text.replace(UNITS,'').match(/\p{L}/gu)?.length || 0;
+  return digits>0 && (digits>=letters || /^[!-~]+$/.test(text));
 }
 
 // A shortened text carries its full one behind it in Unicode tag characters, which have no glyph and no width. The view
@@ -56,13 +62,14 @@ export function settleSheets(sheets,measure) {
     const config=sheet.config ||= {}, hidden=config.colhidden || {};
     const lengthOf=c=>hidden[c]!=null ? 0 : (config.columnlen?.[c] || sheet.defaultColWidth || 73)+1;
     const room=({c,v})=>{
-      let width=0;
-      for (let i=0;i<(v.mc?.cs || 1);i++) width+=lengthOf(c+i);
-      return width-1-DRAWN_PADDING-ZOOM_ROOM;
+      let width=0, columns=0;
+      for (let i=0;i<(v.mc?.cs || 1);i++) {width+=lengthOf(c+i);columns+=lengthOf(c+i)>0;}
+      // Zoomed out, the view rounds each column of a merge by itself.
+      return width-1-DRAWN_PADDING-ZOOM_ROOM-2*Math.max(0,columns-1);
     };
     const numbers=[], texts=[];
     // The view turns text upwards only; every other angle is drawn level.
-    const checked=item=>item.v.m && room(item)>-1-DRAWN_PADDING-ZOOM_ROOM && !(item.v.rt>0) && !Number(item.v.tr);
+    const checked=item=>item.v.m && Array.from({length:item.v.mc?.cs || 1},(_,i)=>lengthOf(item.c+i)).some(Boolean) && !(item.v.rt>0) && !Number(item.v.tr);
     for (const item of sheet.celldata || []) {
       const {v}=item;
       if (!v) continue;

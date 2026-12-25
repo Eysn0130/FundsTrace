@@ -225,7 +225,7 @@ book.save(sys.argv[1])
   assert.deepEqual(await copied(),['1,234,567.89','3,456,789.00']);
   console.log('Saved amounts stay whole and aligned beside long names; a number wider than its column shows ### and copies in full.');
   // A CSV file holds only text and no widths: an amount or account must not be cut into another one.
-  await writeFile(path.join(work,'plain.csv'),'账号,金额,摘要\n6222000011112222333,"12,345,678.90",合成测试有限责任公司往来款项说明\n');
+  await writeFile(path.join(work,'plain.csv'),'账号,金额,摘要\n6222000011112222333,"12,345,678.90\t",合成测试有限责任公司往来款项说明\n');
   await page.evaluate(async id=>{
     await window.FundsAgentOutputs.refresh(true);
     await window.FundsAgentOutputs.openTarget({sessionId:id,address:'dsh-resource://file/session/'+id+'/plain.csv'});
