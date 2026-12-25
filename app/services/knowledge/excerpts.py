@@ -197,7 +197,7 @@ def units(name, blocks):
         nonlocal tables
         if table:
             tables += 1
-            lines = [int(n) for row in table if (n := (re.findall(r"第 (\d+) 行(?:（隐藏[^（）]*）)?$", blocks[row[0]]["where"]) or [""])[0])]
+            lines = [int(n) for row in table if (n := (re.findall(r"第 (\d+) 行(?:（隐藏）)?$", blocks[row[0]]["where"]) or [""])[0])]
             gaps = suffix == ".xlsx" and any(b - a != 1 for a, b in zip(lines, lines[1:]))
             result.extend(_table(table[:], tables, equal=suffix in PLAIN, gaps=gaps, doubtful=doubtful))
             table.clear()
@@ -209,7 +209,7 @@ def units(name, blocks):
     last = ""
     for index, block in enumerate(blocks):
         text, where = block["text"], block["where"]
-        if tabular(name, where):
+        if tabular(name, where) and block.get("aside") != "apart":
             key = where.rpartition(" · ")[0]
             if key != group:
                 close()

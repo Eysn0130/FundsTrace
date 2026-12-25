@@ -81,7 +81,7 @@ def without(blocks, *kinds):
 def tabular(name, where):
     """Whether a passage is one row of a worksheet or of a table in a document."""
     suffix = Path(name).suffix.lower()
-    return bool(suffix == ".xlsx" and re.search(r" · 第 \d+ 行(?:（隐藏[^（）]*）)?$", where)
+    return bool(suffix == ".xlsx" and re.search(r" · 第 \d+ 行(?:（隐藏）)?$", where)
                 or suffix in (".docx", ".pptx") and re.search(r"表 \d+ · 第 \d+ 行$", where))
 
 
@@ -251,20 +251,32 @@ def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=No
                         yield f"表 {tables} · 第 {i} 行", content
     elif suffix == ".pdf":
         import pypdfium2 as pdfium
+
+        from .office import REMARK
+        from .pdf_extras import extras, struck_out
+        gone, doubtful = [], []
         with pdfium.PdfDocument(data) as pdf:
             if not 1 <= len(pdf) <= MAX_PAGES:
                 raise ValueError("Trial PDF page count")
             for i in range(len(pdf)):
                 with closing(pdf[i]) as page, closing(page.get_textpage()) as textpage:
-                    text = textpage.get_text_range().replace("\r\n", "\n").strip()
-                    if not text or "\ufffd" in text:
+                    text = textpage.get_text_range()
+                    scanned = not text.strip() or "\ufffd" in text
+                    unclear = False
+                    if reader > 1:
+                        text, unclear = struck_out(page, None if scanned else textpage, text, f"第 {i+1} 页", gone)
+                    # Words that cannot be told from struck-out ones may contradict a statement but do not prove it.
+                    aside = [REMARK] * unclear
+                    doubtful += [i+1] * unclear
+                    text = text.replace("\r\n", "\n").strip()
+                    if scanned:
                         text = scan(str(i+1), lambda: pdf_bitmap(page, 2300))
-                        yield f"第 {i+1} 页 · 本机识别", text
-                    else:
-                        yield f"第 {i+1} 页", text
+                        yield (f"第 {i+1} 页 · 本机识别", text, *aside)
+                    elif text:
+                        yield (f"第 {i+1} 页", text, *aside)
             if reader > 1:
-                from .pdf_extras import extras
-                yield from extras(pdf, scans, unread)
+                yield from extras(pdf, scans, unread, doubtful)
+                yield from gone
 
 
 def prepare(name, data, *, with_cells=False, scans=None, reader=READER, unread=None):

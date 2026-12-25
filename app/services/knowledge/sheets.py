@@ -8,7 +8,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
 import re
 
 from .materials import FORMULA
-from .office import HIDDEN, REMARK, Package, alternative, attr, child, children, diagram, drawn, local
+from .office import APART, HIDDEN, REMARK, Package, alternative, attr, child, children, diagram, drawn, local, parted
 
 MAX_SHEETS, MAX_ROWS, MAX_COLUMNS = 12, 500, 100
 # Excel keeps 15 significant digits. A longer number was already cut when the file was saved.
@@ -265,18 +265,24 @@ def labelled(text, code):
     return "".join(text if token == "@" and kind == "mark" else token for kind, token in tokens)
 
 
-def _text(node):
-    """A string item without its phonetic guide, with escaped control characters restored."""
-    def walk(node):
+def _text(node, gone=None):
+    """A string item without its phonetic guide, with escaped control characters restored. For `gone` see `parted`."""
+    def walk(node, struck=False):
         for item in node:
             if local(item) == "t":
-                yield item.text or ""
+                yield struck, item.text or ""
             elif local(item) == "r":
                 mark = child(item, "rPr", "strike")
-                struck = mark is not None and mark.get("val", "1") not in ("0", "false")
-                yield from ("（带删除线：", *walk(item), "）") if struck else walk(item)
-    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), "".join(walk(node))).encode(
-        "utf-16", "surrogatepass").decode("utf-16", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                yield from walk(item, mark is not None and mark.get("val", "1") not in ("0", "false"))
+
+    def plainly(text):
+        return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), text).encode(
+            "utf-16", "surrogatepass").decode("utf-16", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    pieces = []
+    text = plainly(parted(walk(node), gone if gone is None else pieces))
+    if gone is not None:
+        gone.extend(map(plainly, pieces))
+    return text
 
 
 def _letters(column):
@@ -297,6 +303,10 @@ def _place(ref):
     return column, int(hit[2])
 
 
+# What stands in the row for a cell whose words are struck out and kept apart.
+_STRUCK = "（带删除线）"
+
+
 class Workbook:
     def __init__(self, data, unread):
         self.package, self.unread = Package(data), unread
@@ -307,7 +317,10 @@ class Workbook:
         # The writer asks Excel to calculate on opening, so its saved results are placeholders.
         self.stale = calculation is not None and calculation.get("fullCalcOnLoad") in ("1", "true")
         strings = self._first("sharedStrings")
-        self.strings = [_text(row) for row in children(strings, "si")]
+        self.strings = []
+        for row in children(strings, "si"):
+            gone = []
+            self.strings.append((_text(row, gone), gone))
         styles = self._first("styles")
         named = {int(row.get("numFmtId")): row.get("formatCode", "") for row in children(child(styles, "numFmts"), "numFmt")}
         self.formats = [self._format(int(row.get("numFmtId") or 0), named) for row in children(child(styles, "cellXfs"), "xf")]
@@ -347,20 +360,24 @@ class Workbook:
             while title in used:
                 title += "′"
             used.add(title)
+            self.gone = []
             for passages in (self.rows(title, root, cell_rows), self.around(title, part, root)):
                 for where, text, *aside in passages:
                     yield (where, text, *(aside or [HIDDEN] * hidden))
+            for n, (where, text) in enumerate(self.gone, 1):
+                yield f"{title} · 文本框内的删除线 {n}（{where}）", f"带删除线的文字：{text}", APART
         self.package.leftovers(self.unread)
 
     def rows(self, title, root, cell_rows):
         veiled = [(int(row.get("min")), int(row.get("max"))) for row in children(child(root, "cols"), "col")
                   if row.get("hidden") in ("1", "true")]
-        number = 0
+        number, apart = 0, []
         for row in children(child(root, "sheetData"), "row"):
             position = int(row.get("r") or number + 1)
             if position <= number:
                 raise ValueError("Invalid row order")
-            number, column, cells, covered = position, 0, [], []
+            number, column, cells, covered, struck = position, 0, [], [], []
+            hidden = row.get("hidden") in ("1", "true")
             for cell in children(row, "c"):
                 if cell.get("r"):
                     column, line = _place(cell.get("r"))
@@ -369,31 +386,41 @@ class Workbook:
                 else:
                     column += 1
                 coordinate = f"{_letters(column)}{number}"
-                value, stored = self.value(cell, f"{title} {coordinate}")
-                if value is None:
+                gone = []
+                value, stored = self.value(cell, f"{title} {coordinate}", gone)
+                if value is None and not gone:
                     continue
                 if number > MAX_ROWS or column > MAX_COLUMNS:
                     raise ValueError("Oversized table")
-                if any(first <= column <= last for first, last in veiled):
-                    covered.append(_letters(column))
-                cells.append({"coordinate": coordinate, "value": value, **({"stored": stored} if stored else {})})
+                if gone:
+                    struck.append({"coordinate": coordinate, "value": f"（带删除线）{'；'.join(gone)}", **({"stored": stored} if stored else {})})
+                if value is None or value == _STRUCK:
+                    value, stored = _STRUCK, None
+                veil = not hidden and any(first <= column <= last for first, last in veiled)
+                (covered if veil else cells).append({"coordinate": coordinate, "value": value, **({"stored": stored} if stored else {})})
             if cells:
-                hidden = ["隐藏"] * (row.get("hidden") in ("1", "true")) + ["隐藏列 " + "、".join(covered)] * bool(covered)
-                where = f"{title} · 第 {number} 行" + (f"（{'，'.join(hidden)}）" if hidden else "")
-                if cell_rows is not None:
-                    cell_rows[where] = cells
-                yield (where, " | ".join(f"{cell['coordinate']}　{cell['value']}" for cell in cells), *[HIDDEN] * bool(hidden))
+                yield self._row(f"{title} · 第 {number} 行" + "（隐藏）" * hidden, cells, cell_rows, *[HIDDEN] * hidden)
+            # Below the sheet's own rows, so that these stay one table.
+            apart += [(name, number, part, kind) for name, part, kind in (("隐藏的列", covered, HIDDEN), ("带删除线", struck, APART)) if part]
+        for name, number, cells, kind in sorted(apart, key=lambda row: row[3] == APART):
+            yield self._row(f"{title} · {name} · 第 {number} 行", cells, cell_rows, kind)
 
-    def value(self, cell, where):
+    @staticmethod
+    def _row(where, cells, cell_rows, *aside):
+        if cell_rows is not None:
+            cell_rows[where] = cells
+        return (where, " | ".join(f"{cell['coordinate']}　{cell['value']}" for cell in cells), *aside)
+
+    def value(self, cell, where, gone):
         """One cell that breaks the rules of the format is named, and the others are read."""
         try:
-            return self._value(cell, where)
+            return self._value(cell, where, gone)
         except (ValueError, LookupError, TypeError):
             self.unread.add("无法识别的单元格", where)
             return "（未读出：单元格内容无法识别）", None
 
-    def _value(self, cell, where):
-        """(text, exact stored number), or (None, None) for an empty cell."""
+    def _value(self, cell, where, gone):
+        """(text, exact stored number), or (None, None) for an empty cell. Struck-out words go to `gone`."""
         kind, node, formula = cell.get("t", "n"), child(cell, "v"), child(cell, "f")
         raw = node.text if node is not None else None
 
@@ -412,11 +439,13 @@ class Workbook:
         mark = FORMULA if formula is not None else ""
         code, currency = self.formats[int(cell.get("s") or 0)] if self.formats else ("General", True)
         if kind == "inlineStr":
-            text, stored = _text(child(cell, "is")) if child(cell, "is") is not None else "", None
+            text, stored = _text(child(cell, "is"), gone) if child(cell, "is") is not None else "", None
         elif raw is None or not raw and kind != "str":
             return None, None
         elif kind == "s":
-            text, stored = self.strings[int(raw)], None
+            text, pieces = self.strings[int(raw)]
+            gone.extend(pieces)
+            stored = None
         elif kind in ("str", "e"):
             text, stored = raw, None
         elif kind == "b":
@@ -431,9 +460,11 @@ class Workbook:
                 return lost("数值单元格", str(error))
         if not text.strip():
             return None, None
+        text = (labelled(text, code) if kind in ("s", "str", "inlineStr") else text) + mark
         if int(cell.get("s") or 0) in self.struck:
-            mark += "（带删除线）"
-        return (labelled(text, code) if kind in ("s", "str", "inlineStr") else text) + mark, stored
+            gone[:] = [text]
+            return _STRUCK, stored
+        return text, stored
 
     def around(self, title, part, root):
         """What a sheet shows outside its cells: comments, text boxes and the printed header and footer."""
@@ -500,6 +531,7 @@ class Workbook:
 
     def shapes(self, node, part, where, aside=()):
         """(text,) of each shape, with HIDDEN after it for one that is switched off."""
+        gone = []
         for item in node:
             name = local(item)
             own = next((x for x in item if local(x).startswith("nv")), None)
@@ -519,7 +551,7 @@ class Workbook:
             elif name == "graphicFrame":
                 data = child(item, "graphic", "graphicData")
                 for inner in data if data is not None else ():
-                    words = diagram(self.package, part, inner) if local(inner) == "relIds" else None
+                    words = diagram(self.package, part, inner, gone) if local(inner) == "relIds" else None
                     if words:
                         yield (words, *aside_)
                     elif words is None:
@@ -528,5 +560,6 @@ class Workbook:
                 if any(True for _ in item.iter("{*}blip")):
                     self.unread.add("图片", where)
                 body = child(item, "txBody")
-                if body is not None and (text := drawn(body, lambda kind: self.unread.add(kind, where))).strip():
+                if body is not None and (text := drawn(body, lambda kind: self.unread.add(kind, where), gone)).strip():
                     yield (text, *aside_)
+        self.gone.extend((where, text) for text in gone)

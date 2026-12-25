@@ -185,6 +185,90 @@ def test_a_hidden_worksheet_amount_is_shown_with_its_place_instead_of_answered(t
     assert _held(tmp_path, "台账.xlsx", out.getvalue(), GONE)
 
 
+def _sheet(cells, *, hide=(), strike=()):
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    for ref, value in cells.items():
+        sheet[ref] = value
+        if ref in strike:
+            sheet[ref].font = openpyxl.styles.Font(strike=True)
+    for letter in hide:
+        sheet.column_dimensions[letter].hidden = True
+    out = BytesIO()
+    workbook.save(out)
+    return out.getvalue()
+
+
+def test_a_hidden_column_does_not_silence_the_visible_cells_beside_it(tmp_path):
+    cells = {"A1": "合同编号", "B1": "合同金额", "C1": "签订日期", "A2": "QH-RV-12", "B2": "人民币 3,001.00 元", "C2": "2025-03-04"}
+    assert not _held(tmp_path, "台账.xlsx", _sheet(cells), GONE)
+    data = _sheet(cells, hide="C")
+    assert not _held(tmp_path, "台账.xlsx", data, GONE)
+    assert _held(tmp_path, "台账.xlsx", _sheet(cells, hide="B"), GONE)
+    blocks = materials.prepare("台账.xlsx", data, with_cells=True)[2]
+    assert [(b["where"], b.get("aside"), [c["coordinate"] for c in b["cells"]]) for b in blocks] == [
+        ("Sheet · 第 1 行", None, ["A1", "B1"]), ("Sheet · 第 2 行", None, ["A2", "B2"]),
+        ("Sheet · 隐藏的列 · 第 1 行", "hidden", ["C1"]), ("Sheet · 隐藏的列 · 第 2 行", "hidden", ["C2"])]
+
+
+def _slide(*runs):
+    words = "".join(f'<a:r><a:rPr{" strike=" + chr(34) + "sngStrike" + chr(34) if gone else ""}/><a:t>{text}</a:t></a:r>' for text, gone in runs)
+    space = f'xmlns:p="u:p" xmlns:a="u:a" xmlns:r="{REL.rstrip("/")}"'
+    return package("ppt/presentation.xml", f'<p:presentation {space}><p:sldIdLst><p:sldId id="256" r:id="s"/></p:sldIdLst></p:presentation>',
+                   {"ppt/slides/slide1.xml": f"<p:sld {space}><p:cSld><p:spTree><p:sp><p:txBody><a:p>{words}</a:p></p:txBody></p:sp>"
+                                             "</p:spTree></p:cSld></p:sld>"},
+                   {"ppt/presentation.xml": [("s", "slide", "slides/slide1.xml")]})
+
+
+def _page(*lines, struck=()):
+    """A page of Chinese lines. A strikeout mark lies over the numbered ones."""
+    words = "BT /F1 12 Tf 20 700 Td " + " 0 -30 Td ".join(f"<{line.encode('utf-16-be').hex()}> Tj" for line in lines) + " ET"
+    marks = [f"<</Type/Annot/Subtype/StrikeOut/Rect[10 {690 - 30 * n} 590 {715 - 30 * n}]/QuadPoints[10 {715 - 30 * n} 590 {715 - 30 * n} "
+             f"10 {690 - 30 * n} 590 {690 - 30 * n}]>>" for n in struck]
+    return _pdf(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+                 "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R/Annots["
+                 + " ".join(f"{8 + n} 0 R" for n in range(len(marks))) + "]>>",
+                 f"<</Length {len(words)}>>stream\n{words}\nendstream",
+                 "<</Type/Font/Subtype/Type0/BaseFont/STSong-Light/Encoding/UniGB-UCS2-H/DescendantFonts[6 0 R]>>",
+                 "<</Type/Font/Subtype/CIDFontType0/BaseFont/STSong-Light/CIDSystemInfo<</Registry(Adobe)/Ordering(GB1)/Supplement 4>>"
+                 "/FontDescriptor 7 0 R/DW 1000>>",
+                 "<</Type/FontDescriptor/FontName/STSong-Light/Flags 6/FontBBox[-25 -254 1000 880]/ItalicAngle 0/Ascent 880/Descent -120"
+                 "/CapHeight 880/StemV 93>>", *marks])
+
+
+HEAD = "合同 QH-RV-12 正文。"
+
+
+@pytest.mark.parametrize("name, alone, both", [
+    ("合同.xlsx", lambda: _sheet({"A1": HEAD, "A2": GONE}, strike=["A2"]), lambda: _sheet({"A1": NOW, "A2": GONE}, strike=["A2"])),
+    ("合同.pptx", lambda: _slide((HEAD, False), (GONE, True)), lambda: _slide((NOW, False), (GONE, True))),
+    ("合同.pdf", lambda: _page(HEAD, GONE, struck=[1]), lambda: _page(NOW, GONE, struck=[1])),
+], ids=["cell", "slide", "page"])
+def test_struck_words_prove_nothing_and_leave_the_current_amount_usable(tmp_path, name, alone, both):
+    alone, both = alone(), both()
+    blocks = materials.prepare(name, alone)[2]
+    assert [b["aside"] for b in blocks if "3,001.00" in b["text"]] == ["apart"]
+    assert "3,001.00" not in materials.prepare(name, alone)[1].decode()
+    assert _held(tmp_path, name, alone, GONE)
+    assert not _held(tmp_path, name, both, NOW) and _held(tmp_path, name, both, GONE)
+
+
+def test_a_strikeout_mark_takes_only_the_words_under_it():
+    found, unread = read("页.pdf", _page("第一行 1.00", "第二行 2.00", "第三行 3.00", struck=[0, 2]))
+    assert found == {"第 1 页": "第二行 2.00", "第 1 页 · 删除线 1": "带删除线的文字：第一行 1.00",
+                     "第 1 页 · 删除线 2": "带删除线的文字：第三行 3.00"} and unread == []
+
+
+def test_each_property_of_a_style_is_looked_up_by_itself():
+    styles = ('<w:style w:type="character" w:styleId="Bold"><w:rPr><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="P">'
+              '<w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Q"><w:basedOn w:val="P"/><w:rPr><w:strike w:val="0"/>'
+              '</w:rPr></w:style>')
+    body = (f'<w:p><w:pPr><w:pStyle w:val="P"/></w:pPr>{run("甲 1.00", "<w:rStyle w:val=" + chr(34) + "Bold" + chr(34) + "/>")}</w:p>'
+            f'<w:p><w:pPr><w:pStyle w:val="Q"/></w:pPr>{run("乙 2.00")}{run("丙 3.00", "<w:vanish w:val=" + chr(34) + "0" + chr(34) + "/>")}</w:p>')
+    found, _ = read("样式.docx", word(body, [("styles", "styles", styles)], [("s", "styles", "styles")]))
+    assert list(found.values()) == ["丙 3.00", "隐藏文字：甲 1.00", "隐藏文字：乙 2.00"]
+
+
 def test_a_field_without_a_stored_result_leaves_a_mark():
     char = lambda kind: f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
     code = lambda text: f"<w:r><w:instrText>{text}</w:instrText></w:r>"
@@ -195,6 +279,8 @@ def test_a_field_without_a_stored_result_leaves_a_mark():
     found, unread = read("域.docx", word(body))
     assert list(found.values()) == ["编号〔域〕元", "第页", "未关", "后文"]
     assert unread == ["域 2 处（正文 第 1 段、正文 第 3 段）"]
+    nested = (f"<w:p>{char('begin')}{code('TOC')}{char('separate')}{run('目录')}{char('begin')}{code('PAGEREF')}{run('丢 7.00')}</w:p>" + p("后文"))
+    assert read("域.docx", word(nested))[1] == ["域 1 处（正文 第 1 段）"]
 
 
 def test_word_symbols_fields_and_what_cannot_be_read():
@@ -292,7 +378,8 @@ def test_one_unusual_cell_does_not_refuse_the_workbook():
         "表1 · 第 1 行": "A1　金额 | B1　¥1,250.50",
         "表1 · 第 2 行": "A2　¥2,501.00（公式结果） | B2　（未读出：公式没有保存结果） | C2　金额（公式结果）",
         "表1 · 第 3 行（隐藏）": "A3　7 | B3　TRUE | C3　#DIV/0!（公式结果）",
-        "表1 · 第 4 行（隐藏列 D）": "A4　（未读出：数字超过 15 位，文件没有保存末位） | D4　8 | E4　5.00（币种未写明）"}
+        "表1 · 隐藏的列 · 第 4 行": "D4　8",
+        "表1 · 第 4 行": "A4　（未读出：数字超过 15 位，文件没有保存末位） | E4　5.00（币种未写明）"}
     assert cells["表1 · 第 1 行"][1][1] == {"coordinate": "B1", "value": "¥1,250.50", "stored": "1250.5"}
     assert unread == ["公式单元格 1 处（表1 B2）", "数值单元格 1 处（表1 A4）"]
 
@@ -304,7 +391,8 @@ def test_a_broken_cell_or_shape_is_named_and_the_rest_read():
     found, unread = read("账.xlsx", book(rows, parts={"xl/drawings/d.xml": drawing},
                                         links={"xl/worksheets/sheet1.xml": [("d", "drawing", "../drawings/d.xml")]}))
     lost = "（未读出：单元格内容无法识别）"
-    assert found == {"表1 · 第 1 行": f"A1　{lost} | B1　{lost} | C1　TRUE | D1　1250 | E1　（带删除线：5,000）6,000"}
+    assert found == {"表1 · 第 1 行": f"A1　{lost} | B1　{lost} | C1　TRUE | D1　1250 | E1　6,000",
+                     "表1 · 带删除线 · 第 1 行": "E1　（带删除线）5,000"}
     assert unread == ["无法识别的单元格 2 处（表1 A1、表1 B1）"]
 
 
@@ -434,7 +522,7 @@ def test_pdf_choices_say_what_the_page_shows_and_the_rest_is_named():
                  "<</Length 41>>stream\nBT /F1 12 Tf 20 700 Td (Amount 1.00) Tj ET\nendstream", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", *rows])
     found, unread = read("表单.pdf", data)
     assert found == {"第 1 页": "Amount 1.00", "第 1 页 · 表单": "cur：CNY\nitems：A、B", "第 1 页 · 批注 1": "Ink 8.00"}
-    assert unread == ["隐藏的表单项 1 处（第 1 页）", "签名 1 处（第 1 页）", "删除线 1 处（第 1 页）", "附件 1 处（第 1 页）"]
+    assert unread == ["删除线 1 处（第 1 页）", "隐藏的表单项 1 处（第 1 页）", "签名 1 处（第 1 页）", "附件 1 处（第 1 页）"]
 
 
 def test_the_file_row_names_what_was_not_read():

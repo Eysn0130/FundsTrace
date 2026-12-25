@@ -4,7 +4,7 @@ import re
 
 from pypdfium2 import raw
 
-from .office import REMARK, Unread
+from .office import APART, REMARK, Unread
 
 _SKIPPED = {raw.FPDF_ANNOT_LINK, raw.FPDF_ANNOT_POPUP}
 _UNSEEN = raw.FPDF_ANNOT_FLAG_HIDDEN | raw.FPDF_ANNOT_FLAG_NOVIEW
@@ -26,8 +26,64 @@ def _string(call, *args):
     return buffer.raw[:size - 2].decode("utf-16-le", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
-def extras(pdf, scans, unread):
+def struck_out(page, textpage, text, place, gone):
+    """(the page without the words under its strikeout marks, whether a mark covers words that cannot be told).
+
+    The words themselves are added to `gone` as passages apart. `textpage` is None for a recognized picture."""
+    areas = []
+    for index in range(raw.FPDFPage_GetAnnotCount(page)):
+        annotation = raw.FPDFPage_GetAnnot(page, index)
+        try:
+            if raw.FPDFAnnot_GetSubtype(annotation) != raw.FPDF_ANNOT_STRIKEOUT or raw.FPDFAnnot_GetFlags(annotation) & _UNSEEN:
+                continue
+            corners = raw.FS_QUADPOINTSF()
+            boxes = []
+            for n in range(raw.FPDFAnnot_CountAttachmentPoints(annotation)):
+                if raw.FPDFAnnot_GetAttachmentPoints(annotation, n, corners):
+                    across = corners.x1, corners.x2, corners.x3, corners.x4
+                    upward = corners.y1, corners.y2, corners.y3, corners.y4
+                    boxes.append((min(across), min(upward), max(across), max(upward)))
+            areas.append(boxes)
+        finally:
+            raw.FPDFPage_CloseAnnot(annotation)
+    if not areas or textpage is None:
+        return text, bool(areas)
+    count = textpage.count_chars()
+    letters = [textpage.get_text_range(n, 1) for n in range(count)]
+    if "".join(letters) != text:
+        return text, True
+    middles = {}
+    for n, letter in enumerate(letters):
+        if letter.strip():
+            left, bottom, right, top = textpage.get_charbox(n)
+            middles[n] = (left + right) / 2, (bottom + top) / 2
+    struck, doubtful = set(), False
+    for boxes in areas:
+        under = {n for n, (x, y) in middles.items() if any(l <= x <= r and b <= y <= t for l, b, r, t in boxes)}
+        doubtful |= not under
+        struck |= under
+    # The spaces and line ends between two struck letters go with them.
+    kept, run = [], []
+    for n in range(count + 1):
+        if n in struck or run and n < count and n not in middles:
+            run.append(n)
+            continue
+        if run:
+            end = max(i for i in run if i in struck)
+            words = "".join(letters[run[0]:end + 1]).replace("\r\n", "\n").strip()
+            gone.append((f"{place} · 删除线 {1 + sum(where.startswith(place + ' ') for where, *_ in gone)}",
+                         f"带删除线的文字：{words}", APART))
+            kept.extend(letters[end + 1:n])
+            run = []
+        if n < count:
+            kept.append(letters[n])
+    return "".join(kept), doubtful
+
+
+def extras(pdf, scans, unread, doubtful=()):
     found = Unread()
+    for number in doubtful:
+        found.add("删除线", f"第 {number} 页")
     kind = pdf.get_formtype()
     if kind:
         pdf.init_forms()
@@ -82,8 +138,6 @@ def _annotation(form, annotation, place, found, boxes, notes, fields):
     if raw.FPDFAnnot_GetFlags(annotation) & _UNSEEN:
         found.add("隐藏的批注", place, int(bool(text)))
         return
-    if kind == raw.FPDF_ANNOT_STRIKEOUT:
-        found.add("删除线", place)
     if text:
         (boxes if kind == raw.FPDF_ANNOT_FREETEXT else notes).append(text)
     if kind == raw.FPDF_ANNOT_FILEATTACHMENT or not text and kind not in _PLAIN and kind != raw.FPDF_ANNOT_STRIKEOUT:

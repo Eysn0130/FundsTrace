@@ -139,40 +139,57 @@ class Package:
                     unread.add("其他部件")
 
 
-def diagram(package, part, node):
+def diagram(package, part, node, gone=None):
     """The words of a SmartArt graphic, one item per line, or None when its data part is missing."""
     _, target = package.links(part).get(attr(node, "dm"), ("", None))
     root = package.xml(target) if target else None
     if root is None:
         return None
-    lines = [drawn(body) for point in children(child(root, "ptLst"), "pt") for body in children(point, "t")]
+    lines = [drawn(body, gone=gone) for point in children(child(root, "ptLst"), "pt") for body in children(point, "t")]
     return "\n".join(line for line in lines if line.strip())
 
 
-def drawn(body, missing=None):
-    """The paragraphs of a DrawingML text body. `missing(kind)` hears of what they hold besides text."""
+def drawn(body, missing=None, gone=None):
+    """The paragraphs of a DrawingML text body. `missing(kind)` hears of what they hold besides text.
+
+    Struck-out words are moved to the list `gone`. Without one they stay in their place with a label."""
     def walk(node):
         for item in node:
             name = local(item)
-            if name == "r" and (child(item, "rPr") is not None) and child(item, "rPr").get("strike", "noStrike") != "noStrike":
-                if text := "".join(walk(item)):
-                    yield f"（带删除线：{text}）"
+            if name == "r":
+                properties = child(item, "rPr")
+                struck = properties is not None and properties.get("strike", "noStrike") != "noStrike"
+                yield from ((struck, text) for _, text in walk(item))
             elif name == "t":
-                yield item.text or ""
+                yield False, item.text or ""
             elif name == "br":
-                yield "\n"
+                yield False, "\n"
             elif name == "tab":
-                yield "\t"
+                yield False, "\t"
             elif name in ("oMath", "oMathPara"):
                 if missing:
                     missing("公式")
-                yield GAP["公式"]
+                yield False, GAP["公式"]
             elif name == "AlternateContent":
                 if (branch := alternative(item)) is not None:
                     yield from walk(branch)
             elif not name.endswith("Pr"):
                 yield from walk(item)
-    return "\n".join("".join(walk(p)) for p in children(body, "p")).replace("\x0b", "\n")
+    return "\n".join(parted(walk(p), gone) for p in children(body, "p")).replace("\x0b", "\n")
+
+
+def parted(pieces, gone=None):
+    """The current words of (struck, text) pieces. Struck neighbours are one piece of `gone`."""
+    text = []
+    for struck, group in groupby(pieces, key=lambda row: row[0]):
+        words = "".join(words for _, words in group)
+        if not struck:
+            text.append(words)
+        elif words.strip() and gone is None:
+            text.append(f"（带删除线：{words}）")
+        elif words.strip():
+            gone.append(words)
+    return "".join(text)
 
 
 # -- Word
@@ -265,8 +282,8 @@ class Word:
 
     def unclosed(self):
         """Words inside a field that never ends are no result of it, but they do not disappear."""
-        if self.fields and self.fields[0].get("lost") and self.fields[0]["code"] is not None:
-            self.unread.add("域", compact(self.fields[0]["lost"]))
+        if lost := next((field["lost"] for field in self.fields if field["code"] is not None and field.get("lost")), None):
+            self.unread.add("域", compact(lost))
         self.fields = []
 
     def margins(self, body):
@@ -400,27 +417,18 @@ class Word:
         return "\n".join(lines).strip("\n")
 
     def styled(self, properties, name):
-        """Whether a character property is on, by the run or paragraph itself or by its styles."""
-        seen = set()
-        while properties is not None:
-            if (own := child(properties, name)) is not None:
-                return on(own)
-            style = child(properties, "rStyle")
-            key = attr(style, "val") if style is not None else None
-            if key in seen or key not in self.styles:
-                return False
-            seen.add(key)
-            properties = self._inherited(key)
-        return False
+        """Whether a run or its character style turns this property on or off, or None when neither says."""
+        if (own := child(properties, name)) is None and (style := child(properties, "rStyle")) is not None:
+            own = child(self._inherited(attr(style, "val"), name), name)
+        return on(own) if own is not None else None
 
-    def _inherited(self, key):
-        """The character properties of a style, or of the nearest style below it that has any."""
+    def _inherited(self, key, name):
+        """The character properties of a style, or of the nearest style below it, that set this property."""
         seen = set()
         while key in self.styles and key not in seen:
             seen.add(key)
-            if (found := child(self.styles[key], "rPr")) is not None and len(found):
-                if child(found, "vanish") is not None or child(found, "strike") is not None or child(found, "dstrike") is not None:
-                    return found
+            if (found := child(self.styles[key], "rPr")) is not None and child(found, name) is not None:
+                return found
             base = child(self.styles[key], "basedOn")
             key = attr(base, "val") if base is not None else None
         return None
@@ -431,7 +439,7 @@ class Word:
             self.unclosed()  # a field code does not run on into another paragraph
         found = [("", "")]  # (state, text) in the order of the page
         style = child(node, "pPr", "pStyle")
-        self.under = self._inherited(attr(style, "val")) if style is not None else None
+        self.under = attr(style, "val") if style is not None else None
         self.inline(node, where, state, found, "")
         text = "".join(words for kind, words in found if kind in ("", "插入"))
         # A change is one piece only while nothing else stands between: two deleted amounts are not one number.
@@ -445,7 +453,7 @@ class Word:
     def inline(self, node, where, state, found, font):
         def say(text):
             if text and self.fields and any(field["code"] is not None for field in self.fields):
-                self.fields[0]["lost"] = where
+                next(field for field in self.fields if field["code"] is not None)["lost"] = where
             elif text:
                 found.append((state, text))
                 for field in self.fields:
@@ -479,8 +487,8 @@ class Word:
                 fonts = child(properties, "rFonts")
 
                 def shown(name):
-                    given = properties is not None and (child(properties, name) is not None or child(properties, "rStyle") is not None)
-                    return self.styled(properties if given else self.under, name)
+                    given = self.styled(properties, name)
+                    return on(child(self._inherited(self.under, name), name)) if given is None else given
 
                 inner = state
                 if shown("strike") or shown("dstrike"):
@@ -506,7 +514,7 @@ class Word:
                         continue
                     if field["form"]:
                         say(field["form"])
-                    elif not _SILENT.match(code):
+                    elif not _SILENT.match(code) and all(outer["code"] is None for outer in self.fields):
                         # Word works this field out when it opens the file, and what it shows is not stored.
                         self.unread.add("域", compact(where))
                         say(GAP["域"])
@@ -536,6 +544,8 @@ class Word:
                 self.unread.add("嵌入对象", compact(where))
             elif name in ("blip", "imagedata"):
                 self.unread.add("图片", compact(where))
+                for field in self.fields:
+                    field["said"] = True  # a picture is a result too, and it is named already
             elif name == "chart":
                 self.unread.add("图表", compact(where))
             elif name in ("contentPart", "control"):
@@ -577,6 +587,7 @@ class Slides:
     def __init__(self, data, unread):
         self.package, self.unread = Package(data), unread
         self.main, self.root = self.package.main()
+        self.gone = []
 
     def read(self):
         links = self.package.links(self.main)
@@ -606,6 +617,8 @@ class Slides:
             if root is not None:
                 used = "、".join(map(str, pages[:5])) + (" 等" if pages[5:] else "")
                 yield from self.shapes(f"{name} {count}（用于第 {used} 页）", part, root, fixed=True)
+        for number, (where, text) in enumerate(self.gone, 1):
+            yield f"删除线 {number}（{compact(where)}）", f"{_STATES['划去']}：{text}", APART
         self.package.leftovers(self.unread)
 
     def slide(self, page, part, root):
@@ -625,7 +638,7 @@ class Slides:
                     yield f"{page} · 批注 {number}", text, REMARK
 
     def shapes(self, place, part, root, *, fixed=False, notes=False):
-        texts, hidden, tables, graphics = [], [], [], []
+        texts, hidden, tables, graphics, gone = [], [], [], [], []
 
         def missing(kind):
             self.unread.add(kind, place)
@@ -659,7 +672,7 @@ class Slides:
                         if local(inner) == "tbl":
                             tables.append((inner, veiled_here))
                         elif local(inner) == "relIds":
-                            words = diagram(self.package, part, inner)
+                            words = diagram(self.package, part, inner, gone)
                             if words is None:
                                 missing("SmartArt 图形")
                             elif words:
@@ -669,7 +682,7 @@ class Slides:
                 else:
                     if any(True for _ in item.iter("{*}blip")):
                         missing("图片")
-                    if (body := child(item, "txBody")) is not None and (text := drawn(body, missing)).strip() and not (
+                    if (body := child(item, "txBody")) is not None and (text := drawn(body, missing, gone)).strip() and not (
                             kind == "sldNum" and text.strip().isdigit()):
                         (hidden if veiled_here else texts).append(text)
 
@@ -682,21 +695,22 @@ class Slides:
         if texts:
             yield place, "\n\n".join(texts)
         for number, (node, veiled) in enumerate(tables, 1):
-            for row in self.table(f"{place} · {'隐藏的' if veiled else ''}表 {number}", node, missing):
+            for row in self.table(f"{place} · {'隐藏的' if veiled else ''}表 {number}", node, missing, gone):
                 yield (*row, *[HIDDEN] * veiled)
         for number, text in enumerate(graphics, 1):
             yield f"{place} · SmartArt {number}", text
         if hidden:
             yield f"{place} · 隐藏对象", "\n\n".join(hidden), HIDDEN
+        self.gone.extend((place, text) for text in gone)
 
     @staticmethod
-    def table(label, node, missing):
+    def table(label, node, missing, gone):
         above = {}
         for number, row in enumerate(children(node, "tr"), 1):
             cells, left = {}, ""
             for column, cell in enumerate(children(row, "tc"), 1):
                 body = child(cell, "txBody")
-                text = drawn(body, missing) if body is not None else ""
+                text = drawn(body, missing, gone) if body is not None else ""
                 if not text.strip():
                     if cell.get("vMerge") in ("1", "true"):
                         text = above.get(column, "")
