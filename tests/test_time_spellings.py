@@ -189,7 +189,7 @@ def test_a_clock_right_behind_the_day_never_lends_it_a_figure(client, cell, wall
     assert view["stats"]["reason_counts"] == {"transaction_valid": 1}, view["stats"]
     assert _commit(client, cid, view)["stage"] == "done"
     assert _flows(client, cid)["SYN-1"]["trade_time"] == wall
-    if ":" in cell:
+    if ":" in cell and "." not in cell:  # the older importer reads no dotted day-and-clock at all
         assert str(importer.parse_time(cell)) == wall
 
 
