@@ -3,9 +3,11 @@
 A pays B 43 at 10:00:00 under one number. No balance proves the pair: the books cover a day or two around it, and B's begins
 with it, or writes what is owed.
 """
+from datetime import datetime
+
 import pytest
 
-from app import db, mirror_pairs
+from app import db, mirror_pairs, mirror_same_number
 from test_cross_source_support import register
 from test_mirror_mutual import A, B, C, HEAD, NAMES, OTHER, _rules
 from test_mirror_second_review import book
@@ -62,6 +64,61 @@ def test_one_number_folds_the_pair_whatever_the_balances_leave_open(client, make
     assert pair["rule"] == "serial"
 
 
+def _lacking(own, sign, clock, balances=True):
+    """A book of a payment (or its receipt) between two rows, where its balances leave out another 43 beside it."""
+    peer, start = (B if own == A else A), 1000
+    figures = [start, start + sign * 86, start + sign * 86 - 7] if balances else [""] * 3
+    return [_row(own, OTHER, 1, "2041-03-14 09:00:00", "500.00", str(figures[0]), f"SYN-{own[-1]}1"),
+            _row(own, peer, sign, clock, balance=str(figures[1])),
+            _row(own, OTHER, -1, "2041-03-24 09:00:00", "7.00", str(figures[2]), f"SYN-{own[-1]}2")]
+
+
+def _whole(own, sign, clock):
+    rows = _lacking(own, sign, clock)
+    rows[1][7], rows[2][7] = str(1000 + sign * 43), str(1000 + sign * 43 - 7)
+    return rows
+
+
+@pytest.mark.parametrize("clock,folds", [(AT, True), (AT[:-3], False)], ids=["second", "minute"])
+@pytest.mark.parametrize("short", ["payer", "payee"])
+def test_a_book_short_of_a_row_beside_a_whole_one(client, make_case, clock, folds, short):
+    # The other book whole, no second transfer was left out of both; a clock without seconds is not relied on.
+    ours = _lacking(A, -1, clock) if short == "payer" else _whole(A, -1, clock)
+    theirs = _lacking(B, 1, clock) if short == "payee" else _whole(B, 1, clock)
+    assert (_rules(_case(client, make_case, ours, theirs)) == ["serial"]) is folds
+
+
+@pytest.mark.parametrize("clock", [AT, AT[:-3]], ids=["second", "minute"])
+@pytest.mark.parametrize("short", ["payer", "payee"])
+def test_a_book_short_of_a_row_leaves_the_number_two_transfers(client, make_case, clock, short):
+    # One number for a batch of two payments of 43, and each book lacks a half of one. Only one tells so by its balances.
+    ours, theirs = _lacking(A, -1, clock, short == "payer"), _lacking(B, 1, clock, short == "payee")
+    cid = _case(client, make_case, ours, theirs)
+    assert _rules(cid) == []
+    assert len(db.q_raw("select 1 from mirror_group_members where case_id=?", [cid])) == 2
+
+
+CLOCK = datetime(2041, 3, 5, 9, 7, 3)
+SECONDS = 2246087223  # CLOCK in UTC
+
+
+@pytest.mark.parametrize("digits,minute,told", [
+    *((digits, False, True) for digits in (
+        "20410305090703", "410305090703", "0305090703", "05090703", "090703", "05032041090703", "03052041090703", "050341090703",
+        "00000020410305090703", "000000090703", "20410305090703000", "20410305090703000000000", "204103050907", "20410305",
+        "09070320410305", str(SECONDS), str(SECONDS - 8 * 3600), "0000" + str(SECONDS), f"{SECONDS - 8 * 3600}123", f"{SECONDS}000000")),
+    *((digits, True, True) for digits in ("20410305090758", "05032041090758", "00000020410305090758", "20410305090758000",
+                                          str(SECONDS + 40), f"{SECONDS + 40 - 8 * 3600}123")),
+    # A time and more is a number of its own, and so is another time, or any other number.
+    *((digits, False, False) for digits in ("20410305090703000417", "20410305090758", "20410306090703", str(SECONDS + 1),
+                                            str(SECONDS + 100 * 3600), "10002692543000467", "417", "")),
+    *((digits, True, False) for digits in ("20410305090758000417", "20410305090861", str(SECONDS + 61))),
+])
+def test_a_number_that_only_writes_the_time_is_known_however_it_is_written(digits, minute, told):
+    clock = CLOCK.replace(second=0) if minute else CLOCK
+    assert mirror_same_number._tells(digits, clock, minute) is told
+
+
 OWED = _row(B, OTHER, -1, "2041-03-14 10:00:00", "50.00", "80.00", "SYN-Z002")
 
 
@@ -80,6 +137,11 @@ def test_the_pair_folds_wherever_it_stands_in_either_book(client, make_case, car
     # A third record writes the number: on another amount, or in a third book.
     ([BEFORE, PAID, _row(A, OTHER, -1, "2041-03-16 09:00:00", "7.00", "950.00")], [GOT, SPENT], []),
     ([BEFORE, PAID, AFTER], [GOT, SPENT], [[_row(C, OTHER, -1, "2041-03-25 09:00:00", "8.00", "10.00")]]),
+    # A filler that column after column repeats.
+    *(([_row(A, OTHER, 1, "2041-03-14 09:00:00", "500.00", "1000.00", filler), _row(A, B, -1, balance="957.00", number=filler),
+        _row(A, OTHER, -1, "2041-03-16 09:00:00", "7.00", "950.00", filler)],
+       [_row(B, A, 1, balance="43.00", number=filler), _row(B, OTHER, -1, "2041-03-16 11:00:00", "3.00", "40.00", filler)], [])
+      for filler in ("SYNFILL999999", "0", "-", "NULL")),
     # Each book numbers its own rows: another number in both stands on rows that are no payment and its receipt.
     ([BEFORE, PAID, AFTER], [GOT, _row(B, OTHER, -1, "2041-03-16 11:00:00", "3.00", "40.00", "SYN-Z006")], []),
     # Another number, second or amount, an account not written in full, a number that is only the time.
@@ -91,7 +153,8 @@ def test_the_pair_folds_wherever_it_stands_in_either_book(client, make_case, car
      [_row(B, A, 1, balance="43.00", number="20410315100000"), SPENT], []),
     *(([BEFORE, _row(A, B, -1, "2041-03-15 10:15:23", balance="957.00", number=number), AFTER],
        [_row(B, A, 1, "2041-03-15 10:15:23", balance="43.00", number=number), SPENT], [])
-      for number in ("101523", "15101523", "0315101523", "410315101523")),
+      for number in ("101523", "15101523", "0315101523", "410315101523", "15032041101523", "00000020410315101523",
+                     str(int((datetime(2041, 3, 15, 2, 15, 23) - datetime(1970, 1, 1)).total_seconds())))),
     # A's book gives each batch one number: this one's payment and receipt may be two of it.
     ([BEFORE, *(_row(A, B, -1, f"2041-03-14 {hour}:00:00", f"{hour}.00", number="SYN-Z003") for hour in (11, 12)),
       _row(A, B, -1), AFTER], [_row(B, A, 1), SPENT], []),

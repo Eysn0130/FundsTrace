@@ -88,9 +88,9 @@ from .table_import import _ISO_CURRENCIES
 # v43: so do same-day pairs.
 # v44: a payment and a receipt of one time that name each other under a number of their own fold on that number, whatever
 # their balances leave open (mirror_same_number).
-# v45: a record that names no other account waits with the one of the other ledger that names it, never counted apart in
-# silence.
-POLICY = "ledger-mirror-pairs-v45"
+# v47: a record that names no other account waits with the one of the other ledger that names it, never counted apart in
+# silence. No number folds two records where one book is proved to lack a row and the other is not proved whole.
+POLICY = "ledger-mirror-pairs-v47"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2536,14 +2536,15 @@ def _keeping(found, classes):
     earlier clock, the timed record), decides, and a tie goes to the first
     original row by content (``same_side_pairs.stable_keys``), never to an
     internal ID; only records with no original row fall back to it."""
-    def rank(side):
+    def rank(rule, side):
         payment, order = side
-        return payment not in classes.members, order
-    stable = classes.stable({payment for _, left, right in found if rank(left) == rank(right)
+        # A record that names no other account has no relation to carry the money on: rebuild's order says so first.
+        return rule == "decided_same" and order[0], payment not in classes.members, order
+    stable = classes.stable({payment for rule, left, right in found if rank(rule, left) == rank(rule, right)
                              for payment, _ in (left, right)})
     result = []
     for rule, left, right in found:
-        kept, folded = sorted((left, right), key=lambda side: (*rank(side), stable.get(side[0], ()), side[0]))
+        kept, folded = sorted((left, right), key=lambda side: (*rank(rule, side), stable.get(side[0], ()), side[0]))
         result.append((kept[0], folded[0], rule))
     return result
 
@@ -2564,10 +2565,10 @@ def _pending_candidates(case_id, used, classes=None):
     on those accounts come back with ``ambiguous_partners`` (the ambiguous
     records each opposite record may answer), for one group with no pairing.
 
-    A record that names no other account at all (v45) meets an opposite record that names its account, of its amount
-    and currency within TOLERANCE of it, in the ledger of that record: one such ledger, and it waits under that key;
-    several, and it is ambiguous. A name it states for the other party must be that ledger's own, unless the two
-    records write one serial. No rule folds it. ``unnamed_partners`` lists the records it met."""
+    A record that names no other account at all (v47) meets an opposite record that names its account, of its amount
+    and currency within TOLERANCE of it, in the ledger of that record (``unnamed_partners``, their IDs and ledgers;
+    _with_unnamed joins them). A name it states for the other party must be that ledger's own, unless the two
+    records write one serial."""
     # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
@@ -2643,38 +2644,30 @@ def _pending_candidates(case_id, used, classes=None):
                                else o.payee_account=l.payee_account and o.payer_account=n.account end)
                 group by l.id,l.paying having count(distinct n.account)=1
             ), unnamed as materialized (
-                select b.id,b.paying,o.id partner,o.self_account account from blank b join base o
-                    on o.amount=b.amount and o.currency=b.currency and o.utc=b.utc and o.self_account<>b.self_account
-                    and case when b.paying then o.self_account=o.payee_account and o.payer_account=b.self_account
-                             else o.self_account=o.payer_account and o.payee_account=b.self_account end
-                    and abs(epoch_us(o.clock)-epoch_us(b.clock))<=? and
-                    (case when b.paying then b.payee else b.payer end='' or b.number<>'' and b.number=o.number
-                     or exists(select 1 from named n where n.account=o.self_account
-                               and n.own_name=case when b.paying then b.payee else b.payer end))
-            ), met as (
-                select id,paying,min(account) account,count(distinct account) accounts,list(partner order by partner) partners
-                from unnamed group by id,paying
+                select b.id,o.id partner,o.self_account account
+                from (select *,case when paying then payee else payer end peer from blank) b
+                    join (select *,self_account=payee_account receiving,
+                              case when self_account=payee_account then payer_account else payee_account end names from base) o
+                    on o.names=b.self_account and o.receiving=b.paying and o.amount=b.amount and o.currency=b.currency and o.utc=b.utc
+                where abs(epoch_us(o.clock)-epoch_us(b.clock))<=? and
+                    (b.number<>'' and b.number=o.number
+                     or b.peer='' or exists(select 1 from named n where n.account=o.self_account and n.own_name=b.peer))
             ), keyed as (
                 select b.id,b.payer_account,b.payee_account,b.self_account,b.amount,b.currency,
                     case when not k.paying then k.link_account end link_payer,
                     case when k.paying then k.link_account end link_payee
                 from base b left join linked k on k.id=b.id
-                union all select b.id,b.payer_account,b.payee_account,b.self_account,b.amount,b.currency,
-                    case when not m.paying and m.accounts=1 then m.account end,case when m.paying and m.accounts=1 then m.account end
-                from blank b join met m on m.id=b.id
-            ), several as (
-                select u.id partial_id,u.partner id from unnamed u join met m on m.id=u.id and m.accounts>1
-                union all select partial_id,id from opposite
             ), keys as (
                 select coalesce(link_payer,payer_account) key_payer,coalesce(link_payee,payee_account) key_payee,amount,currency
                 from keyed group by all having count(distinct self_account)>1
             ) select b.id,b.link_payer,b.link_payee,
-                (select list(o.partial_id order by o.partial_id) from several o where o.id=b.id) ambiguous_partners,
-                b.id in (select partial_id from several) ambiguous,
-                (select m.partners from met m where m.id=b.id) unnamed_partners
-            from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
+                (select list(o.partial_id order by o.partial_id) from opposite o where o.id=b.id) ambiguous_partners,
+                b.id in (select partial_id from opposite) ambiguous,
+                (select list([u.partner::varchar,u.account] order by u.partner) from unnamed u where u.id=b.id) unnamed_partners
+            from (from keyed union all select id,payer_account,payee_account,self_account,amount,currency,null,null from blank) b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
                 and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
-              or b.id in (select partial_id from several) or b.id in (select id from several)""",
+              or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
+              or b.id in (select id from unnamed) or b.id in (select partner from unnamed)""",
             [*params, case_id, case_id, case_id, case_id, case_id, TOLERANCE // timedelta(microseconds=1)])
         found = {row["id"]: row for row in chosen}
         rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
@@ -3113,8 +3106,8 @@ def _regular(pairs, dated):
     return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
-def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=None):
-    """The groups of pairs one of whose ledgers is proved by its balances to lack no row that would make any of them
+def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=None, both=False):
+    """The groups of pairs one of whose ledgers (``both``: each of them) is proved by its balances to lack no row that would make any of them
     other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
     A record the balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
 
@@ -3132,7 +3125,7 @@ def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=No
     pairs, stretches = zip(*((pair, stretch) for pair, stretch in zip(pairs, stretches) if stretch in held))
     windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims)
     index = *index, withheld | balance_chain.read_from_balances(case_id), reach
-    spans, whole = defaultdict(list), set()
+    spans, whole, first = defaultdict(list), set(), set()
     for _, scope, period, _ in unposted:
         spans[scope].append(period)
     overlaps = _movement_counts(spans)
@@ -3141,7 +3134,11 @@ def _one_whole(case_id, groups, dated, unposted, *, beside=(), account_claims=No
         closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], *span) for _, (row, span) in asked],
                                               index=index, wide=True)
         closed = _all_read(case_id, [window for _, window in asked], closed, overlaps)
-        whole.update({stretch for stretch, _ in asked} - {stretch for (stretch, _), held in zip(asked, closed) if not held})
+        proved = {stretch for stretch, _ in asked} - {stretch for (stretch, _), held in zip(asked, closed) if not held}
+        if both:
+            whole, first = (proved & first if side else set()), proved
+        else:
+            whole |= proved
     return [group for group, stretch in zip(groups, firsts) if stretch in whole]
 
 
@@ -3624,6 +3621,33 @@ def named_three_day_pair(case_id, ids):
     return frozenset(ids) in named
 
 
+def _with_unnamed(rows, classes):
+    """The rows, each that names no other account (v47) joined to the records it met that still wait: under the key of
+    their ledger when it is one, ambiguous when several, and left out when none does. No rule folds it."""
+    if not any(row["unnamed_partners"] for row in rows):
+        return rows
+    rows = [dict(row) for row in rows]
+    waiting = defaultdict(list)
+    for row in rows:
+        waiting[row["cls"]].append(row)
+    kept = []
+    for row in rows:
+        if row["unnamed_partners"]:
+            met = {account: payment for flow_id, account in row["unnamed_partners"]
+                   if (payment := classes.rep(int(flow_id))) in waiting}
+            if not met:
+                continue
+            if len(met) == 1:
+                row["link_payee" if row["self_account"] == row["payer_account"] else "link_payer"] = next(iter(met))
+            else:
+                row["ambiguous"] = True
+                for flow_id, _ in row["unnamed_partners"]:
+                    for mate in waiting.get(classes.rep(int(flow_id)), ()):
+                        mate["ambiguous_partners"] = sorted({*(mate["ambiguous_partners"] or ()), row["id"]})
+        kept.append(row)
+    return kept
+
+
 def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None, withheld=frozenset(), *, names_only=False, proof_order=None):
     """The three-day rule's folds and the pending judgment groups: ``(pairs, groups)``.
 
@@ -3640,9 +3664,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Numbers are counted on the whole relation, records other rules settled included (v21, M5).
     every = _mark_reused(classes.pending_rows, classes.reused_numbers)
     rows = [row for row in every if row["cls"] not in used]
-    # One that names no account waits only while a record it met does.
-    waiting = {row["id"] for row in rows}
-    rows = [row for row in rows if not row["unnamed_partners"] or not waiting.isdisjoint(row["unnamed_partners"])]
+    rows = _with_unnamed(rows, classes)
     apart = classes.expand(apart)
     if not rows:
         return set() if names_only else ([], [])
@@ -3902,7 +3924,7 @@ def _present(case_id, flow_ids):
     make a record read as a transfer between an account and itself, and the
     fact must still be kept and carried by packages. ``shaped`` marks a record
     now in the two-ledger shape (two different endpoints, its own ledger one
-    of them, the other perhaps not named (v45), a positive amount in an ISO currency, a source time): only then
+    of them, the other perhaps not named (v47), a positive amount in an ISO currency, a source time): only then
     can a fact about it apply (see _applies). ``confirmed`` marks a record a
     scoped reference now confirms as an event: reference proof counts it, so
     no fact about it is applied meanwhile. Any other membership (a reference
@@ -4248,7 +4270,7 @@ def _standing_facts(case_id):
 
 
 def _one_relation(left, right):
-    """Whether two records name one payer and one payee; one of them may leave the other ledger's account out (v45)."""
+    """Whether two records name one payer and one payee; one of them may leave the other ledger's account out (v47)."""
     ends = [(left[field], right[field]) for field in ("payer_account", "payee_account")]
     return all(one == other or not (one and other) for one, other in ends) and not (_unnamed(left) and _unnamed(right))
 
@@ -4323,7 +4345,8 @@ def _card_links(case_id, pairs):
         payer, payee = raw.get(payer_id), raw.get(payee_id)
         if (payer is None or payee is None or payer["typed"] or payee["typed"]
                 or payer["self_account"] != payer["payer_account"] or payee["self_account"] != payee["payee_account"]
-                or _unnamed(payer) or _unnamed(payee)):
+                or any(not row[field] or counterparty.is_placeholder(row[field]) for row in (payer, payee)
+                       for field in ("payer_account", "payee_account"))):
             continue
         if payer["payer_account"] == payee["payer_account"] and payer["payee_account"] != payee["payee_account"]:
             candidates[(payer_id, payee_id)] = (payer["payee_account"], payee["self_account"])

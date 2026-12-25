@@ -1,4 +1,4 @@
-"""A record that names no other account waits with the opposite record that names its account (v45).
+"""A record that names no other account waits with the opposite record that names its account (v47).
 
 A pays B 43 at 10:00:00. One ledger writes the other's account; the other leaves the cell empty. Counted apart in
 silence, the transfer would be two with nothing to say so.
@@ -6,6 +6,7 @@ silence, the transfer would be two with nothing to say so.
 import pytest
 
 from app import db, mirror_pairs
+from test_cross_source_support import register
 from test_mirror_mutual import A, B, C, NAMES, OTHER, _rules
 from app.services.decisions import pair_group
 from test_mirror_pending_groups import decide
@@ -85,7 +86,7 @@ def test_one_that_two_ledgers_name_waits_with_both_and_is_paired_with_none(clien
 
 def test_one_whose_counterpart_is_settled_asks_nothing(client, make_case):
     # B's receipt folds with A's own payment; the unnamed one a minute later is another.
-    cid = _case(client, make_case, [BEFORE, PAID, _blank(PAID, _0="2041-03-15 10:01:00", _7="914.00", _9="SYN-Z007"), AFTER],
+    cid = _case(client, make_case, [BEFORE, PAID, _blank(PAID, _0="2041-03-15 10:01:00", _7="914.00", _9="SYN-Z007"), _row(A, OTHER, -1, "2041-03-16 09:00:00", "7.00", "907.00", "SYN-Z006")],
                 [GOT, SPENT])
     assert _rules(cid) == ["serial"] and _groups(cid) == []
 
@@ -101,3 +102,36 @@ def test_the_background_check_asks_about_the_pair_and_folds_nothing_unproved(cli
     # No proof reads a record that names nobody, so no model is asked: the user's dot stays.
     assert _settled(client, cid, "pair")["reason"] == "pair_shape_unsupported" and not runtime.seen
     assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
+
+
+def test_a_payment_judged_one_of_two_copies_keeps_its_money_on_the_line_that_names_both(client, make_case):
+    from test_same_side_mirror_b2 import PAYEE, PAYER
+    from test_same_side_pending import _decide
+    cid = make_case("Synthetic copies that name nobody")
+    register(client, cid, (PAYER[0], PAYER[1].replace(b",SYN-B-0002,", b",,")))
+    register(client, cid, PAYEE)
+    assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    graph = track_all(client, cid)
+    [group] = graph["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    graph = track_all(client, cid)
+    assert not graph["mirror_pending"]
+    assert [(edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]] == [
+        ("SYN-A-0001", "SYN-B-0002", 1, "100.00")]
+
+
+@pytest.mark.parametrize("written", ["不详", "-", ""])
+def test_a_placeholder_never_becomes_a_card_of_the_account(client, make_case, written):
+    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], _3=written), SPENT])
+    [group] = track_all(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    assert db.q_raw("select * from mirror_card_aliases where case_id=?", [cid]) == []
+
+
+def test_only_ledgers_whose_record_still_waits_are_counted(client, make_case):
+    # Two ledgers name A at that time; B's record folds with A's own payment, and C's alone is left to answer the other.
+    cid = _case(client, make_case, [BEFORE, PAID, _blank(PAID, _0="2041-03-15 10:01:00", _7="914.00", _9="SYN-Z007"), _row(A, OTHER, -1, "2041-03-16 09:00:00", "7.00", "907.00", "SYN-Z006")],
+                [GOT, SPENT], [_row(C, A, 1, balance="43.00", number="SYN-Z205")])
+    assert _rules(cid) == ["serial"]
+    [group] = db.q_raw("select facts_json from mirror_groups where case_id=?", [cid])
+    assert '"pair_count": 1' in group["facts_json"] and "ambiguous_accounts" not in group["facts_json"]

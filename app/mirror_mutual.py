@@ -20,10 +20,10 @@ own (``mutual_group``). How many they are is then known, never which receipt is 
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
-from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
+from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
 
 RULE, GROUP_RULE = "mutual", "mutual_group"
 REACH = timedelta(days=15)
@@ -68,7 +68,47 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     found = [group for group in found if not any(payer["id"] in broken for payer, _ in group)]
     left = {payer["id"] for group in found for payer, _ in group}
     beside = [pair for number, pair in around.items() if number not in left]
-    return mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
+    found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
+    # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer (v47).
+    strange = _strange(case_id, found, references)
+    sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
+        case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
+    return [group for group in found if group[0][0]["id"] not in strange - sure]
+
+
+def _strange(case_id, groups, references):
+    """The first payer record ID of each group in which a record names its other end as certainly somebody else than
+    the holder of that account, and no number is written by both records. The holder is whom the account's own book
+    names; where it never says, whom the books of the case beside these two do."""
+    pairs = [pair for group in groups for pair in group]
+    accounts = sorted({row["self_account"] for pair in pairs for row in pair})
+    if not accounts:
+        return set()
+    named = defaultdict(lambda: defaultdict(set))
+    for row in db.q_raw(f"""with f as materialized (
+                select self_account,payer_account,payee_account,trim(payer_name) payer_name,trim(payee_name) payee_name
+                from {db.case_flows(case_id)} where case_id=?)
+            select distinct payer_account account,self_account book,payer_name as written from f
+                where payer_account in (select unnest(?::varchar[])) and payer_name<>''
+            union select distinct payee_account,self_account,payee_name from f
+                where payee_account in (select unnest(?::varchar[])) and payee_name<>''""", [case_id, accounts, accounts]):
+        named[row["account"]][row["book"]].add(row["written"])
+
+    def another(name, account, book):
+        known = named[account].get(account) or {
+            written for by, names in named[account].items() if by != book for written in names}
+        return bool(name and name.strip() and known) and account_identity.strangers({name}, known) and all(
+            2 * sum((Counter(name) & Counter(other)).values()) < min(len(name), len(other)) for other in known)
+
+    def told(payment, receipt):
+        number = mirror_pairs._plain_serial(payment)
+        ours, theirs = (references.get(row["id"]) or {} for row in (payment, receipt))
+        return (number is not None and number == mirror_pairs._plain_serial(receipt)
+                or any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items()))
+    return {group[0][0]["id"] for group in groups if any(
+        not told(payment, receipt) and (another(payment["payee_name"], receipt["self_account"], payment["self_account"])
+                                        or another(receipt["payer_name"], payment["self_account"], receipt["self_account"]))
+        for payment, receipt in group)}
 
 
 def _paying(row):

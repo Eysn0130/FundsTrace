@@ -425,3 +425,32 @@ def test_three_transfers_that_lose_a_row_on_either_side_are_never_matched_across
         join effective_flows r on r.id in (a.id,b.id) and r.id<>p.id
         where m.case_id=? and m.flow_id<>m.kept_id""", [cid])
     assert folded and [row for row in folded if truth[row["payer"], row["paid"]] != row["got"]] == []
+
+
+@pytest.mark.parametrize("name,serial,whole,folded", [
+    ("张三丰", "", (A,), 0),
+    ("张三丰", "", (B,), 0),
+    # Told by a number both write, or by both books' balances.
+    ("张三丰", "SYN-K7Q210", (A,), 1),
+    ("张三丰", "", (A, B), 1),
+    # One name written otherwise, cut short, masked, or in another script; and a bank's, which holds no account here.
+    ("合成已", "", (A,), 1), ("合成", "", (A,), 1), ("合**", "", (A,), 1), ("HECHENG YI", "", (A,), 1),
+    ("合成跨行清算", "", (A,), 1), ("某某银行", "", (A,), 1), ("", "", (A,), 1),
+])
+@pytest.mark.parametrize("side", ["payment", "receipt"])
+def test_a_name_that_is_somebody_elses_leaves_the_pair_waiting(client, make_case, name, serial, whole, folded, side):
+    paid = ("10:00:00", B, -43, {"serial": serial, **({"name": name} if side == "payment" else {})})
+    got = ("10:00:05", A, 43, {"serial": serial, **({"name": name} if side == "receipt" else {})})
+    cid = _case(client, make_case, [paid], [got], whole=whole)
+    assert len(_rules(cid)) == folded
+    waiting = db.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])
+    assert len(waiting) == (0 if folded else 2)
+
+
+def test_the_other_books_say_who_holds_an_account_whose_own_never_does(client, make_case, monkeypatch):
+    monkeypatch.setitem(NAMES, B, "")
+    paid = ("10:00:00", B, -43, {"name": "张三丰"})
+    cid = _case(client, make_case, [paid], [R])
+    assert _rules(cid) == ["mutual"]
+    register(client, cid, book("c.csv", _ledger(C, [("2041-03-10 10:00:00", B, -8, {"name": "合成乙"})]), head=HEAD))
+    assert _rules(cid) == []
