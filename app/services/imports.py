@@ -5260,10 +5260,12 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
     if defer_projection:
         return 0
+    # The cards the remaining rows write beside their accounts decide whose number each is.
+    source_ledger.refresh_index(db.con(), case_id)
     evidence_resolution.rebuild(case_id)
     from app import event_resolution, analysis_snapshot
     event_resolution.rebuild(case_id, changed_sources=changed_sources)
-    analysis_snapshot.invalidate(case_id)
+    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
