@@ -26,6 +26,9 @@ def test_each_value_brings_the_postings_on_both_sides_of_its_first_two_places():
     assert _places(["说明" * 7, "来"]) == [[[3, 2]]]
     # A minus sign is a flag too, though a dash elsewhere says nothing.
     assert _places(["+", "+", "-", "", "无"]) == [[[2, 3], [3, 2, 4]], [[4, 3, 5]]]
+    # Where the dash does say nothing, it takes no other value's place.
+    dashed = _places(["-"] * 6 + [value for value in "甲乙丙丁" for _ in range(4)])
+    assert {8, 12, 16, 20} < set(import_columns.flag_rows([2, 3, 4], dashed))
 
 
 @pytest.mark.parametrize("blank", range(6))
@@ -54,6 +57,7 @@ def test_added_rows_show_the_flag_and_what_it_is_read_by_and_nothing_else():
     odd = [columns[0]._replace(values=("来", "来", "6222000011112222", "6222000011112222", "往来款项说明文字一二三四五")), *columns[1:]]
     held = _ask(odd, rows).text
     assert 'R4C1="6222000011112222"' in held and f"R8C1={shown_text.MARK} R9C1={shown_text.MARK}" in held
+    assert "长号码也记作该标记" in held
     # An earlier question shows whatever rows it was asked with, in every column.
     assert "10029" in _ask(columns, rows, version="import-column-use-v15").text
 

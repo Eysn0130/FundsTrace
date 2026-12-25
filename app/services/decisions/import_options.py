@@ -128,10 +128,11 @@ class Column:
         if self._open is not None:
             self._open.append(row)
             self._open = None
-        # A minus sign is a flag as well as a dash for nothing: its places are shown, and it still counts for nothing.
+        # A minus sign is a flag as well as a dash for nothing: its places are shown beside those of the
+        # other values, and it still counts for nothing.
         if "direction" in self.examples and (text == "-" or text and not _NOTHING.fullmatch(text)) and (
                 len(text) <= import_columns.FLAG_CHARS
-                and (len(self._places) < import_columns.FLAG_VALUES or text in self._places)):
+                and (len(self._places.keys() - {"-"}) < import_columns.FLAG_VALUES or text == "-" or text in self._places)):
             if len(places := self._places.setdefault(text, [])) < 2:
                 self._open = [row] if before is None else [row, before]
                 places.append(self._open)

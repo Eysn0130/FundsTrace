@@ -259,7 +259,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     if guarded:
         intro += shown_text.PREFACE + f"其他列与本题无关的文字格不展示，记作{shown_text.MARK}。"
     if spread:
-        intro += "待判列与已定的时间、金额、余额列另列出各取值所在行及其前后行，其余列只列前几行。"
+        intro += "待判列与已定的时间、金额、余额列另列出各取值所在行及其前后行，其余列只列前几行。增加的行里，待判列的长文字和长号码也记作该标记。"
     notes = [unread_line(column, field, unread[field], quoted=guarded)
              for field in options if field in (unread or {})]
     remaining = (MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
