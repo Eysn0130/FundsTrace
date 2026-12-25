@@ -1115,7 +1115,8 @@ def watch(case_id, *, waiting=False):
              [case_id, case_id, case_id, accounts, accounts, accounts])
     from .decisions import trace_route
     return {"accounts": accounts, "cards": _cards(case_id, accounts), "kept": _kept_ledgers(case_id, accounts),
-            "mains": main_accounts(case_id), "rivals": trace_route.rivalled(case_id), "open": _open_records(case_id)}
+            "mains": main_accounts(case_id), "rivals": trace_route.rivalled(case_id),
+            "parties": trace_route.known_parties(case_id), "open": _open_records(case_id)}
 
 
 def unwatch():
@@ -1169,9 +1170,11 @@ def _differ(case_id, watched, *, but=None):
     changed += [{"accounts": {account}, "clock": None, "own": None, "zoned": False} for account in sorted(every - {None, ""})]
     if watched["open"] != _open_records(case_id):
         changed += _on_whole_ledgers(case_id)
-    # The one thing a step reads of the ledgers of others: whether one may name whom its own row does not.
+    # What a step reads of the ledgers of others: whether one may name whom its own row does not, and what the case
+    # knows of the party its original names.
     from .decisions import trace_route
-    if rows := sorted(watched["rivals"] ^ trace_route.rivalled(case_id)):
+    if rows := sorted((watched["rivals"] ^ trace_route.rivalled(case_id)) | {
+            key for key, _ in watched["parties"].items() ^ trace_route.known_parties(case_id).items()}):
         changed += changed_records(case_id, "id in (select unnest(?::bigint[]))", [rows])
     return changed, moved - {None, ""}
 
