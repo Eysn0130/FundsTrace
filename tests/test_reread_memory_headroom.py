@@ -489,7 +489,7 @@ def test_a_smaller_write_already_asks_on_a_small_computer(database, make_case, m
     assert upgrade_reread.models_give_way(cid, incoming=10) == asks
 
 
-def test_an_import_and_its_withdrawal_ask_as_a_small_computer_does(client, make_case, monkeypatch):
+def test_an_import_its_withdrawal_and_a_restore_ask_as_a_small_computer_does(client, make_case, monkeypatch):
     """The callers themselves: each asks through the row limit, not only when memory is short."""
     from contextlib import contextmanager
     monkeypatch.setattr(db, "_relief_always", True)
@@ -510,6 +510,15 @@ def test_an_import_and_its_withdrawal_ask_as_a_small_computer_does(client, make_
     with imports._withdrawal(cid):
         pass
     assert asked == {"import": [db.GIVE_WAY]}
+    asked.clear()
+    from test_mirror_pending_groups import export_import
+    export_import(client, cid)
+    assert asked["case_package_import"] == [db.GIVE_WAY]
+    # Fewer rows than the limit: only when memory is short, as before.
+    asked.clear()
+    monkeypatch.setattr(upgrade_reread, "SMALL_COMPUTER_ROWS", 100_000)
+    export_import(client, cid)
+    assert asked["case_package_import"] == [True]
 
 
 def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monkeypatch):

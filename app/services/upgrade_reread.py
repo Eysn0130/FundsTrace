@@ -1698,7 +1698,7 @@ SMALL_COMPUTER_ROWS = 100_000
 
 
 def models_give_way(case_id, *, incoming=0):
-    """How an import, a withdrawal, a re-read or the account reading after it asks the local models for their memory
+    """How an import, a withdrawal, a re-read, a package restore or the account reading after it asks the local models for their memory
     (db.memory_headroom ``relieve``): on a small computer whatever is free when it starts. A single decision keeps
     ``large_write``: stopping and loading the models for each adopted answer would cost more than it frees."""
     if db._relief_always and _record_count(case_id) + incoming >= SMALL_COMPUTER_ROWS:
