@@ -7656,6 +7656,7 @@ function mirrorGroupBasis(group) {
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
     facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.card_question && `这张卡的 ${fmtCount(facts.card_question.rows)} 笔往来有 ${fmtCount(facts.card_question.matched)} 笔与该账户对应，答“同一笔”即认定卡属于该账户，其余各笔一并适用`,
     facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'

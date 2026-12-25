@@ -56,6 +56,8 @@ class _Links:
                   where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
             where said->>'$.role'='account' and coalesce(said->>'$.account','')<>''""", [case_id])
         self.books, self.keyed, self.own = {}, {}, set()
+        # {card: account} its history of payments shows (mirror_card_history).
+        self.learned = {}
         self.printed, self.declared = defaultdict(set), defaultdict(set)
         self.names = defaultdict(set)
         # Every card something says an account of, with a book here or without.
@@ -80,13 +82,20 @@ class _Links:
             if (card := _whole(row["card"])) and card != _whole(row["account"]):
                 self.declared[card] |= accounts
 
+    def learn(self, case_id, decided):
+        if decided:
+            self.learned = decided
+            self.books = self.books or _books(case_id)
+            self.own = self.own or set().union(*self.books.values())
+            self.known |= decided.keys()
+
     def of(self, card):
         """The accounts with a book here that may be the card's."""
-        return (self.printed.get(card, set()) | self.declared.get(card, set())) & self.own
+        return (self.printed.get(card, set()) | self.declared.get(card, set()) | {self.learned.get(card)}) & self.own
 
     def pairs(self):
         """[(card, account)] of every card tied to a book."""
-        return sorted((card, account) for card in self.printed.keys() | self.declared.keys() for account in self.of(card))
+        return sorted((card, account) for card in self.printed.keys() | self.declared.keys() | self.learned.keys() for account in self.of(card))
 
 
 _COLUMNS = """f.id,f.payer_account,f.payee_account,f.self_account,f.payer_name,f.payee_name,f.self_name,f.amount,f.currency,
@@ -341,9 +350,9 @@ def _relation(row):
 class _Step:
     """The open rows of one case's cards, and which payment may be which receipt."""
 
-    def __init__(self, case_id, classes, settled, apart, serials, withheld):
+    def __init__(self, case_id, classes, settled, apart, serials, withheld, links):
         self.case_id, self.classes, self.apart, self.serials = case_id, classes, apart, serials
-        self.links = _Links(case_id)
+        self.links = links
         reversals, paired = classes.reversals
         self.marked = set(reversals) | set(withheld)
         rows = _rows(case_id, self.links, settled)
@@ -446,7 +455,7 @@ class _Step:
         account = other["self_account"]
         if self._strangers(row, other):
             return None
-        if row["other"] == account or self._one_card(row, other):
+        if row["other"] == account or self._one_card(row, other) or self.links.learned.get(row["card"]) == account:
             return True
         stated = self.links.declared.get(row["card"], set())
         shown = {card for card in map(_whole, other["own_cards"] or ()) if card and card != _whole(other["raw_self_account"])}
@@ -641,6 +650,11 @@ class _Step:
                     continue
                 account = other["raw_self_account"]
                 shown = row["card"] in map(_whole, other["own_cards"] or ())
+                if self.links.learned.get(row["card"]) == other["self_account"]:
+                    ends[row["id"], "payee" if _paying(row) else "payer"] = other["self_account"], (
+                        f"写着卡号 {row['number']} 的往来，在账号 {account} 的流水期间内每笔都有对应的一笔，据此认定卡属于该账号；"
+                        "两本账同额、两分钟内一付一收且只有这一对，这一笔读作该账号（规则）")
+                    continue
                 ends[row["id"], "payee" if _paying(row) else "payer"] = other["self_account"], (
                     f"对方账本这一行写明账号 {account}、卡号 {row['number']}" if shown else
                     f"{'账户资料表' if row['card'] in self.links.declared else '对方账本'}写明卡号 {row['number']} 属于账号 {account}"
@@ -662,13 +676,19 @@ def _held(case_id):
         "select flow_id,role,account,basis from mirror_card_ends where case_id=?", [case_id])}
 
 
-def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=frozenset()):
+def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=frozenset(), same=()):
     """([(payer row, payee row)] this rule proves one transfer, whether any two wait); stores what it read.
 
     ``settled``: the records a user or an older rule decided; ``apart``: the pairs told apart; ``withheld``: records
-    whose balances already speak against their pair; ``asked``: those that wait in a group already."""
+    whose balances already speak against their pair; ``asked``: those that wait in a group already;
+    ``same``: the pairs the user judged one. What one question about a card would settle is left with ``classes``."""
+    from . import mirror_card_history
     answered = _held(case_id)
-    step = _Step(case_id, classes, settled, apart, serials, withheld)
+    links = _Links(case_id)
+    decided, classes.card_questions = mirror_card_history.learn(
+        case_id, links, classes, settled, apart, {one: other for pair in same for one, other in (pair, pair[::-1])})
+    links.learn(case_id, decided)
+    step = _Step(case_id, classes, settled, apart, serials, withheld, links)
     found, waiting = step.pairs() if step.rows else ([], [])
     taken = {row["id"] for pair in found for row in pair} | step.asked(waiting)
     waiting += _unknown(case_id, step.links, classes, taken | settled | asked)

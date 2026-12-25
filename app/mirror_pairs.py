@@ -4807,7 +4807,8 @@ def rebuild(case_id):
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held
     carded, waiting = mirror_cards.folds(case_id, classes, settled, classes.expand(frozenset(apart)), serials, balance_conflicts,
                                          {classes.rep(flow_id) for group in (*groups, *locked)
-                                          if group["verdict"] != "separate" for flow_id in group["members"]})
+                                          if group["verdict"] != "separate" for flow_id in group["members"]},
+                                         [tuple(map(classes.rep, pair)) for pair in _same_answers(case_id, people_only=True)])
     if carded or waiting:
         found += _keeping([(mirror_cards.RULE, *((row["cls"], _clock(row)) for row in pair)) for pair in carded], classes)
         settled |= {row["cls"] for pair in carded for row in pair}
@@ -4817,6 +4818,11 @@ def rebuild(case_id):
         more, groups = _pending(case_id, settled, set(), frozenset(apart), classes, serials, withheld | disputed | asked)
         three += more
     _note_serials(case_id, groups, serials)
+    for question in classes.card_questions.values():
+        # One answer settles the card, and every pair that waits for it (mirror_card_history).
+        for group in groups:
+            if not question["ids"].isdisjoint(group["members"]):
+                group["facts"]["card_question"] = {"rows": question["rows"], "matched": question["matched"]}
     for group in groups:
         if balance_conflicts.intersection(group["members"]):
             group["facts"]["reciprocal_balance_gaps"] = True
