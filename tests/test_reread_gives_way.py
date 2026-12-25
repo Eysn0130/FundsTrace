@@ -87,20 +87,20 @@ def test_reading_an_original_inside_the_write_stops_at_its_next_rows(client, dat
     upgrade(monkeypatch)
     monkeypatch.setattr(upgrade_reread, "_PARSED_RECORDS", 0)  # parsed at the write
     from app import import_progress
-    real, reached = imports._parse_committed, threading.Event()
+    reached, read = threading.Event(), []
 
     def parse(*args):
         reached.set()
-        for row in range(1000):  # no statement runs here
+        for row in range(6000):  # no statement runs here
             time.sleep(0.01)
             import_progress.rows_read(row)
-        return real(*args)
+            read.append(row)
+        raise AssertionError("read to its end")
 
     monkeypatch.setattr(imports, "_parse_committed", parse)
     monkeypatch.setattr(foreground, "kept_waiting", lambda _seconds: reached.is_set())
-    started = time.monotonic()
     assert upgrade_reread.reread_case(old_case) == "gave_way"
-    assert time.monotonic() - started < 8
+    assert len(read) < 5999
     assert facts(database, old_case) == before
 
 
