@@ -80,7 +80,7 @@ def struck_out(page, textpage, text, place, gone):
     return "".join(kept), doubtful
 
 
-def extras(pdf, scans, unread, doubtful=()):
+def extras(pdf, scans, unread, doubtful=(), pages=None):
     found = Unread()
     for number in doubtful:
         found.add("删除线", f"第 {number} 页")
@@ -89,7 +89,7 @@ def extras(pdf, scans, unread, doubtful=()):
         pdf.init_forms()
     if kind in (raw.FORMTYPE_XFA_FULL, raw.FORMTYPE_XFA_FOREGROUND):
         found.add("动态表单")
-    for number in range(1, len(pdf) + 1):
+    for number in pages or range(1, len(pdf) + 1):
         place = f"第 {number} 页"
         page = pdf[number - 1]
         try:
