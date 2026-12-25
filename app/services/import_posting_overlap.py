@@ -2795,7 +2795,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     def own_books(pos, peer_pos, cards):
         """Whether the two cards of one account keep a running balance each: either card's rows read on by
-        themselves, and put together by their time they do not (then one ledger was not printed twice)."""
+        themselves, and all rows of the account put together by their time do not (one ledger would)."""
         if not pages:
             for entry in by_position.values():
                 record = plan["records"][entry["_source_row"] - 1]
@@ -2807,19 +2807,22 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         account = file_of(collision_records[pos].member), row.get("self_account") or "", row.get("currency") or ""
         pair = account, frozenset(cards)
         if pair not in separate_books:
-            books = []
-            for card in cards:
-                lines = set()
-                for entry in pages.get(account, {}).get(card, ()):
+            books = {}
+            for card, entries in pages.get(account, {}).items():
+                books[card] = lines = set()
+                for entry in entries:
                     side = _own_side(entry)
-                    if side is None or entry.get("balance") is None:
-                        lines = None  # Unread: nothing shows a book of its own.
-                        break
                     amount = Decimal(entry["amount"])
                     lines.add((importer._tkey(entry.get("trade_time_utc") or entry["trade_time"]),
-                               amount if side else -amount, Decimal(entry["balance"])))
-                books.append(lines)
-            separate_books[pair] = (all(books) and all(map(reads_on, books)) and not reads_on(books[0] | books[1]))
+                               None if side is None else amount if side else -amount,
+                               None if entry.get("balance") is None else Decimal(entry["balance"])))
+            whole = set().union(*books.values())
+            separate_books[pair] = (all(books.get(card) for card in cards)
+                                    and not any(None in line for line in whole)
+                                    and all(reads_on(books[card]) for card in cards) and not reads_on(whole)
+                                    # A row of the file that is not booked may be the one the balances miss.
+                                    and not any(record["disposition"] == "unresolved" and file_of(record["member_path"]) == account[0]
+                                                for record in plan["records"]))
         return separate_books[pair]
 
     def two_cards(relation, pos, peer_pos, cards):
@@ -2857,7 +2860,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             stated = importer._posting_key(item)
             here = alike[file_of(member), item.get("self_account") or "", item.get("self_name") or "", stated[1:9], stated[10:]]
             mine = stated[0], stated[9]
-            for (theirs, peer_card), (peer_pos, peer_member, other) in here.items():
+            for (theirs, peer_card), (peer_pos, peer_member, other) in (
+                    (stating, peer) for stating, peers in here.items() for peer in peers):
                 if peer_card == card[0] or theirs == mine or any(
                         left != right and left not in ("", None) and right not in ("", None) for left, right in zip(theirs, mine)):
                     continue
@@ -2868,7 +2872,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                               frozenset().union(*roles[peer_member, other[0]].values())))
                 if relation is None or relation[0] == "one" or relation[0] in ("balance", "apart") and not relation[2]:
                     ask_of_cards(pos, peer_pos)
-            here.setdefault((mine, card[0]), (pos, member, original))
+            here.setdefault((mine, card[0]), []).append((pos, member, original))
 
     def ask_of_cards(pos, peer_pos):
         first = collision_records[min(pos, peer_pos)]

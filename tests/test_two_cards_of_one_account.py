@@ -220,3 +220,23 @@ def test_a_print_that_alone_leaves_a_cell_blank_counts_and_is_asked(client, data
             _row(CARDS[1], when, flag, amount, balance if missing != "balance" else "", number if missing != "number" else "", 日志号="")]
     _put(client, case, rows[::-1] if blank_first else rows, carrier)
     assert _found(database, case) == (["30.00", "30.00"], 0, 1)
+
+
+@carriers
+@pytest.mark.parametrize("third,interest_on", [("6222000000000033", 2), ("6222000000000033", 3), ("", 2)])
+def test_the_rows_of_every_card_make_the_account_whole(client, database, make_case, carrier, third, interest_on):
+    case = make_case("Synthetic third card")
+    interest = ("2030-04-30 23:00:00", "进", "0.50", "0.50", "S9")
+    pages = [(CARDS[0], [("2030-04-01 09:00:01", "进", "1000.00", "1000.00", "S1"), ("2030-04-01 10:00:01", "出", "1000.00", "0.00", "S2"), interest]),
+             (third, [("2030-04-02 09:00:01", "进", "300.00", "300.00", "S3"), *([interest] if interest_on == 3 else [])]),
+             (CARDS[1], [("2030-04-03 09:00:01", "进", "200.00", "500.00", "S4"), ("2030-04-03 10:00:01", "出", "500.00", "0.00", "S5"), interest])]
+    _put(client, case, [_row(card, *line) for card, page in pages for line in page], carrier)
+    assert _found(database, case) == (["1000.00", "1000.00", "300.00", "200.00", "500.00", "0.50"], 0, 0)
+
+
+def test_every_row_a_blank_print_may_repeat_is_asked(client, database, make_case):
+    case = make_case("Synthetic three rows")
+    when, flag, amount, balance, _ = LEDGER[1]
+    _put(client, case, [_row(card, when, flag, amount, left, "", 日志号="") for card, left in
+                        ((CARDS[0], balance), (CARDS[0], balance), (CARDS[1], ""))], "csv")
+    assert _found(database, case) == (["30.00"] * 3, 0, 2)
