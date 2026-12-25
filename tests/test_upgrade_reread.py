@@ -2076,11 +2076,13 @@ def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receip
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
     assert current["state"] == "current" and current["generation"] == upgrade_reread.REREAD_GENERATION, current
-    [held] = current["needs_review"]
-    assert (held["source_id"], held["reason"]) == (originals["SYN-FX.csv"][0], "reread_needs_review")
-    assert (current["summary"]["added"], current["summary"]["by_currency"][0]["added_amount"]) == (2, "5.00")
+    # The rows beside the dollar account block count as before, in no currency until someone says which (F91).
+    assert not current["needs_review"], current
+    assert (current["summary"]["added"], current["summary"]["changed"]) == (2, 2)
+    assert {entry["currency"]: (entry["changed"], entry["added_amount"]) for entry in current["summary"]["by_currency"]} == {
+        "": (2, "0.00"), "CNY": (0, "5.00")}
     cold_reopen(database)
-    assert funds(client, cid) == (9, [{"currency": "CNY", "amount": "1278.08"}])
+    assert funds(client, cid) == (9, [{"currency": "", "amount": "3.08"}, {"currency": "CNY", "amount": "1275.00"}])
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     active = database.q_raw("""select s.filename,s.parser_version,s.readings_json from import_sources s
         join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
