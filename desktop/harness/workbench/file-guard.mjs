@@ -8,8 +8,10 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {binaryKind, fileCopies} from './file-copies.mjs';
 import {caseRelative} from './outputs.mjs';
+import {mountAsk} from './ask-guard.mjs';
+import * as shareGuard from './share-guard.mjs';
 
-export const inject = ['tools', 'llm', 'agents'];
+export const inject = ['tools', 'llm', 'agents', 'systemPrompt'];
 // Tools that change no file of the case, or whose own calls pass here one by one. All others are looked after, also
 // the ones a later version or a plugin brings.
 const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
@@ -57,10 +59,15 @@ export function atTheEnd(ctx, isAgentLoopRequest, words) {
   }, {prepend:true});
 }
 
-export async function apply(ctx) {
-  const {isAgentLoopRequest} = await import(pathToFileURL(createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-llm')).href);
+export async function apply(ctx, {guarded = false} = {}) {
+  const load = name => import(pathToFileURL(createRequire(process.argv[1]).resolve(name)).href);
+  const {isAgentLoopRequest} = await load('@deepseek-ai/dsh-llm'), {scopeTarget} = await load('@deepseek-ai/dsh-scope');
   const root = await realpath(process.cwd());
   await mountFileGuard(ctx, {isAgentLoopRequest, root, store:path.join(path.dirname(root), 'file-copies')});
+  // Mounted here, one after another: the last is asked first. A way around the data guard is refused before anything
+  // opens the file, and the person is asked before copies are taken.
+  mountAsk(ctx, {scopeTarget, root});
+  if (guarded) shareGuard.apply(ctx);
 }
 
 export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
