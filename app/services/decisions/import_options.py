@@ -115,7 +115,7 @@ class Column:
         self.written = self._long = 0
         self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
-        self._serials = [] if "trade_no" in fields else None  # until one is no short number
+        self._numbers = table_import.RowNumbers() if "trade_no" in fields else None
         self._known = {}  # what a repeated text says, for this column's lifetime only
 
     def add(self, row, text, kind="text"):
@@ -125,11 +125,8 @@ class Column:
             return
         self.written += 1
         self._long += kind != "formula" and _long(text)
-        if self._serials is not None:
-            if re.fullmatch(r"\d{1,9}", text):
-                self._serials.append(text)
-            else:
-                self._serials = None
+        if self._numbers is not None:
+            self._numbers.add(text)
         if len(self.values) < 3:
             self.values.add(table_import._enum(text))
         said = self._known.get((kind, text))
@@ -151,8 +148,8 @@ class Column:
 
     @property
     def counts_rows(self):
-        """Whether its numbers only count the rows (1, 2, 3): the program knows that without a question."""
-        return bool(self._serials) and table_import.counts_the_rows(self._serials)
+        """Whether its numbers could only count rows (1, 2, 3): they are no posting's own, and no question."""
+        return self._numbers is not None and self._numbers.counts()
 
     def speaks_for(self, field):
         """Whether nearly every written cell reads as `field`, whatever the heading says."""

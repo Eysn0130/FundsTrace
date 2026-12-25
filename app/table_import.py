@@ -3087,21 +3087,56 @@ def _either_way_flags(headers, profile, found, region_rows):
                            "basis": table_structure_reading.EITHER_WAY_BASIS}]
 
 
-def counts_the_rows(texts):
-    """Whether the numbers of a column, in row order, only count the rows: each one more (or less) than the one before,
-    or 1 again on a new page. Such a number says nothing of the posting beside it."""
-    numbers = []
-    for text in texts:
-        if not (text := _text(text).strip()):
+class RowNumbers:
+    """Whether the numbers of a column, in row order, could only count rows: they are short, or each is one more than
+    the one before from a low start. A few blank, broken or unreadable cells change nothing. Such a number says nothing
+    of its posting to another table, and taken for a serial number it makes two postings of one printed in two exports."""
+    LOW = 100_000
+
+    def __init__(self):
+        self.numbers = self.others = self.low = self.steps = 0
+        self.first = self.last = None
+
+    def add(self, text):
+        text = unicodedata.normalize("NFKC", _text(text)).strip().lstrip("'")
+        if not text or text.casefold() in _NO_ENTRY or not re.search(r"\w", text):
+            return
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.0+)?", text):
+            text = text.replace(",", "")
+        if not (found := re.fullmatch(r"(\d{1,15})(?:\.0+)?", text)):
+            self.others += 1
+            return
+        number = int(found[1])
+        self.numbers += 1
+        self.low += number < self.LOW
+        self.steps += self.last is not None and abs(number - self.last) == 1
+        self.first, self.last = number if self.first is None else self.first, number
+
+    def counts(self):
+        return bool(self.numbers and self.others * 5 <= self.numbers + self.others and (
+            self.low * 5 >= self.numbers * 4 or self.first < self.LOW and self.steps * 5 >= self.numbers * 4))
+
+
+def _counts_the_rows(index, headers, region_rows):
+    """Whether this column only counts the rows in any table of the member under these headings: each is read alike."""
+    rows, first = region_rows[:2]
+    names, tables = tuple(map(_text, headers)), []
+    current = None
+    for place, row in enumerate(rows):
+        if place == first or row and tuple(map(_text, row)) == names:
+            current = RowNumbers()
+            tables.append(current)
+            if place != first:
+                continue
+        if not row or current is None or len(row) != len(headers):
             continue
-        if not re.fullmatch(r"\d{1,9}", text):
-            return False
-        numbers.append(int(text))
-    if not numbers:
-        return False
-    step = -1 if len(numbers) > 1 and numbers[1] == numbers[0] - 1 else 1
-    follows = sum(after == before + step or after == 1 or step < 0 and before == 1 for before, after in zip(numbers, numbers[1:]))
-    return follows == len(numbers) - 1 and (len(numbers) > 1 or numbers[0] < 1000)
+        text = _text(row[index])
+        if text and not re.search(r"\d", text) and re.search(r"\w", text) and text.casefold() not in _NO_ENTRY and sum(
+                1 for cell in row if _text(cell) and not re.search(r"\d", _text(cell))) == sum(1 for cell in row if _text(cell)):
+            current = None  # another table's heading row, or a line of words
+            continue
+        current.add(text)
+    return any(table.counts() for table in tables)
 
 
 def _serial_numbers(headers, profile, found, region_rows):
@@ -3116,9 +3151,7 @@ def _serial_numbers(headers, profile, found, region_rows):
             known = region_rows[3] if len(region_rows) > 3 and region_rows[3] is not None else {}
             key = ("serial", index, tuple(map(_text, headers)))
             if key not in known:
-                known[key] = counts_the_rows(row[index] for row in region_rows[0][region_rows[1]:]
-                                             if row and len(row) == len(headers)
-                                             and any(_time(_value(row, item)) is not None for item in found.get("trade_time", ())))
+                known[key] = _counts_the_rows(index, headers, region_rows)
             if known[key]:
                 continue
         fields[base] = field
@@ -3625,7 +3658,7 @@ _ITEM_WORD = {"trade_time": re.compile(r"日|时|date|time|when|day"),
               "amount": re.compile(r"钱|款|金|额|元|数|值|收支|收付|进出|出入|发生|money|sum|amt|amount|val|paid")}
 # Headings that name another event than the posting, or a number that is no sum the posting moved.
 _OTHER_ITEM = {"trade_time": re.compile(
-    r"开户|开卡|销户|销卡|登录|登陆|注册|(?<!发)生日|出生|到期|起息|有效|失效|查询|打印|申请|审批|审核|下单|创建|更新|修改|起始|开始|截止|结束|反馈|"
+    r"开户|开卡|销户|销卡|登录|登陆|注册|生日|出生|到期|起息|有效|失效|查询|打印|申请|审批|审核|下单|创建|更新|修改|起始|开始|截止|结束|反馈|"
     r"发证|签发|签订|签约|合同|订单|开票|发票|发放|首次|首笔|末次|末笔|最近|最早|最晚|最后|统计|汇总|冻结|解冻|"
     r"计划|预计|期望|约定|应付|应收|应还|还款|"
     r"birth|expir|login|open|creat|updat|print|query|first|last|order|contract|invoice"),
@@ -3646,7 +3679,8 @@ def unfamiliar_use(heading, decided, profile):
     if timed == paid or _model_confirm_headings(heading, profile, READING_PROFILES):
         return None
     field, base = "amount" if timed else "trade_time", _header_parts(heading, profile)[0]
-    if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(base)
+    if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(
+            base.replace("发生日", "") if field == "trade_time" and table_structure_reading.plain_headings() else base)
             or not _ITEM_WORD[field].search(base) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
         return None
     return field

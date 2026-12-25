@@ -275,7 +275,7 @@ def fixed_headings():
 
 def dashed_stamps():
     """Whether 2020-01-02-03.04.05.123456 is read (F91); a replay of an earlier version leaves it out."""
-    return _ACTIVE.get() not in _REPLAYED
+    return not _ACTIVE.get() or _since(15)
 
 
 def fixes_headings(version):
