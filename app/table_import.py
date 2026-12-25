@@ -17882,8 +17882,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         posting_proposal.scoped(plan, posting_selection, sheets)
     if code_rows:
         _ask_other_code(code_rows, currency_again)
-    # Read as a source only, such a table took no mapping, neither the user's nor the models'.
-    if (physical_source and not table_structure_reading.mappable_when_unread()
+    # Read as a source only, a table with a heading row took no mapping, neither the user's nor the models'. Without
+    # one there is no column to choose, and the source reading still shows the headings and the direction marks.
+    if (physical_source and not (table_structure_reading.mappable_when_unread()
+                                 and any(document["header_rows"] for document in plan["documents"]))
             and len(sheets) == 1 and profile == VOUCHER_REFERENCE_PROFILE and not plan["rows"]
             and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])
             # A region whose own-account cell waits for a decision keeps it.

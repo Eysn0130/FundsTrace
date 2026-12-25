@@ -118,11 +118,6 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && new Set(suggestions.map(row => row.field)).size === suggestions.length
     && fields.every(row => !row.suggestions.length || row.column.trim());
   const editable = !disabled && !item.dirty && item.phase === 'ready';
-  // One table of which nothing counts: say which item no column gives, never only that it was not recognised.
-  const lacking = !item.dirty && !suggestions.length && !item.columnsPending && documents.length === 1 && regions.length === 1 && documents[0].header_row != null
-    && item.preview?.table_summary?.accepted === 0
-    ? missingItems(item.mode, new Set([...fields.flatMap(row => row.entries.map(entry => entry.field)),
-      ...Object.keys(item.mapping).filter(field => item.mapping[field])]), item.preview.table_summary.reason_counts) : [];
   const multiple = documents.length > 1 || documents.some(d => Array.isArray(d.header_rows) && d.header_rows.length > 1);
   const canEditFile = editable && !multiple && !item.directory;
   const canReopen = complete && canApply && !item.loadingMembers && item.job?.source_available && !item.directory && !multiple && !item.job?.withdrawn
@@ -131,6 +126,13 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && documents.length === 1 && documents[0].header_row != null
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
       || fields.some(field => field.agreed));
+  // One table of which nothing counts: say which item no column gives, never only that it was not recognised.
+  // An account written above the heading row waits in a row of its own.
+  const summary = item.preview?.table_summary;
+  const lacking = (editable || canReopen) && !suggestions.length && !item.columnsPending && !accountIssues.length
+    && summary?.documents?.length === 1 && regions.length === 1 && documents[0]?.header_row != null && summary.accepted === 0
+    ? missingItems(item.mode, new Set([...fields.flatMap(row => row.entries.map(entry => entry.field)),
+      ...Object.keys(item.mapping).filter(field => item.mapping[field])]), summary.reason_counts) : [];
   function change(row: ColumnUseDecision, tick: boolean) {
     // Each original column can be confirmed for at most one field.
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));

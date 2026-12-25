@@ -3,7 +3,8 @@ import io
 
 import pytest
 
-from app import table_import
+from app import db, table_import, table_structure_reading
+from app.services import upgrade_reread
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
 
@@ -73,3 +74,47 @@ def test_an_earlier_reading_replays_as_the_source_it_was_kept_as(version, source
     plan = table_import.parse(io.BytesIO(_file()), suffix=".csv", _structure_reading=version, _amount_sign=True,
                               _retain_physical_csv=True, _auto_event_profile=True)
     assert plan["rows"] == [] and (plan["profile"] == table_import.CSV_ALIGNED_DIRECTION_SOURCE_PROFILE) == source_only
+
+
+BARE = "\n".join(["交易时间,SYN归属号,借贷标志,SYN发生,余额",
+                  *(f"2026-01-0{n} 10:00:00,6200000000000701,借,10.00,{1000 - 10 * n}.00" for n in range(1, 7))]).encode()
+
+
+def test_a_table_without_a_located_heading_row_stays_the_source_it_was():
+    """No column could be chosen there; the source reading shows its headings."""
+    plan = table_import.parse(io.BytesIO(BARE), suffix=".csv", _structure_reading=True, _amount_sign=True,
+                              _retain_physical_csv=True, _auto_event_profile=True)
+    assert plan["profile"] == table_import.CSV_ALIGNED_DIRECTION_SOURCE_PROFILE
+
+
+@pytest.mark.parametrize("content", [_file(), BARE], ids=["heading row", "none"])
+def test_an_original_stored_as_a_source_is_not_changed_by_the_upgrade(client, make_case, monkeypatch, content):
+    case = make_case()
+    with monkeypatch.context() as earlier:
+        earlier.setattr(table_structure_reading, "mappable_when_unread", lambda: False)
+        earlier.setattr(upgrade_reread, "REREAD_GENERATION", 65)
+        assert complete(client, case, preview(client, case, content, "synthetic.csv"), ready=True)["stage"] == "done"
+    upgrade_reread.run_pending()
+    assert [row["parser_version"] for row in db.q_raw("select parser_version from import_sources where case_id=?", [case])] == [
+        table_import.CSV_ALIGNED_DIRECTION_SOURCE_PROFILE]
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["items"] == []
+
+
+@pytest.mark.parametrize("taken", ["余额", "交易金额", "对方账号"])
+def test_a_column_of_another_use_is_no_own_account(client, make_case, taken):
+    case = make_case()
+    refused = _choose(client, case, preview(client, case, _file(), "synthetic.csv"), self_account=taken)
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "invalid_mapping"
+
+
+def test_a_clock_in_a_column_of_its_own_can_be_chosen(client, make_case):
+    """记账日期 holds the day and 交易时间 only the clock: the user names both."""
+    rows = [f"2026-01-0{n},10:0{n}:00,6200000000000701,借,10.00,{1000 - 10 * n}.00" for n in range(1, 7)]
+    case = make_case()
+    view = preview(client, case, "\n".join(["记账日期,交易时间,账号,借贷标志,交易金额,余额", *rows]).encode(), "synthetic.csv")
+    chosen = _choose(client, case, view, trade_time="记账日期", time_part="交易时间")
+    assert chosen.status_code == 200, chosen.text
+    job = complete(client, case, chosen.json(), ready=True)
+    assert (job["stage"], job["result"]["ok"]) == ("done", 6)
+    flows = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert {flow["trade_time"] for flow in flows} == {f"2026-01-0{n} 10:0{n}:00" for n in range(1, 7)}
