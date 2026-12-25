@@ -70,6 +70,8 @@ WAY_WORDS = frozenset("""出 入 借 贷 收 支 收入 支出 转入 转出 来
 # the rules' own reader of its column reads as that amount or time, says nothing else.
 TYPED_CHARS = frozenset("人民币元圆角分厘整正万萬千仟百佰亿億十拾负負壹贰貳叁參肆伍陆陸柒捌玖零〇一二三四五六七八九两兩"
                         "凌晨上午下午晚中早星期周日天年月时時分秒点點半号號美港欧英镑澳加新台韩")
+# One of these at least: a figure, a numeral or a unit. The other characters alone say no amount and no time.
+_TYPED_CORE = frozenset("0123456789元圆角分厘万萬千仟百佰亿億十拾壹贰貳叁參肆伍陆陸柒捌玖零〇一二三四五六七八九两兩年月日时時秒点點")
 
 
 def _blank(text):
@@ -82,7 +84,7 @@ def vocabulary():
     from hashlib import sha256
 
     parts = [sorted(_CODES), sorted(_ANSWER_WORDS), sorted(CURRENCY_WORDS), sorted(WAY_WORDS), sorted(TYPED_CHARS),
-             sorted(NUMBER_USES), _MACHINE.pattern, _INSTANT.pattern, _HEX.pattern, _TOKEN.pattern, _CODE.pattern,
+             sorted(_TYPED_CORE), _MAIL.pattern, sorted(NUMBER_USES), _MACHINE.pattern, _INSTANT.pattern, _HEX.pattern, _TOKEN.pattern, _CODE.pattern,
              _NUMBERED.pattern, _SENTENCE.pattern, _STEERING.pattern, _PLAIN_CHARS, _SERIAL_DIGITS, MARK, UNREAD,
              OMITTED, PREFACE]
     return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -127,13 +129,19 @@ def _answers(text, options):
                                         for run in (*_LETTERS.findall(text), *_WORD.findall(text)))
 
 
+_MAIL = re.compile(r"[0-9A-Za-z._\-]{1,40}@[0-9A-Za-z\-]{1,24}(?:\.[A-Za-z]{2,10}){1,3}")
+
+
 def _few_words(text):
     """Whether the letters of one written number are a prefix or two, not a phrase joined by marks: at most
-    two runs of letters and twelve letters where it has no digit, four runs where it has one."""
-    runs = _LETTERS.findall(text)
-    if any(char.isdigit() for char in text):
-        return len(runs) <= 4
-    return len(runs) <= 2 and sum(map(len, runs)) <= 12
+    two of its parts between marks hold letters (SYN-C-0003, wxid_ab12cd), and at most twelve letters where
+    it has no digit. A mail address is the one longer shape an account is written in."""
+    if _MAIL.fullmatch(text):
+        return True
+    lettered = [part for part in re.split(r"[^0-9A-Za-z]+", text) if any(char.isalpha() for char in part)]
+    if len(lettered) > 2:
+        return False
+    return any(char.isdigit() for char in text) or sum(len(run) for run in _LETTERS.findall(text)) <= 12
 
 
 def token(text, options=()):
@@ -155,7 +163,7 @@ def typed(text):
     """Whether a cell is written with digits, their marks and the characters of an amount, a unit or a time
     alone (`TYPED_CHARS`): 人民币100.00, 1.5万, 万元, 凌晨1点."""
     text = unicodedata.normalize("NFKC", str(text)).strip()
-    return bool(text) and len(text) <= _PLAIN_CHARS and all(
+    return bool(text) and len(text) <= _PLAIN_CHARS and any(char in _TYPED_CORE for char in text) and all(
         char in TYPED_CHARS or _MACHINE.fullmatch(char) and not char.isalpha() for char in text)
 
 

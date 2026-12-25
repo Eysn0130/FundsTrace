@@ -106,9 +106,14 @@ def test_a_review_result_names_a_remark_and_never_shows_it(cases):
     # Gathered into a list, or quoted by the engine about a cast that failed, it is shown no more.
     listed = ask("select list(summary) texts from ledger_rows")
     assert not listed.numbers.get("refused") and shown_text.MARK in listed.text
-    failed = ask("select cast(summary as integer) from ledger_rows")
-    assert failed.numbers == {"refused": 1} and "查询未能执行" in failed.text
-    assert all(word not in text for word in ("货款", "退款", "工资", "6222000011112222") for text in (listed.text, failed.text))
+    for statement in ("select cast(summary as integer) from ledger_rows", "select strptime(own_account, '%Y') from ledger_rows"):
+        failed = ask(statement)
+        assert failed.numbers == {"refused": 1} and failed.text.startswith("查询未能执行：") and "不展示" in failed.text
+        assert all(word not in failed.text for word in ("货款", "退款", "工资", "6222000011112222", "SYN-A"))
+    assert all(word not in listed.text for word in ("货款", "退款", "工资", "6222000011112222"))
+    # A mistake in the statement itself is still answered in words about the statement, not with that line.
+    wrong = ask("select balanse from ledger_rows")
+    assert wrong.numbers == {"refused": 1} and "不展示" not in wrong.text
 
 
 def test_a_passing_database_failure_leaves_the_grant_so_a_retry_reads(cases, monkeypatch):

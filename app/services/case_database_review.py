@@ -119,7 +119,7 @@ def _engine(error):
     """A refused or failed statement's one line for a background review: the program's own words as they
     are, the engine's without what they quote of the data (`case_database.engine_words`)."""
     engine = getattr(error, "engine", None)
-    return "查询未能执行：" + case_database.engine_words(engine, shown_text.MARK) if engine else str(error)
+    return "查询未能执行：" + case_database.engine_words(engine) if engine else str(error)
 
 
 def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
