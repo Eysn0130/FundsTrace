@@ -860,7 +860,7 @@
     }
     if (event.data?.type === 'fundstrace-preview:escape') leave();
     // A board's web card: the page opens in the window's 浏览器.
-    else if (event.data?.type === 'fundstrace-preview:browser' && /^https?:\/\//i.test(String(event.data.url))) openPage('browser', null, {url: String(event.data.url)});
+    else if (event.data?.type === 'fundstrace-preview:browser' && /^https?:\/\//i.test(String(event.data.url))) void visit(String(event.data.url)).then(yes => { if (yes) openPage('browser', null, {url: String(event.data.url)}); });
     else if (event.data?.type === 'fundstrace-preview:toggle-fullscreen') fullScreen(!frame.hasAttribute('data-ft-fullscreen'));
     else if (data?.type === 'fundstrace-preview:unavailable' && data.n === loads) unavailable(data.tab);
   });
@@ -967,11 +967,15 @@
     // The glyphs come from the live conversation frame; draw them once it is there.
     if (!railButton.querySelector('use')) { paintRailIcon(); paintDot(); drawPins(); }
   }
+  // A link in an answer or on a board can carry case data in its address: the user sees all of it before it is opened.
+  const visit = async url => await window.FundsFeedbackDialogs?.confirm({
+    title: '打开这个网址？', message: url, accept: '打开', trusted: true, scope: caseContext()}) === true;
   // A conversation card: the file or comparison opens here, remembering it came from the canvas.
   async function openTarget(target, focus) {
     // A link the conversation opens in the browser tab (only public http(s) addresses are passed on).
     if (target.tab === 'browser') {
       const url = typeof target.url === 'string' && /^https?:\/\//i.test(target.url) && target.url.length <= 2048 ? target.url : undefined;
+      if (url && !await visit(url)) return;
       openPage('browser', focus, {sessionId: target.sessionId, ...(url ? {url} : {})});
       return;
     }

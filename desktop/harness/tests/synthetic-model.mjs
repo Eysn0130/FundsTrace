@@ -63,7 +63,7 @@ export function apply(ctx) {
       const lastUser = options.messages.findLast(message => message.role === 'user')?.content || [];
       // The first turn may have a context injection after the human message.
       const marked = options.messages.findLast(message => message.role === 'user' && message.content.some(
-        block => block.type === 'text' && /FT-(?:FILE-ANNOTATION|WEB-PICK|ANNOTATION-RECEIPT|BROWSER-LINK|WRITE|PROBE|ORB-|BASH-)|FT164-/.test(block.text)));
+        block => block.type === 'text' && /FT-(?:FILE-ANNOTATION|WEB-PICK|ANNOTATION-RECEIPT|BROWSER-LINK|OUTSIDE-PICTURE|WRITE|PROBE|ORB-|BASH-)|FT164-/.test(block.text)));
       const currentText = marked?.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
       if (currentText?.includes('FT-WEB-PICK')) {
         const fields = ['元素可见文字：查看明细','来源网页：月度简报','button','#FFFFFF','#175CD3','12px 18px','圆角 9px','字重 600','网页截图','请核对这个按钮'];
@@ -89,6 +89,13 @@ export function apply(ctx) {
       if (/^FT-BROWSER-LINK http:\/\/127\.0\.0\.1:\d+\/article$/u.test(probeInput)) {
         const url = probeInput.slice('FT-BROWSER-LINK '.length);
         yield* textAnswer('[合成网页](' + url + ') · [不允许嵌入](' + new URL('/no-embed', url).href + ')');
+        return;
+      }
+      // Pictures and a link whose addresses carry a synthetic account number.
+      if (/^FT-OUTSIDE-PICTURE http:\/\/127\.0\.0\.1:\d+$/u.test(probeInput)) {
+        const local = probeInput.slice('FT-OUTSIDE-PICTURE '.length);
+        yield* textAnswer(['http://62220001.pic.invalid/answer.png', 'https://pic.invalid/answer.png?q=62220001', local + '/answer/62220001.png']
+          .map((url, i) => '![答复图片' + i + '](' + url + ')').join('\n\n') + '\n\n![本地图片](pic.png)\n\n[合成链接](' + local + '/link/62220001?name=synthetic)');
         return;
       }
       // "FT-PROBE" writes an HTML page into the case folder that tries to read the app's API when previewed.
