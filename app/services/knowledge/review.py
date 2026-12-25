@@ -7,7 +7,7 @@ import re
 from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
-from .materials import current, left_unread, reread, without
+from .materials import SourceUnavailable, current, left_unread, reread, without
 from .person_names import Names, flowing, people
 from .reversals import left_out
 from .wiki_links import rewrite, without_broken
@@ -29,7 +29,25 @@ _SOURCE_PREFIX = re.compile(r"(?:来源于?|出处|出自|来自|源自|摘自|�
 _SOURCE_SUFFIX = re.compile(r"[\s》*]*(?:中|内)?(?:记载|载明|显示|证明|指出|可知|[：:])")
 _SOURCE_COLUMN = re.compile(r"来源|出处|原文|依据|凭证|引用|证据")
 _OLD_LABEL = re.compile(r"待核条目 [0-9a-f]{10}")  # titles of held pages before they quoted their original
+HIDDEN_MARK = "（原显示文字 "
+LOST = "待补原件："  # begins the title of a page whose original is lost
 _SUMMARY_LABEL = re.compile(r"(.+) · 摘要(?: \d+)?")
+
+
+def plain_name(name):
+    """A file name that can stand in a link."""
+    return re.sub(r"[\[\]|]", " ", name)
+
+
+def parts(match):
+    """(target, bar, label) of a link. In a table the bar is written \\|."""
+    target, bar, label = match[1].replace("\\|", "|").partition("|")
+    return target, ("\\|" if "\\|" in match[1] else bar), label.strip()
+
+
+def hidden_mark(target, label):
+    """What stands for a label that cannot be shown: made of the label itself, so it can only ever mean this one."""
+    return HIDDEN_MARK + hashlib.sha256(f"{target}\0{label}".encode()).hexdigest()[:10] + "）"
 
 
 def table_link_columns(text):
@@ -262,15 +280,30 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     for p in view["pages"]:
         if p.get("id") not in written:
             p.update({field: without_broken(p[field]) for field in ("content", "summary") if p.get(field)})
-    docs, visible, decisions = {}, [], {}
+    docs, visible, decisions, missing = {}, [], {}, {}
     for d in view["documents"]:
         # Regenerate exact offsets from the hash-verified carrier also for old snapshots.
         spans = []
-        blocks = reread(folder, d, with_cells=True, spans=spans)
+        try:
+            blocks = reread(folder, d, with_cells=True, spans=spans)
+        except SourceUnavailable:
+            # Nobody can check this document now. It keeps its row, without any of its text, and the pages that
+            # rest on it are withheld below. The stored edition stays as it is: with the original back, all of it returns.
+            missing[d["id"]] = d["name"]
+            visible.append({**d, "locations": [], "chunks": [], "unread": [], "unavailable": True})
+            docs.update({part["id"]: (d, [], number) for number, part in enumerate(d.get("parts") or [d], 1)})
+            continue
         visible.append({**d, "locations": blocks, "unread": left_unread(d)})
         for number, part in enumerate(d.get("parts") or [d], 1):
             docs[part["id"]] = (d, spans[number-1], number)
 
+    withheld = {}
+    for p in view["pages"]:
+        if p.get("id") not in written and p["page_type"] not in ("index", "overview"):
+            gone = [missing[key] for key in dict.fromkeys(docs[r.partition("|")[0]][0]["id"] for r in p.get("source_refs") or [])
+                    if key in missing]
+            if gone:
+                withheld[p["slug"]] = gone
     by_id = {d["id"]:d for d in visible}
     names = SourceNames(visible)
     opened = {d["id"]: without(d["locations"], "hidden", "remark") for d in visible}  # what may prove a statement
@@ -362,7 +395,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     known = Names({d["id"]: [row["text"] for row in d["locations"] if current(row)] for d in visible},
                   {d["id"] for d in visible if d["name"].lower().endswith((".docx", ".xlsx", ".pptx"))})
     called = {name for p in view["pages"] if p["page_type"] == "entity" and p.get("source_refs")
-              for title in (p["title"], *(p.get("aliases") or [])) for name in people(title)}
+              if p["slug"] not in withheld for title in (p["title"], *(p.get("aliases") or [])) for name in people(title)}
 
     def name_risk(text, p):
         """A name in `text` that the originals of this page do not show to be complete, or None."""
@@ -386,6 +419,18 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if p.get("id") in notes:
             if p["page_type"] != "synthesis" or p.get("source_refs") or p.get("chunk_refs"):
                 raise ValueError("Notes cannot masquerade as evidence")
+            continue
+        if p["slug"] in withheld:
+            # Its title and address came from the original that is gone, like its text.
+            title = base = LOST + plain_name(withheld[p["slug"]][0])
+            count = 1
+            while title in taken:
+                count += 1
+                title = f"{base}（{count}）"
+            taken.add(title)
+            key = "review/" + hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
+            neutral[p["slug"]] = key
+            labels[p["slug"]] = labels[p["title"]] = (key, title)
             continue
         sources = cited(p)
         original = body(p)
@@ -428,20 +473,27 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 caption = name + " · 摘要" + (f" {p['part']}" if p.get("part") else "")
                 summary_labels[slug] = caption, part_name or original_name
 
+    held = {neutral[slug]: next(p["title"] for p in view["pages"] if p["slug"] == slug) for slug in withheld}
+
     def link(match):
-        key = match[1].split("|")[0]
+        key, bar, alias = parts(match)
         if key not in labels:
             return match[0]
-        return "[[%s|%s]]" % labels[key]
+        dest, title = labels[key]
+        return f"[[{dest}{bar or '|'}{title}{marked(dest, alias)}]]"
+
+    def marked(dest, alias):
+        """A label of its own on a link to a withheld page may be an amount. It is not shown, but an edit gives it back."""
+        return hidden_mark(dest, alias) if dest in held and alias and alias != held[dest] else ""
 
     def manual_link(match):
-        key, _, alias = match[1].partition("|")
+        key, bar, alias = parts(match)
         if key not in labels:
             return match[0]
         dest, safe_title = labels[key]
         if not alias or alias in labels or _OLD_LABEL.fullmatch(alias) or ungrounded_claim(alias, ""):
-            alias = safe_title
-        return "[[" + dest + "|" + alias + "]]"
+            alias = safe_title + marked(dest, alias)
+        return "[[" + dest + (bar or "|") + alias + "]]"
 
     def replace_keys(row):
         result = dict(row)
@@ -481,6 +533,9 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             if key not in visible_slugs or visible_slugs[key] == page["id"] or not alias or "|" in alias:
                 raise ValueError("修订中的双链目标无效。")
             targets[key] = visible_slugs[key]
+            # Its own title cannot be computed now. A stored revision was checked when it was saved, a new one is below.
+            if key in withheld and (isinstance(edit, StoredRevision) or _SUMMARY_LABEL.fullmatch(alias)):
+                return "相关页"
             if key in neutral and (alias == labels[key][1] or _OLD_LABEL.fullmatch(alias)):
                 return "相关页"  # the title this reader itself gave to a held page
             # Only a verified menu caption is navigation. Explicit attributions
@@ -519,6 +574,12 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             p.pop("editable", None)
             p.pop("edited", None)
             p.pop("revision_held", None)
+        if p["slug"] in held:
+            # Folders of the engine's Wiki are named after the page.
+            p = {k: v for k, v in p.items() if k not in ("wiki_path", "category_path")}
+            pages.append({**p, "content": "依据的原件已损坏或缺失，暂不显示。补回原件后恢复。", "summary": "", "aliases": [],
+                          "source_refs": list(anchors(p)), "anchors": {}, "slices": {}, "risk": "source", "pending": True})
+            continue
         sources = cited(p)
         if workspace and p["id"] in edits and (not sources or p["page_type"] in ("index", "overview")):
             raise ValueError("无法在笔记或导航页上应用修订。")
