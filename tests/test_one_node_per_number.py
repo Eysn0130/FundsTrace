@@ -152,7 +152,7 @@ def test_two_names_are_two_counterparties_of_two_payments(client, database, make
 
 
 @pytest.mark.parametrize("last", [True, False])
-def test_the_print_that_names_the_payer_stands_for_an_asked_record(client, database, make_case, last):
+def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, database, make_case, last):
     cid = make_case(f"SYN asked and named {last}")
     _register(client, cid, (A, CARD))
     _plain(client, cid, "b.csv", PAYER, B)
@@ -163,35 +163,23 @@ def test_the_print_that_names_the_payer_stands_for_an_asked_record(client, datab
              lambda: _plain(client, cid, "card.csv", PAYEE, "", CARD, serial="7001")]
     for step in steps if last else reversed(steps):
         step()
-    for _ in range(3):
-        [row, *_] = database.q_raw("""select group_key,list(flow_id order by flow_id) ids from same_side_group_members m where case_id=?
-            and not exists(select 1 from same_side_group_pairs p where p.case_id=m.case_id and p.group_key=m.group_key and p.judged<>'')
-            group by group_key order by group_key""", [cid])
-        revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
-        answer = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
-            "group_key": row["group_key"], "member_ids": list(map(str, row["ids"])), "verdict": "same", "analysis_revision": revision})
-        assert answer.status_code == 200, answer.text
+    # One moment to the second, one balance after it: the print without the number is the numbered row's own.
+    assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
 
 
-def test_a_pending_pair_and_the_card_print_count_each_record_once(client, database, make_case):
-    """The account's file twice, once without the number, waits for an answer; the card's print adds nothing."""
-    cid = make_case("SYN pending and printed")
+def test_an_unnumbered_print_and_the_card_print_count_the_payment_once(client, database, make_case):
+    """The account's file twice, once without the number, is one payment by its moment and balance; the card's print adds nothing."""
+    cid = make_case("SYN unnumbered and printed")
     head = ["交易时间", "本方账号", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种"]
     row = ["2026-01-06 10:00:02", A, B, "乙", "进", "500.00", "550.00", "CNY"]
     _register(client, cid, (A, CARD))
     register(client, cid, ("a.csv", _csv([*head, "交易流水号"], [[*row, "SYN7001"]])))
     register(client, cid, ("again.csv", _csv(head, [row])))
-    assert _facts(client, database, cid)[:2] == (2, "1000.00")
-    register(client, cid, ("card.csv", _csv([*head, "交易流水号"], [[row[0], CARD, *row[2:], "SYN7001"]])))
-    assert _facts(client, database, cid)[:2] == (2, "1000.00")
-    members = database.q_raw("select group_key,flow_id from same_side_group_members where case_id=?", [cid])
-    [key] = {member["group_key"] for member in members}
-    revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
-    answer = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
-        "group_key": key, "member_ids": [str(member["flow_id"]) for member in members], "verdict": "same", "analysis_revision": revision})
-    assert answer.status_code == 200, answer.text
     assert _facts(client, database, cid)[:2] == (1, "500.00")
+    register(client, cid, ("card.csv", _csv([*head, "交易流水号"], [[row[0], CARD, *row[2:], "SYN7001"]])))
+    assert _facts(client, database, cid)[:2] == (1, "500.00")
+    assert not database.q_raw("select 1 from same_side_group_members where case_id=?", [cid])
 
 
 @pytest.mark.parametrize("separator", [" ", "-"])
