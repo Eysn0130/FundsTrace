@@ -697,7 +697,21 @@ def test_a_flag_whose_letter_and_word_disagree_goes_by_the_balance_or_counts_and
 def test_the_balances_a_row_writes_on_both_sides_decide_a_flag_that_disagrees_with_itself(names, flag, moved, before, after):
     plan = _read(["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", *names],
                  ["2024-01-01 10:00:00", OWN, OTHER, flag, "10.00", before, after])
-    assert _money(plan) == [("CNY", "10.00", moved)] and _asked(plan) == []
+    assert _money(plan) == [("CNY", "10.00", moved)]
+    [question] = [json.loads(record["details"][table_amount_sign.QUESTION]) for record in plan["records"]
+                  if table_amount_sign.QUESTION in record["details"]]
+    assert question["reason"] == table_amount_sign.OPPOSED_BALANCE_REASON
+
+
+@pytest.mark.parametrize("title", ("信用卡账单", "贷记卡账户明细", "贷款账户明细", None))
+def test_the_balances_of_what_is_owed_never_turn_a_flag_unasked(title):
+    for flag, before, after in (("D-收入", "100.00", "110.00"), ("C-支出", "110.00", "100.00")):
+        plan = _read(*([[title]] if title else []), ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易前余额", "交易后余额"],
+                     ["2024-01-01 10:00:00", OWN, OTHER, flag, "10.00", before, after])
+        [record] = [record for record in plan["records"] if record["disposition"] == "accepted"]
+        assert table_amount_sign.QUESTION in record["details"]
+        if title == "信用卡账单":
+            assert _money(plan) == [("CNY", "10.00", "out" if flag == "D-收入" else "in")]
 
 
 def test_an_either_way_heading_over_money_is_no_flag_and_one_bad_cell_holds_its_own_row():
@@ -707,6 +721,8 @@ def test_an_either_way_heading_over_money_is_no_flag_and_one_bad_cell_holds_its_
     for flag in ("不计收支", "3", "30.00"):
         plan = _read(*_flagged("收入/支出", ("C-收入", "D-支出", flag, "D-支出")))
         assert [money[1:] for money in _money(plan)] == [("10.00", "in"), ("20.00", "out"), ("5.00", "out")] and len(_held(plan)) == 1
+    plan = _read(*_flagged("收入/支出", ("30.00", "5.00", "30.00", "D-支出")))
+    assert [money[1:] for money in _money(plan)] == [("5.00", "out")] and len(_held(plan)) == 3
     plan = _read(*_flagged("收入/支出", ("1-收入", "2-支出", "1-收入", "2-支出")))
     assert [money[2] for money in _money(plan)] == ["in", "out", "in", "out"] and _held(plan) == []
     # As before F91 where an earlier version is replayed.

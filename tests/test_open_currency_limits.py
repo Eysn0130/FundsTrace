@@ -1,6 +1,7 @@
 """What names an open currency and what does not, how it is asked about, and that older readings stand as they were."""
 import io
 import json
+import time
 
 from openpyxl import Workbook
 import pytest
@@ -199,7 +200,10 @@ def test_two_currencies_without_a_code_ask_apart(first, then):
 
 @pytest.mark.parametrize("words", ["美元收款账户", "美元账户、结汇", "美元账户(结汇)", "美元贷款账户", "结售汇美元账户", "美元账户利息按季结算", "转入美元账户",
                                    "美元(现汇)", "账户为美元", "该账户为美元", "全部为美元", "日币账户", "美元卡", "本账户可结汇美元", "可疑交易美元账户明细", "可疑交易报告(美元账户)", "能源集团美元账户明细",
-                                   "可结汇美元账户", "支持结汇的美元账户", "如有疑问以上金额均为美元", "2024年1月31日币种美元"])
+                                   "可结汇美元账户", "支持结汇的美元账户", "如有疑问以上金额均为美元", "2024年1月31日币种美元",
+                                   "可兑换美元账户明细", "可兑换美元存款对账单", "支持美元账户明细", "支持人民币、美元账户明细", "支持多币种美元账户明细",
+                                   "可使用美元卡交易明细", "可使用美元信用卡对账单", "支持人民币、美元",
+                                   "本对账单为美元", "如需美元账户对账单请到柜台打印 本对账单为美元"])
 def test_a_line_outside_the_table_that_names_a_foreign_account_is_always_asked_about(words):
     rows = _row(day=1)[:5], _row(day=2)[:5]
     for text in (words, "备注：" + words):
@@ -230,3 +234,11 @@ def test_a_teller_s_number_moved_under_the_name_names_nobody(cells, name):
     plan = table_import.parse(text.encode(), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True, _structure_reading=True)
     assert [row["payer_name"] for row in plan["rows"]] == ["合成乙"] * 3 + [name]
     assert (plan["rows"][-1]["payer_account"], str(plan["rows"][-1]["amount"])) == (OTHER, "10.00")
+
+
+def test_a_long_list_of_currencies_is_read_at_once():
+    started = time.monotonic()
+    for word in ("外币、", "美元外币", "人民币外币", "人民币、多币种、外币、", "人民币、美元、"):
+        for start in ("支持", "如需", "可以通过手机银行查询"):
+            table_import._without_guidance(start + word * 300 + "甲")
+    assert time.monotonic() - started < 20

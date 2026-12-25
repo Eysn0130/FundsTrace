@@ -1121,6 +1121,13 @@ def _without_guidance(text):
         rate = r"(?:汇率|牌价)"
         end = r"[^\s,;。!?()]*"
         ask = rf"(?:请|需|须)(?:另行|咨询|查询|到|至|凭|联系|致电|提前){end}"
+        does = "(?:办理|开立|开通|开设|受理|提供|申请|申办|查询|打印|兑换|使用)"
+        channel = "(?:手机银行|网银|网上银行|柜台|柜面)"
+        how = f"(?:为您|在线|直接|同时|通过{channel})?"
+        business = "(?:现钞|现汇|账户|户|信用卡|卡|存款|存取|交易|业务|服务|兑换|结汇|购汇|结算)"
+        named = rf"(?:本外币|{_foreign_currency_alternatives()})"  # 外币 is one of the alternatives.
+        offered = f"{named}{business}*"
+        listed = rf"(?:(?:人民币|{named})(?:账户)?(?:[、/和及与或]|以及)){{0,8}}{named}(?:等(?:外币|多币种|币种)?)?"
         _GUIDANCE.append(re.compile(
             r"(?:(?<=^)|(?<=[\s,;。!?(.、]))(?:(?:注意|注|说明|提示|温馨提示|备注|(?i:notes?))\s*:\s*)?(?:"
             # 外币账户明细请另行打印, 如需打印外币账户明细, 美元账户需凭护照办理
@@ -1139,9 +1146,9 @@ def _without_guidance(text):
             rf"|(?:1\s*)?{currency}\s*[/=]\s*(?:(?:人民币|CNY|RMB)\s*[:=]?\s*\d+\.\d+|\d+\.\d+\s*(?:人民币|CNY|RMB))"
             rf"|{currency}\s+(?i:(?:transactions?|deposits?)\s+(?:are|is)\s+(?:not\s+)?(?:converted|protected|insured))[^,;。!?]*"
             # 本行支持外币账户, 如需开通美元账户请联系客户经理: what the bank offers. 本账户可结汇美元 speaks of the account.
-            rf"|(?:本行|我行|您)?(?:可以?|能够?|支持|如需|如有|如要|欲)(?:为您|在线|直接|同时|通过(?:手机银行|网银|网上银行|柜台|柜面))?(?:办理|开立|开通|开设|受理|提供|申请|申办|查询|打印|兑换|使用)?"
-            rf"(?:(?:人民币|多币种|{currency})(?:账户)?(?:[、,/和及与或]|以及)?)*{currency}(?:等)?(?:外币|多币种|币种)?"
-            rf"(?:现钞|现汇|账户|户|信用卡|卡|存款|存取|交易|业务|服务|兑换|结汇|购汇|结算|对账单|明细|需求)*(?:{ask})?"
+            # Its 明细 or 对账单 is an offer only to who wants or asks for one: 可兑换美元账户明细 is a title.
+            rf"|(?:本行|我行|您)?(?:可以?|能够?|支持){how}{does}?(?:{offered}|{listed}{business}+)(?:{ask})?"
+            rf"|(?:本行|我行|您)?(?:如需|如有|如要|欲|可以?通过{channel}(?:查询|打印)){how}{does}?{listed}(?:{business}|对账单|明细|需求)*(?:{ask})?"
             r")(?=$|[\s,;。!?)])"))
         _GUIDANCE.append(re.compile(rf"(?:(?:参考|当日|交易)*{rate}|(?i:exchange\s+rate))\s*:?\s*[\d.]+(?!\d|\s*[=/])"))
         # 币种 美元汇率 7.10: the label's value is no notice.
@@ -1220,7 +1227,7 @@ def _unowned_currencies(cell):
         _CURRENCY_TITLE.append(re.compile(
             rf"{mention}\s*(?:账单|合计|总计|小计|(?i:(?:e-?)?statements?|balance|total))|(?:活期|定期|存款|储蓄|账户|帐户|明细|流水|账单)\s*[\-_]?\s*{mention}(?![\u4e00-\u9fffA-Za-z])"
             rf"|{plain}[\u4e00-\u9fff]{{0,8}}(?:明细|流水|账单|账户|专户|往来户|汇户)(?![\u4e00-\u9fff])"
-            rf"|(?:以上|本[表页])[\u4e00-\u9fff]{{0,6}}[为是]\s*{mention}|本[账帐]?户(?![\u4e00-\u9fff]*不(?:支持|办理|可|能|含|包))[\u4e00-\u9fff]{{0,14}}{plain}|(?:合计|总计|余额|总额)\s*[:=]?\s*{mention}"
+            rf"|(?:以上|本(?:[表页单]|对?[账帐]单|明细|流水))[\u4e00-\u9fff]{{0,6}}[为是]\s*{mention}|本[账帐]?户(?![\u4e00-\u9fff]*不(?:支持|办理|可|能|含|包))[\u4e00-\u9fff]{{0,14}}{plain}|(?:合计|总计|余额|总额)\s*[:=]?\s*{mention}"
             rf"|[均皆都][为是以]?\s*{mention}|(?:[账帐]?户|[账帐]号|全部|一律)[为是]\s*{mention}|^{mention}\s*\(?现?[汇钞]\)?$|{plain}\s*卡(?![\u4e00-\u9fff])|(?:本位币|(?<![A-Za-z])(?i:cur))\s*[:=]?\s*{mention}"))
     # A holder's, a bank's or a product's name is no title (户名：合成美元债券投资专户).
     titled = re.sub(r"(?:户名|名称|户主|开户行)\s*[:=]\s*\S*", " ", text)
@@ -3026,15 +3033,15 @@ def _numbers_follow_names(named):
     return len(again) >= 2 and sum(len(set(values)) < len(values) for values in again) * 5 >= len(again) * 4
 
 
-def _opposed_side(row, candidates, amount, words, sign, notes):
+def _opposed_side(row, candidates, amount, words, sign, notes, owed):
     """(direction, sign reading) of a flag like D-收入 the ledger's chain leaves open (F91).
 
-    The balances the row itself writes before and after its entry decide. Without them its words, plainer than the
-    letter, count and the row asks."""
+    The balances the row itself writes before and after its entry decide, those of a card the other way. Without them
+    its words, plainer than the letter, count. The row asks either way: no title may say that a balance is owed."""
     before, after = (_balance_field(row, candidates, field, {}, []) for field in ("balance_before", "balance"))
     if before is not None and after is not None and abs(after - before) == abs(amount) != 0:
         notes["sign_convention"] = table_amount_sign.WITNESS_CONVENTION
-        return "in" if after > before else "out", sign
+        return "in" if (after > before) != owed else "out", {**sign, "doubt": table_amount_sign.OPPOSED_BALANCE_REASON}
     return words, {**sign, "doubt": table_amount_sign.OPPOSED_FLAG_REASON}
 
 
@@ -3045,7 +3052,7 @@ def _either_way_flags(headers, profile, found, region_rows):
     if len(paired) != 1 or len(amounts) != 1 or found.get("direction"):
         return
     rows, first = region_rows[:2]
-    flags = figures = 0
+    flags = False
     for row in rows[first:]:
         if not row or len(row) != len(headers):
             continue
@@ -3057,10 +3064,8 @@ def _either_way_flags(headers, profile, found, region_rows):
         if _no_entry(value):
             continue
         if value in _IN or value in _OUT or table_amount_sign.flag_word(value) or table_amount_sign.opposed_flag(value):
-            flags += 1
-        else:
-            figures += any(character.isdigit() for character in value)
-    if flags <= figures:
+            flags = True
+    if not flags:
         return
     for field in ("income_amt", "expense_amt"):
         if remaining := [item for item in found.get(field, ()) if item["index"] != paired[0]]:
@@ -10282,7 +10287,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("missing_amount")
     if (opposed and mode == "B" and not direction and sign is not None and sign["status"] == table_amount_sign.UNDECIDED
             and not sign_negative and len(candidates["direction"]) == 1 and not source_contract):
-        direction, sign = _opposed_side(row, candidates, amount, opposed, sign, notes)
+        direction, sign = _opposed_side(row, candidates, amount, opposed, sign, notes,
+                                        reading.get("card", False))
     if mode == "B" and not direction and amount != 0 and not source_contract:
         issues.append("invalid_direction" if unproved_payment_marker or unread_flag else "missing_direction")
     if mode is None:
@@ -10459,7 +10465,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             sign["witness"] = witness
         if (opposed and mode == "B" and not direction and sign is not None and sign["status"] == table_amount_sign.UNDECIDED
                 and not sign_negative and len(candidates["direction"]) == 1):
-            direction, sign = _opposed_side(row, candidates, amount, opposed, sign, notes)
+            direction, sign = _opposed_side(row, candidates, amount, opposed, sign, notes,
+                                            reading.get("card", False))
         if mode == "B" and not direction and amount != 0:
             issues.append("invalid_direction" if unproved_payment_marker or unread_flag else "missing_direction")
     # Compare only after the normal split/sign/chain reading has resolved
