@@ -2787,7 +2787,7 @@ def _unnamed_partners(case_id, source, params, beside):
             select id,self_account own,self_account=payer_account paying,amount,currency,trade_time_utc is not null utc,
                 epoch_us(coalesce(trade_time_utc,trade_time)) clock,
                 coalesce(case when self_account=payer_account then payee_account else payer_account end,'') other,
-                {evidence_resolution.sql_key('case when self_account=payer_account then raw_payee_account else raw_payer_account end')} card
+                {evidence_resolution.sql_key('case when self_account=payer_account then raw_payee_account else raw_payer_account end') if beside else "''"} card
             from {source} where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
               and self_account<>'' and self_account in (payer_account,payee_account)
               and payer_account is distinct from payee_account

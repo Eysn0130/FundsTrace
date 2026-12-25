@@ -149,6 +149,34 @@ def test_a_row_of_no_known_currency_hides_no_gap(client, make_case, balance):
     assert _rules(cid) == [] and mirror_pairs.unproven_reasons(cid)["both_ledgers_broken"] == 1
 
 
+SAME = {"serial": "SYNSERIAL0001"}
+
+
+@pytest.mark.parametrize("serial", [False, True])
+@pytest.mark.parametrize("near", [True, False])
+@pytest.mark.parametrize("amounts", [(20, 23), (43,)])
+def test_a_row_of_no_known_currency_away_from_the_gap_does_not_close_it(client, make_case, serial, near, amounts):
+    """Both books go to and fro between two balances. Elsewhere stand rows that make the very step the gap lacks."""
+    cid, more = make_case("Synthetic steps away from the gap"), SAME if serial else {}
+    ours = [("2041-03-13 07:00:00", C, -43), ("2041-03-14 10:00:00", C, 43), ("09:44:00", B, -43, LOST), ("09:50:00", C, 43), (*P, more)]
+    theirs = [("10:00:00", A, 43, more) if serial else R, ("10:09:00", C, -43), ("10:20:00", A, 43, LOST), ("10:30:00", C, -43), ("2041-03-17 11:00:00", C, 43)]
+    for own, moves, day, sign in ((A, ours, "03-13" if near else "03-01", -1), (B, theirs, "03-17" if near else "04-01", 1)):
+        rows, balance = _ledger(own, moves, True), 999
+        for hour, amount in enumerate(amounts, 12):
+            balance += sign * amount
+            rows.append([f"2041-{day} {hour}:00:00", own, NAMES[own], C, NAMES[C], "贷" if sign > 0 else "借",
+                         f"{amount}.00", f"{balance}.00", "未知币", "", "转账", ""])
+        register(client, cid, book(f"{own}.csv", rows, head=HEAD))
+    assert _rules(cid) == []
+
+
+def test_books_whole_but_for_a_currency_nobody_knows_fold_by_their_number(client, make_case):
+    cid = make_case("Synthetic whole ledgers of one number")
+    for own, moves in ((A, [*FEE, *NEAR, (*P, SAME)]), (B, [*AFTER, *NEAR, ("10:00:00", A, 43, SAME)])):
+        register(client, cid, book(f"{own}.csv", _unread(_ledger(own, moves, True)), head=HEAD))
+    assert _rules(cid) == ["serial"]
+
+
 @pytest.mark.parametrize("extra", [(), (("2041-03-13 09:00:00", C, 2, {"twice": True}),), (("2041-03-13 09:00:00", C, 2, {"blank": True}),)])
 def test_a_gap_in_both_books_is_seen_past_rows_that_prove_nothing(client, make_case, extra):
     """A lacks this receipt's payment, B this payment's receipt; elsewhere A writes a row twice, or without its balance."""
