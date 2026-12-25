@@ -19,7 +19,7 @@ ROWS = [["2026-01-01 10:01:00", "SYN-A", "SYN-B", "支出", "10.00", "90.00", "�
 # Income and expense in two columns instead of a marker and an amount.
 SPLIT = [[*row[:3], *(("", row[4]) if row[3] == "支出" else (row[4], "")), *row[5:]] for row in ROWS]
 # field: (heading the rules leave open, column from 1, path)
-CASES = {"balance": ("本次余额", 6, "balance__chain_closed"),
+CASES = {"balance": ("本次账面余额", 6, "balance__chain_closed"),
          "expense_amt": ("本次取出数额", 5, "expense_amt__chain_closed"),
          "summary": ("业务事由", 7, "summary__whole_column"),
          "channel": ("柜台通道信息", 8, "channel__whole_column"),
@@ -27,8 +27,8 @@ CASES = {"balance": ("本次余额", 6, "balance__chain_closed"),
          # The table is opened by its other headings (F93). A heading no rule knows has a path of its own.
          "amount": ("实际金额", 5, "amount__chain_closed"),
          "amount, unfamiliar": ("钱数", 5, "amount__unfamiliar_chain_closed"),
-         "trade_time": ("业务时间戳", 1, "trade_time__whole_column"),
-         "trade_time, unfamiliar": ("办理时间点", 1, "trade_time__unfamiliar_whole_column")}
+         "trade_time": ("业务时间戳", 1, "trade_time__only_date"),
+         "trade_time, unfamiliar": ("款项发生时间", 1, "trade_time__unfamiliar_only_date")}
 
 
 def _table(field):
@@ -129,7 +129,7 @@ def test_columns_that_open_rows_and_columns_that_do_not_are_adopted_together(cli
 
 def test_an_answer_reaches_only_its_own_member(client, make_case, models, monkeypatch):
     # The same file name in two folders, one further down, another heading row, and a damaged workbook.
-    unread = _renamed({"余额": "本次余额"})
+    unread = _renamed({"余额": "本次账面余额"})
     members = {"甲/明细.csv": _csv(unread, ROWS), "乙/明细.csv": _csv(HEAD, _other(ROWS, "SYN-D")),
                "乙/丙/丁/明细.csv": _csv(["编号", *unread], [["1", *row] for row in _other(ROWS, "SYN-E")]),
                "乙/坏.xlsx": b"PK\x03\x04 not a workbook"}
@@ -165,7 +165,7 @@ def test_a_member_is_asked_what_the_same_table_alone_is(client, make_case, model
     from app.services.decisions import import_queue
 
     models[1]["answer"] = lambda _role, _text: ("NONE", 0.99)
-    content = ("交易时间,本方账号,对方账号,收支标志,交易金额,本次余额,业务事由\n"
+    content = ("交易时间,本方账号,对方账号,收支标志,交易金额,本次账面余额,业务事由\n"
                "2026-01-01 10:01:00,SYN-A,SYN-B,支出,10.00,90.00,货款\n"
                "2026-01-01 10:02:00,SYN-A,SYN-C,收入,30.00,120.00,退款\n").encode()
     asked = []

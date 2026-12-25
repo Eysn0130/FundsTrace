@@ -39,8 +39,8 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
                "C11": "currency", "C12": "balance"}
     _replies(rule, choices)
     case = make_case()
-    data = _ledger("业务附言,办理渠道,交易流水标识,交易时点,记账币别,账面余额（分）,无关附项",
-                   ["合成说明一,网银,00001,10:01:02,USD,21035,测试", "合成说明二,分行,00002,10:02:03,USD,11010,测试"])
+    data = _ledger("业务附言,办理渠道,交易流水标识,交易时点,记账币别,本次账面余额（分）,无关附项",
+                   ["合成说明一,网银,70000017,10:01:02,USD,21035,测试", "合成说明二,分行,70000005,10:02:03,USD,11010,测试"])
     view = preview(client, case, data)
     decisions = _decisions(client, case, view)
     assert {f"C{d['column']}": d["field"] for d in decisions} == choices
@@ -50,7 +50,7 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == {choices[asked_column(text)], "NEW", "NONE"}
         assert "无关附项" in text and "合成说明一" in text
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
-               and d["gate"]["material_version"] == "import-column-use-v13" for d in decisions)
+               and d["gate"]["material_version"] == "import-column-use-v14" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": decisions[0]["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
@@ -73,8 +73,8 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     rows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
     assert sorted((r["trade_no"], r["summary"], r["channel"], r["trade_time"], r["balance"], r["currency"],
                    r["amount"]) for r in rows) == [
-        ("00001", "合成说明一", "网银", "2026-01-01 10:01:02", "210.35", "USD", "100.25"),
-        ("00002", "合成说明二", "分行", "2026-01-02 10:02:03", "110.10", "USD", "100.25")]
+        ("70000005", "合成说明二", "分行", "2026-01-02 10:02:03", "110.10", "USD", "100.25"),
+        ("70000017", "合成说明一", "网银", "2026-01-01 10:01:02", "210.35", "USD", "100.25")]
     readback = client.get(base + f"/imports/{view['import_id']}/review",
                           params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
     assert [[cell["value"] for cell in record["original"]] for record in readback] == [
@@ -141,22 +141,56 @@ def test_subject_limits_only_apply_to_the_complete_heading(heading, expected):
     assert import_queue._column_roles(heading, profile) == expected
 
 
+def test_a_party_column_left_open_keeps_its_place_once_the_marker_is_remembered(client, make_case, models):
+    _, rule = models
+    _replies(rule, {"C4": "direction", "C3": "NONE", "C6": "counter_account"})
+    data = ("交易日期,交易金额,业务附言,标记,本方账号,往来方编号,对方户名\n" + "".join(
+        f"2026-01-{n:02d},{n}.00,货款,{'收付'[n % 2]},SYN-A,SYN-{n},合成{n}\n" for n in range(1, 13))).encode()
+    case = make_case()
+    view = preview(client, case, data)
+    direction = [d for d in _decisions(client, case, view) if d["column"] == 4]
+    before = attempts(case)["c6"]
+    repreview(client, case, view, column_decisions=_confirm(direction)).raise_for_status()
+    other = make_case("Synthetic party column")
+    assert [d["basis"] for d in _decisions(client, other, preview(client, other, data)) if d["column"] == 4] == [
+        "remembered_confirmation"]
+    assert attempts(other)["c6"] == before
+
+
+def test_a_remembered_marker_is_offered_again_behind_a_column_with_fewer_choices(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {"C4": "direction", "C3": "NONE"})
+    data = ("交易日期,交易金额,业务附言,标记,本方账号,对方账号,对方户名\n"
+            "2026-01-01,10.00,货款,借,SYN-A,SYN-B,合成乙\n2026-01-02,20.00,餐费,贷,SYN-A,SYN-B,合成乙\n").encode()
+    case = make_case()
+    view = preview(client, case, data)
+    decisions = _decisions(client, case, view)
+    assert [(d["column"], d["field"]) for d in decisions] == [(4, "direction")]
+    revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
+    assert complete(client, case, revised, ready=True)["result"]["ok"] == 2
+    other = make_case("Synthetic remembered behind")
+    assert import_queue.settle(client.app, 10)
+    seen.clear()
+    [remembered] = _decisions(client, other, preview(client, other, data))
+    assert (remembered["column"], remembered["basis"]) == (4, "remembered_confirmation")
+    assert {asked_column(text) for _, text in seen} <= {"C3"}
+
+
 def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(client, make_case, models):
     seen, rule = models
-    _replies(rule, {"C3": "direction", "C7": "NEW", "C8": "NONE"})
+    _replies(rule, {"C3": "direction", "C8": "NONE"})
     case = make_case()
     data = _ledger("网点备注,业务附言", ["柜面,货款", "大厅,餐费"]).replace("借贷标志".encode(), "标记".encode())
     view = preview(client, case, data)
     decisions = _decisions(client, case, view)
     assert [(d["column"], d["field"], d["admission"]) for d in decisions] == [(3, "direction", "confirm_required")]
-    assert sorted(asked_column(text) for _, text in seen) == ["C3", "C3", "C7", "C7", "C8", "C8"]
+    # 柜面 and 货款 are no directions: that use is offered of the markers alone, and the branch note is not asked about.
+    assert sorted(asked_column(text) for _, text in seen) == ["C3", "C3", "C8", "C8"]
     for _, text in seen:
-        roles = {"direction", "NEW", "NONE"}
-        if asked_column(text) == "C8":
-            roles.add("summary")
+        roles = {"summary" if asked_column(text) == "C8" else "direction", "NEW", "NONE"}
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == roles
         assert "SYN-A" not in text and "SYN-B" not in text
-    assert attempts(case)["c7"] == ("undecided", import_queue.NEW_COLUMN_SUGGESTED)
+    assert attempts(case)["c7"] == ("undecided", import_queue.SHAPE_VETO)
     assert attempts(case)["c8"][0] == "undecided" and not db.q_raw("select 1 from flows")
     # A remembered marker takes only its own question on the next preview.
     revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
@@ -172,7 +206,7 @@ def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(
         packet = json.loads(text)["state"]
         assert "记忆待确认 R1C3" in packet and "已定 R1C3" not in packet
         assert "规则定位=本笔交易记入本方账户的发生金额" in packet
-    assert attempts(other)["c7"] == ("undecided", "column_role_conflict")
+    assert attempts(other)["c7"] == ("undecided", import_queue.SHAPE_VETO)
 
 
 def test_missing_half_of_split_amount_uses_the_original_unit_and_direction(client, make_case, models):
@@ -211,7 +245,7 @@ def test_unrelated_columns_and_covered_roles_do_not_open_optional_questions(clie
 def test_unsampled_values_cannot_supply_a_financial_choice_or_an_account_as_money(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C7": "balance", "C8": "currency", "C9": "time_part", "C10": "balance"})
-    data = _ledger("账面余额,记账币别,交易时点,客方卡号", [
+    data = _ledger("本次账面余额,记账币别,交易时点,客方卡号", [
         *[f"101.21,CNY,10:30:00,622200001234000{n}" for n in range(3)],
         "6222000012345678,???,25:61:00,6222000012340004"])
     # A missing direction never makes an unrecognized card an eligible
@@ -272,7 +306,7 @@ def test_new_fields_cannot_enter_through_auto_or_memory_or_a_rule_only_exception
     monkeypatch.setattr(import_queue, "RULE_ONLY_FIELDS", frozenset({"summary"}))
     _replies(rule, {"C7": "summary", "C8": "balance"})
     case = make_case()
-    view = preview(client, case, _ledger("业务附言,账面余额", ["合成一,12.34", "合成二,19.01"]))
+    view = preview(client, case, _ledger("业务附言,本次账面余额", ["合成一,12.34", "合成二,19.01"]))
     [d] = _decisions(client, case, view)
     assert (d["field"], d["column"]) == ("balance", 8)
     assert seen and all(asked_column(text) == "C8" and "summary" not in
@@ -280,7 +314,7 @@ def test_new_fields_cannot_enter_through_auto_or_memory_or_a_rule_only_exception
     assert attempts(case)["summary"] == ("undecided", "field_rule_only")
     for basis in ("model_agreed", "model_verified"):
         with pytest.raises(table_import.ModelColumnError):
-            table_import._inject_model_columns({}, ["账面余额"], ["账面余额"], {"balance": (1, basis)},
+            table_import._inject_model_columns({}, ["本次账面余额"], ["本次账面余额"], {"balance": (1, basis)},
                                                table_import.VOUCHER_REFERENCE_PROFILE, False)
     [stored] = db.q_raw("select decision_json from import_column_decisions where position=?", [d["position"]])
     for hostile in ({"basis": "remembered_confirmation"}, {"admission": "auto", "proof": {"kind": "legacy"}}):
@@ -294,7 +328,7 @@ def test_new_fields_cannot_enter_through_auto_or_memory_or_a_rule_only_exception
 def test_unknown_or_conflicting_scales_and_currencies_are_not_confirmable(client, make_case, models):
     _, rule = models
     _replies(rule, {"C7": "balance", "C9": "currency", "C10": "currency"})
-    data = _ledger("账面余额（分）,余额单位,记账币别,交易金额币种", [
+    data = _ledger("本次账面余额（分）,余额单位,记账币别,交易金额币种", [
         "12000,分,CNY,CNY", "11000,分,CNY,CNY", "10000,分,CNY,CNY", "9000,元,USD,EUR"])
     case = make_case()
     view = preview(client, case, data)
@@ -383,7 +417,7 @@ def test_two_date_columns_do_not_close_the_rest_of_the_table(client, make_case, 
     seen, rule = models
     _replies(rule, {"C8": "summary", "C9": "balance"})
     case = make_case()
-    data = (f"交易日期,{second},交易金额,借贷标志,本方账号,对方账号,对方户名,业务附言,账面余额（分）\n" + "".join(
+    data = (f"交易日期,{second},交易金额,借贷标志,本方账号,对方账号,对方户名,业务附言,本次账面余额（分）\n" + "".join(
         f"2026-01-{i:02d},2026-01-{i + 1:02d},100.25,借,SYN-A,SYN-B,合成乙,说明{i},{90000 - i * 10025}\n"
         for i in range(1, 4))).encode()
     view = preview(client, case, data)
