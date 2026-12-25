@@ -536,22 +536,32 @@ def _dated(case_id):
     found = db.q_raw(f"""
             with told as (
               select unnest(?::bigint[]) id,unnest(?::varchar[]) number,unnest(?::decimal(38,2)[]) balance
+            ), dated as materialized (
+              select distinct own,currency from (
+                select self_account own,currency from {_book(case_id)}
+                where case_id=? and trade_time_utc is null and trade_time is not null and amount<>0 and coalesce(self_account,'')<>''
+                group by self_account,currency,trade_time::date,payer_account=self_account,amount
+                having count(*)>1 and bool_or(trade_time=date_trunc('day',trade_time)))
             ), legs as materialized (
+              -- Only the books that write one day, side and amount twice, once without the time, hold such a pair.
               select f.id,f.self_account own,f.currency,f.trade_time::date as day,f.trade_time as at,f.payer_account=f.self_account paid,f.amount,
                      coalesce(f.balance,t.balance) balance,coalesce(nullif(trim(f.trade_no),''),t.number,'') number,f.trade_time=date_trunc('day',f.trade_time) undated,
                      coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
-              from {_book(case_id)} f left join told t on t.id=f.id
+              from {_book(case_id)} f semi join dated d on d.own=f.self_account and d.currency is not distinct from f.currency
+              left join told t on t.id=f.id
               where f.case_id=? and f.trade_time_utc is null and f.trade_time is not null and f.amount<>0
                 and coalesce(f.self_account,'')<>'' and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
                 and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
-            ), filed as materialized (
-              select distinct l.*,m.sha256 as file from legs l join flow_sources fs on fs.case_id=? and fs.flow_id=l.id
-              join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-              join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-              join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-              where r.disposition in ('imported','duplicate')
-            ), flow_files as (
-              select distinct id,file from filed
+            ), flow_files as materialized (
+              select distinct r.id,hash(m.sha256) as file from (
+                select l.id,r.source_id,r.member_path from import_records r join (
+                  select l.id,fs.source_id,fs.source_row from flow_sources fs join (select id from legs) l on l.id=fs.flow_id
+                  join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+                  where fs.case_id=?) l on r.source_id=l.source_id and r.record_no=l.source_row
+                where r.case_id=? and r.disposition in ('imported','duplicate')) r
+              join import_members m on m.case_id=? and m.source_id=r.source_id and m.member_path=r.member_path
+            ), filed as (
+              select l.*,f.file from flow_files f join legs l on l.id=f.id
             ), once as materialized (
               select * from filed qualify count(*) over (partition by file,own,currency,day,paid,amount,balance)=1
             ), pairs as materialized (
@@ -585,7 +595,7 @@ def _dated(case_id):
             select p.dated_id,p.timed_id,p.dated_other,p.timed_other,p.dated_number,p.timed_number,p.timed_at,p.balance,s.balances,s.held,s.weighed,s.needed from pairs p
             join shares s using(own,currency,dated_file,timed_file)""",
                       [[row["id"] for row in lacking], [row["number"] for row in lacking], [row["balance"] for row in lacking],
-                       case_id, case_id, case_id])
+                       *[case_id] * 6])
     if not found:
         return set(), set(), {}, set()
     flows = sorted({row[side] for row in found for side in ("dated_id", "timed_id")})
@@ -746,11 +756,12 @@ def _two_numbers(case_id):
                 {"and s.currency is not distinct from a.currency" if book == "flows" else ""}
               where a.id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), listed as materialized (
-              select a.*,r.source_id,r.member_path,r.record_no,{written} written from alike a{prints}
-              join flow_sources fs on fs.case_id=? and fs.flow_id={printed}
-              join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-              join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-              where r.disposition in ('imported','duplicate')
+              select a.*,r.source_id,r.member_path,r.record_no from import_records r join (
+                select a.*,fs.source_id,fs.source_row from flow_sources fs join (
+                  select a.*,{written} written,{printed} print from alike a{prints}) a on fs.flow_id=a.print
+                join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+                where fs.case_id=?) a on r.source_id=a.source_id and r.record_no=a.source_row
+              where r.case_id=? and r.disposition in ('imported','duplicate')
             ), tables as materialized (
               select source_id,member_path,moment,utc,amount,written,paid from listed group by all having min(book)<>max(book)
             ), chosen as materialized (
@@ -758,24 +769,26 @@ def _two_numbers(case_id):
                 on t.source_id=a.source_id and t.member_path=a.member_path and t.moment=a.moment and t.utc=a.utc
                 and t.amount=a.amount and t.written is not distinct from a.written and t.paid=a.paid
             ), placed as (
-              select distinct a.id,f.self_account own,coalesce(l.ledger,f.self_account) book,
+              select distinct f.id,f.self_account own,coalesce(l.ledger,f.self_account) book,
                      coalesce(case when contains(r.details_json,'{import_reprints.OWN_NAME}') then
                        trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
                                                 '$.duplicate_support.{import_reprints.OWN_NAME}')) end,trim(coalesce(f.self_name,''))) holder,
-                     f.currency,f.amount,a.paid,a.utc,a.moment,f.balance,f.trade_time,
+                     f.currency,f.amount,f.paid,f.utc,f.moment,f.balance,f.trade_time,
                      coalesce(case when contains(r.details_json,'{import_reprints.OWN_NUMBER}') then
                        trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
                                                 '$.duplicate_support.{import_reprints.OWN_NUMBER}')) end,trim(f.trade_no),'') number,
-                     coalesce(case when a.paid then f.payee_account else f.payer_account end,'') other,
-                     a.source_id,a.member_path,a.written
-              from chosen a join {book} f on f.case_id=? and f.id=a.id
+                     coalesce(case when f.paid then f.payee_account else f.payer_account end,'') other,
+                     f.source_id,f.member_path,f.written
+              from import_records r join (
+                select a.*,f.* exclude (id) from {book} f join chosen a on a.id=f.id where f.case_id=?
+              ) f on r.source_id=f.source_id and r.record_no=f.record_no
               left join standing_ledger_identities l on l.case_id=f.case_id and l.member=f.self_account
-              join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
+              where r.case_id=?
             )
             select * from placed window held as (partition by source_id,member_path,moment,utc,amount,written,paid),
               one as (partition by source_id,member_path,moment,utc,amount,written,paid,holder)
             qualify min(book) over one<>max(book) over one or min(holder) over held='' and min(book) over held<>max(book) over held""",
-                      [case_id] * 5)
+                      [case_id] * 6)
     if not found:
         return set(), set(), {}
     legs = {row["id"]: dict(row) for row in found}
@@ -1816,6 +1829,8 @@ def _printed_again(case_id, asked):
     stands beside both. The kept record is one that names its counterparty's number, then one a group of the
     case asks about (``asked``), then the account's own, whatever the order of import.
     """
+    from .services import import_reprints
+    from .table_import import table_structure_reading as structure
     if not db.q_raw("""select 1 from flows f left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
             join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
             where f.case_id=? limit 1""", [case_id]):
@@ -1823,11 +1838,24 @@ def _printed_again(case_id, asked):
     blank = counterparty.sql_is_placeholder
     return [(row["id"], row["kept"]) for row in db.q_raw(f"""
         with aliases as materialized (select card,account from card_account_aliases where case_id=$case),
+        -- What another print of the row states where the booked one says nothing: no reading depends on which came first.
+        stated as materialized (
+            select id,min(json_extract_string(states,'$.trade_no')) trade_no,min(try_cast(json_extract_string(states,'$.balance') as decimal(38,2))) balance
+            from (select f.id,json_extract_string(json_extract_string(r.details_json,
+                        '$.{structure.DETAIL_FIELD}'),'$.duplicate_support.{import_reprints.ALSO_STATES}') states
+                from flows f join flow_sources o on o.case_id=f.case_id and o.flow_id=f.id
+                join import_source_operations op on op.case_id=o.case_id and op.source_id=o.source_id and op.active
+                join import_records r on r.case_id=o.case_id and r.source_id=o.source_id and r.record_no=o.source_row
+                where f.case_id=$case and (trim(coalesce(f.trade_no,''))='' or f.balance is null)
+                  and r.disposition='duplicate' and contains(r.details_json,'{import_reprints.ALSO_STATES}')) group by id),
+        told as (
+            select f.* replace(case when trim(coalesce(f.trade_no,''))='' then m.trade_no else f.trade_no end as trade_no,
+                coalesce(f.balance,m.balance) as balance) from {_book(case_id)} f left join stated m on m.id=f.id),
         written as (
             select f.*,f.self_account is not distinct from f.payer_account pays,
                 case when f.self_account is not distinct from f.payer_account then f.payee_account else f.payer_account end other,
                 trim(case when f.self_account is not distinct from f.payer_account then f.payee_name else f.payer_name end) called
-            from {_book(case_id)} f where f.case_id=$case and coalesce(f.self_account,'')<>'' and f.trade_time is not null and f.balance is not null
+            from told f where f.case_id=$case and coalesce(f.self_account,'')<>'' and f.trade_time is not null and f.balance is not null
               and trim(coalesce(f.trade_no,''))<>'' and not {blank('f.trade_no')}),
         numbered as materialized (
             select f.id,f.trade_time,f.trade_time_utc,f.amount,f.currency,f.balance,trim(f.trade_no) trade_no,f.pays,

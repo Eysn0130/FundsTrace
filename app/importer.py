@@ -845,20 +845,25 @@ def _ledger_key(books, r, default_currency=""):
     book already holds where it writes both ends whole; a book's row that
     meets a stored one that declares none is kept with its own account, and
     the statistics read the two as one payment, whatever came first
-    (``same_side_pairs._two_ended``).
+    (``same_side_pairs._two_ended``). One that names an own side that is
+    neither end stands in no book of an end and keeps the former reuse.
     ``books`` holds the own accounts of each posting key in arrival order: the
     one string of the usual single ledger, or a tuple once a second appears.
     """
     from . import account_keys
     facts, own = _posting_key(r, default_currency), r.get("self_account") or ""
+    elsewhere = own not in ("", r.get("payer_account"), r.get("payee_account"))
     if own not in (r.get("payer_account"), r.get("payee_account")):
         own = ""
     known = books.get(facts)
     if known is None:
         books[facts] = own
+        if elsewhere:
+            books["elsewhere", facts] = True
     elif own != known and (type(known) is str or own not in known):
         first = known if type(known) is str else known[0]
-        if not own and all(map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
+        if (not own or ("elsewhere", facts) in books) and all(
+                map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
             own = first
         else:
             books[facts] = (known, own) if type(known) is str else (*known, own)
