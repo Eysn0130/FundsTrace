@@ -519,6 +519,10 @@ def test_an_import_its_withdrawal_and_a_restore_ask_as_a_small_computer_does(cli
     monkeypatch.setattr(upgrade_reread, "SMALL_COMPUTER_ROWS", 100_000)
     export_import(client, cid)
     assert asked["case_package_import"] == [True]
+    asked.clear()
+    monkeypatch.setattr(db, "_relief_always", False)
+    export_import(client, cid)
+    assert asked["case_package_import"] == [True]
 
 
 def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monkeypatch):
