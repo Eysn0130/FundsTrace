@@ -2702,7 +2702,7 @@ def _pending_candidates(case_id, used, classes=None):
                 -- with all of them (``ambiguous``) and is taken from none.
                 select l.id,n.account from loose l
                     join (from fits union select id,counter from loose where counter in (select account from own)) n on n.id=l.id
-                where l.id in (select id from under)
+                where (l.id in (select id from under) or l.counter in (select card from disputed))
                   and (l.counter not in (select account from own) or n.account=l.counter or (l.id,n.account) in (select (id,account) from under))
                   and ((l.id,n.account) in (select (partner,own) from unnamed)
                     or exists (select 1 from base o where o.paying<>l.paying and o.amount=l.amount and o.currency=l.currency

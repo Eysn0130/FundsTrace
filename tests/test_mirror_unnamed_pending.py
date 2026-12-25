@@ -192,6 +192,7 @@ SHARED = (ONE, CARD, "甲")
     ([(ONE, "", "甲", _pays(T0, "")), (TWO, "", "乙", _pays(FAR)), _paid("乙")], [["1", "s"]]),
     ([(ONE, "", "甲", _pays(T0, "")), (TWO, CARD, "乙", _pays(FAR)), _paid("乙")], [["1", "s"]]),
     ([(ONE, "", "甲", _pays(NEXT)), (TWO, CARD, "乙", _pays(NEXT)), _paid("乙")], [["1", "2", "s"]]),
+    ([(ONE, "", "甲"), (TWO, "", "乙", _pays(NEXT)), (THREE, "", "乙", _pays(NEXT)), _paid("乙")], [["2", "3", "s"]]),
     # The card heads a ledger of its own, which books nothing of it.
     ([(ONE, "", "甲", _pays(T0, "")), (CARD, "", "乙"), _paid("乙")], [["1", "s"]]),
     # The two ways of one ledger are two postings.
