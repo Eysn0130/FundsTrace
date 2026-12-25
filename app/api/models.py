@@ -190,9 +190,9 @@ class CaseStats(ContractModel):
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
     undecided_groups: list[CurrencyCount] | None = None
     # The rows among them that count nowhere because their direction is open.
-    undecided_rows: list[OpenRowTotal] = Field(default_factory=list)
+    undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
-    answered_rows: int = 0
+    answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
     import_coverage: ImportCoverage | None = None
 
 

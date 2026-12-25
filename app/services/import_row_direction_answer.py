@@ -120,17 +120,18 @@ def forget_replaced(case_id, request, new_id):
     """Inside the write that replaced a registration, once the user's work followed it: drop that registration where
     it only held an earlier answer, so that answering again and again keeps the first reading of the original and the
     current one, not one journal per answer. A case whose journals are more than a package holds
-    (``upgrade_reread.over_package_limit``) keeps the current one alone. While an upgrade can be undone, its snapshot
-    may name them all: they stay."""
-    if db.q_raw("select 1 from case_rereads where case_id=? and snapshot_dir is not null", [case_id]):
-        return
+    (``upgrade_reread.over_package_limit``) keeps the current one alone. What the snapshot of an upgrade names stays:
+    undoing the upgrade puts it back."""
     replaced, first = request[imports.REREAD_REPLACES_KEY], request.get(import_column_decision.FIRST_READING)
     gone = {replaced} if replaced != first else set()
     if upgrade_reread.over_package_limit(case_id):
         gone.add(first or replaced)
+    held = upgrade_reread.snapshot_sources(case_id) if gone else ()
+    if held is None:
+        return
     found = db.q_raw("""select s.import_id,s.suffix,s.sha256 from import_sessions s join import_source_operations o
             on o.case_id=s.case_id and o.source_id=s.import_id and not o.active
-            where s.case_id=? and s.import_id in (select unnest(?::varchar[]))""", [case_id, sorted(gone)])
+            where s.case_id=? and s.import_id in (select unnest(?::varchar[]))""", [case_id, sorted(gone.difference(held))])
     if found:
         with source_ledger.index_unmoved(db.con(), case_id):
             for old in found:

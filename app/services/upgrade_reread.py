@@ -22,6 +22,8 @@ import threading
 import time
 import uuid
 
+import duckdb
+
 from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
@@ -1530,6 +1532,18 @@ def serial_write(case_id, limit, *, incoming=0):
 def _large(case_id):
     """Too large to re-read without the user's word until case packages split large tables (F61)."""
     return 2 * _record_count(case_id) > PACKAGE_SAFE_RECORDS
+
+
+def snapshot_sources(case_id):
+    """The registrations the case's snapshot can put back; None where it cannot be read."""
+    rows = db.q_raw("select snapshot_dir from case_rereads where case_id=? and snapshot_dir is not null", [case_id])
+    if not rows:
+        return set()
+    try:
+        return {row["source_id"] for row in db.q_raw(
+            f"select source_id from read_parquet({_quoted(Path(rows[0]['snapshot_dir']) / 'import_sources.parquet')})")}
+    except duckdb.Error:
+        return None
 
 
 def over_package_limit(case_id):

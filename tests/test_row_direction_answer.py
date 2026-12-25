@@ -5,6 +5,7 @@ file and a case package. All values are synthetic.
 """
 import io
 import json
+import pathlib
 import time
 import zipfile
 from decimal import Decimal
@@ -12,7 +13,7 @@ from decimal import Decimal
 import openpyxl
 import pytest
 
-from app import mirror_pairs, source_ledger, table_import
+from app import analysis_snapshot, mirror_pairs, originals, source_ledger, table_import
 from app.services import imports, upgrade_reread
 from test_automatic_table_import import preview
 from test_cross_source_support import register
@@ -167,7 +168,7 @@ def shown(client, case):
     listed = [[cell.value for cell in row] for row in workbook["收付待定"]][1:] if "收付待定" in workbook.sheetnames else []
     [own] = [node for node in client.get("/api/graph", params={"case_id": case}).json()["nodes"] if node["account"] == OWN]
     rows = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
-    return (stats["undecided_rows"], stats["answered_rows"], [(row[2], row[4], row[5]) for row in listed],
+    return (stats.get("undecided_rows", []), stats.get("answered_rows", 0), [(row[2], row[4], row[5]) for row in listed],
             own.get("open_rows") and (own["open_rows"]["cnt"], own["open_rows"]["amount_totals"]),
             [(row["source_row"], row["amount"], row["direction"]) for row in rows])
 
@@ -198,7 +199,7 @@ def test_an_answered_row_is_drawn_where_the_rest_of_its_import_is(client, databa
         assert client.post("/api/track", json={"case_id": case, "canvas_id": canvas, "flow_ids": ids}).status_code == 200
 
     def drawn():
-        return [[edge["total"] for edge in client.get("/api/graph", params={"case_id": case, "canvas_id": canvas}).json()["edges"]]
+        return [sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": case, "canvas_id": canvas}).json()["edges"])
                 for canvas in (0, chosen)]
 
     first = drawn()
@@ -332,7 +333,7 @@ def test_a_package_whose_open_row_states_no_amount_is_refused(client, database, 
         where case_id=? and contains(details_json,'row_direction_open')""", [case])
     details = json.loads(row["details_json"])
     facts = json.loads(details["row_direction_open"])
-    for amount in ("not a number", "NaN", "-1.00", 50):
+    for amount in ("not a number", "NaN", "-1.00", "", 50):
         details["row_direction_open"] = json.dumps({**facts, "amount": amount})
         database.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?",
                    [json.dumps(details, ensure_ascii=False), case, row["source_id"], row["record_no"]])
@@ -343,15 +344,50 @@ def test_a_package_whose_open_row_states_no_amount_is_refused(client, database, 
         assert (listed["amount"], listed["direction"]) == (None, None)
 
 
-def test_no_reading_goes_while_an_upgrade_that_may_need_it_can_be_undone(client, database, opened):
+@pytest.mark.parametrize("limit", [None, 5])
+def test_what_an_upgrade_can_put_back_stays(client, database, opened, monkeypatch, limit):
+    case = opened(table(line(2, "", "50.00")))
+    origin = source(database, case)
+    [row] = database.q_raw("select request_json from import_sessions where import_id=?", [origin])
+    request = {**json.loads(row["request_json"]), imports.GENERATION_KEY: upgrade_reread.REREAD_GENERATION - 1}
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), origin])
+    database.x("update import_records set details_json=json_merge_patch(details_json,'{\"row_direction_open\":null}') where case_id=?", [case])
+    database.x("delete from case_rereads where case_id=?", [case])
+    assert upgrade_reread.reread_case(case) == "current"
+    upgraded, before = source(database, case), state(client, database, case)
+    assert upgraded != origin
+    if limit:
+        monkeypatch.setattr(upgrade_reread, "PACKAGE_SAFE_RECORDS", limit)
+    for way in ("in", "out", "in"):
+        settle(client, database, case, way)
+    kept = {origin, source(database, case)} | (set() if limit else {upgraded})
+    assert {row["source_id"] for row in database.q_raw("select source_id from import_sources where case_id=?", [case])} == kept
+    # As when an original that was missing at the upgrade is read into it later.
+    revision = analysis_snapshot.revision(case)
+    database.x("update case_rereads set write_revision=?,issued_revision=?,tracked_digest=? where case_id=?",
+               [revision, revision, upgrade_reread._tracked_digest(case), case])
+    upgrade_reread.revert(case, expected_revision=upgrade_reread.status(case)["revert_revision"])
+    assert (source(database, case), state(client, database, case)[0]) == (origin, before[0])
+
+
+def test_a_refused_answer_leaves_no_second_original_where_a_marked_file_cannot_be_deleted(client, database, opened, monkeypatch):
     case = opened(table(line(2, "", "50.00")))
     settle(client, database, case, "in")
-    before = source(database, case)
-    database.x("""insert into case_rereads(case_id,generation,declined_generation,state,snapshot_dir,progress_done,progress_total,updated_at_utc)
-        values (?,?,0,'current','held',0,0,now()) on conflict(case_id) do update set snapshot_dir='held'""", [case, upgrade_reread.REREAD_GENERATION])
-    settle(client, database, case, "out")
-    assert database.q_raw("select 1 from import_sources where source_id=?", [before]) and database.q_raw(
-        "select 1 from import_sessions where import_id=?", [before])
+    before = sorted(path.name for path in imports._directory().iterdir())
+    held = imports._path(source(database, case), ".csv")
+    marked, unlink = {held.stat().st_ino}, pathlib.Path.unlink
+
+    def delete(path, missing_ok=False):
+        if path.exists() and path.stat().st_ino in marked:
+            raise PermissionError(13, "read-only")
+        return unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(originals, "release", lambda path: marked.discard(path.stat().st_ino))
+    monkeypatch.setattr(originals, "keep", lambda path: marked.add(path.stat().st_ino))
+    monkeypatch.setattr(pathlib.Path, "unlink", delete)
+    assert ask(client, database, case, "in").status_code == 409
+    assert sorted(path.name for path in imports._directory().iterdir()) == before
+    assert not database.q_raw("select 1 from import_upload_staging") and held.stat().st_ino in marked
 
 
 @pytest.mark.parametrize("verdict", ["separate", "same"])

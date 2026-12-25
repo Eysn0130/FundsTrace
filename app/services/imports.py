@@ -6211,9 +6211,13 @@ def original_again(old):
             os.link(source, target)
         except OSError:
             shutil.copyfile(source, target)
+            originals.keep(target)
         yield new_id
     except BaseException:
+        # A link shares its mark with the original it was made of.
+        originals.release(target)
         target.unlink(missing_ok=True)
+        originals.keep(source)
         _unstage_upload(new_id)
         raise
 

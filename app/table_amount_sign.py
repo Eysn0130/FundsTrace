@@ -1204,8 +1204,8 @@ def open_facts(value):
         return None
     if (not isinstance(item, dict) or set(item) != {"account", "currency", "amount", "balance"}
             or any(not (fact is None or isinstance(fact, str)) for fact in item.values())
-            or not re.fullmatch(r"\d{1,30}(\.\d{1,10})?", item["amount"] or "0", re.ASCII)
-            or not re.fullmatch(r"-?\d{1,30}(\.\d{1,10})?", item["balance"] or "0", re.ASCII)):
+            or any(item[key] is not None and not re.fullmatch(sign + r"\d{1,30}(\.\d{1,10})?", item[key], re.ASCII)
+                   for key, sign in (("amount", ""), ("balance", "-?")))):
         return None
     return item
 
