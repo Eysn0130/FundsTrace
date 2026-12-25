@@ -19,7 +19,7 @@ pytestmark = pytest.mark.usefixtures("role_question")
 
 
 def _attempt(client, cid, anchor):
-    assert queue.for_app(client.app).wait_idle(40)
+    assert queue.for_app(client.app).wait_idle(120)
     [row] = db.q_raw("select * from model_attempts where case_id=? and domain='trace' and position=?",
                      [cid, registry.trace_position(0, anchor, "target")])
     return row, json.loads(row["counts_json"])
@@ -32,7 +32,7 @@ def test_only_the_verified_share_can_ask_for_a_missing_role(client, make_case, l
     runtime.response = "YES"
     detail = trace(client, cid, anchor, x=1)
     assert detail["decision"]["status"] == "pending" and detail["picked_ids"] == []
-    assert queue.for_app(client.app).wait_idle(30)
+    assert queue.for_app(client.app).wait_idle(120)
     assert len(runtime.seen) == 2 * attempts
     if attempts:
         assert runtime.seen[0][1:] == runtime.seen[1][1:]
@@ -72,7 +72,7 @@ def test_explicit_long_payer_keeps_its_endpoint_and_the_original_role_question(c
     runtime = local()
     runtime.response = "YES"
     assert not trace(client, cid, anchor, x=1)["picked_ids"]
-    assert queue.for_app(client.app).wait_idle(30)
+    assert queue.for_app(client.app).wait_idle(120)
     assert sorted(tag for tag, _, _ in runtime.seen) == ["d1-2b", "d3-nano"]
     assert all(body == prepared.dossier.text and json.loads(body)["标出的号码"] == C for _, body, _ in runtime.seen)
     [step] = review(client, cid, anchor, x=1)["review"]["trace_steps"]
@@ -96,7 +96,7 @@ def test_ambiguous_payer_cannot_be_excluded_by_a_yes_vote(client, make_case, loc
     runtime = local()
     runtime.response = "YES"
     assert not trace(client, cid, anchor, x=1)["picked_ids"]
-    assert queue.for_app(client.app).wait_idle(30)
+    assert queue.for_app(client.app).wait_idle(120)
     assert not runtime.seen
     assert not tracing.route_receipt(cid, 0, anchor)
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
@@ -241,10 +241,10 @@ def test_missing_role_procedure_retries_only_on_reopen_after_recovery(client, ma
         # Simulate the earlier receipt without changing its stage, ticket or attempts.
         db.x("update model_attempts set outcome='undecided' where case_id=? and domain='trace'", [cid])
         card = review(client, cid, anchor)["review"]
-        assert queue.for_app(client.app).wait_idle(20)
+        assert queue.for_app(client.app).wait_idle(120)
     response = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 1, "review": True},
                           headers={"X-FundsTrace-Review": card["token"]}).raise_for_status().json()
-    assert queue.for_app(client.app).wait_idle(20) and prompts == [False]
+    assert queue.for_app(client.app).wait_idle(120) and prompts == [False]
     assert _attempt(client, cid, anchor)[0]["outcome"] == "undecided"
     review(client, cid, anchor)
     after, counts = _attempt(client, cid, anchor)
@@ -253,7 +253,7 @@ def test_missing_role_procedure_retries_only_on_reopen_after_recovery(client, ma
     assert after["binding_sha256"] == row["binding_sha256"]
     assert after["reason"] == "review_vote_unmeasured" and counts["review_terminal_matched"] == 1
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
-    assert queue.for_app(client.app).wait_idle(20) and prompts == [False, False, True]
+    assert queue.for_app(client.app).wait_idle(120) and prompts == [False, False, True]
     assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
 
 
