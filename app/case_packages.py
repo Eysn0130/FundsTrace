@@ -96,8 +96,11 @@ TRACE_PKG_COLS = {
     # re-review). A package without them restores as waiting.
     "trace_status": "policy, stale",
     "trace_unfinished": "batch_id, accounts",
+    # Judgments of another party the user took back, by the place in the cell and the original row. A package without
+    # them restores without.
+    "trace_party_refusals": "cell, identity",
 }
-TRACE_OPTIONAL = {"trace_status", "trace_unfinished"}
+TRACE_OPTIONAL = {"trace_status", "trace_unfinished", "trace_party_refusals"}
 # The tracing state is the "trace_state" layer, introduced by format 11,
 # after the readings layer.
 TRACE_FORMAT = 11
@@ -257,6 +260,8 @@ def export_package(case_id):
                       "untracked_flows": tracing.packaged_removals(case_id),
                       "trace_judgments": tracing.packaged_judgments(case_id),
                       "trace_requests": tracing.packaged_requests(case_id)}
+            if refused := tracing.packaged_refusals(case_id):
+                traced["trace_party_refusals"] = refused
             status, unfinished = tracing.packaged_status(case_id), tracing.packaged_unfinished(case_id)
             verifications = any(traced.values()) or bool(unfinished) or any(row["stale"] for row in status)
             traced.update(trace_status=status, trace_unfinished=unfinished)
@@ -2617,7 +2622,8 @@ def _validate_package(content, directory, unlike=None):
                        else "canvas_id,flow_id" if table == "untracked_flows"
                        else "anchor_id,direction,chosen_id" if table == "trace_judgments"
                        else "canvas_id,anchor_id,direction" if table == "trace_requests"
-                       else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished" else "account")
+                       else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished"
+                       else "cell,identity" if table == "trace_party_refusals" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
                     _invalid(f"{table} 标识重复")
                 required = key.split(",")
@@ -2652,6 +2658,9 @@ def _validate_package(content, directory, unlike=None):
                     or not json_valid(accounts) or json_type(accounts) <> 'ARRAY'
                     or batch_id <> 0 and batch_id not in {"(select id from batches)" if "batches" in paths else "(select 0 where false)"}
                     limit 1""",
+                "trace_party_refusals": """select 1 from trace_party_refusals where not regexp_full_match(cell,'[0-9a-f]{64}:[0-9]+-[0-9]+')
+                    or not json_valid(identity) or json_type(identity) <> 'ARRAY' or json_array_length(identity) <> 5
+                    or json_extract_string(identity,'$[0]') <> 'row' limit 1""",
                 "trace_requests": f"""select 1 from trace_requests where direction not in ('source','target')
                     or origin not in ('user','auto')
                     or drawn_ids is null or not json_valid(drawn_ids) or json_type(drawn_ids) <> 'ARRAY'
@@ -3158,6 +3167,8 @@ def _import_package(content, progress):
                         trace_review.restore_verifications(con, new_cid, paths["trace_verifications"], mappings["flows"])
                     if "trace_judgments" in paths:
                         tracing.restore_judgments(con, new_cid, paths["trace_judgments"], mappings["flows"])
+                    if "trace_party_refusals" in paths:
+                        tracing.restore_refusals(con, new_cid, paths["trace_party_refusals"])
                     if "trace_requests" in paths:
                         tracing.restore_requests(con, new_cid, paths["trace_requests"], mappings["flows"], mappings["canvases"])
                     if "trace_pending" in paths:

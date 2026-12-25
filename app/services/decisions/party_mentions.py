@@ -49,13 +49,21 @@ def between(value, mention, found):
     """Whether the cell holds one of the listed words for a payment somebody handles for another, or one that did not
     come about so, or an organisation besides those ``found``. That it holds none proves nothing of the sentence."""
     text = unicodedata.normalize("NFKC", value)
-    said, at = "", 0
-    for item in sorted(found, key=lambda item: item.start):
-        said, at = said + text[at:max(at, item.start)] + "\n", max(at, item.end)
-    said += text[at:]
-    if mention.kind == "company" and _OF_COMPANY.search(text[mention.end:]):
+    # A number beside a name must not hide what stands before or after both.
+    before, after = _without(text, found, 0, mention.start), _without(text, found, mention.end, len(text))
+    if mention.kind == "company" and _OF_COMPANY.search(after):
         return True
-    return bool(_BETWEEN.search(said) or _ORGANISED.search(said) or _FOR.search(text[:mention.start]))
+    said = before + "\n" + after
+    return bool(_BETWEEN.search(said) or _ORGANISED.search(said) or _FOR.search(before))
+
+
+def _without(text, found, low, high):
+    """This part of the text without the names and numbers found there, and the signs and spaces around it."""
+    kept, at = "", low
+    for item in sorted(found, key=lambda item: item.start):
+        if low <= item.start and item.end <= high:
+            kept, at = kept + text[at:max(at, item.start)] + " ", max(at, item.end)
+    return re.sub("^[\\W_]+|[\\W_]+$", "", kept + text[at:high])
 
 
 class Mention(NamedTuple):

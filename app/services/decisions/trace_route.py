@@ -96,12 +96,14 @@ def _tickets(case_id, canvas_id, anchor_ids, revision):
         where p.case_id=? and p.canvas_id=? and p.anchor_id in (select unnest(?::bigint[])) and p.direction='target'
           and r.origin='user' and p.reason in (select unnest(?::varchar[]))
           and (p.canvas_id=0 or exists(select 1 from canvases where case_id=p.case_id and id=p.canvas_id))
-          and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)
-          and not exists(select 1 from trace_judgments where case_id=p.case_id and anchor_id=p.anchor_id
-                           and direction='target')""",
+          and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)""",
                     [case_id, list(anchor_ids), case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
+    # The user may have answered at the other record of the same payment.
+    answered = tracing._judgments(case_id, [row["anchor_id"] for row in rows])
     found = {}
     for row in rows:
+        if (row["anchor_id"], "target") in answered:
+            continue
         key = [_SESSION, POLICY, case_id, canvas_id, revision, *map(str, row.values())]
         found[row["anchor_id"]] = {**row, "ticket": sha256(card_queue._json(key).encode()).hexdigest()}
     return found

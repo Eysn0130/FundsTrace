@@ -30,7 +30,8 @@ def test_every_name_a_sentence_writes_is_cut_out_whole(value, found):
 @pytest.mark.parametrize("value", [f"代{NAME}收取运费", f"货款已向{NAME}报备", f"{NAME}欠的货款先行垫上", f"经{NAME}转交", "货款，赵练样在场见证",
                                    f"{NAME}退货后货款改付别家", f"原订{NAME}的货款取消，另付他方",
                                    f"{NAME}居间促成", f"张三牵线，付{NAME}", f"受张三授权，款到{NAME}", f"{NAME}授权张三收款", "本应付张三，现付合成五金店",
-                                   "先付张三，后转合成五金店", "不付张三", "张三收到，转合成建材经营部"])
+                                   "先付张三，后转合成五金店", "不付张三", "张三收到，转合成建材经营部",
+                                   f"{NAME} {C} 的张三已收", f"代 {C} {NAME} 收", f"{NAME}（{C}）会计张三"])
 def test_a_go_between_is_never_asked_about(value):
     found = party_mentions.mentions(value)
     assert found and any(party_mentions.between(value, item, found) for item in found)
@@ -152,6 +153,17 @@ def test_a_judgment_taken_back_goes_from_a_copied_canvas_too_and_does_not_return
     anchor = rows_by(client, cid)[B, A, "100.03"]
     trace(client, cid, anchor, x=1)
     assert _question(cid, anchor).reason == "named_party_taken_back"
+
+
+def test_a_judgment_taken_back_travels_with_the_case(client, make_case):
+    from test_destination_verification import restore
+    cid, _, _, anchor, _ = _judged(client, make_case)
+    _answer(client, cid, anchor, "open")
+    kept = lambda case: db.q_raw("select cell,identity from trace_party_refusals where case_id=? order by all", [case])
+    restored = restore(client, client.get(f"/api/cases/{cid}/export").content)
+    assert kept(cid) and kept(restored) == kept(cid)
+    client.delete(f"/api/cases/{restored}").raise_for_status()
+    assert not kept(restored) and kept(cid)
 
 
 def test_an_answer_of_the_user_in_place_of_a_judged_party_keeps_it_away(client, make_case):

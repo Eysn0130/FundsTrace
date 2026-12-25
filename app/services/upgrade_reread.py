@@ -1542,7 +1542,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     from . import imports, trial_pair_decision
 
     state = ("main_accounts", "tracked_flows", "untracked_flows", "trace_requests", "trace_pending",
-             "trace_verifications", "trace_judgments", "trace_status", "trace_unfinished",
+             "trace_verifications", "trace_judgments", "trace_party_refusals", "trace_status", "trace_unfinished",
              "mirror_decisions", "same_side_decisions")
     # Older accepted settlement pairs are replayed from event evidence.
     # An intermediate withdrawal can invalidate that earlier decision.
