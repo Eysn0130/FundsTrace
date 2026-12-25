@@ -11,7 +11,7 @@ import io
 from openpyxl import Workbook
 import pytest
 
-from app import case_packages, table_structure_reading
+from app import case_packages, table_import, table_structure_reading
 from test_table_structure_reading import WORKBOOK_CARRIERS, carried, committed, lines, preview, records
 
 HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "交易流水号", "摘要"]
@@ -157,9 +157,46 @@ def test_a_total_beside_a_row_of_an_unread_currency_is_never_money(client, make_
                     row(1, "SYN-DST", "出", "2.81", second, "SYN-02", "合成消费乙") + ["成功"],
                     row(2, "", "出", total, second, "", "本页合计") + ["成功"])
     booked, _unresolved, reasons, totals = money(carried(client, make_case, "open.csv", payload))
+    if second == "XYZ" and total != "17.18":
+        # The whole page writes one currency, so its total is judged as on a page of yuan: it agrees with no sum, and
+        # the row counts and asks (F75).
+        yuan = lines(STATUS, row(0, "000123", "出", "14.37", "CNY", "SYN-01", "合成消费甲") + ["成功"],
+                     row(1, "SYN-DST", "出", "2.81", "CNY", "SYN-02", "合成消费乙") + ["成功"],
+                     row(2, "", "出", total, "CNY", "", "本页合计") + ["成功"])
+        case, other = make_case("open asked"), make_case("yuan asked")
+        view, control = preview(client, case, payload), preview(client, other, yuan)
+        assert view["table_summary"]["question_counts"] == control["table_summary"]["question_counts"] != {}
+        assert view["table_summary"]["reason_counts"] == control["table_summary"]["reason_counts"] == reasons
+        return
     assert (booked, totals) == (2, {"XYZ": "17.18"} if second == "XYZ" else {"XYZ": "14.37", second: "2.81"}), reasons
     if total == "99.00":
         assert reasons == {"transaction_valid": 2, "total_line_pending": 1}
+
+
+@pytest.mark.parametrize("word", ["转账合计", "货款合计", "支出合计", "本页合计"])
+@pytest.mark.parametrize("written", ["01", "XYZ"])
+@pytest.mark.parametrize("version", [True, 14])
+def test_a_total_that_writes_no_currency_sums_the_page_of_one_unread_currency(word, written, version):
+    text = "账号：6222000000000001,户名：合成户\n交易时间,对方账号,收付标志,交易金额,余额,币种,摘要\n" + "".join(
+        f"2026-01-0{day} {clock},{peer},出,{amount},{left},{code},{note}\n" for day, clock, peer, amount, left, code, note in (
+            (1, "10:00:00", "6222000000009001", "14.37", "985.63", written, "转账"), (2, "10:00:00", "6222000000009001", "2.81", "982.82", written, "转账"),
+            (3, "11:12:13", "", "17.18", "982.82", "", word), (4, "10:00:00", "6222000000009001", "1.00", "981.82", written, "转账")))
+    plan = table_import.parse(text.encode(), suffix=".csv", _structure_reading=version, _unit_statement=3, _amount_sign=True,
+                              _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True)
+    assert [str(entry["amount"]) for entry in plan["rows"]] == ["14.37", "2.81", "1.00"]
+    assert [record["reason_code"] for record in plan["records"] if record["reason_code"].startswith("total")] == ["total_line"]
+
+
+@pytest.mark.parametrize("word, reason", [("货款合计", "transaction_valid"), ("支出合计", "total_line_pending")])
+def test_one_row_of_the_same_amount_is_no_total_beside_an_unread_currency(client, make_case, word, reason):
+    # 2.81 equals one CNY row only: a payment is never left out in silence.
+    payload = lines(STATUS, row(0, "000123", "出", "14.37", "XYZ", "SYN-01", "合成消费甲") + ["成功"],
+                    row(1, "SYN-DST", "出", "2.81", "CNY", "SYN-02", "合成消费乙") + ["成功"],
+                    ["2026-01-05 10:05:09", "SYN-SRC", "", "出", "2.81", "CNY", "", word, "成功"])
+    case = make_case("one row")
+    view = preview(client, case, payload)
+    committed(client, case, view)
+    assert records(client, case, view)[2]["reason_code"] == reason
 
 
 def test_s0_a_negative_payment_sums_as_its_absolute_amount(client, make_case):

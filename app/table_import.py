@@ -1035,10 +1035,10 @@ _OTHER_CURRENCY_NAMES = {
     "新加坡币": "新加坡元", "坡币": "新加坡元", "纽币": "新西兰元", "台币": "新台币", "韩元": "韩币", "泰币": "泰铢", "瑞郎": "瑞士法郎",
     "葡币": "澳门元", "马币": "林吉特", "令吉": "林吉特", "卢布": "俄罗斯卢布", "卢比": "印度卢比"}
 _OTHER_CURRENCY_WORDS = re.compile(
-    r"(?:(?<![\u4e00-\u9fff])|(?<=对公)|(?<=对私)|(?<=公司)|(?<=单位)|(?<=企业)|(?<=集团)|(?<=个人)|(?<=银行)|(?<=支行)|(?<=分行)|(?<=本行)|(?<=活期)|(?<=定期)|(?<=年)|(?<=月)"
-    r"|(?<=离岸)|(?<=在岸)|(?<=境外)|(?<=境内)|(?<=理财)|(?<=外汇)|(?<=账户)|(?<=帐户)|(?<=结算)|(?<=往来)|(?<=人民币))"
+    r"(?:(?<![\u4e00-\u9fff])|(?<=对公)|(?<=对私)|(?<=公司)|(?<=单位)|(?<=企业)|(?<=集团)|(?<=个人)|(?<=银行)|(?<=支行)|(?<=分行)|(?<=行)|(?<=户)|(?<=活期)|(?<=定期)|(?<=年)|(?<=月)"
+    r"|(?<=离岸)|(?<=在岸)|(?<=境外)|(?<=境内)|(?<=理财)|(?<=外汇)|(?<=账户)|(?<=帐户)|(?<=结算)|(?<=往来)|(?<=一般)|(?<=基本)|(?<=专用)|(?<=人民币))"
     rf"(?:{'|'.join(sorted(_OTHER_CURRENCY_NAMES, key=len, reverse=True))})"
-    r"(?=\s*(?:一般|基本|专用)?(?:[账帐]户|[账帐]号|户(?!名)|存款|活期|定期|储蓄|现钞|现汇|外汇|资本金|保证金|待核查|理财|结算|卡(?!号)|交易|往来|流水|明细|对?[账帐]单))")
+    r"(?=\s*(?:一般|基本|专用)?(?:[账帐]户|[账帐]号|专户|户(?!名)|存款|活期|定期|储蓄|现钞|现汇|外汇|资本金|保证金|待核查|理财|结算|卡(?!号)|交易|往来|流水|明细|对?[账帐]单))")
 
 
 def _closed_spaces(text):
@@ -1047,7 +1047,8 @@ def _closed_spaces(text):
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
     text = re.sub("(?<![当每今明同])日币(?![种别值])", "日元", text)
     # 张美圆 is a holder; 美圆, 美圆户 and 对公美圆 are the dollar.
-    text = re.sub("(?<!(?<![\u4e00-\u9fff])[\u4e00-\u9fff])美圆|美圆(?=[\u4e00-\u9fff])", "美元", text)
+    text = re.sub("(?<!(?<![\u4e00-\u9fff])[\u4e00-\u9fff])美圆|(?<=[为為系是均现現钞鈔汇匯存户戶币幣本])美圆|美圆(?=[\u4e00-\u9fff])",
+                  "美元", text)
     text = _OTHER_CURRENCY_WORDS.sub(lambda found: _OTHER_CURRENCY_NAMES[found[0]], text)
     if not re.search(r"\s", text):
         return text
@@ -3752,11 +3753,16 @@ class _PageSums(dict):
     invalid, pending, misaligned or unreadable amount): a timed total beside
     one is held, never counted. Consecutive totals form one block; each
     checks its own key, and the page ends when the block does.
+
+    ``open_rows`` keeps the page's rows counted in a currency nobody can
+    read, (number, currency, {basis: [(value, direction)]}): the total of
+    another currency may hold them. They are in no sum but their own.
     """
 
     def __init__(self):
         super().__init__()
         self.details, self.block = [], False
+        self.open_rows = []
         # (key, year, month) -> {basis: sum of the counted rows}, for a total that names a kind (F90).
         self.months = {}
 
@@ -3777,6 +3783,7 @@ class _PageSums(dict):
                     sums[kind][0] = Decimal(0)
             entry["rows"], entry["uncounted"] = 0, []
         self.details, self.block = [], False
+        self.open_rows = []
 
 
 # Page sums (F75): (currency, normalised direction) -> {"counted": [page,
@@ -3871,6 +3878,11 @@ def _booked_money(result):
             else "out" if own and own == result.get("payer_account") and own != result.get("payee_account") else None)
     amount = result.get("amount")
     return None if side is None or amount is None else (abs(Decimal(str(amount))), side)
+
+
+def _open_beside(sums, currency):
+    """The page's rows counted in a currency nobody can read, other than the one a total states."""
+    return [item for item in getattr(sums, "open_rows", ()) if currency is not None and item[1] != currency]
 
 
 def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
@@ -3997,10 +4009,14 @@ def _total_row_amounts(row, candidates, sums):
             key = (currency, category)
             known = currency is not None and category
             entry = sums.get(key) if known else None
+            beside = _open_beside(sums, currency) if known else []
 
             def view(basis):
                 part = _sum_basis(entry, basis) if entry else None
-                return {"month": sums.months.get((*key, *month), {}).get(basis) if known and month else None,
+                with_open = ((part["listed"][0] if part else Decimal(0))
+                             + sum(amount for _, _, cells in beside for amount, side in cells[basis] if side == category)
+                             if beside else None)
+                return {"open": with_open, "month": sums.months.get((*key, *month), {}).get(basis) if known and month else None,
                         "counted": (part["counted"][0] if part else Decimal(0)) if known else None,
                         "region": (part["counted"][1] if part else Decimal(0)) if known else None,
                         "listed": (part["listed"][0] if part else Decimal(0)) if known else None,
@@ -4031,12 +4047,12 @@ def _compared(item, kind, without):
 _KIND_SUMS = ("counted", "region", "month")
 
 
-def _total_match(stated, kinds=("counted", "listed", "region")):
+def _total_match(stated, kinds=("counted", "listed", "region", "open")):
     """How a total row's amounts meet its page: (kind, without, basis), or None.
 
-    kind is "counted", "listed" (with rows not counted) or "region" (a running
+    kind is "counted", "listed" (with rows not counted), "region" (a running
     total: every counted row of its currency and direction in the statement so
-    far). ``without`` is True when the sums match only once the timed 累计 and
+    far) or "open" (the listed rows and those of a currency nobody can read). ``without`` is True when the sums match only once the timed 累计 and
     总计 rows counted as transactions (X23) are left out: either way the
     total is not counted (F75). basis is "booked" when the sums take counted
     rows as booked (absolute amount, S0 direction), "signed" when they take
@@ -4333,7 +4349,8 @@ def _summary_total(row, candidates, sums, timed=True, previous=None, closes=lamb
         return "total_row"
     # A total of no tellable currency or direction, or beside a detail row not
     # counted, is held: it is counted only when its page is wholly known.
-    if any(item["counted"] is None for item in stated) or getattr(sums, "details", ()):
+    if (any(item["counted"] is None for item in stated) or getattr(sums, "details", ())
+            or any(_open_beside(sums, item["key"][0]) for item in stated)):
         return "total_pending"
     if judged and (moves is False or previous is None or not _own_clock(row, candidates, previous) and closes()):
         # With no transaction above it nothing tells it from the total of the rows below.
@@ -4366,6 +4383,7 @@ def _total_row_note(row, candidates, sums, headers, previous=None, order=None, p
                for item in stated]
     uncounted = sorted({number for item in stated for number in item["uncounted"]}
                        | (set(getattr(sums, "details", ())) if match is None else set()))
+    beside = sorted({item[0] for each in stated for item in _open_beside(sums, each["key"][0])})
     note = {"direction": side, "currency": stated[0]["key"][0], "word_column": index + 1, "columns": columns}
     if match:
         # Which sums agreed: counted rows as booked, or cells as written with their signs.
@@ -4384,6 +4402,9 @@ def _total_row_note(row, candidates, sums, headers, previous=None, order=None, p
                else table_structure_reading.TOTAL_ONE_ROW_TEXT if match
                else "与本页计入行和列示行之和都对不上")
         rows = f"，本页有未计入的第 {'、'.join(map(str, uncounted))} 行" if uncounted else ""
+        if beside:
+            rows += f"，本页第 {'、'.join(map(str, beside))} 行币种认不出"
+            note["open_currency_rows"] = beside
         text = table_structure_reading.TOTAL_PENDING_TEXT.format(heading=heading or f"第 {index + 1} 列", word=word,
                                                                  amounts=amounts, why=why, rows=rows)
         note["uncounted_rows"] = uncounted
@@ -4392,6 +4413,11 @@ def _total_row_note(row, candidates, sums, headers, previous=None, order=None, p
             heading=heading or f"第 {index + 1} 列", word=word, side=side, amounts=amounts)
         if kind == "listed":
             text += f"（含未计入的第 {'、'.join(map(str, uncounted))} 行）"
+        elif kind == "open":
+            text += f"（含币种认不出的第 {'、'.join(map(str, beside))} 行）"
+            note["open_currency_rows"] = beside
+            if uncounted:
+                note["uncounted_rows"] = uncounted
         elif kind == "region":
             # A running total: the statement's counted rows so far, not this page's.
             text = text.replace("等于本页收付为", "等于本表区至今收付为") + "（累计）"
@@ -4418,7 +4444,7 @@ def _total_question(row, candidates, sums, previous=None, order=None, below=lamb
         return None
     stated = _total_row_amounts(row, candidates, sums)
     if not of_kind and (not stated or _total_match(stated) or any(item["counted"] is None for item in stated)
-            or getattr(sums, "details", ())):
+            or getattr(sums, "details", ()) or any(_open_beside(sums, item["key"][0]) for item in stated)):
         return None
     return {"code": table_structure_reading.TOTAL_QUESTION_CODE,
             "columns": [{"column": item["column"] + 1, "stated": format(item["value"], ".2f"),
@@ -17240,14 +17266,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  running=of_kind or counted and _total_candidate(
                                      row, candidates, table_structure_reading.running_total_cell),
                                  booked=_booked_money(result) if counted and result is not None else None)
-                # A row counted in a currency nobody can read may be in the total's: with it or without it the total
-                # agrees, and one that agrees with neither is held as beside a row not counted.
-                unread = (counted and result is not None and table_structure_reading.open_currencies()
-                          and (result.get("currency") or "CNY") not in _ISO_CURRENCIES and not closing)
-                if unread and summable:
-                    _add_to_sums(page_sums, row, candidates, "CNY", index, True, running=True, booked=_booked_money(result))
-                if unread and index not in page_sums.details:
-                    page_sums.details.append(index)
+                if (counted and summable and result is not None and table_structure_reading.exported_codes()
+                        and (currency := result.get("currency")) and currency not in _ISO_CURRENCIES):
+                    written = [(value, _sum_category(row, candidates, field)) for field in _FOOTER_MONEY_FIELDS
+                               for item in candidates.get(field, ()) if (value := _money(_value(row, item), item)[0]) is not None]
+                    money = _booked_money(result)
+                    page_sums.open_rows.append((index, currency, {
+                        "booked": [money] if money else [(abs(value), side) for value, side in written], "signed": written}))
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)
