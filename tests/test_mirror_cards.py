@@ -150,3 +150,55 @@ def test_without_the_other_book_the_card_is_a_card_again(client, make_case):
     left = db.q_raw("select count(*) n from flows where case_id=? and amount=300", [cid])[0]["n"]
     assert (left, _state(client, cid)[:2]) == (1, ([], 1))
     assert not db.q_raw("select 1 from mirror_card_ends where case_id=?", [cid])
+
+
+# Review of 28090c2b.
+
+def test_a_payment_the_balances_show_missing_keeps_the_pair_waiting(client, make_case):
+    """A's balances lack one payment of 300.00 just after this one: the receipt may be that one's."""
+    book = _book(A, CA, ("2041-03-14 09:00:00", "进", SHOP, "1.00", {"交易余额": "1001.00"}), (*PAID, {"交易余额": "701.00"}),
+                 ("10:02:30", "出", SHOP, "10.00", {"交易余额": "391.00"}), ("2041-03-16 09:00:00", "进", SHOP, "1.00", {"交易余额": "392.00"}))
+    cid = _case(client, make_case, book, _book(B, "", GOT), SEVERAL)
+    rules, _, waiting = _state(client, cid)
+    assert (rules, waiting) == ([], 1)
+
+
+@pytest.mark.parametrize("clock", ["10:03:00", "2041-03-16 09:00:00"])
+def test_a_receipt_booked_later_waits(client, make_case, clock):
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, "", (clock, *GOT[1:])), SEVERAL)
+    assert _state(client, cid) == ([], 2, 1)
+
+
+def test_the_user_answers_a_pair_whose_receipt_writes_a_number_nobody_has(client, make_case):
+    """Both ends are read by the answer, or it would be accepted and change nothing."""
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, "", ("10:00:02", "进", "6222000099990009", "300.00")), SEVERAL)
+    assert _state(client, cid) == ([], 2, 1)
+    _answer(client, cid, "same")
+    assert _state(client, cid) == (["decided_same"], 1, 0)
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert _state(client, cid) == (["decided_same"], 1, 0)
+
+
+def test_a_long_run_of_one_amount_is_read_in_time(client, make_case):
+    """A payment every five minutes, each with its receipt, and one receipt more at the end: every pair waits, one let go
+    after the other. It took the cube of their number."""
+    import time
+    cid, count = make_case("SYN run of one amount"), 600
+    for first, own, payee, lag in ((0, A, CB, 0), (count, B, B, 3)):
+        db.x("""insert into flows(id,case_id,batch_id,payer_account,payee_account,self_account,amount,currency,trade_time,trade_no)
+            select ?+i,?,1,?,?,?,100,'CNY',timestamp '2041-03-15'+to_seconds((i*300+?)::bigint),?||i from range(1,?) r(i)""",
+             [first, cid, A, payee, own, lag, own[-3:], count + 1])
+    db.x("""insert into flows(id,case_id,batch_id,payer_account,payee_account,self_account,amount,currency,trade_time,trade_no)
+        values (?,?,1,?,?,?,100,'CNY',timestamp '2041-03-15'+to_seconds(?::bigint),'LAST'),
+               (?,?,1,?,?,?,7,'CNY',timestamp '2041-03-01','D')""",
+         [2 * count + 1, cid, A, B, B, count * 300 + 480, 2 * count + 2, cid, SHOP, D, D])
+    for own in (B, D):
+        db.x("""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
+            select case_id,id,'self',self_account,? from flows where case_id=? and self_account=?""", [CB, cid, own])
+    started = time.process_time()
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert time.process_time() - started < 60
+    assert not db.q_raw("select 1 from mirror_pairs where case_id=?", [cid])
+    assert db.q_raw("select count(distinct flow_id) n from mirror_group_members where case_id=?", [cid]) == [{"n": 2 * count + 1}]
