@@ -1476,3 +1476,40 @@ test('a dual check keeps the known outcome when the other status or card cannot 
     assert.equal(h.trackCalls.length, 0);
   }
 });
+
+test('the user answers an open step at a candidate, sees the answer and takes it back', async () => {
+  const h = harness(), posts = [], answers = [{ open: true }, { open: false, row_ids: ['13'] }, { open: true }];
+  const step = answer => ({ direction: 'target', status: answer.open ? 'pending' : 'judged', rule: 'several_exact_amounts', answer });
+  const data = () => { const value = result(); value.review.trace_steps = [step(answers[Math.min(posts.length, 2)])]; return value; };
+  h.network(async (path, options) => {
+    if (path !== '/api/track/answer') return data();
+    posts.push(JSON.parse(options.body)); return { ok: true };
+  });
+  await h.open();
+  const buttons = () => h.element('ctxSuggest').querySelectorAll('[data-trace-answer]');
+  const labels = () => buttons().map(button => button.textContent);
+  assert.deepEqual(labels(), ['认定为去向', '认定去向不明']);
+  await h.check(11, true);
+  buttons()[0].click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual({ ...posts[0], review_token: '' }, { case_id: 1, canvas_id: 0, anchor_id: '12', direction: 'target',
+    verdict: 'chosen', flow_ids: ['13'], review_token: '' });
+  assert.deepEqual(labels(), ['撤回认定']);
+  assert.match(h.element('ctxSuggest').textContent, /已认定 1 笔去向/);
+  assert.equal(h.box(11).checked, true, 'the ticks of the user stay');
+  buttons()[0].click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([posts[1].verdict, posts[1].flow_ids], ['open', []]);
+  assert.deepEqual(labels(), ['认定为去向', '认定去向不明']);
+});
+
+test('a filtered panel and a settled step offer no answer', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{ direction: 'target', status: 'pending', rule: 'several_exact_amounts', answer: { open: true } }];
+  await opened(h, data);
+  const buttons = () => h.element('ctxSuggest').querySelectorAll('[data-trace-answer]').length;
+  assert.equal(buttons(), 2);
+  await h.change('ctxEnd', '2026-10-17T23:00:00');
+  assert.equal(buttons(), 0);
+  delete data.review.trace_steps[0].answer;
+  await opened(h, data);
+  assert.equal(buttons(), 0);
+});

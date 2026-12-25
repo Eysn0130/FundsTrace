@@ -21,7 +21,9 @@ test('an answered step says what was answered, takes it back and lets another be
   const answer = { open: false, row_ids: ['1', '2'] };
   assert.equal(shown(answer, 'target'), '已认定 2 笔去向[open:撤回认定]');
   assert.equal(shown(answer, 'target', ['2', '1']), '已认定为去向');
-  assert.equal(shown(answer, 'target', ['1']), '[chosen:认定为去向]');
+  assert.equal(shown(answer, 'target', ['1']), '已认定为去向');
+  assert.equal(shown(answer, 'target', ['3']), '[chosen:认定为去向]');
+  assert.match(context.traceAnswerMarkup(answer, 'target', ['3']), /data-ids="1,2,3"/);
   assert.equal(shown({ open: false, row_ids: [] }, 'target'), '已认定去向不明[open:撤回认定]');
 });
 

@@ -8492,15 +8492,15 @@ function reportedDestinationMarkup(value, visible) {
   </section>`;
 }
 
-/* The user's answer to an open step of a trace. With ``ids``, the button of one candidate; without, what the step
- * itself takes: none of the records shows it, or the answer given is taken back. */
+/* The user's answer to an open step of a trace. With ``ids``, the button of one candidate, which joins those already
+ * chosen, as one sum may go out in several payments; without, what the step itself takes: none of the records shows it, or the answer given is taken back. */
 function traceAnswerMarkup(answer, role, ids = null) {
   if (!answer) return '';
   const word = role === 'source' ? '来源' : '去向', chosen = answer.row_ids;
   const button = (verdict, label) => `<button type="button" class="btn small" data-trace-answer="${verdict}"
-    data-trace-role="${role}"${ids ? ` data-ids="${esc(ids.join(','))}"` : ''}>${label}</button>`;
+    data-trace-role="${role}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
   if (ids) {
-    const kept = chosen?.length === ids.length && ids.every(id => chosen.includes(id));
+    const kept = chosen && ids.every(id => chosen.includes(id));
     return `<span class="sg-pair-actions sg-trace-actions">${kept ? `<span>已认定为${word}</span>` : button('chosen', `认定为${word}`)}</span>`;
   }
   return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`)
@@ -8607,7 +8607,8 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
+        step?.answer?.open ? traceAnswerMarkup(step.answer, role) : ''}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');
