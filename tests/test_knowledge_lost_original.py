@@ -168,12 +168,13 @@ def test_a_note_keeps_the_words_of_its_links(desk):
     assert "待补原件" not in prepare(shown + f"[[{row(now, 'other')['title']}]]")
 
 
-def test_an_amount_never_moves_to_another_link(desk):
+@pytest.mark.parametrize("comma", ["", "，见"])
+def test_an_amount_never_moves_to_another_link(desk, comma):
     client, window, intact, _ = desk
     root = paths.case_root("7")
     path = root / library.state(root)["head"] / "view.json"
     view = engine.read(path)
-    first, last = "首期退款 [[Topic|人民币 500.00 元]]。", "尾期退款 [[Topic|人民币 900.00 元]]。"
+    first, last = f"首期退款{comma} [[Topic|人民币 500.00 元]]。", f"尾期退款{comma and '，另见'} [[Topic|人民币 900.00 元]]。"
     view["pages"].append(page("n1", "synthesis/ft-1", "我的笔记", "synthesis", first + last))
     view["note_ids"] = ["n1"]
     view["graph"]["nodes"].append({"slug": "synthesis/ft-1"})
@@ -182,7 +183,7 @@ def test_an_amount_never_moves_to_another_link(desk):
     now = bind(client, window, request=3).json()
     shown = row(now, "n1")["content"]
     one, two = (part + "。" for part in shown.split("。")[:2])
-    assert "500" not in shown and one[4:] == two[4:]
+    assert "500" not in shown and "900" not in shown
 
     def prepare(content):
         return notes.prepare(root, library.state(root), dict(id="n1", version=1, title="我的笔记", aliases=[], content=content))["content"]
@@ -191,9 +192,13 @@ def test_an_amount_never_moves_to_another_link(desk):
     assert prepare(two + one) == last + first
     assert prepare("补充。" + one + two) == "补充。" + first + last
     # A new or reworded clause: which of the two it meant cannot be told.
-    for content in ("合计" + one[4:] + one + two, one.replace("首期", "第一期"), "合计" + one[4:]):
+    for content in ("合计" + one[4:] + one + two, one.replace("首期", "第一期"), "合计" + one[4:],
+                    one.replace("首期", "首期 1,000 元"), *["首期退款" + two[4:]] * bool(comma)):
         with pytest.raises(ValueError, match="先补回原件"):
             prepare(content)
+    # The user can always say it anew.
+    said = one.replace("首期", "第一期").replace(row(now, "other")["title"], "第一笔")
+    assert prepare(said) == f"第一期退款{comma} [[Topic|第一笔]]。"
 
 
 def test_adding_the_lost_file_again_points_to_its_document(desk):
