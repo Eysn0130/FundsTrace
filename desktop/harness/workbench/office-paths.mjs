@@ -75,6 +75,20 @@ export function nearRelative(root, file, p = path) {
 }
 
 const places = {桌面: ['Desktop', 'OneDrive/Desktop', 'OneDrive/桌面', '桌面'], 下载: ['Downloads', '下载'], 文档: ['Documents', 'OneDrive/Documents', 'OneDrive/文档', '文档']};
+// Told to put it there, not only naming a "Word 文档" or "下载的流水".
+const PUT = '(?:存|放|保存|另存|导出|输出|写|生成|建|搁)[^，。；！？,;!?\\n]{0,12}?(?:到|在|至|进|入|往)\\s*(?:我的|电脑的?|本机的?|系统的?)?\\s*';
+const putIn = {桌面: new RegExp(PUT + '桌面|(?:放|搁|存)\\s*桌面'), 下载: new RegExp(PUT + '["“「]?下载(?!的|了|过)'), 文档: new RegExp(PUT + '["“「]?(?:我的)?文档(?=["”」]?\\s*(?:$|[，。；！？,;!?]|文件夹|目录|里|下|中))', 'm')};
+
+/** Whether the person's words name this very folder: its path whole, or its drive and every folder on the way. */
+export function namesFolder(said, folder) {
+  const tidy = text => slashes(text.normalize('NFC')).toLowerCase(), all = tidy(said), wanted = tidy(folder).replace(/\/$/, '');
+  for (let at = all.indexOf(wanted); wanted && at >= 0; at = all.indexOf(wanted, at + 1)) {
+    // D:\资料2024 does not name D:\资料.
+    if (/^(?:\/?(?:$|[\s"'`“”‘’「」『』（）()\[\]，。；、！？,;!?]|[里下中内](?:$|[\s，。；、！？,;!?的]))|\/[^/\\\s"'<>|?*]+\.[a-z0-9]{2,5}(?![\w.]))/.test(all.slice(at + wanted.length))) return true;
+  }
+  const [, drive, rest] = /^([a-z]):(.*)$/.exec(wanted) ?? [];
+  return !!drive && new RegExp(`(?<![a-z])${drive}\\s*盘`).test(all) && (rest ? rest.split('/').filter(Boolean).every(part => all.includes(part)) : !new RegExp(`(?<![a-z])${drive}\\s*盘的?(?!根)[^，。；\\s]{0,20}(?:文件夹|目录)`).test(all));
+}
 const isFolder = folder => lstat(folder).then(info => info.isDirectory() || info.isSymbolicLink(), () => false);
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
 
@@ -89,27 +103,26 @@ function checkName(part) {
  * Outside the case folder only where the person's own words (`said`) name the place, and never into a folder that
  * would have to be made there.
  */
-export async function placeFile(root, name, {said = '', p = path, home = homedir(), folderExists = isFolder} = {}) {
+export async function placeFile(root, name, {said = '', p = path, home = homedir(), folderExists = isFolder, reading = false} = {}) {
   name = String(name ?? '').trim().replace(/^["'“‘]+|["'”’]+$/g, '').trim();
   if (!name) throw new OfficeFileError('缺少文件名，如 报告.docx。');
-  const words = flat(said);
   let id = null, outside = null;
   if (p.isAbsolute(name) || /^[a-z]:[\\/]/i.test(name)) {
     const full = p.resolve(name);
     id = relativeTo(root, full, p);
     if (id === null) {
       const parent = p.dirname(full);
-      const named = slashes(said).toLowerCase().includes(slashes(parent).toLowerCase());
+      const named = namesFolder(said, parent);
       const near = nearRelative(root, full, p);
       // Off by blanks alone it is the case folder, also where an earlier slip has left such a folder behind.
       if (near && !named && (near.off === 0 || !await folderExists(parent))) id = near.rest;
-      else if (!named && !Object.keys(places).some(word => words.includes(word) && places[word].some(one => p.resolve(home, one) === parent)))
+      else if (!named && !Object.keys(places).some(word => putIn[word].test(said) && places[word].some(one => p.resolve(home, one) === parent)))
         throw new OfficeFileError('这个位置不在本案文件夹里，用户也没有点名要存到那里。只写文件名即可，如 “' + p.basename(full) + '”。');
       else outside = {folder: parent, base: p.basename(full)};
     }
   } else {
     const parts = slashes(name).split('/').filter(part => part && part !== '.');
-    const place = Object.keys(places).find(word => parts.length === 2 && parts[0] === word && words.includes(word));
+    const place = Object.keys(places).find(word => parts.length === 2 && parts[0] === word && putIn[word].test(said));
     if (place) {
       for (const one of places[place]) if (!outside && await folderExists(p.join(home, one))) outside = {folder: p.join(home, one), base: parts[1]};
       if (!outside) throw new OfficeFileError(`没有找到用户的“${place}”文件夹，请只写文件名，存到本案文件夹。`);
@@ -125,7 +138,8 @@ export async function placeFile(root, name, {said = '', p = path, home = homedir
     return {file: p.join(outside.folder, outside.base), id: null, inside: false};
   }
   const parts = id.split('/').filter(Boolean);
-  parts.forEach(checkName);
+  if (!reading) parts.forEach(checkName);
+  else if (parts.some(part => part === '..' || part.includes('\0'))) throw new OfficeFileError('只写本案文件夹里的文件名。');
   if (!parts.length) throw new OfficeFileError('缺少文件名，如 报告.docx。');
   if (parts.length > 6) throw new OfficeFileError('文件夹层级太深，本案文件里看不到，请直接存在本案文件夹。');
   const file = p.join(root, ...parts);

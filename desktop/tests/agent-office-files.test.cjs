@@ -14,7 +14,7 @@ async function setup(t, folder = '验收D资料 v2 测试') {
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'fundstrace-office-'))), root = path.join(base, folder);
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   await fs.mkdir(root);
-  const own = new Set(), engine = { wrong: null };
+  const own = new Map(), engine = { wrong: null };
   const recalculate = async bytes => {
     const parts = zip.unzip(bytes);
     for (const sheet of read.readXlsx(bytes)) {
@@ -24,7 +24,9 @@ async function setup(t, folder = '验收D资料 v2 测试') {
         if (cell.formula === null) continue;
         let value = 0;
         if (sum) for (let r = +sum[2]; r <= +sum[3]; r++) { const one = sheet.cells.get(sum[1] + r); if (one && !one.text) value += Number(one.value); }
-        const result = engine.wrong ?? (sum ? String(value) : null);
+        const share = /^([A-Z]+\d+)\/(\d+)$/.exec(cell.formula);
+        if (cell.formula === 'IF(1,"","x")') { source = source.replace(new RegExp(`(<c r="${cell.ref}"[^>]*?)( t="[^"]*")?>(<f>[^<]*</f>)(<v>[^<]*</v>)?</c>`), '$1 t="str">$3<v></v></c>'); continue; }
+        const result = engine.wrong ?? (sum ? String(value) : share && +share[2] ? String(Number(sheet.cells.get(share[1]).value) / +share[2]) : null);
         source = source.replace(new RegExp(`(<c r="${cell.ref}"[^>]*?)( t="[^"]*")?>(<f>[^<]*</f>)(<v>[^<]*</v>)?</c>`),
           (_, tag, kind, f) => result === null ? `${tag} t="e">${f}<v>#DIV/0!</v></c>` : `${tag}>${f}<v>${result}</v></c>`);
       }
@@ -140,14 +142,14 @@ test('no tool runs on a path that only looks like the case folder', async t => {
 });
 
 test('the plugin refuses detours, checks what commands leave, clears its helper scripts and corrects a false "saved"', async t => {
-  const { root, build } = await setup(t), { mountOfficeFiles, unsaved } = await load('office-plugin');
-  const hooks = {}, tools = {}, events = [];
+  const { root, build } = await setup(t), { mountOfficeFiles } = await load('office-plugin'), { claims } = await load('office-claims');
+  const hooks = {}, tools = {}, events = [], on = (name, work) => { const before = hooks[name]; hooks[name] = !before ? work : (...args) => work(...args.slice(0, -1), () => before(...args)); };
   const session = { id: 's1', deriveMessages: () => messages, append: (...args) => events.push(args) }, agent = { session };
   let messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '做一份 PPT' }] }];
-  const ctx = { on: (name, work) => { hooks[name] = work; }, get: () => null, tools: { register: one => { tools[one.name] = one; } },
+  const ctx = { on, get: () => null, tools: { register: one => { tools[one.name] = one; } },
     agents: { list: () => [agent], turnBoundaryOf: () => ({ openTurnStartSeq: 1, lastTurn: 1 }) } };
   mountOfficeFiles(ctx, { createMcpToolDefinition: (_, one) => one, isAgentLoopRequest: () => true, root });
-  assert.deepEqual(Object.keys(tools), ['make_office_file', 'edit_office_file']);
+  assert.deepEqual(Object.keys(tools), ['make_office_file', 'edit_office_file', 'read_office_file']);
   const run = async (name, args, work = async () => {}) => {
     const exec = { name, arguments: args, agent, signal: new AbortController().signal };
     const refused = await hooks['tools/pre-execute'](exec, async () => null);
@@ -156,7 +158,6 @@ test('the plugin refuses detours, checks what commands leave, clears its helper 
     const result = { content: [], isError: false };
     return hooks['tools/post-execute'](exec, result, async () => ({ kind: 'accept' }));
   };
-  assert.match((await run('write', { file_path: 'a.pptx', content: 'x' })).reason, /make_office_file/);
   assert.match((await run('pwsh', { command: '$p = New-Object -ComObject PowerPoint.Application' })).reason, /WPS/);
   assert.match((await run('write', { file_path: 'm.py', content: 'win32com.client.Dispatch("KWPP.Application") # pptx' })).reason, /WPS/);
   // A helper script goes with the answer; the person's own file of that kind stays.
@@ -178,8 +179,168 @@ test('the plugin refuses detours, checks what commands leave, clears its helper 
   assert.deepEqual((await fs.readdir(root)).sort(), ['mine.py', '汇报.pptx']);
   await fs.writeFile(path.join(root, '汇报.pptx'), build.buildPptx([{ kind: 'title', text: '好' }]));
   assert.equal(await answer('已生成 汇报.pptx。'), '');
-  assert.deepEqual(unsaved('没有生成 a.docx。需要我保存为 b.docx 吗？', []), []);
+  // Only what is said to be done is held against the files.
+  for (const [text, files, want] of [
+    ['文件已保存为 汇报.pptx，请查收。', [], '汇报.pptx'], ['已保存为 汇报.pptx，可以直接打开查看。', [], '汇报.pptx'], ['已保存为 汇报.ppt。', [], '汇报.ppt'],
+    ['已根据 招行流水.xlsx 生成 报告.docx。', ['报告.docx'], ''], ['已保存到桌面：对账.xlsx', [], '对账.xlsx 别处'], ['已保存为 b.xlsx。', ['ab.xlsx'], 'b.xlsx'],
+    ['文件已生成并保存到本案文件夹。', [], '无名'], ['已保存 `对账 表.xlsx`', ['对账 表.xlsx'], ''], ['没有生成 a.docx。需要我保存为 b.docx 吗？', [], ''],
+    ['已生成以下文件：\n- 一.docx\n- 二.xlsx\n\n另见 三.pdf', ['一.docx'], '二.xlsx'], ['已将 a.xlsx 保存到本案文件夹', [], 'a.xlsx'], ['将 a.xlsx 保存到本案文件夹', [], ''],
+    ['报告存在两处错误，文件没有问题', [], ''], ['已保存为资金报告.docx', ['资金报告.docx'], ''], ['导出失败，a.xlsx 没有生成', [], '']]) {
+    const found = claims(text, files.map(name => ({ name })));
+    assert.equal([...found.missing.map(one => one.name + (one.elsewhere ? ' 别处' : '')), ...(found.nameless ? ['无名'] : [])].join(), want, text);
+  }
   // Without the office engine nothing is saved, and the model is told so.
   const failed = await tools.make_office_file.call({ file: 'x.xlsx', sections: [{ table: { columns: ['项目'], rows: [['甲']] } }] }, { agent, signal: new AbortController().signal });
   assert.ok(failed.isError); assert.match(failed.content[0].text, /^文件没有保存/);
+});
+
+test('columns are what their headings and values say', async t => {
+  await setup(t);
+  const { readTable, shown } = await load('office-values'), read = (columns, rows, more) => readTable({ columns, rows, ...more }, { formulas: true });
+  const types = (columns, row) => read(columns, [row]).columns.map(one => one.type).join();
+  assert.equal(types(['年份', '合同号', '发票号', '联系方式', '银行卡', '笔数', '序号', '转出', '一月'], ['2024', '20250001', '12345678', '13800001111', '6222020000000000123', '3', '1', 500000, '12,345,678.90']),
+    'year,text,text,text,text,integer,integer,amount,amount');
+  const year = read(['年份'], [[2024]]);
+  assert.equal(shown(year.rows[0][0], 'year'), '2024');
+  assert.throws(() => read(['银行卡'], [[6222020000000000123]]), /加引号写成文字/);
+  assert.throws(() => read(['项目', { name: '数', type: 'text' }], [['a', '=A2+1']]), /是公式，但这一列是文字/);
+  assert.throws(() => read([{ name: '占比', type: 'percent' }], [[0.5]]), /带 % 的百分数/);
+  assert.deepEqual(read(['备注'], [['=见附件']]).rows[0][0], { kind: 'text', text: '=见附件' });
+});
+
+test('a total is recognised however it is written, and nothing is counted twice', async t => {
+  await setup(t);
+  const { readTable, plain } = await load('office-values'), read = (rows, more) => readTable({ columns: ['项目', '金额'], rows, ...more }, { formulas: true });
+  for (const name of ['合 计', '合计金额', '本页合计', '总　计', '共计：', '合计（元）']) {
+    assert.throws(() => read([['a', 1], ['b', 2], [name, 4]]), /按各行相加是 3/, name);
+    const { rows } = read([['a', 1], ['b', 2], [name, 3]], { total: ['金额'] });
+    assert.deepEqual([rows.length, rows[2][1].formula, plain(rows[2][1].value)], [3, 'SUM(B2:B3)', '3'], name);
+  }
+  for (const part of [['张三小计', 1], ['小 计', '=SUM(B2:B2)'], ['其中', '=SUM(B2:B2)'], ['其中', '=B2+B4']]) assert.throws(() => read([['a', 1], part, ['b', 2]], { total: ['金额'] }), /重复相加/, part[0]);
+  assert.throws(() => read([['a', 1], ['小计', 1], ['合计', '=SUM(B2:B3)']]), /重复相加/);
+  assert.equal(plain(read([['收入合计', 5], ['支出合计', 3], ['合计', '=SUM(B2:B3)']]).rows[2][1].value), '8', 'sums alone may be added');
+});
+
+test('results of formulas stay as the engine gives them, and a typed total is held to them', async t => {
+  const { createOfficeFile, deps, cells } = await setup(t), make = (file, columns, rows) => createOfficeFile({ file, sections: [{ table: { columns, rows } }] }, deps('10 7 999'));
+  await make('a.xlsx', ['项目', '数量', '均值', '备注值'], [['a', 10, '=B2/3', '=IF(1,"","x")'], ['b', 7, '=B3/3', '=IF(1,"","x")']]);
+  const got = await cells('a.xlsx');
+  assert.deepEqual([got.get('C2').value, got.get('D2').value, got.get('D2').text], [String(10 / 3), '', true]);
+  await assert.rejects(make('b.xlsx', ['项目', '数量', '税额'], [['a', 10, '=B2/2'], ['b', 7, '=B3/2'], ['合计', '', '999']]), /合计算出 .*写的是 999/);
+});
+
+test('every second of a day is written and read back as the same time', async t => {
+  const { createOfficeFile, deps, cells } = await setup(t);
+  const rows = Array.from({ length: 2160 }, (_, n) => { const s = n * 40 + n % 7; return [`2025-03-${String(n % 28 + 1).padStart(2, '0')} ${[s / 3600, s / 60 % 60, s % 60].map(one => String(Math.floor(one)).padStart(2, '0')).join(':')}`]; });
+  // An engine keeps fifteen digits of the fraction.
+  const d = deps(''), rounded = async bytes => { const { zip, read } = { zip: await load('office-zip'), read: await load('office-read') }, parts = zip.unzip(bytes), [sheet] = read.readXlsx(bytes);
+    parts.set(sheet.part, Buffer.from(parts.get(sheet.part).toString().replace(/<v>(\d+\.\d+)<\/v>/g, (_, one) => `<v>${Number(Number(one).toPrecision(15))}</v>`))); return zip.zip(parts); };
+  await createOfficeFile({ file: 't.xlsx', sections: [{ table: { columns: ['时间'], rows } }] }, { ...d, recalculate: rounded });
+  assert.equal((await cells('t.xlsx')).size, 2161);
+});
+
+test('numbers are found in the person’s words however they are set down, and made-up ones nowhere', async t => {
+  const { createOfficeFile, deps } = await setup(t);
+  let n = 0;
+  const make = (said, columns, ...rows) => createOfficeFile({ file: `${++n}.xlsx`, sections: [{ table: { columns, rows } }] }, deps(said));
+  for (const [said, ...money] of [['把890.12，4300做成表格', '890.12', '4300'], ['100，200，300', 100, 200, 300], ['2025-01-02,890.12,货款', '890.12'], ['[890.12,4300.5]', '4300.5'],
+    ['共 -890.12', '-890.12'], ['12,345,678.90', '12345678.90'], ['1.2万', 12000]]) await make(said, ['项目', '金额'], ...money.map(one => ['a', one]));
+  await assert.rejects(make('没有', ['项目', { name: '金额', type: 'number' }], ['a', '999999.99']), /都找不到/);
+  await assert.rejects(make('没有', ['项目', '转出'], ['a', 500000]), /都找不到/);
+  await assert.rejects(make('10', ['数量', '金额'], [10, '=88888.88+0']), /公式里写了 88888\.88/);
+  await make('没有', ['项目', '笔数'], ['a', 1234]);
+});
+
+test('a changed workbook stays whole, or is not changed at all', async t => {
+  const { createOfficeFile, editOfficeFile, zip, read, root, deps, cells } = await setup(t), name = path.join(root, 'a.xlsx');
+  const start = async (change, book = one => one) => {
+    await fs.rm(name, { force: true });
+    await createOfficeFile({ file: 'a.xlsx', sections: [{ table: { columns: ['项目', '数'], rows: [['a', 100], ['b', 200], ['c', 300]], total: ['数'] } }] }, deps(''));
+    const parts = zip.unzip(await fs.readFile(name)), sheet = 'xl/worksheets/sheet1.xml';
+    parts.set(sheet, Buffer.from(change(parts.get(sheet).toString()))); parts.set('xl/workbook.xml', Buffer.from(book(parts.get('xl/workbook.xml').toString())));
+    await fs.writeFile(name, zip.zip(parts));
+  };
+  const edit = (changes, said = '700') => editOfficeFile({ file: 'a.xlsx', changes }, deps(said));
+  await start(one => one.replace(/<(\/?)(?=[a-zA-Z])/g, '<$1x:').replace('xmlns=', 'xmlns:x='));
+  await edit([{ cell: 'B3', value: 700 }]);
+  assert.equal((await cells('a.xlsx')).get('B5').value, '1100');
+  assert.ok(read.tagged(zip.unzip(await fs.readFile(name)).get('xl/worksheets/sheet1.xml').toString()));
+  await start(one => one.replace(/ r="[A-Z]*\d+"/g, ''));
+  await edit([{ cell: 'B4', value: 700 }]);
+  assert.equal((await cells('a.xlsx')).get('B5').value, '1000');
+  await start(one => one.replace('</sheetData>', '</sheetData><mergeCells count="1"><mergeCell ref="A2:B2"/></mergeCells>'));
+  await assert.rejects(edit([{ cell: 'B2', value: 700 }]), /合并单元格 A2:B2 里，请写到 A2/);
+  await start(one => one.replace(/<f>/, '<f ref="B5:B6" t="shared" si="0">'));
+  const before = await fs.readFile(name);
+  await assert.rejects(edit([{ cell: 'B5', value: 700 }]), /公式和其他格共用/);
+  assert.deepEqual(await fs.readFile(name), before);
+  await start(one => one, one => one.replace('<bookViews>', '<workbookPr date1904="1"/><bookViews>'));
+  await edit([{ cell: 'C2', value: '2025-01-02' }]);
+  assert.equal((await cells('a.xlsx')).get('C2').value, String(45659 - 1462));
+  // A result the engine cannot renew is taken out, not left standing.
+  await start(one => one.replace(/<f>SUM\(B2:B4\)/, '<f>_xlfn.REDUCE(0,B2:B4)'));
+  assert.match((await edit([{ cell: 'B3', value: 700 }])).text, /B5的公式这里算不了，旧结果已去掉/);
+  assert.equal((await cells('a.xlsx')).get('B5').value, null);
+  assert.match(zip.unzip(await fs.readFile(name)).get('xl/workbook.xml').toString(), /fullCalcOnLoad="1"/);
+  // A heading and its amounts in one call.
+  await edit([{ cell: 'D2', value: '12,345,678.90' }, { cell: 'D1', value: '金额' }, { cell: 'E1', value: '卡号' }, { cell: 'E2', value: '12345678' }], '12,345,678.90');
+  const got = await cells('a.xlsx');
+  assert.deepEqual([got.get('D2').text, got.get('D2').value, got.get('E2').text], [false, '12345678.90', true]);
+});
+
+test('what a person saved is never written over', async t => {
+  const { createOfficeFile, editOfficeFile, root, own, deps } = await setup(t), name = path.join(root, '对账表.xlsx');
+  const make = (more = {}) => createOfficeFile({ file: '对账表.xlsx', sections: [{ table }] }, { ...deps(asked), ...more });
+  await make(); assert.equal((await make()).id, '对账表.xlsx', 'its own, unchanged since');
+  const theirs = Buffer.concat([await fs.readFile(name), Buffer.from('x')]);
+  await fs.writeFile(name, theirs);
+  assert.equal((await make()).id, '对账表 2.xlsx');
+  assert.deepEqual(await fs.readFile(name), theirs);
+  // Saved by the person while the engine works.
+  await fs.rm(name); own.clear(); await make();
+  const slow = { recalculate: async bytes => { await fs.writeFile(name, theirs); return deps().recalculate(bytes); } };
+  await assert.rejects(editOfficeFile({ file: '对账表.xlsx', changes: [{ cell: 'C3', value: 890.12 }] }, { ...deps(asked), ...slow }), /刚刚被别的程序改过/);
+  assert.deepEqual(await fs.readFile(name), theirs);
+});
+
+test('a place outside is used only when the person puts the file there', async t => {
+  const { placeFile } = await setup(t), root = 'C:\\Users\\a\\AppData\\cases\\c1 资料\\workspace';
+  for (const [said, name, outside] of [['做一份 Word 文档', 'C:\\Users\\a\\Documents\\a.docx', false], ['存到我的文档', 'C:\\Users\\a\\Documents\\a.docx', true], ['把下载的流水整理一下', 'C:\\Users\\a\\Downloads\\a.docx', false],
+    ['把报告放桌面', '桌面/a.docx', true], ['存到D盘', 'D:\\a.docx', true], ['存到D盘的资料文件夹', 'D:\\资料\\a.docx', true], ['存到 D:\\资料2024', 'D:\\资料\\a.docx', false], ['存到 D:\\资料2024', 'D:\\资料2024\\a.docx', true],
+    ['存到 D:\\资料\\', 'D:\\资料\\a.docx', true], ['存到 \\\\srv\\share', '\\\\srv\\share\\a.docx', true], ['做个文件', 'D:\\a.docx', false]])
+    assert.equal(await placeFile(root, name, { said, p: path.win32, home: 'C:\\Users\\a', folderExists: async () => true }).then(one => !one.inside, () => false), outside, said + ' ' + name);
+});
+
+test('a large sheet is looked over and put right in a moment', async t => {
+  const { editOfficeFile, auditOfficeFile, build, root, deps } = await setup(t), rows = Array.from({ length: 20_000 }, (_, n) => [{ kind: 'text', text: 'T' + n }, { kind: 'text', text: `${n}.25` }]);
+  const bytes = build.buildXlsx([{ name: 'S', table: { columns: [{ name: '摘要', type: 'text' }, { name: '金额', type: 'text' }], rows, totalRow: false } }]);
+  await fs.writeFile(path.join(root, 'a.xlsx'), bytes);
+  const started = Date.now();
+  assert.match(auditOfficeFile('a.xlsx', bytes).join(''), /20000 格金额存成了文字/);
+  await editOfficeFile({ file: 'a.xlsx', fix: true }, deps());
+  assert.ok(Date.now() - started < 15_000, `${Date.now() - started} ms`);
+});
+
+test('cells, formulas and days are read as they are meant, part by part, and what is not read is named', async t => {
+  const { createOfficeFile, root, zip, deps } = await setup(t), { readOfficeFile, viewWorkbook } = await load('office-view');
+  await createOfficeFile({ file: '对账表.xlsx', sections: [{ heading: '对账', table }] }, deps(asked));
+  const found = await readOfficeFile({ file: '对账表.xlsx' }, deps());
+  assert.match(found.text, /“对账” 4 行[\s\S]*A2 2025-01-02 \| B2 0012345678901234567 \| C2 890\.12[\s\S]*C4 5190\.12（=SUM\(C2:C3\)）[\s\S]*已读到末尾/);
+  const many = Array.from({ length: 400 }, (_, n) => ['2025-01-02', '号' + n, n + 0.25]);
+  await createOfficeFile({ file: '多.xlsx', sections: [{ heading: '甲', table: { columns: ['日期', '摘要', '金额'], rows: many } }, { heading: '乙', table }] }, { ...deps(asked), sources: null });
+  let args = { file: '多.xlsx' }, words = '', parts = 0;
+  while (args) {
+    const { text } = await readOfficeFile(args, deps()), next = /sheet:"([^"]+)"、from:"(\d+)"/.exec(text);
+    words += text; assert.ok(++parts < 30);
+    if (next && parts === 1) assert.match(text, /还没读的工作表：乙/);
+    args = next && { file: '多.xlsx', sheet: next[1], from: next[2] };
+  }
+  for (let n = 0; n < 400; n++) assert.ok(words.includes(`C${n + 2} ${n}.25`));
+  const parts2 = zip.unzip(await fs.readFile(path.join(root, '对账表.xlsx')));
+  parts2.set('xl/workbook.xml', Buffer.from(parts2.get('xl/workbook.xml').toString().replace('</sheets>', '<sheet name="走势图" sheetId="9" r:id="rId99"/></sheets>')));
+  assert.match(viewWorkbook(zip.zip(parts2)).unread.join(), /走势图.*没有读/);
+  await fs.writeFile(path.join(root, '合同.pdf'), 'x');
+  const reader = async one => { assert.deepEqual([one.kind, one.from], ['.pdf', [2, 3600]]); return { items: [['第 2 页', '乙方：张三']], next: [3, 0], total: 3, unit: '页', unread: ['第 2 页有图片'] }; };
+  assert.match((await readOfficeFile({ file: '合同.pdf', from: '2.3600' }, { ...deps(), words: reader })).text, /乙方：张三[\s\S]*from:"3"[\s\S]*没有读到的内容：第 2 页有图片。.*不能猜/);
+  await assert.rejects(readOfficeFile({ file: '没有.pdf' }, deps()), /没有找到.*合同\.pdf/);
 });

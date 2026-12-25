@@ -15,6 +15,15 @@ function walk(source, on, text) {
     if (found) on(found[2], part, !!found[1], part.endsWith('/>'));
   }
 }
+/** Whether every tag of a part is closed in its order. */
+export function tagged(source) {
+  const open = [];
+  if (/<!\[CDATA|<!--/.test(source)) return true;
+  for (const [tag, name] of source.matchAll(/<(?!\?)(\/?[^\s/>]+)(?:"[^"]*"|'[^']*'|[^'">])*>/g)) {
+    if (name[0] === '/') { if (open.pop() !== name.slice(1)) return false; } else if (!tag.endsWith('/>')) open.push(name);
+  }
+  return !open.length && !/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/.test(source);
+}
 const part = (files, name) => { const found = files.get(name); if (!found) throw Error('missing ' + name); return found.toString('utf8'); };
 const links = (files, name) => {
   const out = new Map(), at = name.lastIndexOf('/'), folder = name.slice(0, at + 1), found = files.get(folder + '_rels/' + name.slice(at + 1) + '.rels');
@@ -27,7 +36,10 @@ const links = (files, name) => {
   return out;
 };
 
-/** [{name, part, cells: Map(ref -> {type, value, formula, format, style})}]; value is the text the file holds, null if none. */
+/**
+ * [{name, part, cells: Map(ref -> {type, value, formula, format, style}), hidden}]; value is the text the file holds,
+ * null if none. `others` names the sheets that hold no cells, `mac` a workbook that counts its days from 1904.
+ */
 export function readXlsx(bytes) {
   const files = unzip(bytes), book = part(files, 'xl/workbook.xml'), linked = links(files, 'xl/workbook.xml'), sheets = [], shared = [], formats = [], custom = new Map();
   if (files.has('xl/sharedStrings.xml')) {
@@ -46,10 +58,12 @@ export function readXlsx(bytes) {
       if (tag === 'xf' && cells && !closing) { const id = attribute(raw, 'numFmtId') ?? '0'; formats.push(custom.get(id) ?? id); }
     });
   }
+  sheets.others = [];
   walk(book, (tag, raw) => {
+    if (tag === 'workbookPr') sheets.mac = /^(?:1|true)$/.test(attribute(raw, 'date1904') ?? '');
     if (tag !== 'sheet') return;
     const name = linked.get(attribute(raw, 'r:id') ?? attribute(raw, '\\w+:id')), cells = new Map();
-    if (!name?.includes('worksheets/')) return;
+    if (!name?.includes('worksheets/')) { sheets.others.push(attribute(raw, 'name')); return; }
     let cell = null, into = null, row = 0, column = 0;
     walk(part(files, name), (tag, raw, closing, empty) => {
       if (tag === 'row' && !closing) { row = +(attribute(raw, 'r') ?? row + 1); column = 0; }
@@ -67,10 +81,14 @@ export function readXlsx(bytes) {
       if (tag === 'c' && (closing || empty)) {
         if (cell.type === 's' && cell.value !== null) cell.value = shared[+cell.value] ?? null;
         cell.text = ['s', 'inlineStr', 'str'].includes(cell.type);
+        // Excel spells characters XML cannot hold as _x000D_.
+        if (cell.text && cell.value) cell.value = cell.value.replace(/_x([\da-f]{4})_/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+        // A formula may well give no words at all.
+        if (cell.type === 'str' && cell.formula !== null) cell.value ??= '';
         cell = null;
       }
     }, words => { if (cell && into) cell[into] = (cell[into] ?? '') + words; });
-    sheets.push({name: attribute(raw, 'name'), part: name, cells});
+    sheets.push({name: attribute(raw, 'name'), part: name, cells, hidden: /hidden/i.test(attribute(raw, 'state') ?? '')});
   });
   return sheets;
 }
@@ -156,13 +174,25 @@ export function readPdf(bytes) {
     const named = new Map([...fontList.matchAll(/\/(\S+)\s+(\d+)\s+0\s+R/g)].map(([, name, number]) => [name, +number]));
     const contents = /\/Contents\s*(?:\[([^\]]*)\]|(\d+)\s+0\s+R)/.exec(page), numbers = contents?.[1]?.match(/\d+(?=\s+0\s+R)/g) ?? [contents?.[2]];
     const source = numbers.filter(Boolean).map(number => streamOf(objects.get(+number)).body()).join('\n');
-    let font = null, out = '';
-    const take = codes => { for (const code of codes) out += font?.table.get(code) ?? (font?.table.size ? '' : String.fromCharCode(code)); };
+    let font = null, out = '', instead = null, muted = 0;
+    const marked = [], unescaped = text => text.replace(/\\(?:([0-7]{1,3})|([\s\S]))/g, (_, octal, one) => octal ? String.fromCharCode(parseInt(octal, 8)) : strings[one] ?? one);
+    const take = codes => { if (!muted) for (const code of codes) out += font?.table.get(code) ?? (font?.table.size ? '' : String.fromCharCode(code)); };
     const show = bytes => take(font?.double ? (bytes.match(/[\s\S]{2}/g) ?? []).map(two => two.charCodeAt(0) * 256 + two.charCodeAt(1)) : [...bytes].map(one => one.charCodeAt(0)));
-    for (const found of source.matchAll(/\/(\S+)\s+-?[\d.]+\s+Tf|<([0-9a-fA-F\s]+)>|\(((?:\\[\s\S]|[^\\()])*)\)|\b(ET|Td|TD|T\*)\b/g)) {
-      if (found[1]) font = named.has(found[1]) ? fontOf(named.get(found[1])) : null;
-      else if (found[2]) show(Buffer.from(found[2].replace(/\s/g, ''), 'hex').toString('latin1'));
-      else if (found[3] !== undefined) show(found[3].replace(/\\(?:([0-7]{1,3})|([\s\S]))/g, (_, octal, one) => octal ? String.fromCharCode(parseInt(octal, 8)) : strings[one] ?? one));
+    for (const found of source.matchAll(/\/ActualText\s*(?:<([^>]*)>|\(((?:\\[\s\S]|[^\\()])*)\))|\b(BDC|BMC|EMC)\b|\/(\S+)\s+-?[\d.]+\s+Tf|<([0-9a-fA-F\s]+)>|\(((?:\\[\s\S]|[^\\()])*)\)|\b(ET|Td|TD|T\*)\b/g)) {
+      const [, hex, words, mark, name, codes, plain] = found;
+      if (hex !== undefined || words !== undefined) {
+        // What the glyphs that follow stand for, as the maker of the file says it.
+        const bytes = words === undefined ? Buffer.from(hex.replace(/\s/g, ''), 'hex') : Buffer.from(unescaped(words), 'latin1');
+        instead = bytes[0] === 0xfe && bytes[1] === 0xff ? wide16(bytes.toString('hex', 2)) : bytes.toString('latin1');
+      } else if (mark === 'EMC') { if (marked.pop()) muted--; }
+      else if (mark) {
+        const said = mark === 'BDC' && instead !== null;
+        if (said) { if (!muted) out += instead; muted++; }
+        marked.push(said);
+        instead = null;
+      } else if (name) font = named.has(name) ? fontOf(named.get(name)) : null;
+      else if (codes) show(Buffer.from(codes.replace(/\s/g, ''), 'hex').toString('latin1'));
+      else if (plain !== undefined) show(unescaped(plain));
       else out += ' ';
     }
     return out;

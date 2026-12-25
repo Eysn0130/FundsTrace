@@ -3,13 +3,22 @@
 import { OfficeFileError } from './office-paths.mjs';
 
 export const TYPES = ['text', 'amount', 'integer', 'number', 'percent', 'date'];
-const DIGITS = /账号|帐号|卡号|账户|帐户|流水号|凭证号|订单号|单号|证件|身份证|电话|手机|编号|代码|邮编|号码|\bIP\b|\bMAC\b|^(?:account|card|id)\b/i;
-const MONEY = /金额|余额|收入|支出|发生额|借方|贷方|合计|小计|总额|总计|价款|单价|费用|本金|利息/;
+const DIGITS = /账号|帐号|卡号|账户|帐户|证件|身份证|电话|手机|联系方式|编号|代码|邮编|号码|\bIP\b|\bMAC\b|^(?:account|card|id)\b|(?<!序)号(?:[（(].*)?$|[^打刷贺]卡(?:[（(].*)?$/i;
+const MONEY = /金额|余额|收入|支出|发生额|借方|贷方|合计|小计|总额|总计|价款|单价|费用|本金|利息|(?:转出|转入|存入|支取)(?:额|数)?(?:[（(].*)?$|(?:付款|收款|交易|欠款|借款|还款)额/;
+const COUNT = /笔数|次数|人数|户数|天数|数量|件数|个数|序号/, YEAR = /^(?:年|月|年份|年度|月份|.*(?:年份|年度|月份))$/;
 const UNSUMMED = /余额|单价|汇率|利率|比例|占比|序号/;
 /** A column of account, card or serial numbers. 账户余额 is an amount all the same. */
 export const isDigits = name => DIGITS.test(name) && !(MONEY.test(name) && !/号/.test(name));
-export const isMoney = name => MONEY.test(name) && !isDigits(name) && !/笔数|次数/.test(name);
-const TOTAL = /^(?:合计|总计|共计|总额|total)[：:]?$/i, PART = /^(?:小计|subtotal)[：:]?$/i;
+export const isMoney = name => MONEY.test(name) && !isDigits(name) && !COUNT.test(name) && !/日期|时间/.test(name);
+export const isAmount = name => MONEY_WORD.test(name) && isMoney(name);
+export const isCount = name => COUNT.test(name) || YEAR.test(name);
+// A label that says its row adds others up. Written with blanks between, before or behind other words it is one too.
+const label = text => text.replace(/\s+/g, '').replace(/[：:]$/, '').replace(/[（(][^（()）]*[)）]$/, '');
+const isTotal = text => /^(?:本页|全部|全案|各项|金额|总)?(?:合计|总计|共计|总额)(?:金额|数|额)?$|^(?:grand)?total$/i.test(label(text));
+const isPart = text => /^(?:合计|总计|共计|小计|subtotal|total)|(?:合计|总计|共计|小计|subtotal)$/i.test(label(text));
+/** An amount by its own look: thousands set apart, or written to the cent. */
+const looksMoney = value => typeof value === 'string' && /^[-+]?(?:[¥￥$€£]\s*)?[-+]?(?:\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|\d+\.\d{2})\s*元?$/.test(value.trim());
+export { looksMoney };
 
 /** Exact decimal of a written number, or null. A thousands separator must stand where one belongs. */
 export function decimal(value) {
@@ -58,6 +67,9 @@ export function date(value) {
 }
 
 const blank = value => value === null || value === undefined || String(value).trim() === '';
+const MONEY_WORD = /金额|余额|收入|支出|发生额|借方|贷方|合计|小计|总额|总计|价款|单价|费用|本金|利息/;
+// A formula that works something out: it names a cell or calls a function, in no other words.
+const isWorked = value => /[A-Z]{1,3}\$?\d|\w\(/i.test(value) && !/[\u3400-\u9fff]/.test(value.replace(/"[^"]*"|'[^']*'/g, '').replace(/[\u3400-\u9fff\w]+!/g, ''));
 const isFormula = value => typeof value === 'string' && /^=\s*\S/.test(value);
 
 function columnType(name, given, values) {
@@ -65,8 +77,12 @@ function columnType(name, given, values) {
   const all = test => values.length > 0 && values.every(test), money = MONEY.test(name);
   if (isDigits(name)) return 'text';
   if (given === undefined && /日期|时间/.test(name) && all(one => date(one))) return 'date';
+  if (YEAR.test(name) && given !== 'date' && all(one => /^\d{1,4}$/.test(String(one).trim()))) return 'year';
+  if (isMoney(name) && ['number', 'integer'].includes(given)) return 'amount';
   if (given && given !== 'text') return given;
-  if (money && (given === undefined || all(one => decimal(one)))) return /笔数|次数/.test(name) ? 'integer' : 'amount';
+  if (money && !COUNT.test(name) && (given === undefined ? !/日期|时间/.test(name) && (MONEY_WORD.test(name) || all(one => decimal(one))) : all(one => decimal(one)))) return 'amount';
+  if (given === undefined && COUNT.test(name) && all(one => decimal(one))) return values.some(one => /\./.test(String(one))) ? 'number' : 'integer';
+  if (all(looksMoney)) return 'amount';
   if (given) return given;
   if (all(one => typeof one === 'number' || (decimal(one) && !/^[-+]?0\d/.test(String(one)) && String(one).replace(/\D/g, '').length < 10)))
     return values.some(one => /\./.test(String(one))) ? 'amount' : 'integer';
@@ -92,16 +108,21 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
     if (row.some(one => one !== null && typeof one === 'object')) throw new OfficeFileError(`${label}第 ${at + 1} 行的格子只能是文字或数字。`);
     return row;
   });
-  const marked = row => row.find(one => typeof one === 'string' && !blank(one))?.trim() ?? '';
-  const ends = rows.length > 1 && TOTAL.test(marked(rows.at(-1)));
+  // The first words of a row: a number, a serial number or a day before them names no row.
+  const marked = row => row.find(one => typeof one === 'string' && !blank(one) && !decimal(one) && !date(one) && !isFormula(one))?.trim() ?? '';
+  // Sums among the rows they add up. A table of nothing but sums has none that counts twice.
+  const some = parts => parts.includes(true) && parts.includes(false);
+  const ends = rows.length > 1 && isTotal(marked(rows.at(-1)));
   const body = ends ? rows.slice(0, -1) : rows;
   // A column of nothing but calculations holds quantities, whatever its heading says.
-  const worked = at => { const kept = body.map(row => row[at]).filter(value => !blank(value)); return kept.length > 0 && kept.every(value => isFormula(value) && /[A-Z]{1,3}\$?\d|\w\(/i.test(value)); };
+  const worked = at => { const kept = body.map(row => row[at]).filter(value => !blank(value)); return kept.length > 0 && kept.every(value => isFormula(value) && isWorked(value)); };
   const columns = given.map((one, at) => ({name: one.name.trim(),
     type: one.type === undefined && !isMoney(one.name) && worked(at) ? 'number' : columnType(one.name.trim(), one.type, body.map(row => row[at]).filter(value => !blank(value) && !isFormula(value)))}));
   const cells = rows.map((row, r) => row.map((value, c) => {
     const {name, type} = columns[c], where = `${label}第 ${r + 1} 行“${name}”`;
     if (blank(value)) return {kind: 'blank'};
+    if (typeof value === 'number' && !(Math.abs(value) < 1e15)) throw new OfficeFileError(`${where}位数太多，写成数字会丢位，请加引号写成文字。`);
+    if (type === 'text' && isFormula(value) && isWorked(value)) throw new OfficeFileError(`${where}是公式，但这一列是文字，写进去不会计算。请把这列的 type 写成 number 或 amount，或去掉公式。`);
     // Only a column of quantities is worked out. A remark that begins with = stays what it says.
     if (type !== 'text' && isFormula(value)) {
       if (!formulas) throw new OfficeFileError(`${where}是公式。这种文件不会计算，请去掉公式，要合计就把列名写进 total。`);
@@ -110,12 +131,11 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
       return {kind: 'formula', formula};
     }
     if (type === 'text') {
-      if (typeof value === 'number' && !Number.isSafeInteger(value) && Math.abs(value) >= 1e15) throw new OfficeFileError(`${where}位数太多，写成数字会丢位，请加引号写成文字。`);
       const text = String(value).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '');
       if (text.length > 32000) throw new OfficeFileError(`${where}的文字太长。`);
       return {kind: 'text', text};
     }
-    if (ends && r === rows.length - 1 && c === rows.at(-1).indexOf(value) && TOTAL.test(String(value).trim())) return {kind: 'text', text: String(value).trim()};
+    if (ends && r === rows.length - 1 && String(value).trim() === marked(row)) return {kind: 'text', text: String(value).trim()};
     if (type === 'date') {
       const found = date(value);
       if (!found) throw new OfficeFileError(`${where}写的“${String(value).slice(0, 30)}”不是有效日期，请写成 2025-01-31，没有就留空。`);
@@ -124,9 +144,9 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
     const percent = type === 'percent' && typeof value === 'string' && /[%％]\s*$/.test(value);
     const number = decimal(percent ? value.replace(/[%％]\s*$/, '') : value);
     if (!number) throw new OfficeFileError(`${where}写的“${String(value).slice(0, 30)}”不是数字，请写成 1234.56，没有就留空。`);
-    if (type === 'percent' && !percent && Math.abs(Number(plain(number))) > 1) throw new OfficeFileError(`${where}请写成带 % 的百分数，如 12.5%。`);
+    if (type === 'percent' && !percent) throw new OfficeFileError(`${where}请写成带 % 的百分数，如 12.5%。`);
     if (percent) number.scale += 2;
-    if (type === 'integer' && plain(number).includes('.') && !/\.0+$/.test(plain(number))) throw new OfficeFileError(`${where}应是整数，写的是 ${plain(number)}。`);
+    if (['integer', 'year'].includes(type) && plain(number).includes('.') && !/\.0+$/.test(plain(number))) throw new OfficeFileError(`${where}应是整数，写的是 ${plain(number)}。`);
     if (significant(number) > 15) throw new OfficeFileError(`${where}超过 15 位，Excel 会丢位。是号码就把这列的 type 写成 text。`);
     return {kind: 'decimal', value: number};
   }));
@@ -136,7 +156,7 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
     if (!column) throw new OfficeFileError(`${label}没有“${name}”这一列，不能合计。`);
     if (!['amount', 'integer', 'number'].includes(column.type) || UNSUMMED.test(name)) throw new OfficeFileError(`${label}“${name}”列不能相加，请从 total 去掉。`);
   }
-  const read = {columns, rows: cells, totalRow: ends};
+  const read = {columns, rows: cells, totalRow: ends, parted: some(body.map(row => isPart(marked(row)) || row.some(one => typeof one === 'string' && /^小计$/.test(one.replace(/\s+/g, '')))))};
   if (wanted.length && !ends) {
     if (!cells.length) throw new OfficeFileError(`${label}没有数据行，不能合计。`);
     // The word stands in the first column that is not itself added up.
@@ -153,10 +173,13 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
 const lettersOf = at => { let out = ''; for (let n = at + 1; n > 0; n = Math.floor((n - 1) / 26)) out = String.fromCharCode(65 + (n - 1) % 26) + out; return out; };
 export { lettersOf };
 
+/** Whether a formula adds up rows above its own in its column: a sum of parts, which a total would count again. */
+const addsUp = (formula, letter, row) => /SUM|SUBTOTAL/i.test(formula) && [...formula.matchAll(/\$?([A-Z]{1,3})\$?(\d+)\s*:\s*\$?([A-Z]{1,3})\$?(\d+)/gi)].some(one => one[1].toUpperCase() === letter && one[3].toUpperCase() === letter && +one[4] <= row)
+  || new RegExp(`^\\+?\\$?${letter}\\$?\\d+(?:\\s*\\+\\s*\\$?${letter}\\$?\\d+)+$`, 'i').test(formula);
+
 /** The 合计 row against the rows above it, added up here. A sum the program can tell is wrong is never written. */
-function checkTotals({columns, rows}, label) {
+function checkTotals({columns, rows, parted}, label) {
   const above = rows.slice(0, -1), last = rows.at(-1);
-  const parted = above.some(row => row.some(one => one.kind === 'text' && PART.test(one.text.trim())));
   const kinds = columns.findIndex(one => /币种|货币/.test(one.name));
   const mixed = kinds >= 0 && new Set(above.map(row => row[kinds].text?.trim() || '人民币').map(one => /^(CNY|RMB|人民币元?)$/i.test(one) ? 'CNY' : one.toUpperCase())).size > 1;
   columns.forEach((column, c) => {
@@ -164,13 +187,12 @@ function checkTotals({columns, rows}, label) {
     if (!['decimal', 'formula', 'total'].includes(cell.kind)) return;
     if (UNSUMMED.test(column.name) && cell.kind !== 'total') return;
     if (mixed && amounts) throw new OfficeFileError(`${label}里有几种币种，“${column.name}”不能加在一起。请每种币种各做一张表。`);
-    if (parted && cell.kind !== 'total') return;
-    if (parted) throw new OfficeFileError(`${label}里已有小计行，合计会重复相加。请去掉小计行再合计。`);
+    if (parted && cell.kind !== 'total' && !(cell.kind === 'formula' && new RegExp(`^SUM\\(\\s*\\$?${lettersOf(c)}\\$?2\\s*:\\s*\\$?${lettersOf(c)}\\$?${rows.length}\\s*\\)$`, 'i').test(cell.formula))) return;
+    if (parted || cell.kind === 'total' && above.some((row, r) => row[c].kind === 'formula' && addsUp(row[c].formula, lettersOf(c), r + 1))) throw new OfficeFileError(`${label}里已有小计行，合计会重复相加。请去掉小计行再合计。`);
     const values = above.map(row => row[c]), known = values.every(one => ['decimal', 'blank'].includes(one.kind));
     const right = known ? sum(values.filter(one => one.kind === 'decimal').map(one => one.value)) : null;
     if (cell.kind === 'decimal') {
       if (right && !equal(cell.value, right)) throw new OfficeFileError(`${label}“${column.name}”的合计写的是 ${plain(cell.value)}，按各行相加是 ${plain(right)}。请核对各行，或把合计行去掉、改用 total 由程序计算。`);
-      if (!right) return;
     }
     const letter = lettersOf(c), whole = `SUM(${letter}2:${letter}${rows.length})`;
     if (cell.kind === 'formula') {
@@ -181,7 +203,8 @@ function checkTotals({columns, rows}, label) {
         throw new OfficeFileError(`${label}“${column.name}”的合计公式没有正好覆盖全部数据行，应为 =${whole}。列名在第 1 行，数据从第 2 行开始。`);
     }
     if (right && significant(right) > 15) throw new OfficeFileError(`${label}“${column.name}”的合计超过 15 位，Excel 会丢位。`);
-    last[c] = {kind: 'formula', formula: whole, value: right ?? undefined, sum: true};
+    // Rows that are worked out themselves: the engine's sum is held to the one that was written.
+    last[c] = {kind: 'formula', formula: whole, value: right ?? (cell.kind === 'decimal' ? cell.value : undefined), typed: !right, sum: true};
   });
 }
 
@@ -189,7 +212,8 @@ function checkTotals({columns, rows}, label) {
 export function shown(cell, type) {
   if (cell.kind === 'blank') return '';
   if (cell.kind === 'text' || cell.kind === 'date') return cell.text;
-  if (!cell.value) throw new OfficeFileError('有一格公式没有算出结果。');
+  if (!cell.value) { if (cell.words ?? cell.raw) return cell.words ?? cell.raw; if (cell.words === '') return ''; throw new OfficeFileError('有一格公式没有算出结果。'); }
+  if (type === 'year') return plain(cell.value);
   if (type === 'percent') return grouped({units: cell.value.units * (cell.value.scale < 2 ? 10n ** BigInt(2 - cell.value.scale) : 1n), scale: Math.max(cell.value.scale, 2) - 2}, 0) + '%';
   return grouped(cell.value, type === 'amount' ? 2 : 0);
 }

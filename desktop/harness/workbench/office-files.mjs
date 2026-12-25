@@ -1,13 +1,14 @@
 // Makes and changes the Agent's Word, Excel, PowerPoint and PDF files. The model gives content; amounts are typed and
 // added up here, the finished file is opened again and compared with what was asked, and only then is it put in place.
 import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { listOutputs } from './outputs.mjs';
+import { listOutputs, resolveOutput } from './outputs.mjs';
 import { OfficeFileError, placeFile } from './office-paths.mjs';
 import { buildDocx, buildPptx, buildXlsx, sheetNames, slidesOf, textCell, wordBody, xml } from './office-build.mjs';
-import { attribute, columnOf, decoded, readBlocks, readDocx, readPdf, readPptx, readXlsx } from './office-read.mjs';
-import { date, decimal, equal, isDigits, isMoney, lettersOf, plain, readTable, shown } from './office-values.mjs';
+import { attribute, columnOf, decoded, readBlocks, readDocx, readPdf, readPptx, readXlsx, tagged } from './office-read.mjs';
+import { date, decimal, equal, isAmount, isCount, isDigits, isMoney, lettersOf, looksMoney, plain, readTable, shown } from './office-values.mjs';
 import { unzip, zip } from './office-zip.mjs';
 
 export { OfficeFileError };
@@ -19,14 +20,21 @@ const ROWS = {docx: 1000, pdf: 1000, pptx: 100, xlsx: 20_000};
 // ---- numbers the model writes ----------------------------------------------
 const MONEY = /(?<![\w.,-])(?:[¥￥$]\s*)?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(万|亿)?\s*(元|块|美元|港元|港币|人民币|CNY|USD|HKD)?(?![\w.]*\d)/g;
 const same = number => plain(number).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-/** Every number a text holds, each once, in one spelling. */
+/**
+ * Every number a text can be read to hold, without its sign, each once and in one spelling. 890.12，4300 is a list and
+ * 4,300.50 one number, and only its writer knows which: both readings count.
+ */
 function numbersOf(text) {
-  const found = new Set();
-  for (const [, number, unit] of String(text).normalize('NFKC').matchAll(new RegExp(MONEY.source, 'g'))) {
-    const value = decimal(number);
-    if (!value) continue;
-    found.add(same(value));
-    if (unit) found.add(same({units: value.units * (unit === '万' ? 10000n : 100000000n), scale: value.scale}));
+  const found = new Set(), add = (number, times = 1n) => { const value = decimal(number); if (value) found.add(same({units: value.units * times, scale: value.scale})); };
+  for (const [, run, unit] of String(text).normalize('NFKC').matchAll(/(\d[\d,.]*)\s*([千万亿]?)/g)) {
+    const pieces = run.split(',').map(one => one.replace(/\.+$/, ''));
+    pieces.forEach((one, at) => {
+      for (let to = at, whole = one; ; whole += pieces[++to]) {
+        add(whole);
+        if (unit && to === pieces.length - 1) add(whole, {千: 1000n, 万: 10_000n, 亿: 100_000_000n}[unit]);
+        if (one.length > 3 || whole.includes('.') || !/^\d{3}(?:\.\d+)?$/.test(pieces[to + 1] ?? '')) break;
+      }
+    });
   }
   return found;
 }
@@ -43,20 +51,29 @@ function amountsOf(text) {
   return found;
 }
 
+/** Whether a number under this heading has to come from somewhere. A count the model made itself does not. */
+const owed = (value, heading, type) => value.units !== 0n && !['percent', 'year'].includes(type) && !isCount(heading)
+  && (type === 'amount' || isMoney(heading) || value.scale > 0 || Math.abs(Number(plain(value))) >= 1000);
+/** Numbers written into a formula: all but the days of a year and round factors. */
+const literals = formula => [...formula.replace(/"[^"]*"|'[^']*'!/g, ' ').matchAll(/(?<![\w.$])\d+(?:\.\d+)?(?![\w.(!])/g)].map(([one]) => one).filter(one => Number(one) >= 100 && !/^(?:36[0567]|10+)$/.test(one));
+
 /**
  * Amounts typed by the model are held to what it was given: the person's words, what was read, this file's own sums.
  * In a table, the ones it knows only from the books must come over by the program.
  */
 function checkSources(blocks, sources) {
   if (!sources) return;
-  const given = numbersOf(sources.given), books = numbersOf(sources.books ?? ''), own = new Set();
-  for (const one of blocks) if (one.kind === 'table') for (const row of one.table.rows) for (const cell of row) if (cell.value) own.add(same(cell.value));
+  const given = numbersOf(sources.given), books = numbersOf(sources.books ?? ''), own = new Set(), bare = value => same(value).replace('-', '');
+  for (const one of blocks) if (one.kind === 'table') for (const row of one.table.rows) for (const cell of row) if (cell.value) own.add(bare(cell.value));
   for (const one of blocks) {
     if (one.kind === 'table' && !one.carried) one.table.rows.forEach((row, r) => row.forEach((cell, c) => {
-      if (cell.kind !== 'decimal' || one.table.columns[c].type !== 'amount') return;
-      const number = same(cell.value), bare = number.replace('-', '');
-      if (cell.value.units === 0n || given.has(number) || given.has(bare)) return;
-      throw new OfficeFileError(`表格第 ${r + 1} 行“${one.table.columns[c].name}”的 ${plain(cell.value)} ` + (books.has(bare)
+      const {name, type} = one.table.columns[c], where = `表格第 ${r + 1} 行“${name}”`;
+      if (cell.kind === 'formula') {
+        const typed = literals(cell.formula).find(number => !given.has(bare(decimal(number))));
+        if (typed) throw new OfficeFileError(`${where}的公式里写了 ${typed}，在用户的话和已读的资料里找不到。公式只引用单元格，数字放在单元格里。`);
+      }
+      if (cell.kind !== 'decimal' || !owed(cell.value, name, type) || given.has(bare(cell.value))) return;
+      throw new OfficeFileError(`${where}的 ${plain(cell.value)} ` + (books.has(bare(cell.value))
         ? '是本案流水里的金额，不要抄写。把这张表换成 case_flows，写上和 case_db_summary 相同的条件，由程序从数据库取数。'
         : '在用户的话和已读的资料里都找不到。请核对；本案流水的金额用 case_flows 由程序取数，算出来的数用公式或 total。'));
     }));
@@ -127,10 +144,14 @@ function textSheet(blocks) {
 
 // ---- comparison -------------------------------------------------------------
 const mismatch = where => new OfficeFileError(`写好的文件重新打开后，${where}和要写的内容不一致，没有保存。请再试一次。`);
-const compact = text => String(text).normalize('NFKC').replace(/\s+/g, '');
+// Marks that steer the setting of a line and are not seen come and go between formats.
+const compact = text => String(text).normalize('NFKC').replace(/[\s\p{Cf}\u034f]+/gu, '');
 const number = text => { const found = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text ?? ''); return found ? {units: BigInt(found[1] + found[2] + (found[3] ?? '')), scale: found[3]?.length ?? 0} : null; };
 // A spreadsheet holds binary numbers: 0.1+0.2 is 0.30000000000000004 there. They agree when the 15 digits it shows do.
 const agrees = (text, value) => { const found = number(text); return found ? equal(found, value) || Number(text).toPrecision(15) === Number(plain(value)).toPrecision(15) : Number(text).toPrecision(15) === Number(plain(value)).toPrecision(15); };
+
+// A time of day is a fraction no binary number holds: the same second is the same time.
+const sameTime = (text, serial) => text !== null && text !== '' && Math.round(Number(text) * 86400) === Math.round(Number(serial) * 86400);
 
 /** The workbook against the tables asked for. `engine`: read from the copy the spreadsheet engine worked out by itself. */
 export function compareWorkbook(found, sheets, engine) {
@@ -146,13 +167,13 @@ export function compareWorkbook(found, sheets, engine) {
       filled++;
       if (!got) throw mismatch(place(ref));
       if (cell.kind === 'text') { if (!got.text || got.value.replace(/\r\n?/g, '\n') !== cell.text) throw mismatch(place(ref)); return; }
-      if (cell.kind === 'date') { if (got.text || !agrees(got.value, number(cell.serial)) || !/yy/i.test(got.format)) throw mismatch(place(ref)); return; }
+      if (cell.kind === 'date') { if (got.text || !sameTime(got.value, cell.serial) || !/yy/i.test(got.format)) throw mismatch(place(ref)); return; }
       if (cell.kind === 'formula') {
         if (got.formula === null) throw mismatch(place(ref));
         if (got.type === 'e' || got.value === null) throw new OfficeFileError(`${place(ref)}公式 =${cell.formula} 算不出结果（${got.value ?? '空'}），没有保存。请改公式。列名在第 1 行，数据从第 2 行开始。`);
         // What the engine makes of the formula, against the sum worked out here digit by digit.
-        if (cell.value) { if (got.text || !agrees(got.value, cell.value)) throw new OfficeFileError(`${place(ref)}合计算出 ${got.value}，按各行相加是 ${plain(cell.value)}，两者不符，没有保存。`); }
-        else if (!engine && cell.words !== got.value) throw mismatch(place(ref));
+        if (cell.sum && cell.value) { if (got.text || !agrees(got.value, cell.value)) throw new OfficeFileError(`${place(ref)}合计算出 ${got.value}，${cell.typed ? '写的' : '按各行相加'}是 ${plain(cell.value)}，两者不符，没有保存。`); }
+        else if (!engine && cell.raw !== got.value) throw mismatch(place(ref));
         return;
       }
       if (got.text || !agrees(got.value, cell.value)) throw mismatch(place(ref));
@@ -178,11 +199,25 @@ function comparePdf(bytes, want) {
   const {pages, text} = readPdf(bytes);
   if (!pages) throw mismatch('页数');
   const all = compact(text), times = new Map();
-  for (const one of want) for (const value of one.table ? one.table.flat() : [one.text]) { const key = compact(value); if (key) times.set(key, (times.get(key) ?? 0) + 1); }
+  // A cell higher than a page goes on over the next one, with the other cells of its row in between.
+  const inPieces = value => {
+    for (let done = 0, at = 0; done < value.length;) {
+      let size = Math.min(12, value.length - done), next = all.indexOf(value.slice(done, done + size), at);
+      if (next < 0) return false;
+      while (done + size < value.length && all[next + size] === value[done + size]) size++;
+      done += size; at = next + size;
+    }
+    return true;
+  };
+  for (const one of want) for (const value of one.table ? one.table.flat() : [one.text]) {
+    // Letters that run from right to left are drawn in another order than they are read.
+    if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(value)) continue;
+    const key = compact(value); if (key) times.set(key, (times.get(key) ?? 0) + 1);
+  }
   for (const [value, count] of times) {
     let found = 0;
     for (let at = all.indexOf(value); at >= 0 && found < count; at = all.indexOf(value, at + 1)) found++;
-    if (found < count) throw mismatch(`“${value.slice(0, 20)}”`);
+    if (found < count && !(value.length > 200 && inPieces(value))) throw mismatch(`“${value.slice(0, 20)}”`);
   }
   return pages;
 }
@@ -192,7 +227,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const exists = file => lstat(file).then(() => true, error => { if (error?.code === 'ENOENT') return false; throw error; });
 
 /** Put the checked bytes in place whole, read them back from there, and find them in the case's own file list. */
-async function save(place, bytes, {root, replace}) {
+async function save(place, bytes, {root, former, edited = false}) {
   let {file, id} = place;
   const folder = path.dirname(file), ext = path.extname(file), stem = path.basename(file, ext), temp = path.join(folder, '.' + randomUUID() + '.tmp');
   if (place.inside) {
@@ -201,19 +236,25 @@ async function save(place, bytes, {root, replace}) {
     await mkdir(folder, {recursive: true});
   }
   await writeFile(temp, bytes, {flag: 'wx'});
+  // `former`: the content that may be replaced. Saved by anyone else since, the file is theirs.
+  const same = async () => !!former && hash(await readFile(file).catch(() => '')) === former;
   let renamed = false;
+  const another = async () => { for (let n = 2; await exists(file); n++) { file = path.join(folder, `${stem} ${n}${ext}`); renamed = true; } };
   try {
-    for (let n = 2; !replace && await exists(file); n++) {
-      file = path.join(folder, `${stem} ${n}${ext}`);
-      renamed = true;
-    }
+    if (!edited && !await same()) { former = undefined; await another(); }
     for (let tries = 0; ; tries++) {
       try {
+        if (former) {
+          if (!await same()) {
+            if (edited) throw new OfficeFileError(`“${path.basename(file)}”刚刚被别的程序改过，没有写入。请重新读取后再改。`);
+            former = undefined; await another(); continue;
+          }
+          await rename(temp, file);
         // A new file never takes the place of one that came there meanwhile.
-        if (replace) await rename(temp, file);
-        else await link(temp, file).catch(async error => { if (error?.code === 'EEXIST') throw error; await rename(temp, file); });
+        } else await link(temp, file).catch(async error => { if (error?.code === 'EEXIST') throw error; await copyFile(temp, file, constants.COPYFILE_EXCL); });
         break;
       } catch (error) {
+        if (error?.code === 'EEXIST' && tries < 20) { await another(); continue; }
         if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) throw error;
         if (tries > 4) throw new OfficeFileError(`“${path.basename(file)}”正在被其他程序打开，没有写入。请先关闭它，再试一次。`);
         await new Promise(done => setTimeout(done, 100 * (tries + 1)));
@@ -223,7 +264,8 @@ async function save(place, bytes, {root, replace}) {
   if (hash(await readFile(file)) !== hash(bytes)) throw new OfficeFileError('写入后核对不一致，文件可能没有存好，请再试一次。');
   if (!place.inside) return {file, id: null, renamed};
   id = path.relative(root, file).split(path.sep).join('/');
-  if (!(await listOutputs(root)).some(one => one.id === id)) throw new OfficeFileError('文件已写入，但本案文件里没有列出，请换一个简单的文件名再试。');
+  // The list ends at a number of files. Beyond it the file is there all the same.
+  if (!(await listOutputs(root)).some(one => one.id === id) && !await resolveOutput(root, id)) throw new OfficeFileError('文件已写入，但本案文件里没有列出，请换一个简单的文件名再试。');
   return {file, id, renamed};
 }
 
@@ -231,7 +273,7 @@ const located = saved => saved.id ? `已存入本案文件夹，本案文件里�
 
 /**
  * spec: {file, title, sections}. deps: {root, said, sources, carry, recalculate(bytes) and convert(bytes, from, to) by
- * the office engine, own: ids this conversation made and may write again}.
+ * the office engine, own: Map of the files this conversation made and may write again, each with the hash of what it wrote}.
  */
 export async function createOfficeFile(spec, deps) {
   const format = formatOf(spec.file);
@@ -249,7 +291,10 @@ export async function createOfficeFile(spec, deps) {
       if (cell.kind !== 'formula' || cell.value) return;
       const got = engine[at]?.cells.get(lettersOf(c) + (r + 2));
       if (!got || got.type === 'e' || got.value === null) return;
-      if (got.text) cell.words = got.value; else cell.value = number(Number(got.value).toFixed(10).replace(/\.?0+$/, '')) ?? undefined;
+      // What the engine says stands in the file as it says it. Shown, a long fraction ends after ten places.
+      cell.raw = got.value; cell.as = got.text ? 'str' : got.type === 'b' ? 'b' : undefined;
+      if (cell.as) cell.words = cell.as === 'b' ? (got.value === '1' ? 'TRUE' : 'FALSE') : got.value;
+      else cell.value = number(Number(got.value).toFixed(10).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')) ?? undefined;
     })));
     compareWorkbook(engine, all, true);
     bytes = buildXlsx(all);
@@ -280,8 +325,8 @@ export async function createOfficeFile(spec, deps) {
     if (sums.length) summary += sums.join('，') + '，由程序逐行相加。';
   }
   // The same conversation may write its own file again; anyone else's stays, and the new one gets a number.
-  const saved = await save(place, bytes, {root: deps.root, replace: deps.own?.has(place.file)});
-  deps.own?.add(saved.file);
+  const saved = await save(place, bytes, {root: deps.root, former: deps.own?.get(place.file)});
+  deps.own?.set(saved.file, hash(bytes));
   return {...saved, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
 }
 
@@ -329,38 +374,70 @@ function replaceWords(source, find, put) {
   return [out + source.slice(at), times];
 }
 
-/** Set one cell of a sheet, keeping its row, its neighbours and (with `style`) its look. */
-function setCell(source, ref, content) {
-  const row = +/\d+$/.exec(ref)[0], data = element(source, 'sheetData');
-  if (!data) throw new OfficeFileError('这个工作表读不出表格内容。');
-  const cell = style => content(style);
-  let rows = '', placed = false;
-  for (const one of elements(data.inner, 'row')) {
-    const at = +(attribute(one.tag, 'r') ?? 0);
-    if (!placed && at > row) { rows += `<row r="${row}">${cell(0)}</row>`; placed = true; }
-    if (at !== row) { rows += data.inner.slice(one.start, one.end); continue; }
-    let cells = '', put = false;
-    for (const each of elements(one.inner, 'c')) {
-      const other = attribute(each.tag, 'r');
-      if (!put && columnOf(other) > columnOf(ref)) { cells += cell(0); put = true; }
-      if (other === ref) {
-        if (/<(?:\w+:)?f[^>]*\st="(?:shared|array)"[^>]*\sref=/.test(each.inner)) throw new OfficeFileError(`${ref} 格的公式和其他格共用，不能单独改。`);
-        cells += cell(+(attribute(each.tag, 's') ?? 0)); put = true;
-      } else cells += one.inner.slice(each.start, each.end);
-    }
-    rows += one.tag.replace(/\/>$/, '>').replace(/\sspans="[^"]*"/, '') + cells + (put ? '' : cell(0)) + `</${/^<([^\s/>]+)/.exec(one.tag)[1]}>`;
-    placed = true;
+/** A sheet as Excel writes it: no prefix on its names, every row and cell with its place. Any other look is refused. */
+function plainSheet(source) {
+  const strange = () => new OfficeFileError('这个工作簿的内部写法特殊，直接改会损坏它，没有改动。请用 Excel 另存一次，或新建一份。');
+  if (/<!(?:\[CDATA|DOCTYPE|--)/.test(source)) throw strange();
+  const prefix = /<([\w.-]+):worksheet[\s>]/.exec(source)?.[1];
+  if (prefix) {
+    if (/<(?:worksheet|[a-z]+)\b[^>]*\sxmlns=/i.test(source)) throw strange();
+    source = source.replaceAll(`<${prefix}:`, '<').replaceAll(`</${prefix}:`, '</').replace(`xmlns:${prefix}=`, 'xmlns=');
   }
-  if (!placed) rows += `<row r="${row}">${cell(0)}</row>`;
-  const name = /^<([^\s/>]+)/.exec(data.tag)[1];
+  let row = 0, column = 0;
+  return source.replace(/<(row|c)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*>/g, (tag, name) => {
+    const at = attribute(tag, 'r');
+    if (name === 'row') { row = at ? +at : row + 1; column = 0; return at ? tag : tag.replace('<row', `<row r="${row}"`); }
+    column = at ? columnOf(at) : column + 1;
+    return at ? tag : tag.replace('<c', `<c r="${lettersOf(column - 1)}${row}"`);
+  });
+}
+const inside = (ref, range) => {
+  const [from, to = from] = range.replace(/\$/g, '').split(':'), row = one => +/\d+$/.exec(one)[0];
+  return columnOf(ref) >= columnOf(from) && columnOf(ref) <= columnOf(to) && row(ref) >= row(from) && row(ref) <= row(to);
+};
+const anchor = range => range.replace(/\$/g, '').split(':')[0];
+
+/** Set cells of a plain sheet, keeping its rows, their neighbours and (with `style`) their look. wanted: Map(ref -> make(style)). */
+function setCells(source, wanted) {
+  const data = element(source, 'sheetData'), rows = new Map();
+  if (!data) throw new OfficeFileError('这个工作表读不出表格内容。');
+  const spread = [...elements(source, 'mergeCell')].map(one => attribute(one.tag, 'ref')), blocks = [...elements(data.inner, 'f')].filter(one => ['array', 'dataTable'].includes(attribute(one.tag, 't'))).map(one => attribute(one.tag, 'ref')).filter(Boolean);
+  for (const [ref, make] of wanted) {
+    const merged = spread.find(one => inside(ref, one));
+    if (merged && anchor(merged) !== ref) throw new OfficeFileError(`${ref} 格在合并单元格 ${merged} 里，请写到 ${anchor(merged)}。`);
+    if (blocks.some(one => inside(ref, one))) throw new OfficeFileError(`${ref} 格的公式和其他格共用，不能单独改。`);
+    const row = +/\d+$/.exec(ref)[0];
+    if (!rows.has(row)) rows.set(row, []);
+    rows.get(row).push([columnOf(ref), ref, make]);
+  }
+  const queue = [...rows].sort((a, b) => a[0] - b[0]);
+  for (const [, list] of queue) list.sort((a, b) => a[0] - b[0]);
+  const fresh = ([row, list]) => `<row r="${row}">${list.map(([, , make]) => make(0)).join('')}</row>`, out = [];
+  for (const one of elements(data.inner, 'row')) {
+    const at = +attribute(one.tag, 'r');
+    while (queue.length && queue[0][0] < at) out.push(fresh(queue.shift()));
+    if (queue[0]?.[0] !== at) { out.push(data.inner.slice(one.start, one.end)); continue; }
+    const [, list] = queue.shift(), cells = [];
+    for (const each of elements(one.inner, 'c')) {
+      const column = columnOf(attribute(each.tag, 'r'));
+      while (list.length && list[0][0] < column) cells.push(list.shift()[2](0));
+      if (list[0]?.[0] !== column) { cells.push(one.inner.slice(each.start, each.end)); continue; }
+      const [, ref, make] = list.shift(), f = element(each.inner, 'f');
+      // The first of cells that share a formula holds it for them all.
+      if (f && attribute(f.tag, 't') === 'shared' && attribute(f.tag, 'ref')) throw new OfficeFileError(`${ref} 格的公式和其他格共用，不能单独改。`);
+      cells.push(make(+(attribute(each.tag, 's') ?? 0)));
+    }
+    out.push(one.tag.replace(/\/>$/, '>').replace(/\sspans="[^"]*"/, ''), ...cells, ...list.map(([, , make]) => make(0)), '</row>');
+  }
+  out.push(...queue.map(fresh));
   // Office works the used area out again when it is not told.
-  return (source.slice(0, data.start) + `<${name}>${rows}</${name}>` + source.slice(data.end)).replace(/<(?:\w+:)?dimension\b[^>]*\/>/, '');
+  return (source.slice(0, data.start) + `<sheetData>${out.join('')}</sheetData>` + source.slice(data.end)).replace(/<dimension\b[^>]*\/>/, '');
 }
 
 /** A look like `base` with another number format: its index in cellXfs, added once. */
 function lookLike(files, base, format, code) {
   let source = files.get('xl/styles.xml')?.toString('utf8');
-  if (!source) return base;
+  if (!source) { if (code) throw new OfficeFileError('这个工作簿没有格式表，日期会显示成数字，没有改动。请用 Excel 另存一次，或新建一份。'); return base; }
   if (code) {
     const known = [...source.matchAll(/<(?:\w+:)?numFmt\b[^>]*>/g)].map(([tag]) => [+attribute(tag, 'numFmtId'), attribute(tag, 'formatCode')]), found = known.find(one => one[1] === code);
     format = found ? found[0] : Math.max(163, ...known.map(one => one[0])) + 1;
@@ -371,7 +448,7 @@ function lookLike(files, base, format, code) {
     }
   }
   const list = element(source, 'cellXfs');
-  if (!list || /^<\w+:/.test(list.tag)) return base;
+  if (!list || /^<\w+:/.test(list.tag)) throw new OfficeFileError('这个工作簿的格式表写法特殊，直接改会显示错，没有改动。请用 Excel 另存一次，或新建一份。');
   const looks = [...elements(list.inner, 'xf')].map(one => list.inner.slice(one.start, one.end)), own = looks[base] ?? looks[0] ?? '<xf/>';
   const next = own.replace(/^<xf\b[^>]*?(?=\/?>)/, tag => tag.replace(/\s(?:numFmtId|applyNumberFormat|quotePrefix)="[^"]*"/g, '') + ` numFmtId="${format}" applyNumberFormat="1"`);
   let at = looks.indexOf(next);
@@ -380,73 +457,105 @@ function lookLike(files, base, format, code) {
   return at;
 }
 
-/** The heading a cell stands under: the nearest text above it. */
+const isHeading = cell => !!cell?.text && !!cell.value && !/^[-—–/无空\s]*$/.test(cell.value) && !decimal(cell.value) && !date(cell.value);
+/** The heading a cell stands under: the nearest words above it. */
 function headingOf(cells, ref) {
   const column = /^[A-Z]+/.exec(ref)[0];
-  for (let row = +/\d+$/.exec(ref)[0] - 1; row > 0; row--) { const cell = cells.get(column + row); if (cell?.text && cell.value && !decimal(cell.value) && !date(cell.value)) return cell.value; }
+  for (let row = +/\d+$/.exec(ref)[0] - 1; row > 0; row--) if (isHeading(cells.get(column + row))) return cells.get(column + row).value;
   return '';
+}
+/** All cells from the top down, each with its heading, in one pass. */
+function* headed(cells) {
+  const heads = new Map(), row = ref => +/\d+$/.exec(ref)[0];
+  let last = 0, list = [...cells];
+  if (list.some(([ref]) => { const before = last; last = row(ref); return last < before; })) list = list.sort((a, b) => row(a[0]) - row(b[0]));
+  for (const [ref, cell] of list) {
+    const column = /^[A-Z]+/.exec(ref)[0];
+    yield [ref, cell, heads.get(column) ?? ''];
+    if (isHeading(cell)) heads.set(column, cell.value);
+  }
 }
 const DATED = {day: 'yyyy\\-mm\\-dd', time: 'yyyy\\-mm\\-dd\\ hh:mm:ss'};
 const isText = format => format === '49' || format === '@', isGeneral = format => ['0', 'General', '49', '@'].includes(format);
 
-/** {xml(style), check(cell)} for a value put into a cell under `heading`. */
-function newCell(files, cells, ref, value, heading) {
+/** {make(style), check(cell), cell} for a value put into a cell under `heading`; `cell` is how it reads from then on. */
+function newCell(files, cells, ref, value, heading, mac) {
+  const there = cells.get(ref), format = there?.format ?? '0';
   if (value !== null && typeof value === 'object') throw new OfficeFileError(`${ref} 格的 value 只能是文字或数字。`);
-  if (value === null || value === undefined || value === '') return {make: style => `<c r="${ref}" s="${style}"/>`, check: got => !got?.value};
+  if (value === null || value === undefined || value === '') return {make: style => `<c r="${ref}" s="${style}"/>`, check: got => !got?.value, cell: {value: null, formula: null, format}};
+  if (typeof value === 'number' && !(Math.abs(value) < 1e15)) throw new OfficeFileError(`${ref} 格位数太多，请加引号写成文字。`);
   if (typeof value === 'string' && /^=\s*\S/.test(value)) {
     const {rows: [[cell]]} = readTable({columns: [{name: '值', type: 'number'}], rows: [[value]]}, {formulas: true, label: ref + ' 格'});
-    return {make: style => `<c r="${ref}" s="${isText(cells.get(ref)?.format) ? lookLike(files, style, 4) : style}"><f>${xml(cell.formula)}</f></c>`, check: got => got?.formula !== null && got.type !== 'e', formula: true};
+    return {make: style => `<c r="${ref}" s="${isText(format) ? lookLike(files, style, 4) : style}"><f>${xml(cell.formula)}</f></c>`, check: got => got?.formula !== null && got.type !== 'e', formula: cell.formula, cell: {value: null, formula: cell.formula, format}};
   }
   const day = isDigits(heading) ? null : date(value), amount = isDigits(heading) ? null : decimal(value);
   // Eight digits under no word of a date are a number as likely as a day.
-  if (day && (!/^\d{8}$/.test(String(value).trim()) || /日期|时间/.test(heading))) return {make: style => `<c r="${ref}" s="${/yy/i.test(cells.get(ref)?.format ?? '') ? style : lookLike(files, style, 0, day.timed ? DATED.time : DATED.day)}"><v>${day.serial}</v></c>`, check: got => !got?.text && got?.value === day.serial};
-  const raw = String(value).trim();
-  if (amount && (typeof value === 'number' || isMoney(heading) || !/^[-+]?0\d/.test(raw) && raw.replace(/\D/g, '').length < 10 && !cells.get(ref)?.text)) {
-    if (plain(amount).replace(/\D/g, '').replace(/^0+/, '').length > 15) throw new OfficeFileError(`${ref} 格超过 15 位，写成数字会丢位。`);
-    return {make: style => `<c r="${ref}" s="${isGeneral(cells.get(ref)?.format ?? '0') && (amount.scale || isMoney(heading)) ? lookLike(files, style, 4) : isText(cells.get(ref)?.format) ? lookLike(files, style, 0) : style}"><v>${plain(amount)}</v></c>`, check: got => !got?.text && !!got && agrees(got.value ?? '', amount), amount};
+  if (day && (!/^\d{8}$/.test(String(value).trim()) || /日期|时间/.test(heading))) {
+    // Some workbooks count their days from 1904.
+    const serial = mac ? String(Number(day.serial) - 1462) : day.serial;
+    return {make: style => `<c r="${ref}" s="${/yy/i.test(format) ? style : lookLike(files, style, 0, day.timed ? DATED.time : DATED.day)}"><v>${serial}</v></c>`, check: got => !got?.text && got?.value === serial, cell: {value: serial, formula: null, format: DATED.day}};
   }
-  if (isMoney(heading) && !/^(?:合计|总计|小计)$/.test(raw)) throw new OfficeFileError(`${ref} 格在“${heading}”列，写的“${raw.slice(0, 30)}”不是数字。`);
-  if (typeof value === 'number' && !Number.isSafeInteger(value) && Math.abs(value) >= 1e15) throw new OfficeFileError(`${ref} 格位数太多，请加引号写成文字。`);
-  return {make: style => textCell(ref, isDigits(heading) ? lookLike(files, style, 49) : style, String(value)), check: got => !!got?.text && got.value === xmlSafe(String(value))};
+  const raw = String(value).trim();
+  // A number stays one. Written as text it follows its look, then the cell it replaces or the one above it.
+  const near = there?.value ? there : cells.get(ref.replace(/\d+$/, row => row - 1)), numbers = near?.value && !near.text && !/yy/i.test(near.format);
+  if (amount && (typeof value === 'number' || isMoney(heading) || looksMoney(raw) || !/^[-+]?0\d/.test(raw) && (numbers || raw.replace(/\D/g, '').length < 10 && !there?.text))) {
+    if (plain(amount).replace(/\D/g, '').replace(/^0+/, '').length > 15) throw new OfficeFileError(`${ref} 格超过 15 位，写成数字会丢位。`);
+    return {make: style => `<c r="${ref}" s="${isGeneral(format) && (amount.scale || isMoney(heading)) ? lookLike(files, style, 4) : isText(format) ? lookLike(files, style, 0) : style}"><v>${plain(amount)}</v></c>`, check: got => !got?.text && !!got && agrees(got.value ?? '', amount), amount, cell: {value: plain(amount), formula: null, format: '4'}};
+  }
+  if (isAmount(heading) && !/^(?:合计|总计|小计|[-—–/无])$/.test(raw)) throw new OfficeFileError(`${ref} 格在“${heading}”列，写的“${raw.slice(0, 30)}”不是数字。`);
+  return {make: style => textCell(ref, isDigits(heading) ? lookLike(files, style, 49) : style, String(value)), check: got => !!got?.text && got.value === xmlSafe(String(value)), cell: {value: raw, text: true, formula: null, format}};
 }
 const xmlSafe = text => decoded(xml(text));
 
-/** Put the engine's results into the formula cells, so that every reader sees them. */
+/**
+ * Put the engine's results into the formula cells, so that every reader sees them: {count, stale}. A result the engine
+ * cannot renew may no longer be true. It is taken out, and Excel works it out on opening.
+ */
 async function calculated(files, deps, only) {
-  const rel = 'xl/_rels/workbook.xml.rels';
+  const rel = 'xl/_rels/workbook.xml.rels', book = 'xl/workbook.xml';
   // The stored order of calculation names cells that may hold no formula any more. Excel makes a new one.
   if (files.delete('xl/calcChain.xml')) {
-    files.set(rel, Buffer.from(files.get(rel).toString().replace(/<Relationship\b[^>]*calcChain[^>]*\/>/g, '')));
-    files.set('[Content_Types].xml', Buffer.from(files.get('[Content_Types].xml').toString().replace(/<Override\b[^>]*calcChain[^>]*\/>/g, '')));
+    files.set(rel, Buffer.from(files.get(rel).toString().replace(/<(?:\w+:)?Relationship\b[^>]*calcChain[^>]*\/>/g, '')));
+    files.set('[Content_Types].xml', Buffer.from(files.get('[Content_Types].xml').toString().replace(/<(?:\w+:)?Override\b[^>]*calcChain[^>]*\/>/g, '')));
   }
-  const before = readXlsx(zip(files));
-  if (!before.some(sheet => [...sheet.cells.values()].some(cell => cell.formula !== null))) return 0;
+  const before = readXlsx(zip(files)), stale = [];
+  if (!before.some(sheet => [...sheet.cells.values()].some(cell => cell.formula !== null))) return {count: 0, stale};
   const engine = readXlsx(await deps.recalculate(zip(files)));
   let count = 0;
   before.forEach(sheet => {
-    const worked = engine.find(one => one.name === sheet.name), formulas = [...sheet.cells.values()].filter(cell => cell.formula !== null);
-    if (!formulas.length) return;
-    let source = files.get(sheet.part).toString('utf8');
-    const data = element(source, 'sheetData');
-    let inner = '', at = 0;
+    const worked = engine.find(one => one.name === sheet.name);
+    if (![...sheet.cells.values()].some(cell => cell.formula !== null)) return;
+    const source = files.get(sheet.part).toString('utf8'), data = element(source, 'sheetData'), out = [];
+    let at = 0;
     for (const one of elements(data.inner, 'c')) {
-      const ref = attribute(one.tag, 'r'), cell = sheet.cells.get(ref);
+      const ref = attribute(one.tag, 'r'), cell = sheet.cells.get(ref), got = worked?.cells.get(ref);
       if (!cell || cell.formula === null) continue;
-      const got = worked?.cells.get(ref);
-      if (!got || got.value === null && !got.text || got.type === 'e') {
-        if (!only || only.has(sheet.name + '!' + ref)) throw new OfficeFileError(`“${sheet.name}”的 ${ref} 格公式 =${cell.formula} 算不出结果，没有保存。`);
-        continue;
-      }
-      const f = element(one.inner, 'f'), kind = got.text ? ' t="str"' : got.type === 'b' ? ' t="b"' : '';
-      inner += data.inner.slice(at, one.start) + one.tag.replace(/\st="[^"]*"/, '').replace(/>$/, kind + '>') + one.inner.slice(f.start, f.end) + `<v>${xml(got.value ?? '')}</v></c>`;
+      const failed = !got || got.value === null || got.type === 'e';
+      if (failed && only.has(sheet.name + '!' + ref)) throw new OfficeFileError(`“${sheet.name}”的 ${ref} 格公式 =${cell.formula} 算不出结果，没有保存。`);
+      if (failed && (cell.type === 'e' || cell.value === null)) continue;
+      if (failed) stale.push(before.length > 1 ? `${sheet.name} ${ref}` : ref); else count++;
+      const f = element(one.inner, 'f'), kind = failed ? '' : got.text ? ' t="str"' : got.type === 'b' ? ' t="b"' : '';
+      out.push(data.inner.slice(at, one.start), one.tag.replace(/\st="[^"]*"/, '').replace(/>$/, kind + '>'), one.inner.slice(f.start, f.end), failed ? '' : `<v>${xml(got.value)}</v>`, '</c>');
       at = one.end;
-      count++;
     }
-    source = source.slice(0, data.start + data.tag.length) + inner + data.inner.slice(at) + source.slice(data.start + data.tag.length + data.inner.length);
-    files.set(sheet.part, Buffer.from(source));
+    files.set(sheet.part, Buffer.from(source.slice(0, data.start + data.tag.length) + out.join('') + data.inner.slice(at) + source.slice(data.start + data.tag.length + data.inner.length)));
   });
-  return count;
+  if (stale.length) {
+    let source = files.get(book).toString('utf8');
+    const known = element(source, 'calcPr');
+    if (known) source = source.slice(0, known.start) + known.tag.replace(/\sfullCalcOnLoad="[^"]*"/, '').replace(/\s*(\/?>)$/, ' fullCalcOnLoad="1"$1') + source.slice(known.start + known.tag.length);
+    else source = source.replace(/<\/((?:\w+:)?)(?:definedNames|sheets)>(?![\s\S]*<\/(?:\w+:)?definedNames>)/, (all, prefix) => `${all}<${prefix}calcPr fullCalcOnLoad="1"/>`);
+    files.set(book, Buffer.from(source));
+  }
+  return {count, stale};
 }
+/** Every part that was changed is still whole XML, as a stricter reader than this one needs it. */
+function checkParts(files, before) {
+  for (const [name, bytes] of files) if (bytes !== before.get(name) && /\.(?:xml|rels)$/i.test(name) && !tagged(bytes.toString('utf8'))) throw mismatch('内部结构');
+}
+
+/** Where the settings of the last section begin; an older version of them kept by a tracked change is not it. */
+const lastSection = source => [...source.matchAll(/<w:sectPr[\s/>]/g)].map(one => one.index).filter(at => source.lastIndexOf('<w:sectPrChange', at) <= source.lastIndexOf('</w:sectPrChange>', at)).at(-1) ?? -1;
 
 /** changes: [{find, replace}] in Word and PowerPoint, [{sheet, cell, value}] in Excel; add: sections at the end of Word. */
 export async function editOfficeFile(spec, deps) {
@@ -465,32 +574,41 @@ export async function editOfficeFile(spec, deps) {
   if (!Array.isArray(changes) || !changes.length && !spec.fix && !spec.add?.length) throw new OfficeFileError('缺少 changes。');
   let files;
   try { files = unzip(original); } catch { throw new OfficeFileError('这个文件打不开，可能已损坏或有密码。'); }
+  const before = new Map(files);
   let summary, bytes;
   if (format === 'xlsx') {
     if (spec.add?.length) throw new OfficeFileError('add 只用于 Word。Excel 用 changes 写到空白单元格。');
-    const sheets = readXlsx(original), checks = [], touched = new Set();
+    const sheets = readXlsx(original), checks = new Map(), touched = new Set(), wanted = new Map(sheets.map(one => [one, new Map()])), now = new Map(sheets.map(one => [one, new Map(one.cells)]));
+    for (const {part} of sheets) { const before = files.get(part).toString('utf8'), after = plainSheet(before); if (after !== before) files.set(part, Buffer.from(after)); }
+    const given = deps.sources && numbersOf(deps.sources.given);
     const put = (sheet, ref, value, heading, there) => {
-      const next = newCell(files, sheet.cells, ref, value, heading);
-      if (next.amount && deps.sources && !there) {
-        const bare = same(next.amount).replace('-', ''), known = numbersOf(deps.sources.given);
-        if ((next.amount.scale || isMoney(heading)) && next.amount.units && !known.has(bare)) throw new OfficeFileError(`${ref} 格的 ${plain(next.amount)} 在用户的话和已读的资料里都找不到，请核对。`);
+      const cells = now.get(sheet), next = newCell(files, cells, ref, value, heading, sheets.mac);
+      if (given && !there) {
+        if (next.amount && owed(next.amount, heading) && !given.has(same(next.amount).replace('-', ''))) throw new OfficeFileError(`${ref} 格的 ${plain(next.amount)} 在用户的话和已读的资料里都找不到，请核对。`);
+        const typed = next.formula && literals(next.formula).find(one => !given.has(same(decimal(one))));
+        if (typed) throw new OfficeFileError(`${ref} 格的公式里写了 ${typed}，在用户的话和已读的资料里找不到，请核对。`);
       }
-      files.set(sheet.part, Buffer.from(setCell(files.get(sheet.part).toString('utf8'), ref, next.make)));
+      wanted.get(sheet).set(ref, next.make);
+      cells.set(ref, {ref, ...next.cell});
       touched.add(sheet.name + '!' + ref);
-      checks.push([sheet.name, ref, next.check]);
+      checks.set(sheet.name + '!' + ref, [sheet.name, ref, next.check]);
     };
-    for (const change of changes) {
+    // From the top, so that a heading written in the same call counts for the cells below it.
+    const placed = changes.map(change => {
       const ref = String(change?.cell ?? '').toUpperCase().replace(/\$/g, ''), sheet = change?.sheet ? sheets.find(one => one.name === change.sheet) : sheets.length === 1 ? sheets[0] : null;
       if (!sheet) throw new OfficeFileError(`请写明工作表，可选：${sheets.map(one => one.name).join('、')}。`);
       if (!/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(ref) || columnOf(ref) > 16384 || +/\d+$/.exec(ref)[0] > 1048576) throw new OfficeFileError('cell 要写成 B3 这样。');
-      put(sheet, ref, change.value, headingOf(sheet.cells, ref));
-    }
+      return {sheet, ref, value: change.value, row: +/\d+$/.exec(ref)[0]};
+    }).sort((a, b) => a.row - b.row);
+    for (const {sheet, ref, value} of placed) put(sheet, ref, value, headingOf(now.get(sheet), ref));
     let fixed = 0;
-    if (spec.fix) for (const {sheet, ref, value, heading} of textNumbers(sheets)) { if (!touched.has(sheet.name + '!' + ref)) { put(sheet, ref, decimal(value) ? plain(decimal(value)) : value, heading, true); fixed++; } }
-    const count = await calculated(files, deps, touched);
+    if (spec.fix) for (const {sheet, ref, value, heading} of textNumbers(sheets)) if (!touched.has(sheet.name + '!' + ref)) { put(sheet, ref, plain(decimal(value)), heading, true); fixed++; }
+    for (const [sheet, cells] of wanted) if (cells.size) files.set(sheet.part, Buffer.from(setCells(files.get(sheet.part).toString('utf8'), cells)));
+    const {count, stale} = await calculated(files, deps, touched);
+    checkParts(files, before);
     bytes = zip(files);
     const after = readXlsx(bytes);
-    for (const [name, ref, check] of checks) if (!check(after.find(one => one.name === name).cells.get(ref))) throw mismatch(`${name} 的 ${ref} 格`);
+    for (const [name, ref, check] of checks.values()) if (!check(after.find(one => one.name === name).cells.get(ref))) throw mismatch(`${name} 的 ${ref} 格`);
     // Nothing but the cells named here, and the results of formulas, is any different.
     sheets.forEach(sheet => {
       const now = after.find(one => one.name === sheet.name)?.cells;
@@ -500,7 +618,8 @@ export async function editOfficeFile(spec, deps) {
         if ((a?.formula ?? null) !== (b?.formula ?? null) || a?.formula == null && (a?.value ?? null) !== (b?.value ?? null)) throw mismatch(`${sheet.name} 的 ${ref} 格`);
       }
     });
-    const left = auditXlsx(bytes);
+    const left = auditXlsx(bytes, new Set(stale));
+    if (stale.length) left.unshift(`${stale.slice(0, 5).join('、')}${stale.length > 5 ? ` 等 ${stale.length} 格` : ''}的公式这里算不了，旧结果已去掉，用 Excel 打开时会重新计算。`);
     summary = `改了 ${changes.length} 格${fixed ? `，另把 ${fixed} 格文字形式的数字改成数字` : ''}${count ? `，重新计算了 ${count} 个公式` : ''}，已重新打开核对，其他格没有变。` + (left.length ? '\n还需处理：' + left.join('') : '');
   } else {
     const parts = format === 'docx' ? [...files.keys()].filter(name => /^word\/(?:document|header\d*|footer\d*)\.xml$/.test(name)) : [...files.keys()].filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name));
@@ -523,7 +642,7 @@ export async function editOfficeFile(spec, deps) {
       if (format !== 'docx') throw new OfficeFileError('add 只用于 Word。');
       const {blocks} = await readSections({sections: spec.add}, 'docx', deps.carry);
       checkSources(blocks.filter(one => !one.program), deps.sources);
-      const source = files.get('word/document.xml').toString('utf8'), last = source.lastIndexOf('<w:sectPr'), end = source.lastIndexOf('</w:body>');
+      const source = files.get('word/document.xml').toString('utf8'), last = lastSection(source), end = source.lastIndexOf('</w:body>');
       if (end < 0) throw new OfficeFileError('这个 Word 文件的结构读不出来，不能追加。');
       const before = flatten(readBlocks(source)), at = last > source.lastIndexOf('</w:p>') ? last : end;
       // Headings of a foreign file have styles of their own: the look is written out, not named.
@@ -531,13 +650,15 @@ export async function editOfficeFile(spec, deps) {
       compareBlocks(readBlocks(files.get('word/document.xml').toString('utf8')), [...before, ...expected(blocks)], '追加后的文件');
       added = `，末尾追加了 ${spec.add.length} 节`;
     }
+    checkParts(files, before);
     bytes = zip(files);
     // It opens in the engine as well, not only here.
     readPdf(await deps.convert(bytes, format, 'pdf'));
     summary = `改了 ${times} 处${added}，已重新打开核对，其他文字没有变。`;
   }
-  const saved = await save(target, bytes, {root: deps.root, replace: target.file === place.file || deps.own?.has(target.file)});
-  deps.own?.add(saved.file);
+  const edited = target.file === place.file, mine = deps.own?.get(target.file), saved = await save(target, bytes, {root: deps.root, former: edited ? hash(original) : mine, edited});
+  // The person's own file stays theirs after a change to it. What was made here, or saved under a new name, may be made again.
+  if (!edited || mine === hash(original)) deps.own?.set(saved.file, hash(bytes));
   return {...saved, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}`};
 }
 
@@ -545,20 +666,18 @@ export async function editOfficeFile(spec, deps) {
 /** Numbers kept as text in a column of amounts, which a sum counts as nothing. */
 function textNumbers(sheets) {
   const found = [];
-  for (const sheet of sheets) for (const [ref, cell] of sheet.cells) {
-    if (!cell.text || cell.formula !== null || !cell.value || !decimal(cell.value)) continue;
-    const heading = headingOf(sheet.cells, ref);
-    if (isMoney(heading)) found.push({sheet, ref, value: cell.value, heading});
+  for (const sheet of sheets) for (const [ref, cell, heading] of headed(sheet.cells)) {
+    if (cell.text && cell.formula === null && cell.value && isMoney(heading) && decimal(cell.value)) found.push({sheet, ref, value: cell.value, heading});
   }
   return found;
 }
-function auditXlsx(bytes) {
+function auditXlsx(bytes, known = new Set()) {
   const sheets = readXlsx(bytes), said = [], name = one => sheets.length > 1 ? `“${one.name}”的 ` : '';
   const texts = textNumbers(sheets);
   if (texts.length) said.push(`${name(texts[0].sheet)}${texts[0].ref} 等 ${texts.length} 格金额存成了文字，求和会得 0。`);
   for (const sheet of sheets) {
-    const cells = [...sheet.cells.values()], empty = cells.filter(cell => cell.formula !== null && (cell.value === null || cell.value === '')), wrong = cells.filter(cell => cell.type === 'e');
-    const long = cells.filter(cell => !cell.text && cell.formula === null && cell.value && isDigits(headingOf(sheet.cells, cell.ref)) && cell.value.replace(/\D/g, '').length > 11);
+    const cells = [...sheet.cells.values()], empty = cells.filter(cell => cell.formula !== null && cell.value === null && !known.has(sheets.length > 1 ? `${sheet.name} ${cell.ref}` : cell.ref)), wrong = cells.filter(cell => cell.type === 'e');
+    const long = [...headed(sheet.cells)].filter(([, cell, heading]) => !cell.text && cell.formula === null && cell.value && isDigits(heading) && cell.value.replace(/\D/g, '').length > 11).map(([, cell]) => cell);
     if (empty.length) said.push(`${name(sheet)}${empty[0].ref} 等 ${empty.length} 格公式没有计算结果。`);
     if (wrong.length) said.push(`${name(sheet)}${wrong[0].ref} 等 ${wrong.length} 格是错误值 ${wrong[0].value}。`);
     if (long.length) said.push(`${name(sheet)}${long[0].ref} 等 ${long.length} 格号码存成了数字，可能已经丢位，应改成文字。`);

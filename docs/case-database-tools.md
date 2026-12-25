@@ -23,13 +23,16 @@
 
 ## Agent 生成的 Office 文件
 
-- [文件插件](../desktop/harness/workbench/office-plugin.mjs)在案件 Host 注册 `make_office_file` 和 `edit_office_file`，处理 Word、Excel、PowerPoint 和 PDF。不依赖用户电脑上的 Python、WPS 或 Microsoft Office，计算和转换用随包的 LibreOffice Kit。
-- 模型只写文件名。[路径解析](../desktop/harness/workbench/office-paths.mjs)把文件名落到本案文件夹，抄错空格的完整路径改回本案文件夹。用户点名的外部位置照用，不新建文件夹。其他文件和命令工具用到形似本案文件夹的路径时，调用在执行前被拒绝并说明写法。
-- 金额、笔数和日期按数字和日期写入，账号、卡号和流水号按文字写入。合计由程序逐行相加，再与引擎独立重算的结果比对，不符不存。模型写的金额须能在用户的话或已读资料里找到。
+- [文件插件](../desktop/harness/workbench/office-plugin.mjs)在案件 Host 注册 `make_office_file`、`edit_office_file` 和 `read_office_file`，处理 Word、Excel、PowerPoint 和 PDF。不依赖用户电脑上的 Python、WPS 或 Microsoft Office，计算和转换用随包的 LibreOffice Kit。
+- 模型只写文件名。[路径解析](../desktop/harness/workbench/office-paths.mjs)把文件名落到本案文件夹，抄错空格的完整路径改回本案文件夹。用户的话要求存到某处时才用外部位置，不新建文件夹。其他文件和命令工具用到形似本案文件夹的路径时，调用在执行前被拒绝并说明写法。
+- 金额、笔数和日期按数字和日期写入，账号、卡号和流水号按文字写入。合计由程序逐行相加，再与引擎独立重算的结果比对，不符不存。空格、括号等写法不同的合计行照样认出，已有小计行的表不再合计。模型写的金额和公式里的数字须能在用户的话或已读资料里找到。
 - 本案流水用 `case_flows` 填条件，条件与 `case_db_summary` 相同。Host 经原管道调用 `case_db_export`，由[画布服务](../app/services/canvas_query.py)按同一快照返回合计、说明和逐笔明细，一次最多 20,000 笔。此工具不在模型的工具清单里，授权、修订和撤销沿用本题的规则。
-- 写好的文件先存临时名，重新读出并与要写的内容逐格、逐段比对，再改成正式名，并确认“本案文件”能列出。已有文件不覆盖，另取带编号的名字。同一会话自己生成的文件可以重写。
-- 命令生成的 Office 文件也会检查真实格式、文字形式的金额和没有结果的公式。最后的答复若说已保存而文件不在，程序在答复末尾写明。为做文件写下、用户没有要的脚本，答复结束时删除。
-- 核对用 `node --test desktop/tests/agent-office-files.test.cjs`，再设 `FT_HARNESS_STAGE` 和 `FT_HARNESS_NODE` 运行 `.venv/bin/python scripts/test.py tests/test_agent_file_host.py`。
+- 写好的文件先存临时名，重新读出并与要写的内容逐格、逐段比对，再改成正式名，并确认“本案文件”能列出。已有文件不覆盖，另取带编号的名字。同一会话自己生成、之后没有别人改过的文件可以重写。
+- 修改工作簿时只写点名的单元格，其他内容逐格核对。合并单元格、共用公式和特殊写法不能安全修改的，不改并说明。引擎算不了的公式去掉旧结果，由 Excel 打开时重算，并写明是哪几格。
+- `read_office_file` 分段返回文字、表格和单元格。Word、PowerPoint 和 PDF 由[知识库读法](../app/services/knowledge/reading.py)在独立进程里读，字节经 Electron Main 交给 `/__desktop/read-document`，不落盘、不打开案件库。Excel 在案件 Host 里读，旧格式先由引擎转成副本。读不出的页、图片、图表工作表和无法辨认的字符都在结果里写明。单份 Word、PowerPoint 和 PDF 不超过 12 MB。
+- 命令生成的 Office 文件也会检查真实格式、文字形式的金额和没有结果的公式。最后的答复若说已保存而文件不在，程序在答复末尾写明。为做文件写下的脚本，运行过、文件已生成、用户没有要且答复没有提到的，答复结束时删除。
+- 核对用 `node --test desktop/tests/agent-office-files.test.cjs`，再设 `FT_HARNESS_STAGE` 和 `FT_HARNESS_NODE` 运行 `.venv/bin/python scripts/test.py tests/test_agent_file_host.py`。阅读接口的用例在 `tests/test_file_reading.py`。
+
 ## 本案文件的保护
 
 - [保护插件](../desktop/harness/workbench/file-guard.mjs)只管案件工作文件夹里“本案文件”能列出的文件。导入原件和应用数据目录不在它的范围内。

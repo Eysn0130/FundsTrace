@@ -28,10 +28,10 @@ function styleOf(cell, type, total) {
   if (cell.kind === 'date') return cell.timed ? STYLE.time : STYLE.date;
   if (cell.kind === 'text') return total ? STYLE.textTotal : STYLE.text;
   const long = type === 'amount' && cell.value?.scale > 2 && !/^0*$/.test(plain(cell.value).split('.')[1].slice(2));
-  const name = type === 'percent' ? 'percent' : type === 'number' ? 'number' : type === 'integer' ? 'integer' : long ? 'long' : 'amount';
+  const name = type === 'percent' ? 'percent' : ['number', 'year'].includes(type) ? 'number' : type === 'integer' ? 'integer' : long ? 'long' : 'amount';
   return STYLE[total && name !== 'percent' ? name + 'Total' : name];
 }
-export const textCell = (ref, style, text) => `<c r="${ref}"${style ? ` s="${style}"` : ''} t="inlineStr"><is><t xml:space="preserve">${xml(text)}</t></is></c>`;
+export const textCell = (ref, style, text) => `<c r="${ref}"${style ? ` s="${style}"` : ''} t="inlineStr"><is><t xml:space="preserve">${xml(text).replace(/_(?=x[\da-f]{4}_)/gi, '_x005F_')}</t></is></c>`;
 
 function sheetXml({columns, rows, totalRow}) {
   const out = [];
@@ -44,7 +44,7 @@ function sheetXml({columns, rows, totalRow}) {
       const style = styleOf(cell, columns[c].type, total);
       if (cell.kind === 'text') return textCell(ref, style, cell.text);
       if (cell.kind === 'date') return `<c r="${ref}" s="${style}"><v>${cell.serial}</v></c>`;
-      if (cell.kind === 'formula') return `<c r="${ref}" s="${style}"${cell.words !== undefined ? ' t="str"' : ''}><f>${xml(cell.formula)}</f>${cell.value ? `<v>${plain(cell.value)}</v>` : cell.words !== undefined ? `<v>${xml(cell.words)}</v>` : ''}</c>`;
+      if (cell.kind === 'formula') return `<c r="${ref}" s="${style}"${cell.as ? ` t="${cell.as}"` : ''}><f>${xml(cell.formula)}</f>${cell.raw !== undefined ? `<v>${xml(cell.raw)}</v>` : cell.value ? `<v>${plain(cell.value)}</v>` : ''}</c>`;
       return `<c r="${ref}" s="${style}"><v>${plain(cell.value)}</v></c>`;
     }).join('') + '</row>');
   });
