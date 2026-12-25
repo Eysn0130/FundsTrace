@@ -7,7 +7,7 @@ import re
 from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
-from .materials import reread
+from .materials import left_unread, reread
 from .reversals import left_out
 from .wiki_links import rewrite
 
@@ -224,7 +224,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # Regenerate exact offsets from the hash-verified carrier also for old snapshots.
         spans = []
         blocks = reread(folder, d, with_cells=True, spans=spans)
-        visible.append({**d, "locations": blocks})
+        visible.append({**d, "locations": blocks, "unread": left_unread(d)})
         for number, part in enumerate(d.get("parts") or [d], 1):
             docs[part["id"]] = (d, spans[number-1], number)
 

@@ -2,7 +2,7 @@ import {shieldPipes} from './wiki-links.mjs'
 import React, {useEffect, useId, useLayoutEffect, useRef, useState} from 'react'
 import {citationFocus} from './citation.mjs'
 import {PageFind} from './find.jsx'
-import {selectionInside,passageText,scanBlock} from './find.mjs'
+import {selectionInside,passageText,scanBlock,pageOf} from './find.mjs'
 import {
   ArrowSquareOut, ArrowUpRight, CaretRight, Code, Eye, MagnifyingGlass, MagnifyingGlassMinus,
   MagnifyingGlassPlus, NotePencil, Plus, Sparkle, X, CheckCircle, ArrowCounterClockwise, TextAlignLeft
@@ -81,7 +81,7 @@ function Passage({text,query,focus,coordinate=null}){
 function Worksheet({blocks,query,inspect,focus}){
   const sheets=new Map()
   for(const row of blocks){
-    const sheet=row.where.replace(/ · 第 \d+ 行$/,'')
+    const sheet=row.where.replace(/ · 第 \d+ 行(（隐藏[^（）]*）)?$/,'')
     if(!sheets.has(sheet))sheets.set(sheet,{rows:[],columns:new Set()})
     const {rows,columns}=sheets.get(sheet)
     const fields=new Map()
@@ -104,7 +104,7 @@ function Worksheet({blocks,query,inspect,focus}){
             <th scope="row">{index}</th>
             {letters.map(l=>{
               const cell=fields.get(l)
-              return <td key={l} title={l+index}>
+              return <td key={l} title={l+index+(cell?.stored?' · 存储值 '+cell.stored:'')}>
                 {cell&&<><small><Mark query={focus?'':query}>{cell.coordinate}</Mark></small>
                 <span><Passage text={cell.value} coordinate={cell.coordinate} query={query} focus={focus}/></span></>}</td>
             })}
@@ -369,8 +369,11 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
   const numbered=(source||[]).map((block,i)=>({...block, number:i+1}))
   const shown=onlyCited&&source?passages(page,{...doc,locations:numbered}):numbered
   const blocks=shown.filter(b=>(pinned===null||pinned===b.number-1)&&(passageText(b,filter)+' '+b.where).toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
+  const tableRows=sourceType(doc)==='xlsx'?blocks.filter(b=>b.cells?.length):[]
   if(error)return <p role="alert" className="error">{error}</p>
   if(!source)return <p role="status" className="muted">正在核对原件…</p>
+  // Notes and form fields follow the pages, so a passage's position is not its page.
+  const sheets=source.filter((b,i)=>source.findIndex(x=>pageOf(x)===pageOf(b))===i),leaf=sheets.find(b=>pageOf(b)===number)
   const focus=pinned!==null&&readback.position?.[0]===pinned&&source[pinned]
     ?citationFocus(source[pinned],readback.position):null
   if(pinned!==null&&(!focus||focus.term!==filter))
@@ -391,7 +394,7 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
       <div className="pdf-tools">
         <button type="button" onClick={()=>setNumber(null)}>返回文本</button>
         {!isImage&&<select aria-label="选择 PDF 原页" value={number} onChange={e=>setNumber(Number(e.target.value))}>
-          {source.map((b,i)=><option key={i} value={i+1}>{b.where}</option>)}</select>}
+          {sheets.map(b=><option key={pageOf(b)} value={pageOf(b)}>{b.where}</option>)}</select>}
         <span className="grow"/>
         <IconButton icon={MagnifyingGlassMinus} label="缩小" disabled={zoom<=1} onClick={()=>setZoom(Math.max(1,zoom-.5))}/>
         <IconButton icon={MagnifyingGlassPlus} label="放大" disabled={zoom>=4} onClick={()=>setZoom(Math.min(4,zoom+.5))}/>
@@ -400,9 +403,9 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
         <div className="pdf-zoom scroll" tabIndex={0} aria-label="原页预览">
           {img?<img src={'data:image/png;base64,'+img} alt={doc.name+' 第 '+number+' 页'} style={{width:(zoom*100)+'%'}}/>:<p role="status">生成原页预览…</p>}
         </div>
-        <details className="scan-transcript" open={scanBlock(source[number-1])}>
-          <summary>{scanBlock(source[number-1])?'识别原稿 · 保留原始间距':'本页提取文字'}</summary>
-          <pre className="scroll" tabIndex={0}><Mark query={filter}>{source[number-1].text}</Mark></pre>
+        <details className="scan-transcript" open={scanBlock(leaf)}>
+          <summary>{scanBlock(leaf)?'识别原稿 · 保留原始间距':'本页提取文字'}</summary>
+          <pre className="scroll" tabIndex={0}><Mark query={filter}>{leaf.text}</Mark></pre>
         </details>
       </div></> : <>
       {pinned!==null&&source[pinned]&&<div className="source-jump">
@@ -414,10 +417,10 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
         onChange={e=>{pin(null);setFilter(e.target.value)}}/><small role="status">{blocks.length}/{shown.length}</small></div>
       {!blocks.length&&<p className="muted">{onlyCited?'本页引用范围内没有匹配内容。':'原文中没有匹配内容。'}
         {onlyCited&&<button type="button" className="text-button" onClick={()=>showCited(false)}>在全文中查找</button>}</p>}
-      {sourceType(doc)==='xlsx'&&blocks.length>0&&blocks.every(b=>b.cells?.length)?
-        <Worksheet blocks={blocks} query={filter} inspect={inspect} focus={focus}/>:blocks.map(b=><section className="source-block" key={b.where}><div>
+      {tableRows.length>0&&<Worksheet blocks={tableRows} query={filter} inspect={inspect} focus={focus}/>}
+      {blocks.filter(b=>!tableRows.includes(b)).map(b=><section className="source-block" key={b.where}><div>
         <b>{positionLabel(b.where)}</b><span className="grow"/>
-        {(!doc.frozen||doc.imagePreview)&&(sourceType(doc)==='pdf'||isImage) && <button type="button" onClick={()=>setNumber(b.number)}><Eye size={15} aria-hidden/>{scanBlock(b)?'图文对照':'原页'}</button>}
+        {(!doc.frozen||doc.imagePreview)&&(sourceType(doc)==='pdf'||isImage) && <button type="button" onClick={()=>setNumber(pageOf(b))}><Eye size={15} aria-hidden/>{scanBlock(b)?'图文对照':'原页'}</button>}
         {inspect&&selection?.original===b.where?<button type="button" className="quote-selection" onMouseDown={e=>e.preventDefault()}
           onClick={()=>inspect(selection.block)}><QuoteCiteIcon size={15} aria-hidden/>引用选段</button>:
           inspect&&<IconButton icon={QuoteCiteIcon} label="引用此段到新笔记" onClick={()=>inspect(b)}/>}</div>

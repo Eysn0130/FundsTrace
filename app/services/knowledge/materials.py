@@ -1,4 +1,4 @@
-"""Extract synthetic documents locally, retaining byte identity and the physical source map."""
+"""Extract documents locally, retaining byte identity and the physical source map."""
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
@@ -8,13 +8,14 @@ import datetime
 from decimal import Decimal, InvalidOperation
 import re
 from types import MappingProxyType
+import unicodedata
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from .engine import verify
 
 PLAIN = {".md", ".txt", ".csv"}
-OFFICE = {".docx", ".xlsx"}
+OFFICE = {".docx", ".xlsx", ".pptx"}
 IMAGES = {".jpg", ".jpeg", ".png"}
 ALLOWED = PLAIN | OFFICE | IMAGES | {".pdf"}
 LIMIT = 12 * 1024 * 1024
@@ -25,6 +26,11 @@ MAX_PAGES = 60
 # Keep one physical original and several short, independently verified WeKnora inputs.
 PART_CHARS = 3000
 PART_BYTES = 7500
+# How an original is read. A stored document keeps the reading it was published with, so that its positions stay
+# valid. Reading 1 took only the body of a Word file and refused a workbook for one unusual cell.
+READER = 2
+# Follows the saved result of a formula, which nothing here recalculates.
+FORMULA = "（公式结果）"
 
 
 def validate(name, data):
@@ -32,9 +38,46 @@ def validate(name, data):
             not re.fullmatch(r'[^/\\":<>|?*\x00-\x1f]{1,124}', name) or name.strip() != name):
         raise ValueError("Invalid source file")
     if Path(name).suffix.lower() in PLAIN:
-        source = data.decode("utf-8-sig")
+        source = plain_text(data)
         if not source.strip() or len(source) > TEXT_LIMIT or "\0" in source:
             raise ValueError("Unsupported text size or content")
+
+
+def plain_text(data):
+    """UTF-8, or GB18030 when the bytes are certainly that. Text in another encoding must not turn into other words."""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        try:
+            text = data.decode("gb18030")
+        except UnicodeDecodeError:
+            raise error from None
+        wide = [ch for ch in text if ord(ch) > 127]
+        # Big5, Shift-JIS and Western files often decode too, but into private, unassigned or rare characters.
+        rare = sum(not _common(ch) for ch in wide)
+        if any(unicodedata.category(ch) in ("Co", "Cn", "Cs") or unicodedata.category(ch) == "Cc" and ch not in "\t\r\n\f"
+               for ch in text) or rare * 5 > len(wide):
+            raise error
+        return text
+
+
+def _common(ch):
+    try:
+        return bool(ch.encode("gb2312"))
+    except UnicodeEncodeError:
+        return ch in "€—·～"
+
+
+def tabular(name, where):
+    """Whether a passage is one row of a worksheet or of a table in a document."""
+    suffix = Path(name).suffix.lower()
+    return bool(suffix == ".xlsx" and re.search(r" · 第 \d+ 行(?:（隐藏[^（）]*）)?$", where)
+                or suffix in (".docx", ".pptx") and re.search(r"表 \d+ · 第 \d+ 行$", where))
+
+
+def page_number(where):
+    """The physical page of a PDF passage."""
+    return int(re.match(r"第 (\d+) 页", where)[1])
 
 
 def bitmap(data):
@@ -104,7 +147,7 @@ def spreadsheet_values(data, sheet):
             if cell.get("t", "n") == "n"}
 
 
-def sections(name, data, *, cell_rows=None, scans=None):
+def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=None):
     def scan(index, image):
         from .local_ocr import recognize
         if index not in scans:
@@ -116,7 +159,7 @@ def sections(name, data, *, cell_rows=None, scans=None):
     validate(name, data)
     suffix = Path(name).suffix.lower()
     if suffix in PLAIN:
-        source = data.decode("utf-8-sig")
+        source = plain_text(data)
         if len(source) <= 3500 and len(data) <= 9000:
             yield f"原文 · 第 1 至 {len(source.splitlines())} 行", source
         else:
@@ -139,7 +182,17 @@ def sections(name, data, *, cell_rows=None, scans=None):
                 raise ValueError("Oversized office package")
             if any(x.flag_bits & 1 or x.filename.lower().endswith("vbaproject.bin") for x in z.infolist()):
                 raise ValueError("Encrypted or macro-enabled office file")
-    if suffix == ".xlsx":
+    if suffix in OFFICE and reader > 1:
+        from .office import Slides, Unread, Word
+        found = Unread()
+        if suffix == ".xlsx":
+            from .sheets import Workbook
+            yield from Workbook(data, found).read(cell_rows)
+        else:
+            yield from (Word if suffix == ".docx" else Slides)(data, found).read()
+        if unread is not None:
+            unread.extend(found.lines())
+    elif suffix == ".xlsx":
         from openpyxl import load_workbook
         with closing(load_workbook(BytesIO(data), read_only=True, keep_links=False, data_only=False)) as book:
             if len(book.worksheets) > 12:
@@ -199,15 +252,19 @@ def sections(name, data, *, cell_rows=None, scans=None):
                         yield f"第 {i+1} 页 · 本机识别", text
                     else:
                         yield f"第 {i+1} 页", text
+            if reader > 1:
+                from .pdf_extras import extras
+                yield from extras(pdf, scans, unread)
 
 
-def prepare(name, data, *, with_cells=False, scans=None):
+def prepare(name, data, *, with_cells=False, scans=None, reader=READER, unread=None):
     items = []
     rows = {}
     size = 0
     if scans is None:
         scans = {}
-    for label, text in sections(name, data, cell_rows=rows if with_cells else None, scans=scans):
+    for label, text in sections(name, data, cell_rows=rows if with_cells else None, scans=scans,
+                                reader=reader, unread=unread):
         size += len(text) + len(label) + 5
         if size > TEXT_LIMIT + 30:
             raise ValueError("Source exceeds trial context")
@@ -221,14 +278,18 @@ def prepare(name, data, *, with_cells=False, scans=None):
     if suffix in PLAIN:
         # Named .csv, the engine would also summarize the table with the chat model (its data-table task), even
         # when only indexing, and index that model text beside the original. The same bytes go in as text.
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            data = plain_text(data).encode()  # the engine reads UTF-8 alone
         return (name + ".txt" if suffix == ".csv" else name), data, items
     md = "\n\n".join(f"## {s['where']}\n\n{s['text']}" for s in items)
     return name + ".md", md.encode(), items
 
 
-def carriers(name, data, *, scans=None, with_cells=False, spans=None):
+def carriers(name, data, *, scans=None, with_cells=False, spans=None, reader=READER, unread=None):
     """Partition the engine projection. Never splice or renumber physical pages, rows or cells."""
-    engine, raw, blocks = prepare(name, data, scans=scans, with_cells=with_cells)
+    engine, raw, blocks = prepare(name, data, scans=scans, with_cells=with_cells, reader=reader, unread=unread)
     if len(raw) <= 9000 and len(raw.decode("utf-8-sig")) <= 3500:
         if spans is not None:
             spans.append([(i,0,len(row["text"])) for i,row in enumerate(blocks)])
@@ -279,15 +340,16 @@ def reread(folder, item, *, with_cells=False, spans=None):
     data = read_original(folder, item)
     # Reading a published version must never run OCR again or create fresh evidence.
     scans = MappingProxyType(item.get("scans", {}))
+    reader = item.get("reader", 1)
     if item.get("parts"):
-        parts, blocks = carriers(item["name"], data, with_cells=with_cells, scans=scans, spans=spans)
+        parts, blocks = carriers(item["name"], data, with_cells=with_cells, scans=scans, spans=spans, reader=reader)
         actual = [(name, sha256(buf).hexdigest(), anchors) for name, buf, anchors in parts]
         expected = [(part["engine_name"],part["engine_sha256"],part["positions"]) for part in item["parts"]]
         if actual != expected or scans != item.get("scans", {}):
             raise ValueError("Changed source projection")
     else:
         # Older trials stored a single carrier, including for a 3,500-character plain file.
-        name, buf, blocks = prepare(item["name"], data, with_cells=with_cells, scans=scans)
+        name, buf, blocks = prepare(item["name"], data, with_cells=with_cells, scans=scans, reader=reader)
         if spans is not None:
             spans.append([(i,0,len(row["text"])) for i,row in enumerate(blocks)])
         if sha256(buf).hexdigest() != item.get("engine_sha256", item["sha256"]):
@@ -308,6 +370,13 @@ def save_original(folder, sha, data):
         with target.open("xb") as f:
             f.write(data)
     verify(target, sha)
+
+
+def left_unread(doc):
+    """What the reading of a stored document left out, for its row in the library."""
+    if doc.get("reader", 1) == 1 and Path(doc["name"]).suffix.lower() == ".docx":
+        return ["正文以外的内容（按旧版读法导入）"]
+    return doc.get("unread") or []
 
 
 class SourceUnavailable(ValueError):

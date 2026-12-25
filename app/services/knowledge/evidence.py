@@ -9,7 +9,7 @@ from typing import NamedTuple
 from . import amount_binding
 from .amount_binding import (CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, RESERVATION, WHEN, period,
                              same_subject, subjects, visible_text)
-from .materials import read_original, reread
+from .materials import FORMULA, read_original, reread
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 TECH = re.compile(r"(?i)[（(]?\s*(?:(?:knowledge(?:_base)?[_ ]?id|chunk[_ ]?id|(?:知识(?:库)?|分块|文档)\s*ID)"
@@ -1020,9 +1020,11 @@ def _coded(text):
 
 
 def _unfold(text, answer=False):
-    """A bracketed remark becomes a clause of its own, after the clause it interrupts."""
+    """A bracketed remark becomes a clause of its own, after the clause it interrupts.
+
+    The reader's own mark on a formula's saved result is no remark of the original."""
     return _ASIDE.sub(lambda m: m[1] + m[2] if _PLAIN_ASIDE.fullmatch(m[1]) or (
-        answer and _SORT.fullmatch(m[1])) else f"{m[2]}，{m[1]}", text)
+        answer and _SORT.fullmatch(m[1])) else f"{m[2]}，{m[1]}", text.replace(FORMULA, ""))
 
 
 def _settle(text):
