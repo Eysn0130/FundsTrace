@@ -3810,6 +3810,9 @@ def decide(facts, unlocated, failed=()):
             # A row without an account leaves these balances unread. They still show what the signs of the others
             # mean, and whether a card owes them.
             seen = _chain_movements(members, (), chain_breaks(members, paired))
+            if folded:
+                fresh = printed_once(members)
+                seen = table_restorations.spread(_chain_movements(fresh, (), chain_breaks(fresh, paired)), folded) | seen
             placed = {row: chain_direction(fact, seen) for fact in members if (row := fact["row"]) in chain}
         owed, unsure, doubted, denied = _owed_by_kind(members, placed)
         chain.update((fact["row"], chain_direction(fact, proven, liability=True)) for fact in members if fact["row"] in owed)
@@ -4095,6 +4098,18 @@ def decide(facts, unlocated, failed=()):
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
     # keeps its own, as does a row paired with its reversal and one that waits.
+    # Before that, a row printed again moves as its first print, whatever stands about it.
+    for key, row in folded.items():
+        first, outcomes = (key[0], row), fallback if key in fallback else final
+        if key in paired or first in paired or key in rescue or first in rescue:
+            continue
+        told, own = (final.get(at) or fallback.get(at) or (("direction", by_key[at]["direction"], by_key[at]["basis"])
+                                                           if by_key[at]["status"] == DECIDED else ("question",)) for at in (first, key))
+        if told[0] == own[0] == "direction" and told[1] != own[1]:
+            outcomes[key] = told
+            taken.pop(key, None)
+            if first not in minuses:
+                minuses.discard(key)
     twins = defaultdict(list)
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():

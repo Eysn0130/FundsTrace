@@ -649,3 +649,36 @@ def test_a_row_printed_again_is_no_second_proof_of_what_a_sign_means(why):
     plan = table_import.parse(_csv(["交易时间", "卡号", "商户名称", "交易金额", "摘要", "余额"], table), suffix=".csv",
                               _amount_sign=True, _structure_reading=True)
     assert any("amount_sign_question" in record["details"] for record in plan["records"])
+
+
+def _signed_ways(headers, table):
+    """[(the row, the way it counts or None)]"""
+    from app import table_import
+    plan = table_import.parse(_csv(headers, table), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    flows = {row["_source_row"]: "in" if row["payee_account"] == "0000CARD1" else "out" for row in plan["rows"]}
+    return [flows.get(record["record_no"]) for record in plan["records"] if record["disposition"] != "auxiliary"]
+
+
+def test_a_table_with_a_row_of_no_account_reads_alike_printed_twice():
+    """The latest first and each row twice: only the second print stands beside the row before it."""
+    rows, balance = [], 3000
+    for at in range(12):
+        moved = (1 if at % 3 == 2 else -1) * (20 + 7 * at)
+        balance += moved
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "" if at == 5 else "0000CARD1", B, f"{moved}.00", "转账", f"{balance}.00"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "摘要", "余额"]
+    once = _signed_ways(headers, rows[::-1])
+    assert sum(map(bool, once)) == 11
+    assert _signed_ways(headers, [row for row in rows[::-1] for _ in range(2)]) == [way for way in once for _ in range(2)]
+
+
+def test_a_row_printed_again_under_a_header_of_its_own_moves_as_its_first():
+    """No row beside the copies names what the balance is; the first print has told."""
+    rows, balance = [], 3000
+    for at in range(12):
+        balance += 20 + 7 * at
+        rows.append([f"2030-01-{at + 1:02d} 10:00:00", "0000CARD1", B, f"{20 + 7 * at}.00", "消费" if at in (4, 6, 7) else "转账",
+                     f"{balance}.00"])
+    headers = ["交易时间", "卡号", "商户名称", "交易金额", "交易类型", "余额"]
+    ways = _signed_ways(headers, [*rows, headers, rows[2], rows[3]])
+    assert ways[1:12] == ["out"] * 11 and ways[-2:] == ["out", "out"]
