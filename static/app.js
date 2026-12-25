@@ -5301,10 +5301,10 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   const filtered = !fullScene && typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
-  view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
+  view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending, g.nodes),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
-  view.mirrorDotNodes = mirrorDotNodeHits(g.edges, full.mirror_pending);
+  view.mirrorDotNodes = mirrorDotNodeHits(g.nodes, g.edges, full.mirror_pending);
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length
     || view.mirrorDotNodes.get(n.account)?.has(line.label))).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
@@ -7403,7 +7403,7 @@ const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current
  * two records sit on two edges (a counterparty's card on one ledger, its
  * owner's account on the other, linked by name only: F34) marks both, each
  * opening at its own record. */
-function mirrorDotEdgeHits(edges, pending) {
+function mirrorDotEdgeHits(edges, pending, nodes) {
   const groups = [], hits = new Map();
   for (const group of pending || []) {
     if (group?.group_key == null) continue;
@@ -7415,7 +7415,7 @@ function mirrorDotEdgeHits(edges, pending) {
     groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
-  const drawn = mirrorDrawnIds(edges, pending);
+  const drawn = mirrorDrawnIds(edges, nodes);
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
@@ -7526,8 +7526,9 @@ async function openDirectionQuestion(id) {
 }
 
 // The records drawn: on an edge, or on their own account's subtotal line when they name no counterparty.
-function mirrorDrawnIds(edges, pending) {
-  const drawn = new Set((pending || []).flatMap(group => Object.keys(group?.subtotals || {})));
+// Both are read off this drawing, so a time window or a hidden account takes its records away.
+function mirrorDrawnIds(edges, nodes) {
+  const drawn = new Set((nodes || []).flatMap(node => (node.terminal_subtotals || []).flatMap(line => (line.pair_members || []).map(String))));
   for (const edge of edges || []) {
     if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
   }
@@ -7537,22 +7538,24 @@ function mirrorDrawnIds(edges, pending) {
 /* An undecided same-pair group with a record that names no counterparty: that
  * record has no edge, so the dot sits on its account's subtotal line. As on an
  * edge, both records of an open pair must be drawn. Account -> label -> hits. */
-function mirrorDotNodeHits(edges, pending) {
-  const drawn = mirrorDrawnIds(edges, pending), nodes = new Map();
+function mirrorDotNodeHits(nodes, edges, pending) {
+  const drawn = mirrorDrawnIds(edges, nodes), marked = new Map(), groups = new Map();
   for (const group of pending || []) {
-    if (group?.group_key == null || !group.subtotals) continue;
-    const open = Array.isArray(group.open_pairs) ? group.open_pairs.map(pair => pair.map(String)) : null;
-    const sides = [group.payer_ids, group.payee_ids].map(ids => (ids || []).map(String));
-    for (const [id, spot] of Object.entries(group.subtotals)) {
-      const asked = open ? open.some(pair => pair.includes(id) && pair.every(member => drawn.has(member)))
-        : sides.every(ids => ids.some(member => drawn.has(member)));
-      if (!asked) continue;
-      const lines = nodes.get(spot.account) || new Map(), hits = lines.get(spot.label) || [];
-      if (!hits.some(hit => hit.group_key === group.group_key)) hits.push({ group_key: group.group_key, anchor: id });
-      nodes.set(spot.account, lines.set(spot.label, hits));
-    }
+    if (group?.group_key == null) continue;
+    for (const id of [...(group.payer_ids || []), ...(group.payee_ids || [])]) groups.set(String(id), group);
   }
-  return nodes;
+  for (const node of nodes || []) for (const line of node.terminal_subtotals || []) for (const id of (line.pair_members || []).map(String)) {
+    const group = groups.get(id);
+    if (!group) continue;
+    const asked = Array.isArray(group.open_pairs)
+      ? group.open_pairs.some(pair => pair.map(String).includes(id) && pair.every(member => drawn.has(String(member))))
+      : [group.payer_ids, group.payee_ids].every(ids => (ids || []).some(member => drawn.has(String(member))));
+    if (!asked) continue;
+    const lines = marked.get(node.account) || new Map(), hits = lines.get(line.label) || [];
+    if (!hits.some(hit => hit.group_key === group.group_key)) hits.push({ group_key: group.group_key, anchor: id });
+    marked.set(node.account, lines.set(line.label, hits));
+  }
+  return marked;
 }
 
 function mergeDotHits(...maps) {

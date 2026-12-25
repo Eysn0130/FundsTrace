@@ -5516,6 +5516,14 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
     return result
 
 
+def waiting_members(case_id, canvas_id):
+    """The records on this canvas that stand in an undecided group."""
+    return {row["flow_id"] for row in db.q_raw("""select m.flow_id from mirror_group_members m
+        join mirror_groups g on g.case_id=m.case_id and g.group_key=m.group_key and g.verdict is null
+        join tracked_flows t on t.case_id=m.case_id and t.flow_id=m.flow_id and t.canvas_id=?
+        where m.case_id=?""", [canvas_id, case_id])}
+
+
 def groups_for_rows(case_id, flow_ids):
     """Groups touching these records, with their current verdict (context modal)."""
     if not flow_ids:

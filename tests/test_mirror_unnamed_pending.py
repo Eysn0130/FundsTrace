@@ -37,6 +37,12 @@ def _flows(cid):
 LATER = {"_0": "2041-03-15 10:01:30", "_9": "SYN-Z105"}
 
 
+def _waiting(nodes):
+    """Where the canvas can mark each record of an open question that has no edge."""
+    return {flow_id: (node["account"], line["label"]) for node in nodes for line in node.get("terminal_subtotals", ())
+            for flow_id in line.get("pair_members", ())}
+
+
 @pytest.mark.parametrize("ours,theirs", [
     ([BEFORE, _blank(PAID), AFTER], [GOT, SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(GOT), SPENT]),
@@ -54,7 +60,8 @@ def test_the_two_records_wait_together_until_answered(client, make_case, ours, t
     assert sorted(map(int, group["member_ids"])) == pair
     # The one that names nobody is on its account's subtotal line; one that writes a name has an edge from that name.
     [blank] = [row for row in (ours[1], theirs[0]) if row[3] == ""]
-    assert [(spot["account"], spot["label"]) for spot in group.get("subtotals", {}).values()] == (
+    waiting = _waiting(graph["nodes"])
+    assert set(waiting) <= set(map(str, pair)) and list(waiting.values()) == (
         [] if blank[4] else [(blank[1], "无对手方支出" if blank is ours[1] else "无对手方收入")])
     [edge] = [edge for edge in graph["edges"] if (edge["source"], edge["target"]) == (A, B)]
     assert (edge["cnt"], edge["total"]) == (1, "43.00")
@@ -97,7 +104,7 @@ def test_two_that_name_nobody_wait_by_one_bank_number(client, make_case, answer)
     assert sorted(map(int, group["member_ids"])) == pair
     # Nothing says who paid whom until the two are judged one: each record is on its own account's subtotal line.
     assert line(graph) == []
-    assert group["subtotals"] == {str(pair[0]): {"account": A, "label": "无对手方支出"}, str(pair[1]): {"account": B, "label": "无对手方收入"}}
+    assert _waiting(graph["nodes"]) == {str(pair[0]): (A, "无对手方支出"), str(pair[1]): (B, "无对手方收入")}
     if answer:
         assert decide(client, cid, group, answer).status_code == 200
         graph = track_all(client, cid)
@@ -305,3 +312,24 @@ def test_a_card_kept_apart_waits_with_the_record_that_names_nobody(client, make_
     for answer, count in (("same", 3), ("separate", 4), ("same", 3)):
         assert decide(client, cid, group, answer).status_code == 200
         assert flows() == count and track_all(client, cid)["mirror_pending"] == []
+
+
+@pytest.mark.parametrize("scope", ["all", "visible"])
+def test_a_time_window_marks_only_the_records_it_counts(client, make_case, scope):
+    cid = _case(client, make_case, [BEFORE, _blank(PAID), AFTER], [_blank(GOT, **{"_0": GOT[0][:-2] + "50"}), SPENT])
+    payer, payee = map(str, _flows(cid))
+    track_all(client, cid)
+
+    def waiting(**window):
+        body = {"case_id": cid, "include_undated": False, **window}
+        if scope == "visible":
+            body.update(scope="visible", visible_accounts=[A, B], visible_edges=[])
+        drawn = client.post("/api/graph/view", json=body)
+        assert drawn.status_code == 200, drawn.text
+        whole = client.post("/api/canvas/investigation/time", json=body)
+        assert whole.status_code == 200, whole.text
+        assert _waiting(whole.json()["nodes"]) == _waiting(drawn.json()["nodes"])
+        return _waiting(whole.json()["nodes"])
+    day = PAID[0][:10]
+    assert set(waiting(start=f"{day} 00:00:00", end=f"{day} 23:59:59")) == {payer, payee}
+    assert set(waiting(start=f"{day} 00:00:00", end=PAID[0])) == {payer}

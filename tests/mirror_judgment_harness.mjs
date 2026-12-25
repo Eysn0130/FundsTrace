@@ -700,27 +700,33 @@ for (const side of ['mirror', 'same-side']) for (const verdict of ['same', 'sepa
 }
 
 test('a pair with a record that names nobody is marked on its account\'s subtotal line, and on the edge of the other', () => {
-  const h = harness([]), blank = (key, subtotals, more) => ({ ...group(key, '10', '13'), open_pairs: [['10', '13']], subtotals, ...more });
-  const marks = (edges, pending) => [...h.run('mirrorDotNodeHits')(edges, pending)].map(([account, lines]) =>
+  const h = harness([]), open = more => ({ ...group('g1', '10', '13'), open_pairs: [['10', '13']], ...more });
+  const node = (account, label, ...members) => ({ account, terminal_subtotals: [{ label: '取现' }, { label, pair_members: members }] });
+  const marks = (nodes, edges, pending) => [...h.run('mirrorDotNodeHits')(nodes, edges, pending)].map(([account, lines]) =>
     [account, ...[...lines].map(([label, hits]) => [label, ...hits.map(hit => `${hit.group_key}@${hit.anchor}`)])]);
-  const payee = { 13: { account: 'B', label: '无对手方收入' } }, both = { 10: { account: 'A', label: '无对手方支出' }, ...payee };
+  const dots = (nodes, edges, pending) => [...h.run('mirrorDotEdgeHits')(edges, pending, nodes).keys()];
+  const payer = node('A', '无对手方支出', '10'), payee = node('B', '无对手方收入', '13');
   const edge = [{ source: 'A', target: 'B', ids: ['10'] }];
-  assert.deepEqual(h.dots(edge, [blank('g1', payee)]), ['A=>B']);
-  assert.deepEqual(marks(edge, [blank('g1', payee)]), [['B', ['无对手方收入', 'g1@13']]]);
-  assert.deepEqual(h.dots([], [blank('g1', both)]), []);
-  assert.deepEqual(marks([], [blank('g1', both)]), [['A', ['无对手方支出', 'g1@10']], ['B', ['无对手方收入', 'g1@13']]]);
-  // The other record is outside the window, or the pair was told apart: no dot.
-  assert.deepEqual(marks([], [blank('g1', payee)]), []); assert.deepEqual(h.dots(edge, [blank('g1', undefined)]), []);
-  assert.deepEqual(marks(edge, [blank('g1', payee, { open_pairs: [] })]), []);
+  assert.deepEqual(dots([payee], edge, [open()]), ['A=>B']);
+  assert.deepEqual(marks([payee], edge, [open()]), [['B', ['无对手方收入', 'g1@13']]]);
+  assert.deepEqual(dots([payer, payee], [], [open()]), []);
+  assert.deepEqual(marks([payer, payee], [], [open()]), [['A', ['无对手方支出', 'g1@10']], ['B', ['无对手方收入', 'g1@13']]]);
+  // The other record is outside the window, its account is hidden, or the pair was told apart: no dot on either.
+  assert.deepEqual(marks([payee], [], [open()]), []);
+  assert.deepEqual(marks([payer, node('B', '无对手方收入')], [], [open()]), []);
+  assert.deepEqual(dots([node('B', '无对手方收入')], edge, [open()]), []);
+  assert.deepEqual(marks([payee], edge, [open({ open_pairs: [] })]), []);
+  assert.deepEqual(marks([payee], edge, []), []);
   // A group too large to list its pairs.
-  assert.deepEqual(marks(edge, [blank('g1', payee, { open_pairs: null })]), [['B', ['无对手方收入', 'g1@13']]]);
+  assert.deepEqual(marks([payee], edge, [open({ open_pairs: null })]), [['B', ['无对手方收入', 'g1@13']]]);
 });
 
 test('a dot on a subtotal line opens its group at that line\'s record, even after waiting', async () => {
-  const pending = { ...group('g1', '10', '13'), open_pairs: [['10', '13']], subtotals: { 13: { account: 'B', label: '无对手方收入' } } };
+  const pending = { ...group('g1', '10', '13'), open_pairs: [['10', '13']] };
   const h = harness([pending]);
   h.state.graphView = { mirrorDotEdges: new Map([['A=>B', [{ group_key: 'g1', anchor: '10' }]]]),
-    mirrorDotNodes: h.run('mirrorDotNodeHits')([{ source: 'A', target: 'B', ids: ['10'] }], [pending]) };
+    mirrorDotNodes: h.run('mirrorDotNodeHits')([{ account: 'B', terminal_subtotals: [{ label: '无对手方收入', pair_members: ['13'] }] }],
+      [{ source: 'A', target: 'B', ids: ['10'] }], [pending]) };
   h.request('dot', h.state.graphView.mirrorDotNodes.get('B').get('无对手方收入')); await wait();
   assert.deepEqual(h.opened, ['13']);
 });
