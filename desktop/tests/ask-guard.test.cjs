@@ -123,7 +123,7 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
     ...['findstr 甲 说明.txt > out.txt', 'Get-Content 说明.txt | Out-File out.txt', 'Copy-Item 汇总.xlsx 汇总-副本.xlsx', 'python - <<EOF\nwb = load_workbook("汇总.xlsx")\nwb.save("新汇总.xlsx")\nEOF', 'python -c "a = open(\'说明.txt\').read(); open(\'new.csv\', \'w\').write(a)"',
       'Get-Content 说明.txt 2>$null', 'grep 甲 说明.txt 2>/dev/null', "awk -F, '$3>100' 说明.txt"].map(command => [WRITE, bash(command), '']),
     // What only looks like reading.
-    ...['echo x > ./说明.txt', 'cd sub && echo x > ../说明.txt', 'echo x > 2024-01.csv', 'python -c "open(\'说明.txt\', encoding=\'utf-8\', mode=\'w\')"', 'Set-Content -Value "sort by date" -Path 说明.txt', "sed -i 's/cat /dog /' 说明.txt"]
+    ...['echo x > ./说明.txt', 'bash -c "echo x > 说明.txt"', 'cmd /c "copy /y a.txt 说明.txt"', 'powershell -Command "Get-Content a.txt | Set-Content 说明.txt"', 'cd sub && echo x > ../说明.txt', 'echo x > 2024-01.csv', 'python -c "open(\'说明.txt\', encoding=\'utf-8\', mode=\'w\')"', 'Set-Content -Value "sort by date" -Path 说明.txt', "sed -i 's/cat /dog /' 说明.txt"]
       .map(command => [WRITE, bash(command), /改动已有文件/]),
     ['把保存在 说明.txt 里的流水汇总，导出成新表格', write('说明.txt'), /改动已有文件/],
     // Ordinary searching and working.

@@ -81,10 +81,10 @@ const REMOVED = /\bos\.(?:remove|unlink|rmdir|removedirs)\b|\brmtree\b|(?:\.|::)
 const WRITES = />|\b(?:export-csv|export-clixml|set-content|add-content|out-file|copy-item|cp|copy|xcopy|robocopy|tee|sed\s+-i|new-item)\b|(?:\.|::)(?:save|to_excel|to_csv|write\w*|SaveAs\w*|appendall\w*|copy)\s*\(|\bopen\s*\([^)]*["'][wax]b?\+?["']/i;
 const QUOTED = `(?:"[^"\\n]*"|'[^'\\n]*')`, ONLY_READ = [
   /\d?>\s*(?:&\s*\d|\$null\b|nul\b|\/dev\/null\b)|>(?==?\s*\d+(?:\.\d+)?(?![\w.\-\\/\u0080-\uffff]))/gi, new RegExp(`\\b(?:read_\\w+|load_\\w+|Document|Presentation)\\s*\\(\\s*r?${QUOTED}`, 'g'),
-  new RegExp(`\\bopen\\s*\\(\\s*r?${QUOTED}(?=\\s*(?:\\)|,\\s*(?:(?:encoding|newline|errors)\\b(?![^)\\n]*\\bmode\\b)|(?:mode\\s*=\\s*)?["']r[bt]?["'])))`, 'g'),
+  new RegExp(`\\bopen\\s*\\(\\s*r?${QUOTED}(?=\\s*(?:\\)|,\\s*(?:(?:encoding|newline|errors)\\b(?![^)]*\\bmode\\b)|(?:mode\\s*=\\s*)?["']r[bt]?["'])))`, 'g'),
   /(?<=(?:^|[;&|\n({=]|-l?c ["'])[^\S\n]{0,8})(?:get-content|gc|cat|type|findstr|grep|rg|head|tail|sort(?![^|;&\n]*\s[-/]o)|select-string|import-csv|awk(?![^|;&\n]*inplace)|dir|ls)[^\S\n]+(?![=.])[^|;&\n>)]*/gi];
-/** A command without what it only reads: the names left are those it may write. A copy counts under its new name. */
-const written = command => ONLY_READ.reduce((text, one) => text.replace(one, ' '), command).replace(/(?<![-\w.])(?:copy|cp|copy-item)[^\S\n]+(?:[-\/]\w+[^\S\n]+)*("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)[^\S\n]+(?:-destination[^\S\n]+)?("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)/gi, (_all, from, to) => `> ${to} "${unquote(to)}/${path.win32.basename(unquote(from))}"`);
+/** A command, also one in quotes for another shell, without what it only reads: the names left are those it may write. A copy counts under its new name. */
+const written = command => ONLY_READ.reduce((text, one) => text.replace(one, ' '), command.replace(/(?<=\s(?:-l?c|\/c|-command)[^\S\n]{1,8})(?:"([^"\n]*)"|'([^'\n]*)')/gi, (_all, a, b) => `\n${a ?? b}\n`)).replace(/(?<![-\w.])(?:copy|cp|copy-item)[^\S\n]+(?:[-\/]\w+[^\S\n]+)*("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)[^\S\n]+(?:-destination[^\S\n]+)?("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)/gi, (_all, from, to) => `> ${to} "${unquote(to)}/${path.win32.basename(unquote(from))}"`);
 // The files a script says it writes: open('x', 'w'), book.save('x').
 const OUTPUT = /\bopen\s*\(\s*r?["']([^"'\n]+)["']\s*,\s*(?:mode\s*=\s*)?["'](?:[wax]|rb?\+)|(?:\.|::)(?:save|to_excel|to_csv|write\w*|saveas\w*)\s*\(\s*r?["']([^"'\n]+)["']/gi;
 const SCRIPT = /(?<![^\s"'`;|&<>()=,])(?:[^\s"'`;|&<>()]|\\ ){1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs|wsf|rb|pl|php|lua|r)\b|"[^"\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)"|'[^'\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)'/gi;
