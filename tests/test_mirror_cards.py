@@ -6,7 +6,9 @@ import pytest
 
 from app import analysis_snapshot, db, mirror_cards, mirror_pairs
 from test_folder_evidence import accepted, account, table, transaction
+from test_cross_source_support import register
 from test_mirror_pending_groups import export_import
+from test_own_account_transfers import _feedback
 
 A, B, D, SHOP = "7000000000000101", "7000000000000202", "7000000000000303", "7000000000000909"
 CA, CB, CB2 = "6222000011110001", "6222000011110002", "6222000011110003"
@@ -445,3 +447,25 @@ def test_the_own_numbers_of_a_large_case_are_read_within_a_small_memory(client, 
         db.x(f"set memory_limit='{limit}'")
     ids = list(range(50, every, 50))
     assert found == (ids, [str(6222000000000000 + n) for n in ids], [True] * len(ids))
+
+
+def _feedback_book(own, flag, columns, *, chains=True):
+    """The same transfer in a bank feedback table, which is read by its own rules and keeps no identity cells."""
+    moved = 1000 + (300 if flag == "进" else -300)
+    return f"流水{own[-3:]}.csv", _feedback(columns, [
+        ("2041-03-14 09:00:00", SHOP, "丁", "进", "1.00", "1000.00", f"S{own[-3:]}1"),
+        ("2041-03-15 10:00:00", CB, "合成戊", flag, "300.00", f"{moved}.00" if chains else "", f"S{own[-3:]}2"),
+        ("2041-03-16 09:00:00", SHOP, "丁", "进", "1.00", f"{moved + 1}.00" if chains else "", f"S{own[-3:]}3")], own=own, card=CB, holder="")
+
+
+@pytest.mark.parametrize("columns,chains,after", [(31, True, (["card"], 1, 0)), (37, True, (["card"], 1, 0)), (31, False, ([], 2, 1))])
+def test_a_bank_feedback_table_says_its_own_card_too(client, make_case, columns, chains, after):
+    """Found on a real case: imported by itself such a table has no evidence of its parties either."""
+    cid = make_case("SYN feedback tables of one card")
+    for own, flag in ((A, "出"), (B, "进")):
+        register(client, cid, _feedback_book(own, flag, columns, chains=chains or own == A))
+    assert db.q_raw("select 1 from import_identity_cells where case_id=?", [cid]) == []
+    assert db.q_raw("""select 1 from import_records where case_id=? and contains(details_json,'"resolution_evidence"')""", [cid]) == []
+    assert _state(client, cid) == after
+    _, restored = export_import(client, cid)
+    assert _state(client, restored) == after

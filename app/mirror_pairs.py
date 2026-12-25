@@ -2725,6 +2725,11 @@ def _pending_candidates(case_id, used, classes=None):
                 union select c.id from carded c join loose l on l.id=c.id join named n on n.own_name=l.counter_name
                     where n.account<>c.account and l.counter not in (select account from own)
                 union select c.id from carded c join digits d on d.id=c.id where d.account<>c.account
+            ), carded_names as materialized (
+                -- Few rows, found by themselves: met with every ledger row in one join, whatever its order, a case of
+                -- a hundred thousand records took more than the budget.
+                select l.*,n.account from loose l join carded c on c.id=l.id join named n on n.own_name=l.counter_name
+                where l.id in (select id from ambiguous) and l.counter not in (select account from own)
             ), opposite as (
                 select l.id partial_id,o.id from loose l join (from digits union from contested) d on d.id=l.id
                     join base o on case when o.paying then o.payer_account else o.payee_account end=d.account
@@ -2734,10 +2739,7 @@ def _pending_candidates(case_id, used, classes=None):
                 where l.id in (select id from ambiguous)
                 union select partner,id from unnamed where partner in (select id from ambiguous)
                 union select id,peer_id from carded where id in (select id from ambiguous)
-                -- The few rows on the right, which is held.
-                union select l.id,o.id from base o join (
-                    select l.*,n.account from loose l join carded c on c.id=l.id join named n on n.own_name=l.counter_name
-                    where l.id in (select id from ambiguous) and l.counter not in (select account from own)) l
+                union select l.id,o.id from base o join carded_names l
                     on case when o.paying then o.payer_account else o.payee_account end=l.account and o.amount=l.amount and o.currency=l.currency
                     and case when l.paying then o.payer_account=l.payer_account and o.payee_account=l.account
                              else o.payee_account=l.payee_account and o.payer_account=l.account end

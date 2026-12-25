@@ -136,8 +136,9 @@ def _moves_of(case_id):
 def _own_numbers(case_id):
     """(records, numbers, whether the number is read or taken to be the card), side by side: what each record writes as
     its other end where that is its own number or card, which an import leaves out (own_transfers). The card may be
-    another account's too. The cells say it; a restored case has none, and its records' own evidence does. A table
-    that keeps neither says only that the number is the row's own: the card printed beside it may be meant."""
+    another account's too. The cells say it; a restored case and a bank table read by its own rules have none, and there
+    the record's own evidence does, or the row its posting kept, whose other end is that cell as written. A table
+    that keeps none says only that the number is the row's own: the card printed beside it may be meant."""
     cell = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + name)} then c.{name} end"
                                   for name in ("card_value", "account_value", "joined_value")) + ")"
     # A large case joins in the order written and holds the right side: the few records stand there, whatever is read of
@@ -147,14 +148,17 @@ def _own_numbers(case_id):
     found = {row["flow_id"]: (row["number"], True) for row in db.q_raw(f"""with {wanted}
         select w.flow_id,min({cell}) number from import_identity_cells c join w on w.source_id=c.source_id and w.source_row=c.record_no
         where c.case_id=? and c.side='counter' group by w.flow_id having count(distinct {cell})=1""", [case_id] * 3)}
-    far = "json_extract_string(r.details_json,'$.resolution_evidence')::json->('$.endpoints.' || case w.direction when 'out' then 'payee' else 'payer' end)"
+    side = "case w.direction when 'out' then 'payee' else 'payer' end"
+    far = f"json_extract_string(r.details_json,'$.resolution_evidence')::json->('$.endpoints.' || {side})"
+    kept = "json_extract_string(r.details_json,'$.source_ledger_evidence')::json"
     bare = db.q_raw(f"""with {wanted}, celled as materialized (
             select distinct c.source_id,c.record_no from import_identity_cells c join w on w.source_id=c.source_id and w.source_row=c.record_no
             where c.case_id=?
         ), bare as materialized (
             select w.* from w left join celled c on c.source_id=w.source_id and c.record_no=w.source_row where c.source_id is null
         ), said as (
-            select w.flow_id,coalesce(nullif({far}->>'$.card',''),nullif({far}->>'$.account','')) said
+            select w.flow_id,coalesce(nullif({far}->>'$.card',''),nullif({far}->>'$.account',''),
+                case when {kept}->>'$.direction'=w.direction then nullif({kept}->>('$.row.' || {side} || '_account'),'') end) said
             from import_records r join bare w on w.source_id=r.source_id and w.source_row=r.record_no where r.case_id=?
         ), printed as (
             select p.flow_id,p.own_card from flow_source_cards p where p.case_id=? and p.flow_id in (select flow_id from bare)
@@ -358,6 +362,7 @@ class _Step:
             row["cls"] = row["id"]
             row["other"] = row["payee_account" if _paying(row) else "payer_account"]
             row["card"] = _whole(row["number"])
+            row["own"] = row["sure"] is not None or row["card"] is not None and row["card"] in map(_whole, row["own_cards"] or ())
             row["may"] = set() if row["inside"] else (
                 self.links.of(row["card"]) | ({row["other"]} & self.links.own)) - {row["self_account"]}
             row["nobody"] = not row["may"] and row["card"] is None
@@ -456,7 +461,7 @@ class _Step:
     def _one_card(row, other):
         """Whether both rows write, as the other end, the card their own books print: one card of two accounts, whomever
         the account table gives it to. The balances must show the two books each moved (_booked)."""
-        return row["sure"] is not None and other["sure"] is not None and row["card"] == other["card"]
+        return row["own"] and other["own"] and row["card"] == other["card"]
 
     def _booked(self, found, read):
         """The payer record IDs of the pairs of one card (_one_card) whose books do not both show the move: each chains
@@ -502,7 +507,7 @@ class _Step:
 
     def _stands(self, payer, payee):
         # Cash, a fee or interest is no transfer by the bank's own column; a card taken to be meant is not read.
-        if any(row["sure"] is False or row["sure"] and row["kind"] != "other" for row in (payer, payee)):
+        if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
             return False
         ids = payer["id"], payee["id"]
         tied = self._tied(payer, payee), self._tied(payee, payer)
