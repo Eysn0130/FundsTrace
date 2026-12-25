@@ -177,8 +177,7 @@ def test_a_bound_currency_cell_reads_the_yuan_sign_as_cny_and_nothing_unlisted(
         assert funds(client, cid) == (1, [{"currency": value, "amount": "12.34"}])
 
 
-@pytest.mark.parametrize("value,booked", [("USD", None), ("美元", None), ("XYZ", None), ("", "12.34"),
-                                          ("人民币", "12.34"), ("CNY", "12.34")])
+@pytest.mark.parametrize("value,booked", [("XYZ", None), ("", "12.34"), ("人民币", "12.34"), ("CNY", "12.34")])
 def test_another_currency_like_column_of_the_row_decides_a_blank_cell(client, make_case, value, booked):
     cid = make_case("Synthetic blank cell beside an account currency")
     source = register(client, cid, ("plain.csv", f"{HEAD},币种,账户币种\n{ROW},,{value}\n".encode()))
@@ -190,6 +189,14 @@ def test_another_currency_like_column_of_the_row_decides_a_blank_cell(client, ma
         assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
         assert row["details"]["reason"] == "原表第 6 列像币种栏，现有依据无法核实，金额待核。"
         assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("value", ["USD", "美元"])
+@pytest.mark.parametrize("headings,blank", [("币种,账户币种", ","), ("币种,币种名称", ","), ("账户币种", "")])
+def test_the_column_that_names_the_account_s_currency_books_it(client, make_case, headings, blank, value):
+    cid = make_case("Synthetic account currency named")
+    register(client, cid, ("plain.csv", f"{HEAD},{headings}\n{ROW},{blank}{value}\n".encode()))
+    assert funds(client, cid) == (1, [{"currency": "USD", "amount": "12.34"}])
 
 
 def test_a_zero_row_keeps_its_blank_currency(client, make_case):
@@ -221,11 +228,11 @@ def test_a_blank_cell_counts_as_a_currency_gap_for_the_principal_ledger(client, 
     assert [str(item["id"]) for item in gaps] == [str(row["flow_id"])]
 
 
-@pytest.mark.parametrize("heading,value", [("账户币种", "美元"), ("记账币种", "USD"),
+@pytest.mark.parametrize("heading,value", [("记账币种", "USD"),
                                            ("币种(CCY)", "USD"), ("结算币种", "港币"), ("交易金额币种", "USD"),
                                            ("余额币种", "美元"), ("金额币别", "USD"), ("amount currency", "USD"),
                                            ("货币单位", "美元"), ("原币", "USD"), ("外币", "Y"), ("Curr", "USD"),
-                                           ("币种名称", "美元"), ("币种名称", "XYZ")])
+                                           ("币种名称", "XYZ")])
 def test_an_unbound_currency_like_column_stating_another_currency_never_defaults_to_cny(
         client, make_case, heading, value):
     cid = make_case(f"Synthetic unbound currency {heading}")
@@ -264,20 +271,19 @@ def test_an_unbound_currency_like_column_stating_cny_or_blank_books_cny(client, 
 
 @pytest.mark.parametrize("first,second,expected", [
     ("人民币", "人民币", ("transaction_valid", STATED_BASIS)), ("人民币", "", ("transaction_valid", STATED_BASIS)),
-    ("", "", ("transaction_valid", BLANK_BASIS)), ("人民币", "美元", ("invalid_currency", 6)),
-    ("美元", "人民币", ("invalid_currency", 5))])
+    ("", "", ("transaction_valid", BLANK_BASIS)), ("人民币", "美元", ("transaction_valid", None)),
+    ("美元", "人民币", ("transaction_valid", None)), ("美元", "", ("transaction_valid", "USD"))])
 def test_every_unbound_currency_like_column_of_the_row_must_read_cny(client, make_case, first, second, expected):
+    """Two columns that contradict each other leave the row's currency open; one alone names it."""
     cid = make_case("Synthetic two unbound currency columns")
     source = register(client, cid, ("plain.csv", f"{HEAD},币种名称,账户币种\n{ROW},{first},{second}\n".encode()))
     [row] = source["rows"].values()
     reason, detail = expected
     assert row["reason_code"] == reason
-    if reason == "transaction_valid":
+    currency = "CNY" if detail in (STATED_BASIS, BLANK_BASIS) else detail or "币种待定"
+    if currency == "CNY":
         assert row["details"]["currency_basis"] == detail
-        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
-    else:
-        assert row["details"]["reason"] == f"原表第 {detail} 列像币种栏，现有依据无法核实，金额待核。"
-        assert funds(client, cid)[0] == 0
+    assert funds(client, cid) == (1, [{"currency": currency, "amount": "12.34"}])
 
 
 @pytest.mark.parametrize("value,gap", [("人民币", False), ("", True)])
@@ -746,7 +752,7 @@ def test_the_party_of_a_payment_without_its_time_names_no_currency(client, make_
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 @pytest.mark.parametrize("column", [0, 6], ids=["first cell", "party cell"])
 @pytest.mark.parametrize("name,booked", [("张福林", "1.03"), ("罗美金账户", "1.03"), ("美元账户", None), ("【港币户】", None)])
-def test_a_line_of_the_table_that_only_names_a_currency_withholds_cny(client, make_case, suffix, column, name, booked):
+def test_a_line_of_the_table_that_only_names_a_currency_leaves_no_cny(client, make_case, suffix, column, name, booked):
     # No time, account or money: a heading line of the table's own says what follows is in dollars. Under
     # 对方户名 the same words are a name (ruling of 2026-12-24).
     booked = "1.03" if column == 6 else booked
@@ -755,7 +761,8 @@ def test_a_line_of_the_table_that_only_names_a_currency_withholds_cny(client, ma
     line[column] = name
     rows = [head, line, [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), "罗美金"]]
     register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
-    assert funds(client, cid) == ((1, [{"currency": "CNY", "amount": booked}]) if booked else (0, []))
+    # What the heading line says is in dollars counts in no currency and is asked about (F91).
+    assert funds(client, cid) == (1, [{"currency": "CNY" if booked else "", "amount": "1.03"}])
 
 
 @pytest.mark.parametrize("heading", ["对方户名", "本方户名", "户名", "对方开户行", "摘要", "备注", "附言"])
@@ -771,17 +778,17 @@ def test_a_currency_word_where_names_and_remarks_stand_changes_no_other_row(head
         assert [row["currency"] for row in plan["rows"]] == ["CNY", "CNY"], words
 
 
-@pytest.mark.parametrize("line,at,booked", [
-    (["美元账户", "", "", "", "", ""], 1, 0),  # Above every payment, in the first column: the table's own heading line.
-    (["美元账户", "", "", "", "", ""], 3, 2),  # Below a payment the first column goes on with a name.
+@pytest.mark.parametrize("line,at,currency", [
+    (["美元账户", "", "", "", "", ""], 1, ""),  # Above every payment, in the first column: the table's own heading line.
+    (["美元账户", "", "", "", "", ""], 3, "CNY"),  # Below a payment the first column goes on with a name.
 ])
-def test_a_currency_line_in_a_first_column_of_names(line, at, booked):
+def test_a_currency_line_in_a_first_column_of_names(line, at, currency):
     rows = [["户名", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额"],
             *(["合成户", f"2026-01-0{day} 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0003", "出", "1.03"] for day in (1, 2))]
     rows.insert(at, line)
     plan = table_import.parse(_encode(rows, ".csv"), suffix=".csv", _ordinary_source_posting=True, _amount_sign=True,
                               _structure_reading=True)
-    assert len(plan["rows"]) == booked
+    assert [row["currency"] for row in plan["rows"]] == [currency] * 2
 
 
 @pytest.mark.parametrize("first", ["户名", "账户名称", "开户行", "交易时间"])
@@ -789,7 +796,10 @@ def test_a_currency_line_in_a_first_column_of_names(line, at, booked):
 @pytest.mark.parametrize("between", [[], [""], ["账号：SYN-OWN-0002"], ["", "查询期间：2026-01-01至2026-01-31"]],
                          ids=["next line", "blank below", "account below", "period below"])
 def test_a_currency_line_above_the_next_header_is_that_parts_heading(first, words, between):
-    assert _parts(first, [words, *between]) == []
+    # No column writes a currency: every payment of the sheet counts in none, and the sheet asks once (F91).
+    plan = _parted(first, [words, *between])
+    assert [row["currency"] for row in plan["rows"]] == [""] * 4
+    assert sum(table_amount_sign.QUESTION in record["details"] for record in plan["records"] if record["disposition"] == "accepted") == 1
 
 
 @pytest.mark.parametrize("first", ["户名", "开户行"])
@@ -820,13 +830,16 @@ def _part_rows(first, lines, names=(), below=()):
     return [head, paid(1), *map(alone, names), paid(2), *map(alone, lines), head, *map(alone, below), paid(3), paid(4)]
 
 
-def _parts(first, lines, names=(), below=()):
-    plan = table_import.parse(_encode(_part_rows(first, lines, names, below), ".csv"), suffix=".csv", _ordinary_source_posting=True,
+def _parted(first, lines, names=(), below=()):
+    return table_import.parse(_encode(_part_rows(first, lines, names, below), ".csv"), suffix=".csv", _ordinary_source_posting=True,
                               _amount_sign=True, _structure_reading=True)
-    return [row["currency"] for row in plan["rows"]]
 
 
-@pytest.mark.parametrize("lines,names,booked", [(["美元账户"], [], 1), (["美元账户", "账号：SYN-OWN-0002"], [], 1), ([], ["美元账户"], 5)])
+def _parts(first, lines, names=(), below=()):
+    return [row["currency"] for row in _parted(first, lines, names, below)["rows"]]
+
+
+@pytest.mark.parametrize("lines,names,booked", [(["美元账户"], [], 5), (["美元账户", "账号：SYN-OWN-0002"], [], 5), ([], ["美元账户"], 5)])
 def test_an_archive_reads_the_heading_of_a_part_as_a_file_does(client, make_case, lines, names, booked):
     """Its rows are let go as they are read."""
     cid = make_case("Synthetic archive of parts")
@@ -836,7 +849,8 @@ def test_an_archive_reads_the_heading_of_a_part_as_a_file_does(client, make_case
         archive.writestr("a.csv", _encode(_part_rows("户名", lines, names), ".csv"))
         archive.writestr("b.csv", _encode(other, ".csv"))
     _import(client, cid, "parts.zip", raw.getvalue())
-    assert funds(client, cid)[0] == booked
+    count, totals = funds(client, cid)
+    assert count == booked and [total["currency"] for total in totals] == (["", "CNY"] if lines else ["CNY"])
 
 
 def test_a_bank_cell_below_a_yuan_subtotal_changes_no_other_row():
@@ -1089,7 +1103,8 @@ def test_a_horizontal_account_block_reads_the_value_under_its_currency_heading(c
     rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
     if value == "美元" or value == "缅元" and (currency is None or kind.endswith(("blank", "sign"))):
         assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [
-            ("transaction_valid", OPEN_REASON) if currency is None
+            # The line that writes the currency is named: the value's own, or the label's over a value nobody reads.
+            ("transaction_valid", OPEN_REASON.replace("第 1 行", "第 2 行") if value == "美元" else OPEN_REASON) if currency is None
             else ("invalid_currency", "表前第 1 行写明的币种与原列不一致，金额待核。")]
         assert funds(client, cid) == (_open(1, "12.34") if currency is None else (0, []))
     else:

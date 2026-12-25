@@ -310,7 +310,8 @@ def test_historical_flow_linked_to_negative_leg_revokes_the_pair(client, databas
     assert view["table_summary"]["reason_counts"]["cancellation_historical_conflict"] == 2
     assert complete(client, cid, view)["stage"] == "done"
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
-    assert count(database, "effective_flows", cid) == 2
+    # The stored flows stay; the original now read says 冲正 of the payment it names and the balance is back, so neither counts.
+    assert [str(row["amount"]) for row in database.q_raw("select amount from effective_flows where case_id=?", [cid])] == ["1.00"]
 
 
 def test_empty_own_name_hash_matches_the_frozen_actual_fact(client, database, make_case, monkeypatch):

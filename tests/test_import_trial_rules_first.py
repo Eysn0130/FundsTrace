@@ -44,12 +44,9 @@ def test_trial_prepares_explicit_side_alias_and_checks_split_time(client, make_c
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     trial = make_case("Desktop trial with split times")
     value, base, raw = upload(client, trial, header, rows)
-    assert value["automatic"] and value["layout_applied"] and not value["layout_model_trial"]
-    assert value["layout_rule_evidence"] == {
-        "source_sha256": hashlib.sha256(raw).hexdigest(),
-        "regions": [{"member_path": "table.csv", "header_row": 1, "last_row": 2, "column": 3,
-                     "basis": "scoped_own_account_alias", "note": None}],
-    }
+    assert value["automatic"] and not value["layout_model_trial"]
+    # The ordinary reading reads the row itself, and the trial entry reads as it does (ruling of 2026-12-24).
+    assert not value["layout_applied"] and value["mapping"] == current["mapping"]
     assert value["table_summary"]["accepted"] == 1
     assert client.get(f"/api/v1/cases/{trial}/flows").json()["total"] == 0
     response = client.post(base + "/commit", json=commit_body(value))
@@ -99,7 +96,7 @@ def test_note_support_for_one_column_does_not_discard_another_account_column(cli
     (",附加账号", ",SYN-OTHER-LEDGER"),
     ("", ""),
 ])
-def test_trial_leaves_competing_accounts_or_bad_tail_row_unprepared(client, make_case, monkeypatch, extra, bad_row):
+def test_trial_reads_an_extra_account_or_a_bad_tail_row_as_the_ordinary_entry_does(client, make_case, monkeypatch, extra, bad_row):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
     header = "交易时间,本端账号,对方账号,收付标志,交易金额,交易币种" + extra
@@ -107,23 +104,34 @@ def test_trial_leaves_competing_accounts_or_bad_tail_row_unprepared(client, make
     if not extra:
         rows[-1] = rows[-1].replace(",出,", ",未确定,")
     value, _, _ = upload(client, case, header, rows)
-    assert value["layout_model_trial"] and not value["layout_applied"]
-    assert value["table_summary"]["accepted"] == 0
+    assert not value["layout_applied"]
+    # As at the ordinary entry: 附加账号 names no own account, and one flag nobody can read holds its own row only.
+    assert value["table_summary"]["reason_counts"] == (
+        {"transaction_valid": 9} if extra else {"transaction_valid": 8, "invalid_direction": 1})
 
 
-def test_trial_blocks_ordinary_registered_mapping_when_another_own_alias_competes(client, make_case, monkeypatch):
+def counted_with_a_question(client, case, value, base, own):
+    """The trial entry reads as the ordinary one (ruling of 2026-12-24): the row counts by 本方账号, with one question."""
+    assert value["automatic"] and not value["layout_model_trial_conflict"]
+    assert value["table_summary"]["reason_counts"] == {"transaction_valid": 1}
+    assert value["table_summary"]["question_counts"] == {"identity_conflict": 1}
+    assert client.post(base + "/commit", json=commit_body(value)).status_code == 200
+    assert poll(client, case, value["import_id"])["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert (flow["payer_account"], flow["payee_account"], flow["amount"], flow["currency"]) == (own, "SYN-B", "10.25", "CNY")
+
+
+def test_trial_reads_two_own_accounts_as_the_ordinary_entry_does(client, make_case, monkeypatch):
     header = "交易时间,本方账号,本端账号,对方账号,收付标志,交易金额,交易币种"
     rows = ["2026-11-07 12:34:56,SYN-A,SYN-ALSO-OWN,SYN-B,出,10.25,CNY"]
-    normal, _, _ = upload(client, make_case("Normal registered"), header, rows)
-    assert normal["automatic"] and not normal["layout_model_trial_conflict"]
+    case = make_case("Normal registered")
+    normal, base, _ = upload(client, case, header, rows)
+    counted_with_a_question(client, case, normal, base, "SYN-A")
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case("Unresolved competing own identities")
     value, base, _ = upload(client, case, header, rows)
-    assert value["automatic"] and value["layout_model_trial"] and value["layout_model_trial_conflict"]
-    attempted = client.post(base + "/commit", json=commit_body(value))
-    assert attempted.status_code == 409 and attempted.json()["error"]["code"] == "trial_source_role_conflict"
-    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+    counted_with_a_question(client, case, value, base, "SYN-A")
 
 
 @pytest.mark.parametrize(("heading", "note_rows"), [("本端账号", 33), ("交易账号", 5)])
@@ -159,14 +167,7 @@ def test_trial_cannot_hide_competing_own_account_in_later_columns(client, make_c
     header = ",".join(["交易时间", registered, "对方账号", "收付标志", "交易金额", "交易币种", *padding, alternate])
     row = ",".join(["2026-11-07 12:34:56", "SYN-A", "SYN-B", "出", "10.25", "CNY", *([""] * 20), "SYN-OTHER"])
     value, base, _ = upload(client, case, header, [row])
-    assert value["layout_model_trial"] and value["layout_model_trial_conflict"]
-    report = client.post(base + "/layout-review/model-trial", json={
-        "revision": value["layout_review"]["revision"], "member_path": "table.csv",
-        "header_row": 1, "field": "self_account",
-    }).json()
-    assert (report["state"], report["reason"], report["first_calls"]) == ("pending", "source_role_conflict", 0)
-    response = client.post(base + "/commit", json=commit_body(value))
-    assert response.status_code == 409 and response.json()["error"]["code"] == "trial_source_role_conflict"
+    counted_with_a_question(client, case, value, base, "SYN-A" if registered == "本方账号" else "SYN-OTHER")
 
 
 @pytest.mark.parametrize("scope", ["本期流水!A1:G3", "前期流水!A1:G3"])
