@@ -5450,7 +5450,7 @@ def intake(case_id, import_id, *, allow_trial=True):
 
 def get_source_member_file(case_id, source_id, member_path, *, allow_trial=True):
     """Open only a known material position and verify any archive leaf bytes."""
-    with db.read_snapshot():
+    with nullcontext() if db.in_read_snapshot() else db.read_snapshot():
         session = _session(case_id, source_id)
         _require_intake_profile(_table_profile(session), allow_trial)
         request = json.loads(session["request_json"] or "{}")
