@@ -3993,6 +3993,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # The receipt names only column uses this task actually read.
             import_column_decision.check_applied(request, table_plan)
         import_column_decision.check_rows(request, table_plan)
+        party_regions = import_column_decision.party_regions(session, request)
         if financial_scope and financial_scope["outcomes"]!=(table_plan or {}).get("_posting_selected_results"):
             raise ServiceError(409,"posting_review_changed","本次原件核证结果已变更，请重新预览")
         posting_key = table_import.SOURCE_POSTING_HOLDS_KEY
@@ -4059,6 +4060,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
                 _withdraw_batch(session["case_id"], batch_id)
                 upgrade_reread.own_retained_flows(session["case_id"])
+            import_column_decision.check_party(session["case_id"], party_regions)
             # A new reading of a registered original meets the case without that registration,
             # as its preview did.
             replaced_sources = frozenset(filter(None, (request.get(REREAD_REPLACES_KEY), request.get(UPGRADE_REREAD_KEY))))

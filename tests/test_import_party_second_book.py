@@ -29,9 +29,10 @@ def payments(*times):
 
 
 def book(client, case, made, party, *, name=None):
-    """The party's own statement, which writes the same payments as money in."""
-    rows = [f"{at},{account(to)},{name or f'合成{to}'},{OWN},合成甲,进,{amount},CNY,{number},转账\n" for at, to, amount, number in made if to == party]
-    complete(client, case, preview(client, case, (HEAD.format("对方账号", "") + "".join(rows)).encode(), filename=f"book{party}.csv"), ready=True)
+    """The party's own statement, which writes the same payments as money in; the batch it was imported as."""
+    rows = [f"{at},{account(to)},{f'合成{to}' if name is None else name},{OWN},合成甲,进,{amount},CNY,{number},转账\n" for at, to, amount, number in made if to == party]
+    return complete(client, case, preview(client, case, (HEAD.format("对方账号", "") + "".join(rows)).encode(), filename=f"book{party}.csv"),
+                    ready=True)["result"]["batch_id"]
 
 
 def table(made, cell=lambda at, party: account(party), *, heading=ASKED, named=lambda at, party: f"合成{party}", more=None):
@@ -40,10 +41,10 @@ def table(made, cell=lambda at, party: account(party), *, heading=ASKED, named=l
     return (HEAD.format(heading, ",备查号码" if more else "") + "".join(rows)).encode()
 
 
-def asked(client, case, made, books, **options):
+def asked(client, case, made, books, *, holder=None, **options):
     """The preview and the columns asked for the other party's account."""
     for party in books:
-        book(client, case, made, party)
+        book(client, case, made, party, name=holder)
     view = preview(client, case, table(made, **options), filename="own.csv")
     questions, _ = import_queue.plan(case, view["import_id"], view)
     return view, {key[2]: scope["second_book"] for _, key, _, scope, _ in questions if "counter_account" in scope["fields"]}
@@ -100,29 +101,102 @@ GUARANTOR = "6229990000000{:03d}".format
     ((0, 1, 2), {"cell": lambda at, party: account(party)[:6] + "******" + account(party)[-4:]}),
     # A second column agrees too.
     ((0, 1, 2), {"more": lambda at, party: account(party)}),
-], ids=["no book", "two parties", "two parties, four rows", "own guarantors", "one guarantor", "collecting", "own number", "masked", "rival"])
+    # A short, a masked number of somebody else and a phone on one proved row each.
+    *(((0, 1, 2), {"cell": lambda at, party, other=other: other if at == 0 else account(party)}) for other in (
+        "80012345", "622200******9999", "13800138000")),
+    # The rows name people by masks that fit no holder of the collecting accounts.
+    ((0, 1, 2), {"named": lambda at, party: ("李*", "王*", "赵*", "钱*", "孙*")[at % 5]}),
+    # Three accounts of one payee, of the table's own holder, and of books that name nobody; rows that name nobody.
+    ((0, 1, 2), {"holder": "合成同一户", "named": lambda at, party: "合成同一户" if party < 3 else f"合成{party}"}),
+    ((0, 1, 2), {"holder": "合成甲", "named": lambda at, party: "合成甲" if party < 3 else f"合成{party}"}),
+    ((0, 1, 2), {"holder": ""}),
+    ((0, 1, 2), {"named": lambda at, party: "" if party < 3 else f"合成{party}"}),
+], ids=["no book", "two parties", "two parties, four rows", "own guarantors", "one guarantor", "collecting", "own number", "masked", "rival",
+        "short number of another", "masked number of another", "phone", "masked names", "one payee", "own holder", "books without a name", "rows without a name"])
 def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, books, options):
     assert asked(client, make_case(), MADE, books, **options)[1] == {}
 
 
 @pytest.mark.parametrize("heading,speaks", [
     ("资金去向号码", True), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
-    ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False)])
+    ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
+    *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
+                                "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号"))])
 def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(heading, speaks):
     assert import_party_proof.heading_speaks(heading) is speaks
 
 
-def test_a_column_that_agrees_with_one_party_too_few_is_refused_when_the_answer_is_in(client, make_case, models, monkeypatch):
-    """The books are counted again when the answer is adopted: one that was withdrawn meanwhile proves nothing."""
-    _, rule = models
-    rule["answer"] = lambda _role, text: ("counter_account" if asked_column(text) == "C4" else "NONE", 0.95)
-    _calibrate(client, monkeypatch, import_party_proof.PATH)
-    case = make_case()
-    view, _ = asked(client, case, MADE, (0, 1, 2))
+def ready(client, case, view):
+    """The preview with the answered column adopted."""
     assert import_queue.settle(client.app, 10)
-    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
-    monkeypatch.setattr(import_party_proof, "LEAST_PARTIES", 4)
-    assert _adopt(client, case, view, [decision]).status_code == 422
+    decisions = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["status"] == "suggested"]
+    assert decisions and {d["admission"] for d in decisions} == {"auto"}
+    return _adopt(client, case, view, decisions)
+
+
+@pytest.fixture
+def answers(client, models, monkeypatch):
+    def set_(more=None, *paths):
+        models[1]["answer"] = lambda _role, text: ({"C4": "counter_account", **(more or {})}.get(asked_column(text), "NONE"), 0.95)
+        _calibrate(client, monkeypatch, import_party_proof.PATH, *paths)
+    set_()
+    return set_
+
+
+@pytest.mark.parametrize("when", ["before the freeze", "before the write"])
+def test_books_withdrawn_meanwhile_prove_nothing(client, make_case, answers, when):
+    case = make_case()
+    batches = [book(client, case, MADE, party) for party in (0, 1, 2)]
+    view, _ = asked(client, case, MADE, ())
+    if when == "before the write":
+        view = ready(client, case, view).raise_for_status().json()
+    else:
+        assert import_queue.settle(client.app, 10)
+        [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    client.delete(f"/api/batches/{batches[0]}", params={"case_id": case}).raise_for_status()
+    if when == "before the freeze":
+        assert _adopt(client, case, view, [decision]).status_code == 422
+    else:
+        job = complete(client, case, view, ready=True)
+        assert job["stage"] != "done"
+    assert db.q_raw("select count(*) n from flows where case_id=? and self_account=?", [case, OWN])[0]["n"] == 0
+
+
+@pytest.mark.parametrize("cell", ["622200******0103", "80012345", "13800138000", "尾号0103", "备付金专户", ""])
+def test_a_cell_that_is_no_whole_number_gives_its_row_no_account(client, make_case, answers, cell):
+    case = make_case()
+    view, questions = asked(client, case, MADE, (0, 1, 2), cell=lambda at, party: account(party) if party < 3 else cell)
+    assert questions
+    assert complete(client, case, ready(client, case, view).raise_for_status().json(), ready=True)["result"]["ok"] == len(MADE)
+    booked = db.q_raw("select coalesce(payee_account,'') account,payee_name name from flows where case_id=? and self_account=?", [case, OWN])
+    assert sorted((row["account"], row["name"]) for row in booked) == sorted(
+        (account(party) if party < 3 else "", f"合成{party}") for _, party, _, _ in MADE)
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_another_column_is_adopted_beside_the_party_or_after_it(client, make_case, answers, together):
+    answers({"C11": "channel"}, "channel__whole_column")
+    case = make_case()
+    for party in (0, 1, 2):
+        book(client, case, MADE, party)
+    raw = table(MADE, more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
+    view = preview(client, case, raw, filename="own.csv")
+    if not together:
+        assert import_queue.settle(client.app, 10)
+        first = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["field"] == "counter_account"]
+        view = _adopt(client, case, view, first).raise_for_status().json()
+    view = ready(client, case, view).raise_for_status().json()
+    assert complete(client, case, view, ready=True)["result"]["ok"] == len(MADE)
+    [booked] = db.q_raw("""select count(*) filter (coalesce(payee_account,'')<>'') named,count(*) filter (coalesce(channel,'')<>'') channels
+        from flows where case_id=? and self_account=?""", [case, OWN])
+    assert (booked["named"], booked["channels"]) == (len(MADE), len(MADE))
+
+
+@pytest.mark.parametrize("one,other,apart", [
+    ("李*", "李小明", False), ("李*明", "李小明", False), ("李*", "合成0", True), ("*小明", "李小明", False), ("*小明", "李小红", True),
+    ("***", "李小明", False), ("", "李小明", False), ("合成有限公司", "合成有限公司北京分公司", False), ("李*", "*明", False), ("李*", "王*", True)])
+def test_names_are_apart_only_where_what_a_mask_leaves_visible_differs(one, other, apart):
+    assert import_party_proof.surely_apart(one, other) is import_party_proof.surely_apart(other, one) is apart
 
 
 def test_a_column_that_would_change_what_a_row_already_states_keeps_out():
@@ -134,11 +208,11 @@ def test_a_column_that_would_change_what_a_row_already_states_keeps_out():
                           "payee_account": other, "payer_name": "合成甲", "payee_name": name, "self_account": OWN, "self_name": "合成甲"}],
                 "records": [{"record_no": 1, "disposition": "accepted", "member_path": "t", "source_row": 2}], "documents": []}
     before = import_assessed.base(plan(""))._asdict()
-    assert import_assessed.keeps(before, plan("SYN-1"), set(), party=True)
+    assert import_assessed.keeps(before, plan("SYN-1"), set(), party={"t"})
     assert not import_assessed.keeps(before, plan("SYN-1"), set())
-    assert not import_assessed.keeps(before, plan("SYN-1", name="合成9"), set(), party=True)
-    assert not import_assessed.keeps(before, plan("SYN-1", amount="2.00"), set(), party=True)
-    assert not import_assessed.keeps(import_assessed.base(plan("SYN-0"))._asdict(), plan("SYN-1"), set(), party=True)
+    assert not import_assessed.keeps(before, plan("SYN-1", name="合成9"), set(), party={"t"})
+    assert not import_assessed.keeps(before, plan("SYN-1", amount="2.00"), set(), party={"t"})
+    assert not import_assessed.keeps(import_assessed.base(plan("SYN-0"))._asdict(), plan("SYN-1"), set(), party={"t"})
 
 
 @pytest.mark.parametrize("name,refused", [("某某公司", True), ("合成3有限公司", False), ("合*", False)])

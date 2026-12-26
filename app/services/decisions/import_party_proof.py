@@ -1,24 +1,27 @@
 """Whether an unread column holds the other party's account, told by payments that stand in a second book of the case.
 
 A payment whose number, amount, currency and second another book writes the other way round went to that book. Where the
-column holds that book's own account on such rows, for several different parties, and nothing speaks against it, the count
-and the models' reading of the heading say the same from two sides. The count alone never decides: a guarantor's column
-agrees as well where every proved payee stands for itself. So the heading must say something, no other column may agree,
-no number of the column may belong to somebody the row does not name, and the accepted rows keep everything they state.
+column holds that book's own account on such rows, for several different people whom the rows name as those books do, and
+nothing speaks against it, the count and the models' reading of the heading say the same from two sides. The count alone
+never decides: a guarantor's column agrees as well where every proved payee stands for itself. So the heading must say
+something, no other column may agree, no number of the column may belong to somebody the row does not name, and the
+accepted rows keep everything they state. A cell that is no whole number gives its row no account
+(table_import.ADMITTED_PARTY). The proof rests on the rest of the case: it is made again inside the write.
 
 The count is `second_book.count`; the least numbers and what speaks against a column are here."""
 from collections import defaultdict
 import re
+from typing import NamedTuple
 import unicodedata
 
 from ... import db, table_import
-from . import claims, registry
+from . import claims, registry, second_book
 
 FIELD = "counter_account"
-VERSION = "party-second-book-v1"
+VERSION = "party-second-book-v2"
 PATH = f"{FIELD}__second_book"
-# The least a question needs (coordinator's ruling, 2026-12-26). Different parties count, not rows: one payee who stands
-# for itself agrees on every payment it was sent.
+# The least a question needs (coordinator's ruling, 2026-12-26): payments, and the people they went to or came from. One
+# payee who stands for itself agrees on every payment and with every account it has.
 LEAST_ROWS, LEAST_PARTIES = 4, 3
 # One number in this many may stand beside two names. Of the true columns counted on real tables, at most one in 13 did.
 TWO_NAMES = 10
@@ -32,12 +35,17 @@ claims.register_kinds({_AGREES, _APART, _NO_NUMBER, "party_names_agree"})
 
 # Another holder or purpose than the party the money went to or came from.
 _OTHER_HOLDER = re.compile(
-    r"担保|保证|抵押|质押|代理|代收|代付|代扣|代办|经办|经手|子[账帐]|分户|手续费|费用|收费|结息|利息|计息|还款|原[账帐卡]|曾用|历史|注销"
-    r"|清算|结算|归集|备付|过渡|中间|中转|监管|共管|托管|联系|推荐|介绍|受益|委托|授权|关联|绑定|主[账帐卡]|母[账帐]|虚拟|限额"
-    r"|本方|本端|本人|我方|己方|自己|查询|冻结|guarant|agent|fee|interest|former|clearing|settle|escrow|virtual|own|self", re.I)
+    r"担保|保证|保人|增信|抵押|质押|代理|代收|代付|代扣|代办|经办|经手|经由|中介|居间|通道|第三方|他行|过桥"
+    r"|子[账帐]|分户|副卡|附属|附卡|主卡|手续费|费用|收费|结息|利息|计息|还款|垫款|垫付|退款|退回|冲正|撤销"
+    r"|原[账帐卡]|旧|前[账帐卡]|换卡|换号|曾用|历史|注销|挂失|补卡|新[账帐卡]|变更"
+    r"|清算|结算|归集|备付|过渡|中间|中转|监管|共管|托管|资管|上手|下手|上家|下家|上级|下级|上游|下游"
+    r"|联系|推荐|介绍|受益|控制|实控|配偶|亲属|法人|法定|委托|授权|关联|绑定|签约|主[账帐卡]|母[账帐]|虚拟|限额"
+    r"|本方|本端|本人|我方|己方|自己|自有|持卡|开户|登记|查询|冻结|扣划"
+    r"|guarant|agent|fee|interest|former|old|prev|clearing|settle|escrow|virtual|refund|sub|own|self|open", re.I)
 # What is left of a heading that names no more than a number of some kind.
 _NOTHING_SAID = re.compile(
     r"(?:字段|列|栏目?|项目?|数据|信息|内容|备用|预留|扩展|其他|其它|未命名|unnamed|column|field|col|ext|reserved?|data|value)"
+    r"|银行|交易|业务|客户|资金|储蓄|存款|流水|明细|记录|bank|trade|txn|trans(?:action)?|customer|fund"
     r"|[账帐][号户]|卡号|户号|号码|编号|编码|代码|代号|标识|序号|号|码|account|acct|acc|card|number|num|no|id|code", re.I)
 
 
@@ -54,19 +62,30 @@ def heading_speaks(heading):
 def _full(text):
     """The key of a cell that writes a whole account number, else None."""
     text = str(text or "").strip()
-    return table_import._party_key(text) if text and "*" not in text and table_import._party_number(text) else None
+    return table_import._party_key(text) if text and table_import.whole_party_number(text) else None
 
 
 def _name(text):
-    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(text or ""))).casefold()
+    """A name as it is compared: its letters and digits, with a mask as one asterisk."""
+    plain = unicodedata.normalize("NFKC", str(text or ""))
+    return re.sub(r"\*+", "*", re.sub(r"[^\w*]+|_+", "", plain)).casefold()
 
 
 def surely_apart(one, other):
-    """Whether two names cannot be one holder's: neither is masked nor part of the other."""
-    if "*" in unicodedata.normalize("NFKC", f"{one}{other}"):
-        return False
+    """Whether two names cannot be one holder's: neither is part of the other, and what a mask leaves visible at the two
+    ends differs. A name that is blank or all mask tells nothing."""
     one, other = _name(one), _name(other)
-    return bool(one and other) and one not in other and other not in one
+    if not one.strip("*") or not other.strip("*"):
+        return False
+    if "*" not in one + other:
+        return one not in other and other not in one
+    (first, last), (start, end) = ((name.split("*")[0], name.split("*")[-1]) if "*" in name else (name, name) for name in (one, other))
+    return not (first.startswith(start) or start.startswith(first)) or not (last.endswith(end) or end.endswith(last))
+
+
+def _one_holder(name, holder):
+    """Whether the row and the second book both name somebody, and it may be the same one."""
+    return bool(_name(name).strip("*") and _name(holder).strip("*")) and not surely_apart(name, holder)
 
 
 def possible(region, column):
@@ -87,49 +106,79 @@ def possible(region, column):
     return len(numbers) >= LEAST_PARTIES
 
 
-def enough(count):
-    return count is not None and not count.against and count.proved >= LEAST_ROWS and count.parties >= LEAST_PARTIES
+def _texts(region, use):
+    return next((region.cells[n] for n, role in sorted(region.decided.items()) if role == use), None)
 
 
 def _names(region, column):
-    """{number: the names written beside it, by row} of the whole numbers of a column."""
-    [names] = [region.cells[n] for n, role in sorted(region.decided.items()) if role == "counter_name"][:1] or [()]
+    """{number: the names written beside it} of the whole numbers of a column."""
     beside = defaultdict(set)
-    for number, name in zip(map(_full, region.cells[column]), names):
-        if number and _name(name):
+    for number, name in zip(map(_full, region.cells[column]), _texts(region, "counter_name") or ()):
+        if number and _name(name).strip("*"):
             beside[number].add(str(name).strip())
     return beside
 
 
-def _holders(case_id, numbers):
-    """{number: the names of its holder} for the numbers that are the own account of a book of the case."""
+def _holders(case_id):
+    """{number: the names of its holder} of the books of the case."""
     found = defaultdict(set)
-    if numbers:
-        for row in db.q_raw("""select distinct self_account account,self_name name from flows where case_id=?
-                and coalesce(self_account,'')<>'' and coalesce(self_name,'')<>''""", [int(case_id)]):
-            if (key := _full(row["account"])) in numbers:
-                found[key].add(row["name"])
+    for row in db.q_raw("""select distinct self_account account,self_name name from flows where case_id=?
+            and coalesce(self_account,'')<>'' and coalesce(self_name,'')<>''""", [int(case_id)]):
+        found[table_import._party_key(row["account"])].add(row["name"])
     return found
 
 
-def names_against(case_id, region, column, proved=()):
+class Support(NamedTuple):
+    """The proved rows that count: the row and the second book both name the party, and it is not the table's own holder."""
+    payments: int
+    parties: int
+    books: int
+    against: bool
+    digest: str
+
+
+def support(region, column, count, partners, holders):
+    """What the names say of the proved rows, or None where the table's own holder is not known by name."""
+    from .import_assessed import _digest
+
+    own = {str(name).strip() for name in _texts(region, "self_name") or () if _name(name).strip("*")}
+    for use in ("self_account", "self_card"):
+        own.update(*(holders.get(_full(text), ()) for text in _texts(region, use) or ()))
+    if not own:
+        return None
+    names, proved, told, against = _texts(region, "counter_name"), set(count.rows), [], False
+    for index, partner in sorted(partners.items()):
+        if region.rows[index] not in proved:
+            continue
+        if surely_apart(names[index], partner.holder):
+            against = True
+        elif _one_holder(names[index], partner.holder) and all(surely_apart(partner.holder, name) for name in own):
+            told.append((partner.holder, partner.flow, partner.source))
+    groups = []
+    for holder in sorted({holder for holder, *_ in told}):
+        joined = [group for group in groups if not all(surely_apart(holder, one) for one in group)]
+        groups = [group for group in groups if group not in joined] + [[holder, *(one for group in joined for one in group)]]
+    return Support(len({flow for _, flow, _ in told}), len(groups), len({source for *_, source in told}), against,
+                   _digest([sorted(own), sorted(map(list, told))]))
+
+
+def names_against(region, column, holders, proved=()):
     """Whether the names of the rows speak against the column: a number that belongs in this case to somebody the row
     does not name, too many numbers beside two names, or one of the ``proved`` rows' numbers among those."""
-    beside = _names(region, column)
+    beside, proved = _names(region, column), set(proved)
     if not beside:
         return True
-    holders = _holders(case_id, beside.keys())
     if any(all(surely_apart(name, holder) for holder in holders[number])
            for number, names in beside.items() if holders.get(number) for name in names):
         return True
     split = {number for number, names in beside.items() if any(surely_apart(one, other) for one in names for other in names)}
-    told = {_full(text) for row, text in zip(region.rows, region.cells[column]) if row in set(proved)}
+    told = {_full(text) for row, text in zip(region.rows, region.cells[column]) if row in proved}
     return bool(split & told) or len(split) * TWO_NAMES > len(beside)
 
 
-def verify(case_id, region, column):
-    """`claims.Verified` of the column as the other party's account, from the original's cells and the case's books."""
-    from . import second_book
+def verify(case_id, region, column, *, partners=None, holders=None):
+    """`claims.Verified` of the column as the other party's account, from the original's cells and the case's books.
+    `partners` and `holders`: what is read of the case once where several columns are judged."""
     from .import_assessed import CLAIM, RIVAL, SHAPE, UNREADABLE, _digest
 
     def refused(status, reason, **more):
@@ -144,13 +193,18 @@ def verify(case_id, region, column):
         return refused("insufficient", HEADING)
     if not possible(region, column):
         return refused("refuted", SHAPE)
-    count = second_book.count(case_id, region, column)
-    if count is not None and (count.against or names_against(case_id, region, column, count.rows)):
+    partners = second_book.partners(case_id, region) if partners is None else partners
+    count = second_book.count(case_id, region, column, partners)
+    if not count or not count.proved:
+        return refused("insufficient", FEW)
+    holders = _holders(case_id) if holders is None else holders
+    told = support(region, column, count, partners, holders)
+    if count.against or told is not None and told.against or names_against(region, column, holders, count.rows):
         return refused("refuted", AGAINST)
-    if not enough(count):
+    if told is None or told.payments < LEAST_ROWS or told.parties < LEAST_PARTIES:
         return refused("insufficient", FEW)
     beside = _names(region, column)
-    facts = (fact(_AGREES, column, {"rows": count.proved, "parties": count.parties, "books": count.books}, count.digest),
+    facts = (fact(_AGREES, column, {"rows": told.payments, "parties": told.parties, "books": told.books}, [count.digest, told.digest]),
              fact("party_names_agree", column, {"numbers": len(beside)},
                   [[number, sorted(names)] for number, names in sorted(beside.items())]))
     exclusions = []
@@ -158,15 +212,25 @@ def verify(case_id, region, column):
         if n == column:
             continue
         if not any(map(_full, region.cells[n])):
-            told = fact(_NO_NUMBER, n, {"rows": len(region.rows)}, list(region.cells[n]))
+            apart = fact(_NO_NUMBER, n, {"rows": len(region.rows)}, list(region.cells[n]))
         else:
-            other = second_book.count(case_id, region, n)
+            other = second_book.count(case_id, region, n, partners)
             # One payment that also agrees is enough to leave it standing.
-            told = (None if other is None or other.proved and not other.against else
-                    fact(_APART, n, {"rows": other.proved, "against": other.against}, other.digest))
-        exclusions.append(claims.Exclusion(f"column:{n}", told))
-    scope = _digest([VERSION, region.member_path, region.header_row, list(region.rows), column, count.digest,
+            apart = None if other.proved and not other.against else fact(
+                _APART, n, {"rows": other.proved, "against": other.against}, other.digest)
+        exclusions.append(claims.Exclusion(f"column:{n}", apart))
+    scope = _digest([VERSION, region.member_path, region.header_row, list(region.rows), column, count.digest, told.digest,
                      [[item.rival, item.fact and item.fact.digest] for item in exclusions], [item.digest for item in facts]])
     if any(not item.excluded for item in exclusions):
         return refused("insufficient", RIVAL, facts=facts, exclusions=tuple(exclusions), scope_digest=scope)
     return claims.checked(claims.Verified("supported", CLAIM, PATH, None, facts, tuple(exclusions), scope))
+
+
+def proved(case_id, region):
+    """[(column, its `claims.Verified`)] of the columns of a region the check supports: what may be asked about."""
+    columns = [n for n in sorted(region.cells) if possible(region, n)]
+    if not columns or not (partners := second_book.partners(case_id, region)):
+        return []
+    holders = _holders(case_id)
+    checks = [(n, verify(case_id, region, n, partners=partners, holders=holders)) for n in columns]
+    return [(n, check) for n, check in checks if check.supported]

@@ -589,36 +589,45 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
     """The questions for the other party's account: one column of a table that names none, whose cells are the accounts
     of the books that write the same payments (import_party_proof). The count is taken before anything is asked."""
     from .. import import_ready_evidence, imports
-    from . import second_book
 
-    asks = []
+    asks, started = [], time.monotonic()
     wanted = {"trade_no", "trade_time", "counter_name"}
+    documents = {document["member_path"]: document for document in preview["table_summary"].get("documents", ())}
+
+    def speaks(key):
+        """Whether an open column of the region has a heading the question may be asked under."""
+        document, uses = documents.get(key[0]) or {}, reserved.get(key, {})
+        labels = (document.get("region_columns") or {}).get(str(key[1]))
+        labels = labels if isinstance(labels, list) else document.get("columns") or ()
+        return any(n not in uses and import_party_proof.heading_speaks(label.removesuffix(f" [列{n}]"))
+                   for n, label in enumerate(labels, 1))
+
     likely = [key for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1]))
               if ends.get(key, 0) - key[1] >= import_party_proof.LEAST_ROWS
               and wanted <= (held := {field for uses in reserved.get(key, {}).values() for field in uses})
-              and not held & table_import._MODEL_COVERS[PARTY_FIELD]]
+              and not held & table_import._MODEL_COVERS[PARTY_FIELD] and speaks(key)]
     if not likely or not db.q_raw("select 1 from flows where case_id=? and coalesce(trade_no,'')<>'' limit 1", [int(case_id)]):
         return []
     for member, header in _affordable(preview, likely):
+        if time.monotonic() - started > RULE_SECONDS:
+            break
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": ends[member, header], "preview_revision": revision}
         if not (region := _whole_region(case_id, import_id, scope)):
             continue
-        counts = {n: second_book.count(case_id, region, n) for n in sorted(region.cells) if import_party_proof.possible(region, n)}
-        # Two columns that both agree tell nobody which of them is the party's.
-        agree = [n for n, count in counts.items() if count is not None and count.proved and not count.against]
-        if len(agree) != 1 or not import_party_proof.enough(count := counts[agree[0]]) or import_party_proof.names_against(
-                case_id, region, agree[0], count.rows):
+        told = import_party_proof.proved(case_id, region)
+        if len(told) != 1:
             continue
+        [(column, check)] = told
         entry, decided = regions[member, header], reserved.get((member, header), {})
         with imports._source(session, snapshot=True) as snapshot:
             cells = import_ready_evidence._cells(snapshot, session, entry, set(range(header, min(ends[member, header], header + _SCAN_ROWS) + 1)),
                                                  profile, physical_presence=True)
         columns, sample = _columns(cells, header, decided, fixed=_unique_fields(preview["table_summary"]).get((member, header), {}))
-        asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{agree[0]}", (member, header, f"C{agree[0]}"), columns, {
+        asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{column}", (member, header, f"C{column}"), columns, {
             **scope, "sample_rows": sample, "first": len(sample), "readings": readings, "decided": set(decided), "unread": {},
             "region_fields": (PARTY_FIELD,), "fields": (PARTY_FIELD,),
-            "second_book": {"rows": count.proved, "parties": count.parties}}, {item.column: item.heading or "" for item in columns}))
+            "second_book": {name: check.facts[0].numbers[name] for name in ("rows", "parties")}}, {item.column: item.heading or "" for item in columns}))
     return asks
 
 
@@ -1085,6 +1094,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS,
                      "material_version": import_columns.COLUMN_VERSION},
         }
+        if scope.get("second_book"):
+            staged["second_book"] = True
         if decision.review is not None and not decision.gate.passed:
             staged["gate"]["investigation_binding"] = item.binding_sha256
         if narrowed:

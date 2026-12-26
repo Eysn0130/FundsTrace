@@ -16,11 +16,13 @@ import check's (`import_assessed`).
 """
 from datetime import datetime
 from hashlib import sha256
+import re
 from typing import NamedTuple
+import unicodedata
 
 from ... import db, import_balance_proof, mirror_pairs, table_import
 
-VERSION = "second-book-v1"
+VERSION = "second-book-v2"
 # Posting numbers looked up in one statement, and the columns the previewed table must have decided.
 _BATCH = 2000
 _OWN = ("self_account", "self_card")
@@ -30,11 +32,21 @@ class Counted(NamedTuple):
     proved: int  # rows whose partner is found and whose cell is that book's account by the case's register
     parties: int  # different accounts among the proved rows, after the register
     books: int  # different second files among them
-    against: int  # rows with a partner whose cell is a full number of someone else
-    partial: int  # rows with a partner whose cell is no full number (blank, masked, short, text): neither way
+    against: int  # rows with a partner whose cell writes another number, whole, masked or short
+    partial: int  # rows with a partner whose cell tells nothing: blank, a word, a masked or cut form of its number
     rows: tuple  # the physical rows proved
     against_rows: tuple
     digest: str  # over the rows with a partner, their partners and what each was: the same case gives it again
+
+
+class Partner(NamedTuple):
+    """The one row of another book that is the same payment as a row of the table."""
+    account: str  # that book's own account as it writes it
+    subject: str  # and after the case's register
+    holder: str  # the holder that book names, "" where it names none
+    flow: int
+    source: str
+    record: int
 
 
 def _roles(region):
@@ -60,15 +72,70 @@ def _stamp(roles, cells, index):
     return read if isinstance(read, datetime) else None
 
 
-def count(case_id, region, column):
+def _fits(text, account):
+    """Whether a cell that is no whole number may be the account masked, or cut to its beginning or end."""
+    text, account = (unicodedata.normalize("NFKC", value) for value in (text, account))
+    account = table_import._party_key(account)
+    if "*" in text:
+        first, *_, last = (table_import._party_key(part) for part in re.split(r"\*+", text))
+        first, last = re.sub(r"^\D+", "", first), re.sub(r"\D+$", "", last)
+        return len(first) + len(last) <= len(account) and account.startswith(first) and account.endswith(last)
+    digits = "".join(re.findall(r"\d", text))
+    return len(digits) >= 4 and (account.startswith(digits) or account.endswith(digits))
+
+
+def count(case_id, region, column, found=None):
     """`Counted` for `column` of `region` (one heading row, as `import_queue._whole_region` returns it), or None
-    where the table's posting number, amount and way, or time is not decided, so that no row can find a partner."""
+    where the table's posting number, amount and way, or time is not decided, so that no row can find a partner.
+    `found`: what `partners` returned for this region, where several columns are judged."""
+    found = partners(case_id, region) if found is None else found
+    if found is None or column not in region.cells:
+        return None
+    if not found:
+        return Counted(0, 0, 0, 0, 0, (), (), sha256(b"[]").hexdigest())
+    cells = region.cells[column]
+    written = {index: str(cells[index] or "").strip() for index in found}
+    register = _register(case_id, {text for text in written.values() if text and "*" not in text})
+    proved, against, partial = [], [], []
+    for index, partner in sorted(found.items()):
+        text = written[index]
+        same = (register.get(text) or table_import._party_key(text)) == partner.subject or (
+            table_import._party_key(text) == table_import._party_key(partner.account))
+        if same and table_import.whole_party_number(text):
+            proved.append(index)
+        elif same or not re.search(r"\d", text) or table_import._identity_placeholder(text) or (
+                not table_import.whole_party_number(text) and _fits(text, partner.account)):
+            partial.append(index)
+        else:
+            against.append(index)
+    kinds = {**dict.fromkeys(proved, "proved"), **dict.fromkeys(against, "against")}
+    read = sorted((int(region.rows[index]), partner.source, partner.record, kinds.get(index, "partial"))
+                  for index, partner in found.items())
+    return Counted(len(proved), len({found[index].subject for index in proved}),
+                   len({found[index].source for index in proved if found[index].source}), len(against), len(partial),
+                   tuple(int(region.rows[index]) for index in proved),
+                   tuple(int(region.rows[index]) for index in against), sha256(repr(read).encode()).hexdigest())
+
+
+def _register(case_id, spellings):
+    spellings, register = sorted(spellings), {}
+    for start in range(0, len(spellings), _BATCH):
+        for item in db.q_raw("""select raw_account, account from effective_account_subjects
+                where case_id=? and raw_account in (select unnest(?::varchar[]))""",
+                             [case_id, spellings[start:start + _BATCH]]):
+            register[item["raw_account"]] = item["account"]
+    return register
+
+
+def partners(case_id, region):
+    """{row index: `Partner`} of the rows whose payment stands once in another book, or None where the table's posting
+    number, amount and way, or time is not decided."""
     from . import import_queue  # The import queue calls the check that calls this.
 
     roles = _roles(region)
     number, amount = roles.get("trade_no"), roles.get("amount")
     income, expense = roles.get("income_amt"), roles.get("expense_amt")
-    if (number is None or roles.get("trade_time") is None or column not in region.cells
+    if (number is None or roles.get("trade_time") is None
             or (amount is None) == (income is None or expense is None)):
         return None
     combination = import_balance_proof.Combination(
@@ -94,17 +161,17 @@ def count(case_id, region, column):
             continue
         asked.append((index, serial, movement, codes[0], stamp))
     if not asked:
-        return Counted(0, 0, 0, 0, 0, (), (), sha256(b"[]").hexdigest())
+        return {}
     booked = {}
     serials = sorted({item[1] for item in asked})
     for start in range(0, len(serials), _BATCH):
         for flow in db.q_raw("""select id, trade_no, trade_time, amount, coalesce(currency,'CNY') currency,
-                payer_account, payee_account, self_account from flows
+                payer_account, payee_account, self_account, coalesce(self_name,'') self_name from flows
                 where case_id=? and trade_no in (select unnest(?::varchar[]))
                   and coalesce(self_account,'')<>''""", [case_id, serials[start:start + _BATCH]]):
             booked.setdefault(flow["trade_no"], []).append(flow)
     tolerance = mirror_pairs.TOLERANCE
-    partners = {}
+    chosen = {}
     for index, serial, movement, currency, stamp in asked:
         found = []
         for flow in booked.get(serial, ()):
@@ -118,46 +185,14 @@ def count(case_id, region, column):
                 continue
             found.append(flow)
         if len(found) == 1:
-            partners[index] = found[0]
-    if not partners:
-        return Counted(0, 0, 0, 0, 0, (), (), sha256(b"[]").hexdigest())
-    cells = region.cells[column]
-    written = {index: str(cells[index] or "").strip() for index in partners}
-    spellings = sorted({flow["self_account"] for flow in partners.values()}
-                       | {text for text in written.values() if text and "*" not in text})
-    register = {}
-    for start in range(0, len(spellings), _BATCH):
-        for item in db.q_raw("""select raw_account, account from effective_account_subjects
-                where case_id=? and raw_account in (select unnest(?::varchar[]))""",
-                             [case_id, spellings[start:start + _BATCH]]):
-            register[item["raw_account"]] = item["account"]
-
-    def subject(text):
-        return register.get(text) or table_import._party_key(text)
-
-    proved, against, partial, parties = [], [], 0, set()
-    for index, flow in sorted(partners.items()):
-        text = written[index]
-        if not text or "*" in text or not table_import._party_number(text):
-            partial += 1
-        elif subject(text) == subject(flow["self_account"]) or (
-                table_import._party_key(text) == table_import._party_key(flow["self_account"])):
-            proved.append(index)
-            parties.add(subject(flow["self_account"]))
-        else:
-            against.append(index)
-    sources = {}
-    flows = sorted({partners[index]["id"] for index in (*proved, *against)} | {flow["id"] for flow in partners.values()})
+            chosen[index] = found[0]
+    register = _register(case_id, {flow["self_account"] for flow in chosen.values()})
+    sources, flows = {}, sorted({flow["id"] for flow in chosen.values()})
     for start in range(0, len(flows), _BATCH):
         for item in db.q_raw("""select flow_id, min(source_id) source_id, min(source_row) record_no from flow_sources
                 where case_id=? and flow_id in (select unnest(?::bigint[])) and disposition='imported'
                 group by flow_id""", [case_id, flows[start:start + _BATCH]]):
             sources[item["flow_id"]] = (item["source_id"], int(item["record_no"]))
-    kinds = {**dict.fromkeys(proved, "proved"), **dict.fromkeys(against, "against")}
-    read = sorted((int(region.rows[index]), *sources.get(flow["id"], ("", 0)), kinds.get(index, "partial"))
-                  for index, flow in partners.items())
-    digest = sha256(repr(read).encode()).hexdigest()
-    return Counted(len(proved), len(parties), len({sources[partners[index]["id"]][0] for index in proved
-                                                 if partners[index]["id"] in sources}),
-                   len(against), partial, tuple(int(region.rows[index]) for index in proved),
-                   tuple(int(region.rows[index]) for index in against), digest)
+    return {index: Partner(flow["self_account"], register.get(flow["self_account"]) or table_import._party_key(flow["self_account"]),
+                           flow["self_name"], int(flow["id"]), *sources.get(flow["id"], ("", 0)))
+            for index, flow in chosen.items()}

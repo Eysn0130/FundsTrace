@@ -149,6 +149,8 @@ def regions(request):
         if _assessed(entry):
             # Frozen only after its check held on the original; the unit or path is asked for again at the write.
             basis = table_import.ADMITTED_COLUMN if basis == VERIFIED else table_import.ADMITTED_RULE_COLUMN
+        if entry["decision"].get("second_book"):
+            basis = table_import.ADMITTED_PARTY if _assessed(entry) else table_import.CONFIRMED_PARTY
         chosen.setdefault((entry["member_path"], entry["header_row"]), {})[entry["field"]] = (
             entry["column"], basis)
     return chosen or None
@@ -710,6 +712,37 @@ def check_qualified(request):
     the freeze refuses the write; the user reviews the preview again."""
     if any(unqualified(entry) for entry in frozen(request)):
         raise ServiceError(409, "preview_history_changed", "自动映射的依据已变化，请重新预览后核对")
+
+
+def party_regions(session, request):
+    """[(entry, its region)] of the columns a second book of the case told, read before the write takes the lock."""
+    from .decisions import evidence_import
+
+    found = []
+    for entry in frozen(request):
+        if not (_assessed(entry) and entry["decision"].get("second_book")):
+            continue
+        try:
+            region = evidence_import._load(session, entry["member_path"], entry["header_row"],
+                                           entry["decision"]["scope"]["region_last_row"])
+        except evidence_import.Unavailable:
+            region = None
+        # Read as it was judged: the column itself still open.
+        found.append((entry, region and region._replace(
+            decided={n: use for n, use in region.decided.items() if n != entry["column"]})))
+    return found
+
+
+def check_party(case_id, read):
+    """Inside the write transaction: the other books still prove each of these columns as they did at the freeze. A
+    file proves its own columns; these stand on the rest of the case, which may have changed since."""
+    from .decisions import import_party_proof
+
+    for entry, region in read:
+        proof, check = entry["decision"]["proof"], import_party_proof.verify(case_id, region, entry["column"])
+        if not check.supported or (check.claim, check.path, check.scope_digest) != (
+                proof["claim"], proof["path"], proof["scope_digest"]):
+            raise ServiceError(409, "preview_history_changed", "自动映射的依据已变化，请重新预览后核对")
 
 
 def mapping_without_frozen(request, mapping):

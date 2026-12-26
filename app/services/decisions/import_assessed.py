@@ -820,9 +820,9 @@ class Base(NamedTuple):
     rows: Mapping
     accepted: int
     digest: str
-    # The same without the other party's account, and how many rows state one: a column that names it changes nothing else.
-    apart: str = ""
-    named: int = 0
+    # {member path: [digest, digest without the other party's account, how many rows state one]}: a column that names it
+    # may change nothing else of its own table, and nothing at all of another.
+    members: Mapping = {}
 
 
 _CORE = ("currency", "payer_account", "payee_account", "payer_name", "payee_name", "self_account", "self_name")
@@ -846,16 +846,21 @@ def _core(plan, *, apart=False):
 
 def base(plan):
     core, apart = _core(plan), _core(plan, apart=True)
-    ranges = {}
+    ranges, members = {}, {}
     for member, row in sorted(core):
         spans = ranges.setdefault(member, [])
         if spans and spans[-1][1] == row - 1:
             spans[-1][1] = row
         else:
             spans.append([row, row])
+        members.setdefault(member, []).append(row)
     return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]),
-                _digest([[member, row, apart[member, row][0]] for member, row in sorted(apart)]),
-                sum(stated for _, stated in apart.values()))
+                {member: _stated(core, apart, member, rows) for member, rows in members.items()})
+
+
+def _stated(core, apart, member, rows):
+    return [_digest([[row, core[member, row]] for row in rows]), _digest([[row, apart[member, row][0]] for row in rows]),
+            sum(apart[member, row][1] for row in rows)]
 
 
 def opened(entries):
@@ -863,11 +868,9 @@ def opened(entries):
     return {(entry["member_path"], entry["header_row"]) for entry in entries if entry["field"] in OPENING}
 
 
-def keeps(before, plan, regions, *, party=False):
-    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`. `party`: one
-    of the choices names the other party's account, which no accepted row stated."""
-    if party and before.get("named"):
-        return False
+def keeps(before, plan, regions, party=frozenset()):
+    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`. `party`: the
+    members a choice names the other party's account in; where no accepted row stated one, that alone may be new."""
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
             for first, last in spans for row in range(first, last + 1)]
@@ -878,15 +881,25 @@ def keeps(before, plan, regions, *, party=False):
         heading = max((n for n in headings.get(member, ()) if n < row), default=None)
         if (member, heading) not in regions:
             return False
-    if party:
-        apart = _core(plan, apart=True)
-        return _digest([[member, row, apart[member, row][0]] for member, row in kept]) == before.get("apart")
-    return _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]
+    if _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]:
+        return True
+    if not party or not before.get("members"):
+        return False
+    apart, rows = _core(plan, apart=True), {}
+    for member, row in kept:
+        rows.setdefault(member, []).append(row)
+    for member, its in rows.items():
+        whole, beside, named = before["members"][member]
+        now = _stated(core, apart, member, its)
+        if now[0] != whole and (member not in party or named or now[1] != beside):
+            return False
+    return True
 
 
 def names_party(entries):
+    """The members one of these column choices names the other party's account in."""
     from . import import_party_proof
-    return any(entry["field"] == import_party_proof.FIELD for entry in entries)
+    return {entry["member_path"] for entry in entries if entry["field"] == import_party_proof.FIELD}
 
 
 def question(narrowed):
