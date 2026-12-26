@@ -156,18 +156,26 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
 def unreached(rows, *, money: Callable[[str | None], Decimal | None], direction: Callable[[str | None], str | None]) -> set:
     """The rows of a region no balance step reaches, where the chain proved its direction column: whatever stands before
     the first or at the first written balance of an account, in the order it was written, and after the last.
-    ``rows``: every data row in physical order as (row number, account and currency key, amount, flag, balance)."""
-    groups, combination = {}, Combination(1, None, None, 3, 2)
-    for number, key, *cells in rows:
-        groups.setdefault(key, []).append((number, dict(enumerate(cells, 1))))
-    closed = [_segment([cells for _, cells in members], combination, money, direction) for members in groups.values()]
-    orders, found = {result[1] for result in closed if result}, set()
-    for members, result in zip(groups.values(), closed):
-        numbers, written = [number for number, _ in members], [n for n, (_, cells) in enumerate(members) if money(cells[3]) is not None]
-        if result is None or len(orders) != 1:
-            found.update(numbers)
-        elif result[1] == "reverse":
-            found.update(numbers[:written[0]], numbers[written[-1]:])
+    ``rows``: every data row in physical order as (row number, own accounts, currency, amount, flag, balance), the own
+    accounts one for each column that writes one: a row is reached if it is in the accounts of any whose balances close."""
+    combination, found = Combination(1, None, None, 3, 2), None
+    for column in range(max((len(own) for _, own, *_ in rows), default=0)):
+        groups, beyond, orders = {}, set(), set()
+        for number, own, currency, *cells in rows:
+            groups.setdefault((own[column], currency), []).append((number, dict(enumerate(cells, 1))))
+        for members in groups.values():
+            numbers = [number for number, _ in members]
+            written = [at for at, (_, cells) in enumerate(members) if money(cells[3]) is not None]
+            if len(written) < 2:
+                beyond.update(numbers)
+                continue
+            result = _segment([cells for _, cells in members], combination, money, direction)
+            if result is None:
+                break
+            orders.add(result[1])
+            beyond.update(*((numbers[:written[0]], numbers[written[-1]:]) if result[1] == "reverse" else
+                            (numbers[:written[0] + 1], numbers[written[-1] + 1:])))
         else:
-            found.update(numbers[:written[0] + 1], numbers[written[-1] + 1:])
-    return found
+            if len(orders) == 1:
+                found = beyond if found is None else found & beyond
+    return found or set()

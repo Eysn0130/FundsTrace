@@ -169,8 +169,32 @@ def test_a_row_that_counts_asks_for_the_table(client, make_case, first, status):
     data = _table(lines, *(line + ",成功" for line in LONE), heading=OPEN_DIRECTION + ",交易状态")
     case = _booked(client, make_case("first row out"), data)["case_id"]
     [(row, way, reason, _)] = [item for item in _asked(case) if "表头没有写明" in (item[2] or "")]
-    assert (row, way) == (18, "in") and "有 4 行" in reason
-    assert _turns(client, case, row=18) == {18, 19, 20, 21}
+    follows = {18, 19, 20, 21} | ({2} if status == "处理中" else set())    # That one counts and asks how it ended.
+    assert (row, way) == (18, "in") and f"有 {len(follows)} 行" in reason
+    assert _turns(client, case, row=18) == follows
+
+
+def test_a_row_no_balance_reaches_that_asks_how_it_ended_waits_for_its_direction_first(client, make_case):
+    from test_row_direction_answer import settle
+    data = _table([line + ("," + ("成功" if n else "处理中")) for n, line in enumerate(_lines())], heading=OPEN_DIRECTION + ",交易状态")
+    case = _booked(client, make_case("nobody else to ask"), data)["case_id"]
+    assert 2 not in _ways(case) and len(_ways(case)) == 15
+    settle(client, db, case, "in", row=2)
+    [(row, way, reason, given)] = _asked(case)
+    assert (row, way, given) == (2, "in", "in") and "表头没有写明" not in reason
+
+
+@pytest.mark.parametrize("last", ["卡号", "账号"])
+def test_two_cards_of_one_account_are_one_ledger_whichever_column_comes_first(client, make_case, last):
+    """The balances close over the account; the cards take turns row by row."""
+    lines = []
+    for n, line in enumerate(_lines()):
+        cells, card = line.split(","), "6222000000000018" if n % 2 else "6222000000000026"
+        lines.append(",".join([*cells[:3], *((cells[3],) if last == "卡号" else (card,)), *cells[4:], card if last == "卡号" else cells[3]]))
+    heading = OPEN_DIRECTION.replace("账号", "账号" if last == "卡号" else "卡号") + "," + last
+    case = _booked(client, make_case("two cards"), _table(lines, heading=heading))["case_id"]
+    [(row, *_)] = _asked(case)
+    assert row == 2 and _turns(client, case, row=2) == {2}
 
 
 def test_an_answer_moves_no_row_a_balance_step_reaches(client, make_case):
@@ -527,4 +551,4 @@ def test_the_party_of_the_trade_is_named_wherever_its_column_stands(client, make
     rows = [",".join((f"2026-01-01 10:0{n}:00,{amount},收,SYN-A,SYN-B,{left}", *(cells[n] for _, *cells in names)))
             for n, (amount, left) in enumerate((("5.00", "105.00"), ("6.00", "111.00")))]
     case = _booked(client, make_case("two names"), _table(rows, heading=heading))["case_id"]
-    assert [row["payer_name"] for row in db.q_raw("select payer_name from flows where case_id=? order by trade_time", [case])] == ["合成甲", "合成丙"]
+    assert [row["payer_name"] for row in db.q_raw("select payer_name from flows where case_id=? order by trade_time", [case])] == ["合成甲", ""]

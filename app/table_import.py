@@ -2665,7 +2665,8 @@ def _ordinary_value(field, heading, cell):
 
 # F86: a bank that writes its counterparty twice, by the account that traded and
 # by the account it was booked through. The first is the counterparty; the second
-# is where the row leaves the first blank.
+# is where the row leaves the first blank. With the two names alone the first is
+# read, and stays blank where it is blank.
 _COUNTER_TRADED, _COUNTER_BOOKED = _norm("对方交易账号"), _norm("对方记账账号")
 _COUNTER_PAIR_NAMES = _norm("对方交易账号名"), _norm("对方记账账号名")
 
@@ -10985,7 +10986,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                  "negative_amount" if reading.get("pairing") and sign_negative else table_amount_sign.CONFLICT)
                 if sign["status"] == table_amount_sign.CONFLICT_STATUS
                 else "negative_amount" if sign_negative
-                else table_amount_sign.BOOK_CONFLICT if sign.get("forced") == table_amount_sign.BOOK_CONFLICT else None)
+                else table_amount_sign.BOOK_CONFLICT if sign.get("forced") == table_amount_sign.BOOK_CONFLICT
+                else "missing_direction" if sign.get("forced") == table_amount_sign.UNREACHED else None)
         if held and held not in issues:
             issues.insert(min(sign_position, len(issues)), held)
     elif sign is not None and sign["status"] == table_amount_sign.DECIDED and not coded_native:
@@ -12035,6 +12037,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "reason": issues[0] if issues else None,
         # Whether the row enters the ledger once its direction is known: a question put elsewhere is lost.
         "countable": doubt is None and not set(issues) - _SIGN_QUESTION_ISSUES, "standing": bool(standing),
+        "whole": not set(issues) - _SIGN_QUESTION_ISSUES,
     }
     if sign is not None and (negative or sign["basis"] in {table_amount_sign.SIGN_BASIS, table_amount_sign.RUNNING_BASIS}):
         # The original signed cell stays on the record beside the absolute amount.
@@ -12059,6 +12062,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
               if sign["status"] == table_amount_sign.CONFLICT_STATUS
               else table_amount_sign.COLUMN_REASON if sign["column"]
               else table_amount_sign.BOOK_REASON if sign.get("forced") == table_amount_sign.BOOK_CONFLICT
+              else table_amount_sign.UNREACHED_REASON if sign.get("forced") == table_amount_sign.UNREACHED
               else table_amount_sign.UNDECIDED_REASON)
     notes[table_amount_sign.QUESTION] = table_amount_sign.question(sign["candidates"], _question_cells(row, candidates), reason)
     notes["reason"] = reason + "。" + table_amount_sign.MODEL_NOTE
@@ -17566,8 +17570,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         # As the chain read them (import_queue.balance_rule), whatever becomes of the row.
                         def told(field):
                             return next((_text(_value(row, item)) for item in candidates.get(field, ()) if "index" in item), "")
-                        balance_rows.setdefault(region, []).append((index, (told("self_account"), told("currency")),
-                                                                    told("amount"), told("direction"), told("balance")))
+                        own = tuple(_text(_value(row, item)) for item in candidates.get("self_account", ()) if "index" in item) or ("",)
+                        balance_rows.setdefault(region, []).append((index, own, *map(told, ("currency", "amount", "direction", "balance"))))
                     if fact is not None and "ends" in fact:
                         fact["ends"] = row_ends.setdefault(fact["ends"], fact["ends"])
                         two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **fact))

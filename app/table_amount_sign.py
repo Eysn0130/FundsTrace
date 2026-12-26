@@ -605,6 +605,7 @@ BESIDE_REASON = ("同一张表另一本账的余额证明收付标志写反了�
                  "原表没有写明本账是存款还是欠款，若是欠款账则应照标志计入")
 BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相反，看不出是存款账还是欠款账，已按原表写明的收付计入"
 ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
+UNREACHED = "unreached_direction"
 UNREACHED_REASON = "这一列的表头没有写明是收付标志，凭余额变动认出"
 TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
@@ -4417,14 +4418,20 @@ def decide(facts, unlocated, failed=(), answers=None):
         if fact.get("unreached"):
             unreached[fact["path"], fact["header"]].append(fact)
     for (path, _header), rows in unreached.items():
-        # A row that waits for something else, or asks it, neither counts by the column alone nor can ask this.
-        plain = [fact for fact in rows if fact["status"] == DECIDED and fact["basis"] == "explicit_direction"
-                 and fact["countable"] and not fact["reason"] and not fact["standing"] and (at := (path, fact["row"])) not in paired and at not in folded and all(
+        # Every row that has no other word than the column's follows. One that waits for something else, or asks it, cannot
+        # ask this too; where there is no other, each of them waits for its direction first.
+        plain = [fact for fact in rows if fact["whole"] and fact["status"] == DECIDED and fact["basis"] == "explicit_direction"
+                 and (at := (path, fact["row"])) not in paired and at not in folded and all(
                      at not in outcomes or outcomes[at][:3] == ("direction", fact["direction"], "explicit_direction") and not any(outcomes[at][3:])
                      for outcomes in (final, fallback))]
         if not plain:
             continue
-        speaks, way = plain[0], (answers or {}).get((path, plain[0]["row"]))
+        speaks = next((fact for fact in plain if fact["countable"] and not fact["reason"] and not fact["standing"]), None)
+        if speaks is None:
+            for fact in plain:
+                (fallback if watched(fact) else final)[path, fact["row"]] = "question", UNREACHED
+            continue
+        way = (answers or {}).get((path, speaks["row"]))
         speakers.add((path, speaks["row"]))
         for fact in plain:
             outcomes = fallback if watched(fact) else final
