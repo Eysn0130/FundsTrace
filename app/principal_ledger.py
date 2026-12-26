@@ -10,7 +10,7 @@ from decimal import Decimal, localcontext
 from itertools import groupby
 import json
 
-from . import db, time_precision, transaction_time
+from . import counterparty, db, time_precision, transaction_time
 from .table_import import _ISO_CURRENCIES
 
 # A currency is known when it is one of these. Anything else a source wrote (01, 本外币, nothing) may be the one
@@ -183,7 +183,7 @@ def read(case_id, account, currency, start, end):
         left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
         where f.case_id=? and f.currency=? and """ + _WINDOW + """
           and (f.self_account=? or s.entity_id=?)
-          and not exists(select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id and ss.kept_id<>f.id)
+          and not """ + counterparty.SQL_REPEATED_IN_LEDGER.format("f") + """
         order by coalesce(f.trade_time_utc,f.trade_time),f.id limit ?""", [case_id,currency,*window,account,account,MAX_LEDGER_ROWS + 1])
     if len(rows) > MAX_LEDGER_ROWS:
         return {"status": "limited", "reasons": ["account_interval_resource_limit"], "rows": []}

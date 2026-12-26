@@ -315,6 +315,8 @@ from .cases import ServiceError
 #      account, party, number, currency or status.
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
 #      the same party and with the balance returned exactly, not the one nearest on the page.
+#      What one table lists under two numbers is counted by its counterparties (ledger-identity-v5,
+#      same-side-pending-v16): no original is read otherwise, and cases kept from before are counted again.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

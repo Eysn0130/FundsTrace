@@ -2114,8 +2114,8 @@ def _reachable(case_id, requests, changed, gone):
     if elsewhere := {mate for _, anchor, account in requests if (anchor.get("self_account") or "") != account
                      for mate in own_payment.get(int(anchor["id"]), ())}:
         stated = {row["id"]: _anchor(row) for row in db.q("""select id,self_account,balance,currency,trade_time,trade_time_utc,
-                trade_time_original,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f where not exists(select 1 from same_side_folds s
-                    where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)""", [case_id, sorted(elsewhere)])}
+                trade_time_original,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f where not """
+                + counterparty.SQL_REPEATED_IN_LEDGER.format("f"), [case_id, sorted(elsewhere)])}
 
     def start(clock):
         return datetime.combine(clock.date(), time.min)

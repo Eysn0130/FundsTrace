@@ -1118,7 +1118,7 @@ create table if not exists mirror_card_doubts (
     alone boolean not null, primary key (case_id, flow_id, peer_id)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v4). Each member is read as the ledger key of its class and
+-- ledger-identity-v5). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -1244,6 +1244,12 @@ create table if not exists case_reversals (
 );
 create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
+    primary key (case_id, flow_id)
+);
+-- Of the folds above the records that stand for their payment in the ledger of their own account: its kept record is
+-- another account's (two accounts whose book one table prints twice), so a reader of one ledger goes by these.
+create table if not exists same_side_own_prints (
+    case_id integer not null, flow_id bigint not null,
     primary key (case_id, flow_id)
 );
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each

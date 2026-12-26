@@ -1,4 +1,4 @@
-"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v4).
+"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v5).
 
 Every case is synthetic. A case is read after each write that changes its records. What the canvas and
 the totals make of the reading is in test_ledger_identity_readers.
@@ -26,7 +26,7 @@ def _busy(count=60):
         movement = Decimal((-1) ** number * (37 + 13 * (number % 53)) + (5 if number % 4 == 0 else 0))
         balance += movement
         rows.append((START + number * timedelta(hours=5, seconds=7), COUNTERS[number % len(COUNTERS)],
-                     "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{number:03d}"))
+                     "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{20301001 + 7919 * number}"))
     return rows
 
 
@@ -611,10 +611,14 @@ def _instant(client, cid, before, at, after):
     ("two ins one out", [(PAYER, "贷", 1000, 1000)],
      [(COUNTERS[1], "贷", 100, 1100), (THIRD, "借", 100, 1000), (COUNTERS[2], "贷", 100, 1100)],
      [(COUNTERS[3], "借", 10, 1090)], {"records": 2, "legs": 1, "held": 2}),
-    # One in printed twice and an unrelated payment: one way to take 1000 to 1070, the in once.
+    # One in printed twice, once without its counterparty, and an unrelated payment: not certain to be one.
     ("printed twice beside another", [(PAYER, "贷", 1000, 1000)],
+     [(COUNTERS[1], "贷", 100, 1100), ("", "贷", 100, 1100), (THIRD, "借", 30, 1070)],
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 2}),
+    # The same with two complete counterparties: two payments, whatever the balances say (2026-12-26).
+    ("two counterparties beside another", [(PAYER, "贷", 1000, 1000)],
      [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],
-     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 0}),
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 2}),
     # The instant before leaves no one balance: nothing to account for the instant from.
     ("no one balance before", [(PAYER, "贷", 500, 1000), (COUNTERS[4], "借", 500, 500)],
      [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],
