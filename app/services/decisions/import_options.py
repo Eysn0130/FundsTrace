@@ -15,7 +15,7 @@ from collections import Counter
 import re
 from typing import NamedTuple
 
-from ... import table_amount_sign, table_financial, table_import
+from ... import table_amount_sign, table_financial, table_import, table_status
 from . import import_columns
 
 EXAMPLES = 3
@@ -25,6 +25,8 @@ _NOTHING = re.compile(r"[-—–－_/\\*.]*|无|無|空|暂无|[(<（]?(?:null|n
 _LARGE_UNIT = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?\s*(?:百|千|万|萬|百万|千万|亿|億)[元圆]?")
 _CODED_FLAG = re.compile(r"[a-z0-9]{1,3}[-:]([一-鿿]{1,2})")
 _FLAG_CODE = re.compile(r"[a-z0-9]{1,3}|[+-]")
+# As long as a word for one of two ways is, in any script.
+_FLAG_WORD = 8
 # Workbook day numbers from 1954 to 2119.
 _DAY_NUMBERS = 20000, 80000
 _FREE_TEXT = frozenset({"summary", "channel"})
@@ -54,6 +56,20 @@ def _flag(text):
     coded = _CODED_FLAG.fullmatch(marker)
     return any(word in pair for word in (marker, coded and coded[1]) for pair in import_queue._DIRECTION_MARKERS) or (
         table_amount_sign.flag_word(marker) is not None)
+
+
+def _codes(values):
+    return len(values) == 2 and all(map(_FLAG_CODE.fullmatch, values))
+
+
+def _may_be_ways(values):
+    """Whether two values no rule reads as directions may still be them: two codes, or two short words in any script.
+    Words the program knows as a currency, the end of a posting or a yes and a no are not. Offering the use proves
+    nothing: which word means in, and whether they mean it at all, no answer of a model settles."""
+    return len(values) == 2 and not all(_currency(value.upper()) for value in values) and (_codes(values) or all(
+        len(value) <= _FLAG_WORD and any(map(str.isalpha, value)) and not any(map(str.isdigit, value))
+        and not _currency(value.upper()) and value not in table_status.YES | table_status.NO
+        and table_status.status([("", value)]) == "unknown" for value in values))
 
 
 def _long(text):
@@ -176,6 +192,12 @@ class Column:
         """Whether nearly every written cell reads as `field`, whatever the heading says."""
         return bool(self.written) and (self.unread[field] + self.untold[field]) * _FITTING <= self.written and self.allows(field)
 
+    @property
+    def only_words(self):
+        """Whether nothing but two short words no rule knows speaks for a direction: under a heading that names
+        another use (附言, 渠道) they are that."""
+        return self.unread["direction"] == self.written and not _codes(self.values)
+
     def allows(self, field, *, whole=True):
         """Whether the values leave `field` open. Rows seen only in part refute a use no cell fits, nothing less."""
         bad, untold = self.unread[field], self.untold[field]
@@ -187,8 +209,8 @@ class Column:
             return False  # one number throughout is no posting's own
         if whole and field == "trade_no" and self.counts_rows:
             return False
-        if field == "direction" and len(self.values) == 2 and all(map(_FLAG_CODE.fullmatch, self.values)):
-            return True  # two codes no rule knows may still be the two directions
+        if field == "direction" and _may_be_ways(self.values):
+            return True
         if bad == self.written:
             return False
         return not whole or field in _FREE_TEXT or bad < 2 or bad * _FITTING <= self.written
