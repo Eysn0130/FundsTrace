@@ -104,9 +104,9 @@ def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, mak
 
 
 @pytest.mark.parametrize("names,reason", [
-    ({"受益人卡号": "OTHER"}, number_question.OTHER),
-    ({"停用卡号": "FORMER"}, number_question.OTHER),
-    ({"本户卡片": "OWN", "停用卡号": "FORMER"}, number_question.DENIED),
+    ({"子女卡号": "OTHER"}, number_question.OTHER),
+    ({"过期卡号": "FORMER"}, number_question.OTHER),
+    ({"本户卡片": "OWN", "过期卡号": "FORMER"}, number_question.DENIED),
     ({"本户卡片": ("OWN", "OTHER")}, number_question.DENIED),
 ])
 def test_a_heading_that_names_something_else_opens_nothing(client, make_case, local, monkeypatch, names, reason):  # noqa: F811

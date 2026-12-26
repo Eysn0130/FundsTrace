@@ -136,7 +136,9 @@ def _places(case_id, item, check):
         # The sentence told to the models is checked on every ledger row of the table.
         asked = " ".join(place.heading.split()), "every_row"
         if not answer.proved:
-            against |= answer.reason == "witness_heading" and place.alone > 0
+            # "Contradicted": this place would do, but for another column.
+            unasked |= answer.reason == "witness_contradicted"
+            against |= answer.reason == "witness_contradicted" or answer.reason == "witness_heading" and place.alone > 0
         elif found.complete and place.alone == place.rows == place.of and heading_meaning.asks(KIND, *asked):
             headings.setdefault(asked, []).append(place)
         else:
