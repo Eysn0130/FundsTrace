@@ -21,8 +21,8 @@ region's columns are decided only where exactly one combination closes:
 - two combinations that both close prove nothing, even with equal values;
 - where only the direction column is open (``lone_flag``), ``FLAG_STEPS`` steps
   are enough, and an account with one written balance or none is left out: no
-  step reaches its rows. What no step reaches takes the column's word and is
-  asked about (table_amount_sign.unreached).
+  step reaches its rows. What no step reaches (``unreached``) takes the
+  column's word and is asked about.
 
 The functions here are pure: the caller reads the cells, excludes non-book
 balance columns (可用余额 ...) and records the result; nothing is written here.
@@ -151,3 +151,23 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
                     and (not timed(combination) or clocks == {True})):
                 proved.append(Proof(combination, steps, len(rows), len(amounts), orders.pop()))
     return proved[0] if len(proved) == 1 else None
+
+
+def unreached(rows, *, money: Callable[[str | None], Decimal | None], direction: Callable[[str | None], str | None]) -> set:
+    """The rows of a region no balance step reaches, where the chain proved its direction column: whatever stands before
+    the first or at the first written balance of an account, in the order it was written, and after the last.
+    ``rows``: every data row in physical order as (row number, account and currency key, amount, flag, balance)."""
+    groups, combination = {}, Combination(1, None, None, 3, 2)
+    for number, key, *cells in rows:
+        groups.setdefault(key, []).append((number, dict(enumerate(cells, 1))))
+    closed = [_segment([cells for _, cells in members], combination, money, direction) for members in groups.values()]
+    orders, found = {result[1] for result in closed if result}, set()
+    for members, result in zip(groups.values(), closed):
+        numbers, written = [number for number, _ in members], [n for n, (_, cells) in enumerate(members) if money(cells[3]) is not None]
+        if result is None or len(orders) != 1:
+            found.update(numbers)
+        elif result[1] == "reverse":
+            found.update(numbers[:written[0]], numbers[written[-1]:])
+        else:
+            found.update(numbers[:written[0] + 1], numbers[written[-1] + 1:])
+    return found

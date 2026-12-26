@@ -2797,7 +2797,8 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     pair = _counter_pair(names)
     for index, name in enumerate(names):
         # The two counterparties differ by nature: neither contradicts the other, nor a third column.
-        if (field := _ORDINARY_ROLES.get(name)) and (name not in DEPOSIT_WITHDRAWAL or table_structure_reading.exported_codes()) and not (pair and (index in pair or name in _COUNTER_PAIR_NAMES)):
+        if (field := _ORDINARY_ROLES.get(name)) and (name not in DEPOSIT_WITHDRAWAL or table_structure_reading.exported_codes()) and not (
+                pair and (index in pair or name in _COUNTER_PAIR_NAMES) or name == _COUNTER_PAIR_NAMES[1] and _COUNTER_PAIR_NAMES[0] in names):
             pending[field].append(index)
     # A split column or an existing marker already supplies direction.
     # Competing markers are checks only, never a mapping or an input to
@@ -12016,7 +12017,6 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
-        "by_balance": any(item.get("by_balance") for item in candidates.get("direction", ())),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state, "success": success,
         "limit_type": limit_type,
@@ -12034,7 +12034,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "balance": format(balance, ".2f") if balance is not None else None, "before": before is not None,
         "reason": issues[0] if issues else None,
         # Whether the row enters the ledger once its direction is known: a question put elsewhere is lost.
-        "countable": doubt is None and not set(issues) - _SIGN_QUESTION_ISSUES,
+        "countable": doubt is None and not set(issues) - _SIGN_QUESTION_ISSUES, "standing": bool(standing),
     }
     if sign is not None and (negative or sign["basis"] in {table_amount_sign.SIGN_BASIS, table_amount_sign.RUNNING_BASIS}):
         # The original signed cell stays on the record beside the absolute amount.
@@ -16272,6 +16272,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
+    balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs = [], set(), set(), {}, {}, {}, {}, {}
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
@@ -17561,6 +17562,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
+                    if amount_sign_overrides is None and any(item.get("by_balance") for item in candidates.get("direction", ())):
+                        # As the chain read them (import_queue.balance_rule), whatever becomes of the row.
+                        def told(field):
+                            return next((_text(_value(row, item)) for item in candidates.get(field, ()) if "index" in item), "")
+                        balance_rows.setdefault(region, []).append((index, (told("self_account"), told("currency")),
+                                                                    told("amount"), told("direction"), told("balance")))
                     if fact is not None and "ends" in fact:
                         fact["ends"] = row_ends.setdefault(fact["ends"], fact["ends"])
                         two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **fact))
@@ -17995,6 +18002,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if sign_reading:
         overrides = amount_sign_overrides
         sign_unlocated |= table_amount_sign.one_currency(sign_facts)
+        if balance_rows:
+            from . import import_balance_proof
+            from .services.decisions.import_queue import _chain_flag, _chain_money
+            beyond = {region: import_balance_proof.unreached(rows, money=_chain_money, direction=_chain_flag)
+                      for region, rows in balance_rows.items()}
+            for fact in sign_facts:
+                if fact["row"] in beyond.get((fact["path"], fact["header"]), ()):
+                    fact["unreached"] = True
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts))
             if ended := table_amount_sign.two_ended(two_ended, idle_numbers):

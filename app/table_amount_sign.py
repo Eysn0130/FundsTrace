@@ -1208,31 +1208,8 @@ def marked(disposition, details):
 
 def _doubted(reason):
     """Whether a question is about one flag, or the flags of one account, that the balances beside contradict, or about
-    those no balance reaches (``unreached``)."""
+    those no balance reaches (import_balance_proof.unreached)."""
     return bool(reason) and str(reason).startswith((ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON, UNREACHED_REASON))
-
-
-def unreached(facts):
-    """{path: its rows no balance step reaches} of the tables whose flag column the balances alone made known: the first
-    posting of each account, those of an account with one written balance or none, and what stands before the first or
-    after the last of them. A step proves how its own rows moved, whatever the column means, and nothing of these."""
-    ledgers = defaultdict(list)
-    for fact in facts:
-        if fact.get("by_balance") and fact["status"] == DECIDED and fact["amount"] is not None:
-            ledgers[fact["path"], fact["own"], fact["currency"]].append(fact)
-    found = defaultdict(list)
-    for (path, _own, _currency), rows in ledgers.items():
-        rows.sort(key=lambda fact: fact["row"])
-        written = [n for n, fact in enumerate(rows) if fact["balance"] is not None]
-        if len(written) >= 2:
-            one, two = written[:2]
-            moved = sum((Decimal(fact["amount"]) if fact["direction"] == "in" else -Decimal(fact["amount"]) for fact in rows[one + 1:two + 1]), Decimal(0))
-            if Decimal(rows[two]["balance"]) - Decimal(rows[one]["balance"]) == moved:
-                rows = [*rows[:one + 1], *rows[written[-1] + 1:]]
-            else:    # Printed newest first.
-                rows = [*rows[:one], *rows[written[-1]:]]
-        found[path].extend(rows)
-    return {path: sorted(rows, key=lambda fact: fact["row"]) for path, rows in found.items()}
 
 
 def valid_question(value):
@@ -4435,14 +4412,20 @@ def decide(facts, unlocated, failed=(), answers=None):
                       lambda fact: fallback if watched(fact) else final, asked, evidence)
 
     # Of a flag column known by the balances alone, the rows no balance reaches ask once for the table.
-    for path, rows in unreached(as_written).items():
-        plain = [fact for fact in rows if fact["basis"] == "explicit_direction" and not fact.get("reversal")
-                 and (at := (path, fact["row"])) not in paired and at not in folded and all(
+    unreached, speakers = defaultdict(list), set()
+    for fact in as_written:
+        if fact.get("unreached"):
+            unreached[fact["path"], fact["header"]].append(fact)
+    for (path, _header), rows in unreached.items():
+        # A row that waits for something else, or asks it, neither counts by the column alone nor can ask this.
+        plain = [fact for fact in rows if fact["status"] == DECIDED and fact["basis"] == "explicit_direction"
+                 and fact["countable"] and not fact["reason"] and not fact["standing"] and (at := (path, fact["row"])) not in paired and at not in folded and all(
                      at not in outcomes or outcomes[at][:3] == ("direction", fact["direction"], "explicit_direction") and not any(outcomes[at][3:])
                      for outcomes in (final, fallback))]
         if not plain:
             continue
         speaks, way = plain[0], (answers or {}).get((path, plain[0]["row"]))
+        speakers.add((path, speaks["row"]))
         for fact in plain:
             outcomes = fallback if watched(fact) else final
             if fact is speaks:
@@ -4457,7 +4440,7 @@ def decide(facts, unlocated, failed=(), answers=None):
         for outcomes in (final, fallback):
             denied = bool({key, (key[0], folded.get(key, key[1]))} & marked)
             if (outcome := outcomes.get(key, ("",)))[0] == "question" or outcome[5:] or outcome[0] == "direction" and denied:
-                against = denied and by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
+                against = denied and key not in speakers and by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
                 outcomes[key] = "direction", way, ANSWER_BASIS, *((False, None, TURNED_ANSWER_CONVENTION) if against else ())
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each

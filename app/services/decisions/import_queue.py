@@ -1384,12 +1384,15 @@ def balance_rule(region, fields, profile):
             region, moved, by_field["currency"], [c for c in region.cells if c not in decided and c != proof.combination.balance]):
         # The chain is in the account's money; the currency column may name the other sum's.
         return {}, None
-    if "direction" in open_fields and (flag := proof.combination.direction) is not None and any(
-            other != flag and all(None not in (ways := {_chain_flag(one), _chain_flag(two)}) and len(ways) == 2
-                                  for one, two in zip(region.cells[flag], region.cells[other]))
-            for other in flags):
-        # Another column says the opposite in every row: of a balance owed, the wrong one of the two closes.
-        return {}, None
+    if "direction" in open_fields and (flag := proof.combination.direction) is not None:
+        for other in region.cells:
+            if other == flag or other in decided:
+                continue
+            ways = [(_chain_flag(one), _chain_flag(two)) for one, two in zip(region.cells[flag], region.cells[other])]
+            both = [one != two for one, two in ways if None not in (one, two)]
+            if all(both) and len(both) * 2 > len(ways):
+                # Another column says the opposite wherever it says a side: of a balance owed, the wrong one of the two closes.
+                return {}, None
     # A direction column is decided with them where it is the one flag
     # column whose reading closes the chain (advisor ruling 6).
     chosen = {field: column for field, column in (("amount", proof.combination.amount),
