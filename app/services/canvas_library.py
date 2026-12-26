@@ -232,9 +232,8 @@ def look(case, query, facts):
         for doc in documents if hits and not asks_books(facts.question) else ():
             if more := [one for one in _passages(doc) if re.search(r"\d", one) and _shared(facts.question, one, 3)]:
                 hits.setdefault(doc["id"], []).extend(more)
-        # The model may write a space into the name, W1 页眉文本框. A document found by its name alone is quoted as `ahead` does.
-        close = lambda text: re.sub(r"\s", "", text).casefold()  # noqa: E731
-        by_name = [] if hits else [doc for doc in documents if doc not in gone and len(close(stem(doc["name"]))) > 1 and close(stem(doc["name"])) in close(query)]
+        # The model may write a space into the name the person gave. That document is quoted as `ahead` does.
+        by_name = [doc for doc in documents if doc not in gone and doc["id"] not in hits and stem(doc["name"]) in called(facts) and stem(doc["name"]) in stem(query)]
         hits = hits or not by_name and loose or {}  # What has none of the words is no answer beside one that has.
         blocks = [_told((doc, _passages(doc)), facts, [], True) for doc in by_name[:DOCUMENTS]]
         blocks += [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
@@ -304,7 +303,8 @@ def _someone_else(question, text, others, own):
 
 
 def stem(name):
-    return canvas_paths.bare(name.strip()).strip().casefold()
+    """What two spellings of a name have in common. W1 页眉文本框 is W1页眉文本框."""
+    return re.sub(r"\s", "", canvas_paths.bare(name.strip())).casefold()
 
 
 def called(facts):

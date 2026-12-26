@@ -159,7 +159,7 @@ HIDDEN = ["隐藏工作表：保底数 12345。", *(f"第 {n} 项，数量 {n}0�
 
 
 @pytest.mark.parametrize("question, held", [
-    ("《资料2》里有哪些数字？", True), ("《资料2.docx》里有哪些数字？", True), ("《资料2.xlsx》里有哪些数字？", False), ("资料2.xlsx 里有哪些数字？", False), ("资料2.docx 里有哪些数字？", True), ("《资料9》里有哪些数字？", False), ("合成丁付了多少钱？", False),
+    ("《资料2》里有哪些数字？", True), ("《资料2.docx》里有哪些数字？", True), ("《资料 2》里有哪些数字？", True), ("《资料2.xlsx》里有哪些数字？", False), ("资料2.xlsx 里有哪些数字？", False), ("资料2.docx 里有哪些数字？", True), ("《资料9》里有哪些数字？", False), ("合成丁付了多少钱？", False),
     (r"D:\a\资料2.docx 里有哪些数字？", False), ("桌面上的资料2.docx 里有哪些数字？", False), ("把资料2.docx 转成 PDF", False), ("本案文件夹里的 资料2.docx 有哪些数字？", False)])
 def test_a_document_of_the_library_is_known_by_its_name_before_the_model(ask, filed, question, held):  # noqa: F811
     filed([HEAD, PRICE], HIDDEN)
@@ -212,6 +212,20 @@ def test_a_space_in_the_name_does_not_make_a_document_missing(ask, filed, name, 
     said = asked.answer("")
     assert said.count("页眉 YM-7788") == 1 and "9,876.00" in said
     assert ("没有查到" in said) is (name == "资料.docx")
+
+
+@pytest.mark.parametrize("documents, question, query, wanted", [
+    ({"房屋租约.docx": ["违约方应支付相当于两个月租金的违约金。"], "合同.docx": ["钢材采购，数量 5 吨。"]}, "租赁合同的违约责任怎么约定？", "租赁合同违约责任", "两个月租金"),
+    ({"补充协议.docx": ["年利息按百分之六计付。"], "借款合同.docx": ["借款金额 50,000.00 元。"]}, "借款合同利率后来改成多少了？", "借款合同利率变更", "百分之六")])
+def test_a_name_in_the_models_words_alone_hides_no_other_document(ask, filed, monkeypatch, documents, question, query, wanted):  # noqa: F811
+    filed(*documents.values(), names=[*documents])
+    # The index finds pairs of characters, no whole words.
+    monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
+        {"document": str(n), "text": text} for n, (text,) in enumerate(documents.values(), 1)])
+    asked = ask()
+    asked.facts.ask(question)
+    asked.tools["library_search"].run({"query": query})
+    assert wanted in asked.answer("")
 
 
 def test_long_text_takes_no_time():

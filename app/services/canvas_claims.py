@@ -78,7 +78,7 @@ def in_library(case, facts, said):
         held = library._registered(grant) if grant and grant.head else []
     except (library.lookup.Unavailable, ValueError, OSError):
         return False
-    held, said = [doc["name"].strip().casefold() for doc in held if not doc.get("unavailable")], said.casefold()
+    held, said = [re.sub(r"\s", "", doc["name"]).casefold() for doc in held if not doc.get("unavailable")], re.sub(r"\s", "", said).casefold()
     # Asked for as 收据.xlsx, a 收据.pdf is another file.
     return any(library.stem(name) in names and (not canvas_paths.ending(name) or name in said
                or not re.search(re.escape(library.stem(name)) + canvas_paths._KIND, said, re.I)) for name in held)
