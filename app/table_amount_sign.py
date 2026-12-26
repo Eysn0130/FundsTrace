@@ -3984,7 +3984,7 @@ def decide(facts, unlocated, failed=(), answers=None):
     against_flag = {}
     returned = table_restorations.spread(table_restorations.find(
         once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded,
-        contradicted=against_flag), folded)
+        refused=refused, contradicted=against_flag), folded)
     # The balances about a row close over each posting once, however often the table prints it.
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)

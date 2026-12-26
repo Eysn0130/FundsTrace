@@ -360,7 +360,10 @@ def test_a_status_nobody_can_read_leaves_its_row_to_the_flag_beside_a_printed_ba
 
 def test_a_row_the_table_could_not_read_may_be_the_one_between():
     rows = [*_pads(100), PAID, _row("09:00:20", D, "40.00", "进", "120.00"), _back(), *_tail(100)]
-    facts = [fact for fact in _facts(rows) if fact["row"] != 43]
+    assert not table_restorations.find([fact for fact in _facts(rows) if fact["row"] != 43], {})
+    # Beside the two it matters where rows of the table could not be placed.
+    rows = [*_pads(100), _row("08:59:00", B, "40.00", "进", "540.00", own=C), PAID, _back(), *_tail(100)]
+    facts = [fact for fact in _facts(rows) if fact["row"] != 42]
     assert table_restorations.find(facts, {}) == {("table.csv", 44): "in"}
     assert not table_restorations.find(facts, {}, unlocated={("table.csv", facts[0]["header"])})
 
@@ -587,6 +590,54 @@ def test_a_balance_only_passed_through_does_not_silence_a_contradicted_row():
     assert flows[4] == BACK or 4 in _asks(details)
 
 
+@pytest.mark.parametrize("later", [10, 60])
+def test_a_contradicted_row_asks_however_many_rows_follow_that_day(later):
+    rows = [_row(f"{11 + n // 60}:{n % 60:02d}:00", D, "1.00", "进", f"{101 + n}.00", f"{LONG}9{n:03d}") for n in range(later)]
+    _, flows, details = _read(100, PAID, _back("10:30:00"), *rows, pads=_long(100))
+    assert flows[2] == OUT and 2 in _asks(details)
+
+
+@pytest.mark.parametrize("a_day,amounts", [(100, (10, 20, 40)), (300, (7, 13, 58, 101, 333, 470, 90, 55))])
+def test_days_without_a_clock_that_do_not_close_ask(a_day, amounts):
+    rnd, level, rows, wrong = random.Random(3), 100000, [], 0
+    for n in range(900):
+        amount, flag = rnd.choice(amounts), rnd.choice("进出")
+        against = n % 100 == 50
+        wrong += against
+        level += amount if (flag == "进") != against else -amount
+        rows.append(_row(f"2030-01-{1 + n // a_day:02d}", B, f"{amount}.00", flag, f"{level}.00", f"{LONG}{n}"))
+    read = _parse(rows)
+    assert wrong and any(details.get("amount_sign_question") for *_, details in read.values())
+    assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) <= table_restorations.ALONE
+
+
+@pytest.mark.parametrize("status", ["失败", "已撤销"])
+@pytest.mark.parametrize("clock", ["09:01:30", "09:30:00"])
+def test_a_failed_row_between_the_two_may_be_what_the_ledger_misses(status, clock):
+    """The receipt of 40 stands in the file, recorded as failed, with the balance the second payment starts from."""
+    rows = [*_long(100), PAID, _row("09:01:00", C, "40.00", "进", "120.00", LONG + "5"), _back(clock), *_tail(100)]
+    at = len(_long(100)) + 1
+    read = _parse([[*row, status if n == at else "成功"] for n, row in enumerate(rows)], [*HEADERS, "交易状态"])
+    _, flow, details = read[at + 3]
+    assert flow == OUT and details.get("amount_sign_question")
+
+
+@pytest.mark.parametrize("lost", [{100}, {50, 120, 200, 280}])
+def test_an_account_that_passes_receipts_on_in_two_halves_turns_no_payment(lost):
+    level, rows = 5000, []
+    for n in range(330):
+        day = f"2030-{1 + n // 28:02d}-{1 + n % 28:02d}"
+        level += 1000
+        if n not in lost:
+            rows.append(_row(f"{day} 08:00:00", D, "1000.00", "进", f"{level}.00", f"{LONG}{n}0"))
+        for minute in (3, 9):
+            level -= 500
+            rows.append(_row(f"{day} 08:{minute:02d}:00", B, "500.00", "出", f"{level}.00", f"{LONG}{n}{minute}"))
+    read = _parse(rows)
+    assert all((read[n][1][0] == A) is (row[4] == "出") for n, row in enumerate(rows, 2))
+    assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) == len(lost)
+
+
 def test_a_ledger_without_its_receipts_asks_once():
     level, rows = 0, []
     for n in range(400):
@@ -609,7 +660,7 @@ def test_a_long_ledger_is_read_again_only_around_a_few_rows(monkeypatch, a_day):
         level += amount if (flag == "in") != (n % 50 == 49) else -amount
         day = n // a_day if a_day else n // 288
         facts.append({**paid, "row": n + 2, "number": f"SYN-{n:09d}", "amount": f"{amount}.00", "flag": flag, "direction": flag,
-                      "balance": f"{level}.00", "cells": (n,), "midnight": bool(a_day), "time": f"2030-01-{1 + day:02d}T" + (
+                      "balance": f"{level}.00", "cells": (n,), "midnight": bool(a_day), "time": f"2030-01-{1 + day:02d} " + (
                           "00:00:00" if a_day else f"{n % 288 // 12:02d}:{n % 12 * 5:02d}:00")})
     read, rebuild = [], table_restorations.sequences.rebuild
     monkeypatch.setattr(table_restorations.sequences, "rebuild", lambda rows, **more: read.append(len(rows)) or rebuild(rows, **more))
