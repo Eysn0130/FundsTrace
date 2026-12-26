@@ -247,7 +247,7 @@ def trial_directory(client, case, files):
     return response.json()
 
 
-def test_trial_directory_workbook_keeps_original_positions_and_deduplicates_only_identical_leaves(client, make_case, monkeypatch):
+def test_trial_directory_workbook_keeps_original_positions_and_counts_identical_ledgers_once(client, make_case, monkeypatch):
     case = make_case("Synthetic trial directory copies")
     enable(client, monkeypatch)
     original, changed = trial_workbook(), trial_workbook(variant=True)
@@ -258,7 +258,7 @@ def test_trial_directory_workbook_keeps_original_positions_and_deduplicates_only
     assert (summary["accepted"], summary["non_monetary"], summary["auxiliary"], summary["unresolved"]) == (6, 3, 6, 0)
     result = complete(client, case, view)
     assert result["stage"] == "done", result
-    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (4, 2)
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (2, 4)
     items = material(client, case, view["import_id"])["items"]
     ledger = {item["member_path"]: item for item in items if item["role"] == "transaction"}
     records = {}
@@ -269,7 +269,8 @@ def test_trial_directory_workbook_keeps_original_positions_and_deduplicates_only
         assert [row["source_row"] for row in rows] == [2, 3, 4]
         records[name] = {row["flow_id"] for row in rows if row["disposition"] in {"imported", "duplicate"}}
     assert records["a/first.xlsx"] == records["b/copy.xlsx"]
-    assert records["a/first.xlsx"].isdisjoint(records["c/other.xlsx"])
+    # Its inquiry sheet differs, its ledger does not: rows with every cell equal, balance included, are one posting.
+    assert records["a/first.xlsx"] == records["c/other.xlsx"]
     assert all(item["status"] == "registered" and item["auxiliary"] == 2 for item in items if item["role"] == "account")
     repeated = complete(client, case, trial_directory(client, case, [(f"again/{name}", raw) for name, raw in leaves]))
     assert repeated["stage"] == "done", repeated

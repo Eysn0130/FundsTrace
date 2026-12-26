@@ -148,7 +148,7 @@ def test_cards_whose_rows_differ_stay_two(client, make_case, change):
 def test_a_posting_each_listing_states_twice_stays_two(client, make_case):
     """Two equal payments with their own numbers, listed for two cards: two postings, not one and not four."""
     case = make_case()
-    pair = [ledger(1, 交易流水号=number, 交易后余额=balance)[0] for number, balance in (("SYN-A", "1010.00"), ("SYN-B", "1020.00"))]
+    pair = [ledger(1, 交易流水号=number, 交易后余额=balance)[0] for number, balance in (("SYN-A1", "1010.00"), ("SYN-B2", "1020.00"))]
     listed = [[card, *row[1:]] for card in (CARD, SECOND) for row in pair]
     load(client, case, ("a.csv", table(listed)))
     assert counted(client, case) == (2, [("CNY", "20.00")])
