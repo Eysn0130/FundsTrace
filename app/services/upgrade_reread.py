@@ -321,6 +321,8 @@ from .cases import ServiceError
 #      table-structure-reading-v22: a number column that only counts the rows of its table (1, 2, 3 …) is a row number,
 #      whatever it is headed: two exports that number their own rows print one posting under two such numbers.
 #      A number's cell without a digit is blank in every comparison.
+#      What one table lists under two numbers is counted by its counterparties (ledger-identity-v5,
+#      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
