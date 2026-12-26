@@ -41,6 +41,7 @@ export function hasFixedPdfLayout(preview) {
 // The service takes no column choice for it.
 export const amountUnread = summary => summary?.profile === 'funds-trace-table-v175' && summary.accepted === 0
   && !!summary.reason_counts?.csv_physical_source_only;
+export const namesAmount = columns => columns.some(column => /^(交易|发生)?(金额|发生额)([（(].*[)）])?$/.test(String(column).replace(/\s/g, '')));
 // A column the server checked whole and holds adoptable without the user. The
 // server proves it again before anything is read with it.
 function assessedColumn(row) {
@@ -68,6 +69,8 @@ export function createImportWorkflow(options) {
   const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
   const EXPIRED_MESSAGE = '尚未入账，上次的预览已失效，请重新选择这个文件。';
+  const ELSEWHERE_MESSAGE = '这个文件正在另一个窗口中处理。';
+  const CHANGED_MESSAGE = '导入状态已变化，请从导入记录核对。';
   const UNREADABLE_MESSAGE = '这个文件上次未能读取，请重新选择。';
   const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
   const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
@@ -510,6 +513,7 @@ export function createImportWorkflow(options) {
         }
       }
     } finally { if (alive()) { running = false; publish(); } }
+    await openSelected();
   }
   // A selection is listed with the service before its first file is read, so a stop cannot lose the files
   // that were still waiting. What an earlier selection still owes comes back as lines to choose again.
@@ -522,7 +526,7 @@ export function createImportWorkflow(options) {
       && file.size_bytes === chosen[index].size_bytes && (!exact || file.modified_ms === chosen[index].modified_ms)); };
   // A line whose file can be chosen again in place of it: one an earlier stop left owed, or one this window
   // listed and never got as far as a preview.
-  const awaitsFile = row => row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
+  const awaitsFile = row => row.reopened ? ['ready', 'previewing', 'failed'].includes(row.phase) : row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
   let owedLoaded = Promise.resolve();
   // One window is at the selections of a case at a time: it holds this from its first selection, or from going
   // on, until it closes. A second window opened on the same case only lists what is unfinished. Where the
@@ -552,24 +556,19 @@ export function createImportWorkflow(options) {
         const unfinished = owed.items.filter(entry => ['missing', 'partial'].includes(entry.state) && !items.some(item => item.entry?.entry_id === entry.entry_id));
         const mine = !!client.preview && !!client.forget && unfinished.some(entry => entry.staged) ? await goingOn() : false;
         if (!alive()) return;
-        const goesOnFrom = entry => (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged;
-        const waiting = await previewsLeft(unfinished.filter(entry => entry.state === 'missing' && !entry.unreadable
-          && entry.import_ids.length === 1 && !goesOnFrom(entry)));
-        if (!alive()) return;
         let held = false;
         const lines = unfinished.map(entry => {
-          const goesOn = goesOnFrom(entry) && !held, left = waiting.get(entry.entry_id);
+          const goesOn = (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged && !held;
           if (!goesOn && !(entry.state === 'missing' && entry.import_ids.length)) held = true;
-          return Object.assign(makeItem(entry.name), left ? restored(left) : goesOn ? { kept: true } : { phase: 'failed', owed: true,
-            error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : waiting.has(entry.entry_id) ? EXPIRED_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
+          return Object.assign(makeItem(entry.name), goesOn ? { kept: true }
+            : entry.state === 'missing' && !entry.unreadable && entry.import_ids.length === 1 && options.client.imports ? { reopened: true, phase: 'ready' } : { phase: 'failed', owed: true,
+            error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
             materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
         });
         if (!lines.length) return;
         items = [...lines, ...items];
         if (selectedId === null) selectedId = lines[0].id;
         publish();
-        // Read again from its retained original, as from the import records. Nothing is submitted by it.
-        for (const item of lines) if (item.resume && alive() && items.includes(item) && item.phase === 'ready') await refreshPreview(item, undefined, true);
       } catch (failure) { if (alive()) { error = failure.message; publish(); } }
     })();
   }
@@ -580,20 +579,35 @@ export function createImportWorkflow(options) {
       selfAccounts: saved.self_accounts ?? [], selfAccountsText: (saved.self_accounts ?? []).join(','), selectionInitialized: saved.mark_accounts != null,
       referencePolicy: saved.reference_policy === 'transaction-reference-v1', phase: 'ready' };
   }
-  // The previews still waiting for the user, by entry; null where the original is no longer kept. A window that
-  // is at the files of this case keeps its own: none is taken over from it.
-  async function previewsLeft(entries) {
-    const found = new Map();
-    if (!entries.length || !options.client.imports || await goingOn() === false) return found;
-    for (const entry of entries) {
-      try {
-        const history = await options.client.imports(lifetime.signal, entry.import_ids[0]);
-        const row = history.items.find(item => item.import_id === entry.import_ids[0]);
-        if (history.case_id !== options.target.caseId || !row || row.case_id !== history.case_id || row.surface !== 'v1') continue;
-        found.set(entry.entry_id, row.stage === 'ready' && row.source_available && !row.replaces_source_id ? row : null);
-      } catch { if (!alive()) return found; /* It is listed to be chosen again. */ }
-    }
-    return found;
+  function owe(item, message) {
+    columnWatches.delete(item);
+    update(item, { ...clearedColumns, phase: 'failed', owed: true, reopened: false, importId: null, preview: null, resume: null, mapping: {}, dirty: false, error: message });
+  }
+  // A file read before, whose preview was never submitted, opens on it again when its line is selected: read from the
+  // retained original, as from the import records. Nothing is submitted by it. One line at a time, and never beside
+  // another read. A window that is at the files of this case keeps them: none is taken over from it.
+  async function openSelected(asked = false) {
+    const item = items.find(row => row.id === selectedId);
+    if (!item?.reopened || item.preview || item.resume || !(item.phase === 'ready' || asked && item.phase === 'failed')
+      || !alive() || running || withdrawing || stopped && !asked || items.some(active)) return;
+    const token = ++item.request, importId = item.entry.import_ids[0];
+    item.stoppedByUser = false;
+    update(item, { phase: 'previewing', error: '' });
+    try {
+      const free = await goingOn() !== false;
+      if (!current(item, token)) return;
+      if (!free) { update(item, { phase: 'failed', error: ELSEWHERE_MESSAGE }); return; }
+      const history = await options.client.imports(lifetime.signal, importId);
+      if (!current(item, token)) return;
+      const row = history.items.find(value => value.import_id === importId);
+      if (history.case_id !== options.target.caseId || row && row.case_id !== history.case_id) throw new Error('导入记录与当前案件工作区不一致。');
+      if (row && row.stage !== 'ready') { update(item, { phase: 'failed', reopened: false, entry: undefined, error: CHANGED_MESSAGE }); return; }
+      if (!row?.source_available || row.surface !== 'v1' || row.replaces_source_id) { owe(item, EXPIRED_MESSAGE); return; }
+      Object.assign(item, restored(row));
+      await refreshPreview(item, undefined, true);
+    } catch (failure) {
+      if (current(item, token)) update(item, { phase: 'failed', error: failure.message });
+    } finally { await drain(); }
   }
   async function listSelection(accepted, materialGroupId) {
     const client = selections();
@@ -635,7 +649,7 @@ export function createImportWorkflow(options) {
     again.sort((left, right) => items.indexOf(left.line) - items.indexOf(right.line));
     for (const { item, line } of again) {
       Object.assign(item, { entry: line.entry, materialGroupId: line.entry.group_id });
-      if (line.owed) items.splice(items.indexOf(line), 1); else line.entry = undefined;
+      if (line.owed || line.reopened) items.splice(items.indexOf(line), 1); else line.entry = undefined;
     }
     return [...again.map(({ item }) => item), ...fresh];
   }
@@ -721,7 +735,7 @@ export function createImportWorkflow(options) {
       const ordered = selections() ? await listSelection(accepted, materialGroupId) : accepted;
       if (!alive() || token !== intake) return;
       // Lines still owed stay in the list until their file is chosen again or they are removed.
-      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed || item.kept), ...ordered];
+      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed || item.kept || awaitsFile(item) && item.reopened), ...ordered];
       if (!append || selectedId === null || !items.some(item => item.id === selectedId)) selectedId = ordered[0].id;
       keepCopies(ordered);
       // A fresh selection authorizes those files only. Previously skipped files stay skipped.
@@ -765,7 +779,9 @@ export function createImportWorkflow(options) {
       if (current(item, token)) accept(item, value);
     } catch (failure) {
       if (!current(item, token)) return;
-      if (obsolete(failure)) retirePreview(item, failure);
+      if (opening && failure?.unsentStop) update(item, { phase: 'ready', resume: null, dirty: false });
+      else if (opening && obsolete(failure)) owe(item, EXPIRED_MESSAGE);
+      else if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message });
     }
   }
@@ -867,7 +883,7 @@ export function createImportWorkflow(options) {
     if (started || !alive()) return;
     started = true;
     const source = options.resume;
-    if (!source) { await loadOwed(); await drain(); return; }
+    if (!source) { await loadOwed(); await drain(); await openSelected(); return; }
     if (source.case_id !== options.target.caseId || source.surface !== (options.surface || 'v1')) { error = '导入记录与当前案件工作区不一致。'; publish(); return; }
     const item = Object.assign(makeItem(source.filename), restored(source));
     items = [item]; selectedId = item.id; publish();
@@ -998,7 +1014,7 @@ export function createImportWorkflow(options) {
       removeItem(item);
       return true;
     },
-    select(id) { if (alive() && items.some(item => item.id === id)) { selectedId = id; publish(); } },
+    select(id) { if (alive() && items.some(item => item.id === id)) { selectedId = id; publish(); void openSelected(true); } },
     acceptAssisted(id, revision, value) {
       const item = items.find(row => row.id === id);
       if (!alive() || !item || item.phase !== 'ready' || item.dirty || item.preview?.layout_review?.revision !== revision

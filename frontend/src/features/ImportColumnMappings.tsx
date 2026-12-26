@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision, DirectionValues } from '../../../contracts/api-v1';
 import { fieldNames, missingItems, openField } from './import-fields';
-import { adoptedColumn, amountUnread, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
+import { adoptedColumn, amountUnread, namesAmount, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 
@@ -209,7 +209,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     </div>
     {!complete && !!checked.length && <p role="status">{selected.length === checked.length
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
-    {editable && amountUnread(summary) && <p role="status" data-tone="warning">未识别到交易金额列，整表未计入，这类表暂不能手工指定列。</p>}
+    {editable && amountUnread(summary) && !namesAmount(item.preview?.columns ?? []) && <p role="status" data-tone="warning">未识别到交易金额列，整表未计入，这类表暂不能手工指定列。</p>}
     {!!lacking.length && <p role="status" data-tone="warning">尚缺{lacking.join('、')}，整表未计入。请指出所在的列；原件没有写明时不能入账。</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}
     {item.columnHistory && <p role="status">原件曾变化或缺失，原字段记录仅供查看。请重新核对字段后再确认。</p>}

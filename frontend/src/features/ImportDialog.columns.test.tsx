@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ImportPreview, ColumnUseDecisions as ColumnSuggestions } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
@@ -131,6 +131,12 @@ describe('columns the background models suggest', () => {
     show(client);
     expect(await screen.findByText('未识别到交易金额列，整表未计入，这类表暂不能手工指定列。')).toBeTruthy();
     expect(screen.queryByText('调整字段映射')).toBeNull();
+    cleanup();
+    const earlier = client.preview;
+    client.preview = vi.fn(async (...args: Parameters<typeof earlier>) => ({ ...await earlier(...args), columns: ['交易时间', '交易金额(元)'] }) as ImportPreview);
+    show(client);
+    await screen.findByText(/^字段映射/);
+    expect(screen.queryByText(/^未识别到交易金额列/)).toBeNull();
   });
 
   it('shows nothing new when the models name no column', async () => {
