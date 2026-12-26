@@ -568,6 +568,56 @@ def _anchor(row):
     return row
 
 
+# The next steps an owed drawing takes, found once for many chunks: every chunk decides REFRESH_CHUNK of them, and
+# finding them reads the whole ledger of each main account. {case: (what they were found from, registered, steps, all)}
+_found = {}
+FOUND_STEPS = 2000
+
+
+def _found_from(case_id, batch_id, named, mains):
+    return _generation(case_id), batch_id, tuple(named), tuple(mains)
+
+
+def _keep_steps(case_id, batch_id, named, mains, registered, ordered):
+    _found[case_id] = _found_from(case_id, batch_id, named, mains), frozenset(registered), ordered[:FOUND_STEPS], len(ordered)
+
+
+def _found_steps(case_id, batch_id, named, mains, registered):
+    """``(steps, number)`` still to register of those an earlier chunk found, or None where they are found anew: the
+    ledger or the main accounts changed, a registered step was given up, or the steps kept are used up. It rests on
+    every write that changes what ``_new_steps`` reads issuing a new revision or changing the main accounts."""
+    source, before, steps, number = _found.get(case_id, (None, frozenset(), (), 0))
+    waiting = [row for row in steps if int(row["id"]) not in registered]
+    if not waiting or not before <= registered or source != _found_from(case_id, batch_id, named, mains):
+        _found.pop(case_id, None)
+        return None
+    return waiting, number - len(steps) + len(waiting)
+
+
+def _new_steps(case_id, batch_id, named, mains, registered):
+    """The inflows that touch the batch (``between_mains``) and could start a step not registered yet, in the order of
+    their content."""
+    considered = _fold_mates(case_id, [row["id"] for row in db.q(
+        f"""select id from flows where case_id=? and batch_id=? union select id from {scoped_flows.of(case_id, named)}
+           where payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[]))""",
+        [case_id, batch_id, named, named])])
+    if not considered:
+        return []
+    related = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f
+        where f.payee_account in (select unnest(?::varchar[]))
+          and f.payer_account is distinct from f.payee_account""", [case_id, sorted(considered), mains])]
+    credits = {int(row["id"]): row for row in related
+               if row["self_account"] == row["payee_account"] or not row["self_account"]}
+    # A payment between main accounts, in whichever ledger it is read: the step
+    # that may carry it starts at the payer's last inflow before it.
+    credits.update(_last_inflows(case_id, [row for row in related if row["payer_account"] in mains]))
+    possible = _possible_steps(case_id, credits, mains)
+    # Content order, never import IDs: every step is decided on its own anyway.
+    return sorted((row for key, row in credits.items() if key in possible and key not in registered), key=lambda row: (
+        str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
+        row.get("trade_no") or "", int(row["id"])))
+
+
 def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, import_id=None):
     """Register and draw on the default canvas the automatic steps between main accounts that touch the batch.
 
@@ -594,32 +644,25 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
     if len(mains) < 2:
         return nothing
     named = sorted(set(accounts) & set(mains))
-    considered = _fold_mates(case_id, [row["id"] for row in db.q(
-        f"""select id from flows where case_id=? and batch_id=? union select id from {scoped_flows.of(case_id, named)}
-           where payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[]))""",
-        [case_id, batch_id, named, named])])
-    if not considered:
-        return nothing
-    related = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f
-        where f.payee_account in (select unnest(?::varchar[]))
-          and f.payer_account is distinct from f.payee_account""", [case_id, sorted(considered), mains])]
-    credits = {int(row["id"]): row for row in related
-               if row["self_account"] == row["payee_account"] or not row["self_account"]}
-    # A payment between main accounts, in whichever ledger it is read: the step
-    # that may carry it starts at the payer's last inflow before it.
-    credits.update(_last_inflows(case_id, [row for row in related if row["payer_account"] in mains]))
-    possible = _possible_steps(case_id, credits, mains)
     registered = {row["anchor_id"] for row in db.q(
         "select anchor_id from trace_requests where case_id=? and canvas_id=0 and direction='target'", [case_id])}
-    # Content order, never import IDs: every step is decided on its own anyway.
-    ordered = sorted((row for key, row in credits.items() if key in possible and key not in registered), key=lambda row: (
-        str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
-        row.get("trade_no") or "", int(row["id"])))
-    if owe and len(ordered) > limit:
+    found = None if owe else _found_steps(case_id, batch_id, named, mains, registered)
+    if found is None:
+        ordered = _new_steps(case_id, batch_id, named, mains, registered)
+        waiting = len(ordered)
+        if not owe and waiting > limit and _generation(case_id) is not None:
+            _keep_steps(case_id, batch_id, named, mains, registered, ordered)
+    else:
+        ordered, waiting = found
+    if not ordered:
+        return nothing
+    if owe and waiting > limit:
         # Owed, never dropped: the refresh completes it in chunks (High 1).
         _owe(case_id, batch_id, import_id, accounts)
-        return {"added": [], "skipped": len(ordered), "remaining": len(ordered)}
-    chunk = ordered[:limit]
+        return {"added": [], "skipped": waiting, "remaining": waiting}
+    chunk = [dict(credit) for credit in ordered[:limit]]
+    if waiting <= limit:
+        _found.pop(case_id, None)
     removed = _removed(case_id, 0)
     main_set = set(mains)
     with ledger_navigation.one_reading():
@@ -634,7 +677,7 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
             record(case_id, 0, credit["id"], "target", decision)
     if added:
         reconsider(case_id, 0, added)
-    return {"added": sorted(added), "skipped": None, "remaining": len(ordered) - len(chunk)}
+    return {"added": sorted(added), "skipped": None, "remaining": waiting - len(chunk)}
 
 
 # Drawing owed by a change that is no import (a withdrawal, a main account marked or unmarked):
@@ -1274,6 +1317,7 @@ def _owed_drawing(case_id):
     """Complete one chunk of the drawing an import owes, in import order; False when nothing is owed."""
     rows = db.q("select batch_id,accounts from trace_unfinished where case_id=? order by batch_id limit 1", [case_id])
     if not rows:
+        _found.pop(case_id, None)
         return False
     traced = between_mains(case_id, rows[0]["batch_id"], json.loads(rows[0]["accounts"]), limit=REFRESH_CHUNK)
     if not traced["remaining"]:
