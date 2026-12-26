@@ -13515,13 +13515,37 @@ def _chosen_money(heading, profile, *, currency=False, alone=False):
     return base, item
 
 
-def _says_another_unit(rest, profile, currency):
-    """Whether a money heading without its last unit still says one, or a currency: 美元款项(万元), 款项(港币)多少(元),
-    万元款项(元), 款项(元/万元). Then neither is read."""
+_NUMBER_WORDS = str.maketrans("萬億仟佰拾圆圓", "万亿千百十元元")
+_LISTED_YUAN = re.compile(r"(?:[额額款款項项數数金值价價费費入出方收支付贷貸借计計账帐賬帳生取存息资資租]|[十百千万萬亿億]|[:/_\-])元$")
+_SMALL_UNITS = {"角": Decimal("0.1"), "jiao": Decimal("0.1"), "分": Decimal("0.01"), "cent": Decimal("0.01"), "cents": Decimal("0.01")}
+
+
+def _says_another_unit(rest, factor, currency):
+    """Whether a money heading without its last unit (``factor``) says another unit, or a currency that is not yuan.
+
+    Neither is then read: 美元款项(万元), 款项(港币)多少(元), 万元款项(元), 款项(元/万元), 款项(万元)(本币). Yuan beside yuan
+    (人民币(万元), 款项(元)(本币)), the same unit twice and any other word (发生额(Amount)(元), 款项部分(元)) say nothing else.
+    A scale counts with 元 wherever it stands, without it (款项(万)) only as a word of its own or at the end."""
     if not table_structure_reading.units_under_any_heading():
         return False
-    _, factor, unit = _chosen_money_parts(rest, profile, currency=currency)
-    return factor is None or unit not in ("元/默认基础单位", "人民币元", "cny")
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", _text(rest))).translate(_NUMBER_WORDS)
+    words = [word.lower() for word in re.split(r"[()\[\]【】/,，、:;；_\-]", text) if word]
+    if not _CONVERTED.search(text) and (
+            _FOREIGN_WORDS.search(_NO_CURRENCY_WORDS.sub(" ", text)) or _OTHER_CURRENCY.search(text) and not currency):
+        return True
+    if any(_names_currency(word) and _source_currency(word) != "CNY" for word in words):
+        return True
+    said = set(re.findall("[十百千万亿]+(?=元)", text))
+    for word in words:
+        if word in _SMALL_UNITS or re.fullmatch(r"(?:人民币|本位?币)?元|yuan", word):
+            said.add(_SMALL_UNITS.get(word, Decimal(1)))
+        said.update(re.findall("^[十百千万亿]+$|[十百千万亿]+$", word))
+    if text.endswith("角") or re.search("(?<![部积])分$", text):
+        said.add(_SMALL_UNITS[text[-1]])
+    if text.endswith("元") and not re.search("[十百千万亿]元$", text):
+        said.add(Decimal(1) if re.search("(?:人民|本位?)币元$", text) or _LISTED_YUAN.search(text) or text == "元" or words[-1] == "元" else None)
+    scales = {"千": Decimal(1000), "万": Decimal(10000)}
+    return any((scales.get(unit) if isinstance(unit, str) else unit) != factor for unit in said)
 
 
 def _chosen_money_parts(heading, profile, *, currency=False):
@@ -13535,7 +13559,7 @@ def _chosen_money_parts(heading, profile, *, currency=False):
         if factor is not None:
             text = unicodedata.normalize("NFKC", _text(_header_value(heading, profile))).strip()
             parts = re.fullmatch(r"(.*?)\s*[(\[【/]\s*[^()\[\]【】/]+?\s*[)\]】]?", text)
-            if _says_another_unit(parts[1] if parts else base, profile, currency):
+            if _says_another_unit(parts[1] if parts else base, factor, currency):
                 return base, None, unit
         return base, factor, unit
     text = unicodedata.normalize("NFKC", _text(_header_value(heading, profile))).strip()
@@ -13548,15 +13572,14 @@ def _chosen_money_parts(heading, profile, *, currency=False):
         declared = re.sub(r"^(?:单位|币种)\s*:?\s*", "", parts[2])
         token = _unit_token(declared)
         if token in _UNIT:
-            return _norm(parts[1]), None if _says_another_unit(parts[1], profile, currency) else _UNIT[token], token
+            return _norm(parts[1]), None if _says_another_unit(parts[1], _UNIT[token], currency) else _UNIT[token], token
         if re.fullmatch("本位?[币幣]|[¥￥]", declared):
-            return _norm(parts[1]), Decimal(1), "人民币元"
+            return _norm(parts[1]), None if _says_another_unit(parts[1], Decimal(1), currency) else Decimal(1), "人民币元"
         if not declared or _CHOSEN_UNIT.search(declared) or re.fullmatch("[kmw]", declared, re.I) or _names_currency(declared):
             return _norm(parts[1]), None, token
         text, token = parts[1], _unit_token(parts[1])
     scales = _SCALED_YUAN.findall(token)
-    if (token.endswith("元") and not re.search("(?:人民|本位?)[币幣]元$", token) and not re.search(
-            r"(?:[额額款项項数數金值价價费費入出方收支付贷貸借计計账帐賬帳生取存息资資租]|[十百千万萬亿億]|[:/_\-])元$", token)):
+    if (token.endswith("元") and not re.search("(?:人民|本位?)[币幣]元$", token) and not _LISTED_YUAN.search(token)):
         return base, None, token  # 款项澳大利亚元: more likely a currency not listed than yuan
     for word in sorted(_UNIT, key=len, reverse=True):
         if token.endswith(word) and len(token) > len(word):
@@ -13567,7 +13590,8 @@ def _chosen_money_parts(heading, profile, *, currency=False):
         return base, None, token
     for word, name in (("人民币", "人民币元"), ("rmb", "cny")):
         if token.endswith(word) and len(token) > len(word):
-            return _norm(token[:-len(word)]), Decimal(1), name
+            rest = token[:-len(word)]
+            return _norm(rest), None if _says_another_unit(rest, Decimal(1), currency) else Decimal(1), name
     return base, factor, unit
 
 
