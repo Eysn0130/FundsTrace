@@ -305,13 +305,16 @@ from .cases import ServiceError
 #      one file, account, second, amount and side with one other party or one log number is one payment.
 #  76  what one table lists under two numbers is counted by its counterparties (ledger-identity-v4,
 #      same-side-pending-v15): no original is read otherwise, and cases kept from before are counted again.
-REREAD_GENERATION = 76
+#  77  amount-sign-reading-v22: money that came back later than two minutes, or among several returns of its amount,
+#      moves as the balances of a complete ledger show; a flag the balances contradict without that proof is asked
+#      about.
+REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {76: "59ed1b56392765bd385ab167f51fa137"}
+READINGS_PINNED = {77: "9977dcce29826627956dd660d450f70e"}
 
 
 def readings_digest():
