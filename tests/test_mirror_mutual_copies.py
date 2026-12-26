@@ -179,7 +179,11 @@ def test_a_name_does_not_part_two_books_that_meet_again_and_again(client, make_c
     register(client, cid, _own("third.csv", "6217000000000900", [(AT + timedelta(days=25), THIRD, "借", "9.00")], holder="孙七", named="王五"))
     register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:late] + rows[late + 1:])]))
     _settle(cid)
-    assert _pairs(cid) == ["mutual"] * met
+    assert _pairs(cid) == ["mutual_name"] * met
+    from app import mirror_pairs
+    paid = [row["id"] for row in db.q_raw("select id from flows where case_id=? and self_account=? and amount>=?", [cid, PAYS, SUM])]
+    told = mirror_pairs.rule_pairs(cid, paid)
+    assert len(told) == met and all("户名不同" in one["statement"] and "可改答为两笔" in one["statement"] for one in told.values())
 
 
 def test_two_accounts_with_receipts_of_their_own_are_never_read_for_each_other(client, make_case):
@@ -191,6 +195,6 @@ def test_two_accounts_with_receipts_of_their_own_are_never_read_for_each_other(c
         register(client, cid, _sheet("listed.csv", [(ACCOUNT, one), (THIRD, two)]))
         account_identity.ensure_all()
         assert account_identity.wait_idle(120)
-        met = db.q_raw("""select f.payee_account paid,g.self_account own,g.trade_time at from mirror_pairs m join flows f on f.id=m.flow_id
+        met = db.q_raw("""select f.payee_account paid,g.self_account own,g.trade_time clock from mirror_pairs m join flows f on f.id=m.flow_id
             join flows g on g.id=m.peer_id where m.case_id=? and m.flow_id<>m.peer_id and f.self_account=?""", [cid, PAYS])
-        assert {(row["own"], (row["at"] - AT).seconds) for row in met} == expected and all(row["paid"] == row["own"] for row in met)
+        assert {(row["own"], (row["clock"] - AT).seconds) for row in met} == expected and all(row["paid"] == row["own"] for row in met)

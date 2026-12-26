@@ -4858,7 +4858,7 @@ def rebuild(case_id):
     from . import mirror_mutual
     mutual = mirror_mutual.folds(case_id, classes, decided, classes.expand(frozenset(apart)), serials, balance_conflicts)
     classes.retired.difference_update(row["cls"] for group in mutual for pair in group for row in pair)
-    found += _keeping([(mirror_mutual.RULE if len(group) == 1 else mirror_mutual.GROUP_RULE,
+    found += _keeping([(mirror_mutual.rule(group),
                         *((row["cls"], _clock(row)) for row in pair)) for group in mutual for pair in group], classes)
     together = [{row["cls"] for pair in group for row in pair} for group in mutual if len(group) > 1]
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
@@ -5473,7 +5473,7 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
-RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则",
+RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则",
               "serial": "同流水号规则", "card": "卡号对应规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
@@ -5523,8 +5523,10 @@ def rule_pairs(case_id, flow_ids):
         ours, theirs = references.get(row["flow_id"]) or {}, references.get(row["peer_id"]) or {}
         same_reference = any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items())
         basis = RULE_NAMES[row["rule"]]
-        if row["rule"] == "mutual":
+        if row["rule"] in ("mutual", "mutual_name"):
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
+            if row["rule"] == "mutual_name":
+                basis += "；两边所写户名不同，但号码都写全，且两本账至少三天、三种金额都这样逐笔对上"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "serial":

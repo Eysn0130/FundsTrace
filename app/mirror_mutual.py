@@ -30,7 +30,8 @@ from datetime import datetime, timedelta
 
 from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
-RULE, GROUP_RULE = "mutual", "mutual_group"
+# NAMED_RULE: the two books call the holder by names of two people (v53).
+RULE, GROUP_RULE, NAMED_RULE = "mutual", "mutual_group", "mutual_name"
 REACH = timedelta(days=15)
 # On so many days, and in so many amounts, two books must meet for a name to part them no more. Not tuned to a case.
 DAYS, AMOUNTS = 3, 3
@@ -79,16 +80,21 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
     # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer; where the
     # receipt comes to what the payment left from, as money sent back does, both books whole alone (v49).
-    # A name the one book writes for a number it writes in full parts nothing where the two meet again and again (v53).
+    strange = _strange(case_id, found, references, dated, classes)
+    # But a number written in full says who is meant, and where the two books meet again and again by it, another name is
+    # what the one book calls the other (v53). Its pairs only, each the only one of its days, and never the accounts.
     met = defaultdict(lambda: (set(), set()))
-    for group in found:
-        for payer, payee in group:
+    for [(payer, payee), *more] in found:
+        if not more and _whole(payer["raw_payee_account"]) and _whole(payee["raw_payer_account"]):
             for seen, one in zip(met[_ends(payer)], (payer["clock"].date(), payer["amount"])):
                 seen.add(one)
-    often = {ends for ends, (days, amounts) in met.items() if len(days) >= DAYS and len(amounts) >= AMOUNTS}
-    named = [group for group in found if _ends(group[0][0]) not in often]
-    strange = _strange(case_id, named, references, dated, classes) | {
-        group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
+    for [(payer, payee), *more] in found:
+        days, amounts = met.get(_ends(payer), ((), ()))
+        if (payer["id"] in strange and not more and _whole(payer["raw_payee_account"]) and _whole(payee["raw_payer_account"])
+                and len(days) >= DAYS and len(amounts) >= AMOUNTS):
+            payer["renamed"] = True
+            strange.discard(payer["id"])
+    strange |= {group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
     sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
         case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
     return [group for group in found if group[0][0]["id"] not in strange - sure]
@@ -157,6 +163,16 @@ def _written_apart(name, other):
     shorter = min(len(name), len(other))
     differ = shorter - sum((Counter(name) & Counter(other)).values())
     return differ > 2 or 2 * differ > shorter
+
+
+def rule(group):
+    """The code the pairs of one group fold under."""
+    return GROUP_RULE if len(group) > 1 else NAMED_RULE if group[0][0].get("renamed") else RULE
+
+
+def _whole(number):
+    """Whether a cell writes a number in full, of a length that names one account."""
+    return account_keys.whole_number(number) and len(account_keys.spelling_key(number) or "") >= account_keys.FULL_DIGITS
 
 
 def _ends(row):

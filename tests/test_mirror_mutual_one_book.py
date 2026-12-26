@@ -32,8 +32,8 @@ def _ids(client, make_case, books, whole=(A, B, C)):
     cid = make_case(f"Synthetic one book {next(CASES)}")
     for own, moves in books.items():
         register(client, cid, book(f"{own}.csv", _ledger(own, moves, own in whole), head=HEAD))
-    return cid, {(row["own"], row["other"], f"{row['at']:%H:%M:%S}"): row["id"] for row in db.q_raw(
-        """select id,self_account own,if(self_account=payer_account,payee_account,payer_account) other,trade_time at
+    return cid, {(row["own"], row["other"], f"{row['clock']:%H:%M:%S}"): row["id"] for row in db.q_raw(
+        """select id,self_account own,if(self_account=payer_account,payee_account,payer_account) other,trade_time clock
            from flows where case_id=? and amount=43""", [cid])}
 
 

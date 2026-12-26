@@ -27,7 +27,7 @@ def doubted(case_id, groups, classes, numbers=None):
     if not pairs:
         return set()
     books, names, joint = _books(case_id, pairs, classes, numbers)
-    extents = _extents(case_id, numbers, {row["self_account"] for pair in pairs for row in pair})
+    extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair}, numbers)
     found = set()
     for group in groups:
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
@@ -39,7 +39,7 @@ def doubted(case_id, groups, classes, numbers=None):
     return found
 
 
-def _extents(case_id, numbers, accounts):
+def _extents(case_id, accounts, numbers=None):
     """{own account: (first, last) time its book writes}."""
     source, params = mirror_relations.one_book_source(db.case_flows(case_id), [], numbers)
     return {row["account"]: (row["first"], row["last"]) for row in db.q_raw(
