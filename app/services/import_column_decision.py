@@ -526,7 +526,7 @@ def _verify_assessed(case_id, import_id, session, position, staged):
     region = import_queue._whole_region(case_id, import_id, scope)
     if not region or staged["header_sha256"] != import_queue._header_digest(region.headings):
         return False
-    check = import_assessed.verify(region, staged["field"], staged["column"], imports._table_profile(session))
+    check = import_assessed.check(case_id, region, staged["field"], staged["column"], imports._table_profile(session))
     return check.supported and (check.claim, check.path, check.scope_digest) == (
         proof["claim"], proof["path"], proof["scope_digest"])
 
@@ -695,13 +695,13 @@ def check_applied(request, plan):
                  item.get("basis"))
                 for item in (plan or {}).get("mapping_evidence", ())}
     # Columns taken together share one reading: rows one of them opens in its region are not another's change.
-    opened = import_assessed.opened(frozen(request))
+    opened, party = import_assessed.opened(frozen(request)), import_assessed.names_party(frozen(request))
     for entry in frozen(request):
         if (entry["member_path"], entry["header_row"], entry["field"], entry["column"], entry["basis"]) not in evidence:
             raise ServiceError(422, "column_decision_not_applied", "映射未能用于所指表区，请重新预览")
         if _assessed(entry):
             # The column may add its own facts; whatever the preview accepted before still stands.
-            if not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, opened):
+            if not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, opened, party=party):
                 raise ServiceError(422, "column_decision_not_applied", "采用映射会改变原行或其他已核字段，请重新预览")
 
 

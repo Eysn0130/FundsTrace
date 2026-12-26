@@ -24,7 +24,7 @@ import zlib
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
-from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_options, import_proofs, investigate, registry, review
+from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
 from . import procedures, shown_text
 from .queue import Evidence, Pending, for_app, runtime_revision
 
@@ -42,14 +42,21 @@ SURVEYED_COLUMNS = 4 * MAX_ITEMS
 # One exception: the other party's account may be asked of a column whose heading
 # speaks of the other party and whose use the rule (F85) could not settle. The
 # program checks the whole column against the row's own account, and the answer
-# is only offered.
-PARTY_FIELD = "counter_account"
+# is only offered. Under any other heading it is asked where payments of the
+# column stand in a second book of the case (import_party_proof): a scope that
+# carries `second_book` is such a question.
+PARTY_FIELD = import_party_proof.FIELD
 RULE_ONLY_FIELDS = import_agreement.SHAPED
 
 
 def _rule_only(headings):
     """The fields no question asks among these open columns."""
     return RULE_ONLY_FIELDS - ({PARTY_FIELD} if any(map(table_import.party_account_heading, headings)) else set())
+
+
+def _not_asked(scope, headings):
+    """The fields this question never asks."""
+    return _rule_only(headings) - ({PARTY_FIELD} if scope.get("second_book") else set())
 
 
 def _party_shape(region, column):
@@ -570,7 +577,49 @@ def plan(case_id, import_id, preview, *, layout=None):
                 unread = {field: stated for field in choices if read is not None and (stated := column.stated(field))}
                 shown, sample = spread.get(n) if "direction" in choices and n in spread else (columns, scope["sample_rows"])
                 asks.append((position, key, shown, {**scope, "sample_rows": sample, "fields": choices, "unread": unread}, headings))
+    asked = {key for _, key, *_ in asks}
+    for ask in _party_asks(case_id, import_id, preview, session, manifest, revision, members, regions, reserved, ends, readings, profile):
+        if ask[1] not in asked and len(asks) < MAX_ITEMS:
+            asks.append(ask)
+            skipped = [item for item in skipped if item[1] != ask[1]]
     return asks, skipped
+
+
+def _party_asks(case_id, import_id, preview, session, manifest, revision, members, regions, reserved, ends, readings, profile):
+    """The questions for the other party's account: one column of a table that names none, whose cells are the accounts
+    of the books that write the same payments (import_party_proof). The count is taken before anything is asked."""
+    from .. import import_ready_evidence, imports
+    from . import second_book
+
+    asks = []
+    wanted = {"trade_no", "trade_time", "counter_name"}
+    likely = [key for key in sorted(regions, key=lambda key: (members.index(key[0]), key[1]))
+              if ends.get(key, 0) - key[1] >= import_party_proof.LEAST_ROWS
+              and wanted <= (held := {field for uses in reserved.get(key, {}).values() for field in uses})
+              and not held & table_import._MODEL_COVERS[PARTY_FIELD]]
+    if not likely or not db.q_raw("select 1 from flows where case_id=? and coalesce(trade_no,'')<>'' limit 1", [int(case_id)]):
+        return []
+    for member, header in _affordable(preview, likely):
+        scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
+                 "region_last_row": ends[member, header], "preview_revision": revision}
+        if not (region := _whole_region(case_id, import_id, scope)):
+            continue
+        counts = {n: second_book.count(case_id, region, n) for n in sorted(region.cells) if import_party_proof.possible(region, n)}
+        # Two columns that both agree tell nobody which of them is the party's.
+        agree = [n for n, count in counts.items() if count is not None and count.proved and not count.against]
+        if len(agree) != 1 or not import_party_proof.enough(count := counts[agree[0]]) or import_party_proof.names_against(
+                case_id, region, agree[0]):
+            continue
+        entry, decided = regions[member, header], reserved.get((member, header), {})
+        with imports._source(session, snapshot=True) as snapshot:
+            cells = import_ready_evidence._cells(snapshot, session, entry, set(range(header, min(ends[member, header], header + _SCAN_ROWS) + 1)),
+                                                 profile, physical_presence=True)
+        columns, sample = _columns(cells, header, decided, fixed=_unique_fields(preview["table_summary"]).get((member, header), {}))
+        asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{agree[0]}", (member, header, f"C{agree[0]}"), columns, {
+            **scope, "sample_rows": sample, "first": len(sample), "readings": readings, "decided": set(decided), "unread": {},
+            "region_fields": (PARTY_FIELD,), "fields": (PARTY_FIELD,),
+            "second_book": {"rows": count.proved, "parties": count.parties}}, {item.column: item.heading or "" for item in columns}))
+    return asks
 
 
 def _spread(session, entry, profile, columns, scope, read, possible, given):
@@ -607,10 +656,12 @@ def _first_only(columns, scope):
             {**scope, "sample_rows": scope["sample_rows"][:first]})
 
 
-def _question(target_column, columns, fields, header, sample, *, region_fields=None, unread=None, first=3):
+def _question(target_column, columns, fields, header, sample, *, region_fields=None, unread=None, first=3, second_book=None):
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
-    columns = [item for item in columns if not _private_identity(item.heading, (item.decided,))]
+    # Asked whose account a column holds, they are shown that one column.
+    columns = [item for item in columns if second_book and item.column == target_column
+               or not _private_identity(item.heading, (item.decided,))]
     if not any(item.column == target_column for item in columns):
         return RULE_ONLY
     return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample,
@@ -661,7 +712,7 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, a
             raise evidence.Unavailable("source_unreadable") from None
         columns, physical_rows = _columns(cells, header, {})
         item = next((v for v in columns if v.column == column), None)
-        if not item or _private_identity(item.heading) or tuple(physical_rows) != rows:
+        if not item or _private_identity(item.heading) and item.column != asked or tuple(physical_rows) != rows:
             raise evidence.Unavailable("stale")
         check(binding)
         text = import_columns.column_line(item, "参照", header, rows, asked=asked)
@@ -689,7 +740,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     review_measured = REVIEW_MEASURED and not narrowed
     asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
                       region_fields=scope["region_fields"] if narrowed else None, unread=scope.get("unread"),
-                      first=scope["first"])
+                      first=scope["first"], second_book=scope.get("second_book"))
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
@@ -723,7 +774,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if (calibration.model_revision(runtime(), review.REVIEW_VERSION) != unit[2]
                 or calibration.binding(*unit) != calibrated):
             return "stale"
-        if _rule_only([headings[target_column]]).intersection(scope["fields"]):
+        if _not_asked(scope, [headings[target_column]]).intersection(scope["fields"]):
             return RULE_ONLY
         # Availability can change without a change to runtime.facts(). Bind
         # each submission independently; the queue compares the frozen copy
@@ -749,7 +800,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         region = _whole_region(case_id, import_id, scope)
         if region is None or not active():
             return "stale"
-        return import_assessed.verify(region, field, target_column, policy)
+        return import_assessed.check(case_id, region, field, target_column, policy)
 
     def reviewed(result):
         """Whether the reviewer's answer may stand: its unit's own review threshold, the target column
@@ -962,10 +1013,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         elif field == PARTY_FIELD:
             region = _whole_region(case_id, import_id, scope)
             shapes[column] = "stale" if region is None else _party_shape(region, column) if region else "too_few"
+            if scope.get("second_book"):
+                checks[field] = check = checks.get(field) or assess(field)
+                shapes[column] = "stale" if check == "stale" else "fits" if check.supported else "misfits"
         elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
-        if field not in import_assessed.FIELDS:
+        if field not in import_assessed.FIELDS and not scope.get("second_book"):
             return decision
         check = checks.get(field) or assess(field)
         if isinstance(check, str):
@@ -999,7 +1053,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # to retain an extra source column never resolves a standard field.
         if field == import_columns.NEW_COLUMN:
             return NEW_COLUMN_SUGGESTED
-        if field in _rule_only([headings[column]]):
+        if field in _not_asked(scope, [headings[column]]):
             return RULE_ONLY
         if field in import_agreement.SHAPED or field in table_import._MODEL_CONFIRM_HEADINGS:
             # Judged in `answer`; a column it did not judge is not offered.

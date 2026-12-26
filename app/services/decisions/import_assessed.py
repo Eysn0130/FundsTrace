@@ -804,31 +804,48 @@ def verify(region, field, column, profile):
     return claims.checked(claims.Verified("supported", CLAIM, f"{field}__{path}", None, tuple(facts), exclusions, scope))
 
 
+def check(case_id, region, field, column, profile):
+    """`claims.Verified` for a use an answer may name: of one column use, or of the other party's account, which only
+    the case's other books can tell."""
+    from . import import_party_proof
+
+    if field == import_party_proof.FIELD:
+        return import_party_proof.verify(case_id, region, column)
+    return verify(region, field, column, profile)
+
+
 class Base(NamedTuple):
     """The rows a preview already accepts and what they state, to be kept by any column it gains."""
     # {member path: [[first row, last row], ...]}
     rows: Mapping
     accepted: int
     digest: str
+    # The same without the other party's account, and how many rows state one: a column that names it changes nothing else.
+    apart: str = ""
+    named: int = 0
 
 
 _CORE = ("currency", "payer_account", "payee_account", "payer_name", "payee_name", "self_account", "self_name")
 
 
-def _core(plan):
-    """{(member, source row): the posting's day, money and parties} of the accepted records."""
+def _core(plan, *, apart=False):
+    """{(member, source row): the posting's day, money and parties} of the accepted records. `apart`: without the other
+    party's account, and with whether the row states one."""
     by_record = {row["_source_row"]: row for row in plan["rows"]}
     found = {}
     for record in plan["records"]:
         row = by_record.get(record["record_no"]) if record["disposition"] == "accepted" else None
         if row is not None:
-            found[record["member_path"], record["source_row"]] = _digest([
-                row["trade_time"].date().isoformat(), str(row["amount"]), *(str(row.get(name) or "") for name in _CORE)])
+            own = str(row.get("self_account") or "")
+            other = "payee_account" if str(row.get("payer_account") or "") == own else "payer_account"
+            told = _digest([row["trade_time"].date().isoformat(), str(row["amount"]),
+                            *(str(row.get(name) or "") for name in _CORE if not (apart and name == other)), *([other] if apart else [])])
+            found[record["member_path"], record["source_row"]] = (told, bool(row.get(other))) if apart else told
     return found
 
 
 def base(plan):
-    core = _core(plan)
+    core, apart = _core(plan), _core(plan, apart=True)
     ranges = {}
     for member, row in sorted(core):
         spans = ranges.setdefault(member, [])
@@ -836,7 +853,9 @@ def base(plan):
             spans[-1][1] = row
         else:
             spans.append([row, row])
-    return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]))
+    return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]),
+                _digest([[member, row, apart[member, row][0]] for member, row in sorted(apart)]),
+                sum(stated for _, stated in apart.values()))
 
 
 def opened(entries):
@@ -844,8 +863,11 @@ def opened(entries):
     return {(entry["member_path"], entry["header_row"]) for entry in entries if entry["field"] in OPENING}
 
 
-def keeps(before, plan, regions):
-    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`."""
+def keeps(before, plan, regions, *, party=False):
+    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`. `party`: one
+    of the choices names the other party's account, which no accepted row stated."""
+    if party and before.get("named"):
+        return False
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
             for first, last in spans for row in range(first, last + 1)]
@@ -856,7 +878,15 @@ def keeps(before, plan, regions):
         heading = max((n for n in headings.get(member, ()) if n < row), default=None)
         if (member, heading) not in regions:
             return False
+    if party:
+        apart = _core(plan, apart=True)
+        return _digest([[member, row, apart[member, row][0]] for member, row in kept]) == before.get("apart")
     return _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]
+
+
+def names_party(entries):
+    from . import import_party_proof
+    return any(entry["field"] == import_party_proof.FIELD for entry in entries)
 
 
 def question(narrowed):
@@ -910,7 +940,7 @@ def trial(case_id, import_id, revision, scope, field, column):
         before = read(earlier, base)
         choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
                   "field": field, "column": column, "basis": decisions.CONFIRMED}
-        kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice])))
+        kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice]), party=names_party([choice])))
     except (ServiceError, table_import.TableImportError):
         return FACTS_CHANGED if import_queue._current(case_id, import_id, revision) else None
     if import_queue._current(case_id, import_id, revision) is None:
