@@ -923,6 +923,19 @@ def _decorate_terminals(nodes, source, params, dots=None, traced=()):
                                                 key=lambda item: order.index((item["kind"], item["direction"])))
 
 
+def _decorate_open_rows(case_id, nodes):
+    """The rows of an account's own book that count nowhere because their direction is open: one line on its node."""
+    from . import source_ledger
+    waiting = defaultdict(list)
+    for row in source_ledger.open_rows(case_id):
+        waiting[row["account"]].append(row)
+    for node in nodes:
+        if rows := waiting.get(node["account"]):
+            node["open_rows"] = {"cnt": len(rows), "amount_totals": [
+                {"currency": item["currency"], "amount": item["amount"]} for item in source_ledger.open_row_totals(rows)],
+                "source_id": rows[0]["source_id"]}
+
+
 def _journal_figures(case_id, observations, relations, funds, transactions, *, whole=True, journals=None):
     """``(ledger_summary, source_observation_notice)`` of a drawing, each None where it has none.
 
@@ -1137,6 +1150,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
         _decorate_terminals(nodes, source, params, dots, traced)
+    _decorate_open_rows(case_id, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -2883,6 +2897,9 @@ def _html_node_label(row):
         totals = line.get("amount_totals") or []
         money = "\n".join(_html_money(item.get("amount"), item.get("currency", "CNY")) for item in totals) or "—"
         label += f"\n{line.get('label', '')} {line.get('cnt', '—')}笔·{money}"
+    if waiting := row.get("open_rows"):
+        money = "\n".join(_html_money(item["amount"], item["currency"]) for item in waiting["amount_totals"])
+        label += f"\n收付待定 {waiting['cnt']}条·{money}"
     return label
 
 
@@ -3189,6 +3206,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
         question_note = source_ledger.question_export_note(case_id, canvas_id)
+        open_rows = source_ledger.open_rows(case_id)
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")
@@ -3201,7 +3219,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
-                "transactions": transactions, "undecided": undecided}
+                "transactions": transactions, "undecided": undecided, "open_rows": open_rows}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note, question_note=question_note)
 
@@ -3303,6 +3321,11 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                                                   for currency in waiting)]],
                          columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
                          ).pipe(w.add, "资金统计")
+            if snapshot["open_rows"]:
+                pd.DataFrame([{"来源文件": row["filename"], "表区": row["member_path"], "原始行": row["source_row"],
+                               "交易时间": row["trade_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
+                               "摘要": row["summary"], "收付方向": "待定，未计入资金统计", "说明": row["note"]}
+                              for row in snapshot["open_rows"]]).pipe(w.add, "收付待定")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
