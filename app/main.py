@@ -1803,7 +1803,7 @@ def _open_card(case_id, canvas_id, flow_id, x, side, previous_review):
     from .services import book_scope
     product = decisions.product_cards(app.state)
     rule_applied = False
-    for attempt in range(_CARD_READS + 2):  # One more for the pair rule, which makes its own card out of date.
+    for attempt in range(_CARD_READS + 1):
         locked = book_scope.active is not None or attempt >= _CARD_READS
         card = None if locked else _review_card(case_id, canvas_id, flow_id, x, side, product)
         with db._lock:

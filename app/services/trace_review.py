@@ -2147,7 +2147,7 @@ def _stored(case_id, flow_ids):
     revision = analysis_snapshot.revision(case_id)
     found = {}
     for row in db.q("""select flow_id,analysis_revision,receipt_json from trace_verifications
-            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+            where case_id=? and flow_id in (select unnest(?::bigint[])) order by flow_id""", [case_id, ids]):
         receipt = json.loads(row["receipt_json"])
         record = receipt.get("record")
         if record and holds_identity(case_id, row["flow_id"], record) or not record and row["analysis_revision"] == revision:
