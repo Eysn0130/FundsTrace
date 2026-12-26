@@ -255,7 +255,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
     if (!active || busy || (!readOnly && unknown.length > 0) || lifetime.signal.aborted) return;
     setBusy(name); setActionError('');
     try { await action(lifetime.signal); if (!lifetime.signal.aborted) setReload(value => value + 1); }
-    catch (error) { if (!lifetime.signal.aborted) setActionError((error as Error).message); }
+    catch (error) { if (!lifetime.signal.aborted && (error as Error).name !== 'AbortError') setActionError((error as Error).message); }
     finally { if (!lifetime.signal.aborted) setBusy(''); }
   }
   async function copyAccount() {
