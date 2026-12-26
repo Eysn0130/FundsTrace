@@ -525,7 +525,7 @@ def test_reused_local_reference_in_another_active_scope_prevents_approval(client
         "付款人开户行": "Synthetic Bank A", "收款人开户行": "Synthetic Bank B", "本方开户银行": "Synthetic Bank B",
         "交易时间": "2026-06-02 10:06:00", "交易流水号": "SYN-B1", "交易金额": "37.41",
         "本笔交易后账面余额": "2112.23", "参考号机构": "Synthetic Clearing", "参考号渠道": "Synthetic Payment",
-        "参考号业务域": "Synthetic 2026 Transfers", "跨账簿事件参考号": "SYN-OTHER-SCOPE",
+        "参考号业务域": "Synthetic 2026 Transfers", "跨账簿事件参考号": "SYN-OTHER-SCOPE1",
     })
     source, receipt = accepted(client, case, [("extra.csv", csv_rows([additional]))], scope_bank=None)
     pair = review(client, case, payer)["review"]["pair"]

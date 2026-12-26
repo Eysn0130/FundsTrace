@@ -309,6 +309,8 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 77 代的副本对方。** 副本另存它自己写的对方（`counterparty_copies`），一笔的对方可取自任何仍有效的副本。方向、金额、笔数不变。同一代按 `amount-sign-reading-v23` 认读：收款常对半转走的账里像是退回的一行，或付款与退回之间夹着查询失败答复的一行，按余额变动的方向计入并出题；只答复“没有查到”的行不再当作可能漏掉的付款；余额与标志相反的行可由用户指定方向。两份文件把同一笔印成一收一付的只计一次，以按余额计入的那一份为准，另一份那一行待核。可一键退回。
 
+**Generation 77, heading without an amount column.** By `table-structure-reading-v21`, a table that is not read because it names no amount column no longer keeps its recognized heading row as a record. It was counted among the saved records and the rows to be checked: five rows of data gave 已保存 6 条记录 and 待核对 6 行. Rows above that heading are kept as before, and so is a heading row that also writes a number or an amount. What the heading says of the currency still holds for the other tables of the file. No payment, amount or direction changes. When an old case is read again, only these counts change.
+
 **第 77 代的数据库空值。** 按 `table-structure-reading-v21` 认读：数据库导出的文件用 `\N` 表示空字段。整格只写 `\N` 的按空白格读，不当作账号、户名、流水号、币种或状态；原件上的字样照旧保留在原行里。只写 `N`、`\n` 或夹在别的字里的不算。图上不再出现名为 `\N` 的账户，判重和同笔也不再把它当作写明的对方。旧案重读后更正，可一键退回。
 
 **第 77 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。付款没有编号而余额接不上的，不与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。
@@ -323,9 +325,13 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 63 代的收付字样。** 按 `amount-sign-reading-v19` 认读：收付标志列整列只写“来／去”“流入／流出”这类成对相反的字样时，按字面认收入和支出，只有其中一个或夹有第三种字样时不认；整列只有两种不认识的字样、本表余额逐笔接续且只容得下一种含义（每种字样至少两行可证）时，余额够不到的首行也按这个含义计入，有带负号的金额或余额可能是欠款的表除外。原来因此待判的行重读后计入；写“来／去”一类字样而原来只按余额认的行，改与写“收／付”的一样读；其他行不变，可一键退回。
 
+**第 77 代的逐行编号。** 按 `table-structure-reading-v22` 认读：普通表格里“交易流水号、业务流水号、凭证号、日志号”等编号列，整列只是从 1 起（或倒数到 1）逐行加一的，读作行次，不作流水号，两份各自编号的导出不再把同一笔算成两笔。从更大的数起编的、每天重新起编的、几行同号的，仍作流水号。分页打印、重复表头而接着上一页编的，同样读作行次。合计、说明等没有交易时间的行不参与判断。冲正行写明“原流水号”而写的是本表行次的，只退该行。金额和方向不变，可一键退回。
+
 **第 67 代的可选列。** 按 `table-structure-reading-v17` 认读：单个 CSV 写有时间、收支方向和余额，而没有列名能指出本方账号时，此前只作来源保留（table-v175），不接受选列，模型也不会被问到。现在认出表头行的仍是一张待核的表，各列可由用户或已核准的模型判断选定用途；选定之前同样不计入任何流水。此前按 table-v175 登记的原件不自动改动，重读时列入待核对，由用户核对时选列；认不出表头行的照旧只作来源保留。追踪时，这样的表与工作簿中认不出的表一样，来源没有列出该账号时不算作可能有该账号的待核行。
 
 **第 69 代的时间列。** 按 `table-structure-reading-v19` 认读：表里有账号和金额，而没有列名写明交易时间时，此前只有列名带“日、时、date、time”一类字样的列才能留待选定，拼音或缩写的列名（DONGZHANGSJ、TRF_TS）使整张表认不出来。现在表头下前 200 行每一笔都写着日期的列都算，列名用中文或英文写明是开户、到期、打印一类别的日子的除外；拼音或其他缩写的别的日子认不出，也会留待用户选定。只有单独上传、且只有一张工作表写有内容的文件才这样打开；写有内容的工作表不止一张的工作簿和压缩包、文件夹里的文件仍按原来办理，因为同一工作簿或压缩包里的代码和币种说明一起认读，打开一张表可能改变别的表的读法。这样的表各行以 `missing_time` 待核，由已核准的模型判断或用户选定，选定之前不计入任何流水。可一键退回。
+
+**写有单位的陌生金额列。** 按 `table-structure-reading-v22` 认读：表里有账号和时间，而没有列名写明本笔金额时，此前金额列名带单位的（“款项多少(元)”）不能留待选定，多数这样的单表连其他列名也一并认不出来，只作来源保留。现在列名有金额字样、又在成对括号里写着程序认得的单位（元、角、分、千元、万元等）的列，与不写单位的一样留待选定，选定之前不计入任何流水；选定后按列名所写单位折算，“款项多少(万元)”写 1.5 即 15,000 元。与时间列一样，只有单独上传、且只有一张工作表写有内容的文件才这样打开。括号不成对、单位带符号或认不得（件、百万元）的，仍按原来办理。列名还写着外币或另一个单位的（“美元款项(万元)”“万元款项(元)”），选定后也不按人民币折算，各行待核。可一键退回。
 
 **第 68 代的原币金额。** 按 `table-structure-reading-v18` 认读：表里只有“原币金额”一个金额时，“原币类型、原币种类”读作它的币种，写了按写的，空白为人民币。用户或模型选定的原币金额列，表里没有写币种，或币种格空白，同样按人民币；表头另有认不得的币种、汇率、折算或另一笔金额时仍待核。“外币金额”自己写明不是人民币，没有写明币种的仍待核。
 
@@ -501,6 +507,12 @@ v2、v3 会话沿用各自的表头规则。旧预览若改变写入内容须重
 
 所有当前托管新导入（包括普通表格、legacy 入口和 evidence profile）均记录独立操作关系。删除批次只撤回该次导入的有效支持，并在同一事务内重建身份、卡账与事件结果、使分析缓存失效。同一流水仍有其他有效导入的来源链接时，保留流水 ID、原字段和图上引用；最后一份支持撤回后才移除流水及图上引用。重复批次即使新增笔数为零，也可能提供有效支持。
 
+撤回一份文件后，只有它写过的余额、收付方向、流水号等都不得再作依据，结果应与只导入剩余文件时相同（`app/services/withdrawal_rejudge.py`）。在它之后导入、与它有相同本方账号或卡号，并且有行挂到写法不同的流水上，或因别的文件而待核，或另行计入而与它的某一行金额相同、日期相差不超过一天的，在同一事务内按原先后次序从留存原件重新入账：沿用用户确认过的映射、本方账号和逐行答案，不再要求确认；导入编号和材料编号不变，回执按新的结果更新，画布引用和同笔认定随原行移到新的流水 ID，同笔认定不因余额随撤回的文件变动而退回待核。这些重新入账的文件会影响更晚的文件，照同一条件继续往后查。先于它导入的，以及各行与已有流水写得完全一样的，不重新入账，流水 ID 不变。
+
+原件未留存、来自案件包、或按现行读法无法照原请求重新入账的，撤回照常完成，这份文件保持原来的核对结果，返回的 `import_again` 列出文件名，界面提示撤回后重新导入。
+
+需要重新入账的原件先在写锁之外读完，其间案件仍可写入；读完后重新核定范围，案件若已变化则按新的范围补读。撤回与重新入账在同一事务，中途退出程序时案件保持撤回前的原样。同时留在内存里的解析结果以升级重读的行数上限为限，超出的在写入时逐份读取。进行中 `GET /api/batches/{batch_id}/withdrawal` 的 `message` 给出正在处理的文件和步骤，界面照此显示。
+
 `flows.batch_id` 是现存流水的存储归属：删除原归属批次但仍有有效支持时，改归剩余有效批次中 ID 最小的一项，仅用于保持引用完整，不认定该批次最早、最可靠或改变交易事实。历史导入回执、原文件及其 SHA 保留，来源日志沿用 `removed/flow_deleted` 表示该次导入与流水的链接已撤回。案件包的操作关联与兼容规则见[案件包格式与兼容](#案件包格式与兼容)。本地旧库只从明确 evidence 关联，或同案、同来源 ID、同摘要/大小且成功回执中明确的 source_id/batch_id 迁移。已退休批次的回执只能撤去旧残留链接，不恢复流水；无法核对关联的历史来源保留原归属删除行为，不从文件名或相似字段猜补支持。普通新上传不属于这个历史缺口。
 
 解析器 `funds-trace-table-v4` 在全列去重指纹中保留交易时间的完整微秒；同一秒内其他字段相同但微秒不同的记录是不同流水。去重时从本案已存流水的真实列重建指纹，不增加 schema 或改写历史来源版本。旧解析器已经合并而未保存的交易无法由现存数据推断或自动补回，需取得原始文件并重新预览、核对后导入。
@@ -667,7 +679,7 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
     - A row that only the balance would join to a payment (one of the two writes no transaction number) is registered as a payment of its own. `same_side_pairs._numbers_apart` reads from the current records whether the two are one: where the balance follows the account, and both write the second or the amount did not come back within the day or the minute written, they are folded and counted once; else both count and are asked. A file imported later may show that a balance proves nothing, and withdrawing it takes that back. Nothing is moved when a file arrives or is withdrawn, so the order of the files does not matter.
     - Known limit: a single row with neither number nor balance, printed by two files of which one has no summary column, counts once and raises no question, even where no other row supports that the two files are one ledger.
     - Known limit: the word for a reversal that only one of two files writes beside one number does not make a second payment.
-    - 对方从仍有效的几份原件一起读（`app/counterparty_copies.py`）：先导入的一份没写对方，后来的副本写了的，画布、追踪、统计和导出都按写明的那份显示，并指到那份的行和格；那份撤回即恢复空白。入账记录本身不改，笔数和金额不变，补出来的对方也不作为与对方账本同一笔的证明。认同一本账、认一行印了两遍（`app/account_identity.py`，读 `ledger_book_flows`）只看每条记录自己的各份副本写的对方（`own_prints_account`、`own_prints_name`），不看由另一条同笔记录补出来的，也不看因两条记录写法矛盾而留空的，所以重读多少次结论都一样。
+    - 对方从仍有效的几份原件一起读（`app/counterparty_copies.py`）：先导入的一份没写对方，后来的副本写了的，画布、追踪、统计和导出都按写明的那份显示，并指到那份的行和格；那份撤回即恢复空白。入账记录本身不改，笔数和金额不变，补出来的对方也不作为与对方账本同一笔的证明。认同一本账、认一行印了两遍（`app/account_identity.py`，读 `ledger_book_flows`）只看每条记录自己的各份副本写的对方（`counterparty_own_prints`），不看由另一条同笔记录补出来的，也不看因两条记录写法矛盾而留空的，所以重读多少次结论都一样。
       - 另一份已登记为自己的一笔、后来与这一笔认作同一笔的（`same_side_folds`），这几条都读几份合起来写明的同一个对方；只写付款方、收款方而没有本方账号的表，付款和收款两端各自这样读。币种读不出、由另一份写明的同一笔也一样。不再认作同一笔时，各自恢复原样。
       - 遮蔽、截短、带币种后缀或分段写的号码与全号相容时取全号。同一行写了账号和卡号的，是这一端的同一个对方。
       - 本方一侧已证明是同一笔、几份写了不同全号而户名是同一个完整户名的，对方是同一收款人，只对这一笔成立，不把两个号码连成一个账户。画哪个号码与导入次序无关：先取本案已有账本的号码，再取账号而不是卡号，最后按固定次序。没画出的号码写在来源说明里，按它也能搜到。

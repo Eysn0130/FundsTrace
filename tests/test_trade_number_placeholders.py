@@ -156,8 +156,8 @@ def test_placeholder_spellings_never_prove_two_rows_apart_under_the_old_guard(cl
     _carry(client, case_id, carrier, files)
     # One row twice (every cell both files write is alike) counts once, the numbered one beside it counts and is asked.
     assert _paid(client, case_id) == (2, "200.00", [1])
-    # Two dashes that differ are not one cell: a table of its own books the row, and the two are folded into one payment.
-    booked = "imported" if (carrier, second) == ("table", "—") else "duplicate"
+    # Two dashes that differ are blank cells alike.
+    booked = "duplicate"
     assert [disposition for disposition, _ in _records(case_id)] == (
         ["imported", booked, "imported"] if order == "forward" else ["imported", "imported", booked])
     _, restored = export_import(client, case_id)

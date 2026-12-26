@@ -258,7 +258,7 @@ def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_cas
 
     # A payment beside them is totalled, and they are counted as they are written: the canvas draws and sums them so.
     accepted(client, cid, [("apart.csv", csv_rows([transaction("SYN-A", 交易流水号="SYN-APART", 交易金额="7.00",
-                                                               跨账簿事件参考号="REF-APART", 交易时间="2026-02-02 08:00:00")]))],
+                                                               跨账簿事件参考号="REF-APART1", 交易时间="2026-02-02 08:00:00")]))],
              scope_bank=None)
     partly = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}, generation=3)
     text = _ask(partly, "summary", payer="本方")

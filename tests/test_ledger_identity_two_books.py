@@ -300,6 +300,20 @@ def test_a_reprint_that_names_the_blank_party_leaves_one_payment(client, make_ca
     assert (len(_standing(case)), undecided_count(case)) == (60, 0)
 
 
+def test_a_withdrawn_reprint_no_longer_names_the_blank_party(client, make_case):
+    """The row was booked with the party of a reprint that has left. Its own print names nobody: counted and asked about."""
+    from test_cross_source_support import withdraw
+    case = make_case()
+    named, blank = _write(_book(), {10}, "SYN-P", "合成P"), _blank(_book(), {10})
+    reprint = register(client, case, _file("again", (THIRD, H, [named[10]])))
+    register(client, case, _table(named, blank))
+    assert (len(_standing(case)), undecided_count(case)) == (60, 0)
+    assert withdraw(client, case, reprint) == 200
+    assert (len(_standing(case)), undecided_count(case)) == (61, 1)
+    register(client, case, _file("unrelated", ("6217000000000111", "吴十", [_book()[0]])))
+    assert (len(_standing(case)), undecided_count(case)) == (62, 1)
+
+
 @pytest.mark.parametrize("numbers", [1, 2], ids=["one number", "two numbers"])
 @pytest.mark.parametrize("other,reprint", [("", False), ("", True), ("6217000000000888", False)],
                          ids=["one names nobody", "one is named by a reprint", "two whole numbers"])
@@ -316,7 +330,8 @@ def test_an_unrelated_import_changes_no_count_and_no_question(client, make_case,
         return (_standing(case), undecided_count(case),
                 db.q_raw("select * from same_side_folds where case_id=? order by all", [case]),
                 db.q_raw("select * from ledger_leg_folds where case_id=? order by all", [case]),
-                db.q_raw("select * from counterparty_copies where case_id=? order by all", [case]))
+                db.q_raw("select * from counterparty_copies where case_id=? order by all", [case]),
+                db.q_raw("select * from counterparty_own_prints where case_id=? order by all", [case]))
 
     first = read()
     # Under one number the balances around the two rows prove one movement. Under two, an unnamed party is asked about
