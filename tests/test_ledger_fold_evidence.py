@@ -30,17 +30,18 @@ def _payment(client, cid, label, peer, reference, *, opening=False, holder="合�
 @pytest.mark.parametrize("scope", ["pair", "group"])
 def test_a_later_export_cannot_bridge_payments_judged_apart(client, database, make_case, scope):
     cid = make_case()
-    # Two different real numbers with one balance count twice and are asked; the signs within a number tell nothing apart.
-    _payment(client, cid, "first", COUNTERS[0], "PAY-100001", opening=True)
-    _payment(client, cid, "second", COUNTERS[0], "PAY-200002")
+    _payment(client, cid, "first", COUNTERS[0], "PAY-456", opening=True)
+    _payment(client, cid, "second", COUNTERS[0], "PAY123")
     before = _check(client, cid, 3, 3, "1200.00")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     [group] = graph["same_side_pending"]
+    assert same_side_pairs.undecided_count(int(cid)) == 1
     answer = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
         "group_key": group["group_key"], "member_ids": group["member_ids"], "scope": scope,
         "verdict": "separate", "analysis_revision": graph["analysis_revision"]})
     assert answer.status_code == 200, answer.text
-    # The group case has no contrary number on the third row to decide the pair for us.
+    # The numbers differ, so both count without the answer too: what the answer does is close the question.
+    assert same_side_pairs.undecided_count(int(cid)) == 0
     third = _payment(client, cid, "third", COUNTERS[1], "OTHER-789" if scope == "pair" else "")
     for reopen in (False, True):
         if reopen:
@@ -52,6 +53,12 @@ def test_a_later_export_cannot_bridge_payments_judged_apart(client, database, ma
         assert db.q_raw("select verdict,scope from same_side_decisions where case_id=?", [cid]) == [
             {"verdict": "separate", "scope": scope}]
         assert not db.q_raw("select id from effective_flows where case_id=? and raw_payee_account<>payee_account", [cid])
+        # The answer stands. The third payment's other number beside the same balance is a question of its own (row 1).
+        judged = {frozenset((row["left_id"], row["right_id"])): row["judged"] for row in db.q_raw(
+            "select left_id,right_id,judged from same_side_group_pairs where case_id=?", [cid])}
+        assert judged.pop(frozenset(map(int, group["member_ids"]))) == "separate"
+        assert list(judged.values()) == ([None, None] if scope == "pair" else [])
+        assert same_side_pairs.undecided_count(int(cid)) == (1 if scope == "pair" else 0)
     assert withdraw(client, cid, third) == 200
     assert _check(client, cid, 3, 3, "1200.00") == before
 
@@ -99,7 +106,7 @@ def test_a_chain_of_folds_respects_a_separation_without_losing_the_legal_joins(m
 
 def test_one_number_and_balance_are_one_posting_whichever_counterparty_is_written(client, make_case):
     """The own account moved once: its number, second, amount and balance are one (ruling of 2026-12-24). A book the
-    case holds of either counterparty does not make it two."""
+    case holds of either counterparty does not make it two; with a book of both, no counterparty is chosen."""
     cid = make_case()
     first, peer, *facts = _busy(6)[1]
     register(client, cid, _book("one.csv", "本方账号", ACCOUNT, _busy(6)))
@@ -108,11 +115,23 @@ def test_one_number_and_balance_are_one_posting_whichever_counterparty_is_writte
     for i, account in enumerate((peer, THIRD)):
         rows = [(START + timedelta(days=i + 2), COUNTERS[3], "贷", 10 + i, 100 + i, f"SYN-P{i}")]
         last = register(client, cid, _book(f"peer-{i}.csv", "本方账号", account, rows, holder="张三"))
-    canvas = _check(client, cid, 8, 8, "448.00")
-    assert (ACCOUNT, peer, 1, "50.00") in canvas["edges"] and not any(
-        edge[:2] == (ACCOUNT, THIRD) for edge in canvas["edges"])
+        if account == peer:
+            drawn = _check(client, cid, 7, 7, "437.00")
+            assert (ACCOUNT, peer, 1, "50.00") in drawn["edges"]
+    # Both written numbers are now own accounts of this case, so neither is chosen (docs/import-lifecycle.md, the other party
+    # from the copies): the payment still counts, in the account's own subtotal without a party, and is asked about there.
+    assert account_identity.wait_idle(30)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["flows"], stats["amount_totals"]) == (8, [{"currency": "CNY", "amount": "448.00"}])
+    canvas = _canvas(client, cid)
+    assert sum(edge[2] for edge in canvas["edges"]) == 7 and not any(
+        edge[0] == ACCOUNT and edge[1] in (peer, THIRD) for edge in canvas["edges"])
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    [node] = [node for node in graph["nodes"] if node["account"] == ACCOUNT]
+    [aside] = node["terminal_subtotals"]
+    assert (aside["direction"], aside["cnt"], aside["total"], len(aside["trace_anchors"])) == ("out", 1, "50.00", 1)
     assert withdraw(client, cid, last) == 200
-    _check(client, cid, 7, 7, "437.00")
+    assert _check(client, cid, 7, 7, "437.00") == drawn
 
 
 @pytest.mark.parametrize("other,printed", [(1070, True), (970, False)])

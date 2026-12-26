@@ -123,10 +123,11 @@ def test_a_standalone_original_that_no_longer_decodes_holds_no_money_back(client
 # Review of bf38c8a ---------------------------------------------------------
 
 @pytest.mark.parametrize("first,second", [("alone", "alone"), ("zip", "alone"), ("alone", "zip")])
-def test_a_joined_back_line_meeting_another_spelling_of_its_text_is_a_duplicate(client, make_case, first, second):
+def test_a_joined_back_line_meeting_another_spelling_of_its_text_adds_no_payment(client, make_case, first, second):
     # 高: R4's summary was split by a bare comma (货款,首付) and joined back on import; a clean copy writes
-    # 货款，首付. The copy is not a new payment: still 6 flows, 210.00. A text tells no payments apart, and R4 is
-    # a duplicate like the rest (posting-identity-v14).
+    # 货款，首付. The copy is not a new payment: still 6 flows, 210.00, and nothing is asked. A text tells no payments
+    # apart; the balance proves R4 one with the row registered, which the case decides after the import (ruling of
+    # 2026-12-26): the row is kept as a second print of that payment, the others repeat theirs in every cell.
     rows = ledger_rows()
     bad, good = list(rows), list(rows)
     bad[2] = ",".join(rows[2][:7]) + ",货款,首付"
@@ -135,8 +136,12 @@ def test_a_joined_back_line_meeting_another_spelling_of_its_text_is_a_duplicate(
     send(client, case, first, [("l.csv", raw_lines(LEDGER, *bad))])
     again = send(client, case, second, [("m.csv", raw_lines(LEDGER, *good))])
     assert money(client, case) == (6, [{"currency": "CNY", "amount": "210.00"}])
-    assert [record["disposition"] for record in again] == ["duplicate"] * 6, [
+    assert [record["disposition"] for record in again] == ["duplicate"] * 2 + ["imported"] + ["duplicate"] * 3, [
         record["reason_code"] for record in again]
+    from app import db, same_side_pairs
+    folds = db.q_raw("select flow_id,kept_id from same_side_folds where case_id=?", [case])
+    assert len(folds) == 2 and len({fold["kept_id"] for fold in folds}) == 1
+    assert same_side_pairs.undecided_count(case) == 0
 
 
 CHANNEL_LEDGER = ["交易时间", "交易渠道", *LEDGER[1:]]
