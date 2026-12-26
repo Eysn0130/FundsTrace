@@ -211,6 +211,18 @@ def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(
     assert attempts(other)["c7"] == ("undecided", import_queue.SHAPE_VETO)
 
 
+def test_two_unknown_words_reach_the_models_and_their_answer_books_nothing(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {"C3": "direction"})
+    case = make_case()
+    data = _ledger("附项", ["甲"] * 4).decode().replace("借贷标志", "标记").replace("借", "来")
+    data = data.replace("02,100.25,来", "02,100.25,去").replace("04,100.25,来", "04,100.25,去").encode()
+    view = preview(client, case, data)
+    assert not [item for item in _decisions(client, case, view) if item["field"] == "direction"]
+    assert [asked_column(text) for _, text in seen].count("C3") >= 2
+    assert attempts(case)["c3"] == ("undecided", import_queue.SHAPE_VETO) and not db.q_raw("select 1 from flows")
+
+
 def test_missing_half_of_split_amount_uses_the_original_unit_and_direction(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C6": "expense_amt"})

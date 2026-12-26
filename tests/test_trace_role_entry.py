@@ -142,6 +142,30 @@ def test_sourced_investigation_is_bound_to_the_role_and_cannot_claim_the_allocat
     assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
 
 
+def test_a_role_answer_handed_in_after_the_role_read_failed_is_unfinished_not_settled(client, make_case, local, monkeypatch):
+    # The read of the role cells cannot be delivered; the model is told so and hands in YES all the same. The answer
+    # cannot be adopted without the cells. It must not be settled either, as if the originals had been read and
+    # could not tell: it is unfinished, asked again within the limit.
+    cid, anchor, _ = _book(client, make_case)
+    runtime = _reviewer(local)
+
+    def review_step(prompt, *a, **kwargs):
+        if "tools" not in kwargs:
+            return {"choice": "DEFER"}
+        monkeypatch.setattr(evidence_trace, "LIST", 1)  # No list of cells fits: the read fails with its fixed code.
+        return agent_review(runtime, _role_replies(), prompt, *a, **kwargs)
+
+    runtime.review_counterparty = review_step
+    assert not trace(client, cid, anchor, x=1)["picked_ids"]
+    record, counts = _attempt(client, cid, anchor)
+    assert (record["outcome"], record["reason"], record["gate_passed"]) == ("failed", "investigation_tool_failed", False)
+    assert counts["review_stage_locating_tool_unread"] == 1 and counts["review_tool_unavailable"] == 1
+    assert counts["review_failed_tool_original_role_cells"] == counts["review_tool_failure_input_over_budget"] == 1
+    assert counts["review_tools_executed"] == 0 and counts["review_cited"] == 0
+    assert "original_role_cells 这一次没有查成" in runtime.turns[1]["messages"][-1]["content"]
+    assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
 def _reviewer(local):
     runtime = local()
     runtime.host = runtime

@@ -1277,7 +1277,7 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v22",
+                "amount_sign": "amount-sign-reading-v23",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
                 "unit_statement": "unit-statement-reading-v4"}

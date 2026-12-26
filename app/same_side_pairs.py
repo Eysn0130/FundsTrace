@@ -777,7 +777,7 @@ def _marked_otherwise(case_id):
     amount and transaction number, and no file that lists both ways (a payment and its return share a number too).
 
     ``full``: where the running balance of one file proves its direction (``table_amount_sign.RUNNING_BASIS``) and
-    the other writes no balance, it is one payment in that direction (ruling of 2026-12-26); ``turned`` are the flows of
+    the other writes no balance or the same one, it is one payment in that direction (ruling of 2026-12-26); ``turned`` are the flows of
     the unproved one. ``partial``: without that proof each counts as its file writes it, and is asked."""
     from . import table_amount_sign
     book = _book(case_id)
@@ -805,9 +805,10 @@ def _marked_otherwise(case_id):
     rows, confirmed = _rows(case_id, sorted(found)), _confirmed(case_id, found)
     told = defaultdict(list)
     for row in db.q_raw("""select l.flow_id,json_extract_string(r.details_json,'$.direction_basis') basis,
-                json_extract_string(r.details_json,?) answer,json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.balance') balance
+                json_extract_string(r.details_json,?) answer,f.balance
             from flow_sources l join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
             join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id
             where l.case_id=? and l.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')""",
                         [f"$.{table_amount_sign.ANSWER}", case_id, sorted(found)]):
         told[row["flow_id"]].append(row)
@@ -816,8 +817,8 @@ def _marked_otherwise(case_id):
     def proved(flow_id):
         return any(row["basis"] == table_amount_sign.RUNNING_BASIS for row in told[flow_id])
 
-    def unproved(flow_id):
-        return all(row["balance"] is None and row["basis"] != table_amount_sign.RUNNING_BASIS and not row["answer"] for row in told[flow_id])
+    def unproved(flow_id, balances):
+        return all(row["balance"] in balances and row["basis"] != table_amount_sign.RUNNING_BASIS and not row["answer"] for row in told[flow_id])
 
     for sides in slots.values():
         inward, outward = ([row for row in side if rows.get(row["id"]) and row["id"] not in confirmed] for side in sides)
@@ -827,7 +828,8 @@ def _marked_otherwise(case_id):
             if one["other"] and other["other"] and one["other"] != other["other"]:
                 continue
             pair = min(one["id"], other["id"]), max(one["id"], other["id"])
-            sure = [(here["id"], there["id"]) for here, there in ((one, other), (other, one)) if proved(here["id"]) and unproved(there["id"])]
+            sure = [(here["id"], there["id"]) for here, there in ((one, other), (other, one)) if proved(here["id"])
+                    and unproved(there["id"], {None, *(row["balance"] for row in told[here["id"]])})]
             if sure:
                 full.add(pair)
                 turned.add(sure[0][1])
@@ -2925,7 +2927,7 @@ def backfill(case_id):
 
 def ensure():
     """Startup: read missing number cells once and compute groups for cases written before this policy."""
-    from . import analysis_snapshot, mirror_pairs
+    from . import account_keys, analysis_snapshot, counterparty_copies, mirror_pairs
     stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill from cases c
         left join same_side_state s on s.case_id=c.id
         where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?)
@@ -2936,7 +2938,11 @@ def ensure():
             with db.case_headroom("same_side_policy", row["case_id"]), db.case_transaction(row["case_id"]):
                 if row["backfill"]:
                     backfill(row["case_id"])
-                if rebuild(row["case_id"]):
+                changed = rebuild(row["case_id"])
+                if counterparty_copies.follow_folds(row["case_id"]):
+                    account_keys.refresh(row["case_id"])
+                    changed = True
+                if changed:
                     mirror_pairs.rebuild(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         with db._lock:
@@ -3389,13 +3395,18 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        from . import case_reversals
-        if case_reversals.concerned(case_id):
+        from . import account_keys, case_reversals, counterparty_copies, evidence_resolution
+        if typed := counterparty_copies.typed(case_id):
+            # The end that typed evidence names was set aside for the party the copies name: read again.
+            evidence_resolution.rebuild(case_id)
+        if typed or case_reversals.concerned(case_id):
             # Which records are one payment decides which original a reversal of another file takes back.
             from . import event_resolution
-            event_resolution.rebuild(case_id)
+            event_resolution.rebuild(case_id, force_full=typed)
         else:
             rebuild(case_id)
+            if counterparty_copies.follow_folds(case_id):
+                account_keys.refresh(case_id)
             mirror_pairs.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)

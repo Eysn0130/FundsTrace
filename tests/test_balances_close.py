@@ -35,9 +35,9 @@ def table(rows):
 def payments(database, client, case):
     """``[(time, way, amount)]`` counted on the first of June."""
     client.get(f"/api/v1/cases/{case}/stats").raise_for_status()
-    page = client.get("/api/flows", params={"case_id": case, "page": 1, "size": 100, "granularity": "observations", "canvas_id": 0}).json()
+    page = client.get(f"/api/v1/cases/{case}/flows", params={"page_size": 100}).json()
     return sorted((str(one["trade_time"])[11:19], "out" if one["payer_account"] == OWN else "in", float(one["amount"]))
-                  for one in page.get("items") or page["rows"] if str(one["trade_time"])[:10] == "2030-06-01" and one.get("same_side_role") != "folded")
+                  for one in page["items"] if str(one["trade_time"])[:10] == "2030-06-01" and one.get("same_side_role") != "folded")
 
 
 @pytest.mark.parametrize("cards", [(FIRST, SECOND), (FIRST, FIRST)], ids=["two cards", "every cell alike"])
@@ -77,7 +77,7 @@ def test_a_payment_made_again_after_its_return_is_not_dropped(client, database, 
     assert asked(client, case) >= 1
 
 
-@pytest.mark.parametrize("proved", [True, False], ids=["a balance proves it", "no balance"])
+@pytest.mark.parametrize("proved", [True, False], ids=["a balance proves it", "nothing does"])
 def test_a_return_two_files_mark_otherwise_counts_once_where_a_balance_proves_it(client, database, make_case, proved):
     steps = [("09:00:20", 7, 993), ("09:00:21", 20, 973), ("09:00:21", 20, 993), ("09:02:31", 20, 973)]
     rows = [*before(), *(row(f"2030-06-01 {at}", "出", amount, balance, number=f"SYNLONG{n:07d}") for n, (at, amount, balance) in enumerate(steps)), *after(973)]
@@ -89,5 +89,6 @@ def test_a_return_two_files_mark_otherwise_counts_once_where_a_balance_proves_it
         for upload in order:
             load(client, case, upload)
         found.append((payments(database, client, case), asked(client, case)))
+        assert client.get(f"/api/v1/cases/{case}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "226.00" if proved else "246.00"}]
     once = [("09:00:20", "out", 7.0), ("09:00:21", "in", 20.0), ("09:00:21", "out", 20.0), ("09:02:31", "out", 20.0)]
     assert found == [(once, 0) if proved else (sorted([*once, ("09:00:21", "out", 20.0)]), 1)] * 2

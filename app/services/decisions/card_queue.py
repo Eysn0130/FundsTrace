@@ -103,8 +103,8 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
 def _delivered(calls, reads):
     """The tool runs of this card whose results the reviewer read, in order, or None when the host's transcript
     and the runs do not match. A call answered with the gate's own line brought no evidence: refused for its
-    arguments, repeated, or of an optional tool that could not answer (none of these ran to a result), or
-    withheld from a full window (it ran, and its result was not delivered)."""
+    arguments, repeated, or one that could not be answered, of a tool that only locates or of any other (none of
+    these ran to a result), or withheld from a full window (it ran, and its result was not delivered)."""
     runs, delivered = iter(reads), []
     for call in calls:
         summary = call["summary"]
@@ -204,6 +204,11 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     else:
         checked = gates.investigation_gate(answer, threshold=max(_THRESHOLD, found.review_threshold), cited=cited)
     verdict_counts = investigate.verdict_counts(result.verdict, last.get("check"))
+    if result.unread and not result.reason and not checked.passed:
+        # Not adopted, and a call could not be answered while the answer was given: the review is unfinished and
+        # asked again, never settled as if the originals had been read and could not tell.
+        result, answer = investigate.left_unread(result), None
+        checked = gates.Gate(False, None, result.reason)
     return receipt(replace(decision, investigation=answer, review_gate=checked,
                            counts={**decision.counts, **result.counts, **verdict_counts, "review_cited": int(cited)}),
                    found if checked.passed else None)
