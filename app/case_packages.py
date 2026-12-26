@@ -1143,6 +1143,7 @@ def _pdf_text_journals(check, paths):
 
 def _verify_package_reference_fields(details, flow, source_id, known_columns, member_digest):
     from . import table_import
+    from .services.import_posting_overlap import is_placeholder
 
     actual = flow["trade_no"]
     basis = details.get("trade_no_basis")
@@ -1162,7 +1163,10 @@ def _verify_package_reference_fields(details, flow, source_id, known_columns, me
             continue
         if (role in columns or not isinstance(heading, str) or table_import._norm(heading) not in allowed[role]
                 or type(index) is not int or not 1 <= index <= 64 or index in columns.values()
-                or not isinstance(raw, str) or role == "source_transaction_id" and raw.strip() != (actual or "")):
+                or not isinstance(raw, str)
+                # A placeholder in the number's own column is booked as no number.
+                or role == "source_transaction_id" and raw.strip() != (actual or "")
+                and (actual or not is_placeholder(raw))):
             _invalid("编号用途与原列角色或保留交易号不一致")
         columns[role] = index
         if role == "independent_voucher_reference":
@@ -2015,7 +2019,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         and bank_posting_pairs.independent_reference(item.get("raw")) for item in source_fields):
                     _invalid("独立凭证与银行双侧过账契约不一致")
                 if ledger_entry and ledger_entry["kind"] == "financial" and (
-                        not bank_posting_pairs.states_booked_reference(pair_contract, ledger_entry["row"]["trade_no"])
+                        not bank_posting_pairs.states_booked_reference(
+                            pair_contract, ledger_entry["row"]["trade_no"], details.get("trade_no_basis"))
                         or pair_contract["source_counterparty_bank"] != bank_posting_pairs._identifier(ledger_entry["row"][
                             "payee_bank" if ledger_entry["direction"] == "out" else "payer_bank"])):
                     _invalid("银行双侧过账契约与来源事实不一致")
