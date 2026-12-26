@@ -30,7 +30,7 @@ def csv_rows(rows):
     return output.getvalue().encode("utf-8-sig")
 
 
-def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(client, database, make_case):
+def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic event evidence")
     inputs = [("sender.csv", csv_rows([transaction("SYN-A")])),
               ("recipient.csv", csv_rows([transaction("SYN-B", **{"记账顺序号": "2"})]))]
@@ -55,6 +55,9 @@ def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(cli
     with database.read_snapshot():
         repeated = event_resolution.ledger_metadata(cid, [row["id"] for row in original])
     assert repeated.keys() == metadata.keys() == {str(row["id"]) for row in original}
+    with monkeypatch.context() as paged:
+        paged.setattr(event_resolution, "LINK_PAGE", 1)
+        assert event_resolution.ledger_metadata(cid, [str(row["id"]) for row in reversed(original)]) == repeated
     for key, declaration in repeated.items():
         assert declaration["posting_order"] == metadata[key]["posting_order"]
         assert len(declaration["source_ids"]) == 2

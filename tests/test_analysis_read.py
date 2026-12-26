@@ -110,3 +110,11 @@ def test_a_large_case_never_asks_the_engine_for_the_whole_case_at_once(client, d
     monkeypatch.setattr(database, "raw_rows", counted)
     analytics.load_flows(case_id)
     assert len(sizes) > 1 and max(sizes) <= 7
+
+
+def test_the_page_size_of_ledger_clocks_does_not_change_them(client, database, make_case, monkeypatch):
+    _, case_id = mixed_case(client, database, make_case, 5)
+    whole = analytics.load_flows(case_id)
+    assert sum("_entries" in row for row in whole)
+    monkeypatch.setattr(analytics, "_READ_ROWS", 1)
+    assert analytics.load_flows(case_id) == whole
