@@ -998,6 +998,8 @@ test('the answer says which amounts are not from the books, whatever tool wrote 
   await ask('列出林合成单笔 5000 元以上的付款，做成 a.xlsx'); await use('make_office_file', { file: 'a.xlsx', sections: [flows] }); await script(() => fs.copyFile(path.join(root, 'a.xlsx'), path.join(root, 'a 副本.xlsx'))); assert.doesNotMatch(await answer('已存好 a.xlsx。'), line);
   await ask('把杂费 12.34 元和 20 元做成 b.xlsx'); await use('make_office_file', { file: 'b.xlsx', sections: [{ table: { columns: ['事项', '金额'], rows: [['杂费', '12.34'], ['其他', '20']] } }] }); await use('edit_office_file', { file: 'b.xlsx', changes: [{ sheet: read.readXlsx(await fs.readFile(path.join(root, 'b.xlsx')))[0].name, cell: 'A2', value: '交通' }] }); assert.match(await answer('已存好 b.xlsx。'), line);
   await ask('用脚本做一份付款'); await script(() => fs.writeFile(path.join(root, 'c.docx'), build.buildDocx([{ kind: 'text', text: '合计 99,999.99 元' }]))); assert.match(await answer('已保存为 c.docx。'), /文件里的金额没有和本案流水核对/);
+  // One of two files: the line does not speak of the other.
+  await ask('列出林合成的付款，做成 d.xlsx，再用脚本写一份说明 e.docx'); await use('make_office_file', { file: 'd.xlsx', sections: [{ case_flows: { payer: '林合成' } }] }); await script(() => fs.writeFile(path.join(root, 'e.docx'), build.buildDocx([{ kind: 'text', text: '合计 88,888.88 元' }]))); assert.match(await answer('已存好 d.xlsx 和 e.docx。'), /文件里有的金额没有和本案流水核对/);
   // A file of an earlier request under another name: what the program wrote is still the books'.
   await ask('把 a.xlsx 改名为 甲.xlsx'); await script(() => fs.rename(path.join(root, 'a.xlsx'), path.join(root, '甲.xlsx'))); assert.doesNotMatch(await answer('已改名为 甲.xlsx。'), /没有和/);
 });

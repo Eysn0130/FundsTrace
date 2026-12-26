@@ -443,10 +443,10 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)) && (!ORIGINAL.test(one) || /流水/.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
     // Read beside the case's books, a table the model has written itself is not taken for theirs.
     else if (came.length && agent && words(agent).sources?.books.trim() && !NOT_COMPARED.test(text)) {
-      const kinds = [...now.made.values()].map(one => one.unchecked).filter(Boolean);
+      const kinds = [...now.made.values()].map(one => one.unchecked).filter(Boolean), some = kinds.length === now.made.size && !kinds.includes('part') ? '的' : '有的';
       // Where a script's amounts are from nobody can tell.
-      if (kinds.includes('unknown')) said.push('文件里的金额没有和本案流水核对。');
-      else if (kinds.length) said.push(`文件里${kinds.length === now.made.size && kinds.every(one => one === 'all') ? '的' : '有的'}金额不是程序从本案流水取得的，没有和流水核对。`);
+      if (kinds.includes('unknown')) said.push(`文件里${some}金额没有和本案流水核对。`);
+      else if (kinds.length) said.push(`文件里${some}金额不是程序从本案流水取得的，没有和流水核对。`);
     }
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
