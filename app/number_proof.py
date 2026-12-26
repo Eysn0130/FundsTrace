@@ -4,6 +4,10 @@ A book is often known under its account number while other books write its card,
 end the case has no book for, though the book is there. ``survey`` lists such numbers with every book that may be meant,
 ``prove`` says whether the case proves one of them, and which payments it then shows to be one transfer.
 
+Where only the amount of proof is short (``FEW``), one thing may make up for it: a place in the book's own original that writes
+the number (``witness``). ``prove`` then checks what a program can: ``_witnessed``. Whether an unfamiliar heading names the
+account's own number is not among it; who writes an answer needs that judged as well, and writes only what ``confirm`` returns.
+
 The numbers alone speak, never a remark or a name: rows that write the number, and rows of the candidate that move the
 same amount the other way within ``mirror_pairs.TOLERANCE`` and name the writing book. A pair is ``open`` unless one of its
 rows is one transfer with a third row, and ``free`` where each row is also the other's only one in the whole case: nor is
@@ -22,13 +26,25 @@ is read, and the number is never tied to the account.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import re
 from typing import NamedTuple
+import unicodedata
 
 from . import account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs
 
 # The reason of a proof, and the code of the mirror rule that rests on it.
 RULE, CODE = "one_book_only", "number"
 DAYS, AMOUNTS, BOOKS = 3, 3, 2
+# The reason of a proof a place in the original made up for, and the reasons it may make up for: every other one stands.
+STATED, FEW = "stated_link", ("few_books", "few_days", "few_amounts")
+# A witness's heading speaks of an account's or a card's number, and has no word for another party, for a number that is
+# no longer the account's, or for a number of another kind. What none of these words tells is not told here.
+_NUMBERED = re.compile("[账帐卡折]|户号|(?i:card|account|acct|a/c)")
+_FOREIGN = re.compile(
+    "对方|对手|交易方|收款|付款|收方|付方|转入|转出|汇入|汇出|来源|去向|担保|代办|代理|经办|委托|受托|上级|归集|母|他行|他人|第三方|关联|绑定|"
+    "原|旧|前|曾|销|注销|作废|挂失|换|历史|失效|"
+    "商户|凭证|流水|单号|订单|批次|序号|柜员|网点|机构|终端|设备|手机|电话|证件|身份|合同|协议|支票|票据|摘要|备注|说明|附言|用途|类型|种类|名称|户名|余额|"
+    "(?i:other|counter|payee|payer|beneficiary|opposite|merchant|former|old|previous|voucher|serial|type|name|balance)")
 _WITHIN = f"interval {int(mirror_pairs.TOLERANCE.total_seconds())} second"
 
 
@@ -69,7 +85,10 @@ class Case:
         """``settled``: the records already decided, in place of the stored pairs, which a rebuild is about to replace;
         ``apart``: the pairs told apart; ``marked``: records that are no transfer, or whose balances speak against theirs."""
         self.case_id, self.links = case_id, links or mirror_cards._Links(case_id)
-        self.settled, self.apart, self.marked = settled, apart, marked
+        self.settled, self.marked = settled, marked
+        # Of a stored case the user's own answers say it; a rebuild has them at hand.
+        self.apart = apart if settled is not None else apart | {
+            pair for pair, fact in mirror_pairs._standing(case_id)[0].items() if fact[0] == "separate"}
         self.records, self.dated = {}, set()
         self.known = self._known()
         wanted = None if numbers is None else sorted({key for key in map(_written, numbers) if key} - self.known)
@@ -113,18 +132,19 @@ class Case:
                         and w.amount=r.amount and w.currency=r.currency and w.piece=r.piece and w.paying<>r.paying and w.own<>r.own
                         and r.clock between w.clock-{_WITHIN} and w.clock+{_WITHIN}
                     where w.id not in (select flow_id from copies) and r.id not in (select flow_id from copies)),
+                lone as materialized (select * from met qualify count(*) over (partition by writer)=1 and count(*) over (partition by other)=1),
                 around as materialized (select m.id,m.own,m.paying,m.amount,m.currency,m.clock from moves m
-                    join (select own,amount,currency from met union select book,amount,currency from met) e
+                    join (select own,amount,currency from lone union select book,amount,currency from lone) e
                       on e.own=m.own and e.amount=m.amount and e.currency=m.currency
                     where not m.inside and m.id not in (select flow_id from copies)),
                 -- A row that names a book of the case, by its account or by a card of it.
                 says as materialized (select id,named from named where id in (select id from around)),
                 near as (
-                    select m.writer,m.other,s.id from met m join around s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
+                    select m.writer,m.other,s.id from lone m join around s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
                         and s.paying=m.paying and s.id<>m.writer and s.clock between m.other_clock-{_WITHIN} and m.other_clock+{_WITHIN}
                     where not exists (select 1 from says x where x.id=s.id and x.named<>m.book)
                     union all
-                    select m.writer,m.other,s.id from met m join around s on s.own=m.book and s.amount=m.amount and s.currency=m.currency
+                    select m.writer,m.other,s.id from lone m join around s on s.own=m.book and s.amount=m.amount and s.currency=m.currency
                         and s.paying<>m.paying and s.id<>m.other and s.clock between m.clock-{_WITHIN} and m.clock+{_WITHIN}
                     where not exists (select 1 from says x where x.id=s.id and x.named<>m.own))
             select m.*,coalesce(k.rivals,0) rivals from met m
@@ -166,9 +186,9 @@ class Case:
         return met | dict.fromkeys(row["flow_id"] for row in db.q_raw(
             "select flow_id from mirror_fold_groups where case_id=? and flow_id in (select unnest(?::bigint[]))", [self.case_id, ids]))
 
-    def answer(self, number, book, less=frozenset()):
+    def answer(self, number, book, less=frozenset(), *, witness=None, found=None):
         """Whether ``number`` is proved another number of ``book`` (an account as the case's books are named), without the rows
-        ``less``."""
+        ``less``. ``witness``, ``found``: as ``prove`` takes them."""
         key = _written(number)
         if key is None:
             return Answer(False, "number_unusable")
@@ -190,8 +210,15 @@ class Case:
                                      ("few_days", len({pair.day for pair in pairs}), DAYS),
                                      ("few_amounts", len({pair.amount for pair in pairs}), AMOUNTS)):
             if value < least:
-                return Answer(False, reason)
-        return Answer(True, RULE, tuple(sorted((pair.writer, pair.other) if pair.paying else (pair.other, pair.writer) for pair in pairs)))
+                if witness is None:
+                    return Answer(False, reason)
+                if refused := _witnessed(self.case_id, key, book, witness, found):
+                    return Answer(False, refused)
+                proof = STATED
+                break
+        else:
+            proof = RULE
+        return Answer(True, proof, tuple(sorted((pair.writer, pair.other) if pair.paying else (pair.other, pair.writer) for pair in pairs)))
 
     def _own(self):
         if not hasattr(self, "_books"):
@@ -212,9 +239,69 @@ class Case:
         return found
 
 
-def prove(case_id, number, book):
-    """Whether the case proves ``number`` to be another number of ``book``."""
-    return Case(case_id, [number]).answer(number, book)
+def prove(case_id, number, book, *, witness=None, found=None):
+    """Whether the case proves ``number`` to be another number of ``book``.
+
+    ``witness``: (source id, member path, heading row, column) of a place in the book's original that writes the number, which
+    may lift a reason of ``FEW`` and no other. ``found``: the caller's own search of the book's originals for this number, made
+    under this revision, so that many places need one reading. Reads only; before anything is written, ``confirm``."""
+    return Case(case_id, [number]).answer(number, book, witness=witness, found=found)
+
+
+def confirm(case_id, number, book, *, witness=None):
+    """``prove`` with all that the rule asks of its own pairs: the rows around them, the balances of both books and their
+    serials. Inside the caller's write transaction, right before it writes; the originals are searched again. The payments
+    are those that pass, and too few of them prove nothing."""
+    case = Case(case_id, [number])
+    answer = case.answer(number, book, witness=witness)
+    if not answer.proved:
+        return answer
+    classes = mirror_pairs._Classes(case_id)
+    case.marked = frozenset().union(*classes.reversals)
+    less = {flow_id for pair in answer.payments for flow_id in pair if not case.marked.isdisjoint(pair)}
+    serials = mirror_pairs._Serials(case_id, mirror_pairs._mark_reused(
+        mirror_pairs._rule_candidates(case_id, classes.books), classes.reused_numbers))
+    found, ends = _shown(case, {(number, book): answer.payments})
+    held = mirror_cards._held(case_id)
+    try:
+        less |= _against(case, found, classes, serials, {**held, **ends})
+    finally:
+        mirror_cards._write(case_id, held)
+    # The place was read a moment ago in this same transaction, and lifts the same reasons again.
+    return case.answer(number, book, less, witness=witness) if less else answer
+
+
+def _witnessed(case_id, number, book, witness, found=None):
+    """Why this place does not state the link, or None: the number stands there now, alone in its cell, in every row this
+    book has in that table and in no other row, under a heading that speaks of an account or a card and of nobody else's;
+    the import did not read the column as the other party's, nor any other column of the book that writes the number."""
+    from .services.decisions import evidence_number
+    if found is None:
+        own = sorted({value for row in db.q_raw(
+            "select distinct self_account,raw_self_account from ledger_key_flows where case_id=? and self_account=?", [case_id, book])
+            for value in row.values() if value})
+        found = evidence_number.search(case_id, number, own, check=lambda: None)
+    places = [place for place in found.places if place.role != "outside"]
+    if any(place.role == "other" for place in places):
+        return "witness_other_party"
+    place = next((place for place in places if (
+        place.source_id, place.member_path, place.header_row, place.column) == tuple(witness)), None)
+    if place is None:
+        return "witness_missing" if found.complete else "witness_incomplete"
+    if place.role not in ("own", "read", "unread"):
+        return "witness_not_a_column"
+    heading = re.sub(r"\s+", "", unicodedata.normalize("NFKC", place.heading))
+    if not _NUMBERED.search(heading) or _FOREIGN.search(heading):
+        return "witness_heading"
+    rows = {row["source_row"]: row["account"] for row in db.q_raw(
+        """select r.source_row,f.self_account account from flow_sources s join flows f on f.case_id=s.case_id and f.id=s.flow_id
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where s.case_id=? and s.source_id=? and r.member_path=? and r.disposition<>'removed'""",
+        [case_id, place.source_id, place.member_path])}
+    mine = {row for row, account in rows.items() if account == book}
+    if not mine or not place.alone == place.rows == len(mine) or not mine.issuperset(place.first):
+        return "witness_other_rows"
+    return None
 
 
 def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset(), written=None):
@@ -231,15 +318,21 @@ def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset()
     if not proved:
         return [], {}
     found, ends = _shown(case, proved)
-    # The rows around are read with the pairs on their own relation, as those of any other pair are.
-    mirror_cards._write(case_id, {**(written or {}), **ends})
+    against = _against(case, found, classes, serials, {**(written or {}), **ends})
+    # What speaks against a pair takes it out of the proof as well.
+    return _shown(case, {(number, book): case.answer(number, book, against).payments for number, book in proved}) if against else (found, ends)
+
+
+def _against(case, found, classes, serials, ends):
+    """The records of the pairs that the rows around them, a balance or a serial speaks against. The rows around are read with
+    the pairs on their own relation, as those of any other pair are: ``ends``, which stay written."""
+    case_id = case.case_id
+    mirror_cards._write(case_id, ends)
     read = [mirror_cards._Step._read(*({**row, "cls": row["id"]} for row in pair)) for pair in found]
     against = mirror_doubts.doubted(case_id, [[pair] for pair in read], classes)
     broken = mirror_pairs._broken(case_id, read, case.dated, classes.unposted, account_claims=classes.ledger_claims[1], owed=classes.owed)
-    against = {row["id"] for pair, lacking in zip(read, broken) for row in pair
-               if any(lacking) or pair[0]["id"] in against or serials.against(*pair, "120s") is not None}
-    # What speaks against a pair takes it out of the proof as well.
-    return _shown(case, {(number, book): case.answer(number, book, against).payments for number, book in proved}) if against else (found, ends)
+    return {row["id"] for pair, lacking in zip(read, broken) for row in pair
+            if any(lacking) or pair[0]["id"] in against or serials.against(*pair, "120s") is not None}
 
 
 def _shown(case, proved):
