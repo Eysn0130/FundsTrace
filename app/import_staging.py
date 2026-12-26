@@ -447,11 +447,18 @@ def remove_left_scratch():
     goes; anything else stays, and so does what cannot be removed.
     """
     from . import db, diagnostics
-    for entry in list(os.scandir(db.DATA_DIR)):
+    try:
+        entries = list(os.scandir(db.DATA_DIR))
+    except OSError as error:
+        diagnostics.record("import_scratch_left", error=error)
+        return
+    for entry in entries:
         name = next((held for prefix, held in _SCRATCH.items() if entry.name.startswith(prefix)), None)
-        if name is None or entry.name in _in_use or not entry.is_dir(follow_symlinks=False):
+        if name is None or entry.name in _in_use:
             continue
         try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
             held = list(os.scandir(entry.path))
             if all(item.name in (name, name + "-journal") and item.is_file(follow_symlinks=False) for item in held):
                 for item in held:

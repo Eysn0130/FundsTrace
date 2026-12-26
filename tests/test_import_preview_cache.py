@@ -607,3 +607,37 @@ def test_deleting_the_case_removes_the_kept_reading(client, make_case, computer)
     path = scratch_of(cache._slot[1])
     assert client.delete(f"/api/cases/{cid}").status_code == 200
     assert cache._slot is None and not path.exists()
+
+
+def test_the_start_removes_only_scratch_nobody_uses(database, tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DATA_DIR", tmp_path)
+    left = [tmp_path / "funds-trace-plan-left", tmp_path / "funds-trace-binding-left"]
+    for folder, name in zip(left, ("plan.sqlite", "lookup.sqlite")):
+        folder.mkdir()
+        (folder / name).write_bytes(b"synthetic")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "plan.sqlite").write_bytes(b"synthetic")
+    (tmp_path / "funds-trace-plan-link").symlink_to(elsewhere, target_is_directory=True)
+    store = import_staging.PlanStore()
+    try:
+        remove = os.rmdir
+        with monkeypatch.context() as refused:
+            refused.setattr(os, "rmdir", lambda path: (_ for _ in ()).throw(PermissionError("synthetic")))
+            import_staging.remove_left_scratch()
+        assert all(folder.is_dir() for folder in left)
+        import_staging.remove_left_scratch()
+        assert not any(folder.exists() for folder in left) and os.rmdir is remove
+        assert (elsewhere / "plan.sqlite").exists() and (tmp_path / "funds-trace-plan-link").is_symlink()
+        assert Path(store._con.execute("pragma database_list").fetchone()[2]).exists()
+    finally:
+        store.close()
+    with monkeypatch.context() as refused:
+        refused.setattr(os, "scandir", lambda path: (_ for _ in ()).throw(PermissionError("synthetic")))
+        import_staging.remove_left_scratch()
+
+
+def test_a_preview_with_a_pdf_not_read_to_its_end_is_read_again(client, make_case, monkeypatch, computer):
+    monkeypatch.setattr(imports, "pdf_cut_short", lambda request: True)
+    view(client, make_case("SYN cut short"))
+    assert cache._slot is None

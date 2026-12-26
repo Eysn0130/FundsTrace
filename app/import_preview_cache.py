@@ -177,7 +177,7 @@ def retain(cache_key, parsed, original_stamp):
         return False
     with _lock:
         _give_up(lambda entry: entry is _beside or entry[0][0] == cache_key[0])
-        if _slot is not None and _larger(_slot[1], parsed):
+        if _slot is not None and _larger(_slot[1], parsed) and _roomy(_slot[1]):
             # A smaller file read while the larger one waits is kept beside it, for the short time only.
             _beside = cache_key, parsed, original_stamp, _watch(parsed, 0)
             return True
