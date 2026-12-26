@@ -160,6 +160,8 @@ PLAN_FLAG = "_table_structure_read"
 # v20 reads the counterparty's account or card number under 对方账号卡号, as under 对方账卡号, and the one record of a
 # table that lost no more than its note (joint_counterparty_and_single_records).
 # v21 reads the literal \N a database export writes for an empty field as a blank cell (exported_nulls).
+# It also keeps no record of the heading row of a table that is not read because it names no money
+# (known_heading_is_no_record).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = tuple(range(2, 21))
@@ -300,6 +302,11 @@ def fixed_headings():
 def joint_counterparty_and_single_records():
     """对方账号卡号, and a table of one record that lost its note."""
     return _since(20)
+
+
+def known_heading_is_no_record():
+    """Whether the heading of a table that names no money, which is shown, is left out of the records that wait."""
+    return _since(21)
 
 
 def exported_nulls():

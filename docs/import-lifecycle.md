@@ -309,6 +309,8 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 77 代的副本对方。** 副本另存它自己写的对方（`counterparty_copies`），一笔的对方可取自任何仍有效的副本。方向、金额、笔数不变。同一代按 `amount-sign-reading-v23` 认读：收款常对半转走的账里像是退回的一行，或付款与退回之间夹着查询失败答复的一行，按余额变动的方向计入并出题；只答复“没有查到”的行不再当作可能漏掉的付款；余额与标志相反的行可由用户指定方向。两份文件把同一笔印成一收一付的只计一次，以按余额计入的那一份为准，另一份那一行待核。可一键退回。
 
+**Generation 77, heading without an amount column.** By `table-structure-reading-v21`, a table that is not read because it names no amount column no longer keeps its recognized heading row as a record. It was counted among the saved records and the rows to be checked: five rows of data gave 已保存 6 条记录 and 待核对 6 行. Rows above that heading are kept as before, and so is a heading row that also writes a number or an amount. What the heading says of the currency still holds for the other tables of the file. No payment, amount or direction changes. When an old case is read again, only these counts change.
+
 **第 77 代的数据库空值。** 按 `table-structure-reading-v21` 认读：数据库导出的文件用 `\N` 表示空字段。整格只写 `\N` 的按空白格读，不当作账号、户名、流水号、币种或状态；原件上的字样照旧保留在原行里。只写 `N`、`\n` 或夹在别的字里的不算。图上不再出现名为 `\N` 的账户，判重和同笔也不再把它当作写明的对方。旧案重读后更正，可一键退回。
 
 **第 77 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。付款没有编号而余额接不上的，不与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。

@@ -16647,8 +16647,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], header_no + 1 if header_no is not None else None))
         asked_columns = {}
         document = {"member_path": sheet["path"], "sheet": sheet["name"], "header_row": header_no + 1 if header_no is not None else None, "header_rows": [], "columns": labels, "mapping": current_mapping, "mode": actual_mode or "", "source_rows": len(raw_rows), "row_count": len(raw_rows) - (1 if header_no is not None else 0)}
-        if header_no is None and (moneyless := _heading_without_money(raw_rows, profile)):
+        moneyless = _heading_without_money(raw_rows, profile) if header_no is None else None
+        if moneyless:
             document[HEADING_WITHOUT_MONEY] = moneyless
+        # Like the heading of a table that is read, it is no record: only the lines beside it wait. A line that writes a
+        # number or an amount too may be more than a heading, and stays one.
+        named_only = moneyless["row"] if (moneyless and table_structure_reading.known_heading_is_no_record()
+                                          and not any(_money_cell(label) or re.search(r"\d{4}", _norm(label))
+                                                      for label in moneyless["columns"])) else None
+        if named_only is not None:
+            document["row_count"] -= 1
         if use_tiers:
             document["tier_parent_rows"] = []
         if any(item.get("reference_profile") == BANK_FEEDBACK_28_REFERENCE_PROFILE for item in candidates.get("trade_no", [])):
@@ -17869,7 +17877,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
                 counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
-            if disposition == "unresolved" and (interpreted or reason == "unknown_table"):
+            if disposition == "unresolved" and (interpreted or reason == "unknown_table") and index != named_only:
                 _ask_columns(asked_columns, document, reason, row_candidates if interpreted else {})
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
@@ -17888,7 +17896,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         line=line, typed=evidence[1])
-            plan["records"].append(record)
+            if index != named_only:  # What its words say of the currency still holds.
+                plan["records"].append(record)
             if debt is not None:
                 open_debts[debt_table].append((record, debt))
             if repeats:
@@ -18042,7 +18051,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # 美元账户 below a payment goes on from a name, or heads the part whose header comes next (人民币 above,
                     # dollars below), over blank lines and lines of its account and period.
                     titles[index] = list(row)
-            member_count += 1
+            member_count += index != named_only
         settle_titles()
         if len(document["header_rows"]) > 1:
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
