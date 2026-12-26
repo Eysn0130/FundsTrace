@@ -483,3 +483,23 @@ def test_a_balance_that_closes_by_the_clock_closes_wherever_the_page_puts_the_ro
     rows = [_paid("10:00:44", 13), BETWEEN, _came("10:00:44", 14, balance="98.00")]
     _load(client, cid, a=[[*row[:-1], ""] for row in [OPEN, *(rows[at] for at in order), _row("01-15 10:00:00", "进", "1.00", "99.00", C, S(4))]])
     assert not _gone(client, cid) and _dots(client, cid) == 0
+
+
+def _adrift(*rows):
+    """No numbers, and balances that do not run: before, between and after."""
+    return [[*row[:-1], ""] for row in [OPEN, _row("01-10 09:00:00", "出", "3.00", "500.00", C, S(20)), *rows, _row("01-15 10:00:00", "进", "1.00", "900.00", C, S(4))]]
+
+
+@pytest.mark.parametrize("rows,left", [
+    ([_paid("10:00:40", 13, "300.00"), _came("10:00:41", 14, balance="700.00")], 0),
+    ([_paid("10:00:40", 13, "480.00"), _came("10:00:41", 14, balance="700.00")], 2),
+    ([_paid("10:00:40", 13, "300.00"), _row("01-10 10:00:43", "出", "7.00", "293.00", C, S(16)), _came("10:00:46", 14, balance="700.00")], 2),
+    ([_paid("10:00:00", 11, "200.00"), _paid("10:00:40", 13, "300.00"), _came("10:00:41", 14, balance="700.00")], 3),
+    ([_unnamed(_paid("10:00:00", 11, "200.00")), _paid("10:00:40", 13, "300.00"), _came("10:00:41", 14, balance="700.00")], 3),
+    ([_paid("10:00:40", 13, "300.00", C), _came("10:00:41", 14, balance="700.00")], 2),
+], ids=["the balances say nothing", "the payment follows from the row above", "the next row follows from the payment", "two payments fit",
+        "one that names nobody may fit", "another party"])
+def test_balances_that_do_not_run_stop_no_pair_where_one_payment_alone_fits(client, make_case, rows, left):
+    cid = make_case("余额不连续")
+    _load(client, cid, a=_adrift(*rows))
+    assert (len(_gone(client, cid)), _dots(client, cid)) == (left, int(bool(left)))

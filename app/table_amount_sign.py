@@ -1425,10 +1425,19 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). A number
         no row of the case can bear (``strange``, case_reversals) speaks neither way, so there the balances must prove
         the row, and that row alone (2026-12-26). A row that bears no number is another one where the balances do
-        not close: the reversal's neither returns to before it nor follows from the row above (2026-12-26)."""
+        not close: the reversal's neither returns to before it nor follows from the row above (2026-12-26), unless they
+        say nothing there and one payment alone fits (``lone``)."""
         return bool(back.get("original_number") and (_another_number(back["original_number"], original["number"])
-                                                     or placeholder_number(original["number"]) and ledgers.unclosed(original, back))
+                                                     or placeholder_number(original["number"]) and ledgers.unclosed(original, back)
+                                                     and not lone(original, back))
                     and not (back.get("strange") and proven(original, back)))
+
+    def lone(original, back):
+        """Whether the balances do not run at the payment either, and of all payments of the week it alone fits the
+        party, the amount and the account of the reversal."""
+        return (_same_party(original, back) and ledgers.adrift(original) and not any(
+            fact is not original and not _says(fact) and _days(fact, back) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(back)
+            and ledgers.way(fact) in (None, ledgers.way(original)) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]]))
 
     def proven(original, back):
         """Whether the balances say that the money of this row, and of no other row still free, came back. A row that
@@ -2352,6 +2361,13 @@ class _Ledgers:
         paid, left = self.balance(original), self.balance(back)
         return left is not None and (left in self.beside(original, back) if paid is None else
                                      paid - self.change(original, self.way(original)) == left)
+
+    def adrift(self, fact):
+        """Whether a row writes a balance that neither follows from a row before it, on the page or by the clock, nor
+        leads to the row below: the balances of the page do not run there."""
+        balance, rows, place = self.balance(fact), self.rows[_book(fact)], self.place(fact)
+        return (balance is not None and self.step(fact) is None and balance - self.change(fact, self.way(fact)) not in self.beside(fact)
+                and not (place + 1 < len(rows) and self.step(rows[place + 1]) is not None))
 
     def unclosed(self, original, back):
         """Whether the reversal writes a balance that neither returns to before the original nor moves by the amount
