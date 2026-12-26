@@ -180,11 +180,6 @@ def _results(facts, cited, held=False):
     if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
         said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
-    # Of three or more that the question names, the one nothing was read of must not seem to be in the sums.
-    people = {name for name in {*facts.parties, *facts.own} if len(name) > 1 and name in facts.question}
-    people = sorted((one for one in people if not any(one != other and one in other for other in people)), key=facts.question.index)
-    if len(people) > 2 and found and (unread := [one for one in people if not any(one in block for block in facts.blocks)]):
-        said.append(f"问话里还提到{'、'.join(unread)}，以上结果里没有单独列出，{'、'.join(unread)}的付款或收款这次没有查，可以单独再问。")
     if facts.late:
         said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
     if left:

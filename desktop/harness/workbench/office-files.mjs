@@ -456,13 +456,13 @@ export function keptAs(name, {bytes, own}, after) {
     let more = false, amounts = false;
     const other = text => { more = true; if (amountsOf(String(text ?? '')).length || decimal(text)) amounts = true; };
     if (format === 'xlsx') {
-      const alike = (a, b) => (a?.formula ?? null) === (b?.formula ?? null) && (a?.formula != null && b.value === null || (a?.value ?? '') === (b?.value ?? '') || !a?.text && !b?.text && !!decimal(a?.value) && !!decimal(b?.value) && same(decimal(a.value)) === same(decimal(b.value)));
+      const alike = (a, b) => (a?.formula ?? null) === (b?.formula ?? null) && (a?.formula != null && b.value === null || (a?.value ?? '') === (b?.value ?? '') || !a?.text && !b?.text && !!decimal(a?.value) && !!decimal(b?.value) && Number(a.value).toPrecision(15) === Number(b.value).toPrecision(15));  // As Excel keeps them.
       const former = readXlsx(bytes), now = readXlsx(after);
       if (own.some(one => !now.some(sheet => sheet.name === one))) return null;
       for (const {name: title, cells} of now) {
         const old = former.find(one => one.name === title)?.cells ?? new Map(), refs = [...old.keys()];
         // An empty cell within the program's table says that the books have nothing there.
-        const last = own.includes(title) && [Math.max(0, ...refs.map(rowOf)), Math.max(0, ...refs.map(columnOf))];
+        const last = own.includes(title) && refs.reduce(([row, column], ref) => [Math.max(row, rowOf(ref)), Math.max(column, columnOf(ref))], [0, 0]);
         for (const ref of new Set([...refs, ...cells.keys()])) {
           if (alike(old.get(ref), cells.get(ref))) continue;
           if (last && rowOf(ref) <= last[0] && columnOf(ref) <= last[1]) return null;
@@ -471,15 +471,17 @@ export function keptAs(name, {bytes, own}, after) {
       }
       if (now.length !== former.length) more = true;
     } else if (['docx', 'pptx'].includes(format)) {
-      const read = data => format === 'docx' ? flatten(readDocx(data)) : readPptx(data).flatMap(flatten), left = read(after).map(one => bared(JSON.stringify(one))), owns = text => !bared(text) || own.includes(bared(text));
+      const read = data => format === 'docx' ? flatten(readDocx(data)) : readPptx(data).flatMap(flatten), left = read(after), key = one => bared(JSON.stringify(one)), owns = text => !bared(text) || own.includes(bared(text));
+      // A table may have got more columns, and rows below it.
+      const holds = (table, former) => former.every((row, r) => row.every((cell, c) => bared(cell) === bared(table[r]?.[c] ?? '\0')));
       for (const one of read(bytes)) {
-        const at = left.indexOf(bared(JSON.stringify(one)));
+        const mine = one.table ? one.table.flat().every(owns) : owns(one.text), at = left.findIndex(found => key(found) === key(one)), wider = at < 0 && one.table && mine ? left.findIndex(({table}) => table && holds(table, one.table)) : -1;
         if (at >= 0) left.splice(at, 1);
-        else if (one.table ? one.table.flat().every(owns) : owns(one.text)) return null;
+        else if (wider >= 0) left.push(...left.splice(wider, 1)[0].table.flatMap((row, r) => row.slice(one.table[r]?.length ?? 0)).map(text => ({text})));
+        else if (mine) return null;
         else more = true;
       }
-      left.forEach(other);
-      if (left.some(one => /\d/.test(one) && one.includes('"table"'))) amounts = true;
+      for (const one of left) (one.table?.flat() ?? [one.text]).forEach(other);
     } else return null;
     return amounts ? 'amounts' : more ? 'more' : '';
   } catch { return null; }

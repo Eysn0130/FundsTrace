@@ -254,12 +254,8 @@ def test_beside_the_file_an_answer_has_no_sums_that_were_read_for_it(case, clien
         assert told.startswith("文件里的内容\n\n**付款方：钱样例**") and "200,000.00" in told and text in told
 
 
-def test_of_one_own_person_named_the_answer_has_that_persons_sums_and_one_not_read_is_named(client, make_case, desktop):  # noqa: F811
+def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_case):
     cid = load(client, make_case, [*ROWS, (ZHOU, "2025-03-07 10:00:00", ZHOU, WU, "5000.00", "CNY"), (ZHOU, "2025-03-08 10:00:00", QIAN, ZHOU, "7000.00", "CNY")])
     for given, name in (({"payer": "本方"}, "付款方：周测试"), ({"payee": "本方"}, "收款方：周测试")):
         assert f"**{name}**" in asker(cid, "把周测试的付款和收款各做一张表")(**given)
-    question, grant = "林合成付给周测试、周测试付给丙测试商行的钱做成表", register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}))
-    for name, arguments in (("case_db_summary", {"payer": "林合成", "payee": "周测试"}), ("case_db_answer", {"text": "", "late": True})):
-        told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})["content"][0]["text"]
-    assert "128,000.00" in told and "丙测试商行的付款或收款这次没有查" in told
     case_database.release(cid)

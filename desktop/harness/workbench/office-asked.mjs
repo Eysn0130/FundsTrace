@@ -53,8 +53,9 @@ export function onlyFile(text, orders) {
   const parts = partsOf(text);
   return parts.length > 0 && parts.every(one => OF_FILE.test(one) || (orders(one) || columnsAsked(one) || /^(?:除|不含|不包括|不包含|不要|不算|去掉|剔除|排除)/.test(one) || /^内容[是为]/.test(one) || /^把.*按.*(?:汇总|分组|统计|合计)(?:一下)?$/.test(one)) && !/[总归]结|分析|解释|说明(?!书)|告诉|核对|检查|指出|看看|比较|对比|判断|回答|建议|多少|几[笔次个]|是谁|谁最|为什么|怎么/.test(one));
 }
+// 两张表, and a kind the program does not make, leave something to do. 表 beside them may be the one file.
 /** Whether one file with these endings is all that the request can mean. In doubt it is not. */
-export const allMade = (text, endings, orders) => !severalAsked(text) && !/图|也|分别|单独|[各每](?!一?[笔行列])[^，。；\n的]{0,10}(?:做|生成|导出|写成|存|单独|[一1]\s*[个份张])/.test(flat(text))
+export const allMade = (text, endings, orders) => !severalAsked(text) && !/图|也|分别|单独|(?:[两二三四五六七八九十几多]|\d)\s*[张种]|csv|txt|html|json|markdown|\.md|文本|网页|[各每](?!一?[笔行列])[^，。；\n的]{0,10}(?:做|生成|导出|写成|存|单独|[一1]\s*[个份张])/.test(flat(text))
   && partsOf(text).filter(one => orders(one) && !OF_FILE.test(one)).length < 2 && Object.keys(KINDS).every(one => endings.includes(one) || !kindNamed(text, one));
 /** 付款明细 2.xlsx and 付款明细（2）.xlsx are 付款明细.xlsx written once more. */
 export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\s+|\s*[(_-]\s*)(?:\d{1,2}|新|修正版?|更正|正确|最终版?|v\d+)\s*\)?(?=\.\w+$)/, '').replace(/\s+/g, '');

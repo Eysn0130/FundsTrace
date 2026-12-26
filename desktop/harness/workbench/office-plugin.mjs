@@ -118,7 +118,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), kept:new Map(), after:0, changes:[], again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), kept:new Map(), after:0, changes:[], calls:new Set(), again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -184,8 +184,6 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       const added = result.carried ? result.holds : null, more = !!(result.changed || told?.more || !fresh && !added && !/\.pdf$/i.test(result.file));
       const holds = fresh ? added : told ? {...told, tables:[...told.tables, ...added?.tables ?? []], said:[...told.said, ...added?.said ?? []], more} : added && {...added, added:true, more:result.changed};
       now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:loose ? null : holds});
-      // One more file is a step on the way.
-      if (!now.kept.has(result.file)) now.after = 0;
       if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), own:[...old?.own ?? [], ...result.own ?? []]});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
@@ -294,6 +292,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     // Before anything else looks at the files.
     const back = exec.agent && !HARMLESS.test(exec.name) && !officeTools.includes(exec.name) ? await putBack(exec.agent) : [], decision = await next(), known = before.get(exec);
     before.delete(exec);
+    // Whatever is done for the first time is a step on the way.
+    if (exec.agent && !result.isError) { const now = turn(exec.agent.session.id), done = exec.name + JSON.stringify(exec.arguments ?? ''); if (!now.calls.has(done)) { now.calls.add(done); now.after = 0; } }
     if (decision.kind !== 'accept' || decision.value !== undefined) return decision;
     const notes = [...back];
     if (exec.name === 'skill' && exec.arguments?.name === 'office' && !result.isError) notes.push(skillNote);
@@ -310,16 +310,15 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
         if (known.get(one.id) === one.mtime + ':' + one.size) continue;
         const file = path.join(root, one.id);
         if (!known.has(one.id) && SCRIPT.test(one.name) && one.size < 1024 * 1024) { const made = helper(exec.agent, one.id, await readFile(file, 'utf8').catch(() => '')); if (made) made.ran = true; }
-        if (keptOf(exec.agent, file)) continue;
         if (!isOffice(one)) { turn(exec.agent.session.id).other.add(one.name); continue; }
         if (COPY.test(one.name)) continue;
         const now = turn(exec.agent.session.id);
         now.files = true;
         const bytes = one.size <= 50 * 1024 * 1024 && await readFile(file).catch(() => null);
-        now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
+        if (!keptOf(exec.agent, file)) now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
         if (one.size > 50 * 1024 * 1024) continue;
         // A copy of a file the program wrote is held to the same.
-        for (const [other, kept] of bytes ? now.kept : []) {
+        for (const [other, kept] of bytes && !keptOf(exec.agent, file) ? now.kept : []) {
           const as = path.extname(other).toLowerCase() === path.extname(file).toLowerCase() && keptOf(exec.agent, other) ? keptAs(file, kept, bytes) : null;
           if (as !== null) { takeOver(now, file, kept, bytes, as); break; }
         }

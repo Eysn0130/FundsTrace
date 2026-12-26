@@ -781,9 +781,12 @@ test('what the program wrote from the books is changed by nothing within the sam
   await fresh(question); await hooks['tools/pre-execute']({ name: 'bash', arguments: { command: 'x', run_in_background: true }, agent, signal }, async () => null);
   await fs.writeFile(file, 'theirs'); await turnFiles.get('s13').holds();
   const beside = (await fs.readdir(root)).find(one => one.startsWith('付款（未采用-')); assert.equal(await fs.readFile(path.join(root, beside), 'utf8'), 'theirs');
-  // Each further file is a step on the way.
-  await ask('把林合成的付款按月每月单独做一个 Excel');
-  for (let n = 1; n < 10; n++) { assert.equal(await use('make_office_file', { file: `第${n}份.xlsx`, sections }), 'ok', n); assert.equal(await finished(), null); assert.equal(await finished(), null); }
+  // Work that goes on is not cut off, steps that only repeat themselves are.
+  await fresh(question + '，并把 8 份说明读一遍');
+  const look = n => hooks['tools/post-execute']({ name: 'read', arguments: { file_path: `说明${n}.txt` }, agent, signal }, { content: [], isError: false }, async () => ({ kind: 'accept' }));
+  for (let n = 0; n < 12; n++) { await look(n); assert.equal(await finished(), null, n); }
+  for (let n = 0; n < 5; n++) { await look(0); assert.equal(await finished(), null, n); }
+  await look(0); assert.match((await finished()).note, /请再问一次/);
   // More was asked: some steps for that, and then an end.
   await ask(question + '，并总结主要特点'); await fs.rm(file); assert.equal(await use('make_office_file', { file: '付款.xlsx', sections }), 'ok');
   for (let step = 0; step < 6; step++) assert.equal(await finished(), null);
@@ -795,6 +798,23 @@ test('a request with an exception is over once its file is there, one for two fi
   assert.equal(onlyFile('把林合成的付款做成 Excel，除了付给周测试的，最后一行合计', ordersFile), true);
   assert.equal(allMade('做成 Word 报告，附一张 Excel 明细表', ['.docx'], ordersFile), false); assert.equal(allMade('做成 Excel', ['.xlsx'], ordersFile), true);
   for (const [text, whole] of [['把林合成的付款做成 Excel，列出每一笔，保存为 甲.xlsx', true], ['把林合成付给每个人的钱做成 Excel，每个收款方一行', true], ['给林合成、周测试各做一个 Excel，列出付款', false],
-    ['把林合成的付款和收款各做成一个 Excel', false], ['把林合成的付款做成 Excel，周测试的收款也做成 Excel', false], ['把林合成的付款做成 Excel。把周测试的付款做成 Excel。', false], ['把林合成的付款做成带柱状图的 Excel', false]])
+    ['把林合成的付款和收款各做成一个 Excel', false], ['把林合成的付款做成 Excel，周测试的收款也做成 Excel', false], ['把林合成的付款做成 Excel。把周测试的付款做成 Excel。', false], ['把林合成的付款做成带柱状图的 Excel', false], ['把林合成的付款和收款做成两张 Excel 表', false], ['把林合成的付款导出 Excel 和 CSV 两种格式', false]])
     assert.equal(allMade(text, ['.xlsx'], ordersFile), whole, text);
+});
+
+test('a file the program wrote may be formatted and widened by a script, however long it is', async () => {
+  const { keptAs } = await load('office-files'), { buildXlsx, buildDocx } = await load('office-build'), { readXlsx } = await load('office-read'), { unzip, zip } = await load('office-zip');
+  const change = (data, part, work) => { const files = unzip(data); files.set(part, Buffer.from(work(files.get(part).toString('utf8')))); return zip(files); }, page = 'xl/worksheets/sheet1.xml';
+  const cell = (kind, text) => ({ kind, text }), columns = [{ name: '收款方', type: 'text' }, { name: '备注', type: 'text' }];
+  const bytes = buildXlsx([{ name: '付款', table: { columns, rows: Array.from({ length: 70_000 }, (_, n) => [cell('text', '甲' + n), cell('text', '乙')]), totalRow: false } }]), kept = { bytes, own: ['付款'] };
+  assert.equal(readXlsx(bytes)[0].cells.size, 140_002);
+  assert.equal(keptAs('a.xlsx', kept, change(bytes, 'xl/styles.xml', text => text.replace('</styleSheet>', '<!-- x --></styleSheet>'))), '');
+  assert.equal(keptAs('a.xlsx', kept, change(bytes, page, text => text.replace('</row>', '<c r="Z1"><v>5</v></c></row>'))), 'amounts');
+  // openpyxl writes a time with one digit less.
+  const timed = value => change(bytes, page, text => text.replace(/<c r="A2"[\s\S]*?<\/c>/, `<c r="A2"><v>${value}</v></c>`));
+  assert.equal(keptAs('a.xlsx', { bytes: timed('45717.416666666664'), own: ['付款'] }, timed('45717.41666666666')), '');
+  assert.equal(keptAs('a.xlsx', { bytes: timed('45717.416666666664'), own: ['付款'] }, timed('45717.4167')), null);
+  const word = rows => buildDocx([{ kind: 'table', table: { columns: rows[0].map(name => ({ name, type: 'text' })), rows: rows.slice(1).map(row => row.map(one => cell('text', one))), totalRow: false } }]), first = word([['收款方'], ['周测试']]);
+  assert.equal(keptAs('a.docx', { bytes: first, own: ['收款方', '周测试'] }, word([['收款方', '备注'], ['周测试', '待核']])), 'more');
+  assert.equal(keptAs('a.docx', { bytes: first, own: ['收款方', '周测试'] }, word([['收款方', '备注'], ['别人', '周测试']])), null);
 });
