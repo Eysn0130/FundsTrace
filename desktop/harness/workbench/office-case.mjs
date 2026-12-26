@@ -15,7 +15,8 @@ const ASKS = /怎么|如何|怎样|为什么|哪[些个份一]|是不是|是否|
  * Whether the words order a file to be made, changed or turned into another, and do not merely speak of one. Part by
  * part: 不用做文件，直接告诉我 orders none.
  */
-export const ordersFile = question => String(question ?? '').normalize('NFKC').split(/(?<=[。？?！!；;\n，,])/).some(part => {
-  const one = part.replace(/[。？?！!；;\n，,]+$/, '');
-  return (MADE.test(one) || CHANGED.test(one)) && !NOT.test(one) && !(ASKS.test(one) && !PLEASE.test(one));
-});
+export const ordersFile = question => parts(question).some(one => MADE.test(one) || CHANGED.test(one));
+/** The same for a new file that is to be Word, Excel, PowerPoint or PDF; the kind stands in the order, not beside it. */
+export const ordersOffice = question => parts(question).some(one => OFFICE.test(MADE.exec(one)?.[0] ?? ''));
+export const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|(?<!文本)文档|表格|报表|工作簿|幻灯|演示/i;
+const parts = question => String(question ?? '').normalize('NFKC').split(/(?<=[。？?！!；;\n，,])/).map(part => part.replace(/[。？?！!；;\n，,]+$/, '')).filter(one => !NOT.test(one) && !(ASKS.test(one) && !PLEASE.test(one)));

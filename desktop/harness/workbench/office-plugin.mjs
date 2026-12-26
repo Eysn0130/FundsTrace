@@ -13,7 +13,7 @@ import {below, listOutputs} from './outputs.mjs';
 import {pathObjection} from './office-paths.mjs';
 import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts} from './office-files.mjs';
 import {conditionsOf} from './office-books.mjs';
-import {asksForFile, caseRows, officeTools, ordersFile, turnFiles} from './office-case.mjs';
+import {asksForFile, caseRows, officeTools, OFFICE, ordersFile, ordersOffice, turnFiles} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'agents'];
 const [MAKE, EDIT, READ] = officeTools;
@@ -105,7 +105,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), turned:new Set(), other:new Set()}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -230,7 +230,9 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (!known.has(id) || scripts.get(exec.agent.session.id)?.has(path.resolve(root, name))) helper(exec.agent, name, content);
     } else if (known) {
       const now = await listOutputs(root).catch(() => null);
-      if (now && [...known.keys()].some(id => !now.some(one => one.id === id))) turn(exec.agent.session.id).removed = true;
+      const mine = turn(exec.agent.session.id);
+      // What this turn wrote itself and takes away again is no deletion that was asked for.
+      if (now && [...known.keys()].some(id => !now.some(one => one.id === id) && !mine.other.has(path.basename(id)) && !mine.made.has(path.join(root, id)))) mine.removed = true;
       for (const one of now ?? []) {
         if (known.get(one.id) === one.mtime + ':' + one.size) continue;
         const file = path.join(root, one.id);
@@ -287,14 +289,16 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     });
     return next();
   });
-  const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|(?<!文本)文档|表格|报表|工作簿|幻灯|演示/i, NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
+  const NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
   /** Whether another tool left a file outside the case folder in this turn, as file-results.mjs saw it. */
   const elsewhere = (agent, since) => savedOutside.get(agent.session) >= since;
   /** What can be said when no Office file came of a turn, or '': a script, a text file or one saved elsewhere is a file,
    * too, and what was to be deleted is gone. */
   const nothing = (agent, {since, other, removed, open}) => {
     const {last} = words(agent);
-    if (elsewhere(agent, since) || removed && /删|去掉|移|改名|重命名/.test(last) && !/转|另存|[做存写]成|生成|导出|制作/.test(last) || [...other].some(name => name && last.includes(name))) return '';
+    if (elsewhere(agent, since)) return '';
+    // Nothing is missing where no new Office file was ordered. Else the line below is true, whatever else was done.
+    if (!ordersOffice(last) && (removed && /删|去掉|移|改名|重命名/.test(last) || [...other].some(name => name && last.includes(name)))) return '';
     return !other.size && !removed && !open ? NONE : OFFICE.test(last) ? '这次没有做成 Word、Excel、PPT 或 PDF 文件。' : '';
   };
   /** The files of this turn, as they are on the disk now. */
