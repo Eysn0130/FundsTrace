@@ -71,7 +71,8 @@ UNPROVEN = {
     "another file bears the number": {"a": [OPEN, PAID, BACK], "b": [_other(CITED)]},
     "another file bears it on a payment of the amount": {"a": [OPEN, PAID, BACK], "b": [_other(CITED, "20.00", "85.00")]},
     "a row bears it masked": {"a": [OPEN, PAID, BACK, _other("2030****5555")]},
-    "a row bears its end": {"a": [OPEN, PAID, BACK, _other("66665555")]},
+    "a row of the amount before it bears its end": {"a": [
+        OPEN, _row("01-08 10:00:00", "出", "20.00", "85.00", C, "66665555", "消费"), PAID, BACK]},
     "the other rows state serials, and it names one of theirs": {"a": [
         [*OPEN[:-1], S(1)], PAID, [*_back("10:06:00", "105.00", text="冲正原交易流水号" + S(7777))[:-1], S(3)], [*LATER[:-1], S(4)]]},
     "every serial is masked, and it names one of that form": {"a": [
@@ -140,3 +141,11 @@ def test_a_booking_back_that_names_a_number_and_returns_the_balance_takes_the_pa
     case = make_case("booked back")
     _load(client, case, **({"a": rows[:2], "b": rows[2:]} if split else {"a": rows}))
     assert (len(_gone(client, case)), _dots(client, case)) == (0, 0)
+
+
+@pytest.mark.parametrize("word", [WORD, "", "0000"], ids=["a word", "blank", "zeros"])
+def test_a_later_row_of_another_amount_that_bears_its_end_is_not_the_payment(client, make_case, word):
+    """It cannot be what came back, and the balances prove the payment before the reversal."""
+    case = make_case("later row")
+    _load(client, case, a=[[*row[:-1], word if row[-1] == WORD else row[-1]] for row in (OPEN, PAID, BACK, _other("66665555"))])
+    assert (_gone(client, case), _dots(client, case)) == ([], 0)

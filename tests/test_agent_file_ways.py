@@ -1,5 +1,6 @@
 """Which way the money in a file went is read from the request by the program, never left to the model."""
 import json
+from time import monotonic
 from decimal import Decimal
 
 import pytest
@@ -17,6 +18,7 @@ ROWS = [(LIN, f"2025-03-0{day} 10:00:00", payer, payee, amount, "CNY") for day, 
     (QIAN, LIN, "200000.00")], 1)]
 PAID, GOT = Decimal(184000), Decimal(200000)
 
+EACH = "给林合成、周测试各做一个 Excel，列出付款"
 OUT = [
     "把林合成的付款按收款方汇总，做成 Excel 表，保存为 付款汇总.xlsx，最后一行是合计。",
     "用 office 技能新建 付款明细.xlsx，列出林合成的每笔付款：时间、收款方、金额，最后一行合计，保存到本案文件夹。",
@@ -61,7 +63,32 @@ LISTED = [("把林合成转给周测试的每一笔做成表格", {"payer": ["�
           ("把林合成和周测试的付款做成 Excel", {"payer": ["林合成", "周测试"]}), ("周测试和丙测试商行收到的钱做成 Excel", {"payee": ["周测试", "丙测试商行"]}),
           ("林合成5万元以上的付款做成表", {"payer": ["林合成"]}), ("周测试是谁？一共付给他多少钱？", {"payee": ["周测试"]}), ("周测试，一共从他那里收了多少钱？", {"payer": ["周测试"]}),
           ("林合成和周测试是谁？一共付给他多少钱？", None),
-          *((one, None) for one in ("林合成和周测试的往来做成表", "给林合成做一张付款表", "把全部流水做成 Excel", "把付款做成表", "把林合成的付款和周测试的收款做成 Excel",
+          # A file made for somebody, and one direction said by itself: it is theirs.
+          *((one, {"payer": ["林合成", "周测试"]}) for one in (
+              "给林合成、周测试各做一个 Excel，列出付款", "给林合成和周测试各做一份 Excel，列出每笔付款的时间、收款方、金额，最后一行合计", "林合成、周测试各做一个 Excel，内容是付款明细，表头用斜体",
+              "为林合成、周测试分别生成 Word 报告，写明付出的钱", "给林合成、周测试各做一个 Excel 列出付款", "给林合成、周测试各做一个 Excel，只要转出，按收款方汇总",
+              "给林合成、周测试各做一个 Excel，列出付款，分别保存为 林合成付款.xlsx 和 周测试付款.xlsx", "请给林合成、周测试各导出一个 Excel：列出2025年3月5万元以上的付款",
+              "给林合成、周测试各做一个 Excel，只要付款不要收款", "给林合成、周测试各做一个 Excel，列出付款，不要收款", "给林合成、周测试各做一个 Excel，列出付款，按对方汇总，写明时间、收款方、金额，另存一份到桌面",
+              "给林合成、周测试各做一个 Excel，列出付款，按收款方分组，每组小计，保存到本案文件夹",
+              *("给林合成、周测试各做一个 Excel，列出付款，" + rest for rest in ("分别命名为 林合成付款明细 和 周测试付款明细", "另存一份到桌面", "保存为 付款.xlsx", "分别保存为 林合成.xlsx 和 周测试.xlsx", "放在一张表里", "按月汇总", "单笔5万元以上", "金额保留两位小数", "按时间排序，最后3行加粗")), "给林合成、周测试各做一个 Excel，列出付款明细和合计，按时间从早到晚排序，表头加粗，不要公式，保存到本案文件夹")),
+          *((one, {"payee": ["林合成", "周测试"]}) for one in ("给林合成、周测试各做一个 Excel，列出收款", "给林合成、周测试各做一份 Word，写明收到的钱和付款方")),
+          ("给林合成做一个 Excel，列出他的收款", {"payee": ["林合成"]}),
+          # Both, neither, another's, or no more than doubtful: as before.
+          *((one, None) for one in (
+              "给林合成做一张付款表", "给林合成、周测试各做一个付款表", "给林合成、周测试各做一个 Excel，列出收付款", "给林合成、周测试各做一个 Excel，列出收付款明细", "列出林合成的收付款，做成 Excel",
+              "给林合成、周测试各做一个 Excel，列出付给林合成的款", "给林合成、周测试各做一个 Excel，列出林合成收到的付款", "给林合成、周测试各做一个 Excel，列出收到的付款", "给林合成、周测试各做一个 Excel，列出付款和收款", "给林合成、周测试各做一个 Excel，列出付款，再列出收款", "给林合成、周测试各做一个 Excel", "给林合成、周测试各做一个 Excel，列出付款方",
+              "给林合成、周测试各做一个 Excel，列出谁付款", "给林合成、周测试各做一个 Excel，列出客户付款", "给林合成、周测试各做一个 Excel，列出付款给他们的人", "给林合成、周测试各做一个 Excel，列出付给丙测试商行的钱",
+              "给林合成、周测试各做一个 Excel，列出付款，包括付给丙测试商行的", "给林合成、周测试各做一个 Excel，列出付款，也要别人给的钱", "给林合成做一个付款 Excel，给周测试做一个收款 Excel",
+              "给林合成做一个 Excel，要流水，收款不列", "给林合成、周测试各做一个 Excel，一张表列全部流水，一张表列付款", "给林合成做一个 Excel，列出全部流水，再汇总付款",
+              *("给林合成、周测试各做一个 Excel，" + rest for rest in (
+                  "列出流水，收款不要", "收款不用列", "列出全部流水，收款不算", "列出流水明细，付款不要", "不要只列付款，收款也要", "不要只列付款，也列出收款", "不要只列收款，付款也要列", "列出付款，不要漏掉收款", "列出付款，不要把收款漏了",
+                  "列出流水，不要收款", "列出付款，回款也要", "列出付款，另附回款情况", "列出付款，到账也列出", "列出付款，来款也要", "列出付款，进来的钱也要", "列出付款，打进来的也要", "列出付款，两边都要", "列出付款，另附全部流水",
+                  "列出付款，再加一张全部流水明细", "列出所有流水，按收款方汇总付款", "列出付款和全部流水", "列出流水和付款", "列出和他们的付款", "列出付款，保存为 Excel 并附全部流水",
+                  "列出付款，不要去掉收款", "列出付款，不要剔除收款", "列出收款，不要去掉付款", "列出付款，保存为 Excel 并列出全部交易", "列出付款，保存到本案文件夹并列出进来的钱", "列出付款，保存为 Excel 并把打进来的钱也写上",
+                  "列出付款（包括全部流水）", "列出流水明细（付款合计）", "列出付款，别人的也要",
+                  "列出付款，分别存为付款和进项两张表", "列出付款，存成付款和对方打来的两张表", "列出付款，保存为付款和其他两张表", "列出付款，保存为付款、贷方两张表", "列出付款，全部也要", "列出付款，保存为 林合成收付款.xlsx", "列出付款，保存为 往来明细.xlsx", "列出付款，保存为 进项.xlsx", "列出付款，保存为 收款.xlsx", "列出付款，保存为 进项.xlsx 和 付款.xlsx", "列出付款以及全部", "列出付款（包括全部内容）")),
+              "给林合成、周测试各做一个 Excel，列出付款，不要周测试的", "给林合成、周测试各做一个 Excel，列出付款往来")),
+          *((one, None) for one in ("林合成和周测试的往来做成表", "把全部流水做成 Excel", "把付款做成表", "把林合成的付款和周测试的收款做成 Excel",
                                     "替林合成付款的记录做成表", "把林合成的付款跟周测试的收款做成 Excel",
                                     "林合成付给周测试、周测试付给丙测试商行的钱做成表", "林合成付给周测试、丙测试商行付给戊样例的钱", "周测试有没有给他打过钱？", "把林合成的付款做成 Excel，除了付给周测试的",
                                     "除付给周测试的以外，林合成的付款做成表", "林合成付给周测试以外的人的钱", "林合成的付款，付给周测试的不要", "林合成除了周测试以外的付款", "林合成的付款，周测试的除外", "林合成的付款被退回的流水", "林合成代周测试付款的记录",
@@ -74,9 +101,15 @@ def test_the_request_is_read_or_left_open(case):
     wanted = [*((one, own(one, "payer")) for one in OUT), *((one, own(one, "payee")) for one in IN), *((one, None) for one in OPEN), *LISTED]
     snap = case_database.snapshot(case["case_id"])
     with case_database.checked_read(snap, "select flow_no from ledger_rows"):
-        read = {one: canvas_pairs.ways(snap.connection, canvas_paths.split(one)[0]) for one, _ in wanted}
+        read = {one: canvas_pairs.ways(snap.connection, canvas_paths.split(one)[0], None, one) for one, _ in wanted}
         assert read == dict(wanted)
         before = {"payer": ["林合成"]}
+        # Many names, and a last word that is not known: read at once all the same.
+        many = "、".join(["林合成付款表", "周测试付款表"] * 40)
+        begun = monotonic()
+        for end in ("", "这几个文件"):
+            canvas_pairs.ways(snap.connection, EACH + "，分别保存为 " + many + end)
+        assert monotonic() - begun < 2
         after = lambda question: canvas_pairs.ways(snap.connection, question, before)  # noqa: E731
         assert after("把上面的付款做成 Excel") == after("把他的付款列成表") == before and after("把他的收款做成表") == {"payee": ["林合成"]}
         assert after("周测试付给他的钱做成表") is None
@@ -94,10 +127,11 @@ def test_a_file_never_shows_the_other_direction(question, way, case, client, des
             assert "split" not in found and found["right"][way] in ("林合成", "本方"), (conditions, found)
             conditions = found["right"]
             found = export(desktop, grant, question, conditions=conditions)
-        if "周测试" in conditions.values():
-            assert found["refused"].startswith("没有查到") if way == "payee" else total(found) == 128000
-        else:
-            assert total(found) == (PAID if way == "payer" else GOT), (conditions, found)
+        if conditions == {"payee": "林合成", "party": "周测试"} and way == "payee":
+            assert found["refused"].startswith("没有查到")  # The side asked for, and of that only what 周测试 paid.
+            continue
+        # 周测试 stands in no such request: filled in by the model alone, that name is no limit of what is put right.
+        assert total(found) == (PAID if way == "payer" else GOT), (conditions, found)
 
 
 @pytest.mark.parametrize("question", OPEN[:3])
@@ -262,8 +296,11 @@ def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_c
 
 
 @pytest.mark.parametrize("question,conditions,names,others", [
-    ("给林合成、周测试各做一个 Excel，列出付款", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
-    ("给林合成、周测试各做一个 Excel，列出付款", {"party": "周测试"}, ["周测试付出", "周测试收进"], ["林合成"]),
+    ("给林合成、周测试各做一个 Excel，列出付款", {"payer": "林合成"}, ["林合成付出"], ["周测试"]),
+    ("给林合成、周测试各做一个 Excel，列出付款", {"party": "周测试"}, ["周测试付出"], ["林合成"]),
+    ("给林合成、周测试各做一个 Excel，列出付款", {"payee": "周测试"}, ["周测试付出"], ["林合成"]),
+    ("给林合成、周测试各做一个 Excel，列出收款", {"payer": "周测试"}, ["周测试收进"], ["林合成"]),
+    ("给林合成、周测试各做一个 Excel，列出付款和收款", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
     ("把林合成付给周测试、丙测试商行的钱各做一个 Excel", {"payer": "林合成", "payee": "周测试"}, ["林合成付给周测试"], ["丙测试商行"]),
     ("给林合成、周测试各做一个 Excel，列出付给丙测试商行的钱", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
     # One file for all of them.
@@ -271,7 +308,8 @@ def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_c
     ("把林合成和周测试的付款分别列出，做成一个 Excel", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
     ("林合成付给周测试、周测试付给丙测试商行的钱做成 Excel，列出每笔时间和金额，最后一行合计", {"payer": "林合成"}, ["林合成付给周测试", "周测试付给丙测试商行"], None),
     # Nobody in particular filled in, or sheets that may be of one file: everybody is in it.
-    ("给林合成、周测试各做一个 Excel，列出付款", {}, ["林合成付出", "林合成收进", "周测试付出", "周测试收进"], None),
+    ("给林合成、周测试各做一个 Excel，列出付款", {}, ["林合成付出", "周测试付出"], None),
+    ("给林合成、周测试各做一个 Excel", {}, ["林合成付出", "林合成收进", "周测试付出", "周测试收进"], None),
     ("把林合成和周测试的付款各做一张表", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
     *(("林合成付给周测试、周测试付给丙测试商行的钱做成表", conditions, ["林合成付给周测试", "周测试付给丙测试商行"], None)
       for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}))])
@@ -301,8 +339,8 @@ def test_an_answer_on_payments_put_whole_has_each_of_them(question, whole, case,
 
 @pytest.mark.parametrize("question,conditions,named,names,misnamed", [
     # What the file is called says whose it is, whoever is filled in.
-    ("给林合成、周测试各做一个 Excel，列出付款", {"payer": "林合成"}, {"file": "周测试付款表"}, ["周测试付出", "周测试收进"], None),
-    ("给林合成、周测试各做一个 Excel，列出付款", {}, {"heading": "林合成付款记录"}, ["林合成付出", "林合成收进"], None),
+    ("给林合成、周测试各做一个 Excel，列出付款", {"payer": "林合成"}, {"file": "周测试付款表"}, ["周测试付出"], None),
+    ("给林合成、周测试各做一个 Excel，列出付款", {}, {"heading": "林合成付款记录"}, ["林合成付出"], None),
     ("把付款做成 Excel", {"payer": "林合成"}, {"file": "周测试付款表"}, None, ["周测试"]),
     ("把付款做成 Excel", {}, {"heading": "周测试付款"}, None, ["周测试"]),
     ("把付款做成 Excel", {"payer": "林合成"}, {"heading": "林合成付给周测试"}, None, ["周测试"]),
@@ -324,3 +362,31 @@ def test_a_file_named_after_two_says_whom_a_section_leaves_out(case, client, des
     grant = register(desktop, binding(client, case))
     found = export(desktop, grant, "林合成付给周测试的钱做成 Excel", conditions={"payer": "林合成", "payee": "周测试"}, named={"file": "林合成和丙测试商行"})
     assert found["absent"] == ["丙测试商行"] and "misnamed" not in found and found["stated"] is True
+
+
+@pytest.mark.parametrize("question,named,turned", [
+    (EACH, {"file": "周测试收款表"}, ["周测试收款表", "付款"]), (EACH, {"file": "周测试 收款明细"}, ["收款明细", "付款"]), (EACH, {"file": "周测试付款表", "heading": "收到的钱"}, ["收到的钱", "付款"]),
+    (EACH, {"file": "周测试_收款"}, ["周测试_收款", "付款"]), (OUT[0], {"heading": "林合成进账"}, ["林合成进账", "付款"]), (IN[0], {"heading": "付款明细"}, ["付款明细", "收款"]),
+    *((question, {"heading": heading}, None) for question, heading in (
+        (EACH, "周测试付款表"), (EACH, "周测试收款方汇总"), (EACH, "周测试"), (EACH, "收款对象明细"), (EACH, "按收款方汇总"), (EACH, "周测试收付款明细"), (EACH, "资金流入方"), (EACH, "周测试转入丙测试商行"), (EACH, "丙测试商行收款"), (IN[0], "客户付款"), (IN[0], "支付方式"), ("林合成和周测试收到的钱各做一个 Excel", "林合成付给周测试"), (IN[0], "林合成收付款"), (IN[0], "林合成收到的付款"), ("把付给周测试的钱做成 Excel", "付款明细"), ("把付给周测试的钱做成 Excel", "周测试收款明细"),
+        ("把付给周测试的钱做成 Excel", "林合成付给周测试"), ("把周测试的付款和收款各做一张表", "周测试收款"), ("把周测试的流水做成 Excel", "周测试收款"), ("把林合成付给周测试的钱做成 Excel", "周测试收款")))])
+def test_a_file_is_not_called_by_the_direction_nobody_asked_for(question, named, turned, case, client, desktop):  # noqa: F811
+    for conditions in ({"payer": "周测试"}, {"payee": "周测试"}) if question == EACH else ({"payer": "林合成"}, {"payee": "林合成"}):
+        assert export(desktop, register(desktop, binding(client, case)), question, conditions=conditions, named=named).get("turned") == turned, conditions
+
+
+def test_on_the_way_to_a_file_only_the_direction_asked_for_is_read(client, make_case):
+    """The receipts of the two were read, and told as the result, where their payments were asked for."""
+    cid = load(client, make_case)
+    try:
+        ask = asker(cid, EACH)
+        assert "周测试 付出共 2 笔，合计 CNY 73,000.00" in ask(payee="周测试")
+        assert "林合成 付出共 5 笔，合计 CNY 184,000.00" in ask(party="林合成")
+        for one in ("周测试", "林合成"):
+            assert "收进共" not in ask(payee=one)  # However often it is asked for.
+        # Without a file, what the model asks after the first is its own next step.
+        ask = asker(cid, "周测试的付款一共多少")
+        told = [ask(payee="周测试") for _ in range(3)]  # The second time it is asked back.
+        assert "周测试 付出共 2 笔" in told[0] and "周测试 收进共 3 笔" in told[2]
+    finally:
+        case_database.release(cid)
