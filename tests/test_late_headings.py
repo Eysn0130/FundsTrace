@@ -210,7 +210,8 @@ def test_a_column_of_days_whose_heading_names_another_event_opens_nothing(name):
     # Neither side's account is named: an approval list or a contract, no ledger.
     _head(发生额="钱数", 本方账号="经办编号", 对方账号="合同编号"), _head(交易日期="审批日期")])
 def test_a_table_that_may_be_no_ledger_stays_unread(head):
-    assert _held(_read(head)) == ([], {"unknown_table": 41})
+    # Where only the money is not named (积分), the heading is known and is no waiting row (test_heading_without_money).
+    assert _held(_read(head)) == ([], {"unknown_table": 40 if "积分" in head else 41})
 
 
 def test_a_column_that_cannot_hold_the_item_opens_nothing():
@@ -269,7 +270,8 @@ def test_a_booked_amount_taken_for_the_only_amount_keeps_the_currency_of_its_row
 def test_a_list_that_names_an_account_beside_another_date_or_sum_is_no_ledger(day, money, more):
     lines = [["对方账号", "对方户名", day, money, more]] + [
         [f"SYN-B{i:03d}", f"合成乙{i}", f"2026-03-{i + 1:02d}", f"{100 + i}.00", str(i + 1)] for i in range(20)]
-    assert _held(_plan(lines)) == ([], {"unknown_table": 21})
+    # 办理结果 names no money: the heading is known then and is no waiting row (test_heading_without_money).
+    assert _held(_plan(lines)) == ([], {"unknown_table": 20 if money == "办理结果" else 21})
 
 
 def test_the_total_below_does_not_hide_the_column_that_is_open():
