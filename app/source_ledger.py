@@ -1721,18 +1721,21 @@ def attach_questions(result, asked):
 def _suspects_sql():
     """``suspects``: the active rows of some records that bear a mark still to be reviewed. Parameters: case, records, case.
 
-    The few marked rows are found first, the journal streaming past what a running import holds in memory: a page read
-    beside it takes from the same budget, and must not make it fail (tests/test_import_query_memory.py)."""
+    The marked rows are found first, with the two marks alone of their details (``_STILL_SUSPECT``), the journal streaming
+    past what a running import holds in memory: a page read beside it takes from the same budget, and must not make it
+    fail (tests/test_import_query_memory.py)."""
     from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD
     from .table_cancellation_links import active_support_sql
     suspect, party = (f"""contains(r.details_json,'"{field}"')""" for field in (SUSPECT_FIELD, PARTY_FIELD))
+    marks = ",".join(f"'{mark}',json_extract_string(r.details_json,'$.{mark}')" for mark in ("reversal_role", "possible_reversal_pair"))
     return f"""with marked as materialized (
-            select fs.flow_id,r.case_id,r.source_id,r.record_no,r.member_path,r.source_row,r.details_json from import_records r
+            select fs.flow_id,r.case_id,r.source_id,r.record_no,r.member_path,{party} party,json_object({marks})::varchar details_json
+            from import_records r
             join (select * from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))) fs
               on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
             where {suspect} or {party}),
-        suspects as (select * from marked r where {suspect} and {_STILL_SUSPECT} or {party})"""
+        suspects as (select * from marked r where r.party or {_STILL_SUSPECT})"""
 
 
 def reversal_suspects(case_id, flow_ids):
@@ -1911,10 +1914,12 @@ def own_transfer_note(case_id, flow_id):
 def reversal_suspect_note(case_id, flow_id):
     """The note the dot of a counted row opens: the row and why."""
     from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK, valid_question
-    rows = db.q_raw(f"""{_suspects_sql()} select source_row,details_json from suspects order by source_id,record_no limit 1""",
-                    [case_id, [int(flow_id)], case_id])
-    if not rows:
+    found = db.q_raw(f"{_suspects_sql()} select source_id,record_no from suspects order by source_id,record_no limit 1",
+                     [case_id, [int(flow_id)], case_id])
+    if not found:
         return None
+    rows = db.q_raw("select source_row,details_json from import_records where case_id=? and source_id=? and record_no=?",
+                    [case_id, found[0]["source_id"], found[0]["record_no"]])
     details = json.loads(rows[0]["details_json"])
     if SUSPECT_FIELD not in details:
         if not valid_question(details.get(PARTY_FIELD)):

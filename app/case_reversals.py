@@ -331,9 +331,10 @@ def _unread(case_id):
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
                 contains(coalesce(json_extract_string(r.details_json,'$.validation_issues'),''),'missing_amount') blank
-            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-            where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')
-              and {active_support_sql('p')}""", [case_id]):
+            from import_records r
+            semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
+            where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')""",
+                        [case_id, case_id]):
         found.append(_shown(row))
     return found
 

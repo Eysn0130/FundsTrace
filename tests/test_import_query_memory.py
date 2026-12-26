@@ -75,7 +75,7 @@ def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
         c.execute("create temp table held as select details_json from import_records")
 
 
-@pytest.mark.parametrize("name,budget", [("rows to review", 48), ("why a row is reviewed", 48), ("a reversal", 64),
+@pytest.mark.parametrize("name,budget", [("rows to review", 48), ("every row, all marked", 160), ("why a row is reviewed", 48), ("a reversal", 64),
                                          ("a party a copy names", 16)])
 def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name, budget):
     """A page is read while an import runs, in the import's own budget: it must not make the import fail.
@@ -87,6 +87,9 @@ def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name,
     x("""update import_records set member_path=case when record_no in (5,6,7,9) then 'table.csv' else repeat(md5(record_no::varchar),64) end""")
     x("""update import_records set details_json=replace(details_json,'"sheet"',case when record_no=7 then '"party_account_question":"9","sheet"'
         else '"possible_reversal_pair":"16","reversal_role":"possibly_reversed","sheet"' end) where record_no in (5,6,7)""")
+    if name == "every row, all marked":
+        x("""update import_records set member_path='table.csv',details_json=replace(details_json,'"sheet"','"possible_reversal_pair":"16","sheet"')
+            where record_no not in (5,6,7)""")
     x("""insert into case_reversals(case_id,source_id,record_no,flow_id,role,paired,partner_source,partner_record)
         values (?,'SYN-wide',5,?,'reversal',true,'SYN-wide',9)""", [case, flow])
     x("""insert into counterparty_copies by name select ? case_id,? flow_id,'payee' side,'62' account,'合成' "name",'SYN-wide' source_id,5 record_no""", [case, flow])
@@ -94,6 +97,7 @@ def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name,
         case when i=5 then '62' else repeat(md5(i::varchar),20) end account_value,3 account_column from range(1,?) t(i)""", [case, RECORDS + 1])
     ask, said = {
         "rows to review": (lambda: source_ledger.reversal_suspects(case, [flow + i for i in range(4)]), {"1000006", "1000007"}),
+        "every row, all marked": (lambda: len(source_ledger.reversal_suspects(case, range(1_000_001, 1_000_001 + RECORDS))), RECORDS - 1),
         "why a row is reviewed": (lambda: "第 13 行" in source_ledger.reversal_suspect_note(case, flow + 1), True),
         "a reversal": (lambda: "第 16 行是同一对冲正" in case_reversals.note(case, flow), True),
         "a party a copy names": (lambda: counterparty_copies.note(case, flow), "对方「62 合成」取自这一笔的原件 SYN-wide.csv 第 12 行第 3 列。"),
