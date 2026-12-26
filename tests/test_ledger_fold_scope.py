@@ -12,7 +12,9 @@ def _printed(client, cid):
     head = "交易时间,本方账号,本方户名,本方开户银行,对方账号,对方户名,借贷标志,交易金额,余额,交易币种"
     entries = [("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100),
                ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)]
-    rows = [f"2026-01-03 {t},{ACCOUNT},合成甲,SYN-bank,{COUNTERS[i]},合成乙,{side},{value},{balance},CNY"
+    # The second row of the payment writes the number of its counterparty masked: the balances may prove it one payment.
+    others = [COUNTERS[0], COUNTERS[1], f"{COUNTERS[1][:6]}{'*' * (len(COUNTERS[1]) - 10)}{COUNTERS[1][-4:]}", COUNTERS[3]]
+    rows = [f"2026-01-03 {t},{ACCOUNT},合成甲,SYN-bank,{others[i]},合成乙,{side},{value},{balance},CNY"
             for i, (t, side, value, balance) in enumerate(entries)]
     register(client, cid, ("print.csv", "\n".join([head, *rows]).encode()))
 
@@ -39,33 +41,38 @@ def test_available_balance_cannot_prove_a_repeated_print(client, database, make_
     _check(client, cid, 3, 4, "1130.00")
 
 
-@pytest.mark.parametrize("entries,counted,questions", [
-    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)], 3, 0),
-    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100)], 3, 1),
-    ([("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)], 3, 1),
-    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1170)], 4, 1),
-    ([("09:00:07", "贷", 1000, 900), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)], 4, 1),
-    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "借", 100, 1000), ("10:00:08", "贷", 100, 1100),
-      ("11:00:11", "借", 30, 1070)], 5, 1),
+@pytest.mark.parametrize("entries", [
+    [("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)],
+    [("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100)],
+    [("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)],
+    [("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1170)],
+    [("09:00:07", "贷", 1000, 900), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)],
+    [("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "借", 100, 1000), ("10:00:08", "贷", 100, 1100),
+     ("11:00:11", "借", 30, 1070)],
 ], ids=["one movement", "nothing after", "nothing before", "another balance after", "another balance before", "a return between them"])
-def test_only_a_ledger_that_moves_once_makes_two_complete_counterparties_one_payment(client, make_case, entries, counted, questions):
-    """One table, one own number, two rows alike but for the complete number of the counterparty (ruling of 2026-12-26)."""
+def test_two_complete_counterparties_of_one_number_both_count_and_are_asked_once(client, make_case, entries):
+    """One table, one own number, two rows alike but for the complete number of the counterparty. Even balances that lead
+    through one movement do not make them one: a return between them may be a row that was not imported."""
     cid = make_case()
     rows = ["交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额"]
     rows += [f"2026-01-03 {clock},{ACCOUNT},合成甲,{COUNTERS[i]},合成乙,{side},{amount},{balance}"
              for i, (clock, side, amount, balance) in enumerate(entries)]
+    total = sum(amount for _, _, amount, _ in entries)
+
+    def both_count(more, moved):
+        canvas = _check(client, cid, len(entries) + more, len(entries) + more, f"{total + moved:.2f}")
+        assert sum(mark["legs"] for mark in canvas["marks"].values()) == 1, canvas["marks"]
+
     register(client, cid, ("print.csv", "\n".join(rows).encode()))
-    total = sum(amount for _, _, amount, _ in entries) - (100 if counted < len(entries) else 0)
-    canvas = _check(client, cid, counted, len(entries), f"{total}.00")
-    assert sum(mark["legs"] for mark in canvas["marks"].values()) == questions, canvas["marks"]
-    # Both numbers stay in the original rows, whichever row counts.
-    assert {row["peer"] for row in db.q_raw("select case when payer_account=self_account then payee_account else payer_account end peer from flows where case_id=?",
-                                            [cid])} >= {COUNTERS[i] for i, entry in enumerate(entries) if entry[1:] == ("贷", 100, 1100)}
-    # Another file, and another reading, change nothing.
-    for more in (1, 2):
-        register(client, cid, _book(f"other{more}.csv", "本方账号", THIRD, _busy(more)[-1:]))
-        assert account_identity.wait_idle(30)
-        assert client.get(f"/api/v1/cases/{cid}/stats").json()["flows"] == counted + more
+    both_count(0, 0)
+    # Another account, and the same rows in another file, change neither the count nor the question.
+    other = _busy(1)
+    register(client, cid, _book("other.csv", "本方账号", THIRD, other))
+    both_count(1, other[0][3])
+    again = register(client, cid, ("again.csv", "\n".join([*rows, ""]).encode()))
+    both_count(1, other[0][3])
+    assert withdraw(client, cid, again) == 200
+    both_count(1, other[0][3])
 
 
 def test_a_statement_withdraws_the_balance_proof_between_exports(client, make_case, monkeypatch):
@@ -113,8 +120,8 @@ def test_same_debit_at_the_start_of_a_minute_counts_once(client, database, make_
     _check(client, cid, 60, 60, _total(rows))
 
 
-@pytest.mark.parametrize("names,once", [(("李**", "李*四"), True), (("赵**", "钱**"), False)])
-def test_balance_does_not_erase_visible_counterparty_names(client, make_case, names, once):
+@pytest.mark.parametrize("names", [("李**", "李*四"), ("赵**", "钱**")])
+def test_balance_does_not_erase_visible_counterparty_names(client, make_case, names):
     cid = make_case()
     entries = [("09:00:07", "贷", 1000, 1000, "合成丙"), ("10:00:08", "贷", 100, 1100, names[0]),
                ("10:00:08", "贷", 100, 1100, names[1]), ("11:00:11", "借", 30, 1070, "合成丁")]
@@ -122,17 +129,9 @@ def test_balance_does_not_erase_visible_counterparty_names(client, make_case, na
     for i, (clock, side, amount, balance, name) in enumerate(entries):
         rows.append(f"2026-01-03 {clock},{ACCOUNT},合成甲,{COUNTERS[i]},{name},{side},{amount},{balance}")
     register(client, cid, ("names.csv", "\n".join(rows).encode()))
-    # One payment whose rows name two numbers under names not written in full: neither number is drawn for it.
-    _check(client, cid, 3 if once else 4, 4, "1130.00" if once else "1230.00", alone=int(once))
-    if once:
-        # It is not lost: both rows stand in the account's records, open, each with the number it writes.
-        from app import counterparty_copies
-        [kept] = db.q_raw("""select f.id from flows f join same_side_folds s on s.case_id=f.case_id and s.flow_id=f.id and s.kept_id=f.id
-            where f.case_id=? and f.amount=100""", [cid])
-        assert str(kept["id"]) in counterparty_copies.held_flows(cid)
-        assert all(number in counterparty_copies.note(cid, kept["id"]) for number in COUNTERS[1:3])
-        listed = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-        assert [float(row["amount"]) for row in listed].count(100.0) == 2
+    # Two complete numbers are two parties, whatever the balances and the names say (ruling of 2026-12-26): both count.
+    canvas = _check(client, cid, 4, 4, "1230.00")
+    assert sum(mark["legs"] for mark in canvas["marks"].values()) == 1, canvas["marks"]
 
 
 def test_the_rest_of_the_minute_can_still_contain_a_return(client, make_case):

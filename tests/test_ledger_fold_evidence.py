@@ -138,14 +138,19 @@ def test_one_number_and_balance_are_one_posting_whichever_counterparty_is_writte
     assert _check(client, cid, 7, 7, "437.00") == drawn
 
 
-@pytest.mark.parametrize("other,printed", [(1070, True), (970, False)])
-def test_mixed_precision_repeated_print_needs_a_running_balance_not_just_the_net(client, make_case, other, printed):
+@pytest.mark.parametrize("other,masked,printed", [(1070, True, True), (970, True, False), (1070, False, False)])
+def test_mixed_precision_repeated_print_needs_a_running_balance_not_just_the_net(client, make_case, other, masked, printed):
+    """The second row writes the number of the same counterparty masked. Another complete number is another party,
+    whatever the balances say (ruling of 2026-12-26)."""
     cid = make_case()
+    others = list(COUNTERS)
+    if masked:
+        others[2] = f"{COUNTERS[1][:6]}{'*' * (len(COUNTERS[1]) - 10)}{COUNTERS[1][-4:]}"
     rows = ["交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额"]
     for i, (clock, direction, amount, balance) in enumerate([
             ("09:00:07", "贷", 1000, 1000), ("10:00", "贷", 100, 1100), ("10:00", "贷", 100, 1100),
             ("10:00:30", "借", 30, other), ("11:00:05", "借", 10, 1060)]):
-        rows.append(f"2026-01-03 {clock},{ACCOUNT},合成甲,{COUNTERS[i]},合成乙,{direction},{amount},{balance}")
+        rows.append(f"2026-01-03 {clock},{ACCOUNT},合成甲,{others[i]},合成乙,{direction},{amount},{balance}")
     register(client, cid, ("printed.csv", ("\n".join(rows) + "\n").encode()))
     _check(client, cid, 4 if printed else 5, 5, "1140.00" if printed else "1240.00")
 
